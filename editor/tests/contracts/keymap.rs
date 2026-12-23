@@ -72,7 +72,7 @@ fn pressed_by(key: Key, modifiers: Modifiers) -> Vec<EditorKey> {
 fn a_field_typed_into_keeps_undo_to_itself_and_ctrl_s_does_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = crate::support::open(crate::support::game(), &scratch);
-    let made = editor::rows::new_file(&mut editor, "", "npc").expect("a new npc");
+    let made = editor::rows::new_file(&mut editor, "npc", "Hog", None).expect("a new npc");
     let told = editor.messages.newest().cloned();
     let mut frames = crate::support::Frames::new(egui::vec2(800.0, 600.0));
     let mut typed = String::new();

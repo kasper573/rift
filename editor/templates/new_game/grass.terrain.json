@@ -6,5 +6,9 @@
     56,
     255
   ],
+  "picture": {
+    "image": "grass.png",
+    "tile": 4.0
+  },
   "surface": "grass.surface.json"
 }

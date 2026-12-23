@@ -1,10 +1,7 @@
-use engine::core::audio::playback::{SFX_CLIP, SfxDef};
-use engine::core::babble::{BABBLE_LETTERS, BabbleBankDef, LETTERS};
 use engine::systems::skill::SKILL_RUNNER;
 use std::collections::BTreeMap;
 
 use engine::core::content::files::name_of;
-use engine::core::content::gltf::placeholder_rig;
 use engine::core::content::{ContentFile, FolderReader, fields_file};
 use engine::core::script::Arrow;
 use engine::core::script::Node;
@@ -17,7 +14,6 @@ use engine::core::vfx::shader::SHADER_SOURCE;
 use engine::core::vfx::{Stage, VfxShaderDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::{PROP_GLB, PropDef};
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::item::Used;
 use engine::systems::item::{ItemDef, ItemKind, ItemModule};
@@ -27,39 +23,41 @@ use serde_json::Value;
 use crate::project::{ContentEdit, FileBytes, Project, json_bytes};
 use crate::rows;
 
-const SILENCE: &[u8] = include_bytes!("silence.wav");
-
-/// Writes a new content file of `table` at `path` into `edit`: its name alone, all else left to
-/// what the type's default file states and to its maker; for a bundle the media parts it can't load
-/// without, blank: a clip of short silence, an empty image, a model of nothing visible; and beside a
-/// skill the script answering used that an active one can't load without.
+/// Writes a new content file of `table` at `path` into `edit`, called `name`: its name alone, all
+/// else left to what the type's default file states and to its maker. A scene starts empty, and a
+/// shader from the source the renderer asks for. Beside a skill stands the script answering used
+/// that an active one can't load without.
 pub fn content_file(
     edit: &mut ContentEdit,
     project: &Project,
     table: &str,
     path: &str,
+    name: &str,
 ) -> Result<(), String> {
-    for (part, bytes) in blank_parts(table) {
-        edit.write(format!("{path}/{part}"), bytes);
+    match table {
+        AreaDef::TABLE | BlueprintDef::TABLE => {
+            edit.write(
+                format!("{path}/{SCENE_FILE}"),
+                json_bytes(&Value::Array(Vec::new())),
+            );
+        }
+        VfxShaderDef::TABLE => {
+            edit.write(
+                format!("{path}/{}", SHADER_SOURCE.named("", "wgsl")),
+                FileBytes::from(Stage::EFFECT.spec().blank.as_bytes()),
+            );
+        }
+        _ => {}
     }
     let named = project
         .reader()
-        .new_thing(table, path, &title_of(path))
+        .new_thing(table, path, name)
         .ok_or_else(|| format!("no {table} files in this game's registry"))?;
     if table == SkillDef::TABLE {
         return used_script(edit, project, path, &named);
     }
     edit.write(fields_file(path), FileBytes::from(named));
     Ok(())
-}
-
-/// What the file at `path` is called until its maker says: its file's name as words.
-fn title_of(path: &str) -> String {
-    let words = name_of(path).replace('_', " ");
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
 }
 
 /// Writes into `edit` the skill at `path`, its fields `named`, run by a new script answering used.
@@ -124,27 +122,4 @@ pub(crate) fn usable_without_used(
             })
     };
     matches!(item.kind, ItemKind::Usable { casts: None }) && !item.modules.iter().any(answers_used)
-}
-
-fn blank_parts(table: &str) -> Vec<(String, FileBytes)> {
-    let silence = || FileBytes::from(SILENCE);
-    match table {
-        SfxDef::TABLE => vec![(SFX_CLIP.named("", "wav"), silence())],
-        BabbleBankDef::TABLE => LETTERS
-            .chars()
-            .map(|letter| (BABBLE_LETTERS.named(&letter.to_string(), "wav"), silence()))
-            .collect(),
-        PropDef::TABLE => vec![(
-            PROP_GLB.named("", "glb"),
-            FileBytes::from(placeholder_rig(&[])),
-        )],
-        VfxShaderDef::TABLE => vec![(
-            SHADER_SOURCE.named("", "wgsl"),
-            FileBytes::from(Stage::EFFECT.spec().blank.as_bytes()),
-        )],
-        AreaDef::TABLE | BlueprintDef::TABLE => {
-            vec![(SCENE_FILE.to_owned(), json_bytes(&Value::Array(Vec::new())))]
-        }
-        _ => Vec::new(),
-    }
 }

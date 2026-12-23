@@ -26,7 +26,7 @@ use crate::forms::{self, FormChange, FormCx};
 use crate::project::RowSelection;
 use crate::tabs::shown_path;
 use crate::widgets;
-use crate::{picker, schema, views};
+use crate::{picker, schema};
 use ui::input::NumberField;
 
 const DROP_HEIGHT: f32 = 30.0;
@@ -36,7 +36,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, selection: &RowSelection) {
         return;
     };
     let key = selection.keys[0].clone();
-    let Some(read) = views::read_shown::<ClassDef>(editor, ui, &key) else {
+    let Some(Ok(read)) = editor.read::<ClassDef>(&key) else {
         return;
     };
     let (Some(project), Some(reader)) = (&editor.project, editor.reader()) else {

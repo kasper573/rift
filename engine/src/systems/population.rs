@@ -16,7 +16,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
-use crate::core::content::{Content, ContentFile, ContentId, RowCheck, SchemaMark, serial};
+use crate::core::content::{
+    Content, ContentFile, ContentId, NamedContent, RowCheck, SchemaMark, serial,
+};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
@@ -117,6 +119,12 @@ pub struct ShareAt(pub u32);
 impl ShareAt {
     pub fn of(self, population: &PopulationDef) -> &SpawnShare {
         &population.spawns[self.0 as usize]
+    }
+}
+
+impl NamedContent for PopulationDef {
+    fn shown_name(&self) -> &str {
+        &self.name
     }
 }
 

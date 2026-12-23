@@ -1,3 +1,4 @@
+mod acts;
 mod area_actions;
 mod busy;
 mod content_integrity;
@@ -18,6 +19,7 @@ mod opening;
 mod palette;
 mod perf_scene;
 mod play;
+mod problems;
 mod project_edits;
 mod project_history;
 mod prop_view;

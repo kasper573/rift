@@ -1,53 +1,33 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use engine::core::content::{
-    FilesystemFolder, FolderReader, MemoryFolder, SETTINGS_FILE, table_of,
-};
+use engine::core::content::{FilesystemFolder, FolderReader, SETTINGS_FILE, default_file};
 use engine::systems::{GameSettings, registry};
 use include_dir::{Dir, include_dir};
 use walkdir::WalkDir;
 
 use crate::busy::Progress;
-use crate::project::files::{content_holding, hidden};
+use crate::project::files::hidden;
 
 static TEMPLATES: Dir = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
-pub struct GameTemplate {
-    pub key: String,
-    pub name: String,
-    pub initial_spawn: String,
-    /// The paths of the content files it holds, by type.
-    pub rows: BTreeMap<String, Vec<String>>,
+/// The game every new one starts as.
+fn starter() -> &'static Dir<'static> {
+    TEMPLATES
+        .get_dir("new_game")
+        .expect("the starter is built into the editor")
 }
 
-impl GameTemplate {
-    pub(crate) fn rows_in(&self, table: &str) -> usize {
-        self.rows.get(table).map_or(0, Vec::len)
-    }
+/// What the starter's default file for `table` holds.
+pub fn starters_default(table: &str) -> Option<&'static [u8]> {
+    let path = starter().path().join(default_file(table));
+    TEMPLATES.get_file(path).map(|file| file.contents())
 }
 
-pub fn list() -> &'static [GameTemplate] {
-    static LISTED: LazyLock<Vec<GameTemplate>> = LazyLock::new(|| {
-        let mut templates: Vec<GameTemplate> = TEMPLATES.dirs().map(template_of).collect();
-        templates.sort_by(|a, b| a.key.cmp(&b.key));
-        templates
-    });
-    &LISTED
-}
-
-/// A new game named `name` at `folder`, made from the built-in template `template`, each file
-/// written counted to `progress`.
-pub fn new_game(
-    template: &str,
-    name: &str,
-    folder: &Path,
-    progress: &Progress,
-) -> Result<(), String> {
-    let dir = TEMPLATES
-        .get_dir(template)
-        .ok_or_else(|| format!("no built-in template {template}"))?;
+/// A new game named `name` at `folder`, made from the starter, each file written counted to
+/// `progress`.
+pub fn new_game(name: &str, folder: &Path, progress: &Progress) -> Result<(), String> {
+    let dir = starter();
     stage(folder, name, |staging| {
         let files = all_files(dir);
         progress.doing("Writing files", Some(files.len()));
@@ -67,19 +47,18 @@ pub fn new_game(
     })
 }
 
-/// A new game named `name` at `folder`, a copy of the game at `source`, which holds `files` files
-/// when they are counted, each file copied counted to `progress`.
+/// A new game named `name` at `folder`, a copy of the game at `source`, each file copied counted to
+/// `progress`.
 pub fn new_game_from(
     source: &Path,
     name: &str,
     folder: &Path,
-    files: Option<usize>,
     progress: &Progress,
 ) -> Result<(), String> {
     if !source.join(SETTINGS_FILE).is_file() {
         return Err(format!("No {SETTINGS_FILE} in {}", source.display()));
     }
-    progress.doing("Copying files", files);
+    progress.doing("Copying files", None);
     stage(folder, name, |staging| copy_dir(source, staging, progress))
 }
 
@@ -171,49 +150,6 @@ fn copy_dir(from: &Path, to: &Path, progress: &Progress) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn template_of(dir: &Dir) -> GameTemplate {
-    let key = dir.path().to_string_lossy().into_owned();
-    let mut files = BTreeMap::new();
-    let mut rows: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for file in all_files(dir) {
-        let path = file.path().strip_prefix(dir.path()).unwrap_or(file.path());
-        let Some(path) = path.to_str() else {
-            continue;
-        };
-        files.insert(path.to_owned(), Arc::from(file.contents()));
-        let Some(holder) = content_holding(path) else {
-            continue;
-        };
-        if let Some(table) = table_of(holder) {
-            let paths = rows.entry(table.to_owned()).or_default();
-            if !paths.iter().any(|known| known == holder) {
-                paths.push(holder.to_owned());
-            }
-        }
-    }
-    let folder = MemoryFolder {
-        name: key.clone(),
-        files,
-    };
-    let reader = FolderReader::new(registry(), Arc::new(folder));
-    let settings = reader.settings::<GameSettings>().ok();
-    GameTemplate {
-        name: settings
-            .as_ref()
-            .map_or_else(|| key.clone(), |settings| settings.name.clone()),
-        initial_spawn: settings.map_or_else(
-            || "?".to_owned(),
-            |settings| {
-                let spawn = settings.initial_spawn;
-                let area = reader.path_of(spawn.area).unwrap_or("?");
-                format!("{area} · {}, {}", spawn.at.x, spawn.at.y)
-            },
-        ),
-        key,
-        rows,
-    }
 }
 
 fn all_files<'a>(dir: &'a Dir<'a>) -> Vec<&'a include_dir::File<'a>> {

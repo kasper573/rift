@@ -1,7 +1,10 @@
 {
   "name": "Hero",
-  "icon": "blank.png",
+  "icon": "hero/icon.png",
   "preset": "hero.model_preset.json",
+  "starting_items": [
+    "practice_sword.item.json"
+  ],
   "tree": {
     "strike": {
       "skill": "combat/strike.skill.json",

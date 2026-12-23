@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{ContentFile, ContentId, Loading, RowCheck, serial};
+use crate::core::content::{ContentFile, ContentId, Loading, NamedContent, RowCheck, serial};
 use crate::core::math::{Pos, Rgb};
 use crate::core::render::camera::Tone;
 use crate::core::render::world::sky::Sky;
@@ -122,6 +122,12 @@ impl Grade {
             contrast: self.contrast,
             warmth: self.warmth,
         }
+    }
+}
+
+impl NamedContent for LightingDef {
+    fn shown_name(&self) -> &str {
+        &self.name
     }
 }
 

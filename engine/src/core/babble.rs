@@ -146,7 +146,8 @@ impl Bundle for BabbleBankDef {
                         "a clip for every letter, a to z, {}",
                         BABBLE_LETTERS.describe()
                     ),
-                ),
+                )
+                .gap(),
             );
         }
     }

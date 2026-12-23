@@ -88,6 +88,33 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
         [("/appearance", "taken off"), ("/leash", "taken off")],
         "null where nothing stands in: {taken}"
     );
+
+    let hunt = refused(
+        game()
+            .npc("wolf", 5.0, json!([]))
+            .resource("coin", 20)
+            .quest(
+                "hunt",
+                json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
+            { "type": "defeat", "npc": path("npc", "wolf"), "count": 2 },
+            { "type": "defeat", "count": 1 },
+            { "type": "drop", "item": path("item", "coin"), "chance": 10.0, "grows": 0.0 },
+        ] }),
+            ),
+    );
+    let lines: Vec<(&str, &str, &str)> = hunt
+        .errors
+        .iter()
+        .map(|error| (error.file.as_str(), error.at.pointer(), error.problem.rule))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("hunt.quest.json", "/modules/1/npc", "needed"),
+            ("hunt.quest.json", "/modules/2/from", "needed"),
+        ],
+        "a line of a list lacks a value as a thing does: {hunt}"
+    );
 }
 
 /// Neither a server nor anything else that plays a game starts on one that lacks a value, whatever

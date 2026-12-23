@@ -40,6 +40,7 @@ use crate::lists::ListPanel;
 use crate::messages::{MessageAction, Messages};
 use crate::modal::{CloseThen, ModalDialog};
 use crate::names::ShownNames;
+use crate::naming::Naming;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
 use crate::project::files::content_of;
@@ -94,6 +95,8 @@ impl EditorLaunch {
         editor.scene = self.scene.clone();
         if let Some(folder) = &self.folder {
             editor.open_folder(folder);
+        } else if let Some(scene) = editor.scene.take() {
+            scenes::open(&mut editor, &scene);
         }
         if let Some(aside) = read.aside {
             editor.warn(format!(
@@ -404,6 +407,8 @@ pub struct Editor {
     pub form: FormState,
     pub output: OutputLog,
     pub dialogs: Vec<ModalDialog>,
+    /// The name being typed on a page.
+    pub naming: Option<Naming>,
     /// Text to put on the system clipboard on the next frame.
     pub copied: Option<String>,
     pub start: StartScreen,
@@ -440,6 +445,8 @@ pub struct StartScreen {
     pub failed: Option<(PathBuf, String)>,
     pub report: Option<(PathBuf, String)>,
     pub watch: Option<FolderWatcher>,
+    /// The game just made, which opens on the area it starts in.
+    pub made: Option<PathBuf>,
     pub names: Vec<(PathBuf, String)>,
 }
 
@@ -475,6 +482,7 @@ impl Editor {
             form: FormState::default(),
             output: OutputLog::default(),
             dialogs: Vec::new(),
+            naming: None,
             copied: None,
             start: StartScreen::default(),
             scene: None,

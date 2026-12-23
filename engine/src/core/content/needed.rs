@@ -2,11 +2,13 @@
 //! value a default file must state and doesn't. Both are told by the schema before anything is
 //! typed, so one load names them all.
 
+use schemars::Schema;
 use serde_json::{Map, Value};
 
-use super::based::{Field, Holds, Lays, under};
+use super::based::{Field, Holds, Lays, Seen, map_values, under};
 use super::locate::unescape;
 use super::report::{ContentProblem, article};
+use super::serial::TypeTag;
 
 /// The rule a thing breaks that lacks a value only it can state.
 pub const NEEDED: &str = "needed";
@@ -21,8 +23,10 @@ const TAKEN_OFF: &str = "taken off";
 pub(super) struct Lack {
     pub pointer: String,
     pub kind: LackKind,
-    /// The optional group it is missing in, by pointer: what could go instead.
+    /// The optional group or the line of a list it is missing in, in words: what could go instead.
     within: Option<String>,
+    /// The line of a list or the entry of a map it is missing in, by pointer.
+    pub line: Option<String>,
     holds: Holds,
 }
 
@@ -63,13 +67,10 @@ impl Lack {
                             format!("{}{from}", self.wanted(&whole)),
                         )
                     }
-                    Some(within) => {
-                        let group = worded(&within[1..]);
-                        (
-                            format!("{name}'s {group} has no {field}"),
-                            format!("{wanted}, or the {group} taken off"),
-                        )
-                    }
+                    Some(group) => (
+                        format!("{name}'s {group} has no {field}"),
+                        format!("{wanted}, or the {group} taken off"),
+                    ),
                 };
                 Some(ContentProblem::new(NEEDED, found, expected).gap())
             }
@@ -123,11 +124,8 @@ impl Lays {
                         Some(_) if !field.may_go() => Some(&empty),
                         _ => None,
                     };
-                    let within = if field.may_go() {
-                        Some(at.as_str())
-                    } else {
-                        within
-                    };
+                    let own = field.may_go().then(|| worded(&at[1..]));
+                    let within = own.as_deref().or(within);
                     group.gather(held, below, &at, within, lacks);
                     continue;
                 }
@@ -144,9 +142,20 @@ impl Lays {
                 pointer: at,
                 kind,
                 within: within.map(str::to_owned),
+                line: None,
                 holds: field.holds,
             });
         }
+    }
+
+    /// Every value a line of a list or an entry of a map lacks in `laid` that its type needs. The
+    /// type says as much when it reads the thing, but only of the first it comes to, and of a line
+    /// that may be of several types not which value.
+    pub(super) fn lacks_in_lines(&self, laid: &Map<String, Value>) -> Vec<Lack> {
+        let mut lacks = Vec::new();
+        let types = LineTypes { root: &self.schema };
+        types.fields(&self.schema, laid, "", None, &mut lacks);
+        lacks
     }
 
     /// Every value `default`, the fields of a default file, must state and doesn't, and every one
@@ -219,6 +228,129 @@ impl Lays {
             (field.required || field.essential) && !held.contains_key(name)
         })
     }
+}
+
+/// The types of the lines a type's lists hold, as its schema `root` has them.
+struct LineTypes<'s> {
+    root: &'s Schema,
+}
+
+/// The line of a list or the entry of a map that a value is in.
+#[derive(Clone, Copy)]
+struct Line<'l> {
+    pointer: &'l str,
+    words: &'l str,
+}
+
+impl<'s> LineTypes<'s> {
+    fn value(
+        &self,
+        schema: &'s Schema,
+        value: &Value,
+        pointer: &str,
+        line: Option<Line>,
+        lacks: &mut Vec<Lack>,
+    ) {
+        let schema = Seen::of(schema, self.root).schema;
+        match value {
+            Value::Object(held) => {
+                self.fields(schema, held, pointer, line, lacks);
+                if let Some(variant) = self.variant(schema, held) {
+                    self.fields(variant, held, pointer, line, lacks);
+                }
+            }
+            Value::Array(held) => {
+                let Some(items) = schema.get("items").and_then(schema_of) else {
+                    return;
+                };
+                for (at, item) in held.iter().enumerate() {
+                    let words = format!("{} {}", worded(&pointer[1..]), at + 1);
+                    self.line(items, item, &under(pointer, &at.to_string()), &words, lacks);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn line(
+        &self,
+        schema: &'s Schema,
+        value: &Value,
+        pointer: &str,
+        words: &str,
+        lacks: &mut Vec<Lack>,
+    ) {
+        let tag = TypeTag::of_json(value).map(|tag| worded(&tag));
+        let line = Line {
+            pointer,
+            words: tag.as_deref().unwrap_or(words),
+        };
+        self.value(schema, value, pointer, Some(line), lacks);
+    }
+
+    fn fields(
+        &self,
+        schema: &'s Schema,
+        held: &Map<String, Value>,
+        pointer: &str,
+        line: Option<Line>,
+        lacks: &mut Vec<Lack>,
+    ) {
+        let properties = schema.get("properties").and_then(Value::as_object);
+        let property = |name: &str| schema_of(properties?.get(name)?);
+        if let Some(line) = line {
+            let required = schema.get("required").and_then(Value::as_array);
+            let needed = required.into_iter().flatten().filter_map(Value::as_str);
+            for name in needed.filter(|name| !held.contains_key(*name)) {
+                lacks.push(Lack {
+                    pointer: under(pointer, name),
+                    kind: LackKind::Needed,
+                    within: Some(line.words.to_owned()),
+                    line: Some(line.pointer.to_owned()),
+                    holds: property(name).map_or(Holds::One, |property| {
+                        Holds::of(Seen::of(property, self.root).schema)
+                    }),
+                });
+            }
+        }
+        for (name, value) in held {
+            let at = under(pointer, name);
+            match (property(name), map_values(schema)) {
+                (Some(property), _) => self.value(property, value, &at, line, lacks),
+                (None, Some(entry)) => self.line(entry, value, &at, &worded(&at[1..]), lacks),
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// The one type among those `schema` leaves open that `held` says it is of.
+    fn variant(&self, schema: &'s Schema, held: &Map<String, Value>) -> Option<&'s Schema> {
+        ["oneOf", "anyOf"]
+            .into_iter()
+            .filter_map(|choices| schema.get(choices)?.as_array())
+            .flatten()
+            .filter_map(schema_of)
+            .find_map(|choice| {
+                let seen = Seen::of(choice, self.root);
+                let mut fixed = seen
+                    .marks
+                    .iter()
+                    .filter_map(|passed| passed.get("properties")?.as_object())
+                    .flatten()
+                    .filter_map(|(name, property)| Some((name, property.get("const")?)))
+                    .peekable();
+                let named = fixed.peek().is_some()
+                    && fixed.all(|(name, only)| held.get(name) == Some(only));
+                if named {
+                    return Some(seen.schema);
+                }
+                self.variant(seen.schema, held)
+            })
+    }
+}
+
+fn schema_of(value: &Value) -> Option<&Schema> {
+    <&Schema>::try_from(value).ok()
 }
 
 /// What is wrong with a default file as a default file.

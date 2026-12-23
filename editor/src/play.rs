@@ -31,6 +31,7 @@ use ui::glyph::Mark;
 use ui::{face, menu, sheet, words};
 
 use crate::app::{Editor, content_version};
+use crate::findings;
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -401,9 +402,38 @@ enum PlayedBy {
 }
 
 fn begin(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
+    if is_stopped(editor) {
+        return;
+    }
     editor.when_written("Getting the game ready", move |editor| {
         ready(editor, start, by)
     });
+}
+
+/// Whether something stops the game, telling what: nothing plays any of it then.
+pub(crate) fn is_stopped(editor: &mut Editor) -> bool {
+    let stopping = stopping(editor);
+    let stopped = stopping.is_some();
+    if let Some(stopping) = stopping {
+        editor.tell_with(stopping, true, vec![MessageAction::ShowProblems]);
+    }
+    stopped
+}
+
+/// Why the game can't start: the first thing that stops it with what it needs, and how many more do.
+fn stopping(editor: &mut Editor) -> Option<String> {
+    let stopping = findings::stopping(editor);
+    let first = stopping.first()?.sentence();
+    Some(match stopping.len() - 1 {
+        0 => format!("The game doesn't start: {first}"),
+        more => format!(
+            "The game doesn't start: {first}, and {} the game too",
+            match more {
+                1 => "one more thing stops".to_owned(),
+                more => format!("{more} more things stop"),
+            }
+        ),
+    })
 }
 
 /// Starts playing from `start` once the game is found whole enough to be played, the editor
@@ -878,7 +908,7 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
 pub(crate) fn edit_test_characters(editor: &mut Editor) {
     match current_character(editor) {
         Some(key) => editor.open_row(TestCharacterDef::TABLE, &key),
-        None => lists::new_file(editor, "", TestCharacterDef::TABLE),
+        None => lists::new_file(editor, TestCharacterDef::TABLE),
     }
 }
 

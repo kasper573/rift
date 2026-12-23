@@ -18,10 +18,16 @@ use strum::VariantNames;
 
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
+use crate::deletion;
 use crate::lists::{self, EditorSection, LISTS};
-use crate::modal::ModalDialog;
+use crate::messages::MessageAction;
+use crate::modal::{ModalDialog, NewGameDialog};
+use crate::naming;
+use crate::play;
 use crate::project::RowSelection;
+use crate::shell;
 use crate::tabs::{EditorPage, page_in_front};
+use crate::thing_menu::{self, ThingAction};
 use crate::user::TableFilter;
 use crate::views::area::StagePart;
 use crate::views::area::resize::ResizeDialog;
@@ -89,17 +95,35 @@ pub enum SceneStep {
         table: String,
         modules: Vec<usize>,
     },
-    /// Asks to delete `key`, pointing whatever names it at `repoint` when one is given.
-    Delete {
-        table: String,
+    /// Opens the page of a new thing of this kind, its name still to be typed.
+    New(String),
+    /// Types this in the place of the name on the page in front.
+    Name(String),
+    /// Makes or renames the thing whose name was typed.
+    NameDone,
+    Rename {
         key: String,
-        #[serde(default)]
-        repoint: Option<String>,
+        name: String,
     },
-    Duplicate {
-        table: String,
-        key: String,
+    /// Copies the thing at this path beside it, with the copy's name up for typing.
+    Duplicate(String),
+    /// Deletes the things at these paths.
+    Delete(Vec<String>),
+    /// Unfolds the places the line tells of, or folds them away again.
+    ShowPlaces,
+    /// Has what named the things the line tells were deleted name the one at this path.
+    UseInstead(String),
+    /// Opens the box that asks a new game's name, with this typed in it.
+    NewGame {
+        name: String,
+        folder: PathBuf,
     },
+    /// Makes a new game and opens it.
+    MakeGame {
+        name: String,
+        folder: PathBuf,
+    },
+    Play,
     Clipboard {
         key: String,
         node: String,
@@ -372,24 +396,37 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Fold { table, modules } => fold(editor, table, modules, true),
         SceneStep::Unfold { table, modules } => fold(editor, table, modules, false),
-        SceneStep::Delete { key, repoint, .. } => {
-            rows::delete_dialog(editor, vec![key.clone()]);
-            let repoint = repoint.clone();
-            editor.when_idle("Setting the scene", move |editor| {
-                if let (Some(target), Some(ModalDialog::Delete(dialog))) =
-                    (repoint, editor.dialogs.last_mut())
-                {
-                    for group in &mut dialog.groups {
-                        group.decision = rows::UsageDecision::Repoint(target.clone());
-                    }
-                }
-            });
+        SceneStep::New(table) => naming::begin_new(editor, table),
+        SceneStep::Name(name) => {
+            if let Some(naming) = &mut editor.naming {
+                naming.name = name.clone();
+            }
         }
-        SceneStep::Duplicate { key, .. } => {
-            if let Err(error) = rows::duplicate(editor, key) {
+        SceneStep::NameDone => naming::settle(editor),
+        SceneStep::Rename { key, name } => {
+            if let Err(error) = rows::rename(editor, key, name) {
                 editor.warn(error);
             }
         }
+        SceneStep::Duplicate(key) => thing_menu::act(editor, key, ThingAction::Duplicate),
+        SceneStep::Delete(keys) => deletion::delete(editor, keys.clone()),
+        SceneStep::ShowPlaces => editor.answer_message(MessageAction::ShowPlaces),
+        SceneStep::UseInstead(key) => {
+            let message = editor.messages.newest();
+            let deletion = message.and_then(|message| message.deletion.clone());
+            if let Some(deletion) = deletion {
+                editor.close_message();
+                deletion::use_another(editor, &deletion, key);
+            }
+        }
+        SceneStep::NewGame { name, folder } => {
+            let dialog = NewGameDialog::starting(name, folder);
+            editor.dialogs.push(ModalDialog::NewGame(dialog));
+        }
+        SceneStep::MakeGame { name, folder } => {
+            shell::dialogs::create_game(editor, NewGameDialog::starting(name, folder));
+        }
+        SceneStep::Play => play::start(editor, None),
         SceneStep::Clipboard { key, node } => {
             let (Some(reader), Some(mut copied)) = (
                 editor.reader(),

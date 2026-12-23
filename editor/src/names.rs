@@ -7,6 +7,7 @@ use engine::systems::registry;
 use crate::app::Editor;
 use crate::project::Project;
 use crate::project::files::content_of;
+use crate::rows::shown_name;
 use crate::tabs::file_title;
 
 /// The names players read, by the path of the file that carries each, as the game last loaded:
@@ -51,22 +52,40 @@ impl ShownNames {
 }
 
 impl Editor {
-    /// What the thing at `path` is called on screen: the name players read, or its file's for a
-    /// kind that carries none.
+    /// What the thing at `path` is called on screen: the name players read, as its file states it
+    /// now or did when the game last loaded, or its file's for a kind that carries none.
     pub fn name_of(&mut self, path: &str) -> String {
-        let named = self
-            .project
-            .as_ref()
-            .and_then(|project| self.names.of(project).get(path).cloned());
-        named.unwrap_or_else(|| title_of_file(path))
+        let project = self.project.as_ref();
+        let named = project.and_then(|project| {
+            let table = table_of(path).filter(|_| project.files.index().is_content(path))?;
+            shown_name(project, table, path)
+        });
+        let before = |editor: &mut Editor| editor.shown_names().get(path).cloned();
+        named
+            .or_else(|| before(self))
+            .unwrap_or_else(|| title_of_file(path))
+    }
+
+    /// The names of the open game's things by path, as it last loaded.
+    pub(crate) fn shown_names(&mut self) -> Arc<HashMap<String, String>> {
+        let project = self.project.as_ref();
+        project
+            .map(|project| self.names.of(project))
+            .unwrap_or_default()
     }
 }
 
-/// A file's name as a title: a content file's without the kind that ends it.
+/// A file's name as a title: a content file's in words, without the kind that ends it.
 pub fn title_of_file(path: &str) -> String {
     let title = file_title(path);
-    table_of(path)
-        .and_then(|table| title.strip_suffix(table)?.strip_suffix('.'))
-        .unwrap_or(title)
-        .to_owned()
+    let stem = table_of(path).and_then(|table| title.strip_suffix(table)?.strip_suffix('.'));
+    stem.map_or_else(|| title.to_owned(), in_words)
+}
+
+pub(crate) fn in_words(name: &str) -> String {
+    let words = name.replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }

@@ -1,10 +1,8 @@
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
 
-use engine::core::work::{Work, WorkKind, WorkStep};
 use serde_json::Value;
 
-use crate::rows;
+use crate::deletion::Deletion;
 use crate::views::area::ResizeDialog;
 use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
 
@@ -14,7 +12,6 @@ pub const CANCEL: &str = "Cancel";
 pub enum ModalDialog {
     NewGame(NewGameDialog),
     Confirm(ConfirmDialog),
-    Delete(DeleteDialog),
     Resize(ResizeDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
@@ -36,8 +33,18 @@ pub enum PickRowThen {
         area: String,
         node: String,
     },
+    /// Moves the files into the group picked, or into a new one of the name typed.
     MoveInto {
         paths: Vec<String>,
+        /// The folder a new group of a typed name is made in.
+        above: String,
+    },
+    /// Has what named the things deleted name the one picked.
+    UseInstead(Deletion),
+    /// Has `thing` name the file picked instead of `missing`.
+    PointTo {
+        thing: String,
+        missing: String,
     },
     /// Moves rows of a scene graph into the folder picked, by its labels.
     MoveNodes {
@@ -57,38 +64,29 @@ impl PickRowThen {
     }
 }
 
+/// The box that asks a new game's name.
 pub struct NewGameDialog {
-    pub source: NewGameSource,
+    /// The game it starts as a copy of: the starter when none.
+    pub copies: Option<PathBuf>,
     pub name: String,
-    pub folder: String,
-    pub folder_touched: bool,
+    pub folder: PathBuf,
+    /// Whether the folder was typed or picked, so that it no longer follows the name.
+    pub folder_chosen: bool,
     pub error: Option<String>,
 }
 
-#[derive(Clone)]
-pub enum NewGameSource {
-    Template(String),
-    Copy {
-        folder: PathBuf,
-        /// How many files the folder holds, once they are counted in the background.
-        files: Arc<OnceLock<usize>>,
-    },
-}
-
-impl NewGameSource {
-    /// A copy of the game at `folder`, its files counted in the background meanwhile.
-    pub fn copy(work: &Work, folder: PathBuf) -> NewGameSource {
-        let files = Arc::new(OnceLock::new());
-        let (counted, from) = (files.clone(), folder.clone());
-        work.thread(&COUNTING, move || {
-            let listed = crate::project::files::list(&from, &|_| {});
-            let _ = counted.set(listed.map_or(0, |listed| listed.len()));
-        });
-        NewGameSource::Copy { folder, files }
+impl NewGameDialog {
+    /// A new game called `name`, made from the starter in `folder`.
+    pub fn starting(name: &str, folder: &Path) -> NewGameDialog {
+        NewGameDialog {
+            copies: None,
+            name: name.to_owned(),
+            folder: folder.to_owned(),
+            folder_chosen: true,
+            error: None,
+        }
     }
 }
-
-static COUNTING: WorkKind = WorkKind::new("Counting the game's files", WorkStep::Loading);
 
 pub struct ConfirmDialog {
     pub title: String,
@@ -125,15 +123,6 @@ impl ConfirmAction {
             ConfirmAction::DeleteScriptNodes { .. } => true,
         }
     }
-}
-
-pub struct DeleteDialog {
-    /// The files and folders picked to delete.
-    pub paths: Vec<String>,
-    /// Every content file and media file that goes with them.
-    pub gone: Vec<String>,
-    pub groups: Vec<rows::DeletedUsages>,
-    pub error: Option<String>,
 }
 
 /// What closing the game goes on to.

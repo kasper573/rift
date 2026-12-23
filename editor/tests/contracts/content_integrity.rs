@@ -2,12 +2,14 @@ use editor::app::Editor;
 use editor::project::{ContentEdit, FileBytes, ProjectFiles};
 use editor::rows;
 use editor::schema::{self, SchemaKind};
+use editor::templates;
 use engine::core::audio::playback::SFX_CLIP;
 use engine::core::babble::BABBLE_LETTERS;
-use engine::core::content::{ContentFile, fields_file};
+use engine::core::content::{ContentFile, default_file, fields_file};
 use engine::core::vfx::VfxDef;
 use engine::field;
 use engine::systems::area::stages::PROP;
+use engine::systems::area::weather::ClimateDef;
 use engine::systems::liquid::stage::LIQUID;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -64,7 +66,7 @@ fn camp() -> Game {
 }
 
 #[test]
-fn an_edit_the_loader_would_refuse_is_refused_and_changes_nothing() {
+fn an_edit_the_loader_would_refuse_is_refused_and_one_that_leaves_a_thing_lacking_is_taken() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let before = files(&mut editor);
@@ -86,12 +88,26 @@ fn an_edit_the_loader_would_refuse_is_refused_and_changes_nothing() {
     edit.write("icons/cap.png", FileBytes::from(cut));
     let refused = editor.try_apply(edit).expect_err("refused");
     assert!(refused.contains("unreadable image"), "{refused}");
+
+    let cap = path("item", "cap");
+    let mut edit = ContentEdit::new("take the cap's look");
+    edit.update_json(&before, &cap, |item| {
+        item.as_object_mut()?.shift_remove("look");
+        Some(())
+    })
+    .expect("the cap is there");
+    editor.try_apply(edit).expect("taken");
+    assert_ne!(files(&mut editor).get(&cap), before.get(&cap));
+    let project = editor.project.as_ref().expect("a project");
+    assert!(project.gaps.iter().any(|gap| gap.file == cap));
 }
 
 #[test]
 fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_rest() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
+    let climate = templates::starters_default(ClimateDef::TABLE).expect("the starter's");
+    let game = camp().file(&default_file(ClimateDef::TABLE), climate.to_vec());
+    let mut editor = support::open(game, &scratch);
     let tables: Vec<String> = editor
         .shapes
         .order
@@ -102,7 +118,7 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
 
     let mut wrong = Vec::new();
     for table in &tables {
-        let made = rows::new_file(&mut editor, "wilds", table)
+        let made = rows::new_file(&mut editor, table, "Wild", None)
             .unwrap_or_else(|refused| panic!("{table}: {refused}"));
 
         let held = files(&mut editor)
@@ -128,7 +144,7 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
         project
             .gaps
             .iter()
-            .any(|gap| gap.file == path(table, &format!("wilds/{table}")))
+            .any(|gap| gap.file.ends_with(&path(table, "wild")))
     };
     assert!(lacking(NpcDef::TABLE), "{:?}", project.gaps);
     let made = editor.read::<NpcDef>(&path(NpcDef::TABLE, "wilds/npc"));

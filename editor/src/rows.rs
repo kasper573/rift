@@ -1,17 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
-use ui::controls;
-use ui::egui;
-use ui::face;
-use ui::panel;
-use ui::theme;
-use ui::words;
 
-use crate::widgets::Badge;
-use engine::core::content::files::NAME_RULE;
+use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    BASED_ON, ContentFile, FolderReader, MODULES, ModuleRule, NOTE_EXTENSION, PartSpec,
-    fields_file, name_of, parent_of, table_of, valid_name,
+    ContentFile, FolderReader, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file,
+    name_of, parent_of, table_of, valid_name,
 };
 use engine::core::script::ListedScriptModule;
 use engine::core::script::Node;
@@ -19,51 +12,20 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptId;
 use engine::core::script::ScriptModule;
 use engine::core::script::{RunnerKind, Vocabulary};
-use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::registry;
 use serde_json::Value;
-use ui::egui::Ui;
 
 use crate::app::Editor;
+use crate::lists::list_of_kind;
 use crate::make;
-use crate::modal::{DeleteDialog, ModalDialog};
-use crate::moves::{self, PathMove, fixed_place, free_path, free_path_among};
-use crate::project::files::{FolderIndex, content_holding, folder_entry};
-use crate::project::{ContentEdit, EditChecker, FileBytes, Project, ProjectFiles};
-use crate::scene_graph;
-use crate::schema::{self, SchemaShapes};
-use crate::tabs::file_title;
-use crate::tabs::shown_path;
-use crate::usages::ContentUsage;
-use crate::views::area::{self as area, placement};
+use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
+use crate::names;
+use crate::project::files::{FolderIndex, folder_entry};
+use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
+use crate::schema;
+use crate::tabs::{file_title, shown_path};
 use crate::views::script::nodes as script_nodes;
-use crate::widgets;
-
-/// What deleted files leave behind: the uses of one kind of a deleted file, and what becomes of
-/// them.
-#[derive(Clone, Debug)]
-pub struct DeletedUsages {
-    /// The type of the deleted files the group's uses name, or `MEDIA`.
-    pub target: String,
-    pub table: String,
-    pub kind: String,
-    pub usages: Vec<ContentUsage>,
-    pub removable: bool,
-    pub whole_modules: bool,
-    pub decision: UsageDecision,
-}
-
-/// The target of uses that name media rather than a content file.
-const MEDIA: &str = "media";
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum UsageDecision {
-    Undecided,
-    Remove,
-    Repoint(String),
-    Unpack,
-}
 
 /// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
 /// `own` that is being renamed. `kind` is what follows a name in the file's name, its type and
@@ -129,41 +91,117 @@ pub(crate) fn free_name(name: &str, taken: &HashSet<String>) -> String {
         .expect("a free name")
 }
 
-/// A file name made from what someone typed: lower case, spaces as underscores, and only what a
-/// name may hold.
+/// A file name made from what someone typed: lower case, and each run of anything else a name can't
+/// hold as one underscore.
 pub(crate) fn name_from(text: &str) -> String {
-    text.trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c == ' ' { '_' } else { c })
-        .filter(|&c| engine::core::content::files::name_char(c))
-        .collect()
+    let mut name = String::new();
+    for c in text.trim().to_lowercase().chars() {
+        if files::name_char(c) {
+            name.push(c);
+        } else if !name.ends_with('_') {
+            name.push('_');
+        }
+    }
+    name.trim_matches('_').to_owned()
 }
 
 /// The path a new content file of `table` named `name` gets in `folder`, numbered when the name is
 /// taken there.
 pub(crate) fn new_path(files: &ProjectFiles, folder: &str, table: &str, name: &str) -> String {
-    let shape = registry()
-        .shape_of(table)
-        .unwrap_or(engine::core::content::FileShape::Json);
-    let wanted = engine::core::content::content_path("", name, table, shape);
-    free_path(files, folder, &wanted, &[])
+    free_path(files, folder, &content_file_path("", name, table), &[])
 }
 
-/// Makes a content file of `table` in `folder`, named after its type and numbered when that is
-/// taken, holding the type's default content, and opens it. Gives its path.
-pub fn new_file(editor: &mut Editor, folder: &str, table: &str) -> Result<String, String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let path = new_path(&project.files, folder, table, table);
-    let mut edit = ContentEdit::new(format!("New {}", shown_path(&path)));
-    make::content_file(&mut edit, project, table, &path)?;
-    editor.try_apply(edit)?;
-    editor.open_row(table, &path);
+fn content_file_path(folder: &str, name: &str, table: &str) -> String {
+    let shape = registry().shape_of(table).unwrap_or(FileShape::Json);
+    content_path(folder, name, table, shape)
+}
+
+/// The folder new things of `table` lie in: the one that holds most of them, and one named after
+/// the kind while there are none.
+pub(crate) fn home_of(index: &FolderIndex, table: &str) -> String {
+    let own = index.paths_of(table).filter(|path| !is_starters(path));
+    fullest_folder(own.map(str::to_owned)).unwrap_or_else(|| table.to_owned())
+}
+
+/// The folder most of `paths` lie in, leaving out those the engine finds where they are.
+pub(crate) fn fullest_folder(paths: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    for path in paths {
+        if fixed_place(&path).is_none() {
+            *held.entry(parent_of(&path).to_owned()).or_default() += 1;
+        }
+    }
+    let most = held.values().copied().max()?;
+    let (folder, _) = held.into_iter().find(|(_, count)| *count == most)?;
+    Some(folder)
+}
+
+/// Whether `path` is one of the few things every game starts with, which lie beside its default
+/// files.
+pub(crate) fn is_starters(path: &str) -> bool {
+    path.strip_prefix(STARTER_DIR)
+        .is_some_and(|inside| inside.starts_with('/'))
+}
+
+/// Whether `folder` holds what every game starts with.
+pub(crate) fn is_starters_folder(folder: &str) -> bool {
+    folder == STARTER_DIR || is_starters(folder)
+}
+
+/// The path a new content file of `table` called `name` gets while nobody types another: nothing
+/// where no file can go by what the name leaves.
+pub(crate) fn place_for(project: &Project, table: &str, name: &str) -> Option<String> {
+    let stem = name_from(name);
+    let folder = home_of(&project.files.index(), table);
+    valid_name(&stem).then(|| new_path(&project.files, &folder, table, &stem))
+}
+
+/// The path of the content file of `table` that `typed` asks for, its type's ending typed or not.
+fn typed_place(project: &Project, table: &str, typed: &str) -> Result<String, String> {
+    let typed = typed.trim();
+    let stem = shown_path(typed);
+    let stem = stem.strip_suffix(&format!(".{table}")).unwrap_or(stem);
+    if !stem.split('/').all(valid_name) {
+        return Err(format!("Each part of a path is {NAME_RULE}"));
+    }
+    let path = content_file_path(parent_of(stem), file_name(stem), table);
+    let index = project.files.index();
+    let taken = index
+        .paths_of(table)
+        .any(|known| known.eq_ignore_ascii_case(&path));
+    if taken {
+        return Err(format!("{} is another thing's already", shown_path(&path)));
+    }
     Ok(path)
 }
 
-/// Makes a content file of `table` beside `file` and writes its path into `file` at `pointer`, as
-/// one step.
+/// Makes a content file of `table` called `name`, at `at` when a path was typed for it and else
+/// where its kind lies. It holds its name and nothing more. Gives its path.
+pub fn new_file(
+    editor: &mut Editor,
+    table: &str,
+    name: &str,
+    at: Option<&str>,
+) -> Result<String, String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let name = name.trim();
+    let path = match at {
+        Some(typed) => typed_place(project, table, typed)?,
+        None => place_for(project, table, name)
+            .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?,
+    };
+    let mut edit = ContentEdit::new(format!("New {name}"));
+    make::content_file(&mut edit, project, table, &path, name)?;
+    editor.try_apply(edit)?;
+    Ok(path)
+}
+
+/// What a thing of `table` is called while its maker hasn't said.
+pub(crate) fn unnamed(table: &str) -> String {
+    names::in_words(list_of_kind(table).map_or(table, |list| list.one))
+}
+
+/// Makes a content file of `table` and writes its path into `file` at `pointer`, as one step.
 pub(crate) fn new_file_into(
     editor: &mut Editor,
     table: &str,
@@ -171,10 +209,10 @@ pub(crate) fn new_file_into(
     pointer: &str,
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let folder = parent_of(content_holding(file).unwrap_or(file)).to_owned();
-    let path = new_path(&project.files, &folder, table, table);
-    let mut edit = ContentEdit::new(format!("New {}", shown_path(&path)));
-    make::content_file(&mut edit, project, table, &path)?;
+    let name = unnamed(table);
+    let path = place_for(project, table, &name).ok_or("no file can go by its kind's name")?;
+    let mut edit = ContentEdit::new(format!("New {name}"));
+    make::content_file(&mut edit, project, table, &path, &name)?;
     edit.update_at::<Option<String>>(project, file, pointer, |target| {
         *target = Some(path.clone())
     })?;
@@ -298,20 +336,94 @@ pub(crate) fn new_note(editor: &mut Editor, folder: &str) -> Result<String, Stri
     Ok(path)
 }
 
-/// Copies the file or bundle at `path` beside it as "name (1)", and opens the copy.
+/// Copies the file or bundle at `path` beside it. A thing's copy goes by its name with the next
+/// free number, and its page opens. Gives where the copy landed.
 pub fn duplicate(editor: &mut Editor, path: &str) -> Result<String, String> {
-    let copies = copy_into(
-        editor,
-        &[path.to_owned()],
-        parent_of(path),
-        format!("Duplicate {}", shown_path(path)),
-    )?;
-    let copy = copies.into_iter().next().ok_or("nothing was copied")?;
-    if let Some(table) = table_of(&copy).filter(|_| content_holding(&copy).is_some()) {
-        let table = table.to_owned();
-        editor.open_row(&table, &copy);
+    let label = format!("Duplicate {}", editor.name_of(path));
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let index = project.files.index();
+    let Some(table) = table_of(path).filter(|_| index.is_content(path)) else {
+        let copies = copy_into(editor, &[path.to_owned()], parent_of(path), label)?;
+        return copies
+            .into_iter()
+            .next()
+            .ok_or_else(|| "nothing was copied".to_owned());
+    };
+    let name = shown_name(project, table, path).map(|name| {
+        let taken: HashSet<String> = index
+            .paths_of(table)
+            .filter_map(|known| shown_name(project, table, known))
+            .map(|name| name.to_lowercase())
+            .collect();
+        next_free(&name, &taken)
+    });
+    let stem = name.as_deref().map(name_from);
+    let stem = stem.filter(|stem| valid_name(stem));
+    let stem = stem.unwrap_or_else(|| name_of(path).to_owned());
+    let copy = new_path(&project.files, parent_of(path), table, &stem);
+    let mut edit = ContentEdit::new(label);
+    write_copy(&mut edit, project, path, &copy)?;
+    if let Some(name) = &name {
+        write_name(&mut edit, project, table, &copy, name);
     }
+    let table = table.to_owned();
+    editor.try_apply(edit)?;
+    editor.open_row(&table, &copy);
     Ok(copy)
+}
+
+/// The name players read of the thing at `path`, a file of `table`, as the files stand now.
+pub(crate) fn shown_name(project: &Project, table: &str, path: &str) -> Option<String> {
+    let name = registry().shown_name(table, &*project.laid_json(path)?)?;
+    Some(name).filter(|name| !name.trim().is_empty())
+}
+
+/// `name` with the next number none of `taken`, names in lower case, has: *Wolf 2* after *Wolf*.
+fn next_free(name: &str, taken: &HashSet<String>) -> String {
+    let base = moves::unnumbered(name, ' ');
+    (2..)
+        .map(|number| format!("{base} {number}"))
+        .find(|candidate| !taken.contains(&candidate.to_lowercase()))
+        .expect("a free name")
+}
+
+/// Has the thing at `path`, a file of `table`, called `name` once `edit` is applied, where its kind
+/// goes by a name players read.
+fn write_name(edit: &mut ContentEdit, project: &Project, table: &str, path: &str, name: &str) {
+    let Some(field) = registry().name_field(table) else {
+        return;
+    };
+    edit.update_json(&project.files, &fields_file(path), |fields| {
+        let named = Value::String(name.to_owned());
+        fields.as_object_mut()?.insert(field.to_owned(), named);
+        Some(())
+    });
+}
+
+/// Writes into `edit` a copy at `copy` of what is at `path`, a file, a bundle or a folder with all
+/// it holds.
+fn write_copy(
+    edit: &mut ContentEdit,
+    project: &Project,
+    path: &str,
+    copy: &str,
+) -> Result<(), String> {
+    let held = if project.files.index().folders.contains(path) {
+        let inside = folder_entry(path);
+        project.files.paths_under(&inside).cloned().collect()
+    } else {
+        project.files.files_of(path)
+    };
+    if let Some(reason) = held.iter().find_map(|file| moves::uncopyable(file)) {
+        return Err(format!("{} can't be copied: {reason}", shown_path(path)));
+    }
+    let step = PathMove::new(path, copy);
+    for file in held {
+        if let (Some(to), Some(bytes)) = (step.moved(&file), project.files.get(&file)) {
+            edit.write(to, bytes.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Copies what is at each path, a file, bundle or folder with all it holds, into `folder`,
@@ -333,23 +445,7 @@ pub fn copy_into(
             ));
         }
         let copy = free_path_among(&project.files, folder, moves::file_name(path), &[], &copies);
-        let held = if project.files.index().folders.contains(path) {
-            project
-                .files
-                .paths_under(&folder_entry(path))
-                .cloned()
-                .collect()
-        } else {
-            project.files.files_of(path)
-        };
-        if let Some(reason) = held.iter().find_map(|file| moves::uncopyable(file)) {
-            return Err(format!("{} can't be copied: {reason}", shown_path(path)));
-        }
-        let files: Vec<(String, FileBytes)> = held
-            .into_iter()
-            .filter_map(|file| Some((file.clone(), project.files.get(&file)?.clone())))
-            .collect();
-        write_moved(&mut edit, &files, path, &copy);
+        write_copy(&mut edit, project, path, &copy)?;
         copies.push(copy);
     }
     editor.try_apply(edit)?;
@@ -431,7 +527,13 @@ pub fn make_fixture(editor: &mut Editor, path: &str) -> Result<(), String> {
     let table = table_of(path).ok_or("no type in its name")?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut edit = ContentEdit::new(format!("Make {}", shown_path(path)));
-    make::content_file(&mut edit, project, table, path)?;
+    make::content_file(
+        &mut edit,
+        project,
+        table,
+        path,
+        &names::in_words(name_of(path)),
+    )?;
     editor.try_apply(edit)?;
     let table = table.to_owned();
     editor.open_row(&table, path);
@@ -451,84 +553,138 @@ fn import_name(source: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-/// Renames the file, bundle or folder at `path` to `name`, keeping its type, and rewrites every
-/// reference to it and to what is inside it. A content file the last step made, untouched since,
-/// is made under the name instead, in that step, so what it takes from its name takes the new one.
+/// Renames what is at `path` to `name`, and has everything that names it, or what is inside it,
+/// follow, as one step. A thing is called `name`, and its file named after that; any other file or
+/// folder has `name` itself for its name. What the last step made is made so named instead, in that
+/// step. Gives where it lands.
 pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, String> {
+    let old = editor.name_of(path);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let to = moves::renamed(path, name);
-    if to == path {
+    let name = name.trim();
+    let table = table_of(path).filter(|_| project.files.index().is_content(path));
+    let to = match table {
+        Some(table) => renamed_thing(project, table, path, name)?,
+        None => renamed_file(project, path, name)?,
+    };
+    let called = table.and_then(|table| shown_name(project, table, path));
+    if to == path && called.is_none_or(|called| called == name) {
         return Ok(to);
     }
-    if let Some(problem) = name_problem(
-        &project.files,
-        parent_of(path),
-        name,
-        name_kind(path),
-        Some(path),
-    ) {
-        return Err(problem);
-    }
-    let (from, renamed, name) = (path.to_owned(), to.clone(), name.to_owned());
-    editor.act_when_settled(format!("Renaming {}", shown_path(path)), move |editor| {
-        rename_settled(editor, &from, &renamed, &name)
+    let (table, step) = (table.map(str::to_owned), PathMove::new(path, to.clone()));
+    let name = name.to_owned();
+    editor.act_when_settled(format!("Renaming {old}"), move |editor| {
+        rename_settled(editor, step, table.as_deref(), (&old, &name))
     })?;
     Ok(to)
 }
 
-fn rename_settled(editor: &mut Editor, path: &str, to: &str, name: &str) -> Result<(), String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let made = format!("New {}", shown_path(path));
-    let history = &project.history;
-    let just_made = project.files.index().is_content(path)
-        && history.applied() == history.steps().len()
-        && history
-            .steps()
-            .last()
-            .is_some_and(|step| step.label == made);
-    let step = PathMove::new(path, to);
-    match table_of(path).filter(|_| just_made) {
-        Some(table) => {
-            let table = table.to_owned();
-            make_as_named(editor, step, &table, &made)
-        }
-        None => moves::apply(
-            editor,
-            &[step],
-            format!("Rename {} to {name}", shown_path(path)),
-        ),
+/// Where the thing at `path`, a file of `table`, lands once it is called `name`: where it is, for
+/// one the engine finds there.
+fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Result<String, String> {
+    if let Some(reason) = fixed_place(path) {
+        return match registry().name_field(table) {
+            Some(_) => Ok(path.to_owned()),
+            None => Err(format!("{} stays: {reason}", shown_path(path))),
+        };
+    }
+    let stem = name_from(name);
+    if !valid_name(&stem) {
+        return Err(format!(
+            "A file can't go by that name: it takes {NAME_RULE}"
+        ));
+    }
+    if stem == name_of(path) {
+        return Ok(path.to_owned());
+    }
+    let file = moves::renamed(file_name(path), &stem);
+    let leaving = [path.to_owned()];
+    Ok(free_path(&project.files, parent_of(path), &file, &leaving))
+}
+
+fn renamed_file(project: &Project, path: &str, name: &str) -> Result<String, String> {
+    if let Some(reason) = fixed_place(path) {
+        return Err(format!("{} stays: {reason}", shown_path(path)));
+    }
+    let (folder, kind) = (parent_of(path), name_kind(path));
+    let as_folder = name_from(name);
+    let name = if project.files.index().folders.contains(path) {
+        &as_folder
+    } else {
+        name
+    };
+    match name_problem(&project.files, folder, name, kind, Some(path)) {
+        Some(problem) => Err(problem),
+        None => Ok(moves::renamed(path, name)),
     }
 }
 
-fn make_as_named(
+fn rename_settled(
     editor: &mut Editor,
     step: PathMove,
-    table: &str,
-    made: &str,
+    table: Option<&str>,
+    (old, name): (&str, &str),
 ) -> Result<(), String> {
     let project = moves::settled(editor)?;
-    let label = format!("New {}", shown_path(&step.to));
-    let mut planned = moves::plan(project, std::slice::from_ref(&step), label)?;
-    let made_beside: Vec<String> = project
-        .history
-        .steps()
-        .last()
-        .into_iter()
-        .flat_map(|made| &made.after)
-        .map(|change| change.file.clone())
-        .filter(|file| *file != step.from && !file.starts_with(&format!("{}/", step.from)))
-        .collect();
-    for file in made_beside {
-        planned.edit.remove(file);
+    let made = table.and_then(|_| making_step(project, &step.from));
+    let made = made.map(|made| (made.to_owned(), made.replace(old, name)));
+    let label = match &made {
+        Some((_, label)) => label.clone(),
+        None => format!("Rename {old} to {name}"),
+    };
+    let moved = step.from != step.to;
+    let steps: &[PathMove] = if moved {
+        std::slice::from_ref(&step)
+    } else {
+        &[]
+    };
+    let mut planned = moves::plan(project, steps, label)?;
+    if let Some(table) = table {
+        if made.is_some() && moved {
+            unidentified(&mut planned.edit, project, &step);
+        }
+        write_name(&mut planned.edit, project, table, &step.to, name);
     }
-    make::content_file(&mut planned.edit, project, table, &step.to)?;
-    editor.try_apply(planned.edit.amending(made))?;
-    moves::follow(editor, &[step]);
+    let edit = match &made {
+        Some((made, _)) => planned.edit.amending(made),
+        None => planned.edit,
+    };
+    editor.try_apply(edit)?;
+    moves::follow(editor, steps);
+    if made.is_none() {
+        editor.tell_undoable(match planned.rewritten {
+            0 => format!("{old} is now called {name}"),
+            1 => format!("{old} is now called {name}, also in the one place that names it"),
+            places => {
+                format!("{old} is now called {name}, also in the {places} places that name it")
+            }
+        });
+    }
     Ok(())
 }
 
-/// Moves what is at each path into `folder`, numbering a name taken there, once the folder's
-/// loads are in.
+/// The label of the last step, when it made the thing at `path` and nothing was done since.
+fn making_step<'p>(project: &'p Project, path: &str) -> Option<&'p str> {
+    let history = &project.history;
+    let last = history.steps().last()?;
+    let file = fields_file(path);
+    let made = last.after.iter().any(|after| after.file == file)
+        && !last
+            .before
+            .iter()
+            .any(|before| before.file == file && before.bytes.is_some())
+        && last.after.iter().all(|after| after.bytes().is_some());
+    (made && history.applied() == history.steps().len()).then_some(last.label.as_str())
+}
+
+/// Writes the thing `step` moves as its file stood, for one no save can know by where it was yet.
+fn unidentified(edit: &mut ContentEdit, project: &Project, step: &PathMove) {
+    if let Some(bytes) = project.files.get(&fields_file(&step.from)) {
+        edit.write(fields_file(&step.to), bytes.clone());
+    }
+}
+
+/// Moves what is at each path into the group `folder`, a new one where there is none, numbering a
+/// name taken there, once the folder's loads are in.
 pub fn move_into(editor: &mut Editor, paths: &[String], folder: &str) -> Result<(), String> {
     let (paths, folder) = (paths.to_vec(), folder.to_owned());
     editor.act_when_settled("Moving files", move |editor| {
@@ -565,163 +721,10 @@ fn move_into_settled(editor: &mut Editor, paths: &[String], folder: &str) -> Res
         folder
     };
     let label = match steps.as_slice() {
-        [one] => format!("Move {} into {into}", one.from),
+        [one] => format!("Move {} into {into}", shown_path(file_name(&one.from))),
         many => format!("Move {} files into {into}", many.len()),
     };
     moves::apply(editor, &steps, label)
-}
-
-/// The files `files` were kept in, written to where they land when what they make up moves from
-/// `from` to `to`.
-fn write_moved(edit: &mut ContentEdit, files: &[(String, FileBytes)], from: &str, to: &str) {
-    let step = PathMove::new(from, to);
-    for (file, bytes) in files {
-        edit.write(
-            step.moved(file).unwrap_or_else(|| file.clone()),
-            bytes.clone(),
-        );
-    }
-}
-
-/// Asks what becomes of every use of the files at `paths`, and of everything inside the folders
-/// among them, before deleting them.
-pub fn delete_dialog(editor: &mut Editor, paths: Vec<String>) {
-    let paths: Vec<String> = paths
-        .into_iter()
-        .filter(|path| match fixed_place(path) {
-            Some(reason) => {
-                editor
-                    .output
-                    .say("editor", format!("{} stays: {reason}", shown_path(path)));
-                false
-            }
-            None => true,
-        })
-        .collect();
-    if paths.is_empty() {
-        editor.warn("Fixtures stay where the engine finds them");
-        return;
-    }
-    editor.when_settled("Finding what uses it", move |editor| {
-        delete_dialog_settled(editor, paths);
-    });
-}
-
-fn delete_dialog_settled(editor: &mut Editor, paths: Vec<String>) {
-    let Ok(project) = moves::settled(editor) else {
-        return;
-    };
-    let index = project.files.index();
-    let gone = gone_with(&index, &paths);
-    let own: Vec<String> = gone
-        .iter()
-        .flat_map(|path| project.files.files_of(path))
-        .collect();
-    let mut groups: Vec<DeletedUsages> = Vec::new();
-    for path in &gone {
-        let target = target_of(project, path).to_owned();
-        let usages = match target.as_str() {
-            MEDIA => project.usages.of_media(path),
-            _ => project.usages.of_content(path),
-        };
-        for usage in usages {
-            if own.contains(&usage.file) || bases(usage) {
-                continue;
-            }
-            let UsageKind {
-                table: other_table,
-                kind,
-                entry,
-            } = kind_of(project, &usage.file, &usage.pointer);
-            let removable = entry.is_some();
-            let same_group = |group: &&mut DeletedUsages| {
-                group.target == target
-                    && group.table == other_table
-                    && group.removable == removable
-                    && if removable {
-                        group.kind == kind
-                    } else {
-                        group.usages.iter().any(|known| known.file == usage.file)
-                    }
-            };
-            match groups.iter_mut().find(same_group) {
-                Some(group) => group.usages.push(usage.clone()),
-                None => groups.push(DeletedUsages {
-                    target: target.clone(),
-                    table: other_table,
-                    kind,
-                    usages: vec![usage.clone()],
-                    removable,
-                    whole_modules: entry == Some(Entry::Module),
-                    decision: if removable {
-                        UsageDecision::Remove
-                    } else {
-                        UsageDecision::Repoint(String::new())
-                    },
-                }),
-            }
-        }
-    }
-    editor.dialogs.push(ModalDialog::Delete(DeleteDialog {
-        paths,
-        gone,
-        groups,
-        error: None,
-    }));
-}
-
-/// Whether `usage` is a file naming the one it is based on, which holds all it took from that one
-/// itself once it goes.
-fn bases(usage: &ContentUsage) -> bool {
-    usage.pointer.strip_prefix('/') == Some(BASED_ON)
-}
-
-/// Every file that goes when `paths` do: each one itself, and what the folders among them hold.
-fn gone_with(index: &FolderIndex, paths: &[String]) -> Vec<String> {
-    let mut gone = Vec::new();
-    for path in paths {
-        if index.folders.contains(path) {
-            let inside = format!("{path}/");
-            gone.extend(
-                index
-                    .content
-                    .values()
-                    .flatten()
-                    .chain(&index.media)
-                    .chain(&index.notes)
-                    .filter(|file| file.starts_with(&inside))
-                    .cloned(),
-            );
-        } else {
-            gone.push(path.clone());
-        }
-    }
-    gone.sort();
-    gone.dedup();
-    gone
-}
-
-/// What deleting `paths` is called: one file by its name, or how many files go.
-pub(crate) fn delete_title(dialog: &DeleteDialog) -> String {
-    match dialog.paths.as_slice() {
-        [one] if dialog.gone.len() == 1 && dialog.gone[0] == *one => {
-            format!("Delete {}", file_title(one))
-        }
-        [one] if dialog.gone.is_empty() => {
-            format!("Delete empty folder {}", moves::file_name(one))
-        }
-        [one] => format!(
-            "Delete folder {} and its {} file{}",
-            moves::file_name(one),
-            dialog.gone.len(),
-            words::plural(dialog.gone.len())
-        ),
-        _ => format!(
-            "Delete {} file{}",
-            dialog.gone.len(),
-            words::plural(dialog.gone.len())
-        ),
-    }
 }
 
 pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
@@ -756,640 +759,14 @@ pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Entry {
-    List,
-    Module,
-}
-
-struct UsageKind {
-    table: String,
-    kind: String,
-    entry: Option<Entry>,
-}
-
-fn kind_of(project: &Project, file: &str, pointer: &str) -> UsageKind {
-    let table = content_holding(file)
-        .and_then(table_of)
-        .unwrap_or("game")
-        .to_owned();
-    let kind = field_of(project, file, pointer);
-    let segments: Vec<&str> = pointer.split('/').skip(1).collect();
-    let slot = (!is_beside(file) && !segments.contains(&"nodes"))
-        .then(|| list_slot(pointer))
-        .flatten();
-    let entry = match slot {
-        None => None,
-        Some(_) if is_scene(file) => Some(Entry::Module),
-        Some((parent, index)) if parent.ends_with("/modules") => {
-            let any_number = project
-                .files
-                .json(file)
-                .and_then(|row| row.pointer(&parent)?.get(index).cloned())
-                .and_then(|module| registry().module_rule(&table, &module))
-                == Some(ModuleRule::AnyNumber);
-            any_number.then_some(Entry::Module)
-        }
-        Some(_) => Some(Entry::List),
-    };
-    UsageKind { table, kind, entry }
-}
-
-fn list_slot(pointer: &str) -> Option<(String, usize)> {
-    let segments: Vec<&str> = pointer.split('/').skip(1).collect();
-    let at = segments
-        .iter()
-        .rposition(|segment| segment.parse::<usize>().is_ok())?;
-    let parent = if at == 0 {
-        String::new()
-    } else {
-        format!("/{}", segments[..at].join("/"))
-    };
-    Some((parent, segments[at].parse().ok()?))
-}
-
-fn usage_detail(project: &Project, file: &str, pointer: &str) -> String {
-    let (Some(row), Some(table)) = (
-        project.files.json(file),
-        content_holding(file).and_then(table_of),
-    ) else {
-        return String::new();
-    };
-    let row = registry().own_fields(table, (*row).clone());
-    let parent = pointer
-        .rsplit_once('/')
-        .map(|(parent, _)| parent)
-        .unwrap_or("");
-    let Some(at) = row.pointer(parent) else {
-        return String::new();
-    };
-    let Some(entry) = at.as_object() else {
-        return String::new();
-    };
-    let root = project.shapes.shape_of(table);
-    let shape = schema::at_pointer(root, root, &row, parent).unwrap_or(&Value::Null);
-    let mut parts: Vec<String> = Vec::new();
-    let tag = schema::tag_of(shape).map(|(field, _)| field);
-    for (name, value) in entry {
-        if format!("{parent}/{name}") == pointer || tag.as_ref() == Some(name) {
-            continue;
-        }
-        let text = match value {
-            Value::Number(number) => {
-                let number = number.as_f64().unwrap_or(0.0);
-                schema::number_shorthand(root, schema::property(shape, name), number)
-                    .unwrap_or_else(|| format!("{name} {number}"))
-            }
-            Value::String(text) => format!("{name} {text}"),
-            Value::Bool(true) => name.clone(),
-            _ => continue,
-        };
-        parts.push(text);
-    }
-    parts.extend(
-        schema::blank_meaning(shape, at)
-            .into_iter()
-            .map(str::to_owned),
-    );
-    parts.join(" · ")
-}
-
 /// Whether `file` is a scene graph, whose nodes nest in folders' children.
-fn is_scene(file: &str) -> bool {
+pub(crate) fn is_scene(file: &str) -> bool {
     moves::file_name(file) == SCENE_FILE
 }
 
 /// Whether `file` is a part of a bundle that names content in a format of its own, not JSON.
-fn is_beside(file: &str) -> bool {
+pub(crate) fn is_beside(file: &str) -> bool {
     !file.ends_with(".json")
-}
-
-/// What the uses of `path` name: its type when it is a content file, or `MEDIA`.
-fn target_of<'p>(project: &Project, path: &'p str) -> &'p str {
-    table_of(path)
-        .filter(|_| project.files.index().is_content(path))
-        .unwrap_or(MEDIA)
-}
-
-pub(crate) fn delete_body(editor: &mut Editor, ui: &mut Ui, dialog: &mut DeleteDialog) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let index = project.files.index();
-    let total: usize = dialog.groups.iter().map(|group| group.usages.len()).sum();
-    let rows: usize = {
-        let mut files: Vec<&String> = dialog
-            .groups
-            .iter()
-            .flat_map(|group| group.usages.iter().map(|usage| &usage.file))
-            .collect();
-        files.sort();
-        files.dedup();
-        files.len()
-    };
-    if dialog.groups.is_empty() {
-        ui.label(theme::muted("Nothing names it."));
-    } else {
-        let used = format!(
-            "Used in {total} place{} in {rows} file{}. Nothing is deleted until every group has an answer.",
-            words::plural(total),
-            words::plural(rows)
-        );
-        ui.label(theme::muted(used));
-    }
-    let candidates = |target: &str| -> Vec<String> {
-        let all: Vec<&String> = match target {
-            MEDIA => index.media.iter().collect(),
-            table => index.content.get(table).into_iter().flatten().collect(),
-        };
-        all.into_iter()
-            .filter(|path| !dialog.gone.contains(path))
-            .cloned()
-            .collect()
-    };
-    let details: Vec<Vec<(String, String)>> = dialog
-        .groups
-        .iter()
-        .map(|group| {
-            let mut lines: Vec<(String, String, usize)> = Vec::new();
-            for usage in &group.usages {
-                let row = content_holding(&usage.file)
-                    .unwrap_or(&usage.file)
-                    .to_owned();
-                let mut detail = usage_detail(project, &usage.file, &usage.pointer);
-                let line = if !group.removable {
-                    let field = field_of(project, &usage.file, &usage.pointer);
-                    detail = if detail.is_empty() {
-                        field
-                    } else {
-                        format!("{field}  {detail}")
-                    };
-                    (String::new(), detail)
-                } else {
-                    (row, detail)
-                };
-                match lines
-                    .iter_mut()
-                    .find(|(r, d, _)| *r == line.0 && *d == line.1)
-                {
-                    Some((_, _, n)) => *n += 1,
-                    None => lines.push((line.0, line.1, 1)),
-                }
-            }
-            lines
-                .into_iter()
-                .map(|(row, detail, n)| {
-                    if n > 1 {
-                        (
-                            row,
-                            if detail.is_empty() {
-                                format!("× {n}")
-                            } else {
-                                format!("{detail} × {n}")
-                            },
-                        )
-                    } else {
-                        (row, detail)
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical()
-        .max_height(440.0)
-        .show(ui, |ui| {
-            for (index, group) in dialog.groups.iter_mut().enumerate() {
-                let title = group_title(project, group);
-                panel::tile_across(ui, false, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let candidates = candidates(&group.target);
-                            decision_picker(ui, project.shapes, index, group, &candidates);
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    if group.kind.is_empty() {
-                                        widgets::table_mark(ui, &group.table);
-                                    } else {
-                                        widgets::badge(
-                                            ui,
-                                            Badge::of_tag(&group.kind, Some(&group.table)),
-                                        );
-                                    }
-                                    ui.add(egui::Label::new(theme::strong(&title)).truncate());
-                                },
-                            );
-                        });
-                    });
-                    ui.add_space(2.0);
-                    usage_lines(ui, index, &details[index]);
-                });
-                ui.add_space(4.0);
-            }
-        });
-    let files_removed = dialog.gone.len();
-    ui.add_space(4.0);
-    let summary = if dialog.groups.is_empty() {
-        format!(
-            "{files_removed} deleted file{}, one undo step.",
-            words::plural(files_removed)
-        )
-    } else {
-        format!(
-            "{total} edit{} in {rows} file{} and {files_removed} deleted file{}, one undo step.",
-            words::plural(total),
-            words::plural(rows),
-            words::plural(files_removed)
-        )
-    };
-    ui.label(theme::muted(summary).size(12.5));
-    if let Some(error) = &dialog.error {
-        ui.colored_label(theme::DANGER, error);
-    }
-}
-
-fn group_title(project: &Project, group: &DeletedUsages) -> String {
-    let mut files: Vec<&String> = group.usages.iter().map(|usage| &usage.file).collect();
-    files.sort();
-    files.dedup();
-    let mut kinds: Vec<String> = group
-        .usages
-        .iter()
-        .map(|usage| field_of(project, &usage.file, &usage.pointer))
-        .collect();
-    kinds.sort();
-    kinds.dedup();
-    if files.len() != 1 {
-        return format!(
-            "{} · {} {}s",
-            group.kind.replace('_', " "),
-            files.len(),
-            group.table
-        );
-    }
-    let row = content_holding(files[0])
-        .map(|path| file_title(path).to_owned())
-        .unwrap_or_else(|| files[0].clone());
-    match kinds.as_slice() {
-        [kind] if !kind.is_empty() && *kind != group.table => {
-            format!("{row} · {}", kind.replace('_', " "))
-        }
-        _ => row,
-    }
-}
-
-fn decision_picker(
-    ui: &mut Ui,
-    shapes: &SchemaShapes,
-    index: usize,
-    group: &mut DeletedUsages,
-    candidates: &[String],
-) {
-    let table = group.target.as_str();
-    let mut repoint = matches!(group.decision, UsageDecision::Repoint(_)) || !group.removable;
-    if group.removable {
-        let remove_label = if group.whole_modules {
-            format!("Remove the {} modules", group.kind.replace('_', " "))
-        } else {
-            format!("Remove {}", usage_phrase(shapes, &group.table, &group.kind))
-        };
-        let unpackable = table == BlueprintDef::TABLE && group.whole_modules;
-        let label = match group.decision {
-            UsageDecision::Repoint(_) => "Replace with…".to_owned(),
-            UsageDecision::Unpack => "Unpack into its parts".to_owned(),
-            _ => remove_label.clone(),
-        };
-        controls::combo(("decision", index))
-            .selected_text(face::mono(label).size(13.0))
-            .show_ui(ui, |ui| {
-                if unpackable
-                    && ui
-                        .selectable_label(
-                            group.decision == UsageDecision::Unpack,
-                            "Unpack into its parts",
-                        )
-                        .on_hover_text(
-                            "Each placement becomes its parts, placed, and looks exactly the same",
-                        )
-                        .clicked()
-                {
-                    group.decision = UsageDecision::Unpack;
-                    repoint = false;
-                }
-                if ui
-                    .selectable_label(
-                        matches!(group.decision, UsageDecision::Remove),
-                        &remove_label,
-                    )
-                    .clicked()
-                {
-                    group.decision = UsageDecision::Remove;
-                    repoint = false;
-                }
-                if ui.selectable_label(repoint, "Replace with…").clicked() && !repoint {
-                    group.decision = UsageDecision::Repoint(String::new());
-                    repoint = true;
-                }
-            });
-    }
-    if !repoint {
-        return;
-    }
-    let mut picked = match &group.decision {
-        UsageDecision::Repoint(key) => key.clone(),
-        _ => String::new(),
-    };
-    let selected = if picked.is_empty() {
-        theme::muted("pick a replacement…").size(13.0)
-    } else {
-        theme::code(file_title(&picked).to_owned()).size(13.0)
-    };
-    ui.allocate_ui_with_layout(
-        egui::vec2(170.0, ui.spacing().interact_size.y),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            controls::combo(("repoint", index))
-                .width(160.0)
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    for candidate in candidates {
-                        if ui
-                            .selectable_label(picked == *candidate, face::mono(candidate))
-                            .on_hover_text(candidate.as_str())
-                            .clicked()
-                        {
-                            picked = candidate.clone();
-                        }
-                    }
-                });
-        },
-    );
-    if !picked.is_empty() && group.decision != UsageDecision::Repoint(picked.clone()) {
-        group.decision = UsageDecision::Repoint(picked);
-    }
-    ui.label(theme::muted("Replace with").size(12.5));
-}
-
-fn usage_lines(ui: &mut Ui, index: usize, lines: &[(String, String)]) {
-    egui::Grid::new(("usages", index))
-        .num_columns(2)
-        .spacing([14.0, 2.0])
-        .show(ui, |ui| {
-            for (row, detail) in lines {
-                if row.is_empty() {
-                    ui.label(face::mono(detail).size(12.5).color(theme::TEXT));
-                    ui.label("");
-                } else {
-                    ui.label(face::mono(row).size(12.5).color(theme::TEXT));
-                    ui.label(theme::muted(detail).monospace().size(12.5));
-                }
-                ui.end_row();
-            }
-        });
-}
-
-fn usage_phrase(shapes: &SchemaShapes, table: &str, field: &str) -> String {
-    shapes
-        .tables
-        .get(table)
-        .and_then(|table| schema::usage(schema::property(&table.shape, field)))
-        .unwrap_or("the entries")
-        .to_owned()
-}
-
-/// Deletes what `dialog` picked as it decided, once the game is found to load after it, the editor
-/// waiting meanwhile after whatever else it waits on; the dialog comes back saying why when it
-/// can't.
-pub fn delete(editor: &mut Editor, dialog: DeleteDialog) {
-    editor.when_idle("Deleting", move |editor| delete_now(editor, dialog));
-}
-
-fn delete_now(editor: &mut Editor, mut dialog: DeleteDialog) {
-    let (label, edit, checker) = match plan_deletion(editor, &dialog) {
-        Ok(planned) => planned,
-        Err(error) => {
-            dialog.error = Some(error);
-            editor.dialogs.push(ModalDialog::Delete(dialog));
-            return;
-        }
-    };
-    editor.run_busy(
-        format!("Checking the game after: {label}"),
-        move |_| checker.check(&edit).map(|()| edit),
-        move |editor, checked| {
-            let applied = checked
-                .map_err(|refusal| format!("{}: {}", refusal.place(), refusal.sentence()))
-                .and_then(|edit| editor.try_apply(edit));
-            if let Err(error) = applied {
-                dialog.error = Some(error);
-                editor.dialogs.push(ModalDialog::Delete(dialog));
-                return;
-            }
-            for path in &dialog.gone {
-                editor.close_pages_of(path);
-            }
-            let deleted = |key: &String| {
-                dialog.gone.contains(key)
-                    || dialog
-                        .paths
-                        .iter()
-                        .any(|path| key.starts_with(&format!("{path}/")))
-            };
-            editor.selection.keys.retain(|key| !deleted(key));
-            editor.tell_undoable(label.replacen("Delete", "Deleted", 1));
-        },
-    );
-}
-
-/// The step that deletes what `dialog` picked as it decided, its label, and what checks the game
-/// loads after it.
-fn plan_deletion(
-    editor: &Editor,
-    dialog: &DeleteDialog,
-) -> Result<(String, ContentEdit, EditChecker), String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    if let Some(group) = dialog
-        .groups
-        .iter()
-        .find(|group| group.decision == UsageDecision::Undecided)
-    {
-        return Err(format!("decide what happens to {}", group.kind));
-    }
-    let label = delete_title(dialog);
-    let mut edit = ContentEdit::new(label.clone());
-    let mut by_file: BTreeMap<String, Vec<(&ContentUsage, &DeletedUsages)>> = Default::default();
-    for group in &dialog.groups {
-        for usage in &group.usages {
-            by_file
-                .entry(usage.file.clone())
-                .or_default()
-                .push((usage, group));
-        }
-    }
-    let mut renames: BTreeMap<String, String> = BTreeMap::new();
-    let mut repointed: Vec<&str> = Vec::new();
-    for (file, entries) in by_file {
-        let mut taken: Vec<TakenSlot> = Vec::new();
-        let mut taken_from: Vec<&ContentUsage> = Vec::new();
-        for (usage, group) in entries {
-            match &group.decision {
-                UsageDecision::Repoint(to) => {
-                    renames.extend(
-                        dialog
-                            .gone
-                            .iter()
-                            .filter(|gone| target_of(project, gone) == group.target)
-                            .map(|gone| (gone.clone(), to.clone())),
-                    );
-                    repointed.push(&usage.file);
-                }
-                UsageDecision::Remove => {
-                    taken.extend(TakenSlot::of(&usage.pointer, false));
-                    taken_from.push(usage);
-                }
-                UsageDecision::Unpack => {
-                    taken.extend(TakenSlot::of(
-                        &scene_graph::node_pointer(&usage.pointer),
-                        true,
-                    ));
-                    taken_from.push(usage);
-                }
-                UsageDecision::Undecided => {}
-            }
-        }
-        if taken.is_empty() {
-            continue;
-        }
-        let Some(mut value) = project.files.json_owned(&file) else {
-            continue;
-        };
-        let still_named = |usage: &&ContentUsage| {
-            usage
-                .named_in(&value)
-                .is_some_and(|named| dialog.gone.contains(&named))
-        };
-        if !taken_from.iter().all(still_named) {
-            return Err(format!(
-                "{} changed since what it names was read; delete again once the folder loads",
-                shown_path(&file)
-            ));
-        }
-        taken.sort_by(|a, b| b.steps.cmp(&a.steps).then(a.unpack.cmp(&b.unpack)));
-        taken.dedup_by(|later, first| later.steps == first.steps);
-        for slot in taken {
-            if slot.unpack {
-                unpack_entry(project, &file, &mut value, &slot.parent, slot.index);
-            } else {
-                remove_entry(&mut value, &slot.parent, slot.index);
-            }
-        }
-        edit.write_json(file, &value);
-    }
-    moves::rewrite_renamed(project, &mut edit, repointed, &renames)?;
-    stand_alone(project, &mut edit, &dialog.gone);
-    for path in &dialog.paths {
-        let inside = folder_entry(path);
-        let entries: Vec<String> = if project.files.index().folders.contains(path) {
-            project.files.paths_under(&inside).cloned().collect()
-        } else {
-            project.files.files_of(path)
-        };
-        for entry in entries {
-            edit.remove(entry);
-        }
-        moves::keep_folder(&project.files, &mut edit, parent_of(path));
-    }
-    Ok((label, edit, project.checker()))
-}
-
-/// Has every file based on one of `gone` that stays state itself all it took from it.
-fn stand_alone(project: &Project, edit: &mut ContentEdit, gone: &[String]) {
-    let reader = project.reader_after(edit);
-    let followers = gone.iter().flat_map(|base| {
-        table_of(base)
-            .and_then(|table| reader.scope().files_named(table))
-            .into_iter()
-            .flat_map(move |names| names.based_on(base))
-    });
-    for path in followers.filter(|path| !gone.iter().any(|gone| gone == path)) {
-        if let Some(alone) = reader.alone(path) {
-            edit.write(fields_file(path), FileBytes::from(alone));
-        }
-    }
-}
-
-/// Puts in place of the placement at entry `index` of the list at `parent` of the scene file
-/// `file` the nodes it places, as nodes of that scene.
-fn unpack_entry(project: &Project, file: &str, value: &mut Value, parent: &str, index: usize) {
-    let Some(bundle) = file.strip_suffix(&format!("/{SCENE_FILE}")) else {
-        return;
-    };
-    let node = format!("{parent}/{index}");
-    let reader = project.reader();
-    let unpacked = area::nodes::bundle_in(project, bundle).and_then(|read| {
-        let placement = area::nodes::placement_of(area::nodes::node(read.nodes(), &node)?)?;
-        let place = placement::AreaPlacement::of(project, &node, placement)?;
-        let nodes = placement::unpacked(&reader, &place)?;
-        area::nodes::CopiedNodes::of(&reader, &nodes)
-    });
-    let Some(parts) = unpacked.and_then(|copied| copied.into_json().as_array().cloned()) else {
-        return;
-    };
-    let Some(list) = value.pointer_mut(parent).and_then(Value::as_array_mut) else {
-        return;
-    };
-    if index >= list.len() {
-        return;
-    }
-    list.remove(index);
-    for (offset, part) in parts.into_iter().enumerate() {
-        list.insert(index + offset, part);
-    }
-}
-
-fn remove_entry(value: &mut Value, parent: &str, index: usize) {
-    if let Some(list) = value.pointer_mut(parent).and_then(Value::as_array_mut)
-        && index < list.len()
-    {
-        list.remove(index);
-    }
-}
-
-/// A list entry a delete takes out of a file: removed, or unpacked when it places a blueprint.
-struct TakenSlot {
-    parent: String,
-    index: usize,
-    unpack: bool,
-    steps: Vec<PointerStep>,
-}
-
-impl TakenSlot {
-    fn of(pointer: &str, unpack: bool) -> Option<TakenSlot> {
-        let (parent, index) = list_slot(pointer)?;
-        let steps = format!("{parent}/{index}")
-            .split('/')
-            .skip(1)
-            .map(|step| match step.parse() {
-                Ok(index) => PointerStep::Index(index),
-                Err(_) => PointerStep::Key(step.to_owned()),
-            })
-            .collect();
-        Some(TakenSlot {
-            parent,
-            index,
-            unpack,
-            steps,
-        })
-    }
-}
-
-/// A step of a JSON pointer, its list indices ordered as numbers, so that taking entries out in
-/// descending order never shifts one still to be taken.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum PointerStep {
-    Key(String),
-    Index(usize),
 }
 
 /// The events the scripts among `modules`, a row's modules as its file lists them, answer.

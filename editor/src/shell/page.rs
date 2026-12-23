@@ -15,16 +15,19 @@ use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Align, Layout, Ui};
-use ui::glyph::Mark;
-use ui::{chip, controls, face, panel, theme, words};
+use ui::glyph::{self, Mark};
+use ui::{chip, controls, face, ink, panel, theme, words};
 
 use super::{empty_page, help, interface, play_log, preferences, problems, region};
 use crate::app::Editor;
+use crate::findings;
 use crate::icons::IconTone;
 use crate::lists;
+use crate::naming;
 use crate::row_form;
+use crate::shown;
 use crate::tabs::{EditorPage, page_in_front};
-use crate::thing_menu::{self, MenuOn, ThingMenu};
+use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::views::{
     area, character, class, item, model, model_part, model_preset, npc, prop, recipe_book, script,
     skeleton, spreadsheet, stance, vfx,
@@ -32,6 +35,9 @@ use crate::views::{
 use crate::widgets::VIEW_PADDING;
 
 const HEADER: f32 = 44.0;
+/// The header with a second row, which says what a new thing is as yet.
+const NAMED_HEADER: f32 = 70.0;
+const NEEDS: f32 = 30.0;
 const FOOT: f32 = 26.0;
 /// How often what is being worked on is told anew.
 const RETOLD: Duration = Duration::from_millis(100);
@@ -47,6 +53,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     }
     editor.form.landing.end_with(ui.ctx());
     header(editor, ui, &page);
+    needs(editor, ui, &page);
     if speaks_at_foot(&page) {
         let shown = egui::Panel::bottom("page foot")
             .exact_size(FOOT)
@@ -65,9 +72,68 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
                 .show(ui, |ui| body(editor, ui, &page));
         }
     });
+    if takes_keys(&page) {
+        keys(editor, ui, &page);
+    }
+}
+
+/// Whether the keys that act on a thing act on the one the page is about: not where the page has
+/// parts of its own to mark, which they act on.
+fn takes_keys(page: &EditorPage) -> bool {
+    match page {
+        EditorPage::Area { .. }
+        | EditorPage::Blueprint { .. }
+        | EditorPage::Script(_)
+        | EditorPage::New { .. } => false,
+        EditorPage::Row { table, .. } => table != ClassDef::TABLE,
+        page => page.file().is_some(),
+    }
+}
+
+/// Acts on the thing of the page by the keys nothing else took.
+fn keys(editor: &mut Editor, ui: &Ui, page: &EditorPage) {
+    if ui.ctx().text_edit_focused() || !editor.dialogs.is_empty() || editor.naming.is_some() {
+        return;
+    }
+    let pressed = ThingAction::ON_PAGE.into_iter().find(|action| {
+        let key = action.key();
+        key.is_some_and(|key| ui.input_mut(|i| key.consume(i)))
+    });
+    if let Some((action, file)) = pressed.zip(page.file()) {
+        thing_menu::act(editor, &file, action);
+    }
+}
+
+/// What the page's thing lacks before the game can start, while it lacks something.
+fn needs(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    let needs = match page {
+        EditorPage::New { .. } => naming::needs(editor),
+        page => page
+            .row()
+            .and_then(|(_, path)| findings::needs(editor, &path)),
+    };
+    let Some(needs) = needs else {
+        return;
+    };
+    let shown = egui::Panel::top("page needs")
+        .exact_size(NEEDS)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                glyph::show(ui, Mark::Warning, 16.0, ink::RUBRIC);
+                ui.add(egui::Label::new(face::body(&needs)).truncate());
+            });
+        });
+    panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
+    shown::needs(ui.ctx(), needs);
 }
 
 fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    if naming::is_on(editor, page) {
+        named_header(editor, ui, page);
+        return;
+    }
     let title = editor.page_title(page);
     let file = page.file().filter(|_| !page.is_default());
     let shown = egui::Panel::top("page header")
@@ -100,6 +166,35 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
 }
 
+/// The header while the thing's name is typed in it.
+fn named_header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    let new = matches!(page, EditorPage::New { .. });
+    let height = if new { NAMED_HEADER } else { HEADER };
+    let shown = egui::Panel::top("page header")
+        .exact_size(height)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)))
+        .show(ui, |ui| {
+            ui.add_space((HEADER - controls::CONTROL_HEIGHT) / 2.0);
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+                page.icon().paint(ui.painter(), rect, IconTone::Normal);
+                naming::boxes(editor, ui);
+                if !new {
+                    naming::beneath(editor, ui);
+                }
+            });
+            if new {
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0 + ui.spacing().item_spacing.x);
+                    naming::beneath(editor, ui);
+                });
+            }
+        });
+    panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
+}
+
 fn kind_of(editor: &Editor, ui: &mut Ui, file: &str) {
     let Some(project) = &editor.project else {
         return;
@@ -126,9 +221,10 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
     } else {
         project.usages.of_media(file).len()
     };
+    let keyed = page_in_front(editor).is_some_and(|page| takes_keys(&page));
     let more = controls::tool(ui, Mark::More, "What can be done to it", true);
     let mut picked = None;
-    egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page));
+    egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
     let used = controls::button(ui, format!("Used by {}", words::thousands(uses)));
     egui::Popup::from_toggle_button_response(&used)
         .width(USES_WIDTH)
@@ -253,6 +349,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
         }
         EditorPage::Row { table, key } => row(editor, ui, table, key),
         other => padded(ui, |ui| match other {
+            EditorPage::New { table } => naming::unmade(editor, ui, table),
             EditorPage::Rows { table, keys } => row_form::show_rows_tab(editor, ui, table, keys),
             EditorPage::Game => row_form::settings::show_game(editor, ui),
             EditorPage::Interface => interface::show(editor, ui),

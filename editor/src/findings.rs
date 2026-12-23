@@ -1,0 +1,645 @@
+//! What is wrong with the game, thing by thing, in a designer's words: one sentence a thing, told
+//! from what the loader finds, and what would mend it where one thing would.
+
+use std::collections::BTreeMap;
+
+use engine::core::content::files::default_file;
+use engine::core::content::needed::DEFAULT;
+use engine::core::content::report::{BASED, INVALID_JSON, SAME_IDENTITY};
+use engine::core::content::{
+    AssetKind, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, SETTINGS, SETTINGS_FILE,
+    SchemaMark, Weight, fields_file, name_of, table_of,
+};
+use engine::systems::registry;
+use serde_json::Value;
+use ui::words;
+
+use crate::app::Editor;
+use crate::lists::list_of_kind;
+use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
+use crate::moves;
+use crate::names::title_of_file;
+use crate::project::files::content_holding;
+use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
+use crate::rows::shown_name;
+use crate::schema;
+use crate::tabs::EditorPage;
+use crate::templates;
+use crate::views::area::problems::{self, Problem};
+
+/// What is wrong with one thing.
+#[derive(Clone, Debug)]
+pub struct Finding {
+    /// The content file it is about, or another file of the game.
+    pub thing: String,
+    pub name: String,
+    /// The fields it is about, in words.
+    pub fields: Vec<String>,
+    /// What is wrong, to follow the name: *needs a category and a look*.
+    pub said: String,
+    pub mend: Option<Mend>,
+    first: Problem,
+}
+
+/// The one thing that would put a finding right.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mend {
+    /// Writes the file as it last read.
+    PutBack { file: String },
+    /// Has the thing name another file instead of the one that isn't there.
+    PointTo { thing: String, missing: String },
+    /// Has everything that names a file moved outside the editor name it where it is.
+    PointThere,
+    /// Writes what a kind's default file lacks as the starter's states it.
+    TakeStarters { table: String },
+    /// Moves the thing of an area where it would be fine.
+    MoveThere(Problem),
+}
+
+impl Mend {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Mend::PutBack { .. } => "Put back the last good one",
+            Mend::PointTo { .. } => "Point to…",
+            Mend::PointThere => "Point them there",
+            Mend::TakeStarters { .. } => "Take the starter's value",
+            Mend::MoveThere(_) => "Move it there",
+        }
+    }
+}
+
+impl Finding {
+    /// What is wrong, as a sentence of its own.
+    pub fn sentence(&self) -> String {
+        format!("{} {}", self.name, self.said)
+    }
+
+    /// What is wrong, under the name of the thing.
+    pub fn under_its_name(&self) -> String {
+        let mut letters = self.said.chars();
+        let said = letters.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(letters).collect()
+        });
+        format!("{said}.")
+    }
+}
+
+/// Every thing that stops the game, by name.
+pub fn stopping(editor: &mut Editor) -> Vec<Finding> {
+    let found = editor.project.as_ref().map(errors_that_stop);
+    findings(editor, found.unwrap_or_default())
+}
+
+/// Every thing worth a look that stops nothing, by name.
+pub fn to_look_at(editor: &mut Editor) -> Vec<Finding> {
+    let found = editor
+        .project
+        .as_ref()
+        .map(|project| project.flaws.to_vec());
+    findings(editor, found.unwrap_or_default())
+}
+
+/// How many things stop the game, and how many are worth a look.
+pub fn counts(project: &Project) -> (usize, usize) {
+    let things = |errors: &[LoadError]| {
+        let things = errors.iter().map(|error| thing_of(&error.file).to_owned());
+        things.collect::<std::collections::BTreeSet<_>>().len()
+    };
+    (things(&errors_that_stop(project)), things(&project.flaws))
+}
+
+/// Opens where the first of what `finding` tells is.
+pub fn go_to(editor: &mut Editor, finding: &Finding) {
+    if finding.thing == SETTINGS_FILE {
+        editor.open_page(EditorPage::Game);
+        return;
+    }
+    problems::go_to(editor, &finding.first);
+    let module = crate::scene_graph::module_pointer(&finding.first.pointer);
+    if let (Some(table), Some(module), None) =
+        (table_of(&finding.thing), module, finding.first.bundle())
+    {
+        editor.selection = RowSelection::parts(table, &finding.thing, vec![module]);
+    }
+}
+
+pub fn mend(editor: &mut Editor, mend: &Mend) {
+    let done = match mend {
+        Mend::PutBack { file } => put_back(editor, file),
+        Mend::PointTo { thing, missing } => {
+            pick_another(editor, thing, missing);
+            Ok(())
+        }
+        Mend::PointThere => {
+            moves::point_there(editor);
+            Ok(())
+        }
+        Mend::TakeStarters { table } => take_starters(editor, table),
+        Mend::MoveThere(problem) => {
+            problems::move_there(editor, problem);
+            Ok(())
+        }
+    };
+    if let Err(error) = done {
+        editor.warn(error);
+    }
+}
+
+fn put_back(editor: &mut Editor, file: &str) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let good = project
+        .last_loaded(file)
+        .ok_or("The editor never read a good one")?;
+    let name = editor.name_of(thing_of(file));
+    let mut edit = ContentEdit::new(format!("Put back {name}"));
+    edit.write(file.to_owned(), good);
+    editor.try_apply(edit)?;
+    editor.tell_undoable(format!("{name} is back as it last read"));
+    Ok(())
+}
+
+fn take_starters(editor: &mut Editor, table: &str) -> Result<(), String> {
+    let starters = templates::starters_default(table).ok_or("The starter has no such default")?;
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let whole = project
+        .reader()
+        .completed_default(table, starters)
+        .ok_or("Its default file doesn't read")?;
+    let one = kind_word(table);
+    let mut edit = ContentEdit::new(format!("Take the starter's value for every {one}"));
+    edit.write(default_file(table), FileBytes::from(whole));
+    editor.try_apply(edit)?;
+    editor.tell_undoable(format!("Every {one} takes the starter's value now"));
+    Ok(())
+}
+
+fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
+    let name = editor.name_of(thing);
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
+    let index = project.files.index();
+    let options: Vec<String> = match table_of(missing) {
+        Some(table) => index.paths_of(table).map(str::to_owned).collect(),
+        None => {
+            let kind = AssetKind::of(missing);
+            let media = index.media.iter();
+            media
+                .filter(|path| AssetKind::of(path) == kind)
+                .cloned()
+                .collect()
+        }
+    };
+    if options.is_empty() {
+        editor.warn("The game holds nothing to point it to");
+        return;
+    }
+    editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
+        title: format!("What {name} names instead of {}", name_of(missing)),
+        table: String::new(),
+        search: String::new(),
+        picked: None,
+        options,
+        then: PickRowThen::PointTo {
+            thing: thing.to_owned(),
+            missing: missing.to_owned(),
+        },
+    }));
+}
+
+/// Has `thing` name `to` wherever it names `missing`, which isn't there, as one step.
+pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for error in errors_that_stop(project) {
+        if thing_of(&error.file) == thing && names_missing(&error).as_deref() == Some(missing) {
+            let pointers = places.entry(error.file.clone()).or_default();
+            pointers.push(error.at.pointer().to_owned());
+        }
+    }
+    let mut edit = ContentEdit::new(format!("Point {} to {}", name_of(thing), name_of(to)));
+    for (file, pointers) in places {
+        edit.update_json(&project.files, &file, |json| {
+            for pointer in &pointers {
+                if let Some(named) = json.pointer_mut(pointer).filter(|value| value.is_string()) {
+                    *named = Value::String(to.to_owned());
+                }
+            }
+            Some(())
+        });
+    }
+    editor.try_apply(edit)
+}
+
+fn errors_that_stop(project: &Project) -> Vec<LoadError> {
+    let mut found: Vec<LoadError> = Vec::new();
+    let refused = project.report.iter().flat_map(|report| &report.errors);
+    for error in refused.chain(project.gaps.iter()) {
+        if !found.contains(error) {
+            found.push(error.clone());
+        }
+    }
+    found
+}
+
+/// What a file of the game belongs to: the content it is part of, or itself.
+fn thing_of(file: &str) -> &str {
+    content_holding(file).unwrap_or(file)
+}
+
+fn findings(editor: &mut Editor, errors: Vec<LoadError>) -> Vec<Finding> {
+    let mut things: BTreeMap<String, Vec<LoadError>> = BTreeMap::new();
+    for error in errors {
+        let thing = thing_of(&error.file).to_owned();
+        things.entry(thing).or_default().push(error);
+    }
+    let mut found: Vec<Finding> = things
+        .into_iter()
+        .filter_map(|(thing, errors)| finding(editor, thing, &errors))
+        .collect();
+    found.sort_by_cached_key(|finding| finding.name.to_lowercase());
+    found
+}
+
+fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<Finding> {
+    let default_of = registry().default_of(&thing);
+    let name = match default_of {
+        Some(SETTINGS) => "What every game's settings start from".to_owned(),
+        Some(table) => format!("Every {}", kind_word(table)),
+        None if thing == SETTINGS_FILE => "The game".to_owned(),
+        None => editor.name_of(&thing),
+    };
+    let first = errors.first()?;
+    let of_rule = |rule: &str| errors.iter().find(|error| error.problem.rule == rule);
+    let told = |fields: Vec<String>, said: String, mend: Option<Mend>, error: &LoadError| Finding {
+        thing: thing.clone(),
+        name: name.clone(),
+        fields,
+        said,
+        mend,
+        first: Problem::of(error),
+    };
+    if let Some(broken) = of_rule(INVALID_JSON) {
+        let good = editor.project.as_ref()?.last_loaded(&broken.file).is_some();
+        let why = unreadable(editor.project.as_ref()?, broken);
+        return Some(Finding {
+            name: format!("{name}'s file"),
+            ..told(
+                vec!["the whole file".to_owned()],
+                format!("can't be read: {why}"),
+                good.then(|| Mend::PutBack {
+                    file: broken.file.clone(),
+                }),
+                broken,
+            )
+        });
+    }
+    if let Some(shared) = of_rule(SAME_IDENTITY) {
+        let project = editor.project.as_ref()?;
+        let reader = project.reader();
+        let names = reader.scope().files_named(table_of(&thing)?)?;
+        let sharing: Vec<String> = names
+            .sharing(&thing)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let sharing: Vec<String> = sharing.iter().map(|path| editor.name_of(path)).collect();
+        let said = format!(
+            "and {} say they are the same thing",
+            words::join_and(&sharing)
+        );
+        return Some(told(Vec::new(), said, None, shared));
+    }
+    if let Some(based) = of_rule(BASED) {
+        let base = base_of(editor.project.as_ref()?, &thing);
+        let further = base
+            .as_deref()
+            .and_then(|base| base_of(editor.project.as_ref()?, base));
+        let said = match (base, further) {
+            (Some(base), Some(further)) => {
+                let (base, further) = (editor.name_of(&base), editor.name_of(&further));
+                format!(
+                    "can't be based on {base}: {base} is based on {further}, so nothing can be based on it"
+                )
+            }
+            _ => format!("is based on what it can't be: {}", based.problem.found),
+        };
+        return Some(told(vec!["based on".to_owned()], said, None, based));
+    }
+    let project = editor.project.as_ref()?;
+    if let Some(table) = default_of
+        && let Some(lacking) = of_rule(DEFAULT).filter(|error| error.problem.weight == Weight::Gap)
+    {
+        let lacks = errors
+            .iter()
+            .filter(|error| error.problem.rule == DEFAULT && error.problem.weight == Weight::Gap);
+        let pointers: Vec<&str> = lacks.map(|error| error.at.pointer()).collect();
+        let fields: Vec<String> = pointers.iter().map(|at| in_words(at)).collect();
+        let wants: Vec<String> = fields.iter().map(|field| with_article(field)).collect();
+        let says = starters_say(project, table, &pointers);
+        let said = format!("needs {}{says}", words::join_and(&wants));
+        let mend = Mend::TakeStarters {
+            table: table.to_owned(),
+        };
+        return Some(told(fields, said, Some(mend), lacking));
+    }
+    let gaps: Vec<&LoadError> = errors
+        .iter()
+        .filter(|error| error.problem.weight == Weight::Gap)
+        .collect();
+    if let Some(lacking) = gaps.first() {
+        let lacks: Vec<(String, String)> = gaps
+            .iter()
+            .flat_map(|error| lacks_of(project, &thing, error))
+            .collect();
+        let (fields, wants): (Vec<String>, Vec<String>) = lacks.into_iter().unzip();
+        return Some(told(
+            fields,
+            format!("needs {}", words::join_and(&wants)),
+            None,
+            lacking,
+        ));
+    }
+    if let Some((error, missing)) = errors
+        .iter()
+        .find_map(|error| Some((error, names_missing(error)?)))
+    {
+        let moved = &project.moved_outside;
+        let mend = if moved.iter().any(|step| step.from == missing) {
+            Mend::PointThere
+        } else {
+            Mend::PointTo {
+                thing: thing.clone(),
+                missing: missing.clone(),
+            }
+        };
+        let said = format!("names {}, which isn't there", file_words(&missing));
+        let fields = vec![in_words(error.at.pointer())];
+        return Some(told(fields, said, Some(mend), error));
+    }
+    let problem = Problem::of(first);
+    let mut fields: Vec<String> = errors
+        .iter()
+        .map(|error| Problem::of(error).field())
+        .filter(|field| !field.is_empty())
+        .collect();
+    fields.dedup();
+    let others = match errors.len() - 1 {
+        0 => String::new(),
+        more => format!(". {} with it", words::counted(more, "more thing is wrong")),
+    };
+    let expected = &first.problem.expected;
+    let index = project.files.index();
+    let found: Vec<String> = first
+        .problem
+        .found
+        .split(' ')
+        .map(|word| match table_of(word) {
+            Some(table) if index.is_content(word) => {
+                shown_name(project, table, word).unwrap_or_else(|| title_of_file(word))
+            }
+            _ => word.to_owned(),
+        })
+        .collect();
+    let said = format!(
+        "has {}, where there must be {expected}{others}",
+        found.join(" ")
+    );
+    let mend = problem.movable().then_some(Mend::MoveThere(problem));
+    Some(told(fields, said, mend, first))
+}
+
+/// What `error` tells `thing` lacks: each field in words, beside what fills it.
+fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, String)> {
+    let pointer = error.at.pointer();
+    if error.problem.rule != NEEDED || pointer.is_empty() {
+        return parts_lacking(project, thing);
+    }
+    let (holder, key) = pointer.rsplit_once('/').unwrap_or(("", pointer));
+    let wanted = match list_of_kind(key).filter(|_| table_of(key).is_none()) {
+        Some(list) => with_article(list.one),
+        None => error.problem.wanted().to_owned(),
+    };
+    if holder.is_empty() {
+        return vec![(in_words(pointer), wanted)];
+    }
+    let line = project
+        .laid_json(thing)
+        .and_then(|laid| line_words(&laid, holder));
+    match line {
+        Some(line) => vec![(
+            format!("{line} · {}", key.replace('_', " ")),
+            format!("{wanted} for {line}"),
+        )],
+        None => vec![(in_words(pointer), wanted)],
+    }
+}
+
+/// What the innermost line of a list around `holder` does, as its type names it.
+fn line_words(laid: &Value, holder: &str) -> Option<String> {
+    let mut at = holder;
+    loop {
+        let tag = laid
+            .pointer(at)
+            .and_then(engine::core::content::serial::TypeTag::of_json);
+        if let Some(tag) = tag {
+            return Some(tag.replace('_', " "));
+        }
+        at = &at[..at.rfind('/').filter(|cut| *cut > 0)?];
+    }
+}
+
+/// The files the bundle `thing` can't be without and hasn't.
+fn parts_lacking(project: &Project, thing: &str) -> Vec<(String, String)> {
+    let Some(table) = table_of(thing) else {
+        return Vec::new();
+    };
+    let kinds = registry().file_types();
+    let parts = kinds
+        .iter()
+        .find(|kind| kind.table == table)
+        .map_or(&[][..], |kind| kind.parts);
+    let held = project.files.files_of(thing);
+    let inside = format!("{thing}/");
+    let lacking = parts.iter().filter(|part| {
+        !held
+            .iter()
+            .filter_map(|file| file.strip_prefix(&inside))
+            .any(|file| part.matches(file))
+    });
+    lacking
+        .filter_map(|part| {
+            let kind = AssetKind::of(&part.named("a", part.exts().first()?));
+            let word = match (kind, part) {
+                (Some(AssetKind::Audio), PartSpec::Keyed { .. }) => "sounds",
+                (Some(AssetKind::Audio), _) => "a sound",
+                (Some(AssetKind::Model), _) => "a model",
+                (Some(AssetKind::Image), PartSpec::File { .. }) => "a picture",
+                _ => return None,
+            };
+            let field = word.strip_prefix("a ").unwrap_or(word);
+            Some((field.to_owned(), word.to_owned()))
+        })
+        .collect()
+}
+
+/// The path of the file `error` tells isn't there, when it is a reference to one.
+fn names_missing(error: &LoadError) -> Option<String> {
+    let found = &error.problem.found;
+    let named = error.problem.rule == MISSING_FILE && !error.at.pointer().is_empty();
+    let missing = found.strip_prefix('"')?.strip_suffix('"')?;
+    named.then(|| missing.to_owned())
+}
+
+/// What keeps the file of `error` from reading, in words, with the line.
+fn unreadable(project: &Project, error: &LoadError) -> String {
+    let ErrorPlace::Json { line, column, .. } = error.at else {
+        return error.problem.found.clone();
+    };
+    let found = &error.problem.found;
+    if found.starts_with("expected `,`") {
+        // The reader notices a missing comma only at what comes after it.
+        let text = project.files.text(&error.file).unwrap_or_default();
+        let before: Vec<&str> = text.lines().take(line).collect();
+        let here = before.last().is_some_and(|last| {
+            let until = last.char_indices().nth(column.saturating_sub(1));
+            !last[..until.map_or(last.len(), |(at, _)| at)]
+                .trim()
+                .is_empty()
+        });
+        let above = before.iter().rposition(|line| !line.trim().is_empty());
+        let above = before[..above.unwrap_or(0)]
+            .iter()
+            .rposition(|line| !line.trim().is_empty());
+        let line = if here {
+            line
+        } else {
+            above.map_or(line, |at| at + 1)
+        };
+        return format!("a comma is missing in line {line}");
+    }
+    match found.as_str() {
+        found if found.starts_with("trailing comma") => {
+            format!("a comma is too many before line {line}")
+        }
+        found if found.starts_with("expected `:`") => format!("a colon is missing in line {line}"),
+        found if found.starts_with("EOF") => "it ends too early".to_owned(),
+        found => format!("line {line} holds what no such file may, {found}"),
+    }
+}
+
+/// What the starter's default file for `table` states at each of `pointers`, where each reads in a
+/// word.
+fn starters_say(project: &Project, table: &str, pointers: &[&str]) -> String {
+    let states = templates::starters_default(table)
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+    let Some(states) = states else {
+        return String::new();
+    };
+    let root = match table {
+        SETTINGS => &project.shapes.settings,
+        table => project.shapes.shape_of(table),
+    };
+    let said: Vec<String> = pointers
+        .iter()
+        .filter_map(|pointer| {
+            let value = states.pointer(pointer)?;
+            let holder = pointer.rsplit_once('/').map_or("", |(holder, _)| holder);
+            let object = schema::at_pointer(root, root, &states, holder);
+            let key = pointer.rsplit('/').next().unwrap_or_default();
+            let field = object.map_or(&Value::Null, |object| schema::property(object, key));
+            in_a_word(root, field, value)
+        })
+        .collect();
+    if said.len() < pointers.len() {
+        return String::new();
+    }
+    format!(". The starter says {}", words::join_and(&said))
+}
+
+fn in_a_word(root: &Value, field: &Value, value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => {
+            let number = number.as_f64()?;
+            let unit = SchemaMark::Unit.text_on(schema::resolve(root, field));
+            Some(
+                match (schema::number_shorthand(root, field, number), unit) {
+                    (Some(said), _) => said,
+                    (None, Some(unit)) => format!("{number} {unit}"),
+                    (None, None) => number.to_string(),
+                },
+            )
+        }
+        Value::Bool(yes) => Some(if *yes { "yes" } else { "no" }.to_owned()),
+        Value::String(text) => Some(file_words(text)),
+        _ => None,
+    }
+}
+
+fn base_of(project: &Project, path: &str) -> Option<String> {
+    let reader = project.reader();
+    let names = reader.scope().files_named(table_of(path)?)?;
+    names.base_of(path).map(str::to_owned)
+}
+
+/// A file as a designer names it: by its name and kind, without where it lies.
+fn file_words(path: &str) -> String {
+    let name = name_of(path).replace('_', " ");
+    match table_of(path) {
+        Some(table) => format!("the {} {name}", kind_word(table)),
+        None => moves::file_name(path).to_owned(),
+    }
+}
+
+fn kind_word(table: &str) -> &str {
+    list_of_kind(table).map_or(table, |list| list.one)
+}
+
+fn with_article(word: &str) -> String {
+    format!("{} {word}", words::article(word))
+}
+
+/// The place `pointer` in words, a line of a list by its number.
+fn in_words(pointer: &str) -> String {
+    let steps = pointer.split('/').skip(1);
+    let steps: Vec<String> = steps
+        .map(|step| match step.parse::<usize>() {
+            Ok(at) => (at + 1).to_string(),
+            Err(_) => step.replace('_', " "),
+        })
+        .collect();
+    steps.join(" ")
+}
+
+/// What the thing at `path` still needs, as its page says it: nothing when it is whole.
+pub fn needs(editor: &mut Editor, path: &str) -> Option<String> {
+    let project = editor.project.as_ref()?;
+    let file = fields_file(path);
+    let errors: Vec<LoadError> = project
+        .gaps
+        .iter()
+        .chain(project.report.iter().flat_map(|report| &report.errors))
+        .filter(|error| error.problem.weight == Weight::Gap)
+        .filter(|error| error.file == file || error.file == path)
+        .cloned()
+        .collect();
+    let found = finding(editor, path.to_owned(), &errors)?;
+    Some(needs_line(&found.under_its_name(), found.fields.len()))
+}
+
+/// What a new thing of `table` will need, once it is there with its name alone.
+pub(crate) fn needs_of_new(project: &Project, path: &str, laid: &[LoadError]) -> Option<String> {
+    let lacks: Vec<(String, String)> = laid
+        .iter()
+        .flat_map(|error| lacks_of(project, path, error))
+        .chain(parts_lacking(project, path))
+        .collect();
+    let wants: Vec<String> = lacks.into_iter().map(|(_, want)| want).collect();
+    let said = format!("Needs {}.", words::join_and(&wants));
+    (!wants.is_empty()).then(|| needs_line(&said, wants.len()))
+}
+
+fn needs_line(said: &str, count: usize) -> String {
+    let them = if count == 1 { "it" } else { "them" };
+    format!("{said} The game doesn't start until it has {them}.")
+}

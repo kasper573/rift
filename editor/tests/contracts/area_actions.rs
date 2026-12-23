@@ -391,7 +391,7 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
         .whole();
     let mut editor = support::open_as_is(game, &scratch);
     editor.open_page(EditorPage::Problems);
-    support::Window::new(1600.0).click(&mut editor, "Move there");
+    support::Window::new(1600.0).click(&mut editor, "Move it there");
 
     support::settled(&mut editor);
     let at = nodes::modules(&support::scene(&editor, &area()))

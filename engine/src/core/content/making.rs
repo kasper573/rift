@@ -3,7 +3,7 @@
 //! was when whole, or where it never was, the game is read without it and without whatever names
 //! it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
@@ -15,7 +15,8 @@ use super::identity::{Filed, read_header};
 use super::layers::Under;
 use super::load::{
     ContentFolder, ContentRegistry, FileHash, FileKey, FileVersion, FolderEntry, KeptFrom,
-    LoadPurpose, Reads, Stance, TableLoader, Told, headed_files, listing_scope, load_folder,
+    LoadPurpose, Reads, Stance, TableLoader, Told, WithoutLines, headed_files, listing_scope,
+    load_folder, within,
 };
 use super::reader::FolderReader;
 use super::report::{LoadError, LoadReport, MISSING_FILE, Weight};
@@ -44,9 +45,7 @@ pub fn load_making(
     let gaps = first.gaps.clone();
     let mut standing = StandingIn::new(registry, folder, earlier.clone(), &first);
     let mut kept = first;
-    for file in kept.gapped.clone() {
-        standing.stand_in(file);
-    }
+    standing.stand_in(kept.gapped.iter().cloned().collect());
     // Each turn stands in for a file more, so the game's files bound the turns.
     while standing.settle() {
         kept = match load(Arc::new(standing.folder.clone()), earlier.clone()) {
@@ -58,9 +57,7 @@ pub fn load_making(
             let file = standing.row_of(&error.file)?;
             standing.touched.contains(&file).then_some(file)
         }));
-        for file in faulty {
-            standing.stand_in(file);
-        }
+        standing.stand_in(faulty);
     }
     // A file nothing stands in for is there, and lacks only what is told of it.
     let stood_in = |error: &LoadError| {
@@ -93,7 +90,7 @@ struct StandingIn {
     /// What changed since [`StandingIn::settle`] last ran.
     changed: bool,
     /// The files that name a file left out, still to be read without it.
-    naming: Vec<FileKey>,
+    naming: HashSet<FileKey>,
     /// What the folder as it stands holds, once asked for.
     listed: Option<(Listing, ContentScope)>,
 }
@@ -126,7 +123,7 @@ impl StandingIn {
             kept: HashSet::new(),
             touched: HashSet::new(),
             changed: false,
-            naming: Vec::new(),
+            naming: HashSet::new(),
             listed: None,
         }
     }
@@ -139,44 +136,48 @@ impl StandingIn {
         Some((loader.name(), path.to_owned()))
     }
 
-    /// Has the thing `file` read as it last was when whole, or the game read without it.
-    fn stand_in(&mut self, file: FileKey) {
-        if self.folder.left_out.contains(&file.1) {
-            return;
-        }
-        self.pin_followers(&file);
+    /// Has each of the things `files` read as it last was when whole, or the game read without it.
+    fn stand_in(&mut self, mut files: Vec<FileKey>) {
+        files.retain(|file| !self.folder.left_out.contains(&file.1));
+        self.pin_followers(&files);
         self.listed = None;
-        let earlier = if self.kept.contains(&file) {
-            None
-        } else {
-            self.earlier_fields(&file)
-        };
-        match earlier {
-            Some(bytes) => {
-                let fields = fields_file(&file.1);
-                self.folder.patched.insert(fields, bytes);
-                self.kept.insert(file.clone());
+        for file in files {
+            let earlier = if self.kept.contains(&file) {
+                None
+            } else {
+                self.earlier_fields(&file)
+            };
+            match earlier {
+                Some(bytes) => {
+                    let fields = fields_file(&file.1);
+                    self.folder.patched.insert(fields, bytes.into());
+                    self.kept.insert(file.clone());
+                }
+                None if file.0 == SETTINGS => continue,
+                None => {
+                    self.folder.left_out.insert(file.1.clone());
+                    self.naming
+                        .extend(self.named_by.get(&file).into_iter().flatten().cloned());
+                }
             }
-            None if file.0 == SETTINGS => return,
-            None => {
-                self.folder.left_out.insert(file.1.clone());
-                self.naming
-                    .extend(self.named_by.get(&file).into_iter().flatten().cloned());
-            }
+            self.changed = true;
+            self.touched.insert(file);
         }
-        self.changed = true;
-        self.touched.insert(file);
     }
 
-    /// Has each thing based on `file` read as it is laid now, whatever stands in for that.
-    fn pin_followers(&mut self, file: &FileKey) {
+    /// Has each thing based on one of `files` read as it is laid now, whatever stands in for that.
+    fn pin_followers(&mut self, files: &[FileKey]) {
         let reader = FolderReader::new(self.registry, Arc::new(self.folder.clone()));
-        let files = reader.scope().files_named(file.0).cloned();
-        let Some(files) = files else { return };
-        for follower in files.based_on(&file.1) {
-            if let Some(bytes) = reader.alone(follower) {
-                self.folder.patched.insert(fields_file(follower), bytes);
-                self.touched.insert((file.0, follower.to_owned()));
+        for (table, path) in files {
+            let Some(names) = reader.scope().files_named(table) else {
+                continue;
+            };
+            for follower in names.based_on(path) {
+                if let Some(bytes) = reader.alone(follower) {
+                    let fields = fields_file(follower);
+                    self.folder.patched.insert(fields, bytes.into());
+                    self.touched.insert((table, follower.to_owned()));
+                }
             }
         }
     }
@@ -214,52 +215,90 @@ impl StandingIn {
     /// Reads every file that names one left out without what names it, or leaves it out too, and
     /// tells whether anything changed since this last ran.
     fn settle(&mut self) -> bool {
-        while let Some(file) = self.naming.pop() {
-            if !self.folder.left_out.contains(&file.1) && !self.prune(&file) {
-                self.stand_in(file);
-            }
+        while !self.naming.is_empty() {
+            let mut naming = std::mem::take(&mut self.naming);
+            naming.retain(|file| !self.folder.left_out.contains(&file.1) && !self.prune(file));
+            self.stand_in(naming.into_iter().collect());
         }
         std::mem::take(&mut self.changed)
     }
 
-    /// Takes out of `file` whatever names a file left out: each time the least that leaves a file
-    /// its type reads. Fails where there is nothing less than the whole of it.
+    /// Takes out of `file` whatever names a file left out: the least that leaves a file its type
+    /// reads, though what lies alike in it goes alike. Fails where there is nothing less than the
+    /// whole of it.
     fn prune(&mut self, file: &FileKey) -> bool {
         let Some(loader) = self.registry.loader_named(file.0) else {
             return false;
         };
         loop {
             let errors = self.errors_of(loader, &file.1);
-            let Some(naming) = errors.iter().find(|error| self.names_left_out(error)) else {
+            let naming: Vec<&LoadError> = errors
+                .iter()
+                .filter(|error| self.names_left_out(error))
+                .collect();
+            let Some(first) = naming.first() else {
                 return true;
             };
-            let Some(mut value) = self.json(&naming.file) else {
+            let part = first.file.clone();
+            let there = naming.iter().filter(|error| error.file == part);
+            let cuts = there.map(|error| error.at.pointer().to_owned()).collect();
+            if !self.take_out(loader, file, &part, cuts, &errors) {
                 return false;
-            };
-            let whole = value.clone();
-            let mut pointer = naming.at.pointer().to_owned();
-            loop {
-                if pointer.is_empty() {
-                    return false;
-                }
-                if take(&mut value, &pointer) {
-                    let before = self.patch(&naming.file, &value);
-                    let left = self.errors_of(loader, &file.1);
-                    let brings = left
-                        .iter()
-                        .any(|left| !errors.iter().any(|error| error.problem == left.problem));
-                    if left.len() < errors.len() && !brings {
-                        self.touched.insert(file.clone());
-                        self.changed = true;
-                        break;
-                    }
-                    self.restore(&naming.file, before);
-                    value = whole.clone();
-                }
-                let up = pointer.rfind('/').unwrap_or(0);
-                pointer.truncate(up);
             }
         }
+    }
+
+    /// Has `part`, a file of the thing `file`, read without what is at `cuts`, or the least around
+    /// each that brings nothing new among the `errors` it has.
+    fn take_out(
+        &mut self,
+        loader: &dyn TableLoader,
+        file: &FileKey,
+        part: &str,
+        mut cuts: BTreeSet<String>,
+        errors: &[LoadError],
+    ) -> bool {
+        let Some(whole) = self.json(part) else {
+            return false;
+        };
+        let before = self.folder.patched.get(part).cloned();
+        while !cuts.contains("") {
+            let without = WithoutLines::of(&whole, cuts.iter().map(String::as_str));
+            self.patch(part, &without.value);
+            let left = self.errors_of(loader, &file.1);
+            let brought: Vec<&LoadError> = left
+                .iter()
+                .filter(|left| !errors.iter().any(|error| error.problem == left.problem))
+                .collect();
+            if brought.is_empty() && left.len() < errors.len() {
+                self.touched.insert(file.clone());
+                self.changed = true;
+                return true;
+            }
+            let at: Vec<String> = brought
+                .iter()
+                .filter(|error| error.file == part)
+                .map(|error| without.was_at(error.at.pointer()))
+                .collect();
+            let missed: BTreeSet<Vec<&str>> = cuts
+                .iter()
+                .filter(|cut| at.iter().any(|at| within(cut, at)))
+                .map(|cut| likeness(cut))
+                .collect();
+            cuts = cuts
+                .iter()
+                .map(|cut| {
+                    let stays = !missed.is_empty() && !missed.contains(&likeness(cut));
+                    let up = cut.rfind('/').filter(|_| !stays);
+                    cut[..up.unwrap_or(if stays { cut.len() } else { 0 })].to_owned()
+                })
+                .collect();
+        }
+        match before {
+            Some(bytes) => self.folder.patched.insert(part.to_owned(), bytes),
+            None => self.folder.patched.remove(part),
+        };
+        false
     }
 
     fn names_left_out(&self, error: &LoadError) -> bool {
@@ -304,36 +343,21 @@ impl StandingIn {
         serde_json::from_slice(&self.folder.read(file).ok()?).ok()
     }
 
-    /// Has `file` hold `value`, and gives what stood in for it before.
-    fn patch(&mut self, file: &str, value: &Value) -> Option<Vec<u8>> {
+    fn patch(&mut self, file: &str, value: &Value) {
         let bytes = serde_json::to_vec(value).unwrap_or_default();
-        self.folder.patched.insert(file.to_owned(), bytes)
-    }
-
-    fn restore(&mut self, file: &str, before: Option<Vec<u8>>) {
-        match before {
-            Some(bytes) => self.folder.patched.insert(file.to_owned(), bytes),
-            None => self.folder.patched.remove(file),
-        };
+        self.folder.patched.insert(file.to_owned(), bytes.into());
     }
 }
 
-/// Takes the value at `pointer` out of the object or the list that holds it.
-fn take(value: &mut Value, pointer: &str) -> bool {
-    let Some((parent, key)) = pointer.rsplit_once('/') else {
-        return false;
-    };
-    match value.pointer_mut(parent) {
-        Some(Value::Object(fields)) => fields.shift_remove(&super::locate::unescape(key)).is_some(),
-        Some(Value::Array(items)) => match key.parse::<usize>() {
-            Ok(at) if at < items.len() => {
-                items.remove(at);
-                true
-            }
-            _ => false,
-        },
-        _ => false,
-    }
+/// Where in a file `pointer` leads, whichever line of a list it goes through.
+fn likeness(pointer: &str) -> Vec<&str> {
+    let steps = pointer.split('/');
+    steps
+        .map(|step| match step.parse::<usize>() {
+            Ok(_) => "",
+            Err(_) => step,
+        })
+        .collect()
 }
 
 /// A folder without some of its content, and with other bytes in some of its files.
@@ -341,7 +365,7 @@ fn take(value: &mut Value, pointer: &str) -> bool {
 struct PatchedFolder {
     under: Arc<dyn ContentFolder>,
     left_out: HashSet<String>,
-    patched: BTreeMap<String, Vec<u8>>,
+    patched: BTreeMap<String, Arc<[u8]>>,
 }
 
 impl ContentFolder for PatchedFolder {
@@ -363,7 +387,7 @@ impl ContentFolder for PatchedFolder {
 
     fn read(&self, file: &str) -> io::Result<Vec<u8>> {
         match self.patched.get(file) {
-            Some(bytes) => Ok(bytes.clone()),
+            Some(bytes) => Ok(bytes.to_vec()),
             None => self.under.read(file),
         }
     }

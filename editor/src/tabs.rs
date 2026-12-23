@@ -27,6 +27,10 @@ use crate::views::script::ScriptRow;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditorPage {
+    /// A thing being made of the kind `table`, whose file is made once it is named.
+    New {
+        table: String,
+    },
     Row {
         table: String,
         key: String,
@@ -85,6 +89,10 @@ impl EditorPage {
             | EditorPage::Model { key }
             | EditorPage::ModelPart { key }
             | EditorPage::Prop { key } => file_title(key).to_owned(),
+            EditorPage::New { table } => format!(
+                "New {}",
+                lists::list_of_kind(table).map_or(table.as_str(), |list| list.one)
+            ),
             EditorPage::Rows { table, keys } => {
                 let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
                 words::counted(keys.len(), one)
@@ -111,7 +119,7 @@ impl EditorPage {
             EditorPage::PlayLog => Mark::List.into(),
             EditorPage::Help => Mark::Help.into(),
             EditorPage::Spreadsheet { .. } => icons::TABLE,
-            EditorPage::Rows { table, .. } => icons::of_table(table),
+            EditorPage::New { table } | EditorPage::Rows { table, .. } => icons::of_table(table),
             EditorPage::Asset { path } if path.ends_with(&format!(".{NOTE_EXTENSION}")) => {
                 icons::NOTE
             }
@@ -131,7 +139,8 @@ impl EditorPage {
             EditorPage::Model { key } => Some((ModelDef::TABLE.to_owned(), key.clone())),
             EditorPage::ModelPart { key } => Some((ModelPartDef::TABLE.to_owned(), key.clone())),
             EditorPage::Prop { key } => Some((PropDef::TABLE.to_owned(), key.clone())),
-            EditorPage::Rows { .. }
+            EditorPage::New { .. }
+            | EditorPage::Rows { .. }
             | EditorPage::Spreadsheet { .. }
             | EditorPage::Game
             | EditorPage::Interface
@@ -484,7 +493,7 @@ impl Editor {
         self.close_pages(|page| !page.stands(&files));
     }
 
-    fn close_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
+    pub(crate) fn close_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
         let shown = self.tabs.in_front().cloned();
         self.tabs.drop_pages(gone);
         if self.tabs.in_front() != shown.as_ref() {
@@ -504,10 +513,26 @@ impl Editor {
     }
 
     pub(crate) fn reopen_pages(&mut self) {
-        let tabs = self.project.as_ref().zip(self.remembered());
-        self.tabs = tabs
-            .map(|(project, game)| PageTabs::of_files(&project.files, &game.tabs))
+        let Some(project) = &self.project else {
+            return;
+        };
+        let made = self.start.made.take_if(|made| *made == project.root);
+        let begins = made
+            .and_then(|_| project.settings().ok())
+            .and_then(|settings| {
+                let area = project
+                    .reader()
+                    .path_of(settings.initial_spawn.area)?
+                    .to_owned();
+                Some(EditorPage::Area { key: area })
+            });
+        self.tabs = self
+            .remembered()
+            .map(|game| PageTabs::of_files(&project.files, &game.tabs))
             .unwrap_or_default();
+        if let Some(area) = begins {
+            self.tabs.open(area);
+        }
         self.arrive();
         lists::open_at_page(self);
     }
@@ -528,7 +553,7 @@ impl Editor {
     }
 
     /// Selects what was selected on the page now in front, and has the list panel follow it.
-    fn arrive(&mut self) {
+    pub(crate) fn arrive(&mut self) {
         self.form.landing.leave();
         let front = self.tabs.tabs.get(self.tabs.front);
         self.selection = front

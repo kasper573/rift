@@ -9,15 +9,30 @@
     {
       "name": "right hand",
       "label": "Right hand",
-      "joint": "hand.r"
+      "joint": "hand.r",
+      "offset": [
+        -0.13,
+        0.0,
+        0.1
+      ],
+      "turn": [
+        60.0,
+        -90.0,
+        0.0
+      ]
     },
     {
       "name": "left hand",
       "label": "Left hand",
       "joint": "hand.l",
-      "turn": [
+      "offset": [
+        0.13,
         0.0,
-        180.0,
+        0.1
+      ],
+      "turn": [
+        60.0,
+        -90.0,
         0.0
       ],
       "mirrored": true
@@ -51,6 +66,19 @@
       }
     }
   },
+  "stances": [
+    {
+      "stance": "combat/sword.stance.json",
+      "set": {
+        "clips": {
+          "attack": {
+            "file": "hero/moves.glb",
+            "take": "attack"
+          }
+        }
+      }
+    }
+  ],
   "cues": [
     {
       "clip": {

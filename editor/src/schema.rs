@@ -350,14 +350,6 @@ pub(crate) fn summary_of(
     parts.join(" · ")
 }
 
-pub(crate) fn blank_meaning<'a>(schema: &'a Value, value: &Value) -> Vec<&'a str> {
-    properties(schema)
-        .into_iter()
-        .filter(|(name, _)| value.get(name.as_str()).is_none_or(Value::is_null))
-        .filter_map(|(_, field)| SchemaMark::Blank.text_on(field))
-        .collect()
-}
-
 pub fn kind<'a>(root: &'a Value, schema: &'a Value) -> SchemaKind<'a> {
     let schema = resolve(root, schema);
     if let Some(value) = schema.get("const") {

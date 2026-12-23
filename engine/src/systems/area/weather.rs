@@ -8,8 +8,8 @@ use bevy::prelude::*;
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, RowCheck, SchemaMark,
-    nearest, serial,
+    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, NamedContent, RowCheck,
+    SchemaMark, nearest, serial,
 };
 use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
@@ -992,6 +992,12 @@ impl Weather {
             60.0,
             "strikes a minute",
         );
+    }
+}
+
+impl NamedContent for ClimateDef {
+    fn shown_name(&self) -> &str {
+        &self.name
     }
 }
 

@@ -535,9 +535,10 @@ impl FolderReader {
             SETTINGS => "The game".to_owned(),
             table => self.registry.called(table, path, &layers.value),
         };
-        let (lacks, _) = layers.lacks(laying);
-        let gaps = lacks
-            .into_iter()
+        let (mut lacks, _) = layers.lacks(laying);
+        lacks.extend(layers.lacks_in_lines(laying));
+        let gaps = layers
+            .own_lacks(&lacks)
             .filter_map(|lack| {
                 let problem = lack.problem(&name, laying.heads().based_on)?;
                 let (file, at) = layers.place(&lack.pointer);

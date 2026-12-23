@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use engine::core::content::{
     ContentScope, FIXTURES_DIR, SETTINGS_FILE, STARTER_DIR, fields_file, identified, name_of,
-    numbered, parent_of, table_of,
+    parent_of, table_of,
 };
 use engine::systems::registry;
 
@@ -82,7 +82,7 @@ pub(crate) fn uncopyable(file: &str) -> Option<&'static str> {
 }
 
 /// The path a file or folder named `file` gets in `folder`: `file` itself when no neighbour has
-/// its name, ignoring case, or else its name numbered " (1)", " (2)", the first that is free.
+/// its name, ignoring case, or else its name numbered `_2`, `_3`, the first that is free.
 /// `leaving` names entries that move away in the same step, whose names are free.
 pub(crate) fn free_path(
     files: &ProjectFiles,
@@ -118,13 +118,28 @@ pub(crate) fn free_path_among(
     let (stem, rest) = file
         .split_once('.')
         .map_or((file, ""), |(stem, rest)| (stem, rest));
-    let base = numbered(stem).map_or(stem, |(base, _)| base);
+    let base = unnumbered(stem, '_');
     let dot = if rest.is_empty() { "" } else { "." };
-    (1..)
-        .map(|n| format!("{base} ({n}){dot}{rest}"))
+    (2..)
+        .map(|n| format!("{base}_{n}{dot}{rest}"))
         .find(|candidate| !taken.contains(&candidate.to_lowercase()))
         .map(|candidate| at(&candidate))
         .expect("a free name")
+}
+
+/// `name` without the number `before` sets off at its end, when it has one of ours: from 2, with no
+/// zero before it.
+pub(crate) fn unnumbered(name: &str, before: char) -> &str {
+    match name.rsplit_once(before) {
+        Some((base, number))
+            if !base.is_empty()
+                && !number.starts_with('0')
+                && number.parse::<u32>().is_ok_and(|number| number >= 2) =>
+        {
+            base
+        }
+        _ => name,
+    }
 }
 
 /// Plans each move with every reference to what moves rewritten, as one edit labelled `label`.
@@ -166,7 +181,6 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
             edit.remove(entry);
             edit.write(moved, bytes);
         }
-        keep_folder(files, &mut edit, parent_of(&step.from));
     }
     Ok(PlannedMove {
         edit,
@@ -459,24 +473,6 @@ fn named_inside<'u>(
         }
     }
     named
-}
-
-/// Keeps `folder` once what moves leaves it, as a file manager does.
-pub(crate) fn keep_folder(files: &ProjectFiles, edit: &mut ContentEdit, folder: &str) {
-    if folder.is_empty() {
-        return;
-    }
-    let kept = folder_entry(folder);
-    let still_holds = files
-        .paths_under(&kept)
-        .any(|entry| edit.pending_bytes(files, entry).is_some());
-    let written = edit
-        .changes
-        .iter()
-        .any(|change| change.bytes.is_some() && change.file.starts_with(&kept));
-    if !still_holds && !written {
-        edit.write(kept, Default::default());
-    }
 }
 
 fn names_in(files: &ProjectFiles, folder: &str, leaving: &[String]) -> HashSet<String> {

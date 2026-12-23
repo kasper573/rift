@@ -25,6 +25,8 @@ use super::kinds::{Armed, GroundBrush, PlainKind, Shelf};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
+use crate::naming;
+use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
 use crate::tabs::file_title;
 use crate::views::area::StagePart;
@@ -232,7 +234,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         arm(editor, view_key, kind);
     }
     if let Some(table) = made {
-        make(editor, view_key, snapshot, table);
+        make(editor, view_key, table);
     }
 }
 
@@ -581,13 +583,12 @@ fn new_card(ui: &mut Ui, table: &'static str) -> egui::Response {
     response
 }
 
-/// Makes a new kind of `table` beside the view's bundle through its type's own `fresh`, opens
-/// it and arms it.
-fn make(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, table: &str) {
-    match crate::rows::new_file(editor, parent_of(&snapshot.bundle), table) {
+/// Makes a new kind of `table`, arms it, and opens it with its name up for typing.
+fn make(editor: &mut Editor, view_key: &str, table: &str) {
+    match rows::new_file(editor, table, &rows::unnamed(table), None) {
         Ok(path) => {
-            editor.open_path(&path);
-            arm(editor, view_key, Armed::File(path));
+            arm(editor, view_key, Armed::File(path.clone()));
+            naming::begin(editor, &path);
         }
         Err(why) => editor.warn(why),
     }

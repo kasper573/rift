@@ -23,6 +23,10 @@ pub struct ShownPass {
     pub sections: Vec<ShownSection>,
     pub tabs: Vec<ShownTab>,
     pub line: Option<ShownLine>,
+    pub naming: Option<ShownNaming>,
+    /// What the page in front says its thing needs.
+    pub needs: Option<String>,
+    pub problems: Vec<ShownProblem>,
     pub search: Option<ShownSearch>,
     /// What a view drew over its stage that takes the pointer from it.
     pub covers: Vec<Rect>,
@@ -55,6 +59,39 @@ pub struct ShownLine {
     pub alarming: bool,
     pub buttons: Vec<(&'static str, Rect)>,
     pub waiting: usize,
+    /// The places unfolded under it.
+    pub places: Vec<ShownPlaceLeft>,
+}
+
+/// A thing that named what was deleted, and what became of that.
+#[derive(Clone)]
+pub struct ShownPlaceLeft {
+    pub file: String,
+    pub name: String,
+    pub left: &'static str,
+    pub rect: Rect,
+}
+
+/// The name being typed on the page in front, and the path a new thing gets by it.
+#[derive(Clone)]
+pub struct ShownNaming {
+    pub name: String,
+    pub path: Option<String>,
+    pub problem: Option<String>,
+    pub rect: Rect,
+    pub path_rect: Option<Rect>,
+}
+
+/// A line of the problems page.
+#[derive(Clone)]
+pub struct ShownProblem {
+    pub thing: String,
+    pub name: String,
+    pub fields: Vec<String>,
+    pub sentence: String,
+    pub stops: bool,
+    pub rect: Rect,
+    pub button: Option<(&'static str, Rect)>,
 }
 
 #[derive(Clone, Default)]
@@ -217,6 +254,18 @@ pub fn tabs(ctx: &Context, tabs: Vec<ShownTab>) {
 
 pub fn line(ctx: &Context, line: ShownLine) {
     with_pass(ctx, |pass| pass.line = Some(line));
+}
+
+pub fn naming(ctx: &Context, naming: ShownNaming) {
+    with_pass(ctx, |pass| pass.naming = Some(naming));
+}
+
+pub fn needs(ctx: &Context, needs: String) {
+    with_pass(ctx, |pass| pass.needs = Some(needs));
+}
+
+pub fn problem(ctx: &Context, problem: ShownProblem) {
+    with_pass(ctx, |pass| pass.problems.push(problem));
 }
 
 pub fn search(ctx: &Context, search: ShownSearch) {

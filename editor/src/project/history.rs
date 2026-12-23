@@ -77,6 +77,14 @@ impl FileAfter {
         }
     }
 
+    /// The bytes the step left the file with, while the session that wrote them lasts.
+    pub(crate) fn bytes(&self) -> Option<&FileBytes> {
+        match &self.held {
+            HeldAfter::Bytes(bytes) => bytes.as_ref(),
+            HeldAfter::Hash(_) => None,
+        }
+    }
+
     fn weight(&self) -> usize {
         match &self.held {
             HeldAfter::Bytes(Some(bytes)) => bytes.len(),

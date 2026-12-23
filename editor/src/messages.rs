@@ -2,6 +2,7 @@
 //! can be done about it, the others that ask for something waiting behind it.
 
 use crate::app::Editor;
+use crate::deletion::{self, Deletion};
 use crate::keymap::EditorKey;
 use crate::moves;
 use crate::play;
@@ -19,6 +20,10 @@ pub struct EditorMessage {
     /// Whether it tells of something that went wrong or was refused.
     pub alarming: bool,
     pub actions: Vec<MessageAction>,
+    /// What was deleted, for a message that tells of it, and whether the places it was in show
+    /// under the line.
+    pub deletion: Option<Deletion>,
+    pub unfolded: bool,
 }
 
 /// What a button on a message does.
@@ -35,10 +40,14 @@ pub enum MessageAction {
     PointThere,
     /// Goes on closing, letting go of the edits that can't be written.
     CloseAnyway,
+    /// Shows, or hides again, every place what was deleted was in.
+    ShowPlaces,
+    /// Has everything that named what was deleted name another thing instead.
+    UseAnother,
 }
 
 impl MessageAction {
-    pub fn label(self) -> &'static str {
+    pub fn label(self, message: &EditorMessage) -> &'static str {
         match self {
             MessageAction::Undo { .. } => "Undo",
             MessageAction::ShowProblems => "Show",
@@ -46,6 +55,9 @@ impl MessageAction {
             MessageAction::PlayAgain => "Play again",
             MessageAction::PointThere => "Point them there",
             MessageAction::CloseAnyway => "Close without them",
+            MessageAction::ShowPlaces if message.unfolded => "Hide",
+            MessageAction::ShowPlaces => "Show",
+            MessageAction::UseAnother => "Use another instead…",
         }
     }
 
@@ -56,8 +68,17 @@ impl MessageAction {
         }
     }
 
-    fn offered(self, editor: &Editor) -> bool {
+    fn offered(self, editor: &Editor, message: &EditorMessage) -> bool {
         match self {
+            MessageAction::UseAnother => {
+                let deletion = message.deletion.as_ref();
+                let project = editor.project.as_ref();
+                deletion.zip(project).is_some_and(|(deletion, project)| {
+                    deletion
+                        .applied
+                        .is_none_or(|applied| applied == project.history.applied())
+                })
+            }
             MessageAction::Undo { applied } => editor
                 .project
                 .as_ref()
@@ -71,8 +92,15 @@ impl MessageAction {
         }
     }
 
-    fn act(self, editor: &mut Editor) {
+    fn act(self, editor: &mut Editor, message: EditorMessage) {
         match self {
+            // Folding the places in and out leaves the message where it is.
+            MessageAction::ShowPlaces => {}
+            MessageAction::UseAnother => {
+                if let Some(deletion) = message.deletion {
+                    deletion::pick_another(editor, deletion);
+                }
+            }
             MessageAction::Undo { .. } => editor.undo(),
             MessageAction::ShowProblems => editor.open_page(EditorPage::Problems),
             MessageAction::ShowPlayLog => editor.open_page(EditorPage::PlayLog),
@@ -133,12 +161,27 @@ impl Editor {
         alarming: bool,
         actions: Vec<MessageAction>,
     ) {
-        let text = text.into();
-        self.say(text.clone());
-        self.messages.tell(EditorMessage {
-            text,
+        self.tell_message(EditorMessage {
+            text: text.into(),
             alarming,
             actions,
+            deletion: None,
+            unfolded: false,
+        });
+    }
+
+    pub(crate) fn tell_message(&mut self, message: EditorMessage) {
+        self.say(message.text.clone());
+        self.messages.tell(message);
+    }
+
+    /// Takes off every message of a deletion that was undone since.
+    pub(crate) fn drop_undone_messages(&mut self) {
+        let applied = self.project.as_ref().map(|p| p.history.applied());
+        self.messages.told.retain(|message| {
+            let deletion = message.deletion.as_ref();
+            let after = deletion.and_then(|deletion| deletion.applied);
+            after.is_none_or(|after| applied.is_some_and(|applied| applied >= after))
         });
     }
 
@@ -148,13 +191,25 @@ impl Editor {
             return Vec::new();
         };
         let offered = message.actions.iter().copied();
-        offered.filter(|action| action.offered(self)).collect()
+        offered
+            .filter(|action| action.offered(self, message))
+            .collect()
     }
 
-    /// Does what `action`, a button of the message on the line, says, and takes the message off.
+    /// Does what `action`, a button of the message on the line, says, and takes the message off
+    /// unless it only folds what the message tells.
     pub fn answer_message(&mut self, action: MessageAction) {
+        if action == MessageAction::ShowPlaces {
+            if let Some(message) = self.messages.told.last_mut() {
+                message.unfolded = !message.unfolded;
+            }
+            return;
+        }
+        let Some(message) = self.messages.newest().cloned() else {
+            return;
+        };
         self.close_message();
-        action.act(self);
+        action.act(self, message);
     }
 
     /// Takes the newest message off the line, and what waited behind it that can no longer be done.

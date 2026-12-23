@@ -5,10 +5,10 @@
 mod panel;
 mod source;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use engine::core::content::{AssetKind, ContentFile, name_of, parent_of, table_of};
+use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
 use engine::systems::input::map::InputDef;
 use engine::systems::messages::Messages;
 use engine::systems::registry;
@@ -19,7 +19,8 @@ use ui::glyph::{Mark, phosphor};
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
-use crate::moves::{file_name, fixed_place};
+use crate::moves::fixed_place;
+use crate::naming;
 use crate::project::Project;
 use crate::project::files::FolderIndex;
 use crate::rows;
@@ -329,13 +330,24 @@ pub struct ListPanel {
     copied: Vec<String>,
 }
 
-#[derive(Default)]
 struct ListState {
     tree: TreeState,
     folded: BTreeSet<String>,
     /// Folders made in the list to group things in, listed while they hold nothing yet.
     made_groups: BTreeSet<String>,
     listing: Arc<Mutex<Option<Listing>>>,
+}
+
+impl Default for ListState {
+    /// What every game starts with stands folded until it is asked for.
+    fn default() -> ListState {
+        ListState {
+            tree: TreeState::default(),
+            folded: BTreeSet::from([STARTER_DIR.to_owned()]),
+            made_groups: BTreeSet::new(),
+            listing: Arc::default(),
+        }
+    }
 }
 
 impl ListPanel {
@@ -460,7 +472,8 @@ pub fn reveal(editor: &mut Editor, path: &str) {
 
 /// Reveals `path` with its name in an edit box, ready to type over.
 pub fn begin_rename(editor: &mut Editor, path: &str) {
-    begin_rename_as(editor, path, name_of(path));
+    let named = editor.name_of(path);
+    begin_rename_as(editor, path, &named);
 }
 
 fn begin_rename_as(editor: &mut Editor, path: &str, name: &str) {
@@ -475,7 +488,13 @@ pub fn renaming(editor: &Editor) -> Option<&str> {
     state.tree.renaming()
 }
 
+/// Asks which group of their kind the files at `paths` go to; a name typed that no group has makes
+/// one.
 pub(crate) fn move_to_dialog(editor: &mut Editor, paths: Vec<String>) {
+    let title = match paths.as_slice() {
+        [one] => format!("Move {} to a group", editor.name_of(one)),
+        many => format!("Move {} files to a group", many.len()),
+    };
     let Some(project) = &editor.project else {
         return;
     };
@@ -486,40 +505,35 @@ pub(crate) fn move_to_dialog(editor: &mut Editor, paths: Vec<String>) {
         editor.warn(format!("{} stays: {reason}", shown_path(path)));
         return;
     }
-    let options: Vec<String> = std::iter::once(String::new())
-        .chain(project.files.index().folders.iter().cloned())
-        .filter(|folder| {
-            !paths
-                .iter()
-                .any(|path| folder == path || folder.starts_with(&format!("{path}/")))
-        })
-        .collect();
-    let title = match paths.as_slice() {
-        [one] => format!("Move {} to…", file_name(one)),
-        many => format!("Move {} files to…", many.len()),
+    let index = project.files.index();
+    let list = (paths.iter())
+        .find_map(|path| list_of(&index, path))
+        .unwrap_or_else(|| open_list(editor));
+    let (mut options, above) = {
+        let rows = ListRows::new(project, &editor.lists, list, Default::default());
+        let groups: Vec<String> = rows.groups().into_iter().collect();
+        (groups, rows.folder_above_groups())
     };
+    let inside = |folder: &String| {
+        (paths.iter()).any(|path| folder == path || folder.starts_with(&format!("{path}/")))
+    };
+    options.retain(|folder| !inside(folder) && !rows::is_starters_folder(folder));
     editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
         title,
         table: String::new(),
         search: String::new(),
         picked: None,
         options,
-        then: PickRowThen::MoveInto { paths },
+        then: PickRowThen::MoveInto { paths, above },
     }));
 }
 
-/// Makes a content file of `table` in `folder`, its name ready to type over.
-pub fn new_file(editor: &mut Editor, folder: &str, table: &str) {
-    match rows::new_file(editor, folder, table) {
-        Ok(path) => {
-            editor.tell_undoable(format!("Made {}", shown_path(&path)));
-            begin_rename(editor, &path);
-        }
-        Err(error) => editor.warn(error),
-    }
+/// Makes a thing of `table`: its page opens with its name still to be typed.
+pub fn new_file(editor: &mut Editor, table: &str) {
+    naming::begin_new(editor, table);
 }
 
-/// The folder new things of the open list land in: the group marked, or the one of what is
+/// The folder files brought into the open list land in: the group marked, or the one of what is
 /// marked, or the one that holds most of the list's things.
 pub fn current_folder(editor: &Editor) -> String {
     folder_of_list(editor, open_list(editor))
@@ -538,16 +552,7 @@ pub(crate) fn folder_of_list(editor: &Editor, list: &EditorList) -> String {
     if list.holds == ListedThings::Pages {
         return String::new();
     }
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
-    for path in list.rows(&index) {
-        if fixed_place(&path).is_none() {
-            *held.entry(parent_of(&path).to_owned()).or_default() += 1;
-        }
-    }
-    held.into_iter()
-        .max_by_key(|(_, count)| *count)
-        .map(|(folder, _)| folder)
-        .unwrap_or_default()
+    rows::fullest_folder(list.rows(&index)).unwrap_or_default()
 }
 
 pub(crate) fn folder_title(folder: &str) -> &str {

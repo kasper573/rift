@@ -6,9 +6,11 @@ use ui::egui::{self, Ui};
 use ui::menu;
 
 use crate::app::Editor;
+use crate::deletion;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::moves::{fixed_place, uncopyable};
+use crate::naming;
 use crate::project::files::FolderIndex;
 use crate::rows;
 use crate::tabs::{EditorPage, shown_path};
@@ -32,7 +34,11 @@ pub enum ThingAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuOn {
     List,
-    Page,
+    /// On its page, which takes the keys of what is done to it where it is `keyed`: a page with
+    /// parts of its own to mark keeps them for those.
+    Page {
+        keyed: bool,
+    },
 }
 
 /// What the menu of the file at a path offers: everything its kind of file can do, saying of what
@@ -58,7 +64,7 @@ impl ThingMenu {
         use ThingAction::*;
         let going: &[ThingAction] = match on {
             MenuOn::List => &[Open, OpenApart],
-            MenuOn::Page => &[OpenApart, ShowInList],
+            MenuOn::Page { .. } => &[OpenApart, ShowInList],
         };
         let mut picked = None;
         for (index, group) in [
@@ -93,8 +99,11 @@ impl ThingMenu {
             ThingAction::Duplicate => self.uncopyable,
             _ => self.fixed.filter(|_| action.moves_the_file()),
         };
-        // The keys of these act on what is marked in a list, not on the page.
-        let button = match action.key().filter(|_| on == MenuOn::List) {
+        let works = match on {
+            MenuOn::List => true,
+            MenuOn::Page { keyed } => keyed && ThingAction::ON_PAGE.contains(&action),
+        };
+        let button = match action.key().filter(|_| works) {
             Some(key) => widgets::shortcut_button(action.label(), key),
             None => egui::Button::new(action.label()),
         };
@@ -104,6 +113,13 @@ impl ThingMenu {
 }
 
 impl ThingAction {
+    /// What the keys do to the thing whose page is in front.
+    pub(crate) const ON_PAGE: [ThingAction; 3] = [
+        ThingAction::Rename,
+        ThingAction::Duplicate,
+        ThingAction::Delete,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             ThingAction::Open => "Open",
@@ -115,11 +131,11 @@ impl ThingAction {
             ThingAction::ReplaceWith => "Replace with…",
             ThingAction::ShowFile => "Show file",
             ThingAction::CopyJson => "Copy as JSON",
-            ThingAction::Delete => "Delete…",
+            ThingAction::Delete => "Delete",
         }
     }
 
-    fn key(self) -> Option<EditorKey> {
+    pub(crate) fn key(self) -> Option<EditorKey> {
         match self {
             ThingAction::Open => Some(EditorKey::Confirm),
             ThingAction::OpenApart => Some(EditorKey::OpenInNewTab),
@@ -153,6 +169,7 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
             }
         }
         ThingAction::ShowInList => lists::reveal(editor, path),
+        ThingAction::Rename if of_a_thing(editor, path) => naming::begin(editor, path),
         ThingAction::Rename => match fixed_place(path) {
             Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(path))),
             None => lists::begin_rename(editor, path),
@@ -187,7 +204,7 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
                 editor.tell(format!("Copied {} as JSON", shown_path(path)));
             }
         }
-        ThingAction::Delete => rows::delete_dialog(editor, vec![path.to_owned()]),
+        ThingAction::Delete => deletion::delete(editor, vec![path.to_owned()]),
     }
 }
 
@@ -199,5 +216,14 @@ fn duplicate(editor: &mut Editor, path: &str) -> Result<(), String> {
     }
     let copy = rows::duplicate(editor, path)?;
     lists::reveal(editor, &copy);
+    if of_a_thing(editor, &copy) {
+        naming::begin(editor, &copy);
+    }
     Ok(())
+}
+
+/// Whether `path` is a content file, which goes by a name on its page.
+fn of_a_thing(editor: &Editor, path: &str) -> bool {
+    let project = editor.project.as_ref();
+    project.is_some_and(|project| project.files.index().is_content(path))
 }

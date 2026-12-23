@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use engine::core::content::name_of;
+use engine::core::content::{name_of, table_of};
 use engine::systems::probe::EditorListShown;
+use engine::systems::registry;
 use strum::VariantArray;
 use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align, Id, Layout, Ui};
@@ -12,12 +13,13 @@ use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::{chip, controls, ink, input, words};
 
-use super::source::{ListAction, ListRows, new_label, pictured, said_in_place, typed_name};
+use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
     EditorList, EditorSection, ListedThings, current_folder, folder_title, new_file, open_list,
     page_of, reveal, show_list, show_scene, show_section,
 };
 use crate::app::Editor;
+use crate::deletion;
 use crate::import;
 use crate::keymap::EditorKey;
 use crate::moves::fixed_place;
@@ -221,13 +223,14 @@ fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
 pub(crate) fn new_in_open_list(editor: &mut Editor) {
     let list = open_list(editor);
     if editor.project.is_some() && list.makes_new() {
-        new_in(editor, list, &current_folder(editor));
+        let folder = current_folder(editor);
+        new_in(editor, list, &folder);
     }
 }
 
 fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
     match list.holds {
-        ListedThings::Kind(table) => new_file(editor, folder, table),
+        ListedThings::Kind(table) => new_file(editor, table),
         ListedThings::Media(_) => import_files(editor, folder),
         ListedThings::Notes => match rows::new_note(editor, folder) {
             Ok(path) => {
@@ -361,9 +364,7 @@ fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: Ro
         {
             editor.warn(error);
         }
-        if let Some((path, name)) = response.renamed
-            && name != typed_name(&path)
-        {
+        if let Some((path, name)) = response.renamed {
             renamed(editor, list, &path, &name);
         }
         if let Some(action) = response.action {
@@ -458,14 +459,23 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
         }
         ListAction::Thing(path, action) => thing_menu::act(editor, &path, action),
         ListAction::MoveTo(paths) => super::move_to_dialog(editor, paths),
-        ListAction::Delete(paths) => rows::delete_dialog(editor, paths),
-        ListAction::Rename(path) => match fixed_place(&path) {
-            Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(&path))),
-            None => {
-                let state = editor.lists.state(list);
-                state.tree.begin_rename(&path, name_of(&path));
+        ListAction::Delete(paths) => deletion::delete(editor, paths),
+        ListAction::Rename(path) => {
+            let index = editor.project.as_ref().map(|project| project.files.index());
+            let named = index.is_some_and(|index| index.is_content(&path))
+                && table_of(&path).is_some_and(|table| registry().name_field(table).is_some());
+            match fixed_place(&path).filter(|_| !named) {
+                Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(&path))),
+                None => {
+                    let name = if named {
+                        editor.name_of(&path)
+                    } else {
+                        name_of(&path).to_owned()
+                    };
+                    editor.lists.state(list).tree.begin_rename(&path, &name);
+                }
             }
-        },
+        }
         ListAction::ShowFolder(folder) => {
             if let Some(project) = &editor.project {
                 let _ = opener::open(project.root.join(folder));

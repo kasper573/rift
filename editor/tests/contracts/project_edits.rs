@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use editor::app::Editor;
-use editor::modal::ModalDialog;
 use editor::project::{ContentEdit, ProjectFiles, json_bytes};
 use editor::rows;
 use editor::views::area::problems;
@@ -183,12 +182,7 @@ fn a_base_renamed_is_followed_and_a_base_deleted_leaves_what_it_said() {
     );
     assert_eq!(laid(&mut editor), was);
 
-    rows::delete_dialog(&mut editor, vec![path("npc", "ork")]);
-    editor.finish_busy();
-    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
-        panic!("the dialog asks what becomes of the orc in the area");
-    };
-    support::delete(&mut editor, dialog).expect("deleted");
+    support::delete(&mut editor, vec![path("npc", "ork")]);
     support::settled(&mut editor);
     let alone = fields(&mut editor, &chief);
     assert_eq!(alone.get("based_on"), None, "{alone}");
@@ -217,8 +211,8 @@ fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goe
         support::settled(editor);
     };
     let make = |editor: &mut Editor, name: &str| {
-        let made = rows::new_file(editor, "", "item").expect("made");
-        rename(editor, &made, name);
+        rows::new_file(editor, "item", name, None).expect("made");
+        support::files(editor);
     };
     assert_eq!(stated(&mut editor, &item("sword")), None);
 

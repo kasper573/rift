@@ -56,6 +56,9 @@ pub struct Lays {
     rest: Option<Box<Field>>,
     /// Every object the schema says neither way of, by its pointer and its type's name.
     pub(super) unsaid: Vec<(String, String)>,
+    /// The schema of the whole type, which tells what a line of its lists must state. Groups leave
+    /// it to the type they are in.
+    pub(super) schema: Schema,
 }
 
 #[derive(Debug)]
@@ -77,6 +80,16 @@ pub(super) enum Holds {
     One,
     List,
     Map,
+}
+
+impl Holds {
+    pub(super) fn of(schema: &Schema) -> Holds {
+        match () {
+            () if is_type(schema, "array") => Holds::List,
+            () if map_values(schema).is_some() => Holds::Map,
+            () => Holds::One,
+        }
+    }
 }
 
 impl Field {
@@ -108,7 +121,10 @@ impl Field {
 impl Lays {
     /// How the type whose schema is `schema` is laid: the type itself is a group.
     pub fn of(schema: &Schema) -> Lays {
-        Lays::group(schema, schema, "")
+        Lays {
+            schema: schema.clone(),
+            ..Lays::group(schema, schema, "")
+        }
     }
 
     pub(super) fn field(&self, name: &str) -> Option<&Field> {
@@ -217,26 +233,22 @@ impl Lays {
             kept: marked(SchemaMark::Kept),
             required,
             nullable: seen.nullable,
-            holds: match () {
-                () if is_type(seen.schema, "array") => Holds::List,
-                () if map_values(seen.schema).is_some() => Holds::Map,
-                () => Holds::One,
-            },
+            holds: Holds::of(seen.schema),
         }
     }
 }
 
 /// A property's schema with its references followed and what it may be besides `null`.
-struct Seen<'s> {
-    schema: &'s Schema,
+pub(super) struct Seen<'s> {
+    pub schema: &'s Schema,
     /// Every schema passed through on the way, each of which may carry a mark.
-    marks: Vec<&'s Schema>,
+    pub marks: Vec<&'s Schema>,
     nullable: bool,
     name: Option<String>,
 }
 
 impl<'s> Seen<'s> {
-    fn of(schema: &'s Schema, root: &'s Schema) -> Seen<'s> {
+    pub fn of(schema: &'s Schema, root: &'s Schema) -> Seen<'s> {
         let mut seen = Seen {
             schema,
             marks: vec![schema],
@@ -281,7 +293,7 @@ fn is_type(schema: &Schema, name: &str) -> bool {
 }
 
 /// The schema of what a map holds under keys its schema doesn't name.
-fn map_values(schema: &Schema) -> Option<&Schema> {
+pub(super) fn map_values(schema: &Schema) -> Option<&Schema> {
     let values = schema
         .get("additionalProperties")
         .filter(|values| values.is_object())

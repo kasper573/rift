@@ -9,7 +9,7 @@ use engine::systems::registry;
 use rayon::prelude::*;
 use serde_json::Value;
 
-use crate::project::{FileStamp, ProjectFiles};
+use crate::project::{FileBytes, FileStamp, ProjectFiles};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentUsage {
@@ -43,6 +43,9 @@ pub struct ContentUsages {
     /// The version of each file its references were read from, among the paths of
     /// `paths_revision`.
     read_from: HashMap<String, FileStamp>,
+    /// What each file held as its references were read from it, which the disk may not hold for
+    /// long.
+    held: HashMap<String, FileBytes>,
     paths_revision: u64,
     /// What names what, as these usages read it: the same between two built from files that
     /// name the same files and media among the same paths, however often they name them.
@@ -50,6 +53,15 @@ pub struct ContentUsages {
 }
 
 static NAMINGS: AtomicU64 = AtomicU64::new(0);
+
+struct ReadFile {
+    file: String,
+    stamp: FileStamp,
+    held: FileBytes,
+    references: Arc<[Reference]>,
+    /// Whether it names what it named when it was last read.
+    alike: bool,
+}
 
 impl ContentUsages {
     /// Where `files` name content and media, read anew only from the files `last` didn't read as
@@ -66,27 +78,35 @@ impl ContentUsages {
             .paths()
             .filter(|path| registry.names_content(path))
             .collect();
-        let parsed: Vec<(String, FileStamp, Arc<[Reference]>, bool)> = naming
+        let parsed: Vec<ReadFile> = naming
             .par_iter()
             .filter_map(|path| {
                 let stamp = files.stamp_of(path)?;
                 let before = last.and_then(|last| last.by_file.get(*path));
                 let kept = before
                     .filter(|_| last.is_some_and(|last| last.read_from.get(*path) == Some(&stamp)));
-                let (references, alike) = match kept {
-                    Some(references) => (references.clone(), true),
+                let held = last.and_then(|last| last.held.get(*path));
+                let (references, held, alike) = match kept.zip(held) {
+                    Some((references, held)) => (references.clone(), held.clone(), true),
                     None => {
-                        let read: Arc<[Reference]> =
-                            registry.references(reader, path, &files.text(path)?).into();
+                        let held = files.get(path)?;
+                        let text = std::str::from_utf8(&held).ok()?;
+                        let read: Arc<[Reference]> = registry.references(reader, path, text).into();
                         let alike = before.is_some_and(|before| named(before) == named(&read));
-                        (read, alike)
+                        (read, held, alike)
                     }
                 };
-                Some(((*path).clone(), stamp, references, alike))
+                Some(ReadFile {
+                    file: (*path).clone(),
+                    stamp,
+                    held,
+                    references,
+                    alike,
+                })
             })
             .collect();
         let naming = match last {
-            Some(last) if parsed.iter().all(|(.., alike)| *alike) => last.naming,
+            Some(last) if parsed.iter().all(|read| read.alike) => last.naming,
             _ => NAMINGS.fetch_add(1, Ordering::Relaxed) + 1,
         };
         let mut usages = ContentUsages {
@@ -94,7 +114,15 @@ impl ContentUsages {
             naming,
             ..ContentUsages::default()
         };
-        for (file, stamp, references, _) in parsed {
+        for ReadFile {
+            file,
+            stamp,
+            held,
+            references,
+            ..
+        } in parsed
+        {
+            usages.held.insert(file.clone(), held);
             for reference in references.iter() {
                 let usage = ContentUsage {
                     file: file.clone(),
@@ -115,6 +143,11 @@ impl ContentUsages {
             usages.by_file.insert(file, references);
         }
         usages
+    }
+
+    /// What `file` held when these usages were read.
+    pub(crate) fn held_in(&self, file: &str) -> Option<&FileBytes> {
+        self.held.get(file)
     }
 
     /// Whether these usages name the same files and media from the same files as `other`.

@@ -2,8 +2,6 @@
 //! its stage, and with a way to go there and, when the problem knows where its module would be
 //! fine, to move it there.
 
-use std::collections::BTreeMap;
-
 use engine::core::content::{ContentFile, ErrorPlace, LoadError, table_of};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
@@ -13,7 +11,7 @@ use engine::systems::area::scene::scene_file;
 use super::nodes;
 use crate::app::Editor;
 use crate::project::RowSelection;
-use crate::project::files::{bundle_of, content_holding};
+use crate::project::files::bundle_of;
 use crate::scene_graph;
 use crate::tabs::EditorPage;
 
@@ -131,16 +129,6 @@ pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
         view.fitted = true;
     }
     editor.selection = RowSelection::parts(table, bundle, vec![node.to_owned()]);
-}
-
-/// Every problem by the thing it is wrong with, a content file or another file of the game.
-pub fn by_thing(editor: &Editor) -> BTreeMap<String, Vec<Problem>> {
-    let mut things: BTreeMap<String, Vec<Problem>> = BTreeMap::new();
-    for problem in all(editor) {
-        let thing = content_holding(&problem.file).unwrap_or(&problem.file);
-        things.entry(thing.to_owned()).or_default().push(problem);
-    }
-    things
 }
 
 pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {

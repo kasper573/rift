@@ -6,7 +6,8 @@ use super::{
 };
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::views::script::ScriptPart;
+use crate::play;
+use crate::views::script::{ScriptPart, ScriptRow};
 use ui::egui;
 use ui::egui::{Ui, vec2};
 
@@ -62,8 +63,7 @@ pub(crate) fn handle(
         return;
     }
     if keys.fire {
-        editor.views.script.part = ScriptPart::Run;
-        editor.views.script.fire(&at);
+        fire(editor, &at);
         return;
     }
     let views = &mut editor.views.script;
@@ -116,5 +116,13 @@ pub(crate) fn handle(
         && let Some(name) = first
     {
         link_by_name(editor, &at, name);
+    }
+}
+
+/// Runs the script `at` beside its canvas, unless something stops the game.
+pub(super) fn fire(editor: &mut Editor, at: &ScriptRow) {
+    if !play::is_stopped(editor) {
+        editor.views.script.part = ScriptPart::Run;
+        editor.views.script.fire(at);
     }
 }

@@ -21,14 +21,15 @@ use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
 use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
 
 use crate::app::Editor;
-use crate::icons::IconTone;
+use crate::deletion::DeletedPlace;
+use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::messages::MessageAction;
 use crate::modal::CloseThen;
 use crate::play;
 use crate::project::Project;
-use crate::shown::{self, ShownLine, ShownTab};
+use crate::shown::{self, ShownLine, ShownPlaceLeft, ShownTab};
 use crate::tabs::{EditorPage, TabsClosed, page_in_front};
 use crate::user::PanelWidth;
 use crate::views::{self, script::keys::ScriptKeys};
@@ -244,8 +245,10 @@ pub(crate) fn pretty_path(path: &Path) -> String {
     }
 }
 
-/// The newest message, with what can be done about it: it takes its room only while there is one.
+/// The newest message, with what can be done about it: it takes its room only while there is one,
+/// and more while the places it tells of are unfolded under it.
 fn line(editor: &mut Editor, root: &mut egui::Ui) {
+    editor.drop_undone_messages();
     let Some(message) = editor.messages.newest().cloned() else {
         return;
     };
@@ -253,45 +256,128 @@ fn line(editor: &mut Editor, root: &mut egui::Ui) {
     let buttons: Vec<LineButton> = actions
         .iter()
         .map(|action| LineButton {
-            label: action.label(),
+            label: action.label(&message),
             key: action.key().map(EditorKey::cap),
         })
         .collect();
     let waiting = editor.messages.waiting();
+    let places: &[DeletedPlace] = match &message.deletion {
+        Some(deletion) if message.unfolded => &deletion.places,
+        _ => &[],
+    };
+    let unfolded = match places.len() {
+        0 => 0.0,
+        count => count.min(PLACES_SHOWN) as f32 * PLACE_ROW + PLACES_FOOT,
+    };
     let shown = egui::Panel::top("line")
-        .exact_size(message_line::HEIGHT)
+        .exact_size(message_line::HEIGHT + unfolded)
         .show_separator_line(false)
         .frame(egui::Frame::NONE)
         .show(root, |ui| {
             region(ui, EditorRegion::Line, ui.max_rect());
-            message_line::show(
-                ui,
-                &MessageLine {
-                    text: &message.text,
-                    alarming: message.alarming,
-                    buttons: &buttons,
-                    waiting,
-                },
-            )
+            let line = MessageLine {
+                text: &message.text,
+                alarming: message.alarming,
+                buttons: &buttons,
+                waiting,
+            };
+            let mut top = ui.max_rect();
+            top.set_height(message_line::HEIGHT);
+            let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(top));
+            let shown = message_line::show(&mut strip, &line);
+            ui.add_space(message_line::HEIGHT);
+            (shown, places_left(editor, ui, places))
         });
-    let labels = actions.iter().map(|action| action.label()).chain(["Close"]);
+    let (output, (places, opened)) = shown.inner;
+    let labels = actions.iter().map(|action| action.label(&message));
     shown::line(
         root.ctx(),
         ShownLine {
-            text: message.text,
             alarming: message.alarming,
             buttons: labels
-                .zip(&shown.inner.buttons)
+                .chain(["Close"])
+                .zip(&output.buttons)
                 .map(|(label, rect)| (label, *rect))
                 .collect(),
+            text: message.text.clone(),
             waiting,
+            places,
         },
     );
-    match shown.inner.answer {
+    let files = editor.project.as_ref().map(|project| &project.files);
+    let page = opened
+        .zip(files)
+        .and_then(|(file, files)| EditorPage::of_file(files, &file));
+    if let Some(page) = page {
+        editor.open_page(page);
+    }
+    match output.answer {
         Some(LineAnswer::Button(index)) => editor.answer_message(actions[index]),
         Some(LineAnswer::Close) => editor.close_message(),
         None => {}
     }
+}
+
+const PLACES_SHOWN: usize = 8;
+const PLACE_ROW: f32 = 26.0;
+const PLACES_FOOT: f32 = 8.0;
+const PLACE_NAMES: f32 = 460.0;
+
+/// The places what was deleted was in, each a link to its thing with what became of it there.
+/// Gives where each stands, and the file of one pressed.
+fn places_left(
+    editor: &Editor,
+    ui: &mut egui::Ui,
+    places: &[DeletedPlace],
+) -> (Vec<ShownPlaceLeft>, Option<String>) {
+    let mut drawn = Vec::new();
+    let mut opened = None;
+    let Some(project) = editor.project.as_ref().filter(|_| !places.is_empty()) else {
+        return (drawn, opened);
+    };
+    let index = project.files.index();
+    egui::ScrollArea::vertical()
+        .id_salt("places")
+        .max_height(PLACES_SHOWN as f32 * PLACE_ROW)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for place in places {
+                let row = egui::vec2(ui.available_width(), PLACE_ROW);
+                let left_to_right = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, left_to_right, |ui| {
+                    ui.add_space(12.0);
+                    let (icon, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    let kind = icons::of_file(&index, &place.file);
+                    kind.paint(ui.painter(), icon, IconTone::Normal);
+                    let names = egui::vec2(PLACE_NAMES, PLACE_ROW);
+                    let link = ui.allocate_ui_with_layout(names, left_to_right, |ui| {
+                        ui.set_min_width(PLACE_NAMES);
+                        let link = egui::Label::new(face::bold(&place.name))
+                            .truncate()
+                            .sense(egui::Sense::click());
+                        ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand)
+                    });
+                    if link.inner.clicked() {
+                        opened = Some(place.file.clone());
+                    }
+                    let times = match place.times {
+                        1 => String::new(),
+                        times => format!(" · {times} times"),
+                    };
+                    let left = place.left.words();
+                    ui.label(face::secondary(format!("{left}{times}")));
+                    drawn.push(ShownPlaceLeft {
+                        file: place.file.clone(),
+                        name: place.name.clone(),
+                        left,
+                        rect: link.inner.rect,
+                    });
+                });
+            }
+        });
+    (drawn, opened)
 }
 
 fn workspace(editor: &mut Editor, root: &mut egui::Ui) {

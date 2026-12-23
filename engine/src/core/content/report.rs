@@ -57,6 +57,15 @@ pub enum ErrorPlace {
 
 pub const VERSION_RULE: &str = "content version";
 
+/// The rule two things break that saves know by the same path.
+pub const SAME_IDENTITY: &str = "identity";
+
+/// The rule a file breaks that isn't JSON.
+pub const INVALID_JSON: &str = "invalid json";
+
+/// The rule a file breaks that is based on what nothing can be based on.
+pub const BASED: &str = "based on";
+
 /// The rule a path breaks when nothing is at it.
 pub const MISSING_FILE: &str = "missing file";
 
@@ -139,6 +148,12 @@ impl ContentProblem {
 
     pub fn at_spot(self, spot: Option<Pos<Meters>>) -> ContentProblem {
         ContentProblem { spot, ..self }
+    }
+
+    /// What it asks for, without what else would do: *an icon*, of a thing that lacks one.
+    pub fn wanted(&self) -> &str {
+        let wanted = self.expected.split_once(", ");
+        wanted.map_or(&self.expected, |(wanted, _)| wanted)
     }
 
     pub fn unknown_row(table: &str, path: &str, nearest: Option<&str>) -> ContentProblem {

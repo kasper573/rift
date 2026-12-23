@@ -103,7 +103,6 @@ use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
 use crate::tabs::{EditorPage, file_title};
 use crate::views::ViewMap;
-use crate::widgets;
 
 /// The key of the view of an area or blueprint bundle.
 pub fn view_key(bundle: &str) -> String {
@@ -543,7 +542,7 @@ fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             return;
         }
         if let Some(Err(errors)) = nodes::read_bundle(editor, &bundle) {
-            widgets::unreadable(ui, &bundle, &errors);
+            crate::views::unread(editor, ui, &bundle, &errors);
             return;
         }
         let loads = editor

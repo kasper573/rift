@@ -11,11 +11,10 @@ use ui::glyph::Mark;
 use super::problems::{self, ReportAction};
 use crate::app::{Editor, content_version};
 use crate::keymap::EditorKey;
-use crate::modal::{CloseThen, ModalDialog, NewGameDialog, NewGameSource};
+use crate::modal::{CloseThen, ModalDialog, NewGameDialog};
 use crate::shell;
 use crate::widgets;
 
-use crate::templates;
 use ui::form;
 use ui::menu;
 
@@ -206,33 +205,20 @@ pub(crate) fn pick_folder(editor: &mut Editor) {
     }
 }
 
-pub(super) fn new_game_dialog(editor: &mut Editor, copy: Option<PathBuf>) {
-    let base = editor
+/// Asks the name of a new game, a copy of the one at `copies` or the starter.
+pub(crate) fn new_game_dialog(editor: &mut Editor, copies: Option<PathBuf>) {
+    let beside = editor
         .settings
         .recent()
         .first()
         .and_then(|folder| folder.parent().map(Path::to_path_buf))
         .or_else(dirs::home_dir)
         .unwrap_or_default();
-    let (source, name) = match copy {
-        Some(folder) => {
-            let name = format!("{} copy", game_name(&folder));
-            (NewGameSource::copy(&editor.work, folder), name)
-        }
-        None => {
-            let key = templates::list()
-                .first()
-                .map(|template| template.key.clone())
-                .unwrap_or_default();
-            (NewGameSource::Template(key), "My game".to_owned())
-        }
-    };
-    let folder = base.join(slug(&name)).display().to_string();
     editor.dialogs.push(ModalDialog::NewGame(NewGameDialog {
-        source,
-        name,
-        folder,
-        folder_touched: false,
+        copies,
+        name: String::new(),
+        folder: beside.join(slug("")),
+        folder_chosen: false,
         error: None,
     }));
 }

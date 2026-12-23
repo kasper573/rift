@@ -118,12 +118,7 @@ fn closing_a_tab_shows_the_one_beside_it_and_what_is_deleted_or_renamed_is_follo
     let renamed = editor::rows::rename(&mut editor, &goblin, "hob").expect("renamed");
     editor.finish_busy();
     assert_eq!(front(&editor), Some(renamed.clone()));
-    editor::rows::delete_dialog(&mut editor, vec![renamed]);
-    editor.finish_busy();
-    let Some(editor::modal::ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
-        panic!("a delete dialog");
-    };
-    support::delete(&mut editor, dialog).expect("deleted");
+    support::delete(&mut editor, vec![renamed]);
     assert_eq!(tabs(&editor), [orc.clone(), troll.clone()]);
 
     editor.show_tab(0);

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use editor::app::Editor;
 use editor::doc::SceneEdit;
-use editor::modal::ModalDialog;
 use editor::project::ContentEdit;
 use editor::rows;
 use editor::views::area::nodes::{self, SceneTree};
@@ -28,7 +27,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
     set(&mut editor, &path("npc", "orc"), |orc| {
         orc["stats"]["health"] = json!(12.0);
     });
-    let made = rows::new_file(&mut editor, "", "npc").expect("a new npc");
+    let made = rows::new_file(&mut editor, "npc", "Newt", None).expect("a new npc");
     support::written(&mut editor);
     rows::rename(&mut editor, &path("npc", "orc"), "ork").expect("renamed");
     support::written(&mut editor);
@@ -328,12 +327,7 @@ fn change_scene(
 }
 
 fn delete(editor: &mut Editor, npc: &str) {
-    rows::delete_dialog(editor, vec![npc.to_owned()]);
-    editor.finish_busy();
-    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
-        panic!("a delete dialog");
-    };
-    support::delete(editor, dialog).expect("deleted");
+    support::delete(editor, vec![npc.to_owned()]);
 }
 
 /// What the undo list says, the first step first.

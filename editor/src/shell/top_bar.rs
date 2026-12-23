@@ -8,6 +8,7 @@ use ui::{controls, face, ink, menu, panel, theme, words};
 
 use super::{history, region, request_close, start};
 use crate::app::Editor;
+use crate::findings;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::modal::CloseThen;
@@ -15,7 +16,6 @@ use crate::play;
 use crate::scenes::WindowMenu;
 use crate::search;
 use crate::tabs::EditorPage;
-use crate::views::area::problems;
 use crate::widgets;
 
 const HEIGHT: f32 = 42.0;
@@ -192,15 +192,20 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
         return;
     };
     play::controls(editor, ui);
-    let count = told.to_look_at;
-    let said = match count {
-        0 => "No problems".to_owned(),
-        count => format!("{} to look at", words::thousands(count)),
+    let (mark, color, said) = match (told.stops, told.to_look_at) {
+        (0, 0) => (Mark::Fine, ink::VERDIGRIS, "No problems".to_owned()),
+        (0, count) => {
+            let said = format!("{} to look at", words::thousands(count));
+            (Mark::Warning, ink::OCHRE, said)
+        }
+        (count, _) => {
+            let said = format!("Stops the game: {}", words::thousands(count));
+            (Mark::Warning, ink::RUBRIC, said)
+        }
     };
-    let (mark, color) = if count == 0 {
-        (Mark::Fine, ink::VERDIGRIS)
-    } else {
-        (Mark::Warning, ink::RUBRIC)
+    let said = match told.stops {
+        0 => egui::RichText::new(said),
+        _ => egui::RichText::new(said).color(ink::RUBRIC),
     };
     let problems = ui.add(egui::Button::new((mark.text(14.0).color(color), said)));
     if problems
@@ -215,10 +220,11 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
 /// What the bar says of the open game.
 pub(crate) fn told(editor: &Editor) -> Option<EditorTopBar> {
     let project = editor.project.as_ref()?;
+    let (stops, to_look_at) = findings::counts(project);
     Some(EditorTopBar {
         saved: project.saved(),
-        to_look_at: problems::by_thing(editor).len(),
-        stops: project.stopped(),
+        stops,
+        to_look_at,
         play: (editor.play.running.as_ref()).map_or(EditorPlay::Stopped, |running| running.told()),
         edits_not_played: play::edits_not_played(editor),
     })

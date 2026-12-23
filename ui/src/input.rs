@@ -122,6 +122,17 @@ pub fn caret_to_end(ctx: &egui::Context, id: Id, text: &str) {
     caret_to(ctx, id, text.chars().count());
 }
 
+/// Marks all of `text`, the text the field `id` holds, so that typing replaces it.
+pub fn select_all(ctx: &egui::Context, id: Id, text: &str) {
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
+}
+
 /// Puts the caret of the field `id` after character `place` of the text it holds.
 pub fn caret_to(ctx: &egui::Context, id: Id, place: usize) {
     let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();

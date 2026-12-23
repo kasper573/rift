@@ -14,10 +14,7 @@ use super::identity::{BASED_ON, Header, Heads, apart};
 use super::load::{ContentFolder, Laying, TableLoader, parse_json, shape_error};
 use super::locate::{IndexedValue, JsonIndex};
 use super::needed::Lack;
-use super::report::{ContentProblem, ErrorPlace, LoadError};
-
-/// The rule a file breaks that is based on what nothing can be based on.
-pub(super) const BASED: &str = "based on";
+use super::report::{BASED, ContentProblem, ErrorPlace, LoadError};
 
 /// One file of a thing, read as JSON before any type reads it.
 pub(super) struct LayerFile {
@@ -311,6 +308,24 @@ impl Layers {
             lacks.retain(|lack| !of_base.contains(&lack.pointer));
         }
         (lacks, lacking)
+    }
+
+    /// What the lines of the thing's lists lack, whichever of its files states them. A default file
+    /// is held to its lines as they are.
+    pub fn lacks_in_lines(&self, loader: &dyn Laying) -> Vec<Lack> {
+        let Value::Object(laid) = &self.value else {
+            return Vec::new();
+        };
+        let mut lacks = loader.lays().lacks_in_lines(laid);
+        lacks.retain(|lack| self.from.of(&lack.pointer) != Layer::Default);
+        lacks
+    }
+
+    /// Each of `lacks` that no thing under this one is told of.
+    pub fn own_lacks<'k>(&self, lacks: &'k [Lack]) -> impl Iterator<Item = &'k Lack> {
+        lacks
+            .iter()
+            .filter(|lack| lack.line.is_none() || self.from.of(&lack.pointer) == Layer::Own)
     }
 
     /// Which file states what, without what the files hold.

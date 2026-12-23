@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use editor::modal::ModalDialog;
-use editor::rows;
 use editor::unused::UnusedRow;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule};
@@ -120,15 +118,12 @@ fn everything_not_used_is_marked_and_deleted_with_its_parts_in_one_undo_step() {
         .collect();
     let model = testkit::part_file("hermit");
 
-    rows::delete_dialog(&mut editor, unused);
-    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
-        panic!("a delete dialog");
-    };
-    assert!(
-        dialog.groups.is_empty(),
+    let told = support::delete(&mut editor, unused);
+    assert_eq!(
+        told.deletion.expect("what went").places,
+        [],
         "nothing left behind names any of it"
     );
-    support::delete(&mut editor, dialog).expect("deleted");
 
     let project = support::settled(&mut editor);
     assert!(project.unused.is_empty());

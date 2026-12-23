@@ -2,15 +2,14 @@ use std::collections::BTreeSet;
 
 use editor::app::Editor;
 use editor::lists::{self, EditorSection, LISTS, ListedThings};
-use editor::modal::ModalDialog;
 use editor::moves;
 use editor::project::MovedOutside;
 use editor::project::watch::FolderChange;
-use editor::rows::{self, UsageDecision};
+use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::tree::TreeRow;
 use editor::views::area::nodes;
-use engine::core::content::table_of;
+use engine::core::content::{LoadError, Weight, table_of};
 use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -60,6 +59,9 @@ fn everything(editor: &mut Editor) -> Vec<(String, TreeRow)> {
     let loose = top.into_iter().filter(|(_, row)| !row.folder);
     loose.chain(inside).collect()
 }
+
+/// Where the list panel of a wide window is over, from the left.
+const LIST_ENDS: f32 = 340.0;
 
 fn names(rows: &[(String, TreeRow)]) -> Vec<&str> {
     rows.iter().map(|(_, row)| row.name.as_str()).collect()
@@ -224,71 +226,8 @@ fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
         .report
         .as_ref()
         .expect("a new file is still to be filled in");
-    let rules: BTreeSet<&str> = report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect();
-    assert_eq!(rules, BTreeSet::from(["needed"]), "{report}");
-}
-
-#[test]
-fn new_makes_the_type_at_once_numbered_past_a_taken_name_with_its_name_up_for_typing_and_named_in_its_step()
- {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-
-    lists::new_file(&mut editor, "icons", "npc");
-    lists::new_file(&mut editor, "icons", "npc");
-
-    let made = "icons/npc (1).npc.json";
-    assert!(support::files(&mut editor).contains("icons/npc.npc.json"));
-    assert!(support::files(&mut editor).contains(made));
-    assert_eq!(lists::renaming(&editor), Some(made));
-    rows::rename(&mut editor, made, "frost_wolf").expect("named");
-    let wolf = "icons/frost_wolf.npc.json";
-    let named = support::files(&mut editor).json(wolf).expect("an npc");
-    assert_eq!(*named, json!({ "name": "Frost wolf" }));
-    editor.undo();
-    assert!(!support::files(&mut editor).contains(wolf));
-    assert!(!support::files(&mut editor).contains(made));
-    assert!(support::files(&mut editor).contains("icons/npc.npc.json"));
-
-    lists::new_file(&mut editor, "icons", "skill");
-    rows::rename(&mut editor, "icons/skill.skill.json", "lunge").expect("named");
-    let files = support::files(&mut editor);
-    assert!(files.contains("icons/lunge.skill.json"));
-    assert!(files.contains("icons/lunge_used.script.json"));
-    assert!(!files.contains("icons/skill_used.script.json"));
-}
-
-#[test]
-fn a_name_taken_by_a_thing_of_the_same_kind_stays_in_its_box_to_be_put_right() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    lists::new_file(&mut editor, "icons", "npc");
-    rows::rename(&mut editor, "icons/npc.npc.json", "cap").expect("an npc beside cap.png");
-    editor.finish_busy();
-    lists::new_file(&mut editor, "icons", "npc");
-    let mut window = Window::new(1600.0);
-    window.frame(&mut editor, Vec::new());
-
-    window.press(&mut editor, Key::A, Modifiers::COMMAND);
-    window.type_text(&mut editor, "cap");
-    window.press(&mut editor, Key::Enter, Modifiers::NONE);
-
-    let files = support::files(&mut editor);
-    assert!(files.contains("icons/cap.npc.json"));
-    assert!(
-        files.contains("icons/npc.npc.json"),
-        "the second npc keeps its name"
-    );
-    assert_eq!(lists::renaming(&editor), Some("icons/npc.npc.json"));
-    assert!(
-        window
-            .frame(&mut editor, Vec::new())
-            .any(|text| text == "cap")
-    );
+    let lacking = |error: &LoadError| error.problem.weight == Weight::Gap;
+    assert!(report.errors.iter().all(lacking), "{report}");
 }
 
 #[test]
@@ -299,8 +238,8 @@ fn pasting_a_folder_copies_all_it_holds_beside_it_under_a_free_name() {
     let copies = rows::copy_into(&mut editor, &["icons".to_owned()], "", "Paste".to_owned())
         .expect("pasted");
 
-    assert_eq!(copies, ["icons (1)"]);
-    assert!(support::files(&mut editor).contains("icons (1)/cap.png"));
+    assert_eq!(copies, ["icons_2"]);
+    assert!(support::files(&mut editor).contains("icons_2/cap.png"));
     assert!(support::files(&mut editor).contains("icons/cap.png"));
 }
 
@@ -333,131 +272,6 @@ fn moving_or_renaming_a_file_rewrites_what_names_it_in_one_undo_step() {
         props,
         [Some(path("prop", "board").as_str())],
         "renaming a prop rewrites the blueprint scenes that name it"
-    );
-}
-
-#[test]
-fn deleting_a_file_can_point_what_named_it_at_another_in_one_step_where_the_game_takes_it() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let crier = path("npc", "crier");
-    let game = camp()
-        .npc("goblin", 8.0, json!([]))
-        .babble("crier")
-        .npc(
-            "crier",
-            8.0,
-            json!([{ "type": "voice", "babble": path("babble", "crier") }]),
-        )
-        .row(
-            "notification",
-            "call",
-            json!({ "kind": { "type": "speech", "speaker": crier }, "text": ["Hear ye!"] }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let (orc, goblin) = (path("npc", "orc"), path("npc", "goblin"));
-    let repointed = |editor: &mut Editor, gone: &str, to: &str| {
-        rows::delete_dialog(editor, vec![gone.to_owned()]);
-        let Some(ModalDialog::Delete(mut dialog)) = editor.dialogs.pop() else {
-            panic!("a delete dialog");
-        };
-        for group in &mut dialog.groups {
-            group.decision = UsageDecision::Repoint(to.to_owned());
-        }
-        support::delete(editor, dialog)
-    };
-
-    let refused = repointed(&mut editor, &crier, &orc);
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|reason| reason.contains("voice")),
-        "a speaker with no voice is refused: {refused:?}"
-    );
-    assert!(support::files(&mut editor).contains(&crier));
-    assert!(editor.project.as_ref().expect("a project").loads());
-
-    repointed(&mut editor, &orc, &goblin).expect("deleted");
-    assert!(!support::files(&mut editor).contains(&orc));
-    assert_eq!(support::residents(&mut editor), [goblin]);
-    support::settled(&mut editor);
-}
-
-#[test]
-fn deleting_files_removes_exactly_the_entries_that_named_them_wherever_they_sit() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let names: Vec<String> = (0..12).map(|n| format!("villager_{n}")).collect();
-    let game = names.iter().fold(camp(), |game, name| {
-        game.npc(name, 5.0, json!([])).edit_scene("area", support::AREA, |scene| {
-            scene.as_array_mut().expect("a scene").push(
-                json!({ "type": "resident", "npc": path("npc", name), "at": { "x": 3.0, "y": 3.0 } }),
-            );
-        })
-    });
-    let mut editor = support::open(game, &scratch);
-    let before = support::residents(&mut editor);
-    // Entries past the ninth are where ordering them by text and by number part ways.
-    let gone = [path("npc", "villager_7"), path("npc", "villager_8")];
-
-    rows::delete_dialog(&mut editor, gone.to_vec());
-    let Some(ModalDialog::Delete(mut dialog)) = editor.dialogs.pop() else {
-        panic!("a delete dialog");
-    };
-    for group in &mut dialog.groups {
-        group.decision = UsageDecision::Remove;
-    }
-    support::delete(&mut editor, dialog).expect("deleted");
-
-    let kept: Vec<String> = before
-        .into_iter()
-        .filter(|named| !gone.contains(named))
-        .collect();
-    assert_eq!(support::residents(&mut editor), kept);
-    support::settled(&mut editor);
-}
-
-#[test]
-fn deleting_refuses_to_take_entries_from_a_file_changed_on_disk_since_it_was_read() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = camp().npc("villager", 5.0, json!([])).edit_scene("area", support::AREA, |scene| {
-        scene.as_array_mut().expect("a scene").push(
-            json!({ "type": "resident", "npc": path("npc", "villager"), "at": { "x": 3.0, "y": 3.0 } }),
-        );
-    });
-    let mut editor = support::open(game, &scratch);
-    let root = editor.project.as_ref().expect("a project").root.clone();
-    let scene_file = format!("{}/scene.json", area());
-    let mut scene: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join(&scene_file)).expect("the scene"))
-            .expect("a scene");
-    scene.as_array_mut().expect("a scene").insert(
-        0,
-        json!({ "type": "resident", "npc": path("npc", "ghost"), "at": { "x": 1.0, "y": 1.0 } }),
-    );
-    let changed = serde_json::to_vec_pretty(&scene).expect("written");
-    std::fs::write(root.join(&scene_file), &changed).expect("changed by hand");
-    let project = editor.project.as_mut().expect("a project");
-    project.outside_changes(FolderChange::Files(vec![scene_file.clone()]));
-    assert!(!project.loads());
-
-    rows::delete_dialog(&mut editor, vec![path("npc", "villager")]);
-    let Some(ModalDialog::Delete(mut dialog)) = editor.dialogs.pop() else {
-        panic!("a delete dialog");
-    };
-    for group in &mut dialog.groups {
-        group.decision = UsageDecision::Remove;
-    }
-    let refused = support::delete(&mut editor, dialog);
-
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|reason| reason.contains("changed")),
-        "{refused:?}"
-    );
-    let files = support::files(&mut editor);
-    assert_eq!(
-        files.text(&scene_file).as_deref(),
-        std::str::from_utf8(&changed).ok()
     );
 }
 
@@ -597,17 +411,19 @@ fn the_keys_of_a_list_make_copy_and_move_what_is_marked_and_table_shows_it_side_
     window.click(&mut editor, &orc);
     window.press(&mut editor, Key::D, Modifiers::COMMAND);
     assert_eq!(count(&mut editor), 2, "Ctrl D duplicates");
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
     window.press(&mut editor, Key::N, Modifiers::COMMAND);
+    window.type_text(&mut editor, "Hog");
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(
         count(&mut editor),
         3,
         "Ctrl N makes one of the open list's kind"
     );
-    window.press(&mut editor, Key::Escape, Modifiers::NONE);
 
     window.click(&mut editor, &orc);
     window.press(&mut editor, Key::Delete, Modifiers::NONE);
-    assert!(matches!(editor.dialogs.pop(), Some(ModalDialog::Delete(_))));
+    assert_eq!(count(&mut editor), 2, "Delete asks nothing");
 
     window.click(&mut editor, "Table");
     assert_eq!(
@@ -650,8 +466,8 @@ fn the_keys_walk_the_window_to_the_list_and_open_a_thing_from_it() {
     }
     window.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(
-        lists::renaming(&editor),
-        Some(path("npc", "orc").as_str()),
+        editor.naming.as_ref().map(|naming| naming.name.as_str()),
+        Some("orc"),
         "the arrows walk the menu of what is marked, and stay in it"
     );
 }
@@ -718,7 +534,7 @@ fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
 }
 
 #[test]
-fn a_new_things_name_box_is_scrolled_into_view_and_so_is_where_its_name_sorts_it() {
+fn a_new_things_row_is_scrolled_into_view_where_its_name_sorts_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = (0..60).fold(camp(), |game, n| {
         game.npc(&format!("m{n:02}"), 5.0, json!([]))
@@ -728,9 +544,8 @@ fn a_new_things_name_box_is_scrolled_into_view_and_so_is_where_its_name_sorts_it
     show_kind(&mut editor, "npc");
     window.frame(&mut editor, Vec::new());
 
-    for (typed, name) in [("zebra", "Zebra"), ("aardvark", "Aardvark")] {
+    for typed in ["zebra", "aardvark"] {
         window.press(&mut editor, Key::N, Modifiers::COMMAND);
-        window.press(&mut editor, Key::A, Modifiers::COMMAND);
         let box_drawn = window.type_text(&mut editor, typed);
         assert!(box_drawn.seen(typed).is_some(), "{typed}: {box_drawn:?}");
         window.press(&mut editor, Key::Enter, Modifiers::NONE);
@@ -739,7 +554,10 @@ fn a_new_things_name_box_is_scrolled_into_view_and_so_is_where_its_name_sorts_it
             .map(|_| window.frame(&mut editor, Vec::new()))
             .last()
             .expect("a frame");
-        assert!(drawn.seen(name).is_some(), "{name}: {drawn:?}");
+        assert!(
+            drawn.leftmost(typed).x < LIST_ENDS,
+            "its row is in view: {drawn:?}"
+        );
     }
 }
 
@@ -788,7 +606,7 @@ fn the_menu_of_a_thing_and_of_the_space_below_the_rows_open_on_a_right_click() {
         "Rename",
         "Move to a group…",
         "Show file",
-        "Delete…",
+        "Delete",
     ] {
         assert!(menu.any(|text| text == entry), "{entry}: {menu:?}");
     }

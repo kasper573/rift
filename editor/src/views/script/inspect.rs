@@ -42,7 +42,6 @@ use crate::project::files::content_of;
 use crate::project::{Project, RowSelection};
 use crate::row_form;
 use crate::tabs::shown_path;
-use crate::views::script::ScriptPart;
 use crate::widgets;
 use crate::{condition, picker, rows, schema, spans};
 
@@ -485,8 +484,7 @@ fn run_by_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
 fn action_buttons(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
     ui.add_space(8.0);
     if controls::keyed(ui, "Run", Some(&EditorKey::RunScript.cap()), true).clicked() {
-        editor.views.script.part = ScriptPart::Run;
-        editor.views.script.fire(&doc.at);
+        super::keys::fire(editor, &doc.at);
     }
 }
 

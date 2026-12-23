@@ -16,11 +16,12 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion,
-    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorMarkedPlace, EditorMenu,
-    EditorMenuRow, EditorPlace, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
-    EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTab, EditorTree, EditorTreeRow, EditorTrees,
-    FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorLinePlace,
+    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPlace, EditorProblem,
+    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchGroup,
+    EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance,
+    EditorStageMark, EditorTab, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
+    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -274,7 +275,41 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 })
                 .collect(),
             waiting: line.waiting,
+            places: line
+                .places
+                .into_iter()
+                .map(|place| EditorLinePlace {
+                    file: place.file,
+                    name: place.name,
+                    left: place.left.to_owned(),
+                    rect: at(place.rect),
+                })
+                .collect(),
         }),
+        naming: shown.naming.map(|naming| EditorNaming {
+            name: naming.name,
+            path: naming.path,
+            problem: naming.problem,
+            rect: at(naming.rect),
+            path_rect: naming.path_rect.map(at),
+        }),
+        needs: shown.needs,
+        problems: shown
+            .problems
+            .into_iter()
+            .map(|problem| EditorProblem {
+                thing: problem.thing,
+                name: problem.name,
+                fields: problem.fields,
+                sentence: problem.sentence,
+                stops: problem.stops,
+                rect: at(problem.rect),
+                button: problem.button.map(|(label, rect)| EditorLineButton {
+                    label: label.to_owned(),
+                    rect: at(rect),
+                }),
+            })
+            .collect(),
         menu,
         search: shown.search.map(|search| EditorSearch {
             text: search.text,

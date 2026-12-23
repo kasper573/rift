@@ -7,7 +7,7 @@ use ui::egui;
 use editor::app::{Editor, EditorLaunch};
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
-use editor::modal::{DeleteDialog, ModalDialog};
+use editor::messages::EditorMessage;
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
 use editor::user::{EditorSettings, UserFolder};
@@ -95,19 +95,11 @@ pub fn open_project(folder: &Path) -> Project {
     .expect("opens")
 }
 
-/// Deletes what `dialog` picked as it decided, waiting for the editor; the reason the dialog came
-/// back with when it was refused.
-pub fn delete(editor: &mut Editor, dialog: DeleteDialog) -> Result<(), String> {
-    editor::rows::delete(editor, dialog);
+/// Deletes what is at `paths`, waiting for the editor: what its line tells of it.
+pub fn delete(editor: &mut Editor, paths: Vec<String>) -> EditorMessage {
+    editor::deletion::delete(editor, paths);
     editor.finish_busy();
-    match editor.dialogs.pop() {
-        Some(ModalDialog::Delete(dialog)) => Err(dialog.error.unwrap_or_default()),
-        Some(other) => {
-            editor.dialogs.push(other);
-            Ok(())
-        }
-        None => Ok(()),
-    }
+    editor.messages.newest().expect("the line tells it").clone()
 }
 
 /// The project open in `editor` once what it is loading settles and the editor waits on nothing,

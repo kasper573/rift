@@ -652,11 +652,6 @@ impl Project {
         self.report.is_none() && self.content.is_some()
     }
 
-    /// Whether what the last load found keeps the game from being played.
-    pub fn stopped(&self) -> bool {
-        self.report.is_some() || !self.gaps.is_empty()
-    }
-
     /// Whether the files loaded with nothing lacking, and stand as they did.
     fn whole(&self) -> bool {
         self.loads() && !self.loading() && self.gaps.is_empty()
@@ -723,6 +718,14 @@ impl Project {
     /// Whether an adopted edit's content is still loading.
     pub fn loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    /// What `file` held when the game last loaded, where it reads differently now.
+    pub(crate) fn last_loaded(&self, file: &str) -> Option<FileBytes> {
+        let loaded = self.usages.held_in(file)?;
+        let now = self.files.get(file);
+        now.is_none_or(|now| now[..] != loaded[..])
+            .then(|| loaded.clone())
     }
 
     /// Every file that differs from what the content was loaded from: what the game as loaded
@@ -2190,10 +2193,10 @@ fn load_for(
         .map(|content| (content, started.elapsed()))
 }
 
-/// Whether `error` is a value its thing still lacks that nothing else can state: an edit may leave
-/// one, for its maker to state later. The settings lack none, since nothing reads without them.
+/// Whether `error` is a value or a file its thing still lacks that nothing else can give: an edit
+/// may leave one, for its maker to give later. The settings lack none, since nothing reads without them.
 fn left_to_state(error: &LoadError) -> bool {
-    error.problem.rule == NEEDED
+    [NEEDED, MISSING_FILE].contains(&error.problem.rule)
         && error.problem.weight == Weight::Gap
         && error.file != SETTINGS_FILE
 }

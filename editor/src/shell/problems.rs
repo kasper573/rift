@@ -1,58 +1,189 @@
-//! The problems page: what the game's rules find wrong with it, by the thing it is wrong with.
+//! The problems page: what stops the game, and what is worth a look, a line a thing.
 
 use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{face, panel, theme};
+use ui::{face, form, ink, panel, theme, words};
 
 use crate::app::Editor;
+use crate::findings::{self, Finding, Mend};
 use crate::icons::{self, IconTone};
-use crate::moves;
-use crate::views::area::problems::{self, Problem};
+use crate::shown::{self, ShownProblem};
+
+const WIDTH: f32 = 860.0;
+const LINE: f32 = 54.0;
+const PICTURE: f32 = 38.0;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
-    moved_outside(editor, ui);
-    let things = problems::by_thing(editor);
-    let Some(project) = &editor.project else {
-        return;
-    };
-    if things.is_empty() {
-        ui.horizontal(|ui| {
-            glyph::show(ui, Mark::Fine, 18.0, theme::OK);
-            ui.label(face::body("No problems. The game loads whole."));
-        });
+    if editor.project.is_none() {
         return;
     }
-    let stops = project.stopped();
-    let broken = project.broken_on_disk();
-    ui.label(face::body(if stops {
-        "The game can't be played until these are put right."
-    } else {
-        "The game loads and plays; these want looking at."
-    }));
-    if broken {
-        ui.label(face::secondary(
-            "Another program changed files. The game loads again by itself when one changes.",
-        ));
-    }
-    ui.add_space(6.0);
-    tools(editor, ui);
-    ui.add_space(8.0);
-    let mut done = None;
-    for (thing, problems) in &things {
-        thing_card(editor, ui, thing, problems, &mut done);
-        ui.add_space(6.0);
-    }
+    let done = ui
+        .vertical(|ui| {
+            ui.set_max_width(WIDTH.min(ui.available_width()));
+            parts(editor, ui)
+        })
+        .inner;
     match done {
-        Some(ProblemStep::GoTo(problem)) => problems::go_to(editor, &problem),
-        Some(ProblemStep::MoveThere(problem)) => problems::move_there(editor, &problem),
+        Some(ProblemStep::GoTo(finding)) => findings::go_to(editor, &finding),
+        Some(ProblemStep::Mend(mend)) => findings::mend(editor, &mend),
         None => {}
     }
 }
 
+/// The page's parts, giving what was asked of a line of theirs.
+fn parts(editor: &mut Editor, ui: &mut Ui) -> Option<ProblemStep> {
+    let stopping = findings::stopping(editor);
+    let to_look_at = findings::to_look_at(editor);
+    if stopping.is_empty() && to_look_at.is_empty() {
+        ui.horizontal(|ui| {
+            glyph::show(ui, Mark::Fine, 18.0, theme::OK);
+            ui.label(face::body("No problems. The game starts."));
+        });
+        return None;
+    }
+    let mut done = None;
+    if !stopping.is_empty() {
+        let part = ProblemPart {
+            title: "Stops the game",
+            about: "The game starts when these are fixed. Everything opens and edits.",
+            color: ink::RUBRIC,
+            stops: true,
+        };
+        part.show(editor, ui, &stopping, &mut done);
+    }
+    if !to_look_at.is_empty() {
+        let part = ProblemPart {
+            title: "To look at",
+            about: "Hints. They stop nothing.",
+            color: ink::OCHRE,
+            stops: false,
+        };
+        part.show(editor, ui, &to_look_at, &mut done);
+    }
+    tools(editor, ui);
+    done
+}
+
 enum ProblemStep {
-    GoTo(Problem),
-    MoveThere(Problem),
+    GoTo(Box<Finding>),
+    Mend(Mend),
+}
+
+/// One of the page's two parts.
+struct ProblemPart {
+    title: &'static str,
+    about: &'static str,
+    color: egui::Color32,
+    stops: bool,
+}
+
+impl ProblemPart {
+    fn show(
+        &self,
+        editor: &mut Editor,
+        ui: &mut Ui,
+        found: &[Finding],
+        done: &mut Option<ProblemStep>,
+    ) {
+        ui.horizontal(|ui| {
+            glyph::show(ui, Mark::Warning, 18.0, self.color);
+            ui.label(face::bold(self.title).size(17.0));
+            ui.label(face::secondary(words::thousands(found.len())));
+            ui.label(face::secondary(self.about));
+        });
+        form::rule(ui);
+        ui.add_space(6.0);
+        for finding in found {
+            if let Some(step) = self.line(editor, ui, finding) {
+                *done = Some(step);
+            }
+        }
+        ui.add_space(22.0);
+    }
+
+    fn line(&self, editor: &mut Editor, ui: &mut Ui, finding: &Finding) -> Option<ProblemStep> {
+        let size = egui::vec2(ui.available_width(), LINE);
+        let (rect, line) = ui.allocate_exact_size(size, egui::Sense::click());
+        line.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, finding.sentence())
+        });
+        let marks = controls::row_marks(rect, line.hovered(), false);
+        ui.painter().add(marks);
+        if line.has_focus() {
+            controls::focus_ring(ui.painter(), rect, 4.0);
+        }
+        let mut inside = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let ui = &mut inside;
+        let button = finding.mend.as_ref().map(|mend| {
+            let pressed = controls::button(ui, mend.label());
+            (mend, pressed)
+        });
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            picture(editor, ui, &finding.thing);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space((LINE - 42.0) / 2.0);
+                ui.horizontal(|ui| {
+                    ui.label(face::bold(&finding.name));
+                    let fields = finding.fields.join(" · ");
+                    ui.add(egui::Label::new(face::small_faint(fields)).truncate());
+                });
+                ui.add(egui::Label::new(face::body(finding.under_its_name())).truncate())
+                    .on_hover_text(finding.sentence());
+            });
+        });
+        shown::problem(
+            ui.ctx(),
+            ShownProblem {
+                thing: finding.thing.clone(),
+                name: finding.name.clone(),
+                fields: finding.fields.clone(),
+                sentence: finding.sentence(),
+                stops: self.stops,
+                rect,
+                button: button
+                    .as_ref()
+                    .map(|(mend, pressed)| (mend.label(), pressed.rect)),
+            },
+        );
+        match button {
+            Some((mend, pressed)) if pressed.clicked() => Some(ProblemStep::Mend(mend.clone())),
+            _ if line.clicked() => Some(ProblemStep::GoTo(Box::new(finding.clone()))),
+            _ => None,
+        }
+    }
+}
+
+/// The picture of the thing at `path`, or its kind's icon, in a frame of its own.
+fn picture(editor: &mut Editor, ui: &mut Ui, path: &str) {
+    let size = egui::Vec2::splat(PICTURE);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        3.0,
+        ink::ink_wash(0.06),
+        egui::Stroke::new(1.0, ink::ink_wash(0.2)),
+        egui::StrokeKind::Inside,
+    );
+    let Editor { project, form, .. } = editor;
+    let Some(project) = project.as_ref() else {
+        return;
+    };
+    let mut budget = icons::DECODES_PER_FRAME;
+    let thumbnails = &mut form.thumbnails;
+    match icons::listed(ui.ctx(), thumbnails, project, path, false, &mut budget) {
+        Some(picture) => picture.paint(ui.painter(), rect.shrink(3.0)),
+        None => {
+            let icon = icons::of_file(&project.files.index(), path);
+            icon.paint(ui.painter(), rect.shrink(9.0), IconTone::Normal);
+        }
+    }
 }
 
 fn tools(editor: &mut Editor, ui: &mut Ui) {
@@ -84,83 +215,6 @@ fn report_buttons(ui: &mut Ui, text: &str) {
             .save_file()
     {
         let _ = std::fs::write(path, text);
-    }
-}
-
-fn thing_card(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    thing: &str,
-    problems: &[Problem],
-    done: &mut Option<ProblemStep>,
-) {
-    let name = editor.name_of(thing);
-    let icon = editor.project.as_ref().map_or(icons::FILE, |project| {
-        icons::of_file(&project.files.index(), thing)
-    });
-    panel::tile_across(ui, false, |ui| {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
-            icon.paint(ui.painter(), rect, IconTone::Normal);
-            ui.label(theme::strong(name).size(16.0));
-            ui.label(face::small_faint(thing));
-        });
-        for problem in problems {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if problem.movable() && controls::button(ui, "Move there").clicked() {
-                        *done = Some(ProblemStep::MoveThere(problem.clone()));
-                    }
-                    if controls::button(ui, "Go to it").clicked() {
-                        *done = Some(ProblemStep::GoTo(problem.clone()));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
-                        let field = problem.field();
-                        if !field.is_empty() {
-                            ui.label(face::bold(field));
-                        }
-                        ui.add(egui::Label::new(face::body(&problem.text)).wrap());
-                    });
-                });
-            });
-        }
-    });
-}
-
-/// Files moved on disk away from what names them, each found again by its name, and the one
-/// button that points every reference there.
-fn moved_outside(editor: &mut Editor, ui: &mut Ui) {
-    const SHOWN: usize = 3;
-    let Some((moved, summary)) = editor.project.as_ref().and_then(|project| {
-        let moved = project.moved_outside.clone();
-        let summary = moves::moved_outside_summary(&moved, &project.files.index());
-        (!moved.is_empty()).then_some((moved, summary))
-    }) else {
-        return;
-    };
-    let mut point = false;
-    panel::tile_across(ui, true, |ui| {
-        ui.label(theme::warn(summary));
-        for step in moved.iter().take(SHOWN) {
-            ui.label(face::small(format!("{}  →  {}", step.from, step.to)));
-        }
-        if moved.len() > SHOWN {
-            ui.label(face::small_faint(format!(
-                "and {} more",
-                moved.len() - SHOWN
-            )));
-        }
-        let label = if moved.len() == 1 {
-            "Point it there"
-        } else {
-            "Point them there"
-        };
-        point = controls::primary(ui, label).clicked();
-    });
-    ui.add_space(8.0);
-    if point {
-        moves::point_there(editor);
     }
 }
 

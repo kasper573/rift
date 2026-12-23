@@ -572,7 +572,7 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
         ("quest", QUEST_RUNNER),
         ("shop", SHOP_RUNNER),
     ] {
-        let row = editor::rows::new_file(&mut editor, "", table)
+        let row = editor::rows::new_file(&mut editor, table, "Fresh", None)
             .unwrap_or_else(|why| panic!("a fresh {table}: {why}"));
         support::files(&mut editor);
 

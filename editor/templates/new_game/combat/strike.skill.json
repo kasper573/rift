@@ -1,6 +1,6 @@
 {
   "name": "Strike",
-  "icon": "blank.png",
+  "icon": "combat/strike.png",
   "types": [
     "combat/attack.skill_type.json"
   ],

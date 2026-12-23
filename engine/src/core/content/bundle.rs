@@ -263,7 +263,7 @@ impl<'a> Parts<'a> {
             .map(String::as_str)
     }
 
-    /// The part a `PartSpec::File` names, reporting it missing when the bundle has none.
+    /// The part a `PartSpec::File` names, telling the bundle lacks it when it has none.
     pub fn required(&mut self, spec: PartSpec) -> Option<&'a str> {
         let found = self.file(spec);
         if found.is_none() {
@@ -274,7 +274,8 @@ impl<'a> Parts<'a> {
                     "missing file",
                     format!("no {} in {}/", spec.describe(), self.bundle),
                     format!("{} in the bundle", spec.describe()),
-                ),
+                )
+                .gap(),
             );
         }
         found

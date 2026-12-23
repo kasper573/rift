@@ -11,8 +11,8 @@ use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef, FileSize, ModelRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, PartSpec,
-    Parts, RowCheck, serial,
+    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading,
+    NamedContent, PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::{Capsule, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
@@ -698,6 +698,12 @@ pub struct Strewn {
     /// The places it leaves out a piece it works out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skips: Vec<Skip>,
+}
+
+impl NamedContent for StrewDef {
+    fn shown_name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl ContentFile for StrewDef {

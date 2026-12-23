@@ -1,0 +1,6 @@
+{
+  "name": "Villager",
+  "appearance": {
+    "preset": "hero.model_preset.json"
+  }
+}

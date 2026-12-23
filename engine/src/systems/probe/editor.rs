@@ -70,6 +70,12 @@ pub struct EditorSnapshot {
     pub list: Option<EditorListShown>,
     /// What the top bar says of the game open.
     pub top_bar: Option<EditorTopBar>,
+    /// The name being typed on the page in front, while one is.
+    pub naming: Option<EditorNaming>,
+    /// What the page in front says its thing needs before the game can start.
+    pub needs: Option<String>,
+    /// The lines of the problems page in sight, while it is in front.
+    pub problems: Vec<EditorProblem>,
     /// The line under the top bar, while it tells something.
     pub line: Option<EditorLine>,
     /// The menu or the list to choose from that is open, the last opened of several.
@@ -172,10 +178,10 @@ pub struct EditorListShown {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorTopBar {
     pub saved: EditorSaved,
-    /// How many things of the game have something wrong with them.
+    /// How many things keep the game from being played, however much each lacks.
+    pub stops: usize,
+    /// How many things are worth a look, though they stop nothing.
     pub to_look_at: usize,
-    /// Whether what is wrong keeps the game from being played.
-    pub stops: bool,
     pub play: EditorPlay,
     /// How many edits the running game was started without.
     pub edits_not_played: usize,
@@ -216,6 +222,51 @@ pub struct EditorLine {
     pub buttons: Vec<EditorLineButton>,
     /// How many messages wait behind it.
     pub waiting: usize,
+    /// The places it tells of, while they are unfolded under it.
+    pub places: Vec<EditorLinePlace>,
+}
+
+/// A thing that named what was deleted.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorLinePlace {
+    /// The file it is in, which a click on the place opens.
+    pub file: String,
+    pub name: String,
+    /// What became of it there.
+    pub left: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// The name being typed on the page in front.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorNaming {
+    pub name: String,
+    /// The path the file of a new thing gets, which can be typed over.
+    pub path: Option<String>,
+    /// Why the name can't be, once it was tried.
+    pub problem: Option<String>,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub path_rect: Option<Rect<WindowPx>>,
+}
+
+/// A line of the problems page: what is wrong with one thing.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorProblem {
+    /// The file it is about.
+    pub thing: String,
+    pub name: String,
+    /// The fields it is about, in words.
+    pub fields: Vec<String>,
+    pub sentence: String,
+    /// Whether it keeps the game from being played.
+    pub stops: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// What mends it, where one thing does.
+    pub button: Option<EditorLineButton>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]

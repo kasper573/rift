@@ -364,12 +364,7 @@ fn desktop_check(
 ) -> Result<(), String> {
     let folder = tempfile::tempdir().expect("a folder for the desktop check's game");
     let checked = folder.path().join("game");
-    ::editor::templates::new_game(
-        DESKTOP_TEMPLATE,
-        DESKTOP,
-        &checked,
-        &::editor::busy::Progress::default(),
-    )?;
+    ::editor::templates::new_game(DESKTOP, &checked, &::editor::busy::Progress::default())?;
     let content = load(&checked);
     let slots = ScenarioSlots::of(&checked.join(scenarios::SLOTS_FILE), &content)?;
     let home = slots
@@ -416,8 +411,6 @@ fn desktop_check(
 
 /// The name the desktop check is reported by.
 const DESKTOP: &str = "desktop";
-/// The engine's new game the desktop check draws.
-const DESKTOP_TEMPLATE: &str = "new_game";
 /// What the engine's emptiest view must exceed at the lowest settings for the desktop to count
 /// as letting the client draw as fast as it can.
 const DESKTOP_FLOOR: Fps = Fps(300.0);

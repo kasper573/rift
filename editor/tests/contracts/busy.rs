@@ -15,7 +15,7 @@ use crate::support::{self, Frames};
 fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_lasts() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(support::game(), &scratch);
-    editor::rows::new_file(&mut editor, "", "npc").expect("a new npc");
+    editor::rows::new_file(&mut editor, "npc", "Hog", None).expect("a new npc");
     support::files(&mut editor);
     let (finish, finished) = mpsc::channel::<()>();
     let (told, telling) = mpsc::channel::<()>();

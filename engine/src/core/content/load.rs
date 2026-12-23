@@ -28,12 +28,13 @@ use super::id::{
 };
 use super::identity::{BASED_ON, FileNames, Filed, Header, Heads, ID, apart, read_header};
 use super::layers::{LayerFile, Layers, Placed, Under};
-use super::locate::{IndexedValue, JsonIndex, escape};
+use super::locate::{IndexedValue, JsonIndex, escape, unescape};
 use super::mark::SchemaMark;
-use super::needed::{default_heads, default_lacks, default_states};
+use super::needed::{Lack, default_heads, default_lacks, default_states};
 use super::reader::FolderReader;
 use super::report::{
-    ContentProblem, ErrorPlace, LoadError, LoadReport, VERSION_RULE, Weight, article,
+    ContentProblem, ErrorPlace, INVALID_JSON, LoadError, LoadReport, SAME_IDENTITY, VERSION_RULE,
+    Weight, article,
 };
 use super::serial::TypeTag;
 use super::table::{
@@ -770,12 +771,12 @@ impl ContentRegistry {
         reader: &FolderReader,
         file: &str,
         text: &str,
-    ) -> Option<(Layers, Vec<serde_json::Value>, &'r dyn Laying)> {
+    ) -> Option<(Layers, Vec<WithoutLines>, &'r dyn Laying)> {
         if let Some(table) = self.default_of(file) {
             let laying = self.laying(table)?;
             let own = LayerFile::of_text(file, text, Heads::default());
             let layers = Layers::of(laying, None, None, Arc::new(own));
-            let pieces = pieces(&layers.value, laying);
+            let pieces = pieces(&layers.value, laying, &[]);
             return Some((layers, pieces, laying));
         }
         let (layers, laying) = if file == SETTINGS_FILE {
@@ -792,11 +793,12 @@ impl ContentRegistry {
                 laid.unwrap_or_else(|| Layers::of(loader, reader.default_layer(loader), None, own));
             (layers, loader as &dyn Laying)
         };
-        let whole = !layers.lacks(laying).1;
+        let lines = layers.lacks_in_lines(laying);
+        let whole = lines.is_empty() && !layers.lacks(laying).1;
         let pieces = if whole {
-            vec![layers.value.clone()]
+            vec![WithoutLines::whole(layers.value.clone())]
         } else {
-            pieces(&layers.value, laying)
+            pieces(&layers.value, laying, &lines)
         };
         Some((layers, pieces, laying))
     }
@@ -1969,7 +1971,7 @@ impl Loading {
             for path in clashing.filter(|path| only.is_none_or(|only| only.contains(*path))) {
                 let identity = files.identity_at(path).unwrap_or(path);
                 let problem = ContentProblem::new(
-                    "identity",
+                    SAME_IDENTITY,
                     format!("{identity:?} is also {}", files.sharing(path).join(", ")),
                     "one thing with it",
                 );
@@ -2504,6 +2506,11 @@ impl Reads<'_> {
             let mut reader = Parts::new(path, parts, self.root, self.scope, thorough);
             loader.read_parts(row.as_mut(), &mut reader);
             let read = reader.finish();
+            let gapped = |error: &LoadError| error.problem.weight == Weight::Gap;
+            if read.errors.iter().any(gapped) {
+                parsed.gapped = true;
+                parsed.row = None;
+            }
             parsed.errors.extend(read.errors);
             parsed.parts.extend(read.indexes);
             parsed.media.extend(read.media);
@@ -2565,10 +2572,15 @@ fn parse_laid(
         return parsed;
     }
     let parse = |value: &serde_json::Value| laying.parse_own(value);
-    let (lacks, lacking) = layers.lacks(laying);
-    if lacking {
+    let (mut lacks, lacking) = layers.lacks(laying);
+    let read = (!lacking).then(|| with_content(scope.clone(), || parse(&layers.value)));
+    // What a line lacks keeps its type from reading it, so a thing that reads lacks nothing there.
+    if !matches!(read, Some((Ok(_), _))) {
+        lacks.extend(layers.lacks_in_lines(laying));
+    }
+    if lacking || !lacks.is_empty() {
         parsed.gapped = true;
-        for lack in lacks {
+        for lack in layers.own_lacks(&lacks) {
             if let Some(problem) = lack.problem(name, laying.heads().based_on) {
                 let (file, at) = layers.place(&lack.pointer);
                 parsed.errors.push(LoadError {
@@ -2578,14 +2590,16 @@ fn parse_laid(
                 });
             }
         }
-        let pieces = pieces(&layers.value, laying);
+        let pieces = pieces(&layers.value, laying, &lacks);
         let read = read_incomplete(layers, &pieces, scope, list_kinds, &parse);
         parsed.media = read.media;
         parsed.names = read.names;
         parsed.errors.extend(read.errors);
         return parsed;
     }
-    let (result, read_scope) = with_content(scope.clone(), || parse(&layers.value));
+    let Some((result, read_scope)) = read else {
+        return parsed;
+    };
     match result {
         Ok(row) => {
             parsed.row = Some(row);
@@ -2634,16 +2648,144 @@ fn laid_error(layers: &Layers, error: &ParseError, list_kinds: &[ListKind]) -> L
     }
 }
 
-/// `value`, fields that lack some value, in the pieces their type can be asked to read.
-fn pieces(value: &serde_json::Value, laying: &dyn Laying) -> Vec<serde_json::Value> {
-    match value.as_object() {
+/// `value`, fields that lack what `lacks` tells, in the pieces their type can be asked to read: all
+/// but the lines that lack a value, and each of those with the rest, for what it holds beside.
+fn pieces(value: &serde_json::Value, laying: &dyn Laying, lacks: &[Lack]) -> Vec<WithoutLines> {
+    let lines: BTreeSet<&str> = lacks
+        .iter()
+        .filter_map(|lack| lack.line.as_deref())
+        .collect();
+    let without = WithoutLines::of(value, lines.iter().copied());
+    let typable = match without.value.as_object() {
         Some(fields) => laying
             .lays()
             .typable(fields)
             .into_iter()
             .map(serde_json::Value::Object)
             .collect(),
-        None => vec![value.clone()],
+        None => vec![without.value.clone()],
+    };
+    let mut pieces: Vec<WithoutLines> = typable
+        .into_iter()
+        .map(|value| WithoutLines {
+            value,
+            lines: without.lines.clone(),
+            stops: false,
+        })
+        .collect();
+    pieces.extend(lines.iter().map(|line| {
+        let others = lines.iter().filter(|other| !within(line, other));
+        WithoutLines {
+            stops: true,
+            ..WithoutLines::of(value, others.copied())
+        }
+    }));
+    pieces
+}
+
+/// The fields of a thing without some lines of its lists, which knows where each value it still
+/// holds was.
+pub(super) struct WithoutLines {
+    pub value: serde_json::Value,
+    /// Every line taken out, by the pointer it had, the outermost alone where one held another.
+    lines: Vec<String>,
+    /// Whether it still holds a line that lacks a value, which its type goes no further than.
+    stops: bool,
+}
+
+impl WithoutLines {
+    fn whole(value: serde_json::Value) -> WithoutLines {
+        WithoutLines {
+            value,
+            lines: Vec::new(),
+            stops: false,
+        }
+    }
+
+    pub fn of<'p>(
+        value: &serde_json::Value,
+        lines: impl IntoIterator<Item = &'p str>,
+    ) -> WithoutLines {
+        let mut taken: Vec<String> = Vec::new();
+        for line in lines {
+            if !taken.iter().any(|known| within(line, known)) {
+                taken.retain(|known| !within(known, line));
+                taken.push(line.to_owned());
+            }
+        }
+        let mut whole = WithoutLines::whole(value.clone());
+        for line in taken {
+            if let Some(at) = whole.now_at(&line) {
+                take(&mut whole.value, &at);
+                whole.lines.push(line);
+            }
+        }
+        whole
+    }
+
+    /// Where what was at `pointer` is now.
+    fn now_at(&self, pointer: &str) -> Option<String> {
+        if self.lines.iter().any(|line| within(pointer, line)) {
+            return None;
+        }
+        let parts = pointer.split('/').skip(1);
+        let mut was = String::new();
+        let mut now = String::new();
+        for part in parts {
+            let before = self.before(&was, |line| part.parse().is_ok_and(|at: usize| line < at));
+            was = format!("{was}/{part}");
+            now = match part.parse::<usize>() {
+                Ok(at) if before > 0 => format!("{now}/{}", at - before),
+                _ => format!("{now}/{part}"),
+            };
+        }
+        Some(now)
+    }
+
+    /// Where what is at `pointer` was.
+    pub fn was_at(&self, pointer: &str) -> String {
+        let mut was = String::new();
+        for part in pointer.split('/').skip(1) {
+            let at = part.parse::<usize>().ok().map(|now| {
+                let mut at = now;
+                while now + self.before(&was, |line| line <= at) > at {
+                    at += 1;
+                }
+                at
+            });
+            was = match at {
+                Some(at) => format!("{was}/{at}"),
+                None => format!("{was}/{part}"),
+            };
+        }
+        was
+    }
+
+    /// How many lines taken out of the list that was at `list` `counts` counts.
+    fn before(&self, list: &str, counts: impl Fn(usize) -> bool) -> usize {
+        self.lines
+            .iter()
+            .filter_map(|line| line.rsplit_once('/'))
+            .filter(|(parent, at)| *parent == list && at.parse().is_ok_and(&counts))
+            .count()
+    }
+}
+
+/// Takes the value at `pointer` out of the object or the list that holds it.
+fn take(value: &mut serde_json::Value, pointer: &str) -> bool {
+    let Some((parent, key)) = pointer.rsplit_once('/') else {
+        return false;
+    };
+    match value.pointer_mut(parent) {
+        Some(serde_json::Value::Object(fields)) => fields.shift_remove(&unescape(key)).is_some(),
+        Some(serde_json::Value::Array(items)) => match key.parse::<usize>() {
+            Ok(at) if at < items.len() => {
+                items.remove(at);
+                true
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -2658,7 +2800,7 @@ struct IncompleteRead {
 /// key of an object before it says one is missing, so each of `pieces` is read as far as it goes.
 fn read_incomplete(
     layers: &Layers,
-    pieces: &[serde_json::Value],
+    pieces: &[WithoutLines],
     scope: &ContentScope,
     list_kinds: &[ListKind],
     parse: &dyn Fn(&serde_json::Value) -> ParseResult,
@@ -2686,7 +2828,7 @@ fn read_incomplete(
 /// what kept each from being read whole.
 fn read_pieces<'l>(
     layers: &'l Layers,
-    pieces: &[serde_json::Value],
+    pieces: &[WithoutLines],
     scope: &ContentScope,
     parse: &dyn Fn(&serde_json::Value) -> ParseResult,
     mut met: impl FnMut(&Leaf, Option<(Layer, &'l IndexedValue)>),
@@ -2694,14 +2836,29 @@ fn read_pieces<'l>(
     let mut failed = Vec::new();
     let mut told: HashSet<(Layer, &'l str)> = HashSet::new();
     for (at, piece) in pieces.iter().enumerate() {
-        let (result, read) = with_content(scope.clone(), || parse(piece));
-        failed.extend(result.err());
+        let (result, read) = with_content(scope.clone(), || parse(&piece.value));
+        let failure = result.err().filter(|_| !piece.stops);
+        failed.extend(failure.map(|error| ParseError {
+            pointer: piece.was_at(&error.pointer),
+            ..error
+        }));
+        let now_at = |pointer: &str| {
+            let now = piece.now_at(pointer)?;
+            piece.value.pointer(&now).is_some().then_some(now)
+        };
         let written = layers
             .strings()
             .into_iter()
-            .filter(|(_, string)| piece.pointer(&string.pointer).is_some())
+            .filter(|(_, string)| now_at(&string.pointer).is_some())
             .collect();
-        let probe = |pointers: &[&str]| met_references(scope, piece, pointers, parse);
+        let probe = |pointers: &[&str]| {
+            let now: Vec<String> = pointers.iter().filter_map(|at| now_at(at)).collect();
+            let now: Vec<&str> = now.iter().map(String::as_str).collect();
+            met_references(scope, piece, &now, parse)
+                .iter()
+                .map(|met| piece.was_at(met))
+                .collect()
+        };
         for (leaf, found) in placed(read.leaves(), written, |_| true, probe) {
             let new = match found {
                 Some((layer, string)) => told.insert((layer, &string.pointer)),
@@ -2776,7 +2933,7 @@ fn check_default(
     );
     if there {
         let layers = Layers::of(laying, None, None, Arc::new(read));
-        let pieces = pieces(&layers.value, laying);
+        let pieces = pieces(&layers.value, laying, &[]);
         let parse = |value: &serde_json::Value| laying.parse_own(value);
         let incomplete = read_incomplete(&layers, &pieces, scope, &registry.list_kinds, &parse);
         errors.extend(incomplete.errors);
@@ -2957,18 +3114,25 @@ fn reads_references(
 /// `pointers` the type meets as a reference before it stops.
 fn met_references(
     scope: &ContentScope,
-    value: &serde_json::Value,
+    piece: &WithoutLines,
     pointers: &[&str],
     parse: &dyn Fn(&serde_json::Value) -> ParseResult,
 ) -> HashSet<String> {
-    reads_references(scope, value, pointers, &|probed| match parse(probed) {
-        Err(error) if message_of(&error.inner).starts_with(MISSING_FIELD) => Ok(Box::new(())),
-        read => read,
-    })
+    let stops =
+        |error: &ParseError| piece.stops || message_of(&error.inner).starts_with(MISSING_FIELD);
+    reads_references(
+        scope,
+        &piece.value,
+        pointers,
+        &|probed| match parse(probed) {
+            Err(error) if stops(&error) => Ok(Box::new(())),
+            read => read,
+        },
+    )
 }
 
 /// Whether `pointer` is `node` or lies inside it.
-fn within(pointer: &str, node: &str) -> bool {
+pub(super) fn within(pointer: &str, node: &str) -> bool {
     pointer
         .strip_prefix(node)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -3015,7 +3179,7 @@ pub(super) fn shape_error(
                 pointer: pointer.clone(),
             },
             problem: ContentProblem::new(
-                "invalid json",
+                INVALID_JSON,
                 message,
                 "one JSON object: no comments, no trailing commas",
             ),

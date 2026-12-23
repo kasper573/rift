@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::core::content::{AssetKind, ContentFile, name_of, parent_of, table_of};
+use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
@@ -104,7 +104,8 @@ impl<'a> ListRows<'a> {
             _ => BTreeSet::new(),
         };
         let mut problems: HashMap<String, String> = HashMap::new();
-        for error in project.report.iter().flat_map(|report| &report.errors) {
+        let refused = project.report.iter().flat_map(|report| &report.errors);
+        for error in refused.chain(project.gaps.iter()) {
             problems
                 .entry(file_shown(&error.file))
                 .or_insert_with(|| error.problem.to_string());
@@ -258,7 +259,7 @@ impl<'a> ListRows<'a> {
             .filter(|group| !self.narrowed() || rows.contains_key(*group))
             .cloned()
             .collect();
-        groups.sort_by_cached_key(|group| titles[group].to_lowercase());
+        groups.sort_by_cached_key(|group| (group == STARTER_DIR, titles[group].to_lowercase()));
         for group in &groups {
             rows.entry(group.clone()).or_default();
         }
@@ -354,10 +355,7 @@ impl<'a> ListRows<'a> {
         let count = self.index.count_of(group);
         let said = match count {
             0 => "Delete the empty group".to_owned(),
-            count => format!(
-                "Delete the group and its {}…",
-                words::counted(count, "file")
-            ),
+            count => format!("Delete the group and its {}", words::counted(count, "file")),
         };
         let delete = ui.add_enabled(
             fixed.is_none(),
@@ -441,7 +439,7 @@ impl<'a> ListRows<'a> {
         let delete = ui.add_enabled(
             fixed.is_none(),
             widgets::shortcut_button(
-                format!("Delete {}…", words::counted(paths.len(), "file")),
+                format!("Delete {}", words::counted(paths.len(), "file")),
                 EditorKey::Delete,
             ),
         );
@@ -744,10 +742,6 @@ fn file_shown(file: &str) -> String {
         Some(path) => path.to_owned(),
         None => file.trim_end_matches('/').to_owned(),
     }
-}
-
-pub(super) fn typed_name(id: &str) -> &str {
-    name_of(id)
 }
 
 /// Whether the things of `list` have pictures worth showing larger, side by side.

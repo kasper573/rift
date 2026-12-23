@@ -10,7 +10,9 @@ use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
-use crate::core::content::{AudioRef, Content, ContentFile, ContentId, RowCheck, serial};
+use crate::core::content::{
+    AudioRef, Content, ContentFile, ContentId, NamedContent, RowCheck, serial,
+};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::Area;
@@ -56,6 +58,12 @@ pub struct SoundChannel {
     /// all of it without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SkyCondition>,
+}
+
+impl NamedContent for SoundscapeDef {
+    fn shown_name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl ContentFile for SoundscapeDef {
