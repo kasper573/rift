@@ -31,6 +31,11 @@ pub fn number_typed(typed: &str, before: Option<f64>, whole: bool) -> Option<f64
     Some(if whole { number.round() } else { tidy(number) })
 }
 
+/// Whether `typed` works on the number that stands in a box rather than setting one.
+pub fn is_relative(typed: &str) -> bool {
+    typed.trim().starts_with(['+', '-', '−', '*', '×', '/'])
+}
+
 fn read(number: &str) -> Option<f64> {
     let number: f64 = number.trim().parse().ok()?;
     number.is_finite().then_some(number)

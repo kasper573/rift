@@ -3,30 +3,32 @@
 
 use std::collections::BTreeSet;
 
-use engine::core::content::{name_of, table_of};
-use engine::systems::probe::EditorListShown;
-use engine::systems::registry;
+use engine::core::content::name_of;
+use engine::core::gui;
+use engine::systems::probe::{EditorListChip, EditorListShown};
 use strum::VariantArray;
 use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align, Id, Layout, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
-use ui::{chip, controls, ink, input, words};
+use ui::{chip, controls, ends, ink, input, words};
 
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
-    EditorList, EditorSection, ListedThings, current_folder, folder_title, new_file, open_list,
-    page_of, reveal, show_list, show_scene, show_section,
+    EditorList, EditorSection, ListedThings, current_folder, new_file, open_list, page_of,
+    show_list, show_scene, show_section,
 };
 use crate::app::Editor;
 use crate::deletion;
 use crate::import;
 use crate::keymap::EditorKey;
 use crate::moves::fixed_place;
+use crate::naming;
+use crate::row_form;
 use crate::rows;
 use crate::scenes::WindowMenu;
-use crate::shown::ShownSection;
-use crate::tabs::{EditorPage, page_in_front, shown_path};
+use crate::shown::{self, ShownSection};
+use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, ThingAction};
 use crate::tree::{self, TreeLook};
 use crate::views::area;
@@ -36,6 +38,7 @@ const NARROW: f32 = 1100.0;
 /// How wide the panel is, in points, from which pictures stand side by side in it.
 const GRID_FROM: f32 = 400.0;
 const CARD: f32 = 104.0;
+const NOT_USED: &str = "Not used";
 
 pub(crate) fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW
@@ -114,12 +117,14 @@ fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
     let others: Vec<&'static EditorList> = list.section.lists().collect();
     ui.horizontal(|ui| {
         if others.len() == 1 {
-            ui.label(titled(list.title, &count));
+            let title = ui.label(titled(list.title, &count));
+            shown::list_head(ui.ctx(), |head| head.title = title.rect);
         } else {
             let button = egui::Button::new(titled(list.title, &count))
                 .right_text(Mark::CaretDown.text(11.0).color(ink::INK2))
                 .frame_when_inactive(false);
             let response = ui.add(button);
+            shown::list_head(ui.ctx(), |head| head.title = response.rect);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::ComboBox,
@@ -166,23 +171,17 @@ fn titled(title: &str, count: &str) -> LayoutJob {
 fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bool {
     let mut entered = false;
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if let ListedThings::Kind(table) = list.holds
-                && controls::marked(ui, Mark::Table, "Table")
-                    .on_hover_text(format!("{} side by side", list.title))
-                    .clicked()
-            {
-                editor.open_page(EditorPage::Spreadsheet {
-                    table: table.to_owned(),
-                });
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ends::show(
+            ui,
+            editor,
+            |editor, ui| {
                 let response = input::clearable_search(
                     ui,
                     &mut editor.lists.filter,
                     "Filter…",
                     "Clear the filter",
                 );
+                shown::list_head(ui.ctx(), |head| head.filter = response.rect);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::WidgetType::TextEdit,
@@ -194,26 +193,43 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bo
                     editor.lists.filter.clear();
                 }
                 entered = response.lost_focus() && ui.input(|i| EditorKey::Confirm.pressed(i));
-            });
-        });
+            },
+            |editor, ui| {
+                let ListedThings::Kind(table) = list.holds else {
+                    return;
+                };
+                let button = controls::marked(ui, Mark::Table, "Table")
+                    .on_hover_text(format!("{} side by side", list.title));
+                shown::list_head(ui.ctx(), |head| head.table = Some(button.rect));
+                if button.clicked() {
+                    editor.open_page(EditorPage::Spreadsheet {
+                        table: table.to_owned(),
+                    });
+                }
+            },
+        );
     });
     entered
 }
 
 fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
     ui.horizontal_wrapped(|ui| {
-        if list.makes_new()
-            && controls::keyed(ui, &new_label(list), Some(&EditorKey::New.cap()), true).clicked()
-        {
-            new_in_open_list(editor);
+        if list.makes_new() {
+            let new = controls::keyed(ui, &new_label(list), Some(&EditorKey::New.cap()), true);
+            shown::list_head(ui.ctx(), |head| head.new = Some(new.rect));
+            if new.clicked() {
+                new_in_open_list(editor);
+            }
         }
         if matches!(list.holds, ListedThings::Kind(_) | ListedThings::Media(_)) {
             let on = editor.lists.only_unused;
-            let label = if on { "Not used ×" } else { "Not used" };
-            if chip::toggle(ui, label, on)
-                .on_hover_text("Only what nothing in the game leads to")
-                .clicked()
-            {
+            let label = if on { "Not used ×" } else { NOT_USED };
+            let unused =
+                chip::toggle(ui, label, on).on_hover_text("Only what nothing in the game leads to");
+            shown::list_head(ui.ctx(), |head| {
+                head.chips.push((NOT_USED, on, unused.rect))
+            });
+            if unused.clicked() {
                 editor.lists.only_unused = !on;
             }
         }
@@ -239,7 +255,7 @@ fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
             }
             Err(error) => editor.warn(error),
         },
-        ListedThings::Pages => {}
+        ListedThings::Pages | ListedThings::Defaults => {}
     }
 }
 
@@ -359,6 +375,9 @@ fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: Ro
         for path in &response.apart {
             open(editor, ui, list, path, true);
         }
+        if let Some(marked) = &response.selected {
+            mark_together(editor, list, marked);
+        }
         if let Some((paths, drop)) = response.dropped
             && let Err(error) = rows::move_into(editor, &paths, &drop.folder)
         {
@@ -367,6 +386,7 @@ fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: Ro
         if let Some((path, name)) = response.renamed {
             renamed(editor, list, &path, &name);
         }
+        forget_refused(editor);
         if let Some(action) = response.action {
             act(editor, list, action);
         }
@@ -375,9 +395,37 @@ fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: Ro
         return;
     }
     if focused && let Some(all) = shown.all {
-        editor.lists.state(list).tree.select(all);
+        editor.lists.state(list).tree.select(all.clone());
+        mark_together(editor, list, &all);
     }
     keys(editor, ui, list);
+}
+
+/// Has the page in front be about everything `marked` in `list`: several things on one page, and
+/// one again on its own.
+fn mark_together(editor: &mut Editor, list: &'static EditorList, marked: &[String]) {
+    let Some(project) = editor.project.as_ref().filter(|_| !list.is_fixed()) else {
+        return;
+    };
+    let index = project.files.index();
+    if marked.iter().any(|id| !index.holds_thing(id)) {
+        return;
+    }
+    let several = matches!(page_in_front(editor), Some(EditorPage::Rows { .. }));
+    let page = match marked {
+        [] => return,
+        [one] if several => page_of(project, list, one),
+        [_] => return,
+        several => Some(EditorPage::Rows {
+            table: list.name().to_owned(),
+            keys: several.to_vec(),
+        }),
+    };
+    match page {
+        Some(page) if several => editor.turn_page_into(page),
+        Some(page) => editor.open_page(page),
+        None => {}
+    }
 }
 
 fn renamed(editor: &mut Editor, list: &'static EditorList, path: &str, name: &str) {
@@ -387,12 +435,22 @@ fn renamed(editor: &mut Editor, list: &'static EditorList, path: &str, name: &st
             if state.made_groups.remove(path) {
                 state.made_groups.insert(renamed.clone());
             }
-            reveal(editor, &renamed);
+            editor.lists.state(list).tree.reveal(&renamed);
         }
         Err(error) => {
-            editor.warn(error);
-            super::begin_rename_as(editor, path, name);
+            editor.warn(error.clone());
+            editor.lists.state(list).tree.begin_rename(path, name);
+            editor.lists.refused = Some(error);
         }
+    }
+}
+
+/// Takes what was refused of a name off the line, once it is no longer being typed.
+fn forget_refused(editor: &mut Editor) {
+    if super::renaming(editor).is_none()
+        && let Some(refused) = editor.lists.refused.take()
+    {
+        editor.messages.withdraw(&refused);
     }
 }
 
@@ -446,7 +504,7 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
                 import::begin(editor, folder, vec![source]);
             }
         }
-        ListAction::Thing(id, action) if list.holds == ListedThings::Pages => {
+        ListAction::Thing(id, action) if list.is_fixed() => {
             let page = editor
                 .project
                 .as_ref()
@@ -460,19 +518,23 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
         ListAction::Thing(path, action) => thing_menu::act(editor, &path, action),
         ListAction::MoveTo(paths) => super::move_to_dialog(editor, paths),
         ListAction::Delete(paths) => deletion::delete(editor, paths),
+        ListAction::Duplicate(paths) => {
+            row_form::rows::duplicate_marked(editor, list.name(), &paths);
+        }
         ListAction::Rename(path) => {
             let index = editor.project.as_ref().map(|project| project.files.index());
-            let named = index.is_some_and(|index| index.is_content(&path))
-                && table_of(&path).is_some_and(|table| registry().name_field(table).is_some());
-            match fixed_place(&path).filter(|_| !named) {
-                Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(&path))),
+            if index.is_some_and(|index| index.is_content(&path)) {
+                naming::begin(editor, &path);
+                return;
+            }
+            match fixed_place(&path) {
+                Some(reason) => {
+                    let name = editor.name_of(&path);
+                    editor.warn(format!("{name} stays: {reason}"));
+                }
                 None => {
-                    let name = if named {
-                        editor.name_of(&path)
-                    } else {
-                        name_of(&path).to_owned()
-                    };
-                    editor.lists.state(list).tree.begin_rename(&path, &name);
+                    let state = editor.lists.state(list);
+                    state.tree.begin_rename(&path, name_of(&path));
                 }
             }
         }
@@ -491,7 +553,8 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
         }
         ListAction::Paste { folder } => {
             let copied = editor.lists.copied.clone();
-            let label = format!("Paste {} into {}", copied.len(), folder_title(&folder));
+            let into = super::group_in_open_list(editor, &folder);
+            let label = format!("Paste {} into {into}", copied.len());
             match rows::copy_into(editor, &copied, &folder, label) {
                 Ok(copies) => editor.lists.state(list).tree.select(copies),
                 Err(error) => editor.warn(error),
@@ -517,7 +580,7 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
 }
 
 fn keys(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
-    if list.holds == ListedThings::Pages {
+    if list.is_fixed() {
         return;
     }
     let marked = editor.lists.marked(list).to_vec();
@@ -537,6 +600,7 @@ fn keys(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
         (Some(EditorKey::Duplicate), [one]) => {
             ListAction::Thing(one.clone(), ThingAction::Duplicate)
         }
+        (Some(EditorKey::Duplicate), [_, _, ..]) => ListAction::Duplicate(marked),
         (Some(EditorKey::Delete), [_, ..]) => ListAction::Delete(marked),
         (Some(EditorKey::Copy), [_, ..]) => ListAction::Copy(marked),
         (Some(EditorKey::Paste), _) if !editor.lists.copied.is_empty() => ListAction::Paste {
@@ -580,6 +644,8 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
     if editor.lists.shows_scene() || !is_shown(editor, ctx) {
         return None;
     }
+    let head = shown::pass(ctx).list_head?;
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
     let list = open_list(editor);
     let rows = ListRows::new(project, &editor.lists, list, Default::default());
     Some(EditorListShown {
@@ -589,5 +655,18 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
         filter: editor.lists.filter.trim().to_owned(),
         only_unused: editor.lists.only_unused,
         groups: rows.groups().into_iter().collect(),
+        title_rect: at(head.title),
+        filter_rect: at(head.filter),
+        table: head.table.map(at),
+        new: head.new.map(at),
+        chips: head
+            .chips
+            .into_iter()
+            .map(|(label, on, rect)| EditorListChip {
+                label: label.to_owned(),
+                on,
+                rect: at(rect),
+            })
+            .collect(),
     })
 }

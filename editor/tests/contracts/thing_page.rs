@@ -5,14 +5,15 @@ use editor::app::Editor;
 use editor::forms;
 use editor::row_form;
 use editor::schema::{self, SchemaKind, SchemaShapes};
-use editor::shown::{self, ShownField, ShownThing};
-use engine::core::content::{SchemaMark, fields_file};
-use serde_json::{Value, json};
+use engine::core::content::SchemaMark;
+use engine::systems::area::prop::PropLight;
+use serde_json::{Map, Value, json};
 use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
-use crate::support::{self, Drawn, Frames, click, key};
+use crate::page::Page;
+use crate::support::{self, Frames, Window};
 
 const BASE: &str = "burning";
 const BASED: &str = "scorched";
@@ -78,100 +79,6 @@ fn merge(into: &mut Value, more: Value) {
         panic!("two objects");
     };
     into.extend(more);
-}
-
-/// The page of a thing drawn frame after frame, worked by what it shows of its fields.
-struct Page {
-    frames: Frames,
-    table: &'static str,
-    key: String,
-    thing: ShownThing,
-    /// What the page says its thing still needs.
-    needs: Option<String>,
-    drawn: Drawn,
-}
-
-impl Page {
-    fn of(editor: &mut Editor, table: &'static str, name: &str) -> Page {
-        let mut page = Page {
-            frames: Frames::new(egui::vec2(1000.0, 1400.0)),
-            table,
-            key: path(table, name),
-            thing: ShownThing::default(),
-            needs: None,
-            drawn: Drawn::default(),
-        };
-        page.settle(editor);
-        page
-    }
-
-    fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
-        let mut thing = ShownThing::default();
-        let mut needs = None;
-        self.drawn = self.frames.run(events, |ui| {
-            shown::begin(ui.ctx(), true, Vec::new());
-            row_form::show_row(editor, ui, self.table, &self.key);
-            let pass = shown::pass(ui.ctx());
-            needs = pass.needs;
-            thing = pass.thing.unwrap_or_default();
-        });
-        self.thing = thing;
-        self.needs = needs;
-    }
-
-    fn settle(&mut self, editor: &mut Editor) {
-        for _ in 0..3 {
-            self.run(editor, Vec::new());
-        }
-        support::files(editor);
-        self.run(editor, Vec::new());
-    }
-
-    fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
-        for events in click(at) {
-            self.run(editor, events);
-        }
-        self.settle(editor);
-    }
-
-    fn click_on(&mut self, editor: &mut Editor, text: &str) {
-        self.click(editor, self.drawn.at(text));
-    }
-
-    fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {
-        self.run(editor, key(pressed, held));
-        self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
-        self.settle(editor);
-    }
-
-    fn field(&self, pointer: &str) -> &ShownField {
-        let field = self
-            .thing
-            .fields
-            .iter()
-            .find(|field| field.pointer == pointer);
-        field.unwrap_or_else(|| panic!("{pointer} shows: {:?}", self.drawn))
-    }
-
-    /// Presses the mark beside the field: what takes it off, or brings back what lies under.
-    fn mark(&mut self, editor: &mut Editor, pointer: &str) {
-        let mark = self.field(pointer).mark.expect("a mark beside it");
-        self.click(editor, mark.center());
-    }
-
-    /// Types `text` over what the box showing `shown` holds.
-    fn type_over(&mut self, editor: &mut Editor, shown: &str, text: &str) {
-        self.click(editor, self.drawn.at(shown));
-        self.press(editor, Key::A, Modifiers::COMMAND);
-        self.run(editor, vec![egui::Event::Text(text.to_owned())]);
-        self.press(editor, Key::Enter, Modifiers::NONE);
-    }
-
-    fn file(&self, editor: &mut Editor) -> Value {
-        support::files(editor)
-            .json_owned(&fields_file(&self.key))
-            .expect("its file")
-    }
 }
 
 fn based(rest: Value) -> Value {
@@ -275,15 +182,15 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     let shapes = SchemaShapes::load();
     let root = shapes.shape_of("prop");
     let light = schema::at_pointer(root, root, &lit, "/light").expect("a prop may have a light");
-    let written = lit
-        .pointer("/light")
-        .and_then(Value::as_object)
-        .expect("lit");
-    let mut names: Vec<&str> = written.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    let mut needed = schema::required(schema::non_null(root, light));
-    needed.sort_unstable();
-    assert_eq!(names, needed);
+    let written = lit.pointer("/light").expect("lit");
+    let needed = schema::required(schema::non_null(root, light));
+    let asked: Map<String, Value> = needed
+        .iter()
+        .map(|name| ((*name).to_owned(), written[*name].clone()))
+        .collect();
+    let only: PropLight = serde_json::from_value(Value::Object(asked)).expect("what it needs");
+    let as_written = serde_json::to_value(only).expect("a light is written");
+    assert_eq!(*written, as_written);
     assert!(page.drawn.rect("Light").is_some(), "{:?}", page.drawn);
 
     page.mark(&mut editor, "/light");
@@ -315,6 +222,10 @@ fn a_value_that_cannot_be_stays_in_its_box_and_never_reaches_the_file() {
         page.type_over(&mut editor, held, typed);
 
         assert_eq!(page.file(&mut editor), before, "{typed}");
+        assert!(
+            editor.messages.newest().is_none(),
+            "its place says it alone"
+        );
         assert!(page.drawn.rect(typed).is_some(), "{:?}", page.drawn);
         let said = |text: &str| text.contains(why);
         assert!(page.drawn.any(said), "{typed}: {:?}", page.drawn);
@@ -404,12 +315,12 @@ fn basing_a_thing_on_another_and_making_it_stand_alone_change_no_value_it_has() 
         fields
     };
     let mut page = Page::of(&mut editor, "status_effect", "aflame");
-    let before = laid(&editor, &page.key);
+    let before = laid(&editor, page.key());
 
     page.click_on(&mut editor, "Based on —");
-    page.click_on(&mut editor, "Burning\nburning.status_effect");
+    page.click_on(&mut editor, "Burning");
 
-    assert_eq!(laid(&editor, &page.key), before);
+    assert_eq!(laid(&editor, page.key()), before);
     let file = page.file(&mut editor);
     assert_eq!(
         file,
@@ -423,7 +334,7 @@ fn basing_a_thing_on_another_and_making_it_stand_alone_change_no_value_it_has() 
 
     let off = page.thing.based_on.as_ref().and_then(|based| based.off);
     page.click(&mut editor, off.expect("a cross beside the base").center());
-    assert_eq!(laid(&editor, &page.key), before);
+    assert_eq!(laid(&editor, page.key()), before);
     assert_eq!(page.file(&mut editor)["based_on"], Value::Null);
 
     let page = Page::of(&mut editor, "status_effect", BASE);
@@ -477,6 +388,47 @@ fn a_row_of_a_list_is_moved_copied_and_taken_away_by_the_keys() {
 
         assert_eq!(page.file(&mut editor), based_skill(left), "{pressed:?}");
     }
+}
+
+#[test]
+fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_sight() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().npc("wolf", 10.0, json!([]));
+    let mut editor = support::open(game, &scratch);
+    let window = egui::vec2(1000.0, 500.0);
+    let mut page = Page::in_window(&mut editor, "npc", vec![path("npc", "wolf")], window);
+    let mut reached: Vec<String> = Vec::new();
+    for _ in 0..120 {
+        page.press(&mut editor, Key::Tab, Modifiers::NONE);
+        for _ in 0..20 {
+            page.run(&mut editor, Vec::new());
+        }
+        let Some(at) = page.focused() else {
+            continue;
+        };
+        assert!(
+            (0.0..window.y).contains(&at.center().y),
+            "out of sight at {at:?} after {reached:?}"
+        );
+        let on = page.thing.fields.iter();
+        let on = on.filter(|field| field.rect.contains(at.center()));
+        if let Some(field) = on.min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            && !reached.contains(&field.pointer)
+        {
+            reached.push(field.pointer.clone());
+        }
+    }
+    let place = |pointer: &str| reached.iter().position(|reached| reached == pointer);
+    let [name, health, leash, attitude] =
+        ["/name", "/stats/health", "/leash", "/attitude"].map(|pointer| {
+            place(pointer).unwrap_or_else(|| panic!("{pointer} is reached: {reached:?}"))
+        });
+    let mut down = [name, health, leash, attitude];
+    down.sort_unstable();
+    let top = |pointer: &str| page.field(pointer).rect.top();
+    let mut drawn = ["/name", "/stats/health", "/leash", "/attitude"];
+    drawn.sort_by(|a, b| top(a).total_cmp(&top(b)));
+    assert_eq!(drawn.map(|pointer| place(pointer).expect("reached")), down);
 }
 
 #[test]
@@ -589,4 +541,106 @@ impl<'a> Walk<'a> {
             self.of(field, &at);
         }
     }
+}
+
+/// A wolf that leaves ore as it falls, a cub that takes its loot, and a stray with loot of its own.
+fn litter() -> Game {
+    let loot = |amount: u32| json!([{ "type": "loot", "items": [{ "item": path("item", "ore"), "count": amount }] }]);
+    let based = |name: &str| json!({ "based_on": path("npc", "wolf"), "name": name });
+    let mut stray = based("Stray");
+    stray["modules"] = loot(3);
+    support::game()
+        .resource("ore", 10)
+        .npc("wolf", 10.0, loot(1))
+        .row("npc", "cub", based("Cub"))
+        .row("npc", "stray", stray)
+}
+
+#[test]
+fn what_a_thing_does_follows_its_base_whole_until_its_first_change_makes_the_list_its_own() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(litter(), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "cub");
+    for place in ["/modules", "/modules/0/items"] {
+        let stands = page.field(place).stands.clone();
+        let from =
+            matches!(stands.state(), FieldState::Inherited { from, .. } if from == "from wolf");
+        assert!(from, "{place}: {stands:?}");
+    }
+    assert!(page.drawn.rect("Its own list").is_none());
+
+    page.click_on(&mut editor, "Item");
+    assert!(page.file(&mut editor)["modules"].is_array());
+    assert!(
+        page.drawn.rect("Its own list").is_some(),
+        "{:?}",
+        page.drawn
+    );
+    page.mark(&mut editor, "/modules");
+    assert!(
+        page.file(&mut editor).get("modules").is_none(),
+        "it goes back whole"
+    );
+}
+
+#[test]
+fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(litter(), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    let said = "Cub takes this row too. Stray has a list of its own.";
+    assert!(page.drawn.rect(said).is_none());
+
+    page.click_on(&mut editor, "Item");
+
+    assert!(page.drawn.rect(said).is_some(), "{:?}", page.drawn);
+    let added = page.file(&mut editor)["modules"][0]["items"][1].clone();
+    assert!(
+        added.get("item").is_none(),
+        "{added}: only its maker knows which"
+    );
+    let needs = page.needs.clone().unwrap_or_default();
+    assert!(needs.contains("an item for Loot"), "{needs}");
+    editor.open_path(&path("npc", "wolf"));
+    let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
+    let said = |(text, _): &&(String, egui::Rect)| text.contains("an item for Loot");
+    assert_eq!(
+        drawn.0.iter().filter(said).count(),
+        1,
+        "its window says so once: {drawn:?}"
+    );
+    let loot = page
+        .thing
+        .lists
+        .iter()
+        .find(|list| list.pointer.ends_with("/items"));
+    let grips = loot
+        .expect("the loot")
+        .rows
+        .iter()
+        .filter(|row| row.marks.grip.is_some());
+    assert_eq!(grips.count(), 0, "its order means nothing");
+}
+
+#[test]
+fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(skills(json!({})), &scratch);
+    let mut page = Page::of(&mut editor, "skill", BASED);
+
+    page.click_on(&mut editor, "Add");
+    page.type_text(&mut editor, "requires");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+    assert_eq!(
+        page.file(&mut editor),
+        based_skill(json!({ "requires": true }))
+    );
+    let (place, shown) = editor
+        .form
+        .landing
+        .marked()
+        .expect("what was added is marked");
+    assert_eq!(place.pointer, "/requires");
+    assert!(shown.is_some(), "and in sight");
 }

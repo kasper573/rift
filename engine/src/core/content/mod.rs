@@ -47,7 +47,7 @@ pub use load::{
     LoadStep, LoadWarnings, Loading, MemoryFolder, Reference, SettingsFile, entries_in, load,
     load_again, pointer_of, write, write_into, write_laid,
 };
-pub use making::load_making;
+pub use making::{SpareDefault, load_making};
 pub use mark::{SchemaMark, keyed_by};
 pub use needed::NEEDED;
 pub use reader::{DefaultUse, FolderReader, LaidThing, Unreadable, WrittenFiles};

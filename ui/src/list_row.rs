@@ -6,7 +6,7 @@ use egui::{Align, EventFilter, Id, Layout, Margin, Rect, Response, Sense, Stroke
 
 use crate::controls::{self, CONTROL_HEIGHT};
 use crate::glyph::{self, Mark};
-use crate::{ink, theme};
+use crate::{ends, ink, theme};
 
 pub struct ListRow<'a> {
     /// The list it is a row of.
@@ -32,6 +32,15 @@ pub struct RowShown {
     pub act: Option<RowAct>,
     /// Whether the row itself has the keyboard, so keys act on it and not on a box within it.
     pub keys: bool,
+    pub marks: RowMarks,
+}
+
+/// Where the marks of a row stand: what carries it, copies it and takes it away.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RowMarks {
+    pub grip: Option<Rect>,
+    pub copy: Option<Rect>,
+    pub remove: Option<Rect>,
 }
 
 impl ListRow<'_> {
@@ -41,6 +50,7 @@ impl ListRow<'_> {
         let edge = if marked { ink::RUBRIC } else { theme::BORDER };
         let whole = ui.available_rect_before_wrap();
         let mut act = None;
+        let mut marks = RowMarks::default();
         let known: Option<Rect> = ui.data(|data| data.get_temp(id.with("rect")));
         // Laid under what the row holds, so a press on a box within it is the box's.
         let itself = known.map(|known| {
@@ -57,10 +67,11 @@ impl ListRow<'_> {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.ordered {
-                        controls::drag_handle(ui, self.list, self.index);
+                        let grip = controls::drag_handle(ui, self.list, self.index);
+                        marks.grip = Some(grip.rect);
                     }
-                    let marks = if self.copies { 2.0 } else { 1.0 } * MARK + 6.0;
-                    let room = (ui.available_width() - marks - 6.0).max(40.0);
+                    let ends = if self.copies { 2.0 } else { 1.0 } * MARK + 6.0;
+                    let room = (ui.available_width() - ends - 6.0).max(40.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(room, CONTROL_HEIGHT),
                         Layout::top_down(Align::Min),
@@ -69,13 +80,18 @@ impl ListRow<'_> {
                             add(ui);
                         },
                     );
-                    act = self.marks(ui, marks, marked);
+                    act = self.marks(ui, ends, marked, &mut marks);
                 });
             });
         let rect = shown.response.rect;
         ui.data_mut(|data| data.insert_temp(id.with("rect"), rect));
         let keys = itself.is_some_and(|itself| self.takes_keys(ui, &itself, rect));
-        RowShown { rect, act, keys }
+        RowShown {
+            rect,
+            act,
+            keys,
+            marks,
+        }
     }
 
     fn takes_keys(&self, ui: &Ui, itself: &Response, rect: Rect) -> bool {
@@ -101,13 +117,15 @@ impl ListRow<'_> {
         itself.has_focus()
     }
 
-    fn marks(&self, ui: &mut Ui, width: f32, marked: bool) -> Option<RowAct> {
+    fn marks(&self, ui: &mut Ui, width: f32, marked: bool, marks: &mut RowMarks) -> Option<RowAct> {
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
-        let layout = Layout::right_to_left(Align::Center);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         if let Some(kept) = self.kept {
-            glyph::show(&mut ui, Mark::Lock, 13.0, theme::FAINT);
+            let lock = |(): &mut (), ui: &mut Ui| {
+                glyph::show(ui, Mark::Lock, 13.0, theme::FAINT);
+            };
+            ends::show(&mut ui, &mut (), |(), _| {}, lock);
             response.on_hover_text(kept);
             return None;
         }
@@ -115,16 +133,26 @@ impl ListRow<'_> {
             ui.multiply_opacity(UNMARKED);
         }
         let mut act = None;
-        if controls::remove(&mut ui, &format!("Remove {}", self.name)).clicked() {
-            act = Some(RowAct::Remove);
-        }
-        if self.copies {
-            let said = format!("Copy {}", self.name);
-            let copy = glyph::button(&mut ui, Mark::Duplicate, MARK, ink::INK3, &said);
-            if copy.on_hover_text(&said).clicked() {
-                act = Some(RowAct::Copy);
-            }
-        }
+        ends::show(
+            &mut ui,
+            &mut act,
+            |_, _| {},
+            |act, ui| {
+                if self.copies {
+                    let said = format!("Copy {}", self.name);
+                    let copy = glyph::button(ui, Mark::Duplicate, MARK, ink::INK3, &said);
+                    marks.copy = Some(copy.rect);
+                    if copy.on_hover_text(&said).clicked() {
+                        *act = Some(RowAct::Copy);
+                    }
+                }
+                let remove = controls::remove(ui, &format!("Remove {}", self.name));
+                marks.remove = Some(remove.rect);
+                if remove.clicked() {
+                    *act = Some(RowAct::Remove);
+                }
+            },
+        );
         act
     }
 }

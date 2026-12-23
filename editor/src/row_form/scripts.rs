@@ -20,7 +20,7 @@ use ui::glyph::Mark;
 use ui::menu;
 
 use super::modules::DoingList;
-use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
 use crate::project::Project;
 use crate::views::script::nodes::{NodeText, var_value_text};
 use crate::views::script::panel;
@@ -171,7 +171,9 @@ pub(super) fn script_summary(project: &Project, module: &ScriptModule) -> String
         reader: &reader,
         catalogue: &project.catalogue,
     };
-    let mut parts = vec![reader.path_of(module.script).unwrap_or("?").to_owned()];
+    let script = reader.path_of(module.script);
+    let named = script.map_or_else(|| "?".to_owned(), |path| name_of_thing(project, path));
+    let mut parts = vec![named];
     for (name, value) in &module.values {
         parts.push(format!("{name} {}", var_value_text(&text, value)));
     }

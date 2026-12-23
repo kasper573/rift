@@ -15,7 +15,8 @@ use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
-use crate::lists::list_of_kind;
+use crate::landing::PagePlace;
+use crate::lists::one_of_kind;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
@@ -23,7 +24,7 @@ use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
 use crate::rows::shown_name;
 use crate::rules;
-use crate::schema;
+use crate::schema::{self, SchemaKind};
 use crate::tabs::EditorPage;
 use crate::templates;
 use crate::views::area::problems::{self, Problem};
@@ -115,7 +116,14 @@ pub fn go_to(editor: &mut Editor, finding: &Finding) {
         editor.open_page(EditorPage::Game);
         return;
     }
-    problems::go_to(editor, &finding.first);
+    let place = PagePlace {
+        file: finding.first.file.clone(),
+        pointer: finding.first.pointer.clone(),
+    };
+    match finding.first.bundle() {
+        Some(_) => problems::go_to(editor, &finding.first),
+        None => editor.open_at(&place, false),
+    }
     let module = crate::scene_graph::module_pointer(&finding.first.pointer);
     if let (Some(table), Some(module), None) =
         (table_of(&finding.thing), module, finding.first.bundle())
@@ -166,7 +174,7 @@ fn take_starters(editor: &mut Editor, table: &str) -> Result<(), String> {
         .reader()
         .completed_default(table, starters)
         .ok_or("Its default file doesn't read")?;
-    let one = kind_word(table);
+    let one = one_of_kind(table);
     let mut edit = ContentEdit::new(format!("Take the starter's value for every {one}"));
     edit.write(default_file(table), FileBytes::from(whole));
     editor.try_apply(edit)?;
@@ -291,7 +299,7 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
     let default_of = registry().default_of(&thing);
     let name = match default_of {
         Some(SETTINGS) => "What every game's settings start from".to_owned(),
-        Some(table) => format!("Every {}", kind_word(table)),
+        Some(table) => format!("Every {}", one_of_kind(table)),
         None if thing == SETTINGS_FILE => "The game".to_owned(),
         None if thing == RULES_FILE => "The game's rules".to_owned(),
         None => match rules::row_of(&thing) {
@@ -420,7 +428,8 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
     fields.dedup();
     let others = match errors.len() - 1 {
         0 => String::new(),
-        more => format!(". {} with it", words::counted(more, "more thing is wrong")),
+        1 => ". One more thing is wrong with it".to_owned(),
+        more => format!(". {more} more things are wrong with it"),
     };
     let expected = &first.problem.expected;
     let index = project.files.index();
@@ -450,37 +459,68 @@ fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, S
         return parts_lacking(project, thing);
     }
     let (holder, key) = pointer.rsplit_once('/').unwrap_or(("", pointer));
-    let wanted = match list_of_kind(key).filter(|_| table_of(key).is_none()) {
-        Some(list) => with_article(list.one),
+    let laid = project.laid_json(thing);
+    let names = laid
+        .as_ref()
+        .and_then(|laid| kind_named(project, thing, laid, holder, key))
+        .or_else(|| kind_called(key));
+    let wanted = match &names {
+        Some(one) => with_article(one),
         None => error.problem.wanted().to_owned(),
     };
     if holder.is_empty() {
         return vec![(in_words(pointer), wanted)];
     }
-    let line = project
-        .laid_json(thing)
-        .and_then(|laid| line_words(&laid, holder));
-    match line {
-        Some(line) => vec![(
-            format!("{line} · {}", key.replace('_', " ")),
-            format!("{wanted} for {line}"),
-        )],
+    let field = names.unwrap_or_else(|| key.replace('_', " "));
+    match laid.and_then(|laid| line_title(&laid, holder)) {
+        Some(line) if line.to_lowercase() == field => {
+            vec![(field, format!("{wanted} where it names none"))]
+        }
+        Some(line) => vec![(format!("{line} · {field}"), format!("{wanted} for {line}"))],
         None => vec![(in_words(pointer), wanted)],
     }
 }
 
-/// What the innermost line of a list around `holder` does, as its type names it.
-fn line_words(laid: &Value, holder: &str) -> Option<String> {
+/// What the field `key` of what stands at `holder` of `thing`, `laid` as it is, names or lists, for
+/// one that names things of the game.
+fn kind_named(
+    project: &Project,
+    thing: &str,
+    laid: &Value,
+    holder: &str,
+    key: &str,
+) -> Option<String> {
+    let root = project.shapes.shape_of(table_of(thing)?);
+    let object = schema::at_pointer(root, root, laid, holder)?;
+    let field = schema::non_null(root, schema::property(object, key));
+    let named = schema::table_of(field).or_else(|| match schema::kind(root, field) {
+        SchemaKind::Array(items) => schema::table_of(schema::non_null(root, items)),
+        _ => None,
+    })?;
+    Some(one_of_kind(named).to_owned())
+}
+
+/// What the page calls the innermost line of a list around `holder`.
+fn line_title(laid: &Value, holder: &str) -> Option<String> {
     let mut at = holder;
     loop {
         let tag = laid
             .pointer(at)
             .and_then(engine::core::content::serial::TypeTag::of_json);
         if let Some(tag) = tag {
-            return Some(tag.replace('_', " "));
+            return Some(line_kind(&tag));
         }
         at = &at[..at.rfind('/').filter(|cut| *cut > 0)?];
     }
+}
+
+fn line_kind(tag: &str) -> String {
+    kind_called(tag).map_or_else(|| schema::title(tag), |one| words::capitalised(&one))
+}
+
+/// The word for one of the kind `name` is, where it is one.
+fn kind_called(name: &str) -> Option<String> {
+    registry().shape_of(name).map(|_| one_of_kind(name))
 }
 
 /// The files the bundle `thing` can't be without and hasn't.
@@ -586,7 +626,7 @@ fn unreadable(project: &Project, error: &LoadError) -> String {
 
 /// What the starter's default file for `table` states at each of `pointers`, where each reads in a
 /// word.
-fn starters_say(project: &Project, table: &str, pointers: &[&str]) -> String {
+pub(crate) fn starters_say(project: &Project, table: &str, pointers: &[&str]) -> String {
     let states = templates::starters_default(table)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
     let Some(states) = states else {
@@ -642,13 +682,9 @@ fn base_of(project: &Project, path: &str) -> Option<String> {
 fn file_words(path: &str) -> String {
     let name = name_of(path).replace('_', " ");
     match table_of(path) {
-        Some(table) => format!("the {} {name}", kind_word(table)),
+        Some(table) => format!("the {} {name}", one_of_kind(table)),
         None => moves::file_name(path).to_owned(),
     }
-}
-
-fn kind_word(table: &str) -> &str {
-    list_of_kind(table).map_or(table, |list| list.one)
 }
 
 fn with_article(word: &str) -> String {

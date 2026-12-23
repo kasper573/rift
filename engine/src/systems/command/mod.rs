@@ -84,6 +84,7 @@ pub struct TerminalCommandDef {
     /// What must hold of whoever sends it. A command refused for it starts no cooldown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub requires: Option<Expr>,
     /// How long after it runs before the same character may send it again.
     #[schemars(extend("default" = 0.0))]

@@ -15,21 +15,22 @@ use engine::core::units::{Meters, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDrawing, EditorField,
-    EditorFieldState, EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
-    EditorLine, EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorNaming, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing, EditorTree,
-    EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
-    ProbeInterfacePlugin, ReadsUi,
+    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDrawing,
+    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
+    EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
+    EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
+    EditorThing, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput,
+    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::forms::Standing;
 use crate::landing::PagePlace;
-use crate::shown::ShownThing;
+use crate::shown::{ShownField, ShownPicker, ShownPickerRow, ShownThing};
 use crate::{lists, shell, shown};
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
@@ -208,6 +209,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
     });
     let list = lists::told(editor, ctx);
     let top_bar = shell::top_bar::told(editor);
+    let game = shell::top_bar::game_name(editor);
     let shown = shown::pass(ctx);
     let drawn = world.resource::<DrawnUi>().tree();
     let ui = drawn
@@ -222,6 +224,25 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .and_then(|element| element.text.clone()),
     };
     let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    // What several things hold is told of them, and of no one thing.
+    let (thing, several) = match shown.several {
+        Some(several) => {
+            let page = shown.thing.unwrap_or_default();
+            let told = EditorSeveral {
+                kind: several.kind,
+                title: several.title,
+                files: several.files,
+                delete: at(several.delete),
+                duplicate: at(several.duplicate),
+                add: page.add.map(at),
+                fields: (page.fields.into_iter())
+                    .map(|field| editor_field(ctx, field))
+                    .collect(),
+            };
+            (None, Some(told))
+        }
+        None => (shown.thing.map(|thing| editor_thing(ctx, thing)), None),
+    };
     EditorSnapshot {
         frame: world.resource::<FrameCount>().0,
         input,
@@ -266,7 +287,16 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .collect(),
         list,
         top_bar,
-        thing: shown.thing.map(|thing| editor_thing(ctx, thing)),
+        thing,
+        several,
+        picker: shown.picker.map(|picker| editor_picker(ctx, picker)),
+        search_box: shown.search_box.map(|search_box| EditorSearchBox {
+            rect: at(search_box.rect),
+            text: search_box.text,
+            open: search_box.open,
+        }),
+        game,
+        text_size: editor.settings.text_size.0,
         line: shown.line.map(|line| EditorLine {
             text: line.text,
             alarming: line.alarming,
@@ -285,7 +315,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 .map(|place| EditorLinePlace {
                     file: place.file,
                     name: place.name,
-                    left: place.left.to_owned(),
+                    left: place.left,
                     rect: at(place.rect),
                 })
                 .collect(),
@@ -394,38 +424,105 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
                 rect: at(rect),
             })
             .collect(),
+        legend_button: thing.legend_button.map(at),
         fields: thing
             .fields
             .into_iter()
-            .map(|field| EditorField {
-                pointer: field.pointer,
-                label: field.label,
-                rect: at(if field.rect.is_positive() {
-                    field.rect
-                } else {
-                    egui::Rect::ZERO
-                }),
-                state: match field.stands {
-                    Standing::Set { .. } => EditorFieldState::Own,
-                    Standing::Changed { back } => EditorFieldState::Changed { back },
-                    Standing::Inherited { from, .. } => EditorFieldState::Inherited { from },
-                    Standing::TakenOff { gone } => EditorFieldState::TakenOff { gone },
-                    Standing::Needed => EditorFieldState::Needed,
-                    Standing::Empty => EditorFieldState::Empty,
-                },
-                refused: field.refused,
-                mark: field.mark.map(at),
+            .map(|field| editor_field(ctx, field))
+            .collect(),
+        lists: thing
+            .lists
+            .into_iter()
+            .map(|list| EditorFieldList {
+                pointer: list.pointer,
+                heading: list.heading,
+                rows: list
+                    .rows
+                    .into_iter()
+                    .map(|row| EditorFieldListRow {
+                        pointer: row.pointer,
+                        said: row.said,
+                        rect: in_sight(ctx, row.rect),
+                        open: row.open,
+                        marked: row.marked,
+                        grip: row.marks.grip.map(at),
+                        copy: row.marks.copy.map(at),
+                        remove: row.marks.remove.map(at),
+                    })
+                    .collect(),
+                add: list.add.map(at),
             })
             .collect(),
+        starts: thing.starts,
+    }
+}
+
+/// Where `rect`, clipped to what shows, stands: with no area where none of it shows.
+fn in_sight(ctx: &egui::Context, rect: egui::Rect) -> engine::core::math::Rect<WindowPx> {
+    let shows = rect.is_positive();
+    gui::zoomed_window_rect(ctx, if shows { rect } else { egui::Rect::ZERO })
+}
+
+fn editor_field(ctx: &egui::Context, field: ShownField) -> EditorField {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    EditorField {
+        pointer: field.pointer,
+        label: field.label,
+        rect: in_sight(ctx, field.rect),
+        state: match field.stands {
+            Standing::Set { .. } => EditorFieldState::Own,
+            Standing::Changed { back } => EditorFieldState::Changed { back },
+            Standing::Inherited { from, .. } => EditorFieldState::Inherited { from },
+            Standing::TakenOff { gone } => EditorFieldState::TakenOff { gone },
+            Standing::Needed => EditorFieldState::Needed,
+            Standing::Empty => EditorFieldState::Empty,
+            Standing::Mixed { said } => EditorFieldState::Mixed { said },
+            Standing::HeldBySome { said, mixed } => EditorFieldState::HeldBySome {
+                said,
+                mixed: mixed.is_some(),
+            },
+            Standing::Lacking { offered } => EditorFieldState::Lacking { offered },
+            Standing::EachItsOwn { said } => EditorFieldState::EachItsOwn { said },
+        },
+        value: field.value,
+        uses: field.uses.map(|uses| EditorDefaultUse {
+            taken: uses.taken,
+            own: uses.own,
+        }),
+        refused: field.refused,
+        mark: field.mark.map(at),
+        offer: field.offer.map(at),
+    }
+}
+
+fn editor_picker(ctx: &egui::Context, picker: ShownPicker) -> EditorPicker {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    let row = |row: ShownPickerRow| EditorPickerRow {
+        group: row.group,
+        name: row.name,
+        file: row.file,
+        lit: row.lit,
+        refused: row.refused,
+        rect: at(row.rect),
+    };
+    EditorPicker {
+        pointer: picker.pointer,
+        rect: at(picker.rect),
+        search: at(picker.search),
+        typed: picker.typed,
+        new: picker.new.map(row),
+        groups: picker
+            .groups
+            .into_iter()
+            .map(|(name, count)| EditorSearchGroup { name, count })
+            .collect(),
+        rows: picker.rows.into_iter().map(row).collect(),
     }
 }
 
 /// The menu opened last of those open, with the rows of it in sight.
 fn open_menu(ctx: &egui::Context, tree: &accesskit::TreeUpdate) -> Option<EditorMenu> {
-    let layers: Vec<egui::LayerId> = ctx.memory(|memory| memory.layer_ids().collect());
-    let menu = layers.into_iter().rev().find(|layer| {
-        layer.order == egui::Order::Foreground && egui::Popup::is_id_open(ctx, layer.id)
-    })?;
+    let menu = ui::menu::topmost(ctx)?;
     let room = egui::AreaState::load(ctx, menu.id)?.rect();
     let nodes: HashMap<accesskit::NodeId, &accesskit::Node> =
         tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
@@ -554,9 +651,11 @@ fn trees(ctx: &egui::Context) -> EditorTrees {
                         rect: gui::zoomed_window_rect(ctx, row.rect),
                         folder: row.folder,
                         open: row.open,
+                        count: row.count,
                     })
                     .collect(),
                 selected: tree.selected,
+                cursor: tree.cursor,
             })
             .collect(),
     }

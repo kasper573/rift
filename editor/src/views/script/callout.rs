@@ -46,7 +46,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     let painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
+            egui::Order::Middle,
             ui.id().with("callout"),
         ))
         .with_clip_rect(ui.max_rect());

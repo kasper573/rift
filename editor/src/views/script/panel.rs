@@ -882,8 +882,8 @@ fn used_by(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         .id_salt(("used-by", key))
         .show(ui, |ui| {
             for row in rows.iter().take(shown) {
-                let response = ui
-                    .horizontal(|ui| {
+                let response = controls::pressable(ui, |ui| {
+                    ui.horizontal(|ui| {
                         ui.add_sized(
                             egui::vec2(150.0, 20.0),
                             egui::Label::new(theme::code(shown_path(&row.key)).size(13.0))
@@ -895,8 +895,8 @@ fn used_by(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
                         );
                         ui.label(theme::muted(&row.what).size(13.0));
                     })
-                    .response
-                    .interact(egui::Sense::click());
+                })
+                .response;
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()

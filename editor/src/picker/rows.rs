@@ -1,40 +1,28 @@
-use std::collections::{BTreeMap, HashMap};
-
-use engine::core::content::{Content, ContentFile, FileShape, name_of, parent_of};
+use engine::core::content::locate::unescape;
+use engine::core::content::{ContentFile, parent_of};
 use engine::core::script::RunnerKind;
 use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::actor::ModelDef;
+use engine::systems::actor::material::MaterialDef;
+use engine::systems::actor::part::ModelPartDef;
+use engine::systems::actor::skeleton::SkeletonId;
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, LaidModule};
-use engine::systems::attention::AttentionDef;
 use engine::systems::class::{ClassDef, SkillNode};
-use engine::systems::interface::{CursorDef, InterfaceIconDef};
-use engine::systems::item::ItemDef;
-use engine::systems::npc::{self, NpcDef, NpcId};
+use engine::systems::npc::{self, NpcDef};
 use engine::systems::quest::QuestDef;
-use engine::systems::registry;
 use engine::systems::skill::SkillDef;
+use serde_json::Value;
+use ui::words;
 
-use super::{Dragged, PickLayout, PickSource, PickedKey, PickerCandidate, PickerCategory};
-use crate::forms::{FormAction, FormCx, name_of_thing};
+use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew};
+use crate::forms::{FormAction, FormCx, SeveralThings, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
-use crate::tabs::file_title;
-use crate::tabs::shown_path;
+use crate::schema::{self, SchemaKind};
+use crate::{lists, rows};
 
-const PICTURE_TABLES: [&str; 6] = [
-    ModelDef::TABLE,
-    ItemDef::TABLE,
-    PropDef::TABLE,
-    AttentionDef::TABLE,
-    InterfaceIconDef::TABLE,
-    CursorDef::TABLE,
-];
-
-/// Rows of one or more tables. Several tables become the popover's category chips; a single
-/// script table offers the kinds of row a script runs on instead.
+/// The things of one or more kinds.
 pub struct RowSource {
     tables: Vec<String>,
     path: String,
@@ -59,148 +47,106 @@ impl RowSource {
         RowSource { adds: true, ..self }
     }
 
-    fn several(&self) -> bool {
-        self.tables.len() > 1
-    }
-
     fn spoken(&self) -> String {
-        self.tables
-            .iter()
-            .map(|table| table.replace('_', " "))
-            .collect::<Vec<_>>()
-            .join(" or ")
-    }
-
-    fn only_scripts(&self) -> bool {
-        self.tables.as_slice() == [ScriptDef::TABLE]
+        let ones = self.tables.iter().map(|table| lists::one_of_kind(table));
+        ones.collect::<Vec<_>>().join(" or ")
     }
 }
 
 impl PickSource for RowSource {
-    fn placeholder(&self) -> String {
-        self.spoken()
+    fn kind(&self) -> &str {
+        self.tables.first().map_or("", String::as_str)
+    }
+
+    fn one(&self) -> String {
+        match self.tables.as_slice() {
+            [table] => lists::one_of_kind(table),
+            _ => "thing".to_owned(),
+        }
     }
 
     fn invites(&self) -> String {
-        let verb = if self.adds { "add" } else { "pick" };
-        format!("{verb} {}…", self.spoken())
+        if self.adds {
+            let spoken = self.spoken();
+            format!("Add {} {spoken}…", words::article(&spoken))
+        } else {
+            "Choose…".to_owned()
+        }
     }
 
-    fn categories(&self, cx: &FormCx) -> Vec<PickerCategory> {
-        if self.several() {
-            return self
-                .tables
-                .iter()
-                .map(|table| PickerCategory {
-                    id: table.clone(),
-                    label: table.replace('_', " "),
-                })
-                .collect();
+    fn categories(&self) -> Vec<PickerCategory> {
+        if self.tables.len() < 2 {
+            return Vec::new();
         }
-        if self.only_scripts() {
-            let mut owners: Vec<String> = cx
-                .files
-                .paths_of(ScriptDef::TABLE)
-                .iter()
-                .map(|key| script_runner(cx, key))
-                .filter(|owner| !owner.is_empty())
-                .collect();
-            owners.sort();
-            owners.dedup();
-            return owners
-                .into_iter()
-                .map(|owner| PickerCategory {
-                    label: owner.clone(),
-                    id: owner,
-                })
-                .collect();
-        }
-        Vec::new()
+        let category = |table: &String| PickerCategory {
+            id: table.clone(),
+            label: words::capitalised(&words::several(&lists::one_of_kind(table))),
+        };
+        self.tables.iter().map(category).collect()
     }
 
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
-        let places = self
-            .tables
-            .iter()
-            .any(|table| table == NpcDef::TABLE)
-            .then(|| npc_places(cx))
-            .flatten();
         let mut listed = Vec::new();
         for table in &self.tables {
             for key in cx.project.names_of(table) {
-                let key = key.as_str();
-                let category = if self.only_scripts() {
-                    script_runner(cx, key)
-                } else {
-                    table.clone()
-                };
-                let (nearness, from_here) = cx.seen_from_here(key);
                 listed.push(PickerCandidate {
+                    name: name_in(cx.project, table, &key),
+                    folder: parent_of(&key).to_owned(),
+                    blocked: blocked(cx, table, &self.path, &key),
                     pick: PickedKey::new(table.as_str(), key),
-                    category,
-                    name: display_name(cx, table, key),
-                    hint: match pick_hint(cx, places.as_ref(), table, key) {
-                        Some(detail) => format!("{} · {detail}", shown_path(&from_here)),
-                        None => shown_path(&from_here).to_owned(),
-                    },
-                    blocked: blocked(cx, table, &self.path, key),
-                    nearness,
                 });
             }
         }
         listed
     }
 
+    fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew> {
+        let [table] = self.tables.as_slice() else {
+            return None;
+        };
+        let takes = |shape: &Value, at: &Value| {
+            let of = |at: &Value| schema::table_of(schema::non_null(shape, at)) == Some(table);
+            match schema::kind(shape, schema::non_null(shape, at)) {
+                SchemaKind::Array(items) => of(items),
+                _ => of(at),
+            }
+        };
+        if cx.shapes.is_closed(table) || !named_in_a_file(cx, &self.path, takes) {
+            return None;
+        }
+        let one = lists::one_of_kind(table);
+        Some(PickerNew {
+            label: new_label(&one, typed),
+            action: FormAction::NewRow {
+                table: table.clone(),
+                path: self.path.clone(),
+                name: called(table, typed),
+            },
+        })
+    }
+
     fn accepts(&self, cx: &FormCx, dragged: &Dragged) -> Result<PickedKey, String> {
+        let spoken = self.spoken();
+        let takes = format!("this takes {} {spoken}", words::article(&spoken));
         let Dragged::Row { table, key } = dragged else {
-            return Err(format!("this field takes {}, not a file", self.spoken()));
+            return Err(format!("{takes}, not a file"));
         };
         if !self.tables.iter().any(|listed| listed == table) {
-            return Err(format!("this field takes {}, not {table}", self.spoken()));
+            let one = lists::one_of_kind(table);
+            return Err(format!("{takes}, not {} {one}", words::article(&one)));
         }
         if let Some(reason) = blocked(cx, table, &self.path, key) {
-            return Err(format!("{}: {reason}", file_title(key)));
+            return Err(format!("{} {reason}", name_in(cx.project, table, key)));
         }
         Ok(PickedKey::new(table.as_str(), key.as_str()))
     }
 
-    fn shown(&self, pick: &PickedKey) -> (String, String) {
-        let folder = parent_of(&pick.key);
-        let prefix = if folder.is_empty() {
-            String::new()
-        } else {
-            format!("{folder}/")
-        };
-        (prefix, file_title(&pick.key).to_owned())
-    }
-
     fn named(&self, cx: &FormCx, pick: &PickedKey) -> String {
-        name_of_thing(cx.project, &pick.key)
-    }
-
-    fn short(&self, pick: &PickedKey) -> String {
-        name_of(&pick.key).to_owned()
+        name_in(cx.project, &pick.category, &pick.key)
     }
 
     fn icon(&self, pick: &PickedKey) -> KindIcon {
         icons::of_table(&pick.category)
-    }
-
-    fn describe(&self, cx: &FormCx, pick: &PickedKey) -> String {
-        let uses = cx.usages.of_content(&pick.key).len();
-        match icons::picture_of(cx.project, &pick.key) {
-            Some(picture) => format!("{} · used by {uses}", picture.path),
-            None => format!("used by {uses}"),
-        }
-    }
-
-    fn layout(&self) -> PickLayout {
-        let table = self.tables[0].as_str();
-        if !self.several() && PICTURE_TABLES.contains(&table) && icons::of_table(table).pictured {
-            PickLayout::Grid
-        } else {
-            PickLayout::List
-        }
     }
 
     fn opens(&self, pick: &PickedKey) -> Option<FormAction> {
@@ -209,21 +155,54 @@ impl PickSource for RowSource {
             key: pick.key.clone(),
         })
     }
+}
 
-    fn creates(&self, cx: &FormCx) -> Vec<(String, FormAction)> {
-        let listed = registry().shape_of(&self.tables[0]) == Some(FileShape::Row);
-        if self.several() || listed || cx.shapes.is_closed(&self.tables[0]) {
-            return Vec::new();
-        }
-        let table = &self.tables[0];
-        let spoken = table.replace('_', " ");
-        vec![(
-            format!("New {spoken} beside it"),
-            FormAction::NewRow {
-                table: table.clone(),
-                path: self.path.clone(),
-            },
-        )]
+/// What the line that makes a new `one` says, called what was `typed`.
+pub(super) fn new_label(one: &str, typed: &str) -> String {
+    match typed {
+        "" => format!("New {one}…"),
+        typed => format!("New {one} “{typed}”"),
+    }
+}
+
+/// What a new thing of `table` is called: what was `typed`, or its kind while nothing was.
+pub(super) fn called(table: &str, typed: &str) -> String {
+    match typed {
+        "" => rows::unnamed(table),
+        typed => typed.to_owned(),
+    }
+}
+
+/// Whether the value at `path` of the form stands in the file of the thing the form is of, or of
+/// each of several, at a place whose type `takes` what is to be named there.
+pub(super) fn named_in_a_file(
+    cx: &FormCx,
+    path: &str,
+    takes: impl Fn(&Value, &Value) -> bool,
+) -> bool {
+    let Some(table) = cx.row_table.as_deref() else {
+        return false;
+    };
+    let laid = cx
+        .row_key
+        .as_deref()
+        .and_then(|key| cx.project.laid_json(key));
+    let several = cx.several.as_deref();
+    let Some(fields) = several.map(SeveralThings::shown).or(laid.as_deref()) else {
+        return false;
+    };
+    let pointer = plain_pointer(path);
+    let Some((holder, name)) = pointer.rsplit_once('/') else {
+        return false;
+    };
+    let shape = cx.shapes.shape_of(table);
+    let Some(at) = schema::at_pointer(shape, shape, fields, holder) else {
+        return false;
+    };
+    match schema::kind(shape, at) {
+        SchemaKind::Object => takes(shape, schema::property(at, &unescape(name))),
+        SchemaKind::Array(items) | SchemaKind::Map(items) => takes(shape, items),
+        _ => false,
     }
 }
 
@@ -235,11 +214,12 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
                 None => runner_kind(cx.row_table.as_deref()?),
             };
             let owner = script_runner(cx, key);
-            (runner_kind(&owner) != kind).then(|| format!("runs on {owner}"))
+            (runner_kind(&owner) != kind)
+                .then(|| format!("is run by {}", lists::one_of_kind(&owner)))
         }
         SkillDef::TABLE if path.ends_with(field!(NpcDef, basic_attack)) => {
             let skill = cx.project.read::<SkillDef>(key).ok()?;
-            (!skill.basic_attack).then(|| "not flagged as a basic attack".to_owned())
+            (!skill.basic_attack).then(|| "is no basic attack".to_owned())
         }
         SkillDef::TABLE if cx.row_table.as_deref() == Some(ClassDef::TABLE) => {
             let node = path
@@ -249,7 +229,7 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
             let reader = cx.project.reader();
             let mut others = class.tree.0.iter().filter(|held| held.key.as_str() != node);
             let holder = others.find(|held| reader.path_of(held.skill) == Some(key))?;
-            Some(format!("already the node {}", holder.key))
+            Some(format!("is the node {} already", holder.key))
         }
         NpcDef::TABLE
             if cx.row_table.as_deref() == Some(QuestDef::TABLE) && path.ends_with("/npc") =>
@@ -259,13 +239,37 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
                 .has_built::<Scripts>()
                 .then(|| content.built::<Scripts>())?;
             let id = content.by_path::<NpcDef>(key)?;
-            (!npc::can_be_fought(scripts, id)).then(|| "no script sets it hostile".to_owned())
+            (!npc::can_be_fought(scripts, id))
+                .then(|| "can't be fought: no script sets it hostile".to_owned())
+        }
+        ModelPartDef::TABLE => {
+            let part = cx.project.read::<ModelPartDef>(key).ok()?;
+            of_another_skeleton(cx, part.skeleton)
+        }
+        MaterialDef::TABLE => {
+            let material = cx.project.read::<MaterialDef>(key).ok()?;
+            of_another_skeleton(cx, material.skeleton)
         }
         BlueprintDef::TABLE => {
             crate::views::area::placement::holds_itself(cx.project, cx.row_key.as_deref()?, key)
         }
         _ => None,
     }
+}
+
+/// Why what is made on the skeleton `made_on` doesn't fit the body, or the part of one, the form is
+/// of.
+fn of_another_skeleton(cx: &FormCx, made_on: SkeletonId) -> Option<String> {
+    let of = cx.row_key.as_deref().and_then(|key| {
+        let project = cx.project;
+        match cx.row_table.as_deref()? {
+            ModelDef::TABLE => Some(project.read::<ModelDef>(key).ok()?.skeleton),
+            ModelPartDef::TABLE => Some(project.read::<ModelPartDef>(key).ok()?.skeleton),
+            _ => None,
+        }
+    });
+    of.filter(|of| *of != made_on)
+        .map(|_| "is made on another skeleton".to_owned())
 }
 
 fn runner_kind(owner: &str) -> RunnerKind {
@@ -276,61 +280,4 @@ fn script_runner(cx: &FormCx, key: &str) -> String {
     cx.project
         .read::<ScriptDef>(key)
         .map_or_else(|_| String::new(), |script| script.runs_on.name().to_owned())
-}
-
-/// What sets the file `key` of `table` apart in the picker, beside its path, for the types that
-/// say more about a file than how often it's used.
-fn pick_hint(cx: &FormCx, places: Option<&NpcPlaces>, table: &str, key: &str) -> Option<String> {
-    match table {
-        NpcDef::TABLE => {
-            let places = places?;
-            let id = places.content.by_path::<NpcDef>(key)?;
-            Some(match places.of.get(&id) {
-                Some(places) => places.join(" · "),
-                None => "placed nowhere".to_owned(),
-            })
-        }
-        ScriptDef::TABLE => Some(script_runner(cx, key)).filter(|runner| !runner.is_empty()),
-        _ => None,
-    }
-}
-
-/// Where each npc stands in the world: every area that places it, and how many.
-struct NpcPlaces {
-    content: Content,
-    of: HashMap<NpcId, Vec<String>>,
-}
-
-fn npc_places(cx: &FormCx) -> Option<NpcPlaces> {
-    let content = cx.content.clone()?;
-    let mut of: HashMap<NpcId, Vec<String>> = HashMap::new();
-    for area in content.ids::<AreaDef>() {
-        let mut counts: BTreeMap<NpcId, u32> = BTreeMap::new();
-        for placed in area::placed(&content, area) {
-            match &placed.module {
-                LaidModule::Resident(resident) => *counts.entry(resident.npc).or_default() += 1,
-                LaidModule::Spawner(spawner) => {
-                    for wave in &spawner.populations {
-                        for npc in wave.population.npcs() {
-                            *counts.entry(npc).or_default() += wave.max_spawned_at_once;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (npc, count) in counts.into_iter().filter(|(_, count)| *count > 0) {
-            of.entry(npc)
-                .or_default()
-                .push(format!("{} × {count}", shown_path(area.path(&content))));
-        }
-    }
-    Some(NpcPlaces { content, of })
-}
-
-fn display_name(cx: &FormCx, table: &str, key: &str) -> String {
-    cx.project
-        .laid_json(key)
-        .and_then(|row| registry().shown_name(table, &row))
-        .unwrap_or_default()
 }

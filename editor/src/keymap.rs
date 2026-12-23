@@ -492,7 +492,9 @@ fn claims(chord: &KeyboardShortcut, input: &InputState) -> bool {
 }
 
 fn matches(chord: &KeyboardShortcut, input: &InputState) -> bool {
-    input.key_pressed(chord.logical_key) && input.modifiers.matches_logically(chord.modifiers)
+    ui::keys::went_down(input, chord.logical_key, |held| {
+        held.matches_logically(chord.modifiers)
+    })
 }
 
 fn outranked(chord: &KeyboardShortcut, input: &InputState) -> bool {

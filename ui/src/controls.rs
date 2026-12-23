@@ -493,6 +493,14 @@ impl Pill {
     }
 }
 
+/// Draws `add` as one thing to press, under whatever in it takes a press itself.
+///
+/// What was drawn to be looked at can't be made to take a press once it is there: egui takes the
+/// keys from it as it is drawn, so they could never stay on it.
+pub fn pressable<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    ui.scope_builder(UiBuilder::new().sense(Sense::click()), add)
+}
+
 pub fn pill(ui: &mut Ui, text: &str, pill: Pill) -> Response {
     pill_with(ui, pill, |ui| {
         ui.add(egui::Label::new(text).selectable(false));

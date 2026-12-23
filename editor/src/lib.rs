@@ -44,6 +44,7 @@ pub mod templates;
 pub mod thing_menu;
 pub mod thumbs;
 pub mod tree;
+pub mod typed_keys;
 pub mod unused;
 mod usages;
 pub mod user;

@@ -223,7 +223,7 @@ pub fn set_mastery(editor: &mut Editor, key: &str, recipe: usize, mastery: bool)
 
 /// Sets the work every craft of the book is done by whose recipe names none of its own.
 pub fn set_work(editor: &mut Editor, key: &str, work: WorkId) -> bool {
-    let label = format!("Change the work {} is crafted by", shown_path(key));
+    let label = format!("Change the work {} is crafted by", editor.name_of(key));
     editor.change(ContentEdit::new(label), key, |book: &mut RecipeBookDef| {
         book.work = work;
         Ok(())

@@ -1,11 +1,13 @@
 //! The rows of the game's rules as things of the game: the path each goes by among them, the words
 //! for its kind, and where it is listed.
 
-use engine::core::content::{FileShape, RULES_FILE, row_pointer};
+use engine::core::content::{FileShape, RULES_FILE, Worded, row_pointer, word_for};
 use engine::systems::registry;
+use serde_json::{Map, Value};
 
 use crate::landing::PagePlace;
-use crate::project::Project;
+use crate::names::in_words;
+use crate::project::{ContentEdit, Project};
 
 pub(crate) fn lists(table: &str) -> bool {
     registry().shape_of(table) == Some(FileShape::Row)
@@ -25,6 +27,46 @@ pub(crate) fn row_of(path: &str) -> Option<(&str, &str)> {
 /// The word for one row of `table`.
 pub(crate) fn one(table: &str) -> String {
     registry().one_of(table).replace('_', " ")
+}
+
+/// What the row of `table` that goes by `word` is called: the name players read, or its word.
+pub(crate) fn name_of(project: &Project, table: &str, word: &str) -> String {
+    let named = place(project, table, word).and_then(|place| {
+        let rules = project.files.json(RULES_FILE)?;
+        registry().shown_name(table, rules.pointer(&place.pointer)?)
+    });
+    named
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| in_words(word))
+}
+
+/// Writes into `edit` a new row of `table` called `name`, which holds nothing more. Gives its word.
+pub(crate) fn new_row(
+    edit: &mut ContentEdit,
+    project: &Project,
+    table: &str,
+    name: &str,
+) -> Option<String> {
+    let taken = project.reader().scope().paths_named(table).to_vec();
+    let word = word_for(name.trim(), &taken);
+    let mut own = Map::new();
+    if let Some(field) = registry().name_field(table) {
+        own.insert(field.to_owned(), Value::String(name.trim().to_owned()));
+    }
+    let row = Worded {
+        word: word.clone(),
+        own,
+        id: None,
+    };
+    edit.update_json(&project.files, RULES_FILE, |rules| {
+        let lists = rules.as_object_mut()?;
+        let list = lists
+            .entry(table)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        list.as_array_mut()?.push(serde_json::to_value(row).ok()?);
+        Some(())
+    })?;
+    Some(word)
 }
 
 /// Where the rules list the row of `table` that goes by `word`: nowhere for a type whose things

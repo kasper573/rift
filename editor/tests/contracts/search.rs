@@ -22,6 +22,8 @@ fn village() -> Game {
         .item("venom_vial", json!({ "name": "Venom Vial" }))
         .item("flask", json!({ "name": "Antivenom" }))
         .item("pudding", json!({ "name": "Crème Brûlée" }))
+        .item("outcry", json!({ "name": "Out Cry" }))
+        .item("outcry_far", json!({ "name": "Outcry Far" }))
         .row(
             "damage_types",
             "oven",
@@ -104,6 +106,7 @@ fn a_thing_is_found_by_its_name_its_file_and_its_kind_the_start_of_a_word_first(
         ("embers", vec!["Embers"]),
         ("damage type oven", vec!["Embers"]),
         (&path("item", "flask"), vec!["Antivenom"]),
+        ("outcry", vec!["Out Cry", "Outcry Far"]),
     ] {
         let mut things = of_sort(&mut editor, AnswerSort::Things, typed);
         things.retain(|thing| thing.kind.as_deref() != Some("picture"));
@@ -378,6 +381,11 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     let (marked, rect) = editor.form.landing.marked().expect("a place");
     assert_eq!(Some(marked), row.and_then(|answer| answer.place.as_ref()));
     assert!(rect.is_some(), "its row among the rules is marked");
+
+    editor.search.open_for("vat");
+    pass(&mut editor, Vec::new()).expect("answers");
+    let left = pass(&mut editor, support::key(Key::Escape, Modifiers::NONE));
+    assert!(left.is_none(), "Esc closes the answers");
 
     editor.search.open_for("vennom");
     let nearest = pass(&mut editor, Vec::new()).expect("answers");

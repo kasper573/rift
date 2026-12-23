@@ -335,6 +335,7 @@ fn refuse(editor: &mut Editor, paths: Vec<String>, refused: Refused) {
         alarming: true,
         actions,
         deletion: Some(deletion),
+        changed: Vec::new(),
         unfolded: false,
     });
 }
@@ -371,6 +372,7 @@ fn deleted(editor: &mut Editor, deletion: Deletion) {
         alarming: false,
         actions,
         deletion: Some(deletion),
+        changed: Vec::new(),
         unfolded: false,
     });
 }
@@ -866,19 +868,13 @@ pub(crate) fn place_name(project: &Project, names: &Names, path: &str) -> String
     if path == RULES_FILE {
         return "The game's rules".to_owned();
     }
-    let titled = |one: &str| {
-        let mut letters = one.chars();
-        letters.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(letters).collect::<String>()
-        })
-    };
     if let Some(table) = registry().default_of(path) {
         let one = list_of_kind(table).map_or(table, |list| list.one);
         return format!("What every {one} starts from");
     }
     let name = thing_name(project, names, path);
     match list_of(&project.files.index(), path) {
-        Some(list) => format!("{} {name}", titled(list.one)),
+        Some(list) => format!("{} {name}", words::capitalised(list.one)),
         None => shown_path(&name).to_owned(),
     }
 }

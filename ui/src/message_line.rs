@@ -1,14 +1,14 @@
 //! The one line a window tells its user things on: what happened, what can be done about it, and
 //! how many earlier messages wait behind it.
 
-use egui::{Align, Label, Layout, Rect, Ui};
+use egui::{Label, Rect, Ui};
 
 use crate::face::Face;
 use crate::glyph::{self, Mark};
 use crate::keys::KeyCap;
-use crate::{controls, ink, panel, words};
+use crate::{controls, ends, ink, panel, words};
 
-pub const HEIGHT: f32 = 38.0;
+pub const HEIGHT: f32 = 34.0;
 
 pub struct MessageLine<'a> {
     pub text: &'a str,
@@ -41,31 +41,10 @@ pub fn show(ui: &mut Ui, line: &MessageLine) -> LineOutput {
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, ink::gold_wash(0.18));
     panel::divide(ui, rect, panel::Edge::Bottom);
-    let mut answer = None;
-    let mut buttons = Vec::new();
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add_space(12.0);
-        let close = controls::tool(ui, Mark::Cross, "Close the message", true);
-        let cross = close.rect;
-        if close.clicked() {
-            answer = Some(LineAnswer::Close);
-        }
-        for (index, button) in line.buttons.iter().enumerate().rev() {
-            let pressed = controls::keyed(ui, button.label, button.key.as_ref(), true);
-            buttons.push(pressed.rect);
-            if pressed.clicked() {
-                answer = Some(LineAnswer::Button(index));
-            }
-        }
-        buttons.reverse();
-        buttons.push(cross);
-        if line.waiting > 0 {
-            ui.label(
-                egui::RichText::new(format!("· {} more", words::thousands(line.waiting)))
-                    .color(ink::INK2),
-            );
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+    let ((), (answer, buttons)) = ends::show(
+        ui,
+        &mut (),
+        |(), ui| {
             ui.add_space(12.0);
             let (mark, color) = if line.alarming {
                 (Mark::Warning, ink::RUBRIC)
@@ -81,7 +60,33 @@ pub fn show(ui: &mut Ui, line: &MessageLine) -> LineOutput {
                 )
                 .truncate(),
             );
-        });
-    });
+        },
+        |(), ui| answers(ui, line),
+    );
     LineOutput { answer, buttons }
+}
+
+fn answers(ui: &mut Ui, line: &MessageLine) -> (Option<LineAnswer>, Vec<Rect>) {
+    let mut answer = None;
+    let mut buttons = Vec::new();
+    if line.waiting > 0 {
+        ui.label(
+            egui::RichText::new(format!("· {} more", words::thousands(line.waiting)))
+                .color(ink::INK2),
+        );
+    }
+    for (index, button) in line.buttons.iter().enumerate() {
+        let pressed = controls::keyed(ui, button.label, button.key.as_ref(), true);
+        buttons.push(pressed.rect);
+        if pressed.clicked() {
+            answer = Some(LineAnswer::Button(index));
+        }
+    }
+    let close = controls::tool(ui, Mark::Cross, "Close the message", true);
+    buttons.push(close.rect);
+    if close.clicked() {
+        answer = Some(LineAnswer::Close);
+    }
+    ui.add_space(12.0);
+    (answer, buttons)
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use ui::chip;
 use ui::controls;
 use ui::egui;
-use ui::egui::{Key, Sense, Ui};
+use ui::egui::{Key, Ui};
 use ui::input;
 use ui::theme;
 
@@ -137,8 +137,8 @@ fn bindings(
     } else {
         frame
     };
-    let response = frame
-        .show(ui, |ui| {
+    let response = controls::pressable(ui, |ui| {
+        frame.show(ui, |ui| {
             let row = egui::vec2(ui.available_width() - 20.0, input::ROW_HEIGHT);
             ui.allocate_ui_with_layout(
                 row,
@@ -152,8 +152,8 @@ fn bindings(
                 },
             );
         })
-        .response
-        .interact(Sense::click());
+    })
+    .response;
     if response.clicked() && !capturing {
         ui.ctx().data_mut(|d| d.insert_temp(capturing_id, true));
     }

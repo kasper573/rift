@@ -12,7 +12,7 @@ use engine::systems::actor::preset::{LookSource, ModelPresetDef, PresetLook};
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::{Appearance, MaterialDef};
 use ui::egui::{self, Ui};
-use ui::{controls, face, form, menu, theme};
+use ui::{controls, ends, face, form, menu, theme};
 
 use super::ViewMap;
 use crate::app::Editor;
@@ -85,34 +85,39 @@ pub(crate) fn source(
                 changed = true;
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            menu::button(ui, "Use preset…", |ui| {
-                for path in presets {
-                    if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
-                        && let Some(preset) = reader.id_of::<ModelPresetDef>(path)
-                    {
-                        *source = LookSource::Preset(PresetLook { preset });
-                        changed = true;
-                        ui.close();
+        ends::show(
+            ui,
+            &mut (),
+            |(), _| {},
+            |(), ui| {
+                menu::button(ui, "Start from preset…", |ui| {
+                    for path in presets {
+                        if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
+                            && let Some(look) = preset_look(path)
+                        {
+                            *source = LookSource::Own(look);
+                            changed = true;
+                            ui.close();
+                        }
                     }
-                }
-            })
-            .response
-            .on_hover_text("Wear a preset's look, as the preset changes");
-            menu::button(ui, "Start from preset…", |ui| {
-                for path in presets {
-                    if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
-                        && let Some(look) = preset_look(path)
-                    {
-                        *source = LookSource::Own(look);
-                        changed = true;
-                        ui.close();
+                })
+                .response
+                .on_hover_text("Fill the look from a preset, to change it here");
+                menu::button(ui, "Use preset…", |ui| {
+                    for path in presets {
+                        if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
+                            && let Some(preset) = reader.id_of::<ModelPresetDef>(path)
+                        {
+                            *source = LookSource::Preset(PresetLook { preset });
+                            changed = true;
+                            ui.close();
+                        }
                     }
-                }
-            })
-            .response
-            .on_hover_text("Fill the look from a preset, to change it here");
-        });
+                })
+                .response
+                .on_hover_text("Wear a preset's look, as the preset changes");
+            },
+        );
     });
     ui.add_space(6.0);
     let Some(content) = &project.content else {

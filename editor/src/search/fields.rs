@@ -197,7 +197,7 @@ impl SearchedField {
 /// Where the default file at `file` lists its module of the type `tag`, when it does.
 fn module_of(project: &Project, table: &str, file: &str, tag: &str) -> Option<usize> {
     let fields = project.laid_json(file)?;
-    let modules = project.reader().modules_in(table, &fields).ok()?;
+    let modules = project.reader().modules_in(table, &fields);
     modules
         .iter()
         .position(|module| TypeTag::of_json(module).as_deref() == Some(tag))

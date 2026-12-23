@@ -20,10 +20,36 @@ pub struct EditorMessage {
     /// Whether it tells of something that went wrong or was refused.
     pub alarming: bool,
     pub actions: Vec<MessageAction>,
-    /// What was deleted, for a message that tells of it, and whether the places it was in show
-    /// under the line.
+    /// What was deleted, for a message that tells of it.
     pub deletion: Option<Deletion>,
+    /// The things an edit changed, for a message that tells of one that reached several.
+    pub changed: Vec<MessagePlace>,
+    /// Whether the places it tells of show under the line.
     pub unfolded: bool,
+}
+
+/// A thing a message tells of, with what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessagePlace {
+    /// Its file, which a click on it opens.
+    pub file: String,
+    pub name: String,
+    pub left: String,
+}
+
+impl EditorMessage {
+    pub fn places(&self) -> Vec<MessagePlace> {
+        let deleted = self.deletion.iter().flat_map(|deletion| &deletion.places);
+        let deleted = deleted.map(|place| MessagePlace {
+            file: place.file.clone(),
+            name: place.name.clone(),
+            left: match place.times {
+                1 => place.left.words().to_owned(),
+                times => format!("{} · {times} times", place.left.words()),
+            },
+        });
+        deleted.chain(self.changed.iter().cloned()).collect()
+    }
 }
 
 /// What a button on a message does.
@@ -40,7 +66,7 @@ pub enum MessageAction {
     PointThere,
     /// Goes on closing, letting go of the edits that can't be written.
     CloseAnyway,
-    /// Shows, or hides again, every place what was deleted was in.
+    /// Shows, or hides again, every place the message tells of.
     ShowPlaces,
     /// Has everything that named what was deleted name another thing instead.
     UseAnother,
@@ -88,6 +114,12 @@ impl MessageAction {
                 .as_ref()
                 .is_some_and(|project| !project.moved_outside.is_empty()),
             MessageAction::CloseAnyway => editor.closing.is_some(),
+            // What an edit changed is worth a look for as long as it is the last one.
+            MessageAction::ShowPlaces if message.deletion.is_none() => {
+                let undo = |action: &&MessageAction| matches!(action, MessageAction::Undo { .. });
+                let undo = message.actions.iter().find(undo);
+                undo.is_some_and(|undo| undo.offered(editor, message))
+            }
             _ => true,
         }
     }
@@ -166,12 +198,31 @@ impl Editor {
             alarming,
             actions,
             deletion: None,
+            changed: Vec::new(),
+            unfolded: false,
+        });
+    }
+
+    /// Tells the designer of the step just made, which reached the things `changed`, with the
+    /// button that shows them and the one that takes it back.
+    pub(crate) fn tell_changed(&mut self, text: String, changed: Vec<MessagePlace>) {
+        let applied = self
+            .project
+            .as_ref()
+            .map_or(0, |project| project.history.applied());
+        self.tell_message(EditorMessage {
+            text,
+            alarming: false,
+            actions: vec![MessageAction::ShowPlaces, MessageAction::Undo { applied }],
+            deletion: None,
+            changed,
             unfolded: false,
         });
     }
 
     pub(crate) fn tell_message(&mut self, message: EditorMessage) {
         self.say(message.text.clone());
+        self.drop_answered_messages();
         self.messages.tell(message);
     }
 
@@ -183,6 +234,19 @@ impl Editor {
             let after = deletion.and_then(|deletion| deletion.applied);
             after.is_none_or(|after| applied.is_some_and(|applied| applied >= after))
         });
+    }
+
+    /// Takes off every message that offers nothing to do any more, as the undo of a step another
+    /// came after.
+    fn drop_answered_messages(&mut self) {
+        let told = std::mem::take(&mut self.messages.told);
+        self.messages.told = told
+            .into_iter()
+            .filter(|message| {
+                let mut actions = message.actions.iter();
+                actions.any(|action| action.offered(self, message))
+            })
+            .collect();
     }
 
     /// The buttons the message on the line offers as things stand.

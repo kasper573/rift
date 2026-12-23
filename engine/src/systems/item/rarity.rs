@@ -119,6 +119,7 @@ pub struct RarityRank(pub u32);
 
 impl ContentFile for ItemRarityDef {
     const TABLE: &'static str = "rarities";
+    const ONE: &'static str = "rarity";
     const SHAPE: FileShape = FileShape::Row;
 
     fn check(&self, check: &mut RowCheck) {

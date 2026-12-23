@@ -7,9 +7,10 @@ use editor::project::MovedOutside;
 use editor::project::watch::FolderChange;
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
+use editor::thing_menu::ThingAction;
 use editor::tree::TreeRow;
 use editor::views::area::nodes;
-use engine::core::content::{LoadError, Weight, table_of};
+use engine::core::content::{LoadError, SETTINGS, Weight, default_file, table_of};
 use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -87,13 +88,57 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
     let mut editor = support::open(camp(), &scratch);
     let index = support::files(&mut editor).index();
     let content = index.content.values().flatten();
-    for path in content.chain(&index.media).chain(&index.notes) {
+    let defaults = index.defaults.iter();
+    for path in content
+        .chain(&index.media)
+        .chain(&index.notes)
+        .chain(defaults)
+    {
         let page = table_of(path)
             .and_then(lists::list_of_kind)
             .is_some_and(|list| list.holds == ListedThings::Pages);
         let holding = LISTS.iter().filter(|list| list.holds(&index, path)).count();
-        assert_eq!(holding, usize::from(!page), "{path}");
+        let settings = registry().default_of(path) == Some(SETTINGS);
+        assert_eq!(holding, usize::from(!page && !settings), "{path}");
     }
+
+    let defaults = LISTS
+        .iter()
+        .find(|list| list.holds == ListedThings::Defaults);
+    lists::show_list(&mut editor, defaults.expect("a list of them"));
+    let shown = everything(&mut editor);
+    let creatures = shown.iter().find(|(path, _)| *path == default_file("npc"));
+    assert_eq!(
+        creatures.expect("a row").1.detail,
+        "1",
+        "one starts from it"
+    );
+    let defaults = |editor: &mut Editor| -> BTreeSet<String> {
+        let index = support::files(editor).index();
+        let of_things = index.defaults.iter().filter(|path| {
+            let kind = registry().default_of(path).and_then(lists::list_of_kind);
+            kind.is_some_and(|list| list.holds != ListedThings::Pages)
+        });
+        of_things.cloned().collect()
+    };
+    let there = defaults(&mut editor);
+    let listed: BTreeSet<String> = shown.iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(listed, there);
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
+    for _ in ["the top bar", "the rail", "the list"] {
+        window.press(&mut editor, Key::F10, Modifiers::NONE);
+    }
+    window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    for (key, held) in [
+        (Key::Delete, Modifiers::NONE),
+        (Key::D, Modifiers::COMMAND),
+        (Key::N, Modifiers::COMMAND),
+    ] {
+        window.press(&mut editor, key, held);
+    }
+    assert!(editor.naming.is_none());
+    assert_eq!(defaults(&mut editor), there);
 }
 
 #[test]
@@ -228,6 +273,75 @@ fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
         .expect("a new file is still to be filled in");
     let lacking = |error: &LoadError| error.problem.weight == Weight::Gap;
     assert!(report.errors.iter().all(lacking), "{report}");
+}
+
+#[test]
+fn a_group_counts_what_the_filter_leaves_in_it_and_a_moved_thing_is_shown_in_its_new_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = (0..60).fold(camp(), |game, n| {
+        game.npc(&format!("m{n:02}"), 5.0, json!([]))
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let orc = path("npc", "orc");
+    let name = editor.name_of(&orc);
+    let yard = rows::new_folder(&mut editor, "").expect("a folder");
+    let few: Vec<String> = (0..3).map(|n| path("npc", &format!("m{n:02}"))).collect();
+    rows::move_into(&mut editor, &few, &yard).expect("moved");
+    support::settled(&mut editor);
+    editor.open_path(&orc);
+    window.frame(&mut editor, Vec::new());
+
+    let to = rows::move_into(&mut editor, std::slice::from_ref(&orc), &yard);
+    to.expect("moved");
+    support::settled(&mut editor);
+    let drawn = (0..10)
+        .map(|_| window.frame(&mut editor, Vec::new()))
+        .last()
+        .expect("a frame");
+    assert!(drawn.leftmost(&name).x < LIST_ENDS, "its row is in view");
+    assert_eq!(
+        page_in_front(&editor).and_then(|page| page.file()),
+        Some(format!("{yard}/{orc}"))
+    );
+
+    let count = |editor: &mut Editor| {
+        let shown = lists::listed(editor, "");
+        let group = shown.into_iter().find(|(path, _)| *path == yard);
+        group.expect("the group").1.detail
+    };
+    assert_eq!(count(&mut editor), "4");
+    editor.lists.filter = name;
+    assert_eq!(count(&mut editor), "1");
+}
+
+#[test]
+fn tab_reaches_every_control_of_the_list_and_goes_on_past_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let drawn = window.frame(&mut editor, Vec::new());
+    for _ in ["the top bar", "the rail", "the list"] {
+        window.press(&mut editor, Key::F10, Modifiers::NONE);
+    }
+    let mut reached: Vec<egui::Rect> = Vec::new();
+    for _ in 0..80 {
+        window.press(&mut editor, Key::Tab, Modifiers::NONE);
+        reached.extend(window.focused());
+    }
+    for control in ["Table", "Filter…", "Not used", "orc"] {
+        let at = drawn.leftmost(control);
+        assert!(
+            reached.iter().any(|rect| rect.contains(at)),
+            "{control} at {at:?}: {reached:?}"
+        );
+    }
+    assert!(
+        reached.iter().any(|rect| rect.left() > LIST_ENDS),
+        "the keys leave the list"
+    );
 }
 
 #[test]
@@ -397,6 +511,49 @@ fn a_click_on_a_group_folds_it_and_another_unfolds_it() {
 
     assert!(!shows_orc(&window.click(&mut editor, group)));
     assert!(shows_orc(&window.click(&mut editor, group)));
+}
+
+#[test]
+fn renaming_a_group_or_a_copy_of_a_thing_leaves_the_list_open_and_its_filter_as_it_was() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = camp()
+        .npc("wilds/hog", 5.0, json!([]))
+        .npc("camp/hog", 5.0, json!([]))
+        .quest(
+            "hunt",
+            json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
+                { "type": "defeat", "npc": path("npc", "wilds/hog"), "count": 2 },
+                { "type": "hand_over", "text": ["Well done."] },
+            ] }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    editor.open_path(&path("quest", "hunt"));
+    show_kind(&mut editor, "npc");
+    editor.lists.filter = "hog".to_owned();
+    let wilds = engine::core::content::parent_of(&path("npc", "wilds/hog")).to_owned();
+
+    window.click_with(&mut editor, "Wilds", PointerButton::Secondary);
+    window.click(&mut editor, "Rename");
+    window.press(&mut editor, Key::A, Modifiers::COMMAND);
+    window.type_text(&mut editor, "steppe");
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+    assert!(!support::files(&mut editor).index().folders.contains(&wilds));
+    let open = lists::open_list(&editor);
+    assert_eq!(
+        Some(open.title),
+        lists::list_of_kind("npc").map(|list| list.title)
+    );
+    assert_eq!(editor.lists.filter, "hog");
+    let steps = &editor.project.as_ref().expect("a project").history;
+    let last = steps.steps().last().expect("a step");
+    assert_eq!(last.words, "Wilds renamed to Steppe");
+
+    let hog = path("npc", "camp/hog");
+    editor::thing_menu::act(&mut editor, &hog, ThingAction::Duplicate);
+    editor.finish_busy();
+    assert_eq!(editor.lists.filter, "hog");
 }
 
 #[test]
@@ -610,6 +767,19 @@ fn the_menu_of_a_thing_and_of_the_space_below_the_rows_open_on_a_right_click() {
     ] {
         assert!(menu.any(|text| text == entry), "{entry}: {menu:?}");
     }
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+    window.press(&mut editor, Key::F10, Modifiers::SHIFT);
+    let again = window.frame(&mut editor, Vec::new());
+    assert!(
+        again.any(|text| text == "Show file"),
+        "the list has the keys again: {again:?}"
+    );
+    window.click(&mut editor, "Base it on…");
+    let base = window.frame(&mut editor, Vec::new());
+    assert!(
+        base.any(|text| text == "New creature…"),
+        "what it can be based on: {base:?}"
+    );
     window.press(&mut editor, Key::Escape, Modifiers::NONE);
 
     let below = window.frame(&mut editor, Vec::new()).leftmost(&orc) + egui::vec2(0.0, 200.0);

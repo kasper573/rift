@@ -53,7 +53,7 @@ pub struct Geometry {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, PropDef::TABLE, key);
-    let Some(row) = super::read_shown::<PropDef>(editor, ui, key) else {
+    let Some(row) = super::read_beside::<PropDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
@@ -115,7 +115,10 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
         return false;
     };
     let Some(geometry) = geometry(editor, key) else {
-        editor.warn(format!("{} has no model to fit to", shown_path(key)));
+        {
+            let named = editor.name_of(key);
+            editor.warn(format!("{named} has no model to fit to"));
+        }
         return false;
     };
     let Some(tall) = walker(editor) else {
@@ -133,17 +136,15 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
     };
     let mut prop = (*row).clone();
     prop.footprint = footprint;
-    editor.write_content(
-        &format!("Fit {}'s footprint to its model", shown_path(key)),
-        key,
-        &prop,
-    )
+    let named = editor.name_of(key);
+    editor.write_content(&format!("Fit {named}'s footprint to its model"), key, &prop)
 }
 
 /// Gives the prop at `key` the footprint `footprint`, as one step.
 pub fn shape(editor: &mut Editor, key: &str, footprint: Footprint) -> bool {
+    let named = editor.name_of(key);
     editor.change(
-        ContentEdit::new(format!("Shape {}'s footprint", shown_path(key))),
+        ContentEdit::new(format!("Shape {named}'s footprint")),
         key,
         |prop: &mut PropDef| {
             prop.footprint = footprint;
@@ -166,7 +167,7 @@ pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
             return false;
         }
     };
-    let mut edit = ContentEdit::new(format!("Replace {}'s model", shown_path(key)));
+    let mut edit = ContentEdit::new(format!("Replace {}'s model", editor.name_of(key)));
     let mut refitted = None;
     if let Footprint::Polygon {
         fitted_to: Some(_), ..

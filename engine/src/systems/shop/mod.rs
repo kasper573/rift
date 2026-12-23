@@ -229,6 +229,7 @@ pub struct ShopWare {
     /// Who may buy it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub requires: Option<Expr>,
 }
 
@@ -255,6 +256,7 @@ pub struct ShopBuys {
     /// Who may sell it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub requires: Option<Expr>,
 }
 

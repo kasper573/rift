@@ -16,37 +16,37 @@ pub mod usages;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, ModuleRule, fields_file, name_of};
+use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of};
 use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
 use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::ModelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
+use engine::systems::registry;
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Rect, Ui};
 use ui::glyph::Mark;
 use ui::legend::{self, LegendEntry};
-use ui::{panel, theme};
+use ui::{panel, theme, words};
 
 pub(crate) use self::modules::DoingList;
 use self::modules::ModuleOp;
 use self::preview::PreviewPlace;
-use self::rows::show_rows;
+pub use self::rows::show_rows_tab;
 use self::scripts::{module_lines, speaker_of};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::{Clipboard, ModuleClip};
 use crate::forms::{self, Added, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
-use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
-use crate::rows::new_file_into;
+use crate::project::{ContentEdit, FileBytes, Project};
+use crate::rows::new_thing_into;
+use crate::schema;
 use crate::shown;
 use crate::tabs::{file_title, shown_path};
 use crate::views::vfx;
 
-const WIDE: f32 = 760.0;
-pub(super) const LEFT_COLUMN: f32 = 390.0;
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
 const FIELDS: f32 = 680.0;
 /// The room the legend stands in beside the fields, and the least gap between them.
@@ -106,15 +106,6 @@ fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-pub fn show_rows_tab(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
-    egui::ScrollArea::vertical()
-        .id_salt(("rows-tab", table))
-        .show(ui, |ui| {
-            let selection = RowSelection::rows(table, keys.to_vec());
-            show_rows(editor, ui, &selection, ui.available_width() >= WIDE);
-        });
-}
-
 /// The page of the thing at `key`: its head, and under it its fields.
 pub fn show_row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if editor.fields_json(key).is_none() {
@@ -122,6 +113,11 @@ pub fn show_row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     }
     head::show(editor, ui, table, key);
+    show_fields(editor, ui, table, key);
+}
+
+/// The fields of the thing at `key`, under a head drawn already.
+pub(crate) fn show_fields(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let name = editor.name_of(key);
     with_legend(editor, ui, (key, &name), |editor, ui| {
         row_form(editor, ui, table, key);
@@ -140,7 +136,9 @@ fn with_legend(
     let room = ui.available_rect_before_wrap();
     let beside = room.width() >= LEAST_FIELDS + LEGEND;
     let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
-    let long = known.is_some_and(|known| known.content > room.height() + 1.0);
+    let long = known
+        .as_ref()
+        .is_some_and(|known| known.content > room.height() + 1.0);
     let width = if beside {
         (room.width() - LEGEND).min(FIELDS)
     } else {
@@ -150,6 +148,11 @@ fn with_legend(
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = controls::dropdown(ui, "On this page");
+                let titles = known.as_ref().map(PageLength::titles);
+                shown::thing(ui.ctx(), |thing| {
+                    thing.legend_button = Some(button.rect);
+                    thing.legend = titles.unwrap_or_default();
+                });
                 egui::Popup::menu(&button).show(|ui| legend_of(ui, id, &room));
             });
         });
@@ -167,6 +170,7 @@ fn with_legend(
         ui.set_width(width - BAR);
         let top = ui.min_rect().top();
         fields(editor, ui);
+        keep_keys_in_sight(ui, id.with("keys at"));
         top
     });
     let top = scrolled.inner;
@@ -192,6 +196,24 @@ fn with_legend(
     }
 }
 
+/// Scrolls to what the keys came to on the page, which may stand out of the window.
+fn keep_keys_in_sight(ui: &Ui, id: egui::Id) {
+    let focused = ui::keys::focused(ui.ctx()).filter(|at| at.layer_id == ui.layer_id());
+    let now = focused.as_ref().map(|at| at.id);
+    let before: Option<Option<egui::Id>> = ui.data(|data| data.get_temp(id));
+    ui.data_mut(|data| data.insert_temp(id, now));
+    if let Some(at) = focused
+        && before != Some(now)
+        && ui.min_rect().contains(at.rect.center())
+        && !ui.clip_rect().contains_rect(at.rect)
+    {
+        ui.scroll_to_rect(at.rect.expand(BESIDE_KEYS), None);
+    }
+}
+
+/// How much of the page shows round what the keys came to.
+const BESIDE_KEYS: f32 = 24.0;
+
 /// How far under the top of the window a heading may stand and still be the one in view.
 const REACHED: f32 = 24.0;
 /// What the scroll bar takes of the width.
@@ -207,6 +229,16 @@ struct PageLength {
 }
 
 impl PageLength {
+    /// The headings, whether each is the one in view, and no place where any is pressed.
+    fn titles(&self) -> Vec<(String, bool, Rect)> {
+        let in_view = self.in_view();
+        let headings = self.headings.iter().enumerate();
+        let told = |(index, (title, _)): (usize, &(String, f32))| {
+            (title.clone(), index == in_view, Rect::ZERO)
+        };
+        headings.map(told).collect()
+    }
+
     /// The heading what is at the top of the window stands under: the last one, once the page is
     /// scrolled to its end.
     fn in_view(&self) -> usize {
@@ -223,14 +255,12 @@ fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
         return;
     };
-    let in_view = known.in_view();
-    let entries: Vec<LegendEntry> = known
-        .headings
+    let titles = known.titles();
+    let entries: Vec<LegendEntry> = titles
         .iter()
-        .enumerate()
-        .map(|(index, (title, _))| LegendEntry {
+        .map(|(title, in_view, _)| LegendEntry {
             title,
-            in_view: index == in_view,
+            in_view: *in_view,
         })
         .collect();
     let (rects, picked) = legend::show(ui, &entries);
@@ -309,6 +339,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             let mut picked = None;
             egui::Popup::from_toggle_button_response(&button)
                 .id(ui.id().with("add"))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(forms::ADDS_WIDTH)
                 .show(|ui| picked = forms::adds(ui, &absent, &kinds));
             match (picked, &mut held) {
@@ -323,7 +354,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         });
     }
     for said in std::mem::take(&mut editor.form.status) {
-        editor.tell(format!("{} › {said}", shown_path(key)));
+        let name = editor.name_of(key);
+        editor.tell(format!("{name} › {said}"));
     }
     if let Some((does, Ok(held))) = &mut held {
         for op in ops {
@@ -353,7 +385,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if let Some(write) = typed {
         write(editor);
     } else if let Some(label) = changed.label(key) {
-        write_changed(editor, key, label, &changed, value);
+        write_changed(editor, (table, key), label, &changed, value);
     }
     for action in actions {
         act(editor, action, table, key);
@@ -363,23 +395,59 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 /// Writes the thing at `key` laid as `value`, keeping in its box what the game refuses.
 fn write_changed(
     editor: &mut Editor,
-    key: &str,
+    (table, key): (&str, &str),
     label: String,
     changed: &FormChange,
     value: Value,
 ) {
-    let mut edit = ContentEdit::new(label);
+    let mut edit = ContentEdit::new(label.clone());
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    edit.write_laid(project, key, &value);
-    if let Err(reason) = editor.try_apply(edit)
-        && let Some(pointer) = &changed.0
-        && let Some(refused) = value.pointer(pointer)
-        && let Some(text) = in_a_box(refused)
-    {
-        editor.form.refuse(pointer, text, reason);
+    let default = registry().default_of(key).is_some();
+    if default {
+        edit.write_json(key, &registry().own_fields(table, value.clone()));
+    } else {
+        edit.write_laid(project, key, &value);
     }
+    let Some(pointer) = &changed.0 else {
+        return;
+    };
+    match editor.try_apply(edit) {
+        Ok(()) if default => tell_reached(editor, key, pointer, &value),
+        Ok(()) => {}
+        Err(reason) => match value.pointer(pointer).and_then(in_a_box) {
+            Some(text) => editor.form.refuse(pointer, text, reason),
+            None => editor.warn(format!("{label}: refused · {reason}")),
+        },
+    }
+}
+
+/// Tells how many things the change at `pointer` of the default file at `key` reaches, the first
+/// time one of its lists is changed, as nothing on the page of any of them says so.
+fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) {
+    let Editor { project, form, .. } = &mut *editor;
+    let Some(starts) = project
+        .as_ref()
+        .and_then(|project| form.starts(project, key))
+    else {
+        return;
+    };
+    let ends = pointer.match_indices('/').map(|(at, _)| at).skip(1);
+    let mut places = ends.chain([pointer.len()]).map(|end| &pointer[..end]);
+    let list = places.find(|place| value.pointer(place).is_some_and(Value::is_array));
+    let Some((list, uses)) = list.and_then(|list| Some((list, starts.use_of(list)?))) else {
+        return;
+    };
+    if !form.lists_told.insert(list.to_owned()) {
+        return;
+    }
+    let field = schema::title(list.rsplit('/').next().unwrap_or_default());
+    let things = words::counted(starts.things, &starts.one);
+    editor.tell_undoable(format!(
+        "{field}: this list reaches {} of {things}, all that state none of their own",
+        words::thousands(uses.taken),
+    ));
 }
 
 /// `value` as its box shows it, for one that is typed in a box.
@@ -408,7 +476,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
         _ => false,
     };
     let apart: &[&str] = match table {
-        _ if !reads => &[],
+        _ if !reads || registry().default_of(key).is_some() => &[],
         ClassDef::TABLE => &["tree", "backdrop", "backdrop_frame"],
         VfxShaderDef::TABLE => &["params"],
         SfxDef::TABLE => &["volume", "pitch"],
@@ -449,11 +517,11 @@ fn apart(
     }
 }
 
-/// Unfolds every card of the page of the file at `path` that holds what is at `pointer`.
-pub(crate) fn unfold_to(editor: &mut Editor, path: &str, pointer: &str) {
-    let around = pointer.match_indices('/').skip(1).map(|(end, _)| end);
-    for end in around.chain([pointer.len()]) {
-        let card = format!("{path}{}", &pointer[..end]);
+/// Unfolds every card of the page of the thing at `key` that holds what is at `pointer`.
+pub(crate) fn unfold_to(editor: &mut Editor, key: &str, pointer: &str) {
+    let ends = pointer.match_indices('/').map(|(at, _)| at).skip(1);
+    for end in ends.chain([pointer.len()]) {
+        let card = format!("{key}{}", &pointer[..end]);
         editor.form.folded.remove(&card);
         editor.form.unfolded.insert(card);
     }
@@ -497,8 +565,22 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         FormAction::NewRow {
             table: into_table,
             path,
+            name,
         } => {
-            if let Err(error) = new_file_into(editor, &into_table, &fields_file(key), &path) {
+            let place = (key.to_owned(), forms::plain_pointer(&path));
+            if let Err(error) = new_thing_into(editor, &into_table, &name, &[place]) {
+                editor.warn(error);
+            }
+        }
+        FormAction::TakeFile { kind, path } => {
+            take_file(
+                editor,
+                kind,
+                &[(key.to_owned(), forms::plain_pointer(&path))],
+            );
+        }
+        FormAction::NewBase { name } => {
+            if let Err(error) = crate::rows::new_base(editor, table, key, &name) {
                 editor.warn(error);
             }
         }
@@ -523,6 +605,19 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 editor.warn(error);
             }
         }
+    }
+}
+
+/// Asks for a file of `kind` and has each of `places` name it, brought into the game.
+fn take_file(editor: &mut Editor, kind: AssetKind, places: &[(String, String)]) {
+    let picked = rfd::FileDialog::new()
+        .set_title("Take one from a file")
+        .add_filter(<&str>::from(kind), kind.extensions())
+        .pick_file();
+    if let Some(source) = picked
+        && let Err(error) = crate::rows::take_file_into(editor, kind, &source, places)
+    {
+        editor.warn(error);
     }
 }
 

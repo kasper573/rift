@@ -201,8 +201,8 @@ type ShownNamesOf = fn(&Content) -> Vec<(String, String)>;
 struct ModuleSetOf {
     table: &'static str,
     rule: fn(&serde_json::Value) -> Option<ModuleRule>,
-    read: fn(&serde_json::Value) -> Result<Vec<serde_json::Value>, String>,
-    write: fn(&serde_json::Value, &[serde_json::Value]) -> Result<serde_json::Value, String>,
+    /// A module as its type writes it.
+    written: fn(&serde_json::Value) -> Result<serde_json::Value, String>,
 }
 
 impl ModuleSetOf {
@@ -215,45 +215,13 @@ impl ModuleSetOf {
                 });
                 parsed.ok().map(|module| Row::rule(&module))
             },
-            read: |json| {
-                let held = json.get(MODULES).and_then(serde_json::Value::as_array);
-                held.into_iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(index, module)| {
-                        let module = read_module::<Row>(index, module)?;
-                        super::serial::json_of(&module).map_err(|error| error.to_string())
-                    })
-                    .collect()
-            },
-            write: |json, modules| {
-                let modules = modules
-                    .iter()
-                    .enumerate()
-                    .map(|(index, module)| {
-                        let module = read_module::<Row>(index, module)?;
-                        super::serial::json_of(&module).map_err(|error| error.to_string())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut row = json.clone();
-                let fields = row.as_object_mut().ok_or("its file holds no object")?;
-                if modules.is_empty() {
-                    fields.shift_remove(MODULES);
-                } else {
-                    fields.insert(MODULES.to_owned(), modules.into());
-                }
-                Ok(row)
+            written: |module| {
+                let module: Row::Module =
+                    parse_value(module).map_err(|error| error.inner.to_string())?;
+                super::serial::json_of(&module).map_err(|error| error.to_string())
             },
         }
     }
-}
-
-fn read_module<Row: ModuleSet>(
-    index: usize,
-    module: &serde_json::Value,
-) -> Result<Row::Module, String> {
-    parse_value(module)
-        .map_err(|error| format!("at /{MODULES}/{index}{}: {}", error.pointer, error.inner))
 }
 
 /// A JSON part of a type's bundles that names content, read the way the bundle's type reads it, so
@@ -387,27 +355,15 @@ impl ContentRegistry {
         self.module_set(table).is_some()
     }
 
-    /// The modules of `row`, a file of `table` as JSON, each as its type writes it, read in the
-    /// scope the caller runs in.
-    pub(super) fn modules_of_json(
+    /// `module`, one a file of `table` holds, as its type writes it, read in the scope the caller
+    /// runs in.
+    pub(super) fn module_as_written(
         &self,
         table: &str,
-        row: &serde_json::Value,
-    ) -> Result<Vec<serde_json::Value>, String> {
-        let set = self.module_set(table).ok_or_else(|| no_modules(table))?;
-        (set.read)(row)
-    }
-
-    /// `row`, a file of `table` as JSON, holding `modules` in place of its own, read and written
-    /// as their types in the scope the caller runs in.
-    pub(super) fn with_modules_json(
-        &self,
-        table: &str,
-        row: &serde_json::Value,
-        modules: &[serde_json::Value],
+        module: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let set = self.module_set(table).ok_or_else(|| no_modules(table))?;
-        (set.write)(row, modules)
+        (set.written)(module)
     }
 
     fn module_set(&self, table: &str) -> Option<&ModuleSetOf> {

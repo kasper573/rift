@@ -10,6 +10,7 @@ pub mod dialog;
 pub mod draft;
 pub mod drag;
 pub mod dusk;
+pub mod ends;
 pub mod face;
 pub mod field;
 pub mod float;

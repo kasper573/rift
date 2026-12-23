@@ -13,7 +13,7 @@ use crate::moves::{fixed_place, uncopyable};
 use crate::naming;
 use crate::project::files::FolderIndex;
 use crate::rows;
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
 use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub enum ThingAction {
     Rename,
     Duplicate,
     MoveTo,
+    BaseOn,
     ReplaceWith,
     ShowFile,
     CopyJson,
@@ -46,6 +47,7 @@ pub enum MenuOn {
 pub struct ThingMenu {
     content: bool,
     media: bool,
+    based: bool,
     fixed: Option<&'static str>,
     uncopyable: Option<&'static str>,
 }
@@ -55,6 +57,8 @@ impl ThingMenu {
         ThingMenu {
             content: index.is_content(path),
             media: index.media.contains(path),
+            based: index.is_content(path)
+                && table_of(path).is_some_and(|table| registry().based(table)),
             fixed: fixed_place(path),
             uncopyable: uncopyable(&fields_file(path)),
         }
@@ -69,7 +73,7 @@ impl ThingMenu {
         let mut picked = None;
         for (index, group) in [
             going,
-            &[Rename, Duplicate, MoveTo],
+            &[Rename, Duplicate, MoveTo, BaseOn],
             &[ReplaceWith, ShowFile, CopyJson],
             &[Delete],
         ]
@@ -82,6 +86,7 @@ impl ThingMenu {
             for &action in group {
                 let there = match action {
                     ReplaceWith => self.media,
+                    BaseOn => self.based,
                     CopyJson => self.content,
                     _ => true,
                 };
@@ -128,6 +133,7 @@ impl ThingAction {
             ThingAction::Rename => "Rename",
             ThingAction::Duplicate => "Duplicate",
             ThingAction::MoveTo => "Move to a group…",
+            ThingAction::BaseOn => "Base it on…",
             ThingAction::ReplaceWith => "Replace with…",
             ThingAction::ShowFile => "Show file",
             ThingAction::CopyJson => "Copy as JSON",
@@ -171,7 +177,10 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
         ThingAction::ShowInList => lists::reveal(editor, path),
         ThingAction::Rename if of_a_thing(editor, path) => naming::begin(editor, path),
         ThingAction::Rename => match fixed_place(path) {
-            Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(path))),
+            Some(reason) => {
+                let named = editor.name_of(path);
+                editor.warn(format!("{named} stays: {reason}"));
+            }
             None => lists::begin_rename(editor, path),
         },
         ThingAction::Duplicate => {
@@ -180,9 +189,15 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
             }
         }
         ThingAction::MoveTo => lists::move_to_dialog(editor, vec![path.to_owned()]),
+        ThingAction::BaseOn => {
+            if let Some(table) = table_of(path) {
+                editor.open_row(table, path);
+                editor.form.base_asked = true;
+            }
+        }
         ThingAction::ReplaceWith => {
             let picked = rfd::FileDialog::new()
-                .set_title(format!("Replace {} with…", shown_path(path)))
+                .set_title(format!("Replace {} with…", editor.name_of(path)))
                 .pick_file();
             if let Some(source) = picked
                 && let Err(error) = rows::replace_media(editor, path, &source)
@@ -201,7 +216,10 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
                 .and_then(|fields| serde_json::to_string_pretty(&fields).ok());
             if let Some(text) = text {
                 editor.copied = Some(text);
-                editor.tell(format!("Copied {} as JSON", shown_path(path)));
+                {
+                    let named = editor.name_of(path);
+                    editor.tell(format!("Copied {named} as JSON"));
+                }
             }
         }
         ThingAction::Delete => deletion::delete(editor, vec![path.to_owned()]),
@@ -215,7 +233,7 @@ fn duplicate(editor: &mut Editor, path: &str) -> Result<(), String> {
             .to_owned());
     }
     let copy = rows::duplicate(editor, path)?;
-    lists::reveal(editor, &copy);
+    lists::show_moved(editor, std::slice::from_ref(&copy));
     if of_a_thing(editor, &copy) {
         naming::begin(editor, &copy);
     }

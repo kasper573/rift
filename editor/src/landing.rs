@@ -64,7 +64,7 @@ impl PageLanding {
     }
 
     /// The place the page was opened at, and where the window shows what is marked there: nowhere
-    /// for a step or a thing in the world, which its page selects instead.
+    /// for a thing in the world, which its page selects instead, or what is out of sight.
     pub fn marked(&self) -> Option<(&PagePlace, Option<Rect>)> {
         let place = self.place.as_ref()?;
         Some((place, self.nearest.as_ref().map(|part| part.rect)))
@@ -110,6 +110,22 @@ impl PageLanding {
             egui::style::ScrollAnimation::none(),
         );
         ui.ctx().request_repaint();
+    }
+
+    /// Tells that the part of `file` at `path`, which its page selects itself, shows in `rect`: in
+    /// none while it is out of sight.
+    pub fn selected(&mut self, ctx: &egui::Context, file: &str, path: &str, rect: Option<Rect>) {
+        let of_place = self.place.as_ref().is_some_and(|place| {
+            fields_file(file) == place.file && leads_to(path, &unescape(&place.pointer))
+        });
+        if of_place {
+            self.nearest = rect.map(|rect| DrawnPart {
+                pass: ctx.cumulative_pass_nr(),
+                depth: path.len(),
+                rect,
+                still: 0,
+            });
+        }
     }
 
     /// Lets go of the place once the designer goes on: a press anywhere after the page came to it.
@@ -164,14 +180,17 @@ impl Editor {
                 let column = place.pointer.trim_start_matches('/').replace('/', ".");
                 spreadsheet::select_cell(self, table, Some(thing), column);
             }
-            EditorPage::Row { table, key } if table == ClassDef::TABLE => {
-                let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
-                let shown = if of_tree {
-                    ClassPage::Tree
-                } else {
-                    ClassPage::Levels
-                };
-                self.views.class.pages.insert(key, shown);
+            EditorPage::Row { table, key } => {
+                if table == ClassDef::TABLE {
+                    let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
+                    let shown = if of_tree {
+                        ClassPage::Tree
+                    } else {
+                        ClassPage::Levels
+                    };
+                    self.views.class.pages.insert(key, shown);
+                }
+                row_form::unfold_to(self, key, &place.pointer);
             }
             _ => {}
         }

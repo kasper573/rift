@@ -29,8 +29,9 @@ pub fn add_pair(editor: &mut Editor, key: &str, with: &str, becomes: &str) -> bo
         editor.warn("a pair names two stances");
         return false;
     };
+    let named = editor.name_of(key);
     editor.change(
-        ContentEdit::new(format!("Pair {}", shown_path(key))),
+        ContentEdit::new(format!("Pair {named}")),
         key,
         |stance: &mut StanceDef| {
             stance.paired.retain(|pairing| pairing.with != with);
@@ -42,7 +43,7 @@ pub fn add_pair(editor: &mut Editor, key: &str, with: &str, becomes: &str) -> bo
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, StanceDef::TABLE, key);
-    if super::read_shown::<StanceDef>(editor, ui, key).is_none() {
+    if super::read_beside::<StanceDef>(editor, ui, key).is_none() {
         return;
     }
     egui::Frame::new()

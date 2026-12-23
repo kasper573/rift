@@ -10,13 +10,14 @@ use ui::egui::{self, Rect, Ui};
 use ui::field::{self, FieldAct, FieldState, beside_of};
 use ui::fold::FoldCard;
 use ui::glyph::Mark;
-use ui::{controls, form, menu, panel, sheet};
+use ui::list_row::RowMarks;
+use ui::{controls, face, form, menu, panel, sheet};
 
-use super::rows::fieldless_note;
 use super::runnable_script;
 use super::scripts::{self, script_module_body, script_summary, summary_of};
-use crate::forms::{self, AddedKind, FormAction, FormChange, FormCx, PageHeading};
+use crate::forms::{self, AddedKind, FormAction, FormChange, FormCx, PageHeading, Standing};
 use crate::schema::{self, SchemaKind, SchemaShapes, SchemaVariant};
+use crate::shown::{self, ShownList, ShownListRow};
 
 /// The key a kind that takes nothing but scripts lists them under.
 const SCRIPTS: &str = "scripts";
@@ -39,6 +40,24 @@ impl DoingList {
         lists.then_some(DoingList::Scripts)
     }
 
+    /// The list at `pointer` of the file of a thing, where it is one of these.
+    pub fn at(pointer: &str) -> Option<DoingList> {
+        [DoingList::Modules, DoingList::Scripts]
+            .into_iter()
+            .find(|list| list.pointer() == pointer)
+    }
+
+    /// `module` as the list keeps it in the thing's file.
+    pub fn kept(self, reader: &FolderReader, module: Value) -> Result<Value, String> {
+        match self {
+            DoingList::Modules => Ok(module),
+            DoingList::Scripts => {
+                let ListedScriptModule::Script(script) = reader.from_json(&module)?;
+                reader.to_json(&script)
+            }
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             DoingList::Modules => MODULES,
@@ -59,7 +78,7 @@ impl DoingList {
         row: &Value,
     ) -> Result<Vec<Value>, String> {
         match self {
-            DoingList::Modules => reader.modules_in(table, row),
+            DoingList::Modules => Ok(reader.modules_in(table, row)),
             DoingList::Scripts => {
                 let scripts: Vec<ScriptModule> = match row.get(SCRIPTS) {
                     Some(held) => reader.from_json(held)?,
@@ -158,13 +177,23 @@ pub(super) fn show(
         {
             ops.push(ModuleOp::Paste);
         }
-        if let Some(stands) = &stands {
-            let width = ui.available_width().min(STANDS);
-            return beside_of(ui, HEADING, stands.state(), cx.room, width).act;
+        let stands = stands.as_ref()?;
+        let width = ui.available_width().min(STANDS);
+        // The arrow says what it does and not the value that returns, a whole list.
+        let (state, own) = match stands.state() {
+            FieldState::Changed { back } => (FieldState::TakenOff { gone: back }, true),
+            state => (state, false),
+        };
+        let beside = beside_of(ui, HEADING, state, cx.room, width);
+        if own {
+            ui.label(face::small_faint("Its own list"));
         }
-        None
+        Some(beside)
     });
-    if head == Some(FieldAct::BackToInherited) {
+    if let (Some(stands), Some(beside)) = (&stands, head) {
+        forms::tell_field(ui, cx, (HEADING, stands, &pointer), None, top, beside);
+    }
+    if head.and_then(|beside| beside.act) == Some(FieldAct::BackToInherited) {
         cx.actions.push(FormAction::BackToInherited {
             pointer: pointer.clone(),
         });
@@ -179,6 +208,12 @@ pub(super) fn show(
     let count = modules.len();
     let list = ui.id().with("modules");
     let mut drawn = Vec::new();
+    let probed = shown::probed(ui.ctx());
+    let mut told = Vec::new();
+    let follows = match &stands {
+        Some(Standing::Inherited { from, .. }) => Some(from.clone()),
+        _ => None,
+    };
     for (index, module) in modules.iter_mut().enumerate() {
         let path = format!("{pointer}/{index}");
         let single = does.rule(table, module) == Some(ModuleRule::AtMostOne);
@@ -195,6 +230,8 @@ pub(super) fn show(
             (false, true) => true,
             (false, false) => !is_script || selected == Some(index),
         };
+        let mut marks = RowMarks::default();
+        let mut said = String::new();
         let shown = panel::in_view(ui, ui.id().with(&folds), |ui| {
             let sentence = match () {
                 () if is_script => cx
@@ -208,6 +245,9 @@ pub(super) fn show(
                 () if is_objective => format!("objective {objectives}"),
                 () => summary_of(cx, module),
             };
+            if probed {
+                said = format!("{} · {sentence}", schema::title(&tag));
+            }
             let variant = schema::variant_of(&variants, module);
             let about = variant.and_then(|variant| schema::description(variant.schema));
             FoldCard {
@@ -216,7 +256,10 @@ pub(super) fn show(
                 about,
                 sentence: &sentence,
                 state: FieldState::Set { off: false },
-                said: is_objective.then_some(sentence.as_str()).filter(|_| open),
+                said: is_objective
+                    .then_some(sentence.as_str())
+                    .filter(|_| open)
+                    .or(follows.as_deref()),
                 open,
                 marked: selected == Some(index),
                 room: cx.room,
@@ -224,8 +267,8 @@ pub(super) fn show(
             .show(
                 ui,
                 |ui| {
-                    if controls::remove(ui, &format!("Remove {}", schema::title(&tag))).clicked() {
-                        edit = Some(ModuleEdit::Remove(index));
+                    if count > 1 {
+                        marks.grip = Some(controls::drag_handle(ui, list, index).rect);
                     }
                     let more = controls::tool(ui, Mark::More, "What can be done to it", true);
                     egui::Popup::menu(&more).show(|ui| {
@@ -246,18 +289,38 @@ pub(super) fn show(
                             edit = Some(ModuleEdit::Swap(from, to));
                         }
                     });
-                    if count > 1 {
-                        controls::drag_handle(ui, list, index);
+                    let remove = controls::remove(ui, &format!("Remove {}", schema::title(&tag)));
+                    marks.remove = Some(remove.rect);
+                    if remove.clicked() {
+                        edit = Some(ModuleEdit::Remove(index));
                     }
                 },
-                |ui| changed |= card_body(ui, cx, table, &variants, module, &path),
+                |ui| {
+                    if follows.is_some() {
+                        ui.multiply_opacity(field::INHERITED);
+                    }
+                    changed |= cx.following(follows.clone(), |cx| {
+                        card_body(ui, cx, table, &variants, module, &path)
+                    });
+                },
             )
         });
         ui.add_space(2.0);
         let Some(shown) = shown else {
             continue;
         };
+        if probed {
+            told.push(ShownListRow {
+                pointer: path.clone(),
+                said,
+                rect: shown.rect.intersect(ui.clip_rect()),
+                open: Some(open),
+                marked: selected == Some(index),
+                marks,
+            });
+        }
         cx.drawn(ui, &path, shown.rect);
+        cx.say_takers(ui, &path);
         drawn.push((index, shown.rect));
         if shown.turned {
             if open {
@@ -270,10 +333,20 @@ pub(super) fn show(
         }
     }
     cx.drawn(ui, &pointer, Rect::from_min_max(top, ui.min_rect().max));
+    shown::list(
+        ui.ctx(),
+        ShownList {
+            pointer: pointer.clone(),
+            heading: HEADING.to_owned(),
+            rows: told,
+            add: None,
+        },
+    );
     if let Some((from, to)) = controls::dropped_row(ui, list, &drawn) {
         edit = Some(ModuleEdit::Move(from, to));
     }
     if let Some(edit) = edit {
+        cx.rows_changed();
         match edit {
             ModuleEdit::Remove(index) => {
                 modules.remove(index);
@@ -290,7 +363,7 @@ pub(super) fn show(
     changed
 }
 
-const HEADING: &str = "What it does";
+pub(super) const HEADING: &str = "What it does";
 const STANDS: f32 = 170.0;
 
 enum ModuleEdit {
@@ -330,7 +403,10 @@ pub(super) fn add(
         cx.actions.push(FormAction::NewScriptModule);
         return FormChange::default();
     };
+    let at = format!("{}/{}", does.pointer(), held.len());
     held.push(module);
+    cx.come_to(&at);
+    cx.row_added(at);
     FormChange::at(&does.pointer())
 }
 
@@ -351,6 +427,19 @@ pub(super) fn fresh(cx: &FormCx, does: DoingList, table: &str, index: usize) -> 
         .reader()
         .to_json(&ListedScriptModule::Script(module))
         .ok()
+}
+
+/// The fields of a script the list `path` is in keeps, as the thing's file holds it.
+pub(super) fn script_body(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    table: &str,
+    script: &mut Value,
+    path: &str,
+) -> FormChange {
+    forms::as_type(ui, cx, script, path, |ui, cx, script: &mut ScriptModule| {
+        script_module_body(ui, cx, table, script, path)
+    })
 }
 
 pub(super) fn card_body(
@@ -383,4 +472,11 @@ pub(super) fn card_body(
         None => field::refusal(ui, "No thing of this kind has a module of this name"),
     }
     changed
+}
+
+fn fieldless_note(variant: &Value) -> String {
+    match schema::description(variant) {
+        Some(description) => format!("No fields. {description}"),
+        None => "No fields: having it is the setting.".to_owned(),
+    }
 }

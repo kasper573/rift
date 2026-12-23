@@ -5,8 +5,10 @@ use engine::core::content::{
     name_of, parent_of, table_of,
 };
 use engine::systems::registry;
+use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_of, folder_entry, is_folder};
 use crate::project::{ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles};
 use crate::tabs::EditorPage;
@@ -14,7 +16,8 @@ use crate::usages::{ContentUsage, ContentUsages};
 use ui::words;
 
 /// A file, bundle, media file or folder going from one path to another.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PathMove {
     pub from: String,
     pub to: String,
@@ -39,12 +42,10 @@ impl PathMove {
     }
 }
 
-/// What a move does to the folder: the edit, and how many references it rewrites in how many
-/// files.
+/// What a move does to the folder: the edit, and in how many places it follows what moved.
 pub struct PlannedMove {
     pub edit: ContentEdit,
     pub rewritten: usize,
-    pub files_rewritten: usize,
 }
 
 /// Why `path` stays where it is, if the engine finds it there: the fixtures folder, a fixture, or a
@@ -149,16 +150,20 @@ pub(crate) fn unnumbered(name: &str, before: char) -> &str {
 pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<PlannedMove, String> {
     for step in moves {
         if let Some(reason) = fixed_place(&step.from) {
-            return Err(format!("{} stays: {reason}", step.from));
+            return Err(format!("{} stays: {reason}", title_of_file(&step.from)));
         }
         if step.to.starts_with(&format!("{}/", step.from)) {
-            return Err(format!("{} can't go inside itself", step.from));
+            return Err(format!(
+                "{} can't go inside itself",
+                title_of_file(&step.from)
+            ));
         }
     }
     let files = &project.files;
     let mut edit = ContentEdit::new(label);
+    edit.moves = moves.to_vec();
     let named = named_inside(&project.usages, moves);
-    let files_rewritten = rewrite_named(project, &mut edit, &named)?;
+    rewrite_named(project, &mut edit, &named)?;
     let reader = project.reader();
     for step in moves {
         let entries: Vec<String> = files
@@ -188,7 +193,6 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
     Ok(PlannedMove {
         edit,
         rewritten: named.len(),
-        files_rewritten,
     })
 }
 
@@ -241,8 +245,8 @@ fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize,
         })
         .collect();
     let label = match moved {
-        [one] => format!("Point {} at {}", one.from, one.to),
-        many => format!("Point {} moved paths at where they are", many.len()),
+        [one] => format!("What names {} follows it", title_of_file(&one.to)),
+        many => format!("What names {} moved files follows them", many.len()),
     };
     let mut edit = ContentEdit::new(label);
     rewrite_named(project, &mut edit, &named)?;
@@ -401,20 +405,18 @@ fn is_whole(file: &str) -> bool {
 }
 
 /// Moves and renames as one step, and points every open tab and the selection at where things
-/// went. Says what was rewritten.
+/// went. Says how many places follow.
 pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(), String> {
     let project = settled(editor)?;
     let planned = plan(project, moves, label.clone())?;
-    let (rewritten, files) = (planned.rewritten, planned.files_rewritten);
+    let named_in = planned.rewritten;
     editor.try_apply(planned.edit)?;
     follow(editor, moves);
     let mut said = label;
-    if rewritten > 0 {
-        said.push_str(&format!(
-            ": {rewritten} reference{} in {files} file{} rewritten",
-            words::plural(rewritten),
-            words::plural(files)
-        ));
+    match named_in {
+        0 => {}
+        1 => said.push_str(", and the one place that names it follows"),
+        places => said.push_str(&format!(", and the {places} places that name it follow")),
     }
     editor.tell_undoable(said);
     Ok(())

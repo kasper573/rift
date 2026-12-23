@@ -18,7 +18,6 @@ use engine::core::content::serial::TypeTag;
 use engine::core::content::{Content, ContentFile, MODULES, fields_file, name_of, parent_of};
 use engine::field;
 use engine::systems::input::map::{BoundAction, InputDef};
-use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{Color32, Sense, Ui, Vec2};
 
@@ -165,8 +164,7 @@ pub struct SpreadsheetColumn {
     pub cell: CellKind,
 }
 
-/// A row as its sheet reads it: its fields, and its modules each as its type writes it, or why
-/// they don't read. A row is a file of the table, or an entry of the one file, at `pointer`.
+/// A row as its sheet reads it: its fields, and its modules each as its type writes it. A row is a file of the table, or an entry of the one file, at `pointer`.
 #[derive(Clone)]
 pub struct SpreadsheetRow {
     pub key: String,
@@ -174,7 +172,6 @@ pub struct SpreadsheetRow {
     pub pointer: String,
     pub value: Arc<Value>,
     pub modules: Arc<Vec<Value>>,
-    pub unread: Option<String>,
     pub content: Option<Content>,
 }
 
@@ -235,16 +232,8 @@ impl SpreadsheetColumn {
 
     fn lacks_module(&self, row: &SpreadsheetRow) -> bool {
         match &self.source {
-            ColumnSource::Module { tag, .. } => row.unread.is_none() && !row.has_module(tag),
+            ColumnSource::Module { tag, .. } => !row.has_module(tag),
             _ => false,
-        }
-    }
-
-    /// Why the cell can't show the row's value: its modules don't read.
-    pub fn unread<'r>(&self, row: &'r SpreadsheetRow) -> Option<&'r str> {
-        match &self.source {
-            ColumnSource::Module { .. } => row.unread.as_deref(),
-            _ => None,
         }
     }
 
@@ -509,7 +498,6 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
                 pointer: format!("/{field}/{key}"),
                 value: Arc::new(entry.clone()),
                 modules: Arc::new(Vec::new()),
-                unread: None,
                 content: project.content.clone(),
             })
             .collect();
@@ -531,19 +519,10 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
 /// The row of the file of `table` at `key`, when its fields read as JSON.
 fn file_row(project: &Project, table: &str, key: String) -> Option<SpreadsheetRow> {
     let value = project.laid_json(&key)?;
-    let read = if registry().holds_modules(table) {
-        project.reader().modules_in(table, &value)
-    } else {
-        Ok(Vec::new())
-    };
-    let (modules, unread) = match read {
-        Ok(modules) => (modules, None),
-        Err(error) => (Vec::new(), Some(error)),
-    };
+    let modules = project.reader().modules_in(table, &value);
     Some(SpreadsheetRow {
         value,
         modules: Arc::new(modules),
-        unread,
         content: project.content.clone(),
         file: key.clone(),
         pointer: String::new(),
@@ -857,7 +836,7 @@ fn toolbar(
         });
         let mut removed = None;
         for (index, filter) in filters.iter().enumerate() {
-            let (_, closed) = chip::closable(ui, &filter.label());
+            let closed = chip::closable(ui, &filter.label());
             if closed {
                 removed = Some(index);
             }
@@ -1072,7 +1051,7 @@ fn table_body(
                     if is_selected && editing.as_deref() == Some(column.id.as_str()) {
                         let room = editor_room(editor, table, column, cell);
                         let layer = egui::LayerId::new(
-                            egui::Order::Foreground,
+                            egui::Order::Middle,
                             ui.id().with(("sheet-editor", &row.key, &column.id)),
                         );
                         let mut child = ui.new_child(
@@ -1108,16 +1087,7 @@ fn table_body(
                             (text, color)
                         }
                         None if column.lacks_module(row) => ("—".to_owned(), theme::FAINT),
-                        None => match column.unread(row) {
-                            Some(reason) => {
-                                response.clone().on_hover_text(format!(
-                                    "The modules of {} don't read: {reason}",
-                                    row.key
-                                ));
-                                ("doesn't read".to_owned(), theme::WARN)
-                            }
-                            None => (String::new(), theme::FAINT),
-                        },
+                        None => (String::new(), theme::FAINT),
                     };
                     let (align, tx) = if column.numeric {
                         (egui::Align2::RIGHT_CENTER, cell.max.x - 6.0)
@@ -1470,13 +1440,7 @@ fn write_cells(
                     continue;
                 };
                 let key = &row.key;
-                let mut modules = match reader.modules_in(table, fields) {
-                    Ok(modules) => modules,
-                    Err(error) => {
-                        editor.warn(format!("{key}: the modules don't read: {error}"));
-                        continue;
-                    }
-                };
+                let mut modules = reader.modules_in(table, fields);
                 let index = match modules
                     .iter()
                     .position(|module| TypeTag::of_json(module).as_ref() == Some(tag))

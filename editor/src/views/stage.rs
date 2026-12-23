@@ -12,7 +12,7 @@ use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, Kept, PROP_STAGE, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
 use ui::face;
-use ui::{chip, theme};
+use ui::{chip, ends, theme};
 
 use crate::tabs::shown_path;
 
@@ -113,26 +113,25 @@ pub enum StageToggle {
     Skeleton,
 }
 
-/// The bar over a stage view: the file's path, then what `left` adds and returns, with `shown`
-/// stage toggles flush right, the first rightmost.
+/// The bar over a stage view: the file's path, cut to the room there is, and at the far end what
+/// `beside` adds and returns, with the `shown` stage toggles after it.
 pub fn bar<T>(
     ui: &mut Ui,
     key: &str,
     toggles: &mut StageToggles,
     shown: &[StageToggle],
-    left: impl FnOnce(&mut Ui) -> T,
+    beside: impl FnOnce(&mut Ui) -> T,
 ) -> T {
-    let (taken, ()) = egui::containers::Sides::new()
-        .shrink_left()
-        .truncate()
-        .show(
+    let bar = ui.horizontal(|ui| {
+        let ((), added) = ends::show(
             ui,
-            |ui| {
-                ui.label(face::mono(shown_path(key)).color(theme::CODE));
-                ui.add_space(8.0);
-                left(ui)
+            toggles,
+            |_, ui| {
+                let path = face::mono(shown_path(key)).color(theme::CODE);
+                ui.add(egui::Label::new(path).truncate());
             },
-            |ui| {
+            |toggles, ui| {
+                let added = beside(ui);
                 for toggle_of in shown {
                     match toggle_of {
                         StageToggle::Turning => toggle(ui, "turning", &mut toggles.turning),
@@ -141,9 +140,12 @@ pub fn bar<T>(
                         StageToggle::Skeleton => toggle(ui, "skeleton", &mut toggles.skeleton),
                     }
                 }
+                added
             },
         );
-    taken
+        added
+    });
+    bar.inner
 }
 
 /// What a view's stage keeps from frame to frame: where its camera looks from, how far from there

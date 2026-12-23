@@ -396,14 +396,18 @@ fn confirmed(editor: &mut Editor, action: ConfirmAction) {
             let (Some(value), Some(reader)) = (editor.fields_json(&key), editor.reader()) else {
                 return;
             };
-            let replaced = reader.modules_in(&table, &value).and_then(|mut modules| {
-                *modules.get_mut(index).ok_or("the module is gone")? = module;
-                reader.with_modules_in(&table, &value, &modules)
-            });
-            match replaced {
+            let mut modules = reader.modules_in(&table, &value);
+            let Some(replaced) = modules.get_mut(index) else {
+                editor.warn("the module is gone");
+                return;
+            };
+            *replaced = module;
+            match reader.with_modules_in(&table, &value, &modules) {
                 Ok(value) => {
-                    let mut edit =
-                        ContentEdit::new(format!("Replace module {index} of {}", shown_path(&key)));
+                    let mut edit = ContentEdit::new(format!(
+                        "Replace module {index} of {}",
+                        editor.name_of(&key)
+                    ));
                     if let Some(project) = editor.project.as_ref() {
                         edit.write_laid(project, &key, &value);
                     }

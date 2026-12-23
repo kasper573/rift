@@ -7,10 +7,11 @@ use std::sync::{Arc, OnceLock};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use super::MODULES;
 use super::based::{Laid, Layer, Sources};
 use super::files::{
     FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files,
-    relist_bundles, table_of,
+    parent_of, relist_bundles, table_of,
 };
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
@@ -21,7 +22,7 @@ use super::load::{
     listing_scope, parse_settings, parse_value,
 };
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
-use super::rows::{ListedNames, read_rules};
+use super::rows::{ListedNames, arranged_rules, read_rules};
 use super::table::ContentFile;
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
@@ -323,24 +324,38 @@ impl FolderReader {
             .map_err(|error| error.to_string())
     }
 
-    /// The modules of `row`, a file of `table` as JSON, each as its type writes it.
-    pub fn modules_in(
-        &self,
-        table: &str,
-        row: &serde_json::Value,
-    ) -> Result<Vec<serde_json::Value>, String> {
-        self.within(|| self.registry.modules_of_json(table, row))
+    /// The modules of `row`, a file of `table` as JSON, each as its type writes it, or as it stands
+    /// where it lacks a value or doesn't read.
+    pub fn modules_in(&self, table: &str, row: &serde_json::Value) -> Vec<serde_json::Value> {
+        let held = row.get(MODULES).and_then(Value::as_array);
+        self.modules_as_written(table, held.map_or(&[][..], Vec::as_slice))
     }
 
-    /// `row`, a file of `table` as JSON, holding `modules` in place of its own: each read as its
-    /// type, so a module that doesn't read is refused.
+    fn modules_as_written(&self, table: &str, modules: &[Value]) -> Vec<Value> {
+        let written = modules.iter().map(|module| {
+            self.within(|| self.registry.module_as_written(table, module))
+                .unwrap_or_else(|_| module.clone())
+        });
+        written.collect()
+    }
+
+    /// `row`, a file of `table` as JSON, holding `modules` in place of its own, each as
+    /// [`FolderReader::modules_in`] gives it.
     pub fn with_modules_in(
         &self,
         table: &str,
         row: &serde_json::Value,
         modules: &[serde_json::Value],
     ) -> Result<serde_json::Value, String> {
-        self.within(|| self.registry.with_modules_json(table, row, modules))
+        let modules = self.modules_as_written(table, modules);
+        let mut row = row.clone();
+        let fields = row.as_object_mut().ok_or("its file holds no object")?;
+        if modules.is_empty() {
+            fields.shift_remove(MODULES);
+        } else {
+            fields.insert(MODULES.to_owned(), modules.into());
+        }
+        Ok(row)
     }
 
     /// The game's settings, when they read whole.
@@ -429,14 +444,7 @@ impl FolderReader {
             return Ok(self.repointed(path, renames));
         }
         let row = read_whole(parsed.row, parsed.errors, path).map_err(|errors| told(&errors))?;
-        let stated = |laying: &dyn Laying, path: &str| {
-            let own = Arc::new(LayerFile::read(
-                self.folder.as_ref(),
-                &fields_file(path),
-                laying.heads(),
-            ));
-            Stated::of(&self.layers_in(loader, path, own, &scope).ok()?, laying)
-        };
+        let stated = |laying: &dyn Laying, path: &str| self.stated(loader, laying, path, &scope);
         let files = write_in(&scope, FileWriter::in_memory(), |writer| {
             loader.write_row(row.as_ref(), path, &States::Own(&stated), writer)
         })
@@ -473,6 +481,41 @@ impl FolderReader {
             files: written.collect(),
             removed: Vec::new(),
         }
+    }
+
+    /// The bytes `file` has once it is written as the game writes it, all it holds in the order its
+    /// type has it: the fields of a content file, the settings, the rules or a default file. None
+    /// where it is none of them or doesn't read whole.
+    pub fn as_written(&self, file: &str) -> Option<Vec<u8>> {
+        if file == SETTINGS_FILE {
+            return self.rewritten_settings(&BTreeMap::new()).ok()?.remove(file);
+        }
+        let scope = &self.listed.scope;
+        if file == RULES_FILE {
+            let rules = arranged_rules(self.registry, self.folder.as_ref(), scope)?;
+            return json_bytes(&Value::Object(rules));
+        }
+        if let Some(table) = self.registry.default_of(file) {
+            let default = LayerFile::read(self.folder.as_ref(), file, Heads::default());
+            let lays = self.registry.laying(table)?.lays();
+            return json_bytes(&Value::Object(lays.in_order(default.fields()?.clone())));
+        }
+        let whole = table_of(file).is_some_and(|table| self.registry.loader_named(table).is_some());
+        let path = if whole { file } else { parent_of(file) };
+        if fields_file(path) != file {
+            return None;
+        }
+        let loader = self.registry.loader_named(table_of(path)?)?;
+        let parsed = self.parse_in(loader, path, scope);
+        if parsed.gapped {
+            return None;
+        }
+        let row = read_whole(parsed.row, parsed.errors, path).ok()?;
+        let stated = |laying: &dyn Laying, path: &str| self.stated(loader, laying, path, scope);
+        let written = write_in(scope, FileWriter::in_memory(), |writer| {
+            loader.write_fields(row.as_ref(), path, &States::Own(&stated), writer)
+        });
+        written.ok()?.remove(file)
     }
 
     /// The default file at `path`, or the rules, once every path `renames` names as a key is written
@@ -820,12 +863,33 @@ impl FolderReader {
     /// `own`, the type's own fields of the thing at `path`, as the bytes of its file, based on the
     /// thing at `base` and going by the identity it goes by.
     fn headed(&self, path: &str, base: Option<String>, own: Value) -> Option<Vec<u8>> {
-        let heads = table_of(path).and_then(|table| self.registry.laying(table));
-        if path == SETTINGS_FILE || !heads.is_some_and(|laying| laying.heads().any()) {
+        let table = match path {
+            SETTINGS_FILE => SETTINGS,
+            path => table_of(path)?,
+        };
+        let laying = self.registry.laying(table);
+        let own = match (own, laying) {
+            (Value::Object(own), Some(laying)) => Value::Object(laying.lays().in_order(own)),
+            (own, _) => own,
+        };
+        if table == SETTINGS || !laying.is_some_and(|laying| laying.heads().any()) {
             return json_bytes(&own);
         }
         let identity = self.listed.scope.identity_at(path)?;
         json_of_filed(&Filed::of(path, identity, base, own))
+    }
+
+    /// What the content file at `path` states, for it to be written with what it is read as.
+    fn stated(
+        &self,
+        loader: &dyn TableLoader,
+        laying: &dyn Laying,
+        path: &str,
+        scope: &ContentScope,
+    ) -> Option<Stated> {
+        let own = LayerFile::read(self.folder.as_ref(), &fields_file(path), laying.heads());
+        let layers = self.layers_in(loader, path, Arc::new(own), scope).ok()?;
+        Stated::of(&layers, laying)
     }
 
     /// The files `write` writes of a content file, its fields stating what they stated and what

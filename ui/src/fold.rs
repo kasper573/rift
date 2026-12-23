@@ -1,11 +1,11 @@
 //! A card that folds to a sentence: a part of a thing, or an entry of a list of larger things.
 
-use egui::{Align, Id, Label, Layout, Rect, Sense, Ui, WidgetInfo, WidgetType};
+use egui::{Id, Label, Rect, Sense, Ui, WidgetInfo, WidgetType};
 
 use crate::face;
-use crate::field::{FieldAct, FieldRoom, FieldState, beside_of};
+use crate::field::{Beside, FieldRoom, FieldState, beside_of};
 use crate::glyph::{self, Mark};
-use crate::{controls, panel, theme};
+use crate::{controls, ends, panel, theme};
 
 pub struct FoldCard<'a> {
     pub id: Id,
@@ -28,8 +28,7 @@ pub struct FoldShown {
     pub head: Rect,
     /// Whether its title was pressed.
     pub turned: bool,
-    pub mark: Option<Rect>,
-    pub act: Option<FieldAct>,
+    pub beside: Beside,
 }
 
 impl FoldCard<'_> {
@@ -44,8 +43,7 @@ impl FoldCard<'_> {
             rect: Rect::NOTHING,
             head: Rect::NOTHING,
             turned: false,
-            mark: None,
-            act: None,
+            beside: Beside::default(),
         };
         let card = panel::tile_across(ui, self.marked, |ui| {
             let line = egui::Vec2::new(ui.available_width(), controls::CONTROL_HEIGHT);
@@ -61,13 +59,18 @@ impl FoldCard<'_> {
                     self.title,
                 )
             });
-            let layout = Layout::right_to_left(Align::Center);
-            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-            tools(&mut line);
-            let aside = self.aside(&mut line);
-            shown.mark = aside.0;
-            shown.act = aside.1;
-            line.with_layout(Layout::left_to_right(Align::Center), |ui| self.titled(ui));
+            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let ((), aside) = ends::show(
+                &mut line,
+                &mut (),
+                |(), ui| self.titled(ui),
+                |(), ui| {
+                    let aside = self.aside(ui);
+                    tools(ui);
+                    aside
+                },
+            );
+            shown.beside = aside;
             if head.has_focus() {
                 controls::focus_ring(ui.painter(), rect.expand(2.0), controls::RADIUS);
             }
@@ -104,9 +107,19 @@ impl FoldCard<'_> {
         }
     }
 
-    fn aside(&self, ui: &mut Ui) -> (Option<Rect>, Option<FieldAct>) {
+    fn aside(&self, ui: &mut Ui) -> Beside {
         let width: f32 = match (self.state, self.room) {
-            (FieldState::Set { off: false } | FieldState::Empty, _) => return (None, None),
+            (
+                FieldState::Set { off: false }
+                | FieldState::Empty
+                | FieldState::Mixed { .. }
+                | FieldState::NotHere { .. },
+                _,
+            ) => return Beside::default(),
+            (FieldState::HeldBySome { .. }, FieldRoom::Narrow) => 40.0,
+            (FieldState::HeldBySome { .. }, _) => 116.0,
+            (FieldState::Lacking { .. }, FieldRoom::Page) => 168.0,
+            (FieldState::Lacking { .. }, _) => 18.0,
             (FieldState::Set { off: true }, _) | (_, FieldRoom::Narrow) => 18.0,
             (FieldState::Changed { .. } | FieldState::TakenOff { .. }, _) => 132.0,
             (FieldState::Needed, _) => 190.0,
@@ -117,8 +130,6 @@ impl FoldCard<'_> {
             FieldState::Changed { back } => FieldState::TakenOff { gone: back },
             state => state,
         };
-        let width = width.min(ui.available_width());
-        let beside = beside_of(ui, self.title, state, self.room, width);
-        (beside.mark, beside.act)
+        beside_of(ui, self.title, state, self.room, width)
     }
 }

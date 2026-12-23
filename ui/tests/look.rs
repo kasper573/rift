@@ -10,7 +10,7 @@ use ui::float::CoverPenalty;
 use ui::glyph::{CardKind, Icon, Mark, Weight};
 use ui::motion::{self, SheetClock};
 use ui::sheet::{Depth, Sheet};
-use ui::{controls, ink};
+use ui::{controls, ink, panel};
 
 fn context() -> Context {
     let ctx = Context::default();
@@ -330,6 +330,30 @@ fn a_card_holding_more_than_it_has_room_for_scrolls_it_by_a_bar_inside_its_frame
         long.left() - long_frame.left(),
         short.left() - short_frame.left()
     );
+}
+
+#[test]
+fn a_picture_as_tall_as_its_column_is_wide_keeps_its_size_whatever_room_the_column_has() {
+    for height in 380..400 {
+        let ctx = context();
+        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, height as f32));
+        let mut sizes = Vec::new();
+        for _ in 0..6 {
+            pass(&ctx, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                    panel::scrolled(ui, |ui| {
+                        let side = ui.available_width();
+                        ui.allocate_space(Vec2::splat(side));
+                        sizes.push(side);
+                    });
+                });
+            });
+        }
+        assert!(
+            sizes.windows(2).all(|pair| pair[0] == pair[1]),
+            "in {height}: {sizes:?}"
+        );
+    }
 }
 
 #[test]

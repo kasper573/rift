@@ -158,7 +158,7 @@ fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, def: &SkeletonDef, rig: &
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(group.as_str()).strong());
             for (at, root) in roots.iter().enumerate() {
-                let (_, closed) = chip::closable(ui, root.as_str());
+                let closed = chip::closable(ui, root.as_str());
                 if closed {
                     let mut fewer = groups.clone();
                     let left = fewer.get_mut(group).expect("the group listed");

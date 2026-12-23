@@ -218,8 +218,8 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
             }
             1 => {
                 let owner = &bound[0];
-                let response = ui
-                    .horizontal(|ui| {
+                let response = controls::pressable(ui, |ui| {
+                    ui.horizontal(|ui| {
                         panel::tile(true)
                             .inner_margin(egui::Margin::symmetric(6, 2))
                             .show(ui, |ui| {
@@ -228,8 +228,8 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
                                 ui.label(RichText::new("→").size(12.0).color(theme::ACCENT));
                             });
                     })
-                    .response
-                    .interact(egui::Sense::click());
+                })
+                .response;
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -530,7 +530,7 @@ pub(crate) fn conversation_box(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc
     let rect = ui.max_rect();
     let width = 360.0_f32.min(rect.width() - 32.0);
     egui::Area::new(ui.id().with(("conversation-box", owner.slug())))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(egui::pos2(rect.max.x - width - 16.0, rect.max.y - 16.0))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .show(ui.ctx(), |ui| {

@@ -2,7 +2,7 @@
 //! forward to those it showed before and after it.
 
 use engine::core::content::{
-    ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS_FILE, table_of,
+    ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS, SETTINGS_FILE, table_of,
 };
 use engine::core::script::ScriptDef;
 use engine::systems::actor::model::ModelDef;
@@ -21,9 +21,10 @@ use ui::words;
 
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
-use crate::lists;
+use crate::lists::{self, EditorList};
 use crate::moves::file_name;
 use crate::project::{ProjectFiles, RowSelection};
+use crate::user::RememberedGame;
 use crate::views::script::ScriptRow;
 
 /// What a tab shows.
@@ -38,6 +39,8 @@ pub enum EditorPage {
         table: String,
         key: String,
     },
+    /// Several things edited as one: of the list that goes by the name `table`, or of different ones
+    /// where that is empty.
     Rows {
         table: String,
         keys: Vec<String>,
@@ -86,7 +89,7 @@ impl EditorPage {
             | EditorPage::Blueprint { .. }
             | EditorPage::Script(_)
             | EditorPage::New { .. } => false,
-            EditorPage::Row { table, .. } => table != ClassDef::TABLE,
+            EditorPage::Row { table, .. } => table != ClassDef::TABLE && !self.is_default(),
             page => page.file().is_some(),
         }
     }
@@ -99,7 +102,7 @@ impl EditorPage {
             EditorPage::Row { table, .. } if table == Messages::TABLE => "Text".to_owned(),
             EditorPage::Row { table, .. } if self.is_default() => {
                 let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
-                format!("Every {one}")
+                format!("{} · default", words::capitalised(one))
             }
             EditorPage::Row { key, .. }
             | EditorPage::Area { key }
@@ -111,10 +114,7 @@ impl EditorPage {
                 "New {}",
                 lists::list_of_kind(table).map_or(table.as_str(), |list| list.one)
             ),
-            EditorPage::Rows { table, keys } => {
-                let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
-                words::counted(keys.len(), one)
-            }
+            EditorPage::Rows { table, keys } => EditorPage::title_of_several(table, keys.len()),
             EditorPage::Script(owner) => owner.title(),
             EditorPage::Spreadsheet { table } if table == InputDef::TABLE => "Controls".to_owned(),
             EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
@@ -130,6 +130,14 @@ impl EditorPage {
         }
     }
 
+    /// What the page of `count` things of the list called `name` is titled.
+    pub fn title_of_several(name: &str, count: usize) -> String {
+        words::counted(
+            count,
+            lists::list_named(name).map_or("thing", |list| list.one),
+        )
+    }
+
     pub fn icon(&self) -> KindIcon {
         match self {
             EditorPage::Game | EditorPage::EditorSettings => Mark::Settings.into(),
@@ -138,7 +146,10 @@ impl EditorPage {
             EditorPage::PlayLog => Mark::List.into(),
             EditorPage::Help => Mark::Help.into(),
             EditorPage::Spreadsheet { .. } | EditorPage::Rules => icons::TABLE,
-            EditorPage::New { table } | EditorPage::Rows { table, .. } => icons::of_table(table),
+            EditorPage::New { table } => icons::of_table(table),
+            EditorPage::Rows { table, .. } => {
+                lists::list_named(table).map_or(icons::FILE, EditorList::icon)
+            }
             EditorPage::Asset { path } if path.ends_with(&format!(".{NOTE_EXTENSION}")) => {
                 icons::NOTE
             }
@@ -177,6 +188,24 @@ impl EditorPage {
         match self {
             EditorPage::Asset { path } => Some(path.clone()),
             other => other.row().map(|(_, key)| key),
+        }
+    }
+
+    /// The files of the game the page is about, of one thing or of several.
+    pub(crate) fn files(&self) -> Vec<String> {
+        match self {
+            EditorPage::Rows { keys, .. } => keys.clone(),
+            other => other.file().into_iter().collect(),
+        }
+    }
+
+    /// Whether what `file` holds stands on the page: the thing or the other file there, or one of
+    /// the kind it is the table of.
+    pub(crate) fn shows(&self, file: &str) -> bool {
+        match self {
+            EditorPage::Spreadsheet { table } => table_of(file) == Some(table),
+            EditorPage::Rows { keys, .. } => keys.iter().any(|key| key == file),
+            other => other.kept_as().as_deref() == Some(file),
         }
     }
 
@@ -252,7 +281,15 @@ impl EditorPage {
     /// The page of the file at `path` of the game folder, for one that has a page.
     pub fn of_file(files: &ProjectFiles, path: &str) -> Option<EditorPage> {
         let index = files.index();
-        if path == SETTINGS_FILE {
+        let default = registry()
+            .default_of(path)
+            .filter(|table| *table != SETTINGS && files.contains(path));
+        if let Some(table) = default {
+            Some(EditorPage::Row {
+                table: table.to_owned(),
+                key: path.to_owned(),
+            })
+        } else if path == SETTINGS_FILE {
             Some(EditorPage::Game)
         } else if path == RULES_FILE {
             Some(EditorPage::Rules)
@@ -280,15 +317,11 @@ impl EditorPage {
         }
     }
 
-    fn stands(&self, files: &ProjectFiles) -> bool {
-        let index = files.index();
+    pub(crate) fn stands(&self, files: &ProjectFiles) -> bool {
         match self {
-            EditorPage::Rows { keys, .. } => keys.iter().all(|key| index.is_content(key)),
+            EditorPage::Rows { keys, .. } => keys.iter().all(|key| files.index().holds_thing(key)),
             other => other.file().is_none_or(|path| {
-                index.is_content(&path)
-                    || (self.is_default() && files.contains(&path))
-                    || index.media.contains(&path)
-                    || index.notes.contains(&path)
+                files.index().holds_thing(&path) || (self.is_default() && files.contains(&path))
             }),
         }
     }
@@ -448,6 +481,29 @@ impl Editor {
         self.arrive();
     }
 
+    /// Shows `page` in the tab after the one in front, which stays there.
+    pub(crate) fn open_page_behind(&mut self, page: EditorPage) {
+        let at = (self.tabs.front + 1).min(self.tabs.len());
+        self.tabs.tabs.insert(at, PageTab::showing(page));
+    }
+
+    /// Shows `page` in place of the one in front, which it goes on from.
+    pub(crate) fn turn_page_into(&mut self, page: EditorPage) {
+        self.leave_page();
+        let front = self.tabs.front;
+        match self.tabs.tabs.get_mut(front) {
+            Some(tab) => {
+                tab.trail.truncate(tab.at + 1);
+                tab.trail[tab.at] = PageStop {
+                    selection: page.selection(),
+                    page,
+                };
+            }
+            None => self.tabs.open_apart(page),
+        }
+        self.arrive();
+    }
+
     pub fn open_page_apart(&mut self, page: EditorPage) {
         self.leave_page();
         self.tabs.open_apart(page);
@@ -556,15 +612,25 @@ impl Editor {
         if let Some(area) = begins {
             self.tabs.open(area);
         }
+        self.form.last_used = self
+            .remembered()
+            .map(|game| game.last_used.clone())
+            .unwrap_or_default();
         self.arrive();
         lists::open_at_page(self);
     }
 
-    /// Remembers the pages open, for the next time the game opens.
+    /// Remembers the pages open and what was picked last on them, for the next time the game opens.
     pub(crate) fn keep_open_pages(&mut self) {
         let open = self.tabs.files();
-        if self.remembered().is_none_or(|game| game.tabs != open) {
-            self.remember(|game| game.tabs = open);
+        let kept =
+            |game: &RememberedGame| game.tabs == open && game.last_used == self.form.last_used;
+        if !self.remembered().is_some_and(kept) {
+            let used = self.form.last_used.clone();
+            self.remember(|game| {
+                game.tabs = open;
+                game.last_used = used;
+            });
         }
     }
 

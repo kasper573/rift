@@ -125,11 +125,9 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
 
 pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> Option<ModalDialog> {
     let mut outcome = None;
+    let into = lists::group_in_open_list(editor, &dialog.folder);
     dialog::card(ctx, "import", 760.0, |ui| {
-        dialog::title(
-            ui,
-            &format!("Import into {}", lists::folder_title(&dialog.folder)),
-        );
+        dialog::title(ui, &format!("Import into {into}"));
         ui.add_space(4.0);
         listing(ui, &mut dialog);
         if let Some(error) = &dialog.error {
@@ -149,26 +147,22 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
         }
     });
     match outcome {
-        Some(true) => {
-            let folder = dialog.folder.clone();
-            match import(editor, std::mem::take(&mut dialog.files)) {
-                Ok(made) => {
-                    if let Some(first) = made.first() {
-                        lists::reveal(editor, first);
-                    }
-                    editor.tell(format!(
-                        "Imported {} into {}",
-                        words::counted(made.len(), "file"),
-                        lists::folder_title(&folder)
-                    ));
-                    None
+        Some(true) => match import(editor, std::mem::take(&mut dialog.files)) {
+            Ok(made) => {
+                if let Some(first) = made.first() {
+                    lists::reveal(editor, first);
                 }
-                Err(error) => {
-                    editor.warn(error);
-                    None
-                }
+                editor.tell(format!(
+                    "Imported {} into {into}",
+                    words::counted(made.len(), "file")
+                ));
+                None
             }
-        }
+            Err(error) => {
+                editor.warn(error);
+                None
+            }
+        },
         Some(false) => None,
         None => Some(ModalDialog::Import(dialog)),
     }

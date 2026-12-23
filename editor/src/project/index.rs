@@ -19,6 +19,8 @@ pub struct FolderIndex {
     pub notes: OrdSet<String>,
     /// Files the game never reads, such as a seller's readme or the archive a pack came in.
     pub other: OrdSet<String>,
+    /// The files the things of a kind start from, the settings' own among them.
+    pub defaults: OrdSet<String>,
     /// Files and folders whose names say something the game can't hold.
     pub unknown: OrdSet<String>,
     /// What each folder holds directly, its folders, files and bundles, by path; the game folder
@@ -58,6 +60,11 @@ impl FolderIndex {
                 .get(table)
                 .is_some_and(|paths| paths.contains(path))
         })
+    }
+
+    /// Whether `path` is a thing of the game: a content file, a media file or a note.
+    pub(crate) fn holds_thing(&self, path: &str) -> bool {
+        self.is_content(path) || self.media.contains(path) || self.notes.contains(path)
     }
 
     /// Takes in `entry`, a file or a kept folder's entry, as one more of the files.
@@ -156,6 +163,7 @@ impl FolderIndex {
             Class::Media => &mut self.media,
             Class::Note => &mut self.notes,
             Class::Other => &mut self.other,
+            Class::Default => &mut self.defaults,
             Class::Unknown => &mut self.unknown,
         }
     }
@@ -168,6 +176,7 @@ enum Class {
     Media,
     Note,
     Other,
+    Default,
     Unknown,
 }
 
@@ -179,7 +188,8 @@ fn class_of(path: &str, dir: bool) -> Option<Class> {
         Ok(Some(GameFile::Media(_))) => Some(Class::Media),
         Ok(Some(GameFile::Note)) => Some(Class::Note),
         Ok(Some(GameFile::Other)) => Some(Class::Other),
-        Ok(Some(GameFile::Settings | GameFile::Rules | GameFile::Default(_)) | None) => None,
+        Ok(Some(GameFile::Default(_))) => Some(Class::Default),
+        Ok(Some(GameFile::Settings | GameFile::Rules) | None) => None,
         Err(_) => Some(Class::Unknown),
     }
 }

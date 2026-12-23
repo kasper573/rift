@@ -158,6 +158,7 @@ pub struct Resist {
     /// A test judged on each blow, which reads the blow through `event`: the resistance counts
     /// only while it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub when: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -197,6 +198,7 @@ pub struct Empower {
     /// A test judged on each blow, which reads the blow through `event`: the might counts only
     /// while it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub when: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,

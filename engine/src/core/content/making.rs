@@ -26,7 +26,8 @@ use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with};
 use super::table::Content;
 
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
-/// it: what the game still lacks doesn't keep it from loading, and [`Content::gaps`] tells it.
+/// it: what the game still lacks doesn't keep it from loading, and [`Content::gaps`] tells it. What
+/// a type's default file lacks is read as `spare`, another default file of the type, states it.
 pub fn load_making(
     registry: &'static ContentRegistry,
     folder: Arc<dyn ContentFolder>,
@@ -34,11 +35,12 @@ pub fn load_making(
     outcome: &str,
     purpose: LoadPurpose,
     earlier: Option<Content>,
+    spare: SpareDefault,
 ) -> Result<Content, LoadReport> {
     let told = Told { build, outcome };
     let load =
         |folder, earlier| load_folder(registry, folder, told, purpose, earlier, Stance::Making);
-    let first = match load(folder.clone(), earlier.clone()) {
+    let mut first = match load(folder.clone(), earlier.clone()) {
         Ok(content) => return Ok(content),
         Err(kept) if kept.gapped.is_empty() || !kept.report.errors.is_empty() => {
             return Err(held(*kept, &[]));
@@ -46,6 +48,21 @@ pub fn load_making(
         Err(kept) => kept,
     };
     let gaps = first.gaps.clone();
+    let mut folder = folder;
+    let whole = whole_defaults(registry, &folder, &gaps, spare);
+    if !whole.is_empty() {
+        let completed: Arc<dyn ContentFolder> =
+            Arc::new(PatchedFolder::over(folder.clone(), whole));
+        match load(completed.clone(), earlier.clone()) {
+            Ok(content) => return Ok(content.with_gaps(gaps)),
+            Err(kept) if kept.report.errors.is_empty() && !kept.gapped.is_empty() => {
+                folder = completed;
+                first = kept;
+            }
+            // The spare may name what only the game it is from has: then nothing is taken from it.
+            Err(_) => {}
+        }
+    }
     let mut standing = StandingIn::new(registry, folder, earlier.clone(), &first);
     let mut kept = first;
     standing.stand_in(kept.gapped.iter().cloned().collect());
@@ -66,6 +83,29 @@ pub fn load_making(
     };
     kept.report.errors.retain(|error| !stood_in(error));
     Err(held(*kept, &gaps))
+}
+
+/// The bytes of another default file of a type, where there is one.
+pub type SpareDefault = fn(&str) -> Option<&'static [u8]>;
+
+/// Every default file that `gaps` tells lacks a value, with what it lacks as `spare` states it.
+fn whole_defaults(
+    registry: &'static ContentRegistry,
+    folder: &Arc<dyn ContentFolder>,
+    gaps: &[LoadError],
+    spare: SpareDefault,
+) -> BTreeMap<String, Arc<[u8]>> {
+    let lacking = gaps.iter().filter_map(|gap| registry.default_of(&gap.file));
+    let lacking: BTreeSet<&str> = lacking.collect();
+    if lacking.is_empty() {
+        return BTreeMap::new();
+    }
+    let reader = FolderReader::new(registry, folder.clone());
+    let whole = lacking.into_iter().filter_map(|table| {
+        let whole = reader.completed_default(table, spare(table)?)?;
+        Some((default_file(table), Arc::from(whole)))
+    });
+    whole.collect()
 }
 
 /// The report of a game nothing could stand in for: all that is wrong, and what it lacks.
@@ -468,10 +508,23 @@ fn likeness(pointer: &str) -> Vec<&str> {
 
 /// A folder without some of its content, and with other bytes in some of its files.
 #[derive(Clone)]
-struct PatchedFolder {
+pub(super) struct PatchedFolder {
     under: Arc<dyn ContentFolder>,
     left_out: HashSet<String>,
     patched: BTreeMap<String, Arc<[u8]>>,
+}
+
+impl PatchedFolder {
+    pub fn over(
+        under: Arc<dyn ContentFolder>,
+        patched: BTreeMap<String, Arc<[u8]>>,
+    ) -> PatchedFolder {
+        PatchedFolder {
+            under,
+            left_out: HashSet::new(),
+            patched,
+        }
+    }
 }
 
 impl ContentFolder for PatchedFolder {

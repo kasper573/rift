@@ -388,7 +388,7 @@ fn show_sfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
     });
     if replace
         && let Some(source) = rfd::FileDialog::new()
-            .set_title(format!("The clip of {}", shown_path(key)))
+            .set_title(format!("The clip of {}", editor.name_of(key)))
             .add_filter("sound", SFX_CLIP.exts())
             .pick_file()
         && let Err(error) = rows::put_parts(editor, key, SFX_CLIP, &[source])

@@ -6,6 +6,7 @@ use serde_json::json;
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers, PointerButton};
 
+use crate::page::Page;
 use crate::support::{self, Window};
 
 fn camp() -> Game {
@@ -126,6 +127,50 @@ fn closing_a_tab_shows_the_one_beside_it_and_what_is_deleted_or_renamed_is_follo
     assert_eq!(front(&editor), Some(copy));
     editor.undo();
     assert_eq!(tabs(&editor), [orc, troll], "what undo takes away is left");
+}
+
+#[test]
+fn undo_and_redo_go_to_what_they_changed_and_a_page_stays_with_the_thing_it_is_about() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let [orc, goblin] = ["orc", "goblin"].map(|name| path("npc", name));
+    editor.open_path(&orc);
+    let mut page = Page::of(&mut editor, "npc", "orc");
+    page.type_in(&mut editor, "/leash", "5");
+    editor.open_path(&goblin);
+
+    editor.undo();
+    assert_eq!(
+        front(&editor).as_ref(),
+        Some(&orc),
+        "another page's edit opens that page"
+    );
+    editor.open_path(&goblin);
+    editor.redo();
+    assert_eq!(front(&editor).as_ref(), Some(&orc));
+
+    let named = editor::rows::rename(&mut editor, &orc, "chief").expect("renamed");
+    editor.finish_busy();
+    for (went, stands) in [
+        (Editor::undo as fn(&mut Editor), &orc),
+        (Editor::redo, &named),
+    ] {
+        went(&mut editor);
+        editor.finish_busy();
+        assert_eq!(front(&editor).as_ref(), Some(stands), "the page goes along");
+        assert_eq!(
+            editor.selection.keys,
+            std::slice::from_ref(stands),
+            "and what is marked with it"
+        );
+    }
+
+    let yard = editor::rows::new_folder(&mut editor, "").expect("a folder");
+    editor::rows::move_into(&mut editor, std::slice::from_ref(&named), &yard).expect("moved");
+    editor.finish_busy();
+    editor.undo();
+    editor.finish_busy();
+    assert_eq!(front(&editor), Some(named));
 }
 
 #[test]

@@ -73,6 +73,7 @@ struct SkillNodeRow {
     /// What else must hold for it to be learned.
     #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     requires: Option<Expr>,
     /// What saves know it by.
     #[schemars(transform = SchemaMark::Blank.with("the name the skill's file was made by"))]

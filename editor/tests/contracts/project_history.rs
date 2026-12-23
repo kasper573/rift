@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use editor::project::watch::FolderChange;
-use editor::project::{
-    ContentEdit, EditViewpoint, FileBytes, FileChange, Project, RowSelection, json_bytes,
-};
+use editor::project::{ContentEdit, EditViewpoint, FileBytes, Project, RowSelection, json_bytes};
 use engine::core::content::SETTINGS_FILE;
 use engine::systems::probe::EditorSaved;
 
@@ -190,14 +188,7 @@ fn rename(project: &Project, name: &str) -> ContentEdit {
         .json_owned(SETTINGS_FILE)
         .expect("the settings");
     game["name"] = name.into();
-    ContentEdit {
-        label: format!("rename to {name}"),
-        changes: vec![FileChange {
-            file: SETTINGS_FILE.to_owned(),
-            bytes: Some(json_bytes(&game)),
-        }],
-        scenes: Vec::new(),
-        merge: false,
-        amends: None,
-    }
+    let mut edit = ContentEdit::new(format!("rename to {name}"));
+    edit.write(SETTINGS_FILE, json_bytes(&game));
+    edit
 }

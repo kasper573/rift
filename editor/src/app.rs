@@ -59,6 +59,7 @@ use crate::shell;
 use crate::shown;
 use crate::tabs::{self, EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
+use crate::typed_keys::TypedKeysPlugin;
 use crate::user::{EditorSettings, UserFolder, set_aside};
 use crate::views::area::nodes::SceneBundle;
 use crate::views::{self, EditorCamera, EditorViews};
@@ -144,7 +145,7 @@ impl Plugin for EditorPlugin {
         app.world_mut()
             .resource_mut::<MainScheduleOrder>()
             .insert_after(Update, Background);
-        app.add_plugins((EguiPlugin::default(), FrameCountPlugin))
+        app.add_plugins((EguiPlugin::default(), TypedKeysPlugin, FrameCountPlugin))
             .init_resource::<crate::thumbs::ReadThumbnails>()
             .add_observer(crate::thumbs::took)
             .add_systems(Startup, setup_camera)
@@ -662,11 +663,17 @@ impl Editor {
         self.messages = Messages::default();
     }
 
+    /// Applies `edit`, telling on the line why it was refused where it was.
     pub fn apply(&mut self, edit: ContentEdit) -> bool {
-        self.try_apply(edit).is_ok()
+        let label = edit.label.clone();
+        let applied = self.try_apply(edit);
+        if let Err(reason) = &applied {
+            self.warn(format!("{label}: refused · {reason}"));
+        }
+        applied.is_ok()
     }
 
-    /// Applies `edit`, or says why it was refused. An edit that must wait for the folder's loads
+    /// Applies `edit`, or gives why it was refused, for its caller to tell. An edit that must wait for the folder's loads
     /// to be in is applied once they are, the editor waiting for them. One whose check reads more
     /// than a frame can afford is applied unchecked: the load after it takes it back, and
     /// says so, when the folder doesn't load with it.
@@ -678,7 +685,7 @@ impl Editor {
                 .is_some_and(|project| project.waits_on_load(&edit));
         if waits {
             self.when_settled(edit.label.clone(), move |editor| {
-                let _ = editor.try_apply(edit);
+                editor.apply(edit);
             });
             return Ok(());
         }
@@ -686,7 +693,6 @@ impl Editor {
             selection: self.selection.clone(),
             camera: self.views.camera_state(),
         };
-        let label = edit.label.clone();
         let prepared = match &mut self.project {
             Some(project) => {
                 if edit.changes.iter().any(|change| change.bytes.is_none()) {
@@ -700,8 +706,7 @@ impl Editor {
             Ok(Some(prepared)) => prepared,
             Ok(None) => return Ok(()),
             Err(refusal) => {
-                self.refused(&label, &refusal);
-                return Err(refusal.sentence());
+                return Err(self.refused(&refusal));
             }
         };
         let checked = if prepared.checks_within(CHECKED_ON_THE_FRAME) {
@@ -709,16 +714,11 @@ impl Editor {
         } else {
             prepared.unchecked()
         };
-        self.commit(&label, checked, viewpoint)
+        self.commit(checked, viewpoint)
     }
 
-    /// Takes in the edit labelled `label` that `checked` checked, or says why it was refused.
-    fn commit(
-        &mut self,
-        label: &str,
-        checked: CheckedEdit,
-        viewpoint: EditViewpoint,
-    ) -> Result<(), String> {
+    /// Takes in the edit `checked` checked, or gives why it was refused.
+    fn commit(&mut self, checked: CheckedEdit, viewpoint: EditViewpoint) -> Result<(), String> {
         let outcome = match &mut self.project {
             Some(project) => project.commit(checked, viewpoint),
             None => return Err("no folder is open".to_owned()),
@@ -728,22 +728,19 @@ impl Editor {
                 self.form.went_through();
                 Ok(())
             }
-            Err(refusal) => {
-                self.refused(label, &refusal);
-                Err(refusal.sentence())
-            }
+            Err(refusal) => Err(self.refused(&refusal)),
         }
     }
 
-    pub fn refused(&mut self, label: &str, refusal: &EditRefusal) {
-        let text = format!("{label}: refused · {}", refusal.sentence());
-        self.warn(text);
+    /// Keeps `refusal` at the place it names. Gives why.
+    fn refused(&mut self, refusal: &EditRefusal) -> String {
         self.last_refusal = Some(refusal.clone());
         if !refusal.pointer.is_empty() {
             self.form
                 .errors
                 .insert(refusal.pointer.clone(), refusal.sentence());
         }
+        refusal.sentence()
     }
 
     pub fn undo(&mut self) {
@@ -764,10 +761,42 @@ impl Editor {
         });
     }
 
+    /// Goes to what `applied` changed, the pages about what it moved going along.
     pub fn return_to(&mut self, applied: AppliedStep) {
+        for moves in &applied.moves {
+            crate::moves::follow(self, moves);
+        }
         self.close_gone_pages();
+        self.show_touched(&applied);
         self.selection = applied.viewpoint.selection;
         self.views.restore_camera(applied.viewpoint.camera);
+    }
+
+    /// Opens the page of what `applied` changed, unless the one in front shows some of it.
+    fn show_touched(&mut self, applied: &AppliedStep) {
+        let Some(files) = self.project.as_ref().map(|project| project.files.clone()) else {
+            return;
+        };
+        let front = self.tabs.in_front();
+        if front.is_some_and(|page| applied.touched.iter().any(|file| page.shows(file))) {
+            return;
+        }
+        let selected = &applied.viewpoint.selection;
+        let together = selected.keys.len() > 1
+            && (selected.keys.iter()).all(|key| applied.touched.contains(key));
+        let page = if together {
+            Some(EditorPage::Rows {
+                table: selected.table.clone(),
+                keys: selected.keys.clone(),
+            })
+        } else {
+            let picked = (selected.keys.iter()).filter(|key| applied.touched.contains(key));
+            let mut touched = picked.chain(&applied.touched);
+            touched.find_map(|file| EditorPage::of_file(&files, file))
+        };
+        if let Some(page) = page.filter(|page| page.stands(&files)) {
+            self.open_page(page);
+        }
     }
 
     fn revisit(&mut self, travel: Travel) {
@@ -978,7 +1007,8 @@ impl Editor {
         let Some(refused) = self.project.as_mut().and_then(Project::take_refused) else {
             return;
         };
-        self.refused(&refused.label, &refused.refusal);
+        let reason = self.refused(&refused.refusal);
+        self.warn(format!("{}: refused · {reason}", refused.label));
     }
 
     fn poll_outside(&mut self) {

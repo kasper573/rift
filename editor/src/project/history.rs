@@ -7,6 +7,7 @@ use super::AreaCameraState;
 use super::files::{FileBytes, FileChange, hash};
 use super::scene_files::scene_file;
 use crate::doc::history::SceneStep;
+use crate::moves::PathMove;
 
 pub const MAX_STEPS: usize = 1000;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -22,6 +23,8 @@ pub struct EditStep {
     pub before: Vec<FileChange>,
     pub after: Vec<FileAfter>,
     pub scenes: Vec<SceneStep>,
+    /// Where it took what moved.
+    pub moves: Vec<PathMove>,
     pub selection: RowSelection,
     pub camera: Option<AreaCameraState>,
     pub at: SystemTime,

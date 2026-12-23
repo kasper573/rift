@@ -35,7 +35,10 @@ pub(super) fn hole_at(cx: &FormCx, path: &str) -> Option<FieldHole> {
 }
 
 pub(super) fn variable_chip(ui: &mut Ui, name: &str) -> egui::Response {
-    controls::pill(ui, &format!("◇ {name}"), Pill::Tyrian).interact(egui::Sense::click())
+    controls::pressable(ui, |ui| {
+        controls::pill(ui, &format!("◇ {name}"), Pill::Tyrian)
+    })
+    .response
 }
 
 pub(super) fn hole_chip(ui: &mut Ui, cx: &mut FormCx, path: &str, name: &str) {

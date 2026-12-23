@@ -689,12 +689,7 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             0 => "Restart".to_owned(),
             edits => format!("Restart · {} not in it yet", words::counted(edits, "edit")),
         };
-        if controls::marked_danger(ui, Mark::Stop, "Stop")
-            .on_hover_text(format!("Stop playing ({})", EditorKey::StopPlay.name()))
-            .clicked()
-        {
-            stop(editor);
-        }
+        controls::pill(ui, said, look);
         if controls::keyed(ui, &restart, None, !stopping)
             .on_hover_text(format!(
                 "Start again with every edit, the same character standing where they stood ({})",
@@ -704,18 +699,23 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
         {
             start(editor, None);
         }
-        controls::pill(ui, said, look);
+        if controls::marked_danger(ui, Mark::Stop, "Stop")
+            .on_hover_text(format!("Stop playing ({})", EditorKey::StopPlay.name()))
+            .clicked()
+        {
+            stop(editor);
+        }
         return;
     }
     let (play, arrow) = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let arrow = controls::tool(ui, Mark::CaretDown, "Who to play as", true);
             let play = controls::marked_primary(ui, Mark::Play, "Play").on_hover_text(format!(
                 "Play as {} ({})",
                 played_name(editor),
                 EditorKey::PlayFromStart.name()
             ));
+            let arrow = controls::tool(ui, Mark::CaretDown, "Who to play as", true);
             (play, arrow)
         })
         .inner;

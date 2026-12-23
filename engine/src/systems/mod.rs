@@ -86,7 +86,7 @@ use crate::core::card::{CardHandling, CardStyleDef, CardStyleFixture};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
     Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
-    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile,
+    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile, SpareDefault,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -867,12 +867,14 @@ pub fn load_content(
 }
 
 /// Loads a game for whoever is making it, for `purpose`: again, where `earlier` is what an earlier
-/// load of the same folder made, taking in what still holds alike.
+/// load of the same folder made, taking in what still holds alike. What a type's default file lacks
+/// is read as `spare` states it.
 pub fn load_making(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
     earlier: Option<Content>,
+    spare: SpareDefault,
 ) -> Result<Content, LoadReport> {
     crate::core::content::load_making(
         registry(),
@@ -881,6 +883,7 @@ pub fn load_making(
         outcome,
         purpose,
         earlier,
+        spare,
     )
 }
 

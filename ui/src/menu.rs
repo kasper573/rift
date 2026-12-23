@@ -125,26 +125,28 @@ pub fn opened_afresh(ui: &Ui, id: egui::Id) -> bool {
     last.is_none_or(|last| last + 1 < pass)
 }
 
-/// Moves the keys up and down the entries of the open menu they are in, or into the one open at the
-/// button they are on, as the arrows were pressed this pass. To be called once the menus are drawn.
+/// The menu, or the list to choose from, that was opened last of those open.
+pub fn topmost(gui: &Context) -> Option<LayerId> {
+    let layers: Vec<LayerId> = gui.memory(|memory| memory.layer_ids().collect());
+    layers
+        .into_iter()
+        .rev()
+        .find(|layer| layer.order == Order::Foreground && egui::Popup::is_id_open(gui, layer.id))
+}
+
+/// Moves the keys up and down the entries of the open menu, into it where they are elsewhere, as
+/// the arrows were pressed this pass. To be called once the menus are drawn.
 pub fn walk(gui: &Context) {
-    let Some(at) = keys::focused(gui) else {
-        return;
-    };
     let steps = gui.input(|input| {
         input.num_presses(Key::ArrowDown) as isize - input.num_presses(Key::ArrowUp) as isize
     });
     if steps == 0 || !egui::Popup::is_any_open(gui) || gui.text_edit_focused() {
         return;
     }
-    let opened = LayerId::new(Order::Foreground, at.id.with("popup"));
-    let menu = if egui::Popup::is_id_open(gui, opened.id) {
-        opened
-    } else if at.layer_id.order == Order::Foreground {
-        at.layer_id
-    } else {
+    let Some(menu) = topmost(gui) else {
         return;
     };
+    let at = keys::focused(gui).map(|focused| focused.id);
     let entries: Vec<Id> = gui.viewport(|viewport| {
         let drawn = viewport.this_pass.widgets.get_layer(menu);
         drawn
@@ -153,7 +155,7 @@ pub fn walk(gui: &Context) {
             .filter(|id| *id != menu.id)
             .collect()
     });
-    let to = match entries.iter().position(|id| *id == at.id) {
+    let to = match entries.iter().position(|id| Some(*id) == at) {
         Some(from) => from.saturating_add_signed(steps),
         None => 0,
     };

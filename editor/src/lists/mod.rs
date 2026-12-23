@@ -8,7 +8,9 @@ mod source;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
+use engine::core::content::{
+    AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
+};
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::input::map::InputDef;
@@ -32,13 +34,14 @@ use crate::naming;
 use crate::project::Project;
 use crate::project::files::FolderIndex;
 use crate::rows;
-use crate::tabs::{EditorPage, page_in_front, shown_path};
+use crate::rules;
+use crate::tabs::{EditorPage, page_in_front};
 use crate::tree::{TreeRow, TreeSource, TreeState};
 
 pub(crate) use panel::{close_over_page, narrow, new_in_open_list, rail, show, told, tree_id};
 pub use panel::{is_shown, press_section};
-pub(crate) use source::new_name;
 use source::{ListRows, Listing};
+pub(crate) use source::{group_name, new_name};
 
 #[derive(
     Clone,
@@ -116,6 +119,8 @@ pub enum ListedThings {
     Notes,
     /// The pages about the game as a whole.
     Pages,
+    /// What every thing of a kind starts from, a file for each kind that has one.
+    Defaults,
 }
 
 const fn list(
@@ -190,6 +195,7 @@ pub const LISTS: &[EditorList] = {
         list(LookAndSound, "Ground glyphs", "ground glyph", Kind("glyph"), "A ground glyph is a mark of light on the ground."),
 
         list(Game, "Pages", "page", Pages, "Here are the pages about the game as a whole."),
+        list(Game, "Defaults", "default", Defaults, "A default is what every thing of a kind starts from."),
         list(Game, "Test characters", "test character", Kind("test_character"), "A test character is who you play as to try the game."),
         list(Game, "Notifications", "notification", Kind("notification"), "A notification tells a player of something that happened."),
         list(Game, "Attention marks", "attention mark", Kind("attention"), "An attention mark stands over somebody worth talking to."),
@@ -227,7 +233,7 @@ impl EditorList {
         match &self.holds {
             ListedThings::Kind(table) => std::slice::from_ref(table),
             ListedThings::Pages => PAGE_KINDS,
-            ListedThings::Media(_) | ListedThings::Notes => &[],
+            ListedThings::Media(_) | ListedThings::Notes | ListedThings::Defaults => &[],
         }
     }
 
@@ -240,6 +246,7 @@ impl EditorList {
             ListedThings::Media(AssetKind::Model) => "model_file",
             ListedThings::Notes => "note",
             ListedThings::Pages => "page",
+            ListedThings::Defaults => "default",
         }
     }
 
@@ -249,7 +256,13 @@ impl EditorList {
             ListedThings::Media(kind) => icons::of_media_kind(kind),
             ListedThings::Notes => icons::NOTE,
             ListedThings::Pages => Mark::Settings.into(),
+            ListedThings::Defaults => Mark::File.into(),
         }
+    }
+
+    /// Whether what it holds is neither added to nor taken from, moved or renamed.
+    pub(crate) fn is_fixed(&self) -> bool {
+        matches!(self.holds, ListedThings::Pages | ListedThings::Defaults)
     }
 
     /// Whether *New* makes one: a kind of the engine's fixtures alone takes no more.
@@ -257,7 +270,7 @@ impl EditorList {
         match self.holds {
             ListedThings::Kind(table) => !registry().closed(table),
             ListedThings::Media(_) | ListedThings::Notes => true,
-            ListedThings::Pages => false,
+            ListedThings::Pages | ListedThings::Defaults => false,
         }
     }
 
@@ -273,6 +286,7 @@ impl EditorList {
                     || index.unknown.contains(path)
             }
             ListedThings::Pages => false,
+            ListedThings::Defaults => defaults(index).any(|default| default == path),
         }
     }
 
@@ -293,6 +307,7 @@ impl EditorList {
                 .cloned()
                 .collect(),
             ListedThings::Pages => PAGES.iter().map(|(id, _)| (*id).to_owned()).collect(),
+            ListedThings::Defaults => defaults(index).collect(),
         }
     }
 
@@ -304,16 +319,40 @@ impl EditorList {
                 .count(),
             ListedThings::Notes => index.notes.len() + index.other.len() + index.unknown.len(),
             ListedThings::Pages => PAGES.len(),
+            ListedThings::Defaults => defaults(index).count(),
         }
     }
+}
+
+/// The default file of each kind that has one and a list of its own, in the order of the lists.
+fn defaults(index: &FolderIndex) -> impl Iterator<Item = String> + '_ {
+    let kinds = LISTS.iter().filter_map(|list| match list.holds {
+        ListedThings::Kind(table) => Some(default_file(table)),
+        _ => None,
+    });
+    kinds.filter(|file| index.defaults.contains(file))
 }
 
 pub fn list_of(index: &FolderIndex, path: &str) -> Option<&'static EditorList> {
     LISTS.iter().find(|list| list.holds(index, path))
 }
 
+/// The list that goes by `name`.
+pub(crate) fn list_named(name: &str) -> Option<&'static EditorList> {
+    LISTS.iter().find(|list| list.name() == name)
+}
+
 pub fn list_of_kind(table: &str) -> Option<&'static EditorList> {
     LISTS.iter().find(|list| list.kinds().contains(&table))
+}
+
+/// The word for one thing of the kind `table`: a row of the rules has one of its own, though a page
+/// lists it.
+pub(crate) fn one_of_kind(table: &str) -> String {
+    match list_of_kind(table) {
+        Some(list) if !rules::lists(table) => list.one.to_owned(),
+        _ => rules::one(table),
+    }
 }
 
 /// What the list panel shows and how each list was left.
@@ -333,6 +372,8 @@ pub struct ListPanel {
     lists: HashMap<&'static str, ListState>,
     /// What was copied, which pasting copies into a group.
     copied: Vec<String>,
+    /// Why the name typed last over a row's can't be, as the line says it while the row is renamed.
+    refused: Option<String>,
 }
 
 struct ListState {
@@ -434,13 +475,19 @@ pub fn show_scene(editor: &mut Editor) {
 pub(crate) fn follow_page(editor: &mut Editor) {
     let page = page_in_front(editor);
     editor.lists.scene = page.as_ref().is_some_and(|page| page.scene().is_some());
-    let (Some(path), Some(project)) = (page.and_then(|page| page.file()), &editor.project) else {
+    let (Some(page), Some(project)) = (page, &editor.project) else {
         return;
     };
-    if let Some(list) = list_of(&project.files.index(), &path)
-        && !editor.lists.marked(list).contains(&path)
+    let files = page.files();
+    let list = files
+        .first()
+        .and_then(|first| list_of(&project.files.index(), first));
+    if let Some(list) = list
+        && !files
+            .iter()
+            .all(|path| editor.lists.marked(list).contains(path))
     {
-        editor.lists.state(list).tree.show(&path);
+        editor.lists.state(list).tree.show(&files);
     }
 }
 
@@ -475,16 +522,32 @@ pub fn reveal(editor: &mut Editor, path: &str) {
     editor.lists.state(list).tree.reveal(path);
 }
 
+/// What the group `folder` is called in the open list.
+pub(crate) fn group_in_open_list(editor: &Editor, folder: &str) -> String {
+    let index = editor.project.as_ref().map(|project| project.files.index());
+    index.map_or_default(|index| group_name(&index, open_list(editor), folder))
+}
+
+/// Marks what stands at `paths` in their list and brings it in sight, as what was just moved
+/// there.
+pub(crate) fn show_moved(editor: &mut Editor, paths: &[String]) {
+    let Some(index) = editor.project.as_ref().map(|project| project.files.index()) else {
+        return;
+    };
+    let open = open_list(editor);
+    let list = paths
+        .iter()
+        .find_map(|path| list_of(&index, path))
+        .unwrap_or(open);
+    editor.lists.state(list).tree.reveal_all(paths);
+}
+
 /// Reveals `path` with its name in an edit box, ready to type over.
 pub fn begin_rename(editor: &mut Editor, path: &str) {
     let named = editor.name_of(path);
-    begin_rename_as(editor, path, &named);
-}
-
-fn begin_rename_as(editor: &mut Editor, path: &str, name: &str) {
     reveal(editor, path);
     let list = open_list(editor);
-    editor.lists.state(list).tree.begin_rename(path, name);
+    editor.lists.state(list).tree.begin_rename(path, &named);
 }
 
 /// What is having its name typed over in the open list.
@@ -503,11 +566,12 @@ pub(crate) fn move_to_dialog(editor: &mut Editor, paths: Vec<String>) {
     let Some(project) = &editor.project else {
         return;
     };
-    if let Some((path, reason)) = paths
+    let fixed = paths
         .iter()
-        .find_map(|path| fixed_place(path).map(|reason| (path, reason)))
-    {
-        editor.warn(format!("{} stays: {reason}", shown_path(path)));
+        .find_map(|path| fixed_place(path).map(|reason| (path, reason)));
+    if let Some((path, reason)) = fixed {
+        let name = editor.name_of(path);
+        editor.warn(format!("{name} stays: {reason}"));
         return;
     }
     let index = project.files.index();
@@ -554,18 +618,10 @@ pub(crate) fn folder_of_list(editor: &Editor, list: &EditorList) -> String {
         Some(path) if list.holds(&index, path) => return parent_of(path).to_owned(),
         _ => {}
     }
-    if list.holds == ListedThings::Pages {
+    if list.is_fixed() {
         return String::new();
     }
     rows::fullest_folder(list.rows(&index)).unwrap_or_default()
-}
-
-pub(crate) fn folder_title(folder: &str) -> &str {
-    if folder.is_empty() {
-        "the game folder"
-    } else {
-        folder
-    }
 }
 
 fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage> {

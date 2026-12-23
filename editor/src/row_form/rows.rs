@@ -1,431 +1,483 @@
-use std::collections::BTreeMap;
-use ui::chip;
-use ui::egui;
-use ui::form;
-use ui::panel;
-use ui::sheet;
-use ui::theme;
-use ui::words;
+//! The page of several things marked together: their pictures and what can be done to all of them at
+//! its head, and under it the fields of their kind, each edit reaching every one.
 
-use engine::core::content::serial::TypeTag;
-use engine::core::script::ListedScriptModule;
-use engine::core::script::ScriptModule;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use serde_json::Value;
-use ui::controls;
-use ui::egui::Ui;
+use ui::egui::{self, Rect, Ui, Vec2};
+use ui::field::BACK_TO_INHERITED;
+use ui::glyph::Mark;
+use ui::{controls, ends, face, form, sheet, theme, words};
 
-use super::{DoingList, LEFT_COLUMN, act, modules as kinds_of};
+use super::{DoingList, act, in_a_box, modules, take_file, with_legend};
 use crate::app::Editor;
-use crate::forms::{self, Added, FormAction, FormChange, FormCx};
-use crate::project::{ContentEdit, RowSelection};
-use crate::schema::{self, SchemaKind};
+use crate::forms::{
+    self, AbsentPart, Added, AddedKind, FormAction, FormChange, FormCx, PageHeading, SeveralEdits,
+    SeveralThings, name_of_thing, plain_pointer, put_at,
+};
+use crate::icons::{self, IconTone};
+use crate::messages::MessagePlace;
+use crate::project::{ContentEdit, FileBytes};
+use crate::rows::{duplicate_all, new_thing_into};
+use crate::schema::SchemaKind;
+use crate::shown::{self, ShownSeveral};
+use crate::tabs::EditorPage;
+use crate::{deletion, lists, schema};
 
-pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelection, wide: bool) {
-    let table = selection.table.clone();
-    let values: Vec<(String, Value)> = selection
-        .keys
-        .iter()
-        .filter_map(|key| editor.fields_json(key).map(|value| (key.clone(), value)))
-        .collect();
-    let Some(reader) = editor.reader() else {
+/// The page of the things at `keys`, of `table`, or of different kinds where that is empty.
+pub fn show_rows_tab(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
+    let edited = editor.shapes.table(table).is_some();
+    head(editor, ui, table, keys, edited);
+    if !edited {
+        return;
+    }
+    let title = EditorPage::title_of_several(table, keys.len());
+    with_legend(editor, ui, (&keys.join("\n"), &title), |editor, ui| {
+        fields(editor, ui, table, keys);
+    });
+}
+
+const PICTURE: f32 = 44.0;
+const PICTURES: usize = 8;
+
+fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: bool) {
+    let title = EditorPage::title_of_several(table, keys.len());
+    let reaches = match (edited, keys.len()) {
+        (true, 2) => "An edit here reaches both.".to_owned(),
+        (true, count) => format!("An edit here reaches all {}.", words::number(count)),
+        (false, _) => "They have no value in common to edit.".to_owned(),
+    };
+    let ((), (delete, duplicate)) = ui
+        .horizontal(|ui| {
+            ui.set_min_height(PICTURE);
+            ends::show(
+                ui,
+                editor,
+                |editor, ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for key in keys.iter().take(PICTURES) {
+                        picture(editor, ui, key);
+                    }
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(theme::strong(&title).size(20.0));
+                        ui.label(face::small_faint(&reaches));
+                    });
+                },
+                |_, ui| {
+                    let delete = controls::marked(ui, Mark::Cross, "Delete");
+                    let duplicate = controls::marked(ui, Mark::Duplicate, "Duplicate");
+                    (delete, duplicate)
+                },
+            )
+        })
+        .inner;
+    ui.add_space(8.0);
+    shown::several(
+        ui.ctx(),
+        ShownSeveral {
+            kind: edited.then(|| table.to_owned()),
+            title: title.clone(),
+            files: keys.to_vec(),
+            delete: delete.rect,
+            duplicate: duplicate.rect,
+        },
+    );
+    if delete.clicked() {
+        deletion::delete(editor, keys.to_vec());
+    }
+    if duplicate.clicked() {
+        duplicate_marked(editor, table, keys);
+    }
+}
+
+/// Copies each of the things at `keys` as one step, the copies marked together after.
+pub(crate) fn duplicate_marked(editor: &mut Editor, table: &str, keys: &[String]) {
+    match duplicate_all(editor, keys) {
+        Ok(copies) => {
+            lists::show_moved(editor, &copies);
+            let title = EditorPage::title_of_several(table, copies.len());
+            editor.open_page(EditorPage::Rows {
+                table: table.to_owned(),
+                keys: copies,
+            });
+            editor.tell_undoable(format!("{title} made as copies of those marked"));
+        }
+        Err(error) => editor.warn(error),
+    }
+}
+
+fn picture(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let name = editor.name_of(key);
+    let Editor { project, form, .. } = editor;
+    let Some(project) = project else {
         return;
     };
-    let mut modules: Vec<(String, Vec<Value>)> = Vec::new();
-    let mut unread: Vec<(String, String)> = Vec::new();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(PICTURE), egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        controls::RADIUS,
+        theme::CANVAS,
+        egui::Stroke::new(1.0, theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let mut budget = u32::MAX;
+    match icons::picture(ui.ctx(), &mut form.thumbnails, project, key, &mut budget) {
+        Some(picture) => picture.paint(ui.painter(), rect.shrink(4.0)),
+        None => {
+            let within = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+            let icon = icons::of_file(&project.files.index(), key);
+            icon.paint(ui.painter(), within, IconTone::Normal);
+        }
+    }
+    response.on_hover_text(name);
+}
+
+/// What was done on the page of several things while it was drawn.
+struct Done {
+    changed: FormChange,
+    edits: SeveralEdits,
+    /// The form's values as they stand after.
+    value: Value,
+    actions: Vec<FormAction>,
+}
+
+fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     let shapes = editor.shapes;
-    let does = DoingList::of(shapes, &table);
-    if let Some(does) = does {
-        for (key, value) in &values {
-            match does.held(&reader, &table, value) {
-                Ok(list) => modules.push((key.clone(), list)),
-                Err(error) => unread.push((key.clone(), error)),
-            }
-        }
-    }
-    let root = shapes.shape_of(&table);
-    let mut module_edits: Vec<(String, Vec<Value>)> = Vec::new();
-    let mut edits: Vec<(String, Value)> = Vec::new();
+    let root = shapes.shape_of(table);
+    let Editor { project, form, .. } = editor;
+    let Some(project) = project.as_ref() else {
+        return;
+    };
+    let Some(several) = form.several(project, root, keys) else {
+        form::hint(ui, "Shows once the files of each of them read");
+        return;
+    };
     let mut actions = Vec::new();
-    let mut add_to_all: Option<Value> = None;
-    ui.horizontal_wrapped(|ui| {
-        for (key, _) in &values {
-            let response = chip::plain(ui, key);
-            if response.clicked() {
-                actions.push(FormAction::OpenRow {
-                    table: table.clone(),
-                    key: key.clone(),
-                });
-            }
+    let mut value = several.shown().clone();
+    let mut changed = FormChange::default();
+    let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
+        .editing(table, None)
+        .page_of_several(several.clone(), ui.available_width());
+    ui.push_id(("several", table), |ui| {
+        forms::error_line(ui, &cx, "");
+        let list = DoingList::of(shapes, table);
+        let hidden: Vec<&str> = list.map(DoingList::key).into_iter().collect();
+        let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
+        if let Some(list) = list {
+            changed |= does(ui, &mut cx, (list, table), &mut value);
         }
+        changed |= adds(ui, &mut cx, (list, table), &several, &absent, &mut value);
     });
-    ui.add_space(6.0);
-    {
-        let Editor {
-            project,
-            form,
-            shapes,
-            ..
-        } = editor;
-        let project = project.as_ref().expect("a project");
-        let mut cx = FormCx::new(project, root, shapes, form, &mut actions).editing(&table, None);
-        let shared_card = |ui: &mut Ui, cx: &mut FormCx, edits: &mut Vec<(String, Value)>| {
-            panel::tile_across(ui, false, |ui| {
-                panel::subtitled(ui, &format!("{} {}s", values.len(), table), "shared fields");
-                ui.add_space(4.0);
-                let mut rows = RowSet {
-                    values: &values,
-                    edits,
-                };
-                for (name, field) in schema::properties(root) {
-                    if does.is_some_and(|does| does.key() == name) {
-                        continue;
-                    }
-                    let resolved = schema::resolve(cx.root, field);
-                    if matches!(schema::kind(cx.root, resolved), SchemaKind::Object)
-                        && schema::marker(resolved).is_none()
-                    {
-                        sheet::section(ui, name);
-                        for (sub_name, sub_field) in schema::properties(resolved) {
-                            let path = format!("/{name}/{sub_name}");
-                            shared_field(ui, cx, &mut rows, &path, sub_name, sub_field);
-                        }
-                        continue;
-                    }
-                    shared_field(ui, cx, &mut rows, &format!("/{name}"), name, field);
-                }
-            });
-        };
-        let modules_part = |ui: &mut Ui,
-                            cx: &mut FormCx,
-                            does: DoingList,
-                            module_edits: &mut Vec<(String, Vec<Value>)>,
-                            add_to_all: &mut Option<Value>| {
-            let variants = does.variants(cx.shapes, &table);
-            let tags = |list: &[Value]| -> Vec<String> {
-                list.iter().filter_map(TypeTag::of_json).collect()
-            };
-            let mut all: Option<Vec<String>> = None;
-            let mut some: Vec<String> = Vec::new();
-            for (_, list) in &modules {
-                let mine = tags(list);
-                for tag in &mine {
-                    if !some.contains(tag) {
-                        some.push(tag.clone());
-                    }
-                }
-                all = Some(match all {
-                    None => mine,
-                    Some(known) => known.into_iter().filter(|t| mine.contains(t)).collect(),
-                });
-            }
-            let all = all.unwrap_or_default();
-            sheet::section(ui, &format!("Modules in all {}", modules.len()));
-            for (key, error) in &unread {
-                ui.label(
-                    theme::warn(format!("{key} is left out: its modules don't read")).size(12.5),
-                )
-                .on_hover_text(error);
-            }
-            for tag in &all {
-                let firsts: Vec<(&String, usize, &Value)> = modules
-                    .iter()
-                    .filter_map(|(key, list)| {
-                        let index = list
-                            .iter()
-                            .position(|m| TypeTag::of_json(m).as_ref() == Some(tag))?;
-                        Some((key, index, &list[index]))
-                    })
-                    .collect();
-                let agree = firsts.iter().all(|(_, _, module)| *module == firsts[0].2);
-                panel::titled_tile(ui, false, &tag.replace('_', " "), |ui| {
-                    if agree {
-                        let mut shared = firsts[0].2.clone();
-                        let path = format!("{}/{tag}", does.pointer());
-                        let changed = match schema::variant_of(&variants, &shared) {
-                            Some(variant) => forms::object_without(
-                                ui,
-                                cx,
-                                variant.schema,
-                                &mut shared,
-                                &path,
-                                &[],
-                            ),
-                            None => FormChange::default(),
-                        };
-                        if changed.is_some() {
-                            for (key, index, _) in &firsts {
-                                if let Some((_, list)) = modules.iter().find(|(k, _)| k == *key) {
-                                    let mut next = list.clone();
-                                    next[*index] = shared.clone();
-                                    module_edits.push(((*key).clone(), next));
-                                }
-                            }
-                        }
-                    } else if tag == ScriptModule::TAG {
-                        let reader = cx.project.reader();
-                        let mut by_script: BTreeMap<String, Vec<String>> = BTreeMap::new();
-                        for (key, _, module) in &firsts {
-                            let script = reader
-                                .from_json::<ListedScriptModule>(module)
-                                .ok()
-                                .and_then(|ListedScriptModule::Script(module)| {
-                                    reader.path_of(module.script).map(str::to_owned)
-                                })
-                                .unwrap_or_else(|| "?".to_owned());
-                            by_script.entry(script).or_default().push((*key).clone());
-                        }
-                        form::kv(ui, "script", |ui| {
-                            ui.label(theme::muted(format!("{} values", by_script.len())).italics());
-                        });
-                        form::hint(
-                            ui,
-                            &by_script
-                                .iter()
-                                .map(|(script, keys)| format!("{script}: {}", keys.join(", ")))
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        );
-                    } else {
-                        form::hint(ui, "different in each row · open one row to edit its items");
-                    }
-                });
-                ui.add_space(2.0);
-            }
-            if all.is_empty() {
-                form::hint(ui, "none");
-            }
-            sheet::section(ui, "In some");
-            let only_some: Vec<&String> = some.iter().filter(|tag| !all.contains(tag)).collect();
-            if only_some.is_empty() {
-                form::hint(ui, "none");
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    for tag in only_some {
-                        let holders = modules
-                            .iter()
-                            .filter(|(_, list)| tags(list).contains(tag))
-                            .count();
-                        chip::plain(ui, format!("{tag} · {holders} of {}", modules.len()));
-                    }
-                });
-            }
-            ui.add_space(6.0);
-            let button = controls::dropdown(ui, format!("+ Add module to all {}", modules.len()));
-            egui::Popup::from_toggle_button_response(&button)
-                .id(ui.id().with("add-all"))
-                .width(330.0)
-                .show(|ui| {
-                    let kinds = kinds_of::kinds(cx, does, &table, &[]);
-                    if let Some(Added::Kind(index)) = forms::adds(ui, &[], &kinds) {
-                        *add_to_all = kinds_of::fresh(cx, does, &table, index);
-                    }
-                });
-        };
-        if let (Some(does), true) = (does, wide) {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(LEFT_COLUMN);
-                    shared_card(ui, &mut cx, &mut edits);
-                });
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width().min(420.0));
-                    modules_part(ui, &mut cx, does, &mut module_edits, &mut add_to_all);
-                });
-            });
-        } else {
-            shared_card(ui, &mut cx, &mut edits);
-            if let Some(does) = does {
-                ui.add_space(8.0);
-                modules_part(ui, &mut cx, does, &mut module_edits, &mut add_to_all);
-            }
-        }
+    if let Some(path) = &changed.0 {
+        cx.reach_all(path, &value);
     }
-    editor.foot.left.push(format!(
-        "an edit applies to all {}",
-        words::thousands(values.len())
-    ));
-    if let (Some(does), Some(template)) = (does, add_to_all) {
-        let tag = TypeTag::of_json(&template).unwrap_or_default();
-        let mut skipped: Vec<String> = Vec::new();
-        for (key, list) in &modules {
-            if !does.takes(&table, list, &template) {
-                skipped.push(key.clone());
-                continue;
-            }
-            let mut next = list.clone();
-            next.push(template.clone());
-            module_edits.push((key.clone(), next));
-        }
-        if !skipped.is_empty() {
-            editor.tell(format!(
-                "{tag} skipped on {}: already there, at most one",
-                skipped.join(", ")
-            ));
-        }
+    let edits = std::mem::take(&mut cx.edits);
+    let done = Done {
+        changed,
+        edits,
+        value,
+        actions,
+    };
+    for said in std::mem::take(&mut editor.form.status) {
+        editor.tell(said);
     }
-    if !module_edits.is_empty() && !unread.is_empty() {
-        let left_out: Vec<&str> = unread.iter().map(|(key, _)| key.as_str()).collect();
-        editor.tell(format!(
-            "Left out of the edit, their modules don't read: {}",
-            left_out.join(", ")
-        ));
-    }
-    for (key, list) in module_edits {
-        let held = values.iter().find(|(held, _)| *held == key);
-        let (Some(does), Some((_, value))) = (does, held) else {
-            continue;
-        };
-        match does.with(&reader, &table, value, &list) {
-            Ok(next) => edits.push((key, next)),
-            Err(error) => editor.warn(format!("{key}: {error}")),
-        }
-    }
-    if !edits.is_empty() {
-        let mut edit = ContentEdit::new(format!("Edit {} {table} rows", edits.len()));
-        if let Some(project) = editor.project.as_ref() {
-            for (key, value) in &edits {
-                edit.write_laid(project, key, value);
-            }
-        }
-        editor.apply(edit);
-    }
-    for action in actions {
-        act(editor, action, &table, "");
-    }
+    settle(editor, table, &several, done);
 }
 
-pub(super) struct RowSet<'a> {
-    pub values: &'a [(String, Value)],
-    pub edits: &'a mut Vec<(String, Value)>,
-}
-
-impl RowSet<'_> {
-    fn distinct(&self, path: &str) -> Vec<Value> {
-        let mut seen: Vec<Value> = Vec::new();
-        for (_, value) in self.values {
-            let v = value.pointer(path).cloned().unwrap_or(Value::Null);
-            if !seen.contains(&v) {
-                seen.push(v);
-            }
-        }
-        seen
-    }
-
-    fn set_all(&mut self, path: &str, shared: &Value) {
-        for (key, value) in self.values {
-            let mut next = value.clone();
-            put(&mut next, path, shared.clone());
-            self.edits.push((key.clone(), next));
-        }
-    }
-}
-
-pub(super) fn shared_field(
+/// What the things do: each module that any of them has, with how many have it.
+fn does(
     ui: &mut Ui,
     cx: &mut FormCx,
-    rows: &mut RowSet,
-    path: &str,
-    name: &str,
-    field: &Value,
-) {
-    let distinct = rows.distinct(path);
-    ui.horizontal(|ui| {
-        forms::label_column(ui).label(theme::muted(name).monospace().size(13.0));
-        if let [only] = distinct.as_slice() {
-            let mut shared = only.clone();
-            ui.vertical(|ui| {
-                ui.set_min_width(ui.available_width());
-                if forms::value(ui, cx, field, &mut shared, path).is_some() {
-                    rows.set_all(path, &shared);
-                }
-            });
-            return;
-        }
-        let listing: Vec<String> = rows
-            .values
-            .iter()
-            .map(|(key, value)| {
-                format!(
-                    "{key}: {}",
-                    value
-                        .pointer(path)
-                        .map(|v| v
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| v.to_string()))
-                        .unwrap_or_default()
-                )
-            })
-            .collect();
-        ui.vertical(|ui| {
-            ui.set_min_width(ui.available_width());
-            if !settable_apart(cx.root, field) {
-                ui.label(
-                    theme::faint(format!(
-                        "{} values; edit the rows one by one",
-                        distinct.len()
-                    ))
-                    .size(12.0),
-                )
-                .on_hover_text(listing.join("\n"));
-                return;
-            }
-            ui.label(
-                theme::faint(format!("{} values; an edit sets them all", distinct.len()))
-                    .size(12.0),
-            )
-            .on_hover_text(listing.join("\n"));
-            let mut shared = schema::template(cx.root, field, cx.nearby());
-            if forms::value(ui, cx, field, &mut shared, path).is_some() {
-                rows.set_all(path, &shared);
-            }
-        });
+    (list, table): (DoingList, &str),
+    value: &mut Value,
+) -> FormChange {
+    let top = ui.cursor().min;
+    sheet::section(ui, modules::HEADING);
+    cx.state.headings.push(PageHeading {
+        title: modules::HEADING.to_owned(),
+        rect: Rect::from_min_size(top, Vec2::new(200.0, controls::CONTROL_HEIGHT)),
     });
+    let pointer = list.pointer();
+    let shapes = cx.shapes;
+    let root = shapes.shape_of(table);
+    let of_list = schema::non_null(root, schema::property(root, list.key()));
+    let item = match schema::kind(root, of_list) {
+        SchemaKind::Array(items) => Some(items),
+        _ => None,
+    };
+    let (Some(item), Some(held)) = (
+        item,
+        value.pointer_mut(&pointer).and_then(Value::as_array_mut),
+    ) else {
+        form::hint(ui, "Nothing yet");
+        return FormChange::default();
+    };
+    if held.is_empty() {
+        form::hint(ui, "Nothing yet");
+    }
+    let variants = list.variants(shapes, table);
+    forms::shared_rows(
+        ui,
+        cx,
+        item,
+        held,
+        &pointer,
+        &mut |ui, cx, module, path| match list {
+            DoingList::Modules => modules::card_body(ui, cx, table, &variants, module, path),
+            DoingList::Scripts => modules::script_body(ui, cx, table, module, path),
+        },
+    )
 }
 
-/// Whether a field the rows hold apart can take one value for them all: a value with nothing
-/// inside it, so setting it drops nothing a row held of its own.
-fn settable_apart(root: &Value, field: &Value) -> bool {
-    match schema::kind(root, field) {
-        SchemaKind::Text
-        | SchemaKind::Integer
-        | SchemaKind::Number
-        | SchemaKind::Boolean
-        | SchemaKind::Enum(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Null => true,
-        SchemaKind::Choice(options) => options
-            .into_iter()
-            .all(|option| settable_apart(root, option)),
-        SchemaKind::Object
-        | SchemaKind::Array(_)
-        | SchemaKind::Map(_)
-        | SchemaKind::Union(_)
-        | SchemaKind::Any => false,
+/// The button that gives all of them one thing more.
+fn adds(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (list, table): (Option<DoingList>, &str),
+    several: &Arc<SeveralThings>,
+    absent: &[AbsentPart],
+    value: &mut Value,
+) -> FormChange {
+    let kinds = list.map_or_else(Vec::new, |list| kinds_for(cx, (list, table), several));
+    if absent.is_empty() && kinds.is_empty() {
+        return FormChange::default();
+    }
+    ui.add_space(6.0);
+    let button = controls::marked(ui, Mark::Plus, "Add");
+    shown::thing(ui.ctx(), |thing| {
+        thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
+    });
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&button)
+        .id(ui.id().with("add"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(forms::ADDS_WIDTH)
+        .show(|ui| picked = forms::adds(ui, absent, &kinds));
+    match picked {
+        Some(Added::Part(index)) => forms::add_part(cx, &absent[index], value),
+        Some(Added::Kind(index)) => {
+            let Some((list, module)) =
+                list.and_then(|list| Some((list, modules::fresh(cx, list, table, index)?)))
+            else {
+                return FormChange::default();
+            };
+            let takes = |&thing: &usize| {
+                let held = held_by(several, thing, list);
+                list.takes(table, held, &module)
+            };
+            let taking: Vec<usize> = (0..several.len()).filter(takes).collect();
+            let kept = list.kept(&cx.project.reader(), module);
+            let Ok(module) = kept else {
+                return FormChange::default();
+            };
+            cx.append_to(&list.pointer(), &module, &taking);
+            FormChange::at(&list.pointer())
+        }
+        None => FormChange::default(),
     }
 }
 
-/// Puts `value` at `pointer` in `json`, adding the fields on the way that a row leaves out.
-fn put(json: &mut Value, pointer: &str, value: Value) {
-    if let Some(at) = json.pointer_mut(pointer) {
-        *at = value;
-        return;
+/// The kinds of module that can be given to them, one blocked only where none of them can take it.
+fn kinds_for(
+    cx: &FormCx,
+    (list, table): (DoingList, &str),
+    several: &SeveralThings,
+) -> Vec<AddedKind> {
+    let mut kinds = modules::kinds(cx, list, table, &[]);
+    for thing in 0..several.len() {
+        let takes = modules::kinds(cx, list, table, held_by(several, thing, list));
+        for (kind, own) in kinds.iter_mut().zip(takes) {
+            kind.blocked = match thing {
+                0 => own.blocked,
+                _ => kind.blocked.and(own.blocked),
+            };
+        }
     }
-    let Some((parent, key)) = pointer.rsplit_once('/') else {
+    for (index, kind) in kinds.iter_mut().enumerate() {
+        if modules::fresh(cx, list, table, index).is_none() {
+            kind.blocked = Some("No script runs on them yet: make one on the page of one of them");
+        }
+    }
+    kinds
+}
+
+fn held_by(several: &SeveralThings, thing: usize, list: DoingList) -> &[Value] {
+    let held = several.value(thing).pointer(&list.pointer());
+    held.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done) {
+    let title = EditorPage::title_of_several(table, several.len());
+    if done.changed.is_some() {
+        write(editor, &title, several, &done);
+    }
+    for action in done.actions {
+        match action {
+            FormAction::BackToInherited { pointer } => {
+                back_to_inherited(editor, &title, several, &pointer);
+            }
+            FormAction::NewRow {
+                table: of,
+                path,
+                name,
+            } => {
+                let places = own_places(several, &plain_pointer(&path));
+                if let Err(error) = new_thing_into(editor, &of, &name, &places) {
+                    editor.warn(error);
+                }
+            }
+            FormAction::TakeFile { kind, path } => {
+                take_file(editor, kind, &own_places(several, &plain_pointer(&path)));
+            }
+            FormAction::PickPlace { .. }
+            | FormAction::NewBase { .. }
+            | FormAction::NewScriptModule
+            | FormAction::NewObjectScript { .. } => {}
+            open @ FormAction::OpenRow { .. } => act(editor, open, table, ""),
+        }
+    }
+}
+
+/// Where each of the things has what the form shows at `pointer`.
+fn own_places(several: &SeveralThings, pointer: &str) -> Vec<(String, String)> {
+    several
+        .paths()
+        .enumerate()
+        .filter_map(|(thing, path)| Some((path.to_owned(), several.own_place(thing, pointer)?)))
+        .collect()
+}
+
+/// Writes what was done to each of them as one step, and tells how much that was.
+fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done) {
+    let Some(project) = editor.project.as_ref() else {
         return;
     };
-    if json.pointer(parent).is_none_or(Value::is_null) {
-        put(json, parent, Value::Object(serde_json::Map::new()));
+    let pointer = done.changed.0.as_deref().unwrap_or_default();
+    let field = schema::title(pointer.split('/').nth(1).unwrap_or_default());
+    let mut edit = ContentEdit::new(format!("Edit {} of {title}", field.to_lowercase()));
+    let paths: Vec<&str> = several.paths().collect();
+    let mut values: BTreeMap<usize, Value> = BTreeMap::new();
+    let mut changed: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for write in &done.edits.writes {
+        let before = several.value(write.thing).pointer(&write.pointer);
+        let said = change_said(project, &write.pointer, before, write.value.as_ref());
+        changed.entry(write.thing).or_default().push(said);
+        let value = values
+            .entry(write.thing)
+            .or_insert_with(|| several.value(write.thing).clone());
+        put_at(value, &write.pointer, write.value.clone());
     }
-    if let Some(Value::Object(map)) = json.pointer_mut(parent) {
-        map.insert(key.to_owned(), value);
+    for (thing, value) in &values {
+        edit.write_laid(project, paths[*thing], value);
+    }
+    let places: Vec<MessagePlace> = changed
+        .into_iter()
+        .map(|(thing, said)| MessagePlace {
+            file: paths[thing].to_owned(),
+            name: name_of_thing(project, paths[thing]),
+            left: said.join(" · "),
+        })
+        .collect();
+    let passed = passed_over(&done.edits);
+    if edit.changes.is_empty() {
+        if let Some(passed) = passed {
+            editor.tell(format!("Nothing changed: {passed}"));
+        }
+        return;
+    }
+    if let Err(reason) = editor.try_apply(edit) {
+        let refused = done.value.pointer(&plain_pointer(pointer));
+        match refused.and_then(in_a_box) {
+            Some(text) => editor.form.refuse(pointer, text, reason),
+            None => editor.warn(format!("{title}: refused · {reason}")),
+        }
+        return;
+    }
+    let count = done.edits.writes.len();
+    if count > 1 || passed.is_some() {
+        let one = title_of_one(title, places.len());
+        let mut said = format!("{} in {one}", words::counted(count, "value"));
+        if let Some(passed) = passed {
+            said.push_str(&format!(" · {passed}"));
+        }
+        editor.tell_changed(said, places);
     }
 }
 
-pub(super) fn fieldless_note(variant: &Value) -> String {
-    match schema::description(variant) {
-        Some(description) => format!("No fields. {description}"),
-        None => "No fields: having it is the setting.".to_owned(),
+/// `title`, which counts several things, counting `count` of them.
+fn title_of_one(title: &str, count: usize) -> String {
+    let (_, kind) = title.split_once(' ').unwrap_or(("", title));
+    match count {
+        1 => format!("1 {}", words::singular(kind)),
+        count => format!("{count} {kind}"),
+    }
+}
+
+/// Which of the things the edit left as they were, and why.
+fn passed_over(edits: &SeveralEdits) -> Option<String> {
+    let following = match edits.following {
+        0 => None,
+        1 => Some("1 follows what it is based on".to_owned()),
+        count => Some(format!("{count} follow what they are based on")),
+    };
+    let without = match edits.without_number {
+        0 => None,
+        1 => Some("1 holds no number".to_owned()),
+        count => Some(format!("{count} hold no number")),
+    };
+    let said: Vec<String> = following.into_iter().chain(without).collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
+fn change_said(
+    project: &crate::project::Project,
+    pointer: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> String {
+    let field = pointer
+        .rsplit('/')
+        .find(|part| part.parse::<usize>().is_err())
+        .unwrap_or_default();
+    let field = schema::title(field).to_lowercase();
+    let said = |value: &Value| match value {
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(yes) => Some(if *yes { "yes" } else { "no" }.to_owned()),
+        Value::String(text) if engine::core::content::table_of(text).is_some() => {
+            Some(name_of_thing(project, text))
+        }
+        Value::String(text) => Some(words::clip(text, 40)),
+        _ => None,
+    };
+    match (before.and_then(said), after.map(said)) {
+        (_, None) => format!("{field} taken off"),
+        (Some(before), Some(Some(after))) => format!("{field} {before} → {after}"),
+        (None, Some(Some(after))) => format!("{field} {after}"),
+        (_, Some(None)) => format!("{field} changed"),
+    }
+}
+
+fn back_to_inherited(editor: &mut Editor, title: &str, several: &SeveralThings, pointer: &str) {
+    let (Some(reader), Some(project)) = (editor.reader(), editor.project.as_ref()) else {
+        return;
+    };
+    let mut edit = ContentEdit::new(format!("{BACK_TO_INHERITED} in {title}"));
+    let mut changed = BTreeSet::new();
+    for (path, own) in own_places(several, pointer) {
+        let file = engine::core::content::fields_file(&path);
+        let Some(without) = reader.without(&path, &own) else {
+            continue;
+        };
+        let without = FileBytes::from(without);
+        if project.files.get(&file).as_ref() != Some(&without) {
+            edit.write(file, without);
+            changed.insert(path);
+        }
+    }
+    if !changed.is_empty() {
+        editor.apply(edit);
     }
 }

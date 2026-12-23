@@ -892,7 +892,7 @@ fn areas_known(ui: &mut Ui, sheet: &Sheet, character: &mut TestCharacterDef) -> 
     card(ui, "Areas known", |ui| {
         ui.horizontal_wrapped(|ui| {
             for (index, &area) in character.known_areas.iter().enumerate() {
-                let (_, closed) = chip::closable(ui, shown_path(&sheet.path_of(area)));
+                let closed = chip::closable(ui, shown_path(&sheet.path_of(area)));
                 if closed {
                     remove = Some(index);
                 }

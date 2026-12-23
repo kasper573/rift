@@ -9,9 +9,41 @@ pub fn plural<N: PartialEq + From<u8>>(count: N) -> &'static str {
 /// `count` of `noun`, the noun in the plural unless there is one.
 pub fn counted<N: Display + PartialEq + From<u8>>(count: N, noun: &str) -> String {
     let shown = count.to_string();
-    format!("{shown} {noun}{}", plural(count))
+    if count == N::from(1) {
+        format!("{shown} {noun}")
+    } else {
+        format!("{shown} {}", several(noun))
+    }
 }
 
+/// `noun` for several of them: *categories* of *category*.
+pub fn several(noun: &str) -> String {
+    if let Some((head, rest)) = noun.split_once(" of ") {
+        return format!("{} of {rest}", several(head));
+    }
+    let ends = |end: &str| noun.ends_with(end);
+    if let Some(stem) = noun.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        format!("{stem}ies")
+    } else if ends("s") || ends("x") || ends("ch") || ends("sh") {
+        format!("{noun}es")
+    } else {
+        format!("{noun}s")
+    }
+}
+
+/// `count` as a word of a sentence: *five*, and numerals past ten.
+pub fn number(count: usize) -> String {
+    let small = [
+        "none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    small
+        .get(count)
+        .map_or_else(|| thousands(count), |word| (*word).to_owned())
+}
+
+/// What one of `plural` is called: *skill* of *skills*.
 pub fn singular(plural: &str) -> String {
     if let Some(stem) = plural.strip_suffix("ies") {
         return format!("{stem}y");
@@ -21,6 +53,14 @@ pub fn singular(plural: &str) -> String {
         .any(|ending| plural.ends_with(ending));
     let ending = if hissed { "es" } else { "s" };
     plural.strip_suffix(ending).unwrap_or(plural).to_owned()
+}
+
+/// `words` with a capital first.
+pub fn capitalised(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 pub fn article(word: &str) -> &'static str {

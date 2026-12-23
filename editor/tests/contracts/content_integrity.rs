@@ -4,7 +4,7 @@ use editor::rows;
 use editor::schema::{self, SchemaKind};
 use engine::core::audio::playback::SFX_CLIP;
 use engine::core::babble::BABBLE_LETTERS;
-use engine::core::content::{ContentFile, fields_file};
+use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file, write};
 use engine::core::vfx::VfxDef;
 use engine::field;
 use engine::systems::area::stages::PROP;
@@ -16,6 +16,7 @@ use engine::systems::skill::SkillDef;
 use serde_json::{Value, json};
 use testkit::{Game, path, png};
 
+use crate::page::{Page, file_of};
 use crate::support;
 
 fn files(editor: &mut Editor) -> ProjectFiles {
@@ -411,4 +412,85 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
     );
     assert_eq!(project.files.get(&yard_scene()), Some(near));
     assert_eq!(project.history.steps().len(), 1);
+}
+
+/// The bytes of `file` as the loader's writer writes the game it reads there, which is what the check
+/// of a whole game holds every file to.
+fn as_the_game_writes(editor: &mut Editor, file: &str) -> FileBytes {
+    let folder = tempfile::tempdir().expect("a folder to write to");
+    let content = support::content(editor).clone();
+    write(registry(), content, folder.path()).expect("the game writes");
+    let bytes = std::fs::read(folder.path().join(file)).expect("it writes the file");
+    FileBytes::from(bytes)
+}
+
+#[test]
+fn whatever_is_edited_a_file_holds_what_it_states_as_the_game_writes_it() {
+    let bite = json!({ "type": "loot", "items": [{ "count": 2, "item": path("item", "ore") }] });
+    let game = support::game()
+        .resource("ore", 10)
+        .npc("wolf", 10.0, json!([bite]))
+        .row(
+            "npc",
+            "cub",
+            json!({ "name": "Cub", "leash": 6.0, "based_on": path("npc", "wolf") }),
+        );
+    let [wolf, cub] = ["wolf", "cub"].map(|name| path("npc", name));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+
+    for (key, stated) in [(&wolf, "/leash"), (&cub, "/leash"), (&cub, "/name")] {
+        let mut page = Page::at(&mut editor, "npc", vec![key.clone()]);
+        let typed = if stated == "/name" { "Pup" } else { "5" };
+        page.type_in(&mut editor, stated, typed);
+        let written = support::files(&mut editor).get(key);
+        assert!(
+            file_of(&mut editor, key).pointer(stated).is_some(),
+            "{key} states {stated}"
+        );
+        assert_eq!(
+            written,
+            Some(as_the_game_writes(&mut editor, key)),
+            "{key} {stated}"
+        );
+    }
+
+    let before = files(&mut editor);
+    let mut edit = ContentEdit::new("Turned about");
+    for file in [SETTINGS_FILE, RULES_FILE, fields_file(&wolf).as_str()] {
+        edit.update_json(&before, file, |held| {
+            *held = turned_about(held);
+            Some(())
+        });
+    }
+    edit.update_json(&before, RULES_FILE, |rules| {
+        let row = json!({ "name": "Epic", "word": "epic", "colours": { "to": [9, 9, 9], "from": [1, 1, 1] } });
+        rules["rarities"].as_array_mut()?.push(row);
+        Some(())
+    });
+    editor.try_apply(edit).expect("applies");
+    for file in [SETTINGS_FILE, RULES_FILE, fields_file(&wolf).as_str()] {
+        let written = support::files(&mut editor).get(file);
+        assert_eq!(
+            written,
+            Some(as_the_game_writes(&mut editor, file)),
+            "{file}"
+        );
+    }
+}
+
+/// `value` with the fields of every object in it in the opposite order.
+fn turned_about(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let turned = fields.iter().rev();
+            Value::Object(
+                turned
+                    .map(|(key, value)| (key.clone(), turned_about(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => items.iter().map(turned_about).collect(),
+        value => value.clone(),
+    }
 }

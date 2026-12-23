@@ -6,6 +6,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::content::SchemaMark;
 use crate::core::content::{Content, serial};
 use crate::core::math::Rng;
 use crate::systems::account::AccountId;
@@ -30,6 +31,7 @@ pub struct Reward {
     pub xp: u32,
     /// Items given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub items: Vec<DropRow>,
 }
 

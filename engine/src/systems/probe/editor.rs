@@ -62,6 +62,10 @@ pub struct EditorSnapshot {
     pub menu_open: bool,
     /// The regions the window is parted into that show, in the order the keys walk them.
     pub regions: Vec<EditorRegionShown>,
+    /// What the game open is called.
+    pub game: Option<String>,
+    /// How large everything in the window is drawn, as a share of its usual size.
+    pub text_size: f32,
     /// The tabs of the open pages, in their order.
     pub tabs: Vec<EditorTab>,
     /// The sections of the rail, in their order.
@@ -78,10 +82,16 @@ pub struct EditorSnapshot {
     pub problems: Vec<EditorProblem>,
     /// What the page in front shows of the thing it is about, when it is about one.
     pub thing: Option<EditorThing>,
+    /// What the page in front shows of the things it is about, when it is about several.
+    pub several: Option<EditorSeveral>,
     /// The line under the top bar, while it tells something.
     pub line: Option<EditorLine>,
     /// The menu or the list to choose from that is open, the last opened of several.
     pub menu: Option<EditorMenu>,
+    /// The list a box of the page opened to pick what it names from, while one is open.
+    pub picker: Option<EditorPicker>,
+    /// The box what is searched for is typed in.
+    pub search_box: Option<EditorSearchBox>,
     /// What answers the search box, while its answers show.
     pub search: Option<EditorSearch>,
     /// The place the page in front was opened at, until the designer goes on from it.
@@ -179,11 +189,67 @@ pub struct EditorThing {
     /// The button that adds a part, while it is in sight.
     #[schemars(with = "Option<RectSchema>")]
     pub add: Option<Rect<WindowPx>>,
-    /// The headings of a page longer than its window, in their order.
+    /// The headings of a page longer than its window, in their order, with no area while they are
+    /// behind their button.
     pub legend: Vec<EditorLegendEntry>,
+    /// The button that opens the headings, on a page with no room to show them beside its fields.
+    #[schemars(with = "Option<RectSchema>")]
+    pub legend_button: Option<Rect<WindowPx>>,
     /// The fields and the cards of the page in reading order, those scrolled out of sight with no
     /// area.
     pub fields: Vec<EditorField>,
+    /// The lists of the page drawn, in reading order.
+    pub lists: Vec<EditorFieldList>,
+    /// For the page of what every thing of the kind starts from, how many things there are of it.
+    pub starts: Option<usize>,
+}
+
+/// The page of several things marked together: an edit there reaches each of them.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSeveral {
+    /// The kind they are of: none where they are of different ones, which have no field in common.
+    pub kind: Option<String>,
+    pub title: String,
+    pub files: Vec<String>,
+    #[schemars(with = "RectSchema")]
+    pub delete: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub duplicate: Rect<WindowPx>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub add: Option<Rect<WindowPx>>,
+    pub fields: Vec<EditorField>,
+}
+
+/// A list of values on a page, by the heading it stands under.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorFieldList {
+    pub pointer: String,
+    pub heading: String,
+    pub rows: Vec<EditorFieldListRow>,
+    /// The row that adds one more, while it is in sight.
+    #[schemars(with = "Option<RectSchema>")]
+    pub add: Option<Rect<WindowPx>>,
+}
+
+/// A row of a list of values, one scrolled out of sight with no area.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorFieldListRow {
+    pub pointer: String,
+    /// What it holds, in a sentence.
+    pub said: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Whether its card is open, for a row that folds.
+    pub open: Option<bool>,
+    /// Whether it is the row at hand, which the keys act on.
+    pub marked: bool,
+    /// What carries it to another place in the list.
+    #[schemars(with = "Option<RectSchema>")]
+    pub grip: Option<Rect<WindowPx>>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub copy: Option<Rect<WindowPx>>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub remove: Option<Rect<WindowPx>>,
 }
 
 /// The chip that says what a thing is based on, and picks it.
@@ -215,11 +281,26 @@ pub struct EditorField {
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
     pub state: EditorFieldState,
+    /// Its value as its box or its card says it: of an empty one, what its box says empty means.
+    pub value: Option<String>,
+    /// On the page of what every thing of a kind starts from, how many take the value from there.
+    pub uses: Option<EditorDefaultUse>,
     /// Why what was typed in it can't be, while it can't.
     pub refused: Option<String>,
     /// The mark beside it that takes its value off or brings the inherited one back.
     #[schemars(with = "Option<RectSchema>")]
     pub mark: Option<Rect<WindowPx>>,
+    /// The button beside it that gives it to all of several things, or takes the value offered.
+    #[schemars(with = "Option<RectSchema>")]
+    pub offer: Option<Rect<WindowPx>>,
+}
+
+/// How many things of a kind take a value from what they all start from, and how many say their
+/// own.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorDefaultUse {
+    pub taken: usize,
+    pub own: usize,
 }
 
 /// Where the value of a field comes from.
@@ -241,6 +322,25 @@ pub enum EditorFieldState {
     },
     Needed,
     Empty,
+    /// Several things hold different ones, as `said` sums up.
+    Mixed {
+        said: String,
+    },
+    /// Only some of several things have it, as `said` counts them, and those may hold different
+    /// ones.
+    HeldBySome {
+        said: String,
+        mixed: bool,
+    },
+    /// What every thing starts from must state it and doesn't: `offered` is whether the starter's
+    /// has a value to take.
+    Lacking {
+        offered: bool,
+    },
+    /// Every thing states its own, so what they all start from states none.
+    EachItsOwn {
+        said: String,
+    },
 }
 
 /// The list open in the list panel. Its rows are the tree of its name among the [`EditorTrees`].
@@ -256,6 +356,28 @@ pub struct EditorListShown {
     pub only_unused: bool,
     /// The folders its rows stand in groups by.
     pub groups: Vec<String>,
+    #[schemars(with = "RectSchema")]
+    pub title_rect: Rect<WindowPx>,
+    /// Where what narrows it is typed.
+    #[schemars(with = "RectSchema")]
+    pub filter_rect: Rect<WindowPx>,
+    /// The button that opens its table.
+    #[schemars(with = "Option<RectSchema>")]
+    pub table: Option<Rect<WindowPx>>,
+    /// The button that makes one more.
+    #[schemars(with = "Option<RectSchema>")]
+    pub new: Option<Rect<WindowPx>>,
+    /// What narrows it at a press.
+    pub chips: Vec<EditorListChip>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorListChip {
+    pub label: String,
+    /// Whether it narrows the list now.
+    pub on: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -309,7 +431,7 @@ pub struct EditorLine {
     pub places: Vec<EditorLinePlace>,
 }
 
-/// A thing that named what was deleted.
+/// A thing the line tells of: one that named what was deleted, or one an edit of several reached.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorLinePlace {
     /// The file it is in, which a click on the place opens.
@@ -376,6 +498,49 @@ pub struct EditorMenuRow {
     pub refused: Option<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+}
+
+/// The list a box opens to pick what it names from.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPicker {
+    /// The value it is for, as a JSON pointer into the file of the thing the page is about.
+    pub pointer: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Where what narrows it is typed.
+    #[schemars(with = "RectSchema")]
+    pub search: Rect<WindowPx>,
+    pub typed: String,
+    /// The first line, which makes a new thing or takes a file, where it is in sight.
+    pub new: Option<EditorPickerRow>,
+    /// The headings its rows stand under, in their order.
+    pub groups: Vec<EditorSearchGroup>,
+    /// The rows in sight.
+    pub rows: Vec<EditorPickerRow>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPickerRow {
+    /// The heading it stands under.
+    pub group: Option<String>,
+    pub name: String,
+    /// The file it stands for.
+    pub file: Option<String>,
+    /// Whether confirming picks it.
+    pub lit: bool,
+    /// Why it can't be picked, where it can't.
+    pub refused: Option<String>,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSearchBox {
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub text: String,
+    /// Whether its answers show.
+    pub open: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -599,6 +764,8 @@ pub struct EditorTree {
     /// The rows it drew, top to bottom, those scrolled out of the tree's rect included.
     pub rows: Vec<EditorTreeRow>,
     pub selected: Vec<String>,
+    /// The row the keys are on, while they go to the tree.
+    pub cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -612,4 +779,6 @@ pub struct EditorTreeRow {
     pub rect: Rect<WindowPx>,
     pub folder: bool,
     pub open: bool,
+    /// How many things a group shows.
+    pub count: Option<usize>,
 }

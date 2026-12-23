@@ -36,6 +36,7 @@ use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::area::{AreaDef, sixteenth};
 use ui::egui::{self, Ui};
+use ui::form;
 
 use crate::app::Editor;
 use crate::play;
@@ -100,7 +101,7 @@ impl EditorViews {
 }
 
 /// The content file at `key` as the game reads it, or `None` once `ui` shows what stands in for its
-/// view: its form while all it wants is values it lacks, else why it doesn't read.
+/// view: its fields while all it wants is values it lacks, else why it doesn't read.
 pub(crate) fn read_shown<Row: ContentFile>(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -115,21 +116,45 @@ pub(crate) fn read_shown<Row: ContentFile>(
     }
 }
 
+/// The content file at `key` for the view beside its page, or `None` once `ui` says why there is
+/// nothing to show.
+pub(crate) fn read_beside<Row: ContentFile>(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+) -> Option<Arc<Row>> {
+    match editor.read::<Row>(key)? {
+        Ok(row) => Some(row),
+        Err(errors) => {
+            egui::Frame::new()
+                .inner_margin(crate::widgets::VIEW_PADDING)
+                .show(ui, |ui| {
+                    if only_lacks(&errors) {
+                        form::hint(ui, "It shows here once it has what it needs.");
+                    } else {
+                        crate::widgets::unreadable(ui, key, &errors);
+                    }
+                });
+            None
+        }
+    }
+}
+
 /// Stands in for the view of the thing at `key`, which doesn't read for `errors`.
 pub(crate) fn unread(editor: &mut Editor, ui: &mut Ui, key: &str, errors: &[LoadError]) {
-    let lacking = (errors.iter()).all(|error| error.problem.weight == Weight::Gap);
-    let Some(table) = table_of(key).filter(|_| lacking) else {
+    let Some(table) = table_of(key).filter(|_| only_lacks(errors)) else {
         crate::widgets::unreadable(ui, key, errors);
         return;
     };
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(("lacking", key))
-                .auto_shrink([false, false])
-                .show(ui, |ui| crate::row_form::show_row(editor, ui, table, key));
+            crate::row_form::show_fields(editor, ui, table, key)
         });
+}
+
+fn only_lacks(errors: &[LoadError]) -> bool {
+    (errors.iter()).all(|error| error.problem.weight == Weight::Gap)
 }
 
 pub fn sync(editor: &mut Editor, world: &mut World) {

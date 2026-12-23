@@ -14,7 +14,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use super::{EditorList, ListPanel, ListedThings, PAGES, folder_title};
+use super::{EditorList, ListPanel, ListedThings, PAGES, list_of_kind};
 use crate::icons::{self, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::moves::{file_name, fixed_place};
@@ -39,6 +39,7 @@ pub(super) enum ListAction {
     Delete(Vec<String>),
     Rename(String),
     ShowFolder(String),
+    Duplicate(Vec<String>),
     Copy(Vec<String>),
     Paste { folder: String },
     FoldAll(bool),
@@ -54,7 +55,7 @@ pub(super) struct Listing {
     /// What stands in each group, in order; the groups themselves, and what stands in none, under
     /// [`TOP`].
     rows: HashMap<String, Vec<String>>,
-    /// How many things each group holds, whatever the filter leaves.
+    /// How many things each group shows: all it holds, or what the filter leaves of them.
     held: HashMap<String, usize>,
     titles: HashMap<String, String>,
     above: String,
@@ -243,7 +244,7 @@ impl<'a> ListRows<'a> {
             .map(|path| (self.name(&path).to_lowercase(), path))
             .filter(|(name, path)| self.passes(name, path))
             .collect();
-        if self.list.holds != ListedThings::Pages {
+        if !self.list.is_fixed() {
             kept.sort_by(|(a, first), (b, second)| (a, first).cmp(&(b, second)));
         }
         let mut rows: HashMap<String, Vec<String>> = HashMap::new();
@@ -252,6 +253,11 @@ impl<'a> ListRows<'a> {
             rows.entry(folder.unwrap_or_default().to_owned())
                 .or_default()
                 .push(path);
+        }
+        if self.narrowed() {
+            for (group, count) in &mut held {
+                *count = rows.get(group).map_or(0, Vec::len);
+            }
         }
         let titles = group_titles(held.keys());
         let mut groups: Vec<String> = held
@@ -292,10 +298,21 @@ impl<'a> ListRows<'a> {
         if let Some(name) = self.names.get(id) {
             return name.clone();
         }
+        if let Some(list) = self.defaulted(id) {
+            return words::capitalised(list.one);
+        }
         match self.list.holds {
             ListedThings::Notes => file_name(id).to_owned(),
             _ => title_of_file(id),
         }
+    }
+
+    /// The list of the things that start from the file at `id`, in the list of those files.
+    fn defaulted(&self, id: &str) -> Option<&'static EditorList> {
+        if self.list.holds != ListedThings::Defaults {
+            return None;
+        }
+        list_of_kind(registry().default_of(id)?)
     }
 
     fn picture(&self, id: &str) -> Option<PictureTexture> {
@@ -387,7 +404,7 @@ impl<'a> ListRows<'a> {
     fn list_menu(&self, ui: &mut Ui) -> Option<ListAction> {
         let folder = self.folder_above_groups();
         let mut picked = self.new_entry(ui, &folder);
-        if self.list.holds != ListedThings::Pages {
+        if !self.list.is_fixed() {
             if menu::entry(ui, "New group").clicked() {
                 picked = Some(ListAction::NewGroup);
             }
@@ -429,6 +446,18 @@ impl<'a> ListRows<'a> {
             .clicked()
         {
             picked = Some(ListAction::Copy(paths.to_vec()));
+        }
+        let groups = paths.iter().any(|path| self.is_folder(path));
+        let duplicate = ui.add_enabled(
+            !groups,
+            widgets::shortcut_button(
+                format!("Duplicate {}", words::counted(paths.len(), self.list.one)),
+                EditorKey::Duplicate,
+            ),
+        );
+        let duplicate = menu::refused(duplicate, groups.then_some("a group is copied by itself"));
+        if duplicate.clicked() {
+            picked = Some(ListAction::Duplicate(paths.to_vec()));
         }
         let move_to = menu::entry_if(ui, fixed.is_none(), "Move to a group…");
         let move_to = menu::refused(move_to, fixed);
@@ -526,6 +555,7 @@ impl TreeSource for ListRows<'_> {
                 spoken: Some(format!("{title}, a group of {held}")),
                 name: title,
                 detail: words::thousands(held),
+                count: Some(held),
                 locked: fixed_place(id).map(str::to_owned),
                 tip: Some(id.to_owned()),
                 ..TreeRow::default()
@@ -556,6 +586,17 @@ impl TreeSource for ListRows<'_> {
         if self.list.holds == ListedThings::Pages {
             row.tip = None;
         }
+        if let Some(list) = self.defaulted(id) {
+            let things = list.count(&self.index);
+            row.icon = Some(list.icon());
+            row.detail = words::thousands(things);
+            row.count = Some(things);
+            row.spoken = Some(format!(
+                "What every {} starts from, {}",
+                list.one,
+                words::counted(things, list.one)
+            ));
+        }
         row
     }
 
@@ -566,7 +607,7 @@ impl TreeSource for ListRows<'_> {
                 .clicked()
                 .then(|| ListAction::MakeFixture(one.clone())),
             [one] if self.is_folder(one) => self.group_menu(ui, one),
-            [one] if self.list.holds == ListedThings::Pages => [
+            [one] if self.list.is_fixed() => [
                 ("Open", EditorKey::Confirm, ThingAction::Open),
                 (
                     "Open in a new tab",
@@ -590,8 +631,8 @@ impl TreeSource for ListRows<'_> {
     }
 
     fn drop_tip(&self, dragged: &[String], drop: &TreeDrop) -> Result<String, String> {
-        if self.list.holds == ListedThings::Pages {
-            return Err("the pages of the game stay where they are".to_owned());
+        if self.list.is_fixed() {
+            return Err("these stay where they are".to_owned());
         }
         for path in dragged {
             if let Some(reason) = fixed_place(path) {
@@ -608,7 +649,7 @@ impl TreeSource for ListRows<'_> {
         if drop.folder.is_empty() && !loose {
             return Err("drop it on a group".to_owned());
         }
-        let into = folder_title(&drop.folder);
+        let into = group_name(&self.index, self.list, &drop.folder);
         let moving: Vec<String> = dragged
             .iter()
             .filter(|path| parent_of(path) != drop.folder)
@@ -616,7 +657,7 @@ impl TreeSource for ListRows<'_> {
             .collect();
         let what = match moving.as_slice() {
             [] => return Err(format!("already in {into}")),
-            [one] if self.is_folder(one) => file_name(one).to_owned(),
+            [one] if self.is_folder(one) => group_name(&self.index, self.list, one),
             [one] => self.name(one),
             many => format!("{} things", many.len()),
         };
@@ -688,6 +729,19 @@ impl TreeSource for ListRows<'_> {
             )
         })
     }
+}
+
+/// What the group `folder` is called among those of `list`.
+pub(crate) fn group_name(index: &FolderIndex, list: &EditorList, folder: &str) -> String {
+    if folder.is_empty() {
+        return "the top of the game".to_owned();
+    }
+    let rows = list.rows(index);
+    let mut folders: BTreeSet<String> = rows.iter().map(|row| parent_of(row).to_owned()).collect();
+    folders.remove(TOP);
+    folders.insert(folder.to_owned());
+    let mut titles = group_titles(folders.iter());
+    titles.remove(folder).unwrap_or_default()
 }
 
 /// How the group of each folder reads: the folder's name, after as many of those it lies in as

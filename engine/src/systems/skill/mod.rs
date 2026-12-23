@@ -466,6 +466,7 @@ pub struct SkillDef {
     #[schemars(transform = SchemaMark::Blank.with("always usable"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub requires: Option<Expr>,
     /// The categories of equipment of which its user must hold or wear any one to use it.
     #[schemars(transform = SchemaMark::Blank.with("anything in hand"))]

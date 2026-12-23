@@ -74,6 +74,7 @@ pub enum HeldAs {
 
 impl ContentFile for EquipmentCategoryDef {
     const TABLE: &'static str = "categories";
+    const ONE: &'static str = "category";
     const SHAPE: FileShape = FileShape::Row;
 
     fn check(&self, check: &mut RowCheck) {

@@ -9,7 +9,23 @@ pub const CONFIRM: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key
 pub const CANCEL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 
 pub fn pressed(input: &InputState, key: KeyboardShortcut) -> bool {
-    input.key_pressed(key.logical_key) && input.modifiers.matches_exact(key.modifiers)
+    went_down(input, key.logical_key, |held| {
+        held.matches_exact(key.modifiers)
+    })
+}
+
+/// Whether `key` went down this frame with modifiers held that are as `with` wants them: those held
+/// as it did, which may be let go of by the end of the frame.
+pub fn went_down(input: &InputState, key: Key, with: impl Fn(Modifiers) -> bool) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key {
+            key: went,
+            pressed: true,
+            modifiers,
+            ..
+        } => *went == key && with(*modifiers),
+        _ => false,
+    })
 }
 
 /// The text pasted this frame. A host may hand a paste over as `Paste`, or, as bevy_egui does on

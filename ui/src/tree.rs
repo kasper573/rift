@@ -161,6 +161,8 @@ pub struct TreeOutput {
     pub activated: Vec<String>,
     /// The row clicked with no key held, when it isn't a folder.
     pub clicked: Option<String>,
+    /// The row the keys move from.
+    pub cursor: Option<String>,
     /// Rows asked to open beside what is open, by the middle button or with Ctrl held as they are
     /// opened by keyboard.
     pub apart: Vec<String>,
@@ -275,6 +277,7 @@ impl<'a> VirtualTree<'a> {
             selected: None,
             activated: Vec::new(),
             clicked: None,
+            cursor: None,
             apart: Vec::new(),
             opened: Vec::new(),
             dragging: None,
@@ -293,7 +296,8 @@ impl<'a> VirtualTree<'a> {
                         tab: false,
                         horizontal_arrows: true,
                         vertical_arrows: true,
-                        escape: false,
+                        // A list goes one step back with it; a tree leaves that to its view.
+                        escape: list_look.is_some(),
                     },
                 );
             });
@@ -324,8 +328,11 @@ impl<'a> VirtualTree<'a> {
                     for index in places.within(view.y_range()) {
                         let line = &list.lines()[index];
                         let rect = places.rect(index, width).translate(origin.to_vec2());
-                        let response =
-                            ui.interact(rect, id.with(("row", &line.id)), Sense::click_and_drag());
+                        let response = ui.interact(
+                            rect,
+                            id.with(("row", &line.id)),
+                            Sense::CLICK | Sense::DRAG,
+                        );
                         let hovered =
                             hover.is_some_and(|at| rect.contains(at) && seen.contains(at));
                         let look = RowLook {
@@ -360,7 +367,8 @@ impl<'a> VirtualTree<'a> {
                         {
                             key_menu(ui, id, state, &response, &mut menu);
                         } else {
-                            response.context_menu(|ui| menu(ui, &state.selected));
+                            let opened = response.context_menu(|ui| menu(ui, &state.selected));
+                            give_back_keys(ui, id, opened.is_some());
                         }
                         if hovered {
                             out.hovered = Some(line.id.clone());
@@ -372,8 +380,10 @@ impl<'a> VirtualTree<'a> {
                         Pos2::new(origin.x + width, ui.max_rect().bottom().max(seen.bottom())),
                     );
                     if below.is_positive() {
-                        ui.interact(below, id.with("room"), Sense::click())
+                        let opened = ui
+                            .interact(below, id.with("room"), Sense::CLICK)
                             .context_menu(|ui| menu(ui, &[]));
+                        give_back_keys(ui, id, opened.is_some());
                     }
                 })
             })
@@ -381,7 +391,15 @@ impl<'a> VirtualTree<'a> {
         out.rect = shown.inner_rect;
         state.viewport = shown.inner_rect.height();
         dragged(ui, list, state, &mut out);
+        out.cursor = state.cursor.clone();
         out
+    }
+}
+
+/// Gives the tree the keys again as `Esc` closes the menu that took them.
+fn give_back_keys(ui: &Ui, id: Id, opened: bool) {
+    if opened && ui.input(|input| keys::pressed(input, keys::CANCEL)) {
+        ui.memory_mut(|memory| memory.request_focus(id));
     }
 }
 
@@ -533,7 +551,7 @@ fn paint_row(ui: &Ui, rect: Rect, look: RowLook) {
 
 /// Draws a folder's caret: whether it was clicked.
 fn caret_ui(ui: &mut Ui, id: Id, line: &TreeLine, caret: Rect) -> bool {
-    let response = ui.interact(caret, id.with(("caret", &line.id)), Sense::click());
+    let response = ui.interact(caret, id.with(("caret", &line.id)), Sense::CLICK);
     let mark = if line.open {
         Mark::CaretDown
     } else {
@@ -652,7 +670,8 @@ fn changed(
 /// with the command key where the keys move from alone; home and end, page up and down go
 /// further; left closes a folder or goes up to the one holding the row, right opens a folder or
 /// goes into it, and among cards both step to the one beside; the command key and space mark the
-/// row the keys stand on or take it out; shift and F10 open the menu of what is marked; confirming
+/// row the keys stand on or take it out; in a list, cancelling goes from several marked back to
+/// one, as clicking it does; shift and F10 open the menu of what is marked; confirming
 /// activates the selection, beside what is open with the command key.
 fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &mut TreeOutput) {
     let list = places.list;
@@ -740,6 +759,21 @@ fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &
                     let id = list.lines()[at].id.clone();
                     let marked = picked(list, state, &id, Modifiers::COMMAND);
                     changed(state, marked, &id, true, out);
+                }
+                None
+            }
+            key if listed && key == keys::CANCEL.logical_key => {
+                if state.selected.len() > 1 {
+                    ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+                    let kept = state
+                        .cursor
+                        .clone()
+                        .filter(|cursor| list.get(cursor).is_some_and(|line| !line.folder))
+                        .or_else(|| state.selected.first().cloned());
+                    if let Some(row) = kept {
+                        changed(state, vec![row.clone()], &row, true, out);
+                        out.clicked = Some(row);
+                    }
                 }
                 None
             }

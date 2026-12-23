@@ -70,9 +70,10 @@ pub(super) fn show(
                 ui.add_space(4.0);
                 ui.separator();
                 let foot = format!(
-                    "↑ ↓ choose · {} opens it there · {} in a new tab",
+                    "↑ ↓ choose · {} opens it there · {} in a new tab · {} closes",
                     EditorKey::Confirm.name(),
-                    EditorKey::OpenInNewTab.name()
+                    EditorKey::OpenInNewTab.name(),
+                    EditorKey::Cancel.name()
                 );
                 ui.label(face::small_faint(foot));
             });

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, FolderReader, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file,
-    name_of, parent_of, table_of, valid_name,
+    AssetKind, ContentFile, FolderReader, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR,
+    fields_file, name_of, parent_of, table_of, valid_name,
 };
 use engine::core::script::ListedScriptModule;
 use engine::core::script::Node;
@@ -17,15 +17,17 @@ use engine::systems::registry;
 use serde_json::Value;
 
 use crate::app::Editor;
-use crate::lists::list_of_kind;
+use crate::forms::put_at;
+use crate::lists;
 use crate::make;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
 use crate::names;
 use crate::project::files::{FolderIndex, folder_entry};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
 use crate::row_form::DoingList;
+use crate::rules;
 use crate::schema;
-use crate::tabs::{file_title, shown_path};
+use crate::tabs::{EditorPage, file_title, shown_path};
 use crate::views::script::nodes as script_nodes;
 
 /// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
@@ -171,7 +173,10 @@ fn typed_place(project: &Project, table: &str, typed: &str) -> Result<String, St
         .paths_of(table)
         .any(|known| known.eq_ignore_ascii_case(&path));
     if taken {
-        return Err(format!("{} is another thing's already", shown_path(&path)));
+        return Err(format!(
+            "{} is another thing's already",
+            names::title_of_file(&path)
+        ));
     }
     Ok(path)
 }
@@ -199,27 +204,127 @@ pub fn new_file(
 
 /// What a thing of `table` is called while its maker hasn't said.
 pub(crate) fn unnamed(table: &str) -> String {
-    names::in_words(list_of_kind(table).map_or(table, |list| list.one))
+    names::in_words(&lists::one_of_kind(table))
 }
 
-/// Makes a content file of `table` and writes its path into `file` at `pointer`, as one step.
-pub(crate) fn new_file_into(
+/// Makes a thing of `table` called `name`, a content file or a row of the rules, and has each of
+/// `places`, a thing by its path and a pointer into it, name it, as one step. Its page opens in the
+/// next tab, the one in front staying there.
+pub(crate) fn new_thing_into(
     editor: &mut Editor,
     table: &str,
-    file: &str,
-    pointer: &str,
+    name: &str,
+    places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let name = unnamed(table);
-    let path = place_for(project, table, &name).ok_or("no file can go by its kind's name")?;
     let mut edit = ContentEdit::new(format!("New {name}"));
-    make::content_file(&mut edit, project, table, &path, &name)?;
-    edit.update_at::<Option<String>>(project, file, pointer, |target| {
-        *target = Some(path.clone())
-    })?;
+    if rules::lists(table) {
+        let word = rules::new_row(&mut edit, project, table, name)
+            .ok_or_else(|| "The rules don't read".to_owned())?;
+        link(&mut edit, project, places, &word)?;
+        editor.try_apply(edit)?;
+        editor.form.last_used.used(table, &word);
+        editor.open_page_behind(EditorPage::Rules);
+        return Ok(word);
+    }
+    let path = place_for(project, table, name)
+        .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
+    match places.first().and_then(|(thing, _)| runner_of(thing)) {
+        Some(runs_on) if table == ScriptDef::TABLE => {
+            let (thing, _) = &places[0];
+            let nodes = answering_first(project, thing, runs_on, &answered_in(project, thing))?;
+            let script = ScriptDef {
+                nodes,
+                ..ScriptDef::running_on(runs_on)
+            };
+            edit.write_content(project, &path, &script)?;
+        }
+        _ => make::content_file(&mut edit, project, table, &path, name)?,
+    }
+    link(&mut edit, project, places, &path)?;
     editor.try_apply(edit)?;
-    editor.open_row(table, &path);
+    editor.form.last_used.used(table, &path);
+    editor.open_page_behind(EditorPage::for_row(table, &path));
     Ok(path)
+}
+
+/// Makes a content file of `table` called `name` and bases the thing at `key` on it, as one step. Its
+/// page opens in the next tab.
+pub(crate) fn new_base(
+    editor: &mut Editor,
+    table: &str,
+    key: &str,
+    name: &str,
+) -> Result<(), String> {
+    let called = editor.name_of(key);
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let path = place_for(project, table, name)
+        .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
+    let mut edit = ContentEdit::new(format!("Base {called} on the new {name}"));
+    make::content_file(&mut edit, project, table, &path, name)?;
+    let based = project.reader_after(&edit).based_on(key, &path);
+    let based = based.ok_or_else(|| format!("{called} can't be based on a new one"))?;
+    edit.write(fields_file(key), FileBytes::from(based));
+    editor.try_apply(edit)?;
+    editor.form.last_used.used(table, &path);
+    editor.open_page_behind(EditorPage::for_row(table, &path));
+    Ok(())
+}
+
+/// Brings the file `source`, of `kind`, into the game beside most of its kind and has each of
+/// `places`, a thing by its path and a pointer into it, name it, as one step.
+pub fn take_file_into(
+    editor: &mut Editor,
+    kind: AssetKind,
+    source: &std::path::Path,
+    places: &[(String, String)],
+) -> Result<String, String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let name = import_name(source);
+    if AssetKind::of(&name) != Some(kind) {
+        let takes = kind.extensions().join(" or ");
+        return Err(format!("{name} isn't a {takes} file"));
+    }
+    let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
+    let index = project.files.index();
+    let alike = index
+        .media
+        .iter()
+        .filter(|path| AssetKind::of(path) == Some(kind));
+    let folder = fullest_folder(alike.cloned()).unwrap_or_default();
+    let path = free_path(&project.files, &folder, &name, &[]);
+    let mut edit = ContentEdit::new(format!("Take {}", names::title_of_file(&path)));
+    edit.write(path.clone(), FileBytes::from(bytes));
+    link(&mut edit, project, places, &path)?;
+    editor.try_apply(edit)?;
+    editor.form.last_used.used(kind.into(), &path);
+    Ok(path)
+}
+
+/// Has each of `places` name the file at `path` in `edit`: the value there, or one more of a list.
+fn link(
+    edit: &mut ContentEdit,
+    project: &Project,
+    places: &[(String, String)],
+    path: &str,
+) -> Result<(), String> {
+    for (thing, pointer) in places {
+        let laid = project
+            .laid_json(thing)
+            .ok_or_else(|| format!("{} doesn't read", names::title_of_file(thing)))?;
+        let mut fields = (*laid).clone();
+        let named = Value::String(path.to_owned());
+        match fields.pointer_mut(pointer) {
+            Some(Value::Array(list)) => list.push(named),
+            _ => put_at(&mut fields, pointer, Some(named)),
+        }
+        if registry().default_of(thing).is_some() {
+            edit.write_json(thing.clone(), &fields);
+        } else {
+            edit.write_laid(project, thing, &fields);
+        }
+    }
+    Ok(())
 }
 
 /// Gives the row `key` of `table` a script module naming a new script beside it, run by rows of
@@ -231,7 +336,7 @@ pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<
         .ok_or_else(|| format!("a {table} runs no scripts"))?;
     let row = project
         .laid_json(key)
-        .ok_or_else(|| format!("{} doesn't read", shown_path(key)))?;
+        .ok_or_else(|| format!("{} doesn't read", names::title_of_file(key)))?;
     let reader = project.reader();
     let does = DoingList::of(project.shapes, table)
         .ok_or_else(|| format!("a {table} lists no scripts"))?;
@@ -241,7 +346,11 @@ pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<
     let answering = answering_first(project, key, runs_on, &answered)?;
     let (path, reader, script) =
         new_script(&mut edit, project, key, name_of(key), runs_on, answering)?;
-    edit.label = format!("New {} run by {}", shown_path(&path), shown_path(key));
+    edit.label = format!(
+        "New {} run by {}",
+        names::title_of_file(&path),
+        names::title_of_file(key)
+    );
     let module = ListedScriptModule::Script(ScriptModule {
         script,
         values: BTreeMap::new(),
@@ -305,7 +414,7 @@ pub(crate) fn new_script(
     let reader = project.reader_after(edit);
     let script = reader
         .id_of(&path)
-        .ok_or_else(|| format!("{} doesn't read", shown_path(&path)))?;
+        .ok_or_else(|| format!("{} doesn't read", names::title_of_file(&path)))?;
     Ok((path, reader, script))
 }
 
@@ -337,39 +446,75 @@ pub(crate) fn new_note(editor: &mut Editor, folder: &str) -> Result<String, Stri
     Ok(path)
 }
 
-/// Copies the file or bundle at `path` beside it. A thing's copy goes by its name with the next
-/// free number, and its page opens. Gives where the copy landed.
+/// Copies the file or bundle at `path` as `duplicate_all` does, and opens the page of a thing's
+/// copy. Gives where the copy landed.
 pub fn duplicate(editor: &mut Editor, path: &str) -> Result<String, String> {
-    let label = format!("Duplicate {}", editor.name_of(path));
+    let copies = duplicate_all(editor, &[path.to_owned()])?;
+    let copy = copies.into_iter().next().ok_or("nothing was copied")?;
+    if let Some(table) = table_of(&copy) {
+        let table = table.to_owned();
+        editor.open_row(&table, &copy);
+    }
+    Ok(copy)
+}
+
+/// Copies the file or bundle at each of `paths` beside it, as one step. A thing's copy goes by its
+/// name with the next free number. Gives where each copy landed.
+pub(crate) fn duplicate_all(editor: &mut Editor, paths: &[String]) -> Result<Vec<String>, String> {
+    let label = match paths {
+        [one] => format!("Duplicate {}", editor.name_of(one)),
+        many => format!("Duplicate {} things", many.len()),
+    };
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let index = project.files.index();
-    let Some(table) = table_of(path).filter(|_| index.is_content(path)) else {
-        let copies = copy_into(editor, &[path.to_owned()], parent_of(path), label)?;
-        return copies
-            .into_iter()
-            .next()
-            .ok_or_else(|| "nothing was copied".to_owned());
-    };
+    let mut edit = ContentEdit::new(label);
+    let mut copies: Vec<String> = Vec::new();
+    let mut named = HashSet::new();
+    for path in paths {
+        let copy = match table_of(path).filter(|_| index.is_content(path)) {
+            Some(table) => copy_thing(&mut edit, project, table, path, &mut named)?,
+            None => {
+                let folder = parent_of(path);
+                let copy = free_path_among(&project.files, folder, file_name(path), &[], &copies);
+                write_copy(&mut edit, project, path, &copy)?;
+                copy
+            }
+        };
+        copies.push(copy);
+    }
+    editor.try_apply(edit)?;
+    Ok(copies)
+}
+
+/// Writes into `edit` a copy of the thing at `path`, a file of `table`, beside it, called by none of
+/// the names there are, nor of those `named` for the copies before it. Gives where it lands.
+fn copy_thing(
+    edit: &mut ContentEdit,
+    project: &Project,
+    table: &str,
+    path: &str,
+    named: &mut HashSet<String>,
+) -> Result<String, String> {
+    let index = project.files.index();
     let name = shown_name(project, table, path).map(|name| {
         let taken: HashSet<String> = index
             .paths_of(table)
             .filter_map(|known| shown_name(project, table, known))
             .map(|name| name.to_lowercase())
+            .chain(named.iter().cloned())
             .collect();
         next_free(&name, &taken)
     });
+    named.extend(name.as_deref().map(str::to_lowercase));
     let stem = name.as_deref().map(name_from);
     let stem = stem.filter(|stem| valid_name(stem));
     let stem = stem.unwrap_or_else(|| name_of(path).to_owned());
-    let copy = new_path(&project.files, parent_of(path), table, &stem);
-    let mut edit = ContentEdit::new(label);
-    write_copy(&mut edit, project, path, &copy)?;
+    let files = project.files.with(&edit.changes);
+    let copy = new_path(&files, parent_of(path), table, &stem);
+    write_copy(edit, project, path, &copy)?;
     if let Some(name) = &name {
-        write_name(&mut edit, project, table, &copy, name);
+        write_name(edit, project, table, &copy, name);
     }
-    let table = table.to_owned();
-    editor.try_apply(edit)?;
-    editor.open_row(&table, &copy);
     Ok(copy)
 }
 
@@ -416,7 +561,10 @@ fn write_copy(
         project.files.files_of(path)
     };
     if let Some(reason) = held.iter().find_map(|file| moves::uncopyable(file)) {
-        return Err(format!("{} can't be copied: {reason}", shown_path(path)));
+        return Err(format!(
+            "{} can't be copied: {reason}",
+            names::title_of_file(path)
+        ));
     }
     let step = PathMove::new(path, copy);
     for file in held {
@@ -468,7 +616,7 @@ pub(crate) fn replace_media(
         ));
     }
     let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
-    let mut edit = ContentEdit::new(format!("Replace {} with {name}", shown_path(path)));
+    let mut edit = ContentEdit::new(format!("Replace {} with {name}", editor.name_of(path)));
     edit.write(path.to_owned(), FileBytes::from(bytes));
     editor.try_apply(edit)
 }
@@ -484,7 +632,10 @@ pub fn put_parts(
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let part = match spec {
         PartSpec::File { name, .. } if sources.len() != 1 => {
-            return Err(format!("the {name} of {} is one file", shown_path(bundle)));
+            return Err(format!(
+                "the {name} of {} is one file",
+                names::title_of_file(bundle)
+            ));
         }
         PartSpec::File { name, .. } => name,
         PartSpec::Keyed { folder, .. } => folder,
@@ -527,7 +678,7 @@ pub fn put_parts(
 pub fn make_fixture(editor: &mut Editor, path: &str) -> Result<(), String> {
     let table = table_of(path).ok_or("no type in its name")?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut edit = ContentEdit::new(format!("Make {}", shown_path(path)));
+    let mut edit = ContentEdit::new(format!("Make {}", names::title_of_file(path)));
     make::content_file(
         &mut edit,
         project,
@@ -585,7 +736,7 @@ fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Resu
     if let Some(reason) = fixed_place(path) {
         return match registry().name_field(table) {
             Some(_) => Ok(path.to_owned()),
-            None => Err(format!("{} stays: {reason}", shown_path(path))),
+            None => Err(format!("{} stays: {reason}", names::title_of_file(path))),
         };
     }
     let stem = name_from(name);
@@ -604,7 +755,7 @@ fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Resu
 
 fn renamed_file(project: &Project, path: &str, name: &str) -> Result<String, String> {
     if let Some(reason) = fixed_place(path) {
-        return Err(format!("{} stays: {reason}", shown_path(path)));
+        return Err(format!("{} stays: {reason}", names::title_of_file(path)));
     }
     let (folder, kind) = (parent_of(path), name_kind(path));
     let as_folder = name_from(name);
@@ -701,7 +852,10 @@ fn move_into_settled(editor: &mut Editor, paths: &[String], folder: &str) -> Res
             continue;
         }
         if folder == path || folder.starts_with(&format!("{path}/")) {
-            return Err(format!("{} can't go inside itself", shown_path(path)));
+            return Err(format!(
+                "{} can't go inside itself",
+                names::title_of_file(path)
+            ));
         }
         let arriving: Vec<String> = steps.iter().map(|step| step.to.clone()).collect();
         let to = free_path_among(
@@ -716,16 +870,27 @@ fn move_into_settled(editor: &mut Editor, paths: &[String], folder: &str) -> Res
     if steps.is_empty() {
         return Ok(());
     }
-    let into = if folder.is_empty() {
-        "the game folder"
-    } else {
-        folder
+    let index = project.files.index();
+    let named = |path: &str| {
+        let list = lists::list_of(&index, path);
+        list.unwrap_or_else(|| lists::open_list(editor))
     };
+    let into = lists::group_name(&index, named(&steps[0].from), folder);
     let label = match steps.as_slice() {
-        [one] => format!("Move {} into {into}", shown_path(file_name(&one.from))),
-        many => format!("Move {} files into {into}", many.len()),
+        [one] if index.folders.contains(&one.from) => {
+            let group = lists::group_name(&index, named(&one.from), &one.from);
+            format!("{group} moved into {into}")
+        }
+        [one] => {
+            let called = one.from.clone();
+            format!("{} moved to {into}", editor.name_of(&called))
+        }
+        many => format!("{} things moved to {into}", many.len()),
     };
-    moves::apply(editor, &steps, label)
+    moves::apply(editor, &steps, label)?;
+    let landed: Vec<String> = steps.into_iter().map(|step| step.to).collect();
+    lists::show_moved(editor, &landed);
+    Ok(())
 }
 
 pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
@@ -768,6 +933,19 @@ pub(crate) fn is_scene(file: &str) -> bool {
 /// Whether `file` is a part of a bundle that names content in a format of its own, not JSON.
 pub(crate) fn is_beside(file: &str) -> bool {
     !file.ends_with(".json")
+}
+
+/// What runs the scripts of the thing at `path`, for a kind that runs any.
+fn runner_of(path: &str) -> Option<RunnerKind> {
+    Vocabulary::get().runner_named(table_of(path)?)
+}
+
+/// The events the scripts the thing at `path` runs answer.
+fn answered_in(project: &Project, path: &str) -> HashSet<&'static str> {
+    let modules = table_of(path)
+        .zip(project.laid_json(path))
+        .map(|(table, row)| project.reader().modules_in(table, &row));
+    answered_by(project, &modules.unwrap_or_default())
 }
 
 /// The events the scripts among `modules`, a row's modules as its file lists them, answer.

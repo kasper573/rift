@@ -67,6 +67,7 @@ pub struct Life {
     /// The one is there only for the players it holds for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("for everyone"))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub when: Option<Expr>,
     /// The ground they live in. Without it, and without a place to stand, they live wherever the
     /// area has ground for them.

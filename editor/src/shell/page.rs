@@ -16,7 +16,7 @@ use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, face, ink, panel, theme, words};
+use ui::{chip, controls, ends, face, ink, panel, theme, words};
 
 use super::{empty_page, help, interface, play_log, preferences, problems, region};
 use crate::app::Editor;
@@ -73,9 +73,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         if lays_itself_out(&page) {
             body(editor, ui, &page);
         } else {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| body(editor, ui, &page));
+            panel::scrolled_to_edges(ui, |ui| body(editor, ui, &page));
         }
     });
     if page.takes_keys() {
@@ -138,11 +136,10 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
                 page.icon().paint(ui.painter(), rect, IconTone::Normal);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(file) = &file {
-                        thing_buttons(editor, ui, file);
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ends::show(
+                    ui,
+                    editor,
+                    |editor, ui| {
                         ui.add(
                             egui::Label::new(theme::strong(&title).size(20.0))
                                 .truncate()
@@ -152,8 +149,13 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                         if let Some(file) = &file {
                             kind_of(editor, ui, file);
                         }
-                    });
-                });
+                    },
+                    |editor, ui| {
+                        if let Some(file) = &file {
+                            thing_buttons(editor, ui, file);
+                        }
+                    },
+                );
             });
         });
     panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
@@ -215,9 +217,6 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
         project.usages.of_media(file).len()
     };
     let keyed = page_in_front(editor).is_some_and(|page| page.takes_keys());
-    let more = controls::tool(ui, Mark::More, "What can be done to it", true);
-    let mut picked = None;
-    egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
     let used = controls::button(ui, format!("Used by {}", words::thousands(uses)));
     egui::Popup::from_toggle_button_response(&used)
         .width(USES_WIDTH)
@@ -234,6 +233,9 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
                     }
                 });
         });
+    let more = controls::tool(ui, Mark::More, "What can be done to it", true);
+    let mut picked = None;
+    egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
     if let Some(action) = picked {
         thing_menu::act(editor, file, action);
     }
@@ -248,7 +250,6 @@ fn speaks_at_foot(page: &EditorPage) -> bool {
         | EditorPage::Blueprint { .. }
         | EditorPage::Script(_)
         | EditorPage::Spreadsheet { .. }
-        | EditorPage::Rows { .. }
         | EditorPage::Model { .. }
         | EditorPage::Prop { .. } => true,
         EditorPage::Row { table, .. } => {
@@ -306,7 +307,10 @@ fn working_on(editor: &Editor) -> Option<String> {
 /// Whether the page is a thing's own, which has its head on it.
 fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
     match page {
-        EditorPage::Model { .. } | EditorPage::ModelPart { .. } | EditorPage::Prop { .. } => true,
+        EditorPage::Model { .. }
+        | EditorPage::ModelPart { .. }
+        | EditorPage::Prop { .. }
+        | EditorPage::Rows { .. } => true,
         EditorPage::Row { table, key } if table == ClassDef::TABLE => {
             editor.views.class.page(key) == class::ClassPage::Levels
         }
@@ -323,7 +327,7 @@ fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
 /// Whether the page fills the room it is given and scrolls what it wants to within it.
 fn lays_itself_out(page: &EditorPage) -> bool {
     match page {
-        page if page.is_default() => false,
+        page if page.is_default() => true,
         EditorPage::Area { .. }
         | EditorPage::Blueprint { .. }
         | EditorPage::Script(_)
@@ -331,6 +335,7 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         | EditorPage::ModelPart { .. }
         | EditorPage::Prop { .. }
         | EditorPage::Spreadsheet { .. }
+        | EditorPage::Rows { .. }
         | EditorPage::Game
         | EditorPage::Rules
         | EditorPage::PlayLog => true,

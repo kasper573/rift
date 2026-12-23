@@ -639,6 +639,23 @@ impl Lays {
         result
     }
 
+    /// `own` with its fields, and those of its groups, in the order the type has them, a key the type
+    /// doesn't name after them.
+    pub fn in_order(&self, own: Map<String, Value>) -> Map<String, Value> {
+        let place = |key: &String| self.fields.iter().position(|(name, _)| name == key);
+        let mut fields: Vec<(String, Value)> = own.into_iter().collect();
+        fields.sort_by_key(|(key, _)| place(key).unwrap_or(self.fields.len()));
+        let ordered = fields.into_iter().map(|(key, value)| {
+            let group = self.field(&key).and_then(|field| field.group.as_ref());
+            let value = match (group, value) {
+                (Some(group), Value::Object(inner)) => Value::Object(group.in_order(inner)),
+                (_, value) => value,
+            };
+            (key, value)
+        });
+        ordered.collect()
+    }
+
     /// Every key of any of them, in the order `after` has its own, each other key after the one
     /// before it in the type.
     fn ordered<'v>(

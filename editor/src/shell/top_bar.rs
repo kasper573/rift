@@ -4,7 +4,7 @@
 use engine::systems::probe::{EditorPlay, EditorRegion, EditorSaved, EditorTopBar};
 use ui::egui::{self, Align, Layout, Rect, Ui};
 use ui::glyph::Mark;
-use ui::{controls, face, ink, menu, panel, theme, words};
+use ui::{controls, ends, face, ink, menu, panel, theme, words};
 
 use super::{history, region, request_close, start};
 use crate::app::Editor;
@@ -31,37 +31,35 @@ pub(super) fn show(editor: &mut Editor, root: &mut Ui) {
         .show(root, |ui| {
             let room = ui.max_rect().shrink2(egui::vec2(GAP, 0.0));
             region(ui, EditorRegion::TopBar, ui.max_rect());
-            let mut left = ui.new_child(
+            let mut row = ui.new_child(
                 egui::UiBuilder::new()
-                    .id_salt("going")
                     .max_rect(room)
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            going(editor, &mut left);
-            let mut right = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("standing")
-                    .max_rect(room)
-                    .layout(Layout::right_to_left(Align::Center)),
-            );
-            standing(editor, &mut right);
-            if editor.project.is_none() {
-                return;
-            }
-            let free = left.min_rect().right() + GAP..=right.min_rect().left() - GAP;
-            let width = SEARCH_WIDTH.min(free.end() - free.start());
-            let middle =
-                (room.center().x).clamp(free.start() + width / 2.0, free.end() - width / 2.0);
-            search::show(
+            ends::show(
+                &mut row,
                 editor,
-                ui,
-                Rect::from_center_size(
-                    egui::pos2(middle, room.center().y),
-                    egui::vec2(width, controls::CONTROL_HEIGHT),
-                ),
+                |editor, ui| {
+                    going(editor, ui);
+                    if editor.project.is_some() {
+                        searched(editor, ui, room);
+                    }
+                },
+                standing,
             );
         });
     panel::divide(root, bar.response.rect, panel::Edge::Bottom);
+}
+
+/// The search box, in the middle of `bar` as far as what stands beside it lets it.
+fn searched(editor: &mut Editor, ui: &mut Ui, bar: Rect) {
+    let free = ui.available_rect_before_wrap();
+    let free = free.left() + GAP..=(free.right() - GAP).max(free.left() + GAP);
+    let width = SEARCH_WIDTH.min(free.end() - free.start());
+    let middle = (bar.center().x).clamp(free.start() + width / 2.0, free.end() - width / 2.0);
+    let middle = egui::pos2(middle, bar.center().y);
+    let size = egui::vec2(width, controls::CONTROL_HEIGHT);
+    search::show(editor, ui, Rect::from_center_size(middle, size));
 }
 
 fn going(editor: &mut Editor, ui: &mut Ui) {
@@ -102,16 +100,21 @@ fn going(editor: &mut Editor, ui: &mut Ui) {
         .show(|ui| history::show(editor, ui));
 }
 
+/// What the game open is called.
+pub(crate) fn game_name(editor: &Editor) -> Option<String> {
+    let project = editor.project.as_ref()?;
+    let settings = project
+        .content
+        .as_ref()
+        .and_then(|content| content.try_built::<engine::systems::GameSettings>());
+    Some(settings.map_or_else(
+        || start::game_name(&project.root),
+        |settings| settings.name.clone(),
+    ))
+}
+
 fn game_menu(editor: &mut Editor, ui: &mut Ui) {
-    let name = match &editor.project {
-        Some(project) => project
-            .content
-            .as_ref()
-            .and_then(|content| content.try_built::<engine::systems::GameSettings>())
-            .map(|settings| settings.name.clone())
-            .unwrap_or_else(|| start::game_name(&project.root)),
-        None => "Rift".to_owned(),
-    };
+    let name = game_name(editor).unwrap_or_else(|| "Rift".to_owned());
     let button = menu::button(ui, face::bold(words::clip(&name, 24)), |ui| {
         ui.set_min_width(230.0);
         if menu::entry(ui, "New game…").clicked() {
@@ -184,14 +187,18 @@ fn recent_games(editor: &mut Editor, ui: &mut Ui) {
 }
 
 fn standing(editor: &mut Editor, ui: &mut Ui) {
+    if let Some(told) = told(editor) {
+        saved(editor, ui, told.saved);
+        problems(editor, ui, &told);
+        play::controls(editor, ui);
+    }
     let help = format!("Help ({})", EditorKey::KeySheet.name());
     if controls::tool(ui, Mark::Help, &help, true).clicked() {
         editor.open_page(EditorPage::Help);
     }
-    let Some(told) = told(editor) else {
-        return;
-    };
-    play::controls(editor, ui);
+}
+
+fn problems(editor: &mut Editor, ui: &mut Ui, told: &EditorTopBar) {
     let (mark, color, said) = match (told.stops, told.to_look_at) {
         (0, 0) => (Mark::Fine, ink::VERDIGRIS, "No problems".to_owned()),
         (0, count) => {
@@ -214,7 +221,6 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
     {
         editor.open_page(EditorPage::Problems);
     }
-    saved(editor, ui, told.saved);
 }
 
 /// What the bar says of the open game.

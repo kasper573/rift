@@ -14,6 +14,7 @@ use ui::{controls, glyph, input, theme};
 
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::shown::{self, ShownSearchBox};
 
 pub use answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead};
 pub use commands::SearchCommand;
@@ -26,6 +27,8 @@ pub struct SearchBox {
     open: bool,
     /// Whether the box is to take the keys on the next frame.
     focus: bool,
+    /// What had the keys before the box took them.
+    came_from: Option<Id>,
     /// The row the arrows went to: none until they are used.
     lit: Option<usize>,
     /// The group shown whole.
@@ -64,6 +67,11 @@ impl SearchBox {
     fn start_over(&mut self) {
         self.lit = None;
         self.whole = None;
+    }
+
+    /// Whether what answers the text shows under the box.
+    fn is_answering(&self) -> bool {
+        self.open && !self.text.trim().is_empty()
     }
 
     fn close(&mut self) {
@@ -108,10 +116,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
     let field = Id::new("search everything");
     let focused = ui.memory(|memory| memory.has_focus(field));
     let mut keys = PressedKeys::default();
-    if focused && editor.search.open {
+    if focused {
+        let answered = editor.search.is_answering();
         ui.input_mut(|i| {
             if EditorKey::Cancel.consume(i) {
+                keys.left = !answered;
                 editor.search.close();
+            }
+            if !answered {
+                return;
             }
             let step = EditorKey::Move.arrow(i).map_or(0, |[_, step]| step);
             if step != 0 {
@@ -124,12 +137,26 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
                 keys.confirmed = Some(false);
             }
         });
-        if !editor.search.open {
-            ui.memory_mut(|memory| memory.surrender_focus(field));
-        }
+    }
+    if keys.left {
+        let came_from = editor.search.came_from.take();
+        ui.memory_mut(|memory| {
+            memory.surrender_focus(field);
+            if let Some(came_from) = came_from {
+                memory.request_focus(came_from);
+            }
+        });
     }
     let response = text_box(editor, ui, room, field);
-    if !editor.search.open || editor.search.text.trim().is_empty() {
+    shown::search_box(
+        ui.ctx(),
+        ShownSearchBox {
+            rect: response.rect,
+            text: editor.search.text.clone(),
+            open: editor.search.is_answering(),
+        },
+    );
+    if !editor.search.is_answering() {
         return;
     }
     let groups = found(editor);
@@ -155,6 +182,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, room: Rect) {
 #[derive(Clone, Copy, Default)]
 struct PressedKeys {
     step: isize,
+    /// Whether the box was left for what had the keys before it.
+    left: bool,
     /// Whether the lit answer was confirmed, and if so whether in a tab of its own.
     confirmed: Option<bool>,
 }
@@ -172,6 +201,13 @@ fn text_box(editor: &mut Editor, ui: &mut Ui, room: Rect, field: Id) -> egui::Re
             ui.add(
                 input::unframed(egui::TextEdit::singleline(&mut editor.search.text))
                     .id(field)
+                    // Leaving it closes the answers first, and then gives the keys back.
+                    .event_filter(egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: false,
+                        escape: true,
+                    })
                     .hint_text(theme::muted("Search things, words, settings"))
                     .desired_width(ui.available_width()),
             )
@@ -182,6 +218,11 @@ fn text_box(editor: &mut Editor, ui: &mut Ui, room: Rect, field: Id) -> egui::Re
         egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search everything")
     });
     if std::mem::take(&mut editor.search.focus) {
+        egui::Popup::close_all(ui.ctx());
+        let before = ui.memory(|memory| memory.focused());
+        if let Some(before) = before.filter(|before| *before != field) {
+            editor.search.came_from = Some(before);
+        }
         response.request_focus();
         let all = egui::text::CCursorRange::two(
             egui::text::CCursor::new(0),

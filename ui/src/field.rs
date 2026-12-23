@@ -26,6 +26,14 @@ pub enum FieldState<'a> {
     Changed { back: &'a str },
     /// Taken off here, though something under states one: `gone` says so.
     TakenOff { gone: &'a str },
+    /// What several things edited as one hold apart, `said` where the box can't say it.
+    Mixed { said: Option<&'a str> },
+    /// Held by some of several things edited as one, as `said` counts them.
+    HeldBySome { said: &'a str },
+    /// Empty where it can't stay so: `offered` is whether another place has a value to take.
+    Lacking { offered: bool },
+    /// Never set here, as `said` tells.
+    NotHere { said: &'a str },
 }
 
 /// What a mark beside a field was pressed to do.
@@ -33,6 +41,8 @@ pub enum FieldState<'a> {
 pub enum FieldAct {
     TakeOff,
     BackToInherited,
+    AddToAll,
+    TakeOffered,
 }
 
 /// Whether a form has room for what stands beside and under a box.
@@ -61,12 +71,12 @@ pub struct FieldRow<'a> {
 
 pub struct FieldShown {
     pub rect: Rect,
-    /// The mark beside it, where it has one.
-    pub mark: Option<Rect>,
-    pub act: Option<FieldAct>,
+    pub beside: Beside,
 }
 
 pub const BACK_TO_INHERITED: &str = "Back to inherited";
+pub const ADD_TO_ALL: &str = "Add to all";
+pub const TAKE_OFFERED: &str = "Take the starter's value";
 
 impl FieldRow<'_> {
     pub fn show(self, ui: &mut Ui, control: impl FnOnce(&mut Ui)) -> FieldShown {
@@ -80,9 +90,14 @@ impl FieldRow<'_> {
             ui.spacing_mut().item_spacing.y = 1.0;
             let room = ui.available_width();
             let widest = (room - labels - aside - 2.0 * GAP).max(LEAST_BOX);
-            let width = match (self.state, self.width) {
-                (FieldState::TakenOff { gone }, _) => {
-                    let words = egui::WidgetText::from(face::small(gone)).into_galley(
+            let instead = match self.state {
+                FieldState::TakenOff { gone } => Some(gone),
+                FieldState::NotHere { said } => Some(said),
+                _ => None,
+            };
+            let width = match (instead, self.width) {
+                (Some(instead), _) => {
+                    let words = egui::WidgetText::from(face::small(instead)).into_galley(
                         ui,
                         Some(egui::TextWrapMode::Extend),
                         f32::INFINITY,
@@ -103,10 +118,10 @@ impl FieldRow<'_> {
                     |ui| {
                         ui.set_width(width);
                         ui.set_min_height(CONTROL_HEIGHT);
-                        if let FieldState::TakenOff { gone } = self.state {
+                        if let Some(instead) = instead {
                             ui.set_height(CONTROL_HEIGHT);
                             ui.horizontal_centered(|ui| {
-                                ui.add(Label::new(face::small(gone)).truncate());
+                                ui.add(Label::new(face::small(instead)).truncate());
                             });
                             return;
                         }
@@ -123,8 +138,7 @@ impl FieldRow<'_> {
         });
         FieldShown {
             rect: shown.response.rect,
-            mark: beside.mark,
-            act: beside.act,
+            beside,
         }
     }
 
@@ -146,7 +160,13 @@ impl FieldRow<'_> {
 
     /// The line under the box: why the value can't be, or what it is for.
     fn under(&self, ui: &mut Ui, labels: f32) {
-        let about = self.about.filter(|_| self.room != FieldRoom::Narrow);
+        let counted = match (self.state, self.about) {
+            (FieldState::HeldBySome { said }, Some(about)) => Some(format!("{said} · {about}")),
+            (FieldState::HeldBySome { said }, None) => Some(said.to_owned()),
+            _ => None,
+        };
+        let about = counted.as_deref().or(self.about);
+        let about = about.filter(|_| self.room != FieldRoom::Narrow);
         if self.refused.is_none() && about.is_none() {
             return;
         }
@@ -176,9 +196,12 @@ pub fn refusal(ui: &mut Ui, reason: &str) {
 }
 
 /// What stands beside a value that comes from somewhere else or may go.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Beside {
+    /// The mark that takes the value off or brings the inherited one back.
     pub mark: Option<Rect>,
+    /// The button that adds it to all, or takes the value another place offers.
+    pub offer: Option<Rect>,
     pub act: Option<FieldAct>,
 }
 
@@ -246,6 +269,37 @@ pub fn beside_of(
             let pressed = back_to(ui, words, &format!("{BACK_TO_INHERITED}: {gone}"));
             act(&mut beside, pressed, FieldAct::BackToInherited);
         }
+        FieldState::Mixed { said: Some(said) } if wordy => {
+            ui.add(Label::new(face::small_faint(said)).truncate());
+        }
+        FieldState::Mixed { said } => {
+            if let Some(said) = said {
+                response.on_hover_text(said);
+            }
+        }
+        FieldState::HeldBySome { said } => {
+            let add = if wordy {
+                controls::button(ui, ADD_TO_ALL)
+            } else {
+                glyph::button(ui, Mark::Plus, 14.0, ink::INK2, ADD_TO_ALL)
+            };
+            beside.offer = Some(add.rect);
+            if add.on_hover_text(said).clicked() {
+                beside.act = Some(FieldAct::AddToAll);
+            }
+            act(&mut beside, take_off(ui, label), FieldAct::TakeOff);
+        }
+        FieldState::Lacking { offered: true } if wordy => {
+            let take = controls::button(ui, TAKE_OFFERED);
+            beside.offer = Some(take.rect);
+            if take.clicked() {
+                beside.act = Some(FieldAct::TakeOffered);
+            }
+        }
+        FieldState::Lacking { .. } => {
+            glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
+        }
+        FieldState::NotHere { .. } => {}
     }
     beside
 }
@@ -388,14 +442,16 @@ const CHOICES: f32 = 300.0;
 
 /// A box that holds nothing yet, saying what that means: a press sets something in it.
 pub fn blank(ui: &mut Ui, words: &str, said: &str) -> Response {
-    let framed = crate::input::frame().show(ui, |ui| {
-        ui.set_min_size(Vec2::new(ui.available_width(), crate::input::ROW_HEIGHT));
-        ui.horizontal_centered(|ui| {
-            glyph::show(ui, Mark::Plus, 12.0, theme::MUTED);
-            ui.add(Label::new(theme::muted(words)).truncate());
-        });
-    });
-    let response = framed.response.interact(Sense::click());
+    let response = controls::pressable(ui, |ui| {
+        crate::input::frame().show(ui, |ui| {
+            ui.set_min_size(Vec2::new(ui.available_width(), crate::input::ROW_HEIGHT));
+            ui.horizontal_centered(|ui| {
+                glyph::show(ui, Mark::Plus, 12.0, theme::MUTED);
+                ui.add(Label::new(theme::muted(words)).truncate());
+            });
+        })
+    })
+    .response;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), said));
     if response.has_focus() {
         controls::focus_ring(ui.painter(), response.rect, controls::RADIUS);

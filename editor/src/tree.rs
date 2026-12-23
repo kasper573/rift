@@ -78,6 +78,8 @@ pub struct TreeRow {
     pub mark: Option<(Mark, Color32)>,
     /// Read at the right end, such as a folder's count.
     pub detail: String,
+    /// How many things a group shows.
+    pub count: Option<usize>,
     /// Greyed: a folder only shown for what it holds, or a row that isn't there yet.
     pub dim: bool,
     /// What is wrong with the row, or with something inside a folder.
@@ -183,7 +185,7 @@ pub struct TreeState {
 /// A row to reveal. A row asked for before the source lists it, as one just renamed, is waited
 /// for through the next change of what the source lists, and forgotten if it isn't there then.
 struct Reveal {
-    id: String,
+    ids: Vec<String>,
     flash: bool,
     missing_from: Option<u64>,
 }
@@ -214,17 +216,22 @@ impl TreeState {
 
     /// Opens the folders above `id`, selects it, scrolls it into view and flashes it.
     pub fn reveal(&mut self, id: &str) {
+        self.reveal_all(&[id.to_owned()]);
+    }
+
+    /// Reveals every row of `ids`, coming to the first of them.
+    pub fn reveal_all(&mut self, ids: &[String]) {
         self.reveal = Some(Reveal {
-            id: id.to_owned(),
+            ids: ids.to_vec(),
             flash: true,
             missing_from: None,
         });
     }
 
-    /// Reveals `id` without a flash, as what the page in front is about.
-    pub fn show(&mut self, id: &str) {
+    /// Reveals every row of `ids` without a flash, as what the page in front is about.
+    pub fn show(&mut self, ids: &[String]) {
         self.reveal = Some(Reveal {
-            id: id.to_owned(),
+            ids: ids.to_vec(),
             flash: false,
             missing_from: None,
         });
@@ -306,11 +313,13 @@ pub fn show<S: TreeSource>(
     }
     let now = ui.input(|i| i.time);
     if let Some(target) = reveal {
-        let mut parent = source.parent(&target.id);
-        while !parent.is_empty() {
-            let above = source.parent(&parent);
-            changed |= set_open(open, narrowed_closed, parent, true);
-            parent = above;
+        for id in &target.ids {
+            let mut parent = source.parent(id);
+            while !parent.is_empty() {
+                let above = source.parent(&parent);
+                changed |= set_open(open, narrowed_closed, parent, true);
+                parent = above;
+            }
         }
     }
     let listing = source.listing();
@@ -339,11 +348,13 @@ pub fn show<S: TreeSource>(
         }))
         .list;
     if let Some(target) = reveal.take() {
-        if list.index_of(&target.id).is_some() {
-            rows.select(vec![target.id.clone()]);
-            rows.scroll_to(&target.id);
+        let listed = |id: &&String| list.index_of(id).is_some();
+        let there: Vec<String> = target.ids.iter().filter(listed).cloned().collect();
+        if let Some(first) = there.first().cloned() {
+            rows.select(there);
+            rows.scroll_to(&first);
             if target.flash && ui.style().animation_time > 0.0 {
-                *flash = Some((target.id, now));
+                *flash = Some((first, now));
             }
         } else if target.missing_from.is_none_or(|missing| missing == listing) {
             *reveal = Some(Reveal {
@@ -485,6 +496,7 @@ pub fn show<S: TreeSource>(
             };
             ShownRow {
                 id: row.id.clone(),
+                count: read.count,
                 marks: read.signs(),
                 name: read.name,
                 rect: row.rect(&said.rect),
@@ -500,6 +512,7 @@ pub fn show<S: TreeSource>(
             rect: said.rect,
             rows: rows_shown,
             selected: rows.selected().to_vec(),
+            cursor: said.cursor.filter(|_| said.focused),
         },
         started.elapsed(),
     );

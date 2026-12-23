@@ -5,10 +5,12 @@
 use std::time::Duration;
 
 use bevy::math::Mat4;
+use engine::core::content::DefaultUse;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
+use ui::list_row::RowMarks;
 
 use crate::forms::Standing;
 use crate::landing::PagePlace;
@@ -24,12 +26,16 @@ pub struct ShownPass {
     pub sections: Vec<ShownSection>,
     pub tabs: Vec<ShownTab>,
     pub thing: Option<ShownThing>,
+    pub several: Option<ShownSeveral>,
+    pub picker: Option<ShownPicker>,
+    pub list_head: Option<ShownListHead>,
     pub line: Option<ShownLine>,
     pub naming: Option<ShownNaming>,
     /// What the page in front says its thing needs.
     pub needs: Option<String>,
     pub problems: Vec<ShownProblem>,
     pub search: Option<ShownSearch>,
+    pub search_box: Option<ShownSearchBox>,
     /// What a view drew over its stage that takes the pointer from it.
     pub covers: Vec<Rect>,
     pub trees: Vec<ShownTree>,
@@ -64,8 +70,13 @@ pub struct ShownThing {
     pub bases: Vec<String>,
     pub inherits: Option<String>,
     pub add: Option<Rect>,
+    /// The headings and where each is pressed: nowhere while they are behind their button.
     pub legend: Vec<(String, bool, Rect)>,
+    pub legend_button: Option<Rect>,
     pub fields: Vec<ShownField>,
+    pub lists: Vec<ShownList>,
+    /// For the page of what every thing of a kind starts from, how many there are.
+    pub starts: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -82,8 +93,82 @@ pub struct ShownField {
     pub label: String,
     pub rect: Rect,
     pub stands: Standing,
+    /// The value as its box or its card says it.
+    pub value: Option<String>,
+    /// How many things take it from here, on the page of what every thing of a kind starts from.
+    pub uses: Option<DefaultUse>,
     pub refused: Option<String>,
     pub mark: Option<Rect>,
+    /// The button that adds it to all, or takes the value offered.
+    pub offer: Option<Rect>,
+}
+
+/// A list of values on a page, with its rows and the button that adds one.
+#[derive(Clone)]
+pub struct ShownList {
+    pub pointer: String,
+    pub heading: String,
+    pub rows: Vec<ShownListRow>,
+    pub add: Option<Rect>,
+}
+
+#[derive(Clone)]
+pub struct ShownListRow {
+    pub pointer: String,
+    /// What it holds, in a sentence.
+    pub said: String,
+    pub rect: Rect,
+    /// Whether its card is open, for a row that is one.
+    pub open: Option<bool>,
+    /// Whether it is the row at hand, which the keys act on.
+    pub marked: bool,
+    pub marks: RowMarks,
+}
+
+/// The page of several things: what stands at its head.
+#[derive(Clone)]
+pub struct ShownSeveral {
+    pub kind: Option<String>,
+    pub title: String,
+    pub files: Vec<String>,
+    pub delete: Rect,
+    pub duplicate: Rect,
+}
+
+/// The list to choose from that a box of a page opened.
+#[derive(Clone)]
+pub struct ShownPicker {
+    /// The value it is for, as a pointer into the thing's file.
+    pub pointer: String,
+    pub rect: Rect,
+    pub search: Rect,
+    pub typed: String,
+    /// The line that makes a new thing or takes a file, where there is one.
+    pub new: Option<ShownPickerRow>,
+    pub groups: Vec<(String, usize)>,
+    /// The rows in sight.
+    pub rows: Vec<ShownPickerRow>,
+}
+
+#[derive(Clone)]
+pub struct ShownPickerRow {
+    pub group: Option<String>,
+    pub name: String,
+    pub file: Option<String>,
+    pub lit: bool,
+    pub refused: Option<String>,
+    pub rect: Rect,
+}
+
+/// The head of the open list: its title, its filter and its buttons, each where it stands.
+#[derive(Clone)]
+pub struct ShownListHead {
+    pub title: Rect,
+    pub filter: Rect,
+    pub table: Option<Rect>,
+    pub new: Option<Rect>,
+    /// What narrows the list at a press: its name, whether it does, and where it stands.
+    pub chips: Vec<(&'static str, bool, Rect)>,
 }
 
 /// The message on the line, its buttons ending with the cross that closes it.
@@ -97,12 +182,12 @@ pub struct ShownLine {
     pub places: Vec<ShownPlaceLeft>,
 }
 
-/// A thing that named what was deleted, and what became of that.
+/// A thing the line tells of, and what became of it.
 #[derive(Clone)]
 pub struct ShownPlaceLeft {
     pub file: String,
     pub name: String,
-    pub left: &'static str,
+    pub left: String,
     pub rect: Rect,
 }
 
@@ -126,6 +211,14 @@ pub struct ShownProblem {
     pub stops: bool,
     pub rect: Rect,
     pub button: Option<(&'static str, Rect)>,
+}
+
+/// The box what is searched for is typed in, and whether its answers show.
+#[derive(Clone)]
+pub struct ShownSearchBox {
+    pub rect: Rect,
+    pub text: String,
+    pub open: bool,
 }
 
 #[derive(Clone, Default)]
@@ -159,12 +252,16 @@ pub struct ShownTree {
     pub rect: Rect,
     pub rows: Vec<ShownRow>,
     pub selected: Vec<String>,
+    /// The row the keys are on, while they go to the tree.
+    pub cursor: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct ShownRow {
     pub id: String,
     pub name: String,
+    /// How many things a group shows.
+    pub count: Option<usize>,
     /// The signs the row bears, by the word each stands for, where a probe asked.
     pub marks: Vec<&'static str>,
     pub rect: Rect,
@@ -267,7 +364,12 @@ pub fn region(ctx: &Context, region: EditorRegion, rect: Rect) {
 
 /// The region of the window that what has the keyboard stands in.
 pub fn keyboard_region(ctx: &Context) -> Option<EditorRegion> {
-    let at = ui::keys::focused(ctx)?.rect;
+    let focused = ui::keys::focused(ctx)?;
+    // A menu stands over the regions, in none of them.
+    if focused.layer_id.order > egui::Order::Middle {
+        return None;
+    }
+    let at = focused.rect;
     let regions = pass(ctx).regions;
     // A region that has the keys itself may have the middle of it in one that stands within it.
     let itself = regions.iter().find(|(_, rect)| *rect == at);
@@ -293,8 +395,33 @@ pub fn thing(ctx: &Context, change: impl FnOnce(&mut ShownThing)) {
     }
 }
 
+pub fn several(ctx: &Context, several: ShownSeveral) {
+    with_pass(ctx, |pass| pass.several = Some(several));
+}
+
+pub fn picker(ctx: &Context, picker: ShownPicker) {
+    with_pass(ctx, |pass| pass.picker = Some(picker));
+}
+
+/// Tells the pass of the head of the open list, a part of it at a time.
+pub fn list_head(ctx: &Context, change: impl FnOnce(&mut ShownListHead)) {
+    with_pass(ctx, |pass| {
+        change(pass.list_head.get_or_insert(ShownListHead {
+            title: Rect::NOTHING,
+            filter: Rect::NOTHING,
+            table: None,
+            new: None,
+            chips: Vec::new(),
+        }));
+    });
+}
+
 pub fn field(ctx: &Context, field: ShownField) {
     thing(ctx, |thing| thing.fields.push(field));
+}
+
+pub fn list(ctx: &Context, list: ShownList) {
+    thing(ctx, |thing| thing.lists.push(list));
 }
 
 pub fn line(ctx: &Context, line: ShownLine) {
@@ -315,6 +442,10 @@ pub fn problem(ctx: &Context, problem: ShownProblem) {
 
 pub fn search(ctx: &Context, search: ShownSearch) {
     with_pass(ctx, |pass| pass.search = Some(search));
+}
+
+pub fn search_box(ctx: &Context, search_box: ShownSearchBox) {
+    with_pass(ctx, |pass| pass.search_box = Some(search_box));
 }
 
 pub fn cover(ctx: &Context, rect: Rect) {

@@ -21,11 +21,10 @@ use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
 use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
 
 use crate::app::Editor;
-use crate::deletion::DeletedPlace;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
 use crate::lists;
-use crate::messages::MessageAction;
+use crate::messages::{MessageAction, MessagePlace};
 use crate::modal::CloseThen;
 use crate::play;
 use crate::project::Project;
@@ -38,11 +37,14 @@ use crate::views::{self, script::keys::ScriptKeys};
 /// next is what the keys go on to from there.
 pub(crate) fn region(ui: &mut egui::Ui, region: EditorRegion, rect: Rect) {
     shown::region(ui.ctx(), region, rect);
-    let response = ui.interact(
-        rect,
-        region_id(region),
-        egui::Sense::focusable_noninteractive(),
-    );
+    let id = region_id(region);
+    // Only walking the regions stops at a region itself: from control to control the keys pass it.
+    let sense = if ui.memory(|memory| memory.has_focus(id)) {
+        egui::Sense::focusable_noninteractive()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
     if response.has_focus() {
         controls::focus_ring(ui.painter(), rect.shrink(2.0), 4.0);
     }
@@ -71,7 +73,12 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     );
     sheet::vellum(root.painter(), ctx.viewport_rect());
     top_bar::show(editor, &mut root);
-    line(editor, &mut root);
+    let line_room = egui::Panel::top("line")
+        .exact_size(message_line::HEIGHT)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(&mut root, |_| {});
+    line(editor, ctx, line_room.response.rect);
     if editor.project.is_some() {
         workspace(editor, &mut root);
         if !editor.busy.is_busy() {
@@ -245,9 +252,9 @@ pub(crate) fn pretty_path(path: &Path) -> String {
     }
 }
 
-/// The newest message, with what can be done about it: it takes its room only while there is one,
-/// and more while the places it tells of are unfolded under it.
-fn line(editor: &mut Editor, root: &mut egui::Ui) {
+/// The newest message, with what can be done about it, in the room it always has, so nothing under
+/// it moves as one comes and goes. The places it tells of lie over the page while they are unfolded.
+fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
     editor.drop_undone_messages();
     let Some(message) = editor.messages.newest().cloned() else {
         return;
@@ -261,37 +268,46 @@ fn line(editor: &mut Editor, root: &mut egui::Ui) {
         })
         .collect();
     let waiting = editor.messages.waiting();
-    let places: &[DeletedPlace] = match &message.deletion {
-        Some(deletion) if message.unfolded => &deletion.places,
-        _ => &[],
+    let places = if message.unfolded {
+        message.places()
+    } else {
+        Vec::new()
     };
     let unfolded = match places.len() {
         0 => 0.0,
         count => count.min(PLACES_SHOWN) as f32 * PLACE_ROW + PLACES_FOOT,
     };
-    let shown = egui::Panel::top("line")
-        .exact_size(message_line::HEIGHT + unfolded)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(root, |ui| {
-            region(ui, EditorRegion::Line, ui.max_rect());
+    let mut whole = room;
+    whole.max.y += unfolded;
+    let shown = egui::Area::new(Id::new("line"))
+        .order(egui::Order::Middle)
+        .fixed_pos(whole.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(whole.size());
+            ui.set_max_size(whole.size());
+            if unfolded > 0.0 {
+                let depth = sheet::shadow(sheet::Depth::Front);
+                ui.painter().add(depth.as_shape(whole, 0.0));
+                sheet::vellum(ui.painter(), whole);
+                shown::cover(ctx, whole);
+            }
+            region(ui, EditorRegion::Line, whole);
             let line = MessageLine {
                 text: &message.text,
                 alarming: message.alarming,
                 buttons: &buttons,
                 waiting,
             };
-            let mut top = ui.max_rect();
-            top.set_height(message_line::HEIGHT);
-            let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(top));
+            let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(room));
             let shown = message_line::show(&mut strip, &line);
             ui.add_space(message_line::HEIGHT);
-            (shown, places_left(editor, ui, places))
+            (shown, places_left(editor, ui, &places))
         });
     let (output, (places, opened)) = shown.inner;
     let labels = actions.iter().map(|action| action.label(&message));
     shown::line(
-        root.ctx(),
+        ctx,
         ShownLine {
             alarming: message.alarming,
             buttons: labels
@@ -323,12 +339,12 @@ const PLACE_ROW: f32 = 26.0;
 const PLACES_FOOT: f32 = 8.0;
 const PLACE_NAMES: f32 = 460.0;
 
-/// The places what was deleted was in, each a link to its thing with what became of it there.
+/// The `places` a message tells of, each a link to its thing with what became of it.
 /// Gives where each stands, and the file of one pressed.
 fn places_left(
     editor: &Editor,
     ui: &mut egui::Ui,
-    places: &[DeletedPlace],
+    places: &[MessagePlace],
 ) -> (Vec<ShownPlaceLeft>, Option<String>) {
     let mut drawn = Vec::new();
     let mut opened = None;
@@ -362,16 +378,11 @@ fn places_left(
                     if link.inner.clicked() {
                         opened = Some(place.file.clone());
                     }
-                    let times = match place.times {
-                        1 => String::new(),
-                        times => format!(" · {times} times"),
-                    };
-                    let left = place.left.words();
-                    ui.label(face::secondary(format!("{left}{times}")));
+                    ui.label(face::secondary(&place.left));
                     drawn.push(ShownPlaceLeft {
                         file: place.file.clone(),
                         name: place.name.clone(),
-                        left,
+                        left: place.left.clone(),
                         rect: link.inner.rect,
                     });
                 });
@@ -416,13 +427,14 @@ fn pages(editor: &mut Editor, root: &mut egui::Ui) {
 const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=640.0;
 
 fn list_panel(editor: &mut Editor, root: &mut egui::Ui) {
-    let shown = egui::Panel::left("list")
-        .resizable(true)
-        .default_size(panel_width(editor).0)
-        .size_range(PANEL_WIDTHS)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(root, |ui| list_content(editor, ui));
+    let shown = panel::resizable(
+        root,
+        Id::new("list"),
+        panel::Edge::Left,
+        panel_width(editor).0,
+        PANEL_WIDTHS,
+        |ui| list_content(editor, ui),
+    );
     let rect = shown.response.rect;
     panel::divide(root, rect, panel::Edge::Right);
     let width = PanelWidth(rect.width().round());

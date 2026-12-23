@@ -14,7 +14,9 @@ use engine::systems::npc::NpcDef;
 use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers};
+use ui::field::FieldState;
 
+use crate::page::Page;
 use crate::support::{self, Window, area};
 
 /// Creatures in a folder of their own and one elsewhere, the orc living in the start and followed
@@ -355,6 +357,14 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
         "hunt",
         json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [goal("wilds/wolf", 2), goal("wilds/boar", 1), over] }),
     );
+    let both =
+        ["wolf", "boar"].map(|name| json!({ "what": path("npc", &format!("wilds/{name}")) }));
+    let game = game.edit_scene("area", support::AREA, |scene| {
+        let ground =
+            json!([{ "x": 1.0, "y": 1.0 }, { "x": 7.0, "y": 1.0 }, { "x": 7.0, "y": 7.0 }]);
+        let life = json!({ "type": "life", "who": both, "outline": ground, "count": 2 });
+        scene.as_array_mut().expect("a scene").push(life);
+    });
     let mut editor = support::open(game, &scratch);
     let hunt = path("quest", "hunt");
 
@@ -363,6 +373,42 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     assert!(!told.alarming, "{}", told.text);
     let left = support::files(&mut editor).json(&hunt).expect("the quest");
     assert_eq!(left["modules"][1], json!({ "type": "defeat", "count": 1 }));
+    let nodes = scene(&mut editor);
+    let pack = nodes.as_array().and_then(|nodes| nodes.last());
+    let alone = json!([{ "what": path("npc", "wilds/wolf") }]);
+    assert_eq!(
+        pack.expect("the pack stays")["who"],
+        alone,
+        "those left live on"
+    );
     let needs = editor::findings::needs(&mut editor, &hunt).expect("what it needs");
-    assert!(needs.contains("a creature for defeat"), "{needs}");
+    assert!(needs.contains("a creature for Defeat"), "{needs}");
+
+    let mut page = Page::of(&mut editor, "quest", "hunt");
+    let does = page
+        .thing
+        .lists
+        .iter()
+        .find(|list| list.pointer == "/modules");
+    assert_eq!(
+        does.map(|list| list.rows.len()),
+        Some(3),
+        "{:?}",
+        page.drawn
+    );
+    let needed = |page: &Page, at: usize| {
+        let creature = page.field(&format!("/modules/{at}/npc"));
+        creature.stands.state() == FieldState::Needed
+    };
+    assert!(needed(&page, 1), "{:?}", page.drawn);
+    assert!(!needed(&page, 0), "the others stand");
+
+    page.type_in(&mut editor, "/title", "The hunt");
+    let left = page.file(&mut editor);
+    assert_eq!(left["title"], "The hunt");
+    assert_eq!(
+        left["modules"][1],
+        json!({ "type": "defeat", "count": 1 }),
+        "the gap stays"
+    );
 }

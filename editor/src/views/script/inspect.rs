@@ -209,8 +209,8 @@ fn events_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
             .first()
             .map(|line| line.iter().map(|p| p.text.clone()).collect::<String>())
             .unwrap_or_default();
-        let response = ui
-            .horizontal(|ui| {
+        let response = controls::pressable(ui, |ui| {
+            ui.horizontal(|ui| {
                 glyph::show(ui, Mark::CaretRight, 12.0, theme::FAINT);
                 ui.label(theme::strong(&event).monospace().size(13.0));
                 ui.label(
@@ -219,8 +219,8 @@ fn events_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
                         .size(12.5),
                 );
             })
-            .response
-            .interact(egui::Sense::click());
+        })
+        .response;
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
@@ -419,8 +419,8 @@ fn run_by_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         form::section_count(ui, "Run by", callers.len());
         let mut open: Option<&Caller> = None;
         for caller in &callers {
-            let response = ui
-                .horizontal(|ui| {
+            let response = controls::pressable(ui, |ui| {
+                ui.horizontal(|ui| {
                     widgets::table_mark(ui, ScriptDef::TABLE);
                     ui.label(
                         theme::strong(shown_path(&caller.key))
@@ -433,8 +433,8 @@ fn run_by_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
                             .size(12.5),
                     );
                 })
-                .response
-                .interact(egui::Sense::click());
+            })
+            .response;
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()

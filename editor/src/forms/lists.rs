@@ -1,6 +1,7 @@
 //! Lists of values: rows of a few plain fields, cards of larger things, and values by a name of
 //! the designer's own or one another file gives.
 
+use engine::core::content::serial::TypeTag;
 use engine::core::content::{SchemaMark, locate};
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
@@ -8,14 +9,15 @@ use ui::egui::{self, Id, Rect, Ui};
 use ui::field::{self, FieldAct, FieldRoom, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
-use ui::list_row::{self, ListRow, RowAct};
+use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{chip, controls, face, glyph, theme, words};
 
 use super::standing::name_of_thing;
-use super::{FormChange, FormCx, Holding, KEPT_TIP, choices, error_line, value, values};
+use super::{FormChange, FormCx, Holding, KEPT_TIP, choices, error_line, several, value, values};
 use crate::body_names::{self, NameChoice, NameKind};
 use crate::keymap::EditorKey;
 use crate::schema::{self, SchemaKind, SchemaVariant};
+use crate::shown::{self, ShownList, ShownListRow};
 use crate::views::vfx;
 use crate::{condition, spans};
 
@@ -109,6 +111,17 @@ pub(super) fn items(
     if let SchemaKind::Enum(_) = schema::kind(cx.root, item) {
         return listed_words(ui, cx, item, held, path);
     }
+    if cx
+        .several
+        .as_ref()
+        .is_some_and(|several| several.matches_rows(path))
+    {
+        let mut changed = several::shared_rows(ui, cx, item, held, path, &mut |ui, cx, row, at| {
+            entry_fields(ui, cx, item, row, at)
+        });
+        changed |= several::add_row_to_all(ui, cx, item_of, held, path);
+        return changed;
+    }
     let look = ItemLook::of(cx.root, item);
     let ordered = !SchemaMark::Unordered.is_on(list_of);
     let noun = noun_at(path);
@@ -122,6 +135,8 @@ pub(super) fn items(
     }
     let count = held.len();
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
+    let mut told: Vec<ShownListRow> = Vec::new();
+    let probed = cx.is_page && shown::probed(ui.ctx());
     for (index, entry) in held.iter_mut().enumerate() {
         let entry_path = format!("{path}/{index}");
         let kept = cx.locks.iter().any(|lock| lock.keeps(path, entry));
@@ -133,7 +148,12 @@ pub(super) fn items(
             ordered: ordered && count > 1,
             kept,
         };
-        let (rect, did) = match look {
+        let EntryShown {
+            rect,
+            edit: did,
+            open,
+            marks,
+        } = match look {
             ItemLook::Card => entry_card(ui, cx, item, entry, &entry_path, &place, &mut changed),
             _ => entry_row(
                 ui,
@@ -147,24 +167,58 @@ pub(super) fn items(
         };
         cx.drawn(ui, &entry_path, rect);
         drawn.push((index, rect));
+        if probed {
+            told.push(ShownListRow {
+                pointer: entry_path,
+                said: said_of(cx, item, entry),
+                rect: rect.intersect(ui.clip_rect()),
+                open,
+                marked: list_row::marked(ui, id) == Some(index),
+                marks,
+            });
+        }
         edit = edit.or(did);
+        cx.say_takers(ui, &format!("{path}/{index}"));
     }
     if let Some((from, to)) = controls::dropped_row(ui, id, &drawn) {
         edit = Some(ListEdit::Move(from, to));
     }
     let addable = may_add(cx, item, held, path);
-    if list_row::adder(ui, addable, &schema::title(&noun))
-        .on_disabled_hover_text(format!("Every {noun} there is is listed"))
-        .clicked()
-    {
+    let adder = list_row::adder(ui, addable, &schema::title(&noun))
+        .on_disabled_hover_text(format!("Every {noun} there is is listed"));
+    if probed {
+        let heading = path.rsplit('/').find(|part| part.parse::<usize>().is_err());
+        shown::list(
+            ui.ctx(),
+            ShownList {
+                pointer: path.to_owned(),
+                heading: schema::title(several::without_shape(heading.unwrap_or_default())),
+                rows: told,
+                add: Some(adder.rect).filter(|rect| ui.clip_rect().intersects(*rect)),
+            },
+        );
+    }
+    if adder.clicked() {
         held.push(fresh_item(cx, item_of, held, path));
         list_row::mark(ui, id, Some(held.len() - 1));
+        let added = format!("{path}/{}", held.len() - 1);
+        cx.come_to(&added);
+        cx.row_added(added);
         changed = FormChange::at(path);
     }
     if let Some(edit) = edit {
+        let adds = matches!(edit, ListEdit::Copy(_) | ListEdit::Below(_));
         let at_hand = edit.make(held, |held| {
             addable.then(|| fresh_item(cx, item_of, held, path))
         });
+        match at_hand.filter(|_| adds) {
+            Some(index) => {
+                let added = format!("{path}/{index}");
+                cx.come_to(&added);
+                cx.row_added(added);
+            }
+            None => cx.rows_changed(),
+        }
         match at_hand {
             Some(index) => list_row::focus(ui, id, index),
             None => list_row::mark(ui, id, None),
@@ -172,6 +226,23 @@ pub(super) fn items(
         changed = FormChange::at(path);
     }
     changed
+}
+
+/// An entry of a list as it was drawn, and what was done to it.
+struct EntryShown {
+    rect: Rect,
+    edit: Option<ListEdit>,
+    /// Whether its card is open, for one drawn on a card.
+    open: Option<bool>,
+    marks: RowMarks,
+}
+
+/// What an entry of a list holds, in a sentence.
+fn said_of(cx: &FormCx, item: &Value, entry: &Value) -> String {
+    let kind = TypeTag::of_json(entry).map(|tag| schema::title(&tag));
+    let said = super::worded(cx, item, entry).unwrap_or_else(|| sentence(cx, item, entry));
+    let said = Some(said).filter(|said| !said.is_empty());
+    kind.into_iter().chain(said).collect::<Vec<_>>().join(" · ")
 }
 
 struct RowPlace {
@@ -336,7 +407,7 @@ fn entry_row(
     (path, entry_path): (&str, &str),
     place: &RowPlace,
     changed: &mut FormChange,
-) -> (Rect, Option<ListEdit>) {
+) -> EntryShown {
     let pinned: Vec<String> = cx
         .locks
         .iter()
@@ -372,7 +443,12 @@ fn entry_row(
         None if shown.keys => row_keys(ui, place.id, place.index, place.count),
         None => None,
     };
-    (shown.rect, allowed(edit, place))
+    EntryShown {
+        rect: shown.rect,
+        edit: allowed(edit, place),
+        open: None,
+        marks: shown.marks,
+    }
 }
 
 /// `edit`, unless the row may not go.
@@ -396,6 +472,7 @@ fn cells(
         *entry = Value::Object(Map::new());
     }
     let mut changed = FormChange::default();
+    let needed = schema::required(item);
     let widths = cell_widths(cx.root, item, ui.available_width());
     let Some(held) = entry.as_object_mut() else {
         return changed;
@@ -409,6 +486,11 @@ fn cells(
                 schema::blank_words(cx.root, field)
                     .map(str::to_owned)
                     .or_else(|| super::worded(cx, field, schema::usual(field)?))
+                    .or_else(|| {
+                        needed
+                            .contains(&name.as_str())
+                            .then(|| "Choose…".to_owned())
+                    })
                     .unwrap_or_default(),
             );
             let size = egui::vec2(width, controls::CONTROL_HEIGHT);
@@ -429,6 +511,10 @@ fn cells(
     });
     for (name, _) in schema::properties(item) {
         error_line(ui, cx, &format!("{path}/{}", locate::escape(name)));
+        if needed.contains(&name.as_str()) && held.get(name).is_none_or(Value::is_null) {
+            let said = format!("{}: needed, the game waits for it", schema::title(name));
+            field::refusal(ui, &said);
+        }
     }
     changed
 }
@@ -441,7 +527,7 @@ fn entry_card(
     path: &str,
     place: &RowPlace,
     changed: &mut FormChange,
-) -> (Rect, Option<ListEdit>) {
+) -> EntryShown {
     let variants = schema::tagged_variants(cx.root, item);
     let kind = schema::variant_of(&variants, entry);
     let title = kind.map_or_else(
@@ -453,6 +539,7 @@ fn entry_card(
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
     let mut edit = None;
+    let mut stand = RowMarks::default();
     let shown = FoldCard {
         id: place.id.with(place.index),
         title: &title,
@@ -466,7 +553,7 @@ fn entry_card(
     }
     .show(
         ui,
-        |ui| edit = marks(ui, place),
+        |ui| edit = marks(ui, place, &mut stand),
         |ui| {
             error_line(ui, cx, path);
             *changed |= entry_fields(ui, cx, item, entry, path);
@@ -484,7 +571,12 @@ fn entry_card(
         ui.memory_mut(|memory| memory.set_focus_lock_filter(head, filter));
         edit = edit.or_else(|| card_keys(ui, place));
     }
-    (shown.rect, allowed(edit, place))
+    EntryShown {
+        rect: shown.rect,
+        edit: allowed(edit, place),
+        open: Some(open),
+        marks: stand,
+    }
 }
 
 /// The fields of an entry of a list of larger things: which of several it is first, where it is one.
@@ -506,22 +598,25 @@ fn entry_fields(
     changed
 }
 
-fn marks(ui: &mut Ui, place: &RowPlace) -> Option<ListEdit> {
+fn marks(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEdit> {
     if place.kept {
         glyph::show(ui, glyph::Mark::Lock, 13.0, theme::FAINT).on_hover_text(KEPT_TIP);
         return None;
     }
     let mut edit = None;
-    if controls::remove(ui, &format!("Remove {}", place.name)).clicked() {
-        edit = Some(ListEdit::Remove(place.index));
+    if place.ordered {
+        stand.grip = Some(controls::drag_handle(ui, place.id, place.index).rect);
     }
     let said = format!("Copy {}", place.name);
     let copy = glyph::button(ui, glyph::Mark::Duplicate, 16.0, theme::FAINT, &said);
+    stand.copy = Some(copy.rect);
     if copy.on_hover_text(&said).clicked() {
         edit = Some(ListEdit::Copy(place.index));
     }
-    if place.ordered {
-        controls::drag_handle(ui, place.id, place.index);
+    let remove = controls::remove(ui, &format!("Remove {}", place.name));
+    stand.remove = Some(remove.rect);
+    if remove.clicked() {
+        edit = Some(ListEdit::Remove(place.index));
     }
     edit
 }
@@ -586,13 +681,13 @@ pub(super) fn sentence(cx: &FormCx, schema: &Value, value: &Value) -> String {
 const SENTENCE: usize = 90;
 
 /// What one entry of the list at `path` is called: *skill* of *skills*.
-fn noun_at(path: &str) -> String {
+pub(super) fn noun_at(path: &str) -> String {
     let named = path
         .rsplit('/')
         .find(|part| !part.is_empty() && part.parse::<usize>().is_err());
     named.map_or_else(
         || "entry".to_owned(),
-        |name| words::singular(&schema::title(name).to_lowercase()),
+        |name| words::singular(&schema::title(several::without_shape(name)).to_lowercase()),
     )
 }
 
@@ -647,6 +742,16 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
     }
     .unwrap_or_else(|| schema::template(cx.root, item_of, cx.nearby()));
     schema::name_newcomer(&mut fresh, held, &noun_at(path));
+    if cx.is_page
+        && let Some(fields) = fresh.as_object_mut()
+    {
+        // Which one it is, only its maker knows: the row waits for it.
+        for (name, field) in schema::properties(item) {
+            if schema::table_of(schema::non_null(cx.root, field)).is_some() {
+                fields.shift_remove(name);
+            }
+        }
+    }
     fresh
 }
 
@@ -888,7 +993,7 @@ pub(super) fn given(
         if changed.is_some() {
             super::put(held, &spec.name, entry);
         }
-        if shown.act == Some(FieldAct::TakeOff) {
+        if shown.beside.act == Some(FieldAct::TakeOff) {
             held.remove(&spec.name);
             changed = FormChange::at(&at);
         }

@@ -566,7 +566,11 @@ time under its tabs. Beside it stands a list of one kind of thing, reached throu
 (World, Creatures, Items, Abilities, Story, Look & sound, Game), where each thing goes by the name
 players read and the folders things lie in are their groups. `Ctrl P` searches everything: what
 things are called, every setting and field, every text a player reads, every row and step that names
-something, and what the window can do, each opened right where it stands. `F1` lists every key. Art comes in as glTF: drop a
+something, and what the window can do, each opened right where it stands. `F1` lists every key.
+Several things of one kind marked together are one page, whose edits reach every one of them in one
+undo step, a change like `+20%` working out each by its own number. What every thing of a kind starts
+from has a page of its own under *Game › Defaults*, which counts how many take each value. Whatever
+names another thing is picked from one list, whose first line makes a new one there and then. Art comes in as glTF: drop a
 `.glb` onto a model or a prop, and the editor keeps the cues and footprint that still fit the new rig,
 and watches the file for changes.
 

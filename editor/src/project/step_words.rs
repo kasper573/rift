@@ -9,10 +9,10 @@ use ui::words;
 use super::files::content_holding;
 use super::history::EditStep;
 use super::{Project, laid_path};
-use crate::lists::{LISTS, ListedThings};
-use crate::names::title_of_file;
+use crate::lists::{self, LISTS, ListedThings};
+use crate::moves::{PathMove, file_name};
+use crate::names::{in_words, title_of_file};
 use crate::schema;
-use crate::tabs::shown_path;
 
 /// What `step`, the last that stands in `project`, did: what the edit was called where nothing
 /// plainer can be told from its files.
@@ -23,6 +23,16 @@ pub(super) fn of(project: &Project, step: &EditStep) -> String {
 fn told(project: &Project, step: &EditStep) -> Option<String> {
     if !step.scenes.is_empty() {
         return None;
+    }
+    if let [PathMove { from, to }] = &step.moves[..]
+        && table_of(from).is_none()
+    {
+        let group = |path: &str| in_words(file_name(path));
+        return Some(if parent_of(from) == parent_of(to) {
+            format!("{} renamed to {}", group(from), group(to))
+        } else {
+            format!("{} moved to {}", group(from), group(parent_of(to)))
+        });
     }
     let mut made = Vec::new();
     let mut gone = Vec::new();
@@ -59,7 +69,7 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
         ([], many) => Some(format!("{} deleted", things(&paths(many)))),
         ([to], [(from, name)]) if table_of(from) == table_of(to) => {
             Some(if parent_of(from) != parent_of(to) {
-                format!("{name} moved to {}", folder_of(to))
+                format!("{name} moved to {}", group_of(project, to))
             } else if *name == now(to) {
                 format!("{} renamed to {}", title_of_file(from), title_of_file(to))
             } else {
@@ -67,9 +77,9 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
             })
         }
         (to, from) if to.len() == from.len() => {
-            let into = folder_of(to[0]);
+            let into = group_of(project, to[0]);
             let what = things(&paths(from));
-            Some(if to.iter().all(|path| folder_of(path) == into) {
+            Some(if to.iter().all(|path| group_of(project, path) == into) {
                 format!("{what} moved to {into}")
             } else {
                 format!("{what} moved")
@@ -224,9 +234,8 @@ fn paths<'a>(named: &[(&'a str, String)]) -> Vec<&'a str> {
     named.iter().map(|(path, _)| *path).collect()
 }
 
-fn folder_of(path: &str) -> String {
-    match parent_of(path) {
-        "" => "the top of the game".to_owned(),
-        folder => shown_path(folder).to_owned(),
-    }
+fn group_of(project: &Project, path: &str) -> String {
+    let list = table_of(path).and_then(lists::list_of_kind);
+    let named = |list| lists::group_name(&project.files.index(), list, parent_of(path));
+    list.map_or_else(|| title_of_file(parent_of(path)), named)
 }

@@ -9,12 +9,12 @@ use ui::draft::{Typed, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::input::InputField;
-use ui::{controls, face, theme};
+use ui::{controls, ends, face, theme};
 
-use super::{FormAction, FormChange, FormCx, as_type, choices, error_line, lists, object};
+use super::{FormAction, FormChange, FormCx, as_type, choices, error_line, lists, object, several};
 use crate::body_names::{self, NameKind};
 use crate::keymap::EditorKey;
-use crate::relative::number_typed;
+use crate::relative::{is_relative, number_typed};
 use crate::schema::{self, SchemaKind};
 use crate::{condition, day, picker, spans};
 
@@ -228,6 +228,49 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
     }
 }
 
+/// Whether `field` holds one number.
+pub(super) fn is_number(root: &Value, field: &Value) -> bool {
+    let schema = schema::non_null(root, field);
+    let times = SchemaMark::TimeOfDay.is_on(schema) || SchemaMark::DayTimes.is_on(schema);
+    !times
+        && plain_value(root, schema)
+        && matches!(
+            schema::kind(root, schema),
+            SchemaKind::Integer | SchemaKind::Number
+        )
+}
+
+/// How wide the box of `field` is while nothing is chosen in it: no wider than its choices, where
+/// they stand side by side.
+pub(super) fn unchosen_width(root: &Value, field: &Value) -> Option<f32> {
+    if !sides(root, field) {
+        return width_of(root, field);
+    }
+    let schema = schema::non_null(root, field);
+    let titles: Vec<String> = match schema::kind(root, schema) {
+        SchemaKind::Union(shapes) => shapes
+            .iter()
+            .map(|shape| schema::title(&shape.tag))
+            .collect(),
+        SchemaKind::Choice(shapes) => shapes.iter().map(|shape| schema::told_as(shape)).collect(),
+        _ => return width_of(root, field),
+    };
+    Some(side_by_side(titles.iter().map(String::as_str)))
+}
+
+/// Whether the choices of `field` stand side by side, with no box that could say anything else.
+pub(super) fn sides(root: &Value, field: &Value) -> bool {
+    let schema = schema::non_null(root, field);
+    match schema::kind(root, schema) {
+        SchemaKind::Boolean => true,
+        SchemaKind::Enum(words) => words.len() <= SIDE_BY_SIDE,
+        _ if one_control(schema) => false,
+        SchemaKind::Union(shapes) => shapes.len() <= SIDE_BY_SIDE,
+        SchemaKind::Choice(shapes) => shapes.len() <= SIDE_BY_SIDE,
+        _ => false,
+    }
+}
+
 /// The room beside a field: a condition is a tree of its own, and takes all of its row.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
@@ -249,7 +292,7 @@ const SIDE_BY_SIDE: usize = 3;
 /// The last name of the place `path` points to, as words.
 pub(super) fn name_at(path: &str) -> String {
     let last = path.rsplit('/').next().unwrap_or(path);
-    schema::title(last).to_lowercase()
+    schema::title(several::without_shape(last)).to_lowercase()
 }
 
 fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
@@ -371,6 +414,20 @@ pub(super) fn number(
         cx.state.accept(path);
         *value = Value::Null;
         return FormChange::at(path);
+    }
+    if cx.several.is_some() && is_relative(&typed) {
+        let worked = cx.work_on_each(path, &typed, (&schema::Bounds::of(schema), whole));
+        return match worked {
+            Ok(()) => {
+                cx.state.accept(path);
+                FormChange::at(path)
+            }
+            Err(reason) => {
+                cx.state.refuse(path, typed, reason);
+                ui.ctx().request_repaint();
+                FormChange::default()
+            }
+        };
     }
     match number_typed(&typed, before, whole) {
         Some(number) => match schema::Bounds::of(schema).refuse(number) {
@@ -720,14 +777,18 @@ fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormCha
         changed = FormChange::at(path);
     }
     ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if controls::button(ui, "Pick on the map").clicked() {
-                cx.actions.push(FormAction::PickPlace {
-                    path: path.to_owned(),
-                });
-            }
-            changed |= geometry(ui, cx, FieldGeometry::Pos, value, path);
-        });
+        ends::show(
+            ui,
+            cx,
+            |cx, ui| changed |= geometry(ui, cx, FieldGeometry::Pos, value, path),
+            |cx, ui| {
+                if cx.several.is_none() && controls::button(ui, "Pick on the map").clicked() {
+                    cx.actions.push(FormAction::PickPlace {
+                        path: path.to_owned(),
+                    });
+                }
+            },
+        );
     });
     changed
 }

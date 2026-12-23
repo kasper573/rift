@@ -73,13 +73,10 @@ impl PictureCheck {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, ItemDef::TABLE, key);
-    let Some(row) = super::read_shown::<ItemDef>(editor, ui, key) else {
+    let Some(row) = super::read_beside::<ItemDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
-    ui::panel::told_below(ui, editor, "item", |editor, ui| {
-        inspect(editor, ui, key, &row);
-    });
     let category = category_of(editor, &row);
     let wear = category
         .as_deref()
@@ -95,6 +92,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let page = Some(editor.views.item.view_mut(key).page)
         .filter(|page| pages.contains(page))
         .unwrap_or_default();
+    // The card is what the page is looked at for, so what is told of the item stands under it.
+    if page != ItemPage::Card {
+        panel::told_below(ui, editor, "item", |editor, ui| {
+            inspect(editor, ui, key, &row);
+        });
+    }
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
@@ -134,6 +137,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                         .show(ui, |ui| {
                             sheet::section(ui, "as the player sees it");
                             shown(editor, ui, key);
+                            ui.add_space(12.0);
+                            inspect(editor, ui, key, &row);
                         });
                 }
                 ItemPage::Look => {
@@ -163,7 +168,13 @@ fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
         files: &project.as_ref().expect("a project").files,
         thumbnails: &mut form.thumbnails,
     };
-    ui.horizontal_top(|ui| {
+    let beside = ui.available_width() >= ui::card::WIDTH + SLOT_ROOM;
+    let layout = if beside {
+        egui::Layout::left_to_right(egui::Align::Min)
+    } else {
+        egui::Layout::top_down(egui::Align::Min)
+    };
+    ui.with_layout(layout, |ui| {
         ui.vertical(|ui| {
             widget::shown_slot(
                 ui,
@@ -189,6 +200,9 @@ fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
         });
     });
 }
+
+/// What the item's slot takes beside its card, with the room between them.
+const SLOT_ROOM: f32 = 64.0;
 
 /// The item's look on the stage, as it lies when dropped.
 fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: Vec2) {

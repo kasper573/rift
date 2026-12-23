@@ -19,7 +19,6 @@ use super::stage::{self, StageToggle};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
-use crate::tabs::shown_path;
 use engine::systems::area::Pictured;
 
 pub struct ModelView {
@@ -35,7 +34,7 @@ pub struct ModelView {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, ModelDef::TABLE, key);
-    let Some(row) = super::read_shown::<ModelDef>(editor, ui, key) else {
+    let Some(row) = super::read_beside::<ModelDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
@@ -84,7 +83,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
 /// Sizes the hitbox of the model at `key`, merging with the size set just before it as one drag of
 /// a number field does.
 pub fn set_hitbox(editor: &mut Editor, key: &str, hitbox: Capsule) -> bool {
-    let edit = ContentEdit::new(format!("Size {}'s hitbox", shown_path(key))).merging();
+    let edit = ContentEdit::new(format!("Size {}'s hitbox", editor.name_of(key))).merging();
     editor.change(edit, key, |model: &mut ModelDef| {
         model.hitbox = hitbox;
         Ok(())

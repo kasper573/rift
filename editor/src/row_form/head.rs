@@ -4,15 +4,18 @@
 use std::sync::Arc;
 
 use engine::core::content::fields_file;
-use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
+use engine::systems::registry;
+use ui::egui::{self, Label, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, face, form, input, menu, theme, words};
+use ui::{chip, controls, ends, face, menu, theme, words};
 
 use super::usages;
 use crate::app::Editor;
 use crate::findings;
-use crate::forms::{self, LaidFields};
+use crate::forms::{FormCx, LaidFields};
 use crate::icons::{self, IconTone};
+use crate::picker::base::BaseSource;
+use crate::picker::{self, Chosen, PickedKey};
 use crate::project::{ContentEdit, FileBytes};
 use crate::shown::{self, ShownBasedOn};
 use crate::tabs::{EditorPage, shown_path};
@@ -27,6 +30,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         thing.path = key.to_owned();
         thing.kind = table.to_owned();
     });
+    if registry().default_of(key).is_some() {
+        head_of_default(editor, ui, table, key);
+        return;
+    }
     let name = editor.name_of(key);
     let page = EditorPage::for_row(table, key);
     let named = naming::is_on(editor, &page);
@@ -36,16 +43,18 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    menu_of(editor, ui, &page, key);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ends::show(
+                    ui,
+                    editor,
+                    |editor, ui| {
                         if named {
                             naming::boxes(editor, ui);
                         } else {
                             titled(editor, ui, &name, table, key);
                         }
-                    });
-                });
+                    },
+                    |editor, ui| menu_of(editor, ui, &page, key),
+                );
             });
             if named {
                 naming::beneath(editor, ui);
@@ -71,6 +80,35 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     shown::thing(ui.ctx(), |thing| {
         thing.name = name;
         thing.inherits = inherits;
+    });
+    ui.add_space(6.0);
+}
+
+/// The head of the page of what every thing of `table` starts from, the default file at `key`.
+fn head_of_default(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    let one = lists::list_of_kind(table).map_or(table, |list| list.one);
+    let project = editor.project.as_ref();
+    let things = project.map_or(0, |project| project.files.index().paths_of(table).count());
+    let title = words::capitalised(one);
+    ui.horizontal_top(|ui| {
+        picture(editor, ui, table, key);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(theme::strong(&title).size(24.0));
+                ui.label(face::TextRole::Band.widget_text("Default", theme::MUTED));
+            });
+            let use_it = if things == 1 { "uses it" } else { "use it" };
+            ui.label(face::small_faint(format!(
+                "what every {one} starts from · {} {use_it}",
+                words::thousands(things)
+            )));
+        });
+    });
+    shown::thing(ui.ctx(), |thing| {
+        thing.name = title;
+        thing.starts = Some(things);
     });
     ui.add_space(6.0);
 }
@@ -260,22 +298,41 @@ fn based_on(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             written = Some((label, reader.alone(key)));
         }
     }
-    let among = files
-        .paths()
-        .iter()
-        .filter(|path| path.as_str() != key && files.base_of(path).is_none())
-        .filter(|path| Some(*path) != base.as_ref())
-        .cloned()
-        .collect::<Vec<String>>();
-    egui::Popup::from_toggle_button_response(&chip)
-        .width(300.0)
+    let held = PickedKey::new(table, base.clone().unwrap_or_default());
+    let source = BaseSource { table, key };
+    let mut actions = Vec::new();
+    let id = ui.id().with("base");
+    // The press that asked would close it again as a press outside it.
+    if editor.form.base_asked && !ui.input(|input| input.pointer.any_click()) {
+        editor.form.base_asked = false;
+        match refused {
+            Some(refused) => editor.warn(refused),
+            None => egui::Popup::open_id(ui.ctx(), id),
+        }
+    }
+    let shown = egui::Popup::from_toggle_button_response(&chip)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(picker::WIDTH)
         .show(|ui| {
-            if let Some(picked) = pick_base(editor, ui, &among) {
-                let label = format!("Base {called} on {}", editor.name_of(&picked));
-                written = Some((label, reader.based_on(key, &picked)));
-                ui.close();
-            }
+            let Editor {
+                project,
+                form,
+                shapes,
+                ..
+            } = &mut *editor;
+            let project = project.as_ref()?;
+            let mut cx = FormCx::schemaless(project, shapes, form, &mut actions);
+            picker::choose(ui, &mut cx, &source, &held, "", id)
         });
+    match shown.and_then(|shown| shown.inner) {
+        Some(Chosen::Pick(picked)) if Some(&picked.key) != base.as_ref() => {
+            let label = format!("Base {called} on {}", editor.name_of(&picked.key));
+            written = Some((label, reader.based_on(key, &picked.key)));
+        }
+        Some(Chosen::New(action)) => super::act(editor, action, table, key),
+        _ => {}
+    }
     shown::thing(ui.ctx(), |thing| {
         thing.based_on = Some(ShownBasedOn {
             path: base.clone(),
@@ -295,49 +352,6 @@ fn based_on(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         )),
         None => {}
     }
-}
-
-fn pick_base(editor: &mut Editor, ui: &mut Ui, among: &[String]) -> Option<String> {
-    use ui::draft::{draft_of, set_draft};
-
-    let id = ui.id().with("base");
-    if menu::opened_afresh(ui, id) {
-        set_draft(ui, id, "");
-    }
-    let mut typed = draft_of(ui, id).unwrap_or_default();
-    let search = input::search(ui, &mut typed, "Find what to base it on", None);
-    if search.changed() {
-        set_draft(ui, id, &typed);
-    }
-    input::default_focus(ui, &search);
-    let needle = typed.trim().to_lowercase();
-    let mut found: Vec<(String, &String)> = among
-        .iter()
-        .map(|path| (editor.name_of(path), path))
-        .filter(|(name, path)| {
-            name.to_lowercase().contains(&needle) || path.to_lowercase().contains(&needle)
-        })
-        .collect();
-    found.sort();
-    if found.is_empty() {
-        form::hint(ui, "Nothing of that name can be a base");
-    }
-    let confirmed = ui.input(|i| crate::keymap::EditorKey::Confirm.pressed(i));
-    let mut picked = None;
-    egui::ScrollArea::vertical()
-        .max_height(320.0)
-        .show(ui, |ui| {
-            for (index, (name, path)) in found.iter().enumerate() {
-                let lit = index == 0 && !needle.is_empty();
-                if forms::add_line(ui, name, shown_path(path), false, lit) {
-                    picked = Some((*path).clone());
-                }
-            }
-        });
-    if picked.is_none() && confirmed {
-        picked = found.first().map(|(_, path)| (*path).clone());
-    }
-    picked
 }
 
 fn inherits(editor: &mut Editor, key: &str) -> Option<String> {

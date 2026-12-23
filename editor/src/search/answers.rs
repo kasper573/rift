@@ -335,7 +335,7 @@ impl Asked<'_> {
         }
         let called = words.iter().any(|word| named.holds(word).is_some());
         Some(match worst {
-            _ if name == whole => 1,
+            _ if name == whole || folded(name_of(path)) == *whole => 1,
             _ if name.starts_with(whole.as_str()) => 2,
             _ if !called => 6,
             tier => 3 + tier,
@@ -671,10 +671,7 @@ fn page_name(file: &str) -> Option<&'static str> {
 }
 
 fn kind_of_table(table: &str) -> Option<String> {
-    if rules::lists(table) {
-        return Some(rules::one(table));
-    }
-    lists::list_of_kind(table).map(|list| list.one.to_owned())
+    lists::list_of_kind(table).map(|_| lists::one_of_kind(table))
 }
 
 fn capital(word: &str) -> String {

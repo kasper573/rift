@@ -10,8 +10,10 @@ use ui::field::FieldState;
 use ui::words;
 
 use super::FormCx;
+use super::several::standing_of_several;
 use crate::names::title_of_file;
 use crate::project::Project;
+use crate::rules;
 use crate::schema::{self, SchemaKind};
 
 /// Which of a thing's files states each of its values.
@@ -72,6 +74,11 @@ impl LaidFields {
         )
     }
 
+    /// Which of the thing's files states the value at `pointer`.
+    pub(super) fn layer_of(&self, pointer: &str) -> Layer {
+        self.from.of(pointer)
+    }
+
     /// Whether the value at `pointer` is laid by itself: it stands in the thing or a group of it.
     fn lays(&self, pointer: &str) -> bool {
         let around = pointer.rsplit_once('/').map_or("", |(around, _)| around);
@@ -98,12 +105,38 @@ impl LaidFields {
 /// How a field's value stands, in the words the form says it in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
-    Set { off: bool },
+    Set {
+        off: bool,
+    },
     Needed,
     Empty,
-    Inherited { from: String, off: bool },
-    Changed { back: String },
-    TakenOff { gone: String },
+    Inherited {
+        from: String,
+        off: bool,
+    },
+    Changed {
+        back: String,
+    },
+    TakenOff {
+        gone: String,
+    },
+    /// Several things edited as one hold different ones, as `said` sums up.
+    Mixed {
+        said: String,
+    },
+    /// Only some of several things edited as one have it, and what those hold may be `mixed`.
+    HeldBySome {
+        said: String,
+        mixed: Option<String>,
+    },
+    /// A default file lacks it and must state it, though the starter's may have one.
+    Lacking {
+        offered: bool,
+    },
+    /// Only a thing of the kind can say it, not what all of them start from.
+    EachItsOwn {
+        said: String,
+    },
 }
 
 impl Standing {
@@ -115,6 +148,19 @@ impl Standing {
             Standing::Inherited { from, off } => FieldState::Inherited { from, off: *off },
             Standing::Changed { back } => FieldState::Changed { back },
             Standing::TakenOff { gone } => FieldState::TakenOff { gone },
+            Standing::Mixed { .. } => FieldState::Mixed { said: None },
+            Standing::HeldBySome { said, .. } => FieldState::HeldBySome { said },
+            Standing::Lacking { offered } => FieldState::Lacking { offered: *offered },
+            Standing::EachItsOwn { said } => FieldState::NotHere { said },
+        }
+    }
+
+    /// How the several things edited as one differ here, where they do.
+    pub fn mixed(&self) -> Option<&str> {
+        match self {
+            Standing::Mixed { said } => Some(said),
+            Standing::HeldBySome { mixed, .. } => mixed.as_deref(),
+            _ => None,
         }
     }
 
@@ -153,6 +199,21 @@ fn marked(root: &Value, schema: &Value, mark: SchemaMark) -> bool {
 }
 
 pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) -> Standing {
+    match (&cx.several, &cx.starts) {
+        (Some(several), _) => standing_of_several(cx, several, field, path),
+        (None, Some(starts)) => starts.standing(cx, field, value, path),
+        (None, None) => stands(cx, cx.laid.as_deref(), field, value, path),
+    }
+}
+
+/// How the value of `field` at `path` stands in the thing `laid` is of.
+pub(super) fn stands(
+    cx: &FormCx,
+    laid: Option<&LaidFields>,
+    field: FieldOf,
+    value: Option<&Value>,
+    path: &str,
+) -> Standing {
     let off = field.may_go(cx.root);
     let value = value.filter(|value| !says_nothing(cx.root, field, value));
     let missing = if off {
@@ -160,7 +221,7 @@ pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) 
     } else {
         Standing::Needed
     };
-    let Some(laid) = cx.laid.as_ref().filter(|laid| laid.lays(path)) else {
+    let Some(laid) = laid.filter(|laid| laid.lays(path)) else {
         return match value {
             Some(_) => Standing::Set { off },
             None => missing,
@@ -197,8 +258,13 @@ pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) 
     }
 }
 
+/// What lies under the value at `pointer` of the thing `laid` is of.
+pub(super) fn beneath_of<'l>(laid: &'l LaidFields, pointer: &str) -> Option<&'l Value> {
+    laid.beneath(pointer).map(|(value, _)| value)
+}
+
 /// Whether `value` names no file though the field is there to name one.
-fn says_nothing(root: &Value, field: FieldOf, value: &Value) -> bool {
+pub(super) fn says_nothing(root: &Value, field: FieldOf, value: &Value) -> bool {
     let names_a_file = || {
         let schema = schema::non_null(root, field.schema);
         SchemaMark::Table.is_on(schema) || SchemaMark::Asset.is_on(schema)
@@ -213,8 +279,8 @@ pub fn worded(cx: &FormCx, schema: &Value, value: &Value) -> Option<String> {
         Value::Number(number) => number.as_f64()?.to_string(),
         Value::Bool(true) => "yes".to_owned(),
         Value::Bool(false) => "no".to_owned(),
-        Value::String(text) if schema::table_of(schema).is_some() => {
-            name_of_thing(cx.project, text)
+        Value::String(text) if let Some(table) = schema::table_of(schema) => {
+            name_in(cx.project, table, text)
         }
         Value::String(text) if SchemaMark::Asset.is_on(schema) => title_of_file(text),
         Value::String(text) => match schema::kind(cx.root, schema) {
@@ -223,6 +289,16 @@ pub fn worded(cx: &FormCx, schema: &Value, value: &Value) -> Option<String> {
         },
         _ => return None,
     })
+}
+
+/// What the thing of `table` that references name `key` is called, a file by its path or a row of
+/// the rules by its word.
+pub fn name_in(project: &Project, table: &str, key: &str) -> String {
+    if rules::lists(table) {
+        rules::name_of(project, table, key)
+    } else {
+        name_of_thing(project, key)
+    }
 }
 
 /// What the thing at `path` is called: the name players read, or its file's.

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::files::{FileShape, RULES_FILE};
-use super::id::{ContentScope, nearest};
+use super::id::{ContentScope, nearest, with_content};
 use super::identity::{FileNames, Header, Heads, ID};
 use super::layers::LayerFile;
 use super::load::{
@@ -330,6 +330,50 @@ pub(super) fn rules_json(
         }
     }
     Ok(rules)
+}
+
+/// The rules in `folder` as [`rules_json`] keeps them, a row that doesn't read whole left as it is:
+/// nothing where they are no rules at all.
+pub(super) fn arranged_rules(
+    registry: &ContentRegistry,
+    folder: &dyn ContentFolder,
+    scope: &ContentScope,
+) -> Option<Map<String, Value>> {
+    let mut lists: Map<String, Value> =
+        serde_json::from_slice(&folder.read(RULES_FILE).ok()?).ok()?;
+    let mut rules = Map::new();
+    for loader in row_lists(registry) {
+        let Some(mut list) = lists.remove(loader.name()) else {
+            continue;
+        };
+        for row in list.as_array_mut().into_iter().flatten() {
+            if let Some(arranged) = arranged_row(registry, loader, row, scope) {
+                *row = arranged;
+            }
+        }
+        if list.as_array().is_none_or(|rows| !rows.is_empty()) {
+            rules.insert(loader.name().to_owned(), list);
+        }
+    }
+    rules.extend(lists);
+    Some(rules)
+}
+
+fn arranged_row(
+    registry: &ContentRegistry,
+    loader: &dyn TableLoader,
+    row: &Value,
+    scope: &ContentScope,
+) -> Option<Value> {
+    let Worded { word, own, id } = worded(loader, row).ok()?;
+    let own = Value::Object(own);
+    let parsed = parse_listed(loader, &word, &own, scope, &registry.list_kinds);
+    if parsed.gapped || !parsed.errors.is_empty() {
+        return None;
+    }
+    let (own, _) = with_content(scope.clone(), || loader.to_json(parsed.row?.as_ref()).ok());
+    let own = own?;
+    serde_json::to_value(Worded { word, own, id }).ok()
 }
 
 /// The shape of the whole file of rules: every list, each by its type.

@@ -4,7 +4,10 @@
 mod choices;
 mod holes;
 mod lists;
+mod several;
 mod standing;
+mod starts;
+mod takers;
 mod values;
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +17,8 @@ use std::sync::Arc;
 use engine::core::content::fixture::FixtureLock;
 use engine::core::content::serial::json_of;
 use engine::core::content::{
-    Content, ContentFile, LoadReport, SchemaMark, fields_file, locate, parent_of, with_content,
+    AssetKind, Content, ContentFile, LoadReport, SchemaMark, fields_file, locate, parent_of,
+    with_content,
 };
 use engine::core::script::{Expr, RunnerKind};
 use engine::core::stage::card::StagedCard;
@@ -23,16 +27,20 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use ui::egui::{self, Id, LayerId, Ui};
-use ui::field::{self, FieldAct, FieldRoom, FieldRow, FieldShown};
+use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
 use ui::{controls, face, form, input, menu, sheet, theme};
 
 pub use self::holes::{FieldHole, FormHoles, HoleRequest};
-pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_of_thing};
-use self::standing::{standing, worded};
+pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
+use self::standing::standing;
+pub(crate) use self::standing::worded;
+pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_in, name_of_thing};
+pub(crate) use self::starts::StartsFrom;
 pub use self::values::metres;
 pub(crate) use self::values::text_of;
-use crate::landing::PageLanding;
+use crate::landing::{PageLanding, PagePlace};
+use crate::picker::LastUsed;
 use crate::project::{Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
@@ -71,11 +79,19 @@ pub struct FormCx<'a> {
     pub locks: Vec<FixtureLock>,
     /// Which of its files states each value of the thing the form is of, when it is a whole one.
     pub laid: Option<Arc<LaidFields>>,
+    /// What several things edited as one hold, when the form is of more than one.
+    pub(crate) several: Option<Arc<SeveralThings>>,
+    /// What was done to them while the form was drawn.
+    pub(crate) edits: SeveralEdits,
+    /// What every thing of the kind starts from, when the form is of that.
+    pub(crate) starts: Option<Arc<StartsFrom>>,
     /// Whether the form is a page's own.
     is_page: bool,
     pub room: FieldRoom,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
+    /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
+    follows: Option<String>,
     /// What the field being drawn says while it is empty.
     empty: Option<String>,
     report: Option<&'a LoadReport>,
@@ -88,6 +104,28 @@ impl<'a> FormCx<'a> {
         if let Some(key) = &self.row_key {
             self.state.landing.drawn(ui, key, path, rect);
         }
+    }
+
+    /// Brings what was just put at `path` in sight, and marks it.
+    pub(crate) fn come_to(&mut self, path: &str) {
+        if let Some(key) = &self.row_key {
+            self.state.landing.at(PagePlace {
+                file: fields_file(key),
+                pointer: path.to_owned(),
+            });
+        }
+    }
+
+    /// Draws with `add` the rows of a list that is `from`'s and none of the thing's own.
+    pub(crate) fn following<R>(
+        &mut self,
+        from: Option<String>,
+        add: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let around = std::mem::replace(&mut self.follows, from);
+        let made = add(self);
+        self.follows = around;
+        made
     }
 
     /// A context for fields edited outside any schema, such as a tool's pickers.
@@ -126,9 +164,13 @@ impl<'a> FormCx<'a> {
             autofocus: false,
             locks: Vec::new(),
             laid: None,
+            several: None,
+            edits: SeveralEdits::default(),
+            starts: None,
             is_page: false,
             room: FieldRoom::Narrow,
             within: 0,
+            follows: None,
             empty: None,
             report: project.report.as_deref(),
             load_errors: HashMap::new(),
@@ -183,12 +225,17 @@ impl<'a> FormCx<'a> {
     /// and what it is for, beside and under each box while there is room.
     pub(crate) fn page_of(mut self, path: &str, width: f32) -> FormCx<'a> {
         self.laid = self.state.laid(self.project, path);
+        self.starts = self.state.starts(self.project, path);
         self.is_page = true;
-        self.room = if width >= PAGE_ROOM {
-            FieldRoom::Page
-        } else {
-            FieldRoom::Narrow
-        };
+        self.room = room_for(width);
+        self
+    }
+
+    /// Draws the form as the page of `several` things of one kind, `width` wide.
+    pub(crate) fn page_of_several(mut self, several: Arc<SeveralThings>, width: f32) -> FormCx<'a> {
+        self.several = Some(several);
+        self.is_page = true;
+        self.room = room_for(width);
         self
     }
 
@@ -212,6 +259,14 @@ impl<'a> FormCx<'a> {
 
     fn folds_at(&self, path: &str) -> String {
         format!("{}{path}", self.row_key.as_deref().unwrap_or_default())
+    }
+}
+
+fn room_for(width: f32) -> FieldRoom {
+    if width >= PAGE_ROOM {
+        FieldRoom::Page
+    } else {
+        FieldRoom::Narrow
     }
 }
 
@@ -250,7 +305,42 @@ pub struct FormState {
     pub headings: Vec<PageHeading>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
     pub landing: PageLanding,
-    laid: Option<(u64, String, Option<Arc<LaidFields>>)>,
+    /// The lists of the default file whose page is in front that the line told the reach of.
+    pub(crate) lists_told: HashSet<String>,
+    added: Option<takers::AddedRow>,
+    /// Whether the page in front is asked to open what its thing can be based on.
+    pub(crate) base_asked: bool,
+    /// The things used last in each kind's picker, the latest first.
+    pub(crate) last_used: LastUsed,
+    laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
+    starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
+    several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
+}
+
+/// What was worked out of the thing or the things `of` while the files stood as at `revision`.
+struct OfFiles<Of, Made> {
+    revision: u64,
+    of: Of,
+    made: Made,
+}
+
+impl<Of: PartialEq, Made: Clone> OfFiles<Of, Made> {
+    /// What `kept` has for `of` as the files stand, or what `make` makes, kept from here on.
+    fn at(kept: &mut Option<Self>, revision: u64, of: Of, make: impl FnOnce(&Of) -> Made) -> Made {
+        if let Some(kept) = kept
+            && kept.revision == revision
+            && kept.of == of
+        {
+            return kept.made.clone();
+        }
+        let made = make(&of);
+        *kept = Some(OfFiles {
+            revision,
+            of,
+            made: made.clone(),
+        });
+        made
+    }
 }
 
 /// A heading or a card of a page, where its legend leads.
@@ -265,6 +355,8 @@ impl FormState {
     pub fn drop_refused(&mut self) {
         self.errors.clear();
         self.typed.clear();
+        self.lists_told.clear();
+        self.added = None;
     }
 
     /// Forgets what was wrong with the form as a whole, once an edit went through: a box that holds
@@ -289,15 +381,30 @@ impl FormState {
     /// as they stand.
     pub(crate) fn laid(&mut self, project: &Project, path: &str) -> Option<Arc<LaidFields>> {
         let revision = project.files.revision();
-        if let Some((at, of, laid)) = &self.laid
-            && *at == revision
-            && of == path
-        {
-            return laid.clone();
-        }
-        let laid = LaidFields::of(project, path).map(Arc::new);
-        self.laid = Some((revision, path.to_owned(), laid.clone()));
-        laid
+        OfFiles::at(&mut self.laid, revision, path.to_owned(), |path| {
+            LaidFields::of(project, path).map(Arc::new)
+        })
+    }
+
+    /// What things start from the default file at `path`, where it is one, worked out as `laid` is.
+    pub(crate) fn starts(&mut self, project: &Project, path: &str) -> Option<Arc<StartsFrom>> {
+        let revision = project.files.revision();
+        OfFiles::at(&mut self.starts, revision, path.to_owned(), |path| {
+            StartsFrom::of(project, path).map(Arc::new)
+        })
+    }
+
+    /// What the things at `paths` hold together, worked out as `laid` is.
+    pub(crate) fn several(
+        &mut self,
+        project: &Project,
+        root: &Value,
+        paths: &[String],
+    ) -> Option<Arc<SeveralThings>> {
+        let revision = project.files.revision();
+        OfFiles::at(&mut self.several, revision, paths.to_vec(), |paths| {
+            SeveralThings::of(project, root, paths).map(Arc::new)
+        })
     }
 
     fn turn(&mut self, folds: &str, open: bool) {
@@ -319,9 +426,20 @@ pub enum FormAction {
     PickPlace {
         path: String,
     },
+    /// Makes a thing of `table` called `name` and names it at `path`.
     NewRow {
         table: String,
         path: String,
+        name: String,
+    },
+    /// Brings a file of `kind` from outside into the game and names it at `path`.
+    TakeFile {
+        kind: AssetKind,
+        path: String,
+    },
+    /// Makes a thing of the kind of the one the form is of, called `name`, and bases that on it.
+    NewBase {
+        name: String,
     },
     NewScriptModule,
     /// A script made for the object at the scene node `node` of the area being edited, and named in
@@ -427,6 +545,7 @@ pub(crate) fn object_without(
         let button = ui::list_row::adder(ui, true, "Add");
         egui::Popup::from_toggle_button_response(&button)
             .id(ui.id().with(path).with("add"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(ADDS_WIDTH)
             .show(|ui| picked = adds(ui, &absent, &[]));
         if let Some(Added::Part(index)) = picked {
@@ -494,6 +613,16 @@ pub(crate) fn fields(
             }
             let object = value.as_object_mut().expect("made an object above");
             *changed |= match holding {
+                Holding::List | Holding::Map | Holding::Given if stands.mixed().is_some() => {
+                    several::differing(ui, cx, *field, &stands, &at)
+                }
+                _ if matches!(
+                    stands,
+                    Standing::EachItsOwn { .. } | Standing::Lacking { .. }
+                ) && *holding != Holding::Row =>
+                {
+                    gone(ui, cx, *field, &stands, object, &at)
+                }
                 Holding::Row => row(ui, cx, *field, &stands, object, &at),
                 Holding::Choice => choice(ui, cx, *field, &stands, object, &at),
                 _ if matches!(stands, Standing::TakenOff { .. }) => {
@@ -552,26 +681,39 @@ impl Holding {
 
     /// Whether the thing hasn't the field, so it is offered by name until it does.
     fn waits(self, root: &Value, field: FieldOf, held: Option<&Value>, stands: &Standing) -> bool {
-        let part = match self {
-            Holding::Row => SchemaMark::Part.is_on(field.schema),
-            Holding::Choice | Holding::Part => field.may_go(root),
-            Holding::List | Holding::Map => !field.essential(root),
-            Holding::Given => false,
-        };
+        let part = self.is_part(root, field);
         let has = held.is_some_and(|held| match held {
             Value::Null => false,
             Value::Array(items) => !items.is_empty(),
             Value::Object(entries) if self == Holding::Map => !entries.is_empty(),
             _ => true,
         });
-        let told = matches!(stands, Standing::TakenOff { .. } | Standing::Changed { .. });
+        let told = matches!(
+            stands,
+            Standing::TakenOff { .. }
+                | Standing::Changed { .. }
+                | Standing::Lacking { .. }
+                | Standing::EachItsOwn { .. }
+        );
         part && !has && !told
+    }
+
+    /// Whether a thing either has the field or doesn't, rather than always having some value there.
+    fn is_part(self, root: &Value, field: FieldOf) -> bool {
+        match self {
+            Holding::Row => SchemaMark::Part.is_on(field.schema),
+            Holding::Choice | Holding::Part => field.may_go(root),
+            Holding::List | Holding::Map => !field.essential(root),
+            Holding::Given => false,
+        }
     }
 }
 
 fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> AbsentPart {
     let held = schema::non_null(cx.root, field.schema);
+    let start = SchemaMark::Start.on(field.schema);
     let fresh = match schema::kind(cx.root, held) {
+        _ if let Some(start) = start => start.clone(),
         SchemaKind::Array(items) if holding == Holding::List => {
             Value::Array(vec![lists::fresh_item(cx, items, &[], &path)])
         }
@@ -598,6 +740,7 @@ pub(crate) fn add_part(cx: &mut FormCx, absent: &AbsentPart, value: &mut Value) 
         cx.state.unfolded.insert(folds);
     }
     fields.insert(absent.name.clone(), absent.fresh.clone());
+    cx.come_to(&absent.path);
     FormChange::at(&absent.path)
 }
 
@@ -713,6 +856,9 @@ pub(crate) fn add_line(ui: &mut Ui, title: &str, about: &str, blocked: bool, lit
     response.clicked()
 }
 
+/// How wide the box of a number is on a page of several things, which says between what they lie.
+const MIXED_NUMBERS: f32 = 190.0;
+
 /// A field of one value on its row.
 fn row(
     ui: &mut Ui,
@@ -722,21 +868,27 @@ fn row(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
-    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let mut held = held_of(object, field, stands);
     let fixed = cx.locks.iter().any(|lock| lock.fixed(path).is_some());
     let label = schema::title(field.name);
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
+    let said = said_under(cx, field, stands, path);
+    let sides = values::sides(cx.root, field.schema);
     let shown = FieldRow {
         label: &label,
-        about: about(cx.root, field.schema),
-        state: if fixed {
-            field::FieldState::Set { off: false }
-        } else {
-            stands.state()
+        about: said.as_deref(),
+        state: match stands {
+            _ if fixed => field::FieldState::Set { off: false },
+            Standing::Mixed { said } if sides => field::FieldState::Mixed { said: Some(said) },
+            _ => stands.state(),
         },
-        refused: cx.wrong_at(path).map(str::to_owned).as_deref(),
-        width: values::width_of(cx.root, field.schema),
+        refused: refused_at(cx, stands, path).as_deref(),
+        width: match &cx.several {
+            Some(_) if values::is_number(cx.root, field.schema) => Some(MIXED_NUMBERS),
+            Some(_) if stands.mixed().is_some() => values::unchosen_width(cx.root, field.schema),
+            _ => values::width_of(cx.root, field.schema),
+        },
         room: values::room_of(cx, field.schema),
     }
     .show(ui, |ui| {
@@ -750,10 +902,55 @@ fn row(
     cx.empty = None;
     if changed.is_some() {
         put(object, field.name, held);
+        settled_whole(cx, stands, path);
     }
-    report(ui, cx, &label, stands, path, &shown);
-    changed |= settled(cx, field.name, object, path, shown.act);
+    let said = shown_value(ui, cx, field, stands, object);
+    report(ui, cx, (&label, stands, path), said, &shown);
+    changed |= settled(cx, field.name, object, path, shown.beside.act);
     changed
+}
+
+/// What the control of `field` begins with: nothing where several things hold it apart.
+fn held_of(object: &Map<String, Value>, field: FieldOf, stands: &Standing) -> Value {
+    let held = object.get(field.name).filter(|_| stands.mixed().is_none());
+    held.cloned().unwrap_or(Value::Null)
+}
+
+/// Tells that what several things held apart at `path` was set to one value for all.
+fn settled_whole(cx: &mut FormCx, stands: &Standing, path: &str) {
+    if stands.mixed().is_some() {
+        cx.set_whole(path);
+    }
+}
+
+/// What stands under the box of `field`: what it is for, and on a page of several things or of what
+/// a kind starts from, what an edit there does.
+fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Option<String> {
+    let about = about(cx.root, field.schema);
+    let more = match (&cx.starts, &cx.several) {
+        (Some(starts), _) => starts.used(path),
+        (None, Some(_)) if stands.mixed().is_some() && values::is_number(cx.root, field.schema) => {
+            Some("+20%, *1.2 or +5 changes each by its own number".to_owned())
+        }
+        _ => None,
+    };
+    match (more, about) {
+        (Some(more), Some(about)) => Some(format!("{more} · {about}")),
+        (Some(more), None) => Some(more),
+        (None, about) => about.map(str::to_owned),
+    }
+}
+
+/// Why the value at `path` can't stay as it is.
+fn refused_at(cx: &FormCx, stands: &Standing, path: &str) -> Option<String> {
+    let lacking = matches!(stands, Standing::Lacking { .. });
+    cx.wrong_at(path)
+        .filter(|_| !lacking || cx.state.typed.contains_key(path))
+        .map(str::to_owned)
+        .or_else(|| {
+            let starts = cx.starts.as_ref().filter(|_| lacking)?;
+            Some(starts.lacks(cx.project, path))
+        })
 }
 
 /// A field of one of several shapes: which, on a row, and that shape's own fields right under it.
@@ -765,16 +962,27 @@ fn choice(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
-    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let mut held = held_of(object, field, stands);
+    if matches!(stands, Standing::HeldBySome { .. }) {
+        cx.only_in_some(path);
+    }
     let label = schema::title(field.name);
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
+    let said = said_under(cx, field, stands, path);
     let shown = FieldRow {
         label: &label,
-        about: about(cx.root, field.schema),
-        state: stands.state(),
-        refused: cx.wrong_at(path).map(str::to_owned).as_deref(),
-        width: None,
+        about: said.as_deref(),
+        state: match stands {
+            Standing::Mixed { said } if values::sides(cx.root, field.schema) => {
+                field::FieldState::Mixed { said: Some(said) }
+            }
+            _ => stands.state(),
+        },
+        refused: refused_at(cx, stands, path).as_deref(),
+        width: stands
+            .mixed()
+            .and_then(|_| values::unchosen_width(cx.root, field.schema)),
         room: cx.room,
     }
     .show(ui, |ui| {
@@ -792,10 +1000,37 @@ fn choice(
     }
     if changed.is_some() {
         put(object, field.name, held);
+        settled_whole(cx, stands, path);
     }
-    report(ui, cx, &label, stands, path, &shown);
-    changed |= settled(cx, field.name, object, path, shown.act);
+    let said = shown_value(ui, cx, field, stands, object);
+    report(ui, cx, (&label, stands, path), said, &shown);
+    changed |= settled(cx, field.name, object, path, shown.beside.act);
     changed
+}
+
+/// What the box of `field` shows, for a probe.
+fn shown_value(
+    ui: &Ui,
+    cx: &FormCx,
+    field: FieldOf,
+    stands: &Standing,
+    object: &Map<String, Value>,
+) -> Option<String> {
+    if !shown::probed(ui.ctx()) {
+        return None;
+    }
+    if let Some(mixed) = stands.mixed() {
+        return Some(mixed.to_owned());
+    }
+    let Some(value) = object.get(field.name).filter(|value| !value.is_null()) else {
+        return Some(empty_words(cx, field, stands));
+    };
+    let shape = schema::non_null(cx.root, field.schema);
+    match (value.as_str(), schema::kind(cx.root, shape)) {
+        (Some(text), SchemaKind::Text) if schema::marker(shape).is_none() => Some(text.to_owned()),
+        _ => worded(cx, field.schema, value)
+            .or_else(|| Some(lists::sentence(cx, shape, value)).filter(|said| !said.is_empty())),
+    }
 }
 
 /// A part that is always there, under its heading.
@@ -841,13 +1076,13 @@ fn gone(
         label: &label,
         about: about(cx.root, field.schema),
         state: stands.state(),
-        refused: None,
+        refused: refused_at(cx, stands, path).as_deref(),
         width: None,
         room: cx.room,
     }
     .show(ui, |_| {});
-    report(ui, cx, &label, stands, path, &shown);
-    settled(cx, field.name, object, path, shown.act)
+    report(ui, cx, (&label, stands, path), None, &shown);
+    settled(cx, field.name, object, path, shown.beside.act)
 }
 
 /// A part or a list the thing has, on a card of its own that folds to a sentence.
@@ -866,12 +1101,21 @@ fn card(
     let folds = cx.folds_at(path);
     let open = !cx.state.folded.contains(&folds);
     let listed = matches!(holding, Holding::List | Holding::Map | Holding::Given);
-    let said = match stands {
-        Standing::Changed { .. } if listed => Some("Its own list"),
+    let used = cx.starts.as_ref().and_then(|starts| starts.used(path));
+    let said = match (stands, &used) {
+        (_, Some(used)) => Some(used.as_str()),
+        (Standing::HeldBySome { said, .. }, _) => Some(said.as_str()),
+        (Standing::Changed { .. }, _) if listed => Some("Its own list"),
         _ => None,
     };
+    if matches!(stands, Standing::HeldBySome { .. }) {
+        cx.only_in_some(path);
+    }
     let sentence = lists::sentence(cx, held_schema, &held);
-    let inherited = matches!(stands, Standing::Inherited { .. }) && listed;
+    let inherited = match stands {
+        Standing::Inherited { from, .. } if listed => Some(from.clone()),
+        _ => None,
+    };
     let refused = cx.wrong_at(path).map(str::to_owned);
     let mut changed = FormChange::default();
     let room = cx.room;
@@ -893,17 +1137,17 @@ fn card(
             if let Some(refused) = &refused {
                 field::refusal(ui, refused);
             }
-            if inherited {
+            if inherited.is_some() {
                 ui.multiply_opacity(field::INHERITED);
             }
             cx.within += 1;
-            changed = match holding {
+            changed = cx.following(inherited, |cx| match holding {
                 Holding::Given => {
                     lists::given(ui, cx, around, field.schema, object, &mut held, path)
                 }
                 Holding::Part => object_without(ui, cx, held_schema, &mut held, path, &[]),
                 _ => value(ui, cx, field.schema, &mut held, path),
-            };
+            });
             cx.within -= 1;
         },
     );
@@ -917,11 +1161,10 @@ fn card(
     }
     let shown = FieldShown {
         rect: shown.rect,
-        mark: shown.mark,
-        act: shown.act,
+        beside: shown.beside,
     };
-    report(ui, cx, &title, stands, path, &shown);
-    changed |= settled(cx, field.name, object, path, shown.act);
+    report(ui, cx, (&title, stands, path), Some(sentence), &shown);
+    changed |= settled(cx, field.name, object, path, shown.beside.act);
     changed
 }
 
@@ -952,6 +1195,18 @@ fn settled(
     };
     cx.state.accept(path);
     match act {
+        FieldAct::BackToInherited | FieldAct::TakeOffered
+            if let Some(starters) =
+                (cx.starts.as_ref()).and_then(|starts| starts.starters(path)) =>
+        {
+            object.insert(name.to_owned(), starters.clone());
+            FormChange::at(path)
+        }
+        FieldAct::TakeOffered => FormChange::default(),
+        FieldAct::AddToAll => {
+            cx.add_to_all(path);
+            FormChange::at(path)
+        }
         FieldAct::BackToInherited => {
             cx.actions.push(FormAction::BackToInherited {
                 pointer: path.to_owned(),
@@ -975,25 +1230,49 @@ fn heading(cx: &mut FormCx, title: &str, rect: egui::Rect) {
     }
 }
 
+/// Tells a probe of a field drawn on the page as something else than a row or a card, from `top`
+/// down.
+pub(crate) fn tell_field(
+    ui: &Ui,
+    cx: &mut FormCx,
+    told: (&str, &Standing, &str),
+    value: Option<String>,
+    top: egui::Pos2,
+    beside: Beside,
+) {
+    let rect = egui::Rect::from_min_size(top, HEADING);
+    report(ui, cx, told, value, &FieldShown { rect, beside });
+}
+
 fn report(
     ui: &Ui,
     cx: &mut FormCx,
-    label: &str,
-    stands: &Standing,
-    path: &str,
+    (label, stands, path): (&str, &Standing, &str),
+    value: Option<String>,
     shown: &FieldShown,
 ) {
     cx.drawn(ui, path, shown.rect);
     if cx.is_page && shown::probed(ui.ctx()) {
+        let in_sight = |mark: &egui::Rect| ui.clip_rect().intersects(*mark);
+        let followed = match (&cx.follows, stands) {
+            (Some(from), Standing::Set { off }) => Standing::Inherited {
+                from: from.clone(),
+                off: *off,
+            },
+            (_, stands) => stands.clone(),
+        };
         shown::field(
             ui.ctx(),
             ShownField {
                 pointer: path.to_owned(),
                 label: label.to_owned(),
                 rect: shown.rect.intersect(ui.clip_rect()),
-                stands: stands.clone(),
-                refused: cx.wrong_at(path).map(str::to_owned),
-                mark: shown.mark.filter(|mark| ui.clip_rect().intersects(*mark)),
+                stands: followed,
+                value,
+                uses: cx.starts.as_ref().and_then(|starts| starts.use_of(path)),
+                refused: refused_at(cx, stands, path),
+                mark: shown.beside.mark.filter(in_sight),
+                offer: shown.beside.offer.filter(in_sight),
             },
         );
     }
@@ -1032,6 +1311,12 @@ pub fn about<'s>(root: &'s Value, field: &'s Value) -> Option<&'s str> {
 
 /// What a field says while it holds nothing.
 fn empty_words(cx: &FormCx, field: FieldOf, stands: &Standing) -> String {
+    if let Some(mixed) = stands.mixed() {
+        return mixed.to_owned();
+    }
+    if matches!(stands, Standing::Lacking { .. }) {
+        return "needed".to_owned();
+    }
     if *stands == Standing::Needed {
         return "Choose".to_owned();
     }

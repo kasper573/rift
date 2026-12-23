@@ -82,17 +82,16 @@ pub fn mode(ui: &mut Ui, text: impl Into<RichText>, on: bool) -> Response {
     colored(ui, text, fill, ink)
 }
 
-/// A pill of what narrows something, and whether its cross was clicked to take it away.
-pub fn closable(ui: &mut Ui, text: &str) -> (Response, bool) {
+/// A pill of what narrows something: whether its cross was clicked to take it away.
+pub fn closable(ui: &mut Ui, text: &str) -> bool {
     let mut closed = false;
-    let response = controls::pill_with(ui, Pill::Rubric, |ui| {
+    controls::pill_with(ui, Pill::Rubric, |ui| {
         ui.label(text);
         if glyph::button(ui, Mark::Cross, 11.0, theme::MUTED, "Remove").clicked() {
             closed = true;
         }
-    })
-    .response;
-    (response.interact(Sense::click()), closed)
+    });
+    closed
 }
 
 /// A chip around controls of its own, such as a key to press and a cross that takes it away.

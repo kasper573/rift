@@ -772,13 +772,13 @@ fn tag_chip(ui: &mut Ui, block: BlockKind) -> egui::Response {
 
 fn entry(ui: &mut Ui, query: QueryKind) -> bool {
     let block = BlockKind::Query(query);
-    let response = ui
-        .horizontal(|ui| {
+    let response = controls::pressable(ui, |ui| {
+        ui.horizontal(|ui| {
             ui.label(RichText::new(block.title()).size(13.0).color(theme::TEXT));
             ui.label(theme::muted(type_word(block.yields())).size(11.5));
         })
-        .response
-        .interact(egui::Sense::click());
+    })
+    .response;
     if response.hovered() {
         paint::row_wash(ui.painter(), response.rect.expand2(egui::vec2(6.0, 1.0)));
     }

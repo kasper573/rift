@@ -6,7 +6,7 @@ use egui::{Id, KeyboardShortcut, Response, TextEdit, Ui};
 
 use crate::draft::{Typed, typed};
 use crate::keys::KeyCap;
-use crate::{controls, keys, theme};
+use crate::{controls, keys, menu, theme};
 
 /// The text field: a line, or `rows` of them, typed in the input box.
 pub struct InputField<'t> {
@@ -380,9 +380,11 @@ pub fn committed(ui: &Ui, response: &Response) -> bool {
     response.lost_focus() && !ui.input(|i| keys::pressed(i, keys::CANCEL))
 }
 
-/// Focus on `response` when nothing else has it, so a dialog opens typing.
+/// Focus on `response` as what holds it opens, whatever had it before, and while nothing else has
+/// it, so a dialog opens typing.
 pub fn default_focus(ui: &Ui, response: &Response) {
-    if ui.memory(|memory| memory.focused().is_none()) {
+    let opened = menu::opened_afresh(ui, response.id);
+    if opened || ui.memory(|memory| memory.focused().is_none()) {
         response.request_focus();
     }
 }

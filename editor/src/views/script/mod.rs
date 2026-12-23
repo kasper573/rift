@@ -30,6 +30,7 @@ use ui::words;
 
 use engine::core::content::ContentFile;
 use engine::core::script::ScriptDef;
+use engine::field;
 use graph::ScriptGraphAction;
 use ui::egui::emath::TSTransform;
 use ui::egui::{Pos2, Rect, Ui, vec2};
@@ -183,7 +184,7 @@ pub(crate) fn view_switch(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     let view = editor.views.script.view_mut(at);
     let mut switch = false;
     egui::Area::new(ui.id().with("view-switch"))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(ui.max_rect().right_top() + vec2(-10.0, 10.0))
         .pivot(egui::Align2::RIGHT_TOP)
         .show(ui.ctx(), |ui| {
@@ -290,6 +291,13 @@ pub(crate) fn canvas(
         )
     };
     header_chip(editor, ui, doc);
+    let sight = ui.max_rect();
+    for (step, rect) in &rects {
+        let path = format!("{}/{step}", field!(ScriptDef, nodes));
+        let shown = Some(to_global * *rect).filter(|rect| sight.intersects(*rect));
+        let landing = &mut editor.form.landing;
+        landing.selected(ui.ctx(), &at.key, &path, shown);
+    }
     editor.views.script.view_mut(&at).rects = rects;
     run::conversation_box(editor, ui, doc);
     actions.append(&mut taken);
@@ -336,7 +344,7 @@ pub(crate) fn header_chip(editor: &Editor, ui: &Ui, doc: &ScriptDoc) {
     let above_the_canvas = ui
         .ctx()
         .layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
+            egui::Order::Middle,
             ui.id().with("header-chip"),
         ))
         .with_clip_rect(ui.max_rect());

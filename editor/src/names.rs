@@ -5,10 +5,12 @@ use engine::core::content::table_of;
 use engine::systems::registry;
 
 use crate::app::Editor;
+use crate::lists::list_of_kind;
 use crate::project::Project;
 use crate::project::files::content_of;
 use crate::rows::shown_name;
 use crate::tabs::file_title;
+use ui::words;
 
 /// The names players read, by the path of the file that carries each, as the game last loaded:
 /// gathered again only once it has loaded anew.
@@ -77,15 +79,15 @@ impl Editor {
 
 /// A file's name as a title: a content file's in words, without the kind that ends it.
 pub fn title_of_file(path: &str) -> String {
+    if let Some(table) = registry().default_of(path) {
+        let one = list_of_kind(table).map_or(table, |list| list.one);
+        return words::capitalised(&format!("{one} default"));
+    }
     let title = file_title(path);
     let stem = table_of(path).and_then(|table| title.strip_suffix(table)?.strip_suffix('.'));
     stem.map_or_else(|| title.to_owned(), in_words)
 }
 
 pub(crate) fn in_words(name: &str) -> String {
-    let words = name.replace('_', " ");
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
+    words::capitalised(&name.replace('_', " "))
 }

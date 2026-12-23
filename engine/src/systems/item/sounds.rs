@@ -24,5 +24,6 @@ pub struct ItemSoundsDef {
 
 impl ContentFile for ItemSoundsDef {
     const TABLE: &'static str = "sounds";
+    const ONE: &'static str = "sound_set";
     const SHAPE: FileShape = FileShape::Row;
 }

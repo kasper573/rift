@@ -1,15 +1,16 @@
 use crate::widgets::Badge;
-use engine::core::content::FileSize;
-use engine::core::content::NOTE_EXTENSION;
+use engine::core::content::{FileSize, NOTE_EXTENSION, RULES_FILE};
 use ui::controls;
 use ui::egui;
-use ui::egui::{Align, Layout, Sense, Ui};
+use ui::egui::{Align, Layout, Ui};
 use ui::face;
 use ui::form;
 use ui::theme;
 
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::files::content_holding;
+use crate::schema;
 use crate::tabs::shown_path;
 use crate::widgets;
 
@@ -41,18 +42,18 @@ pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let mut open = None;
     for group in &groups {
         let row = content_holding(&group.file);
-        let name = row.map_or_else(|| group.file.clone(), str::to_owned);
-        let response = ui
-            .horizontal(|ui| {
+        let name = match row {
+            Some(row) => editor.name_of(row),
+            None if group.file == RULES_FILE => "The rules".to_owned(),
+            None => title_of_file(&group.file),
+        };
+        let response = controls::pressable(ui, |ui| {
+            ui.horizontal(|ui| {
                 let table = row.and_then(engine::core::content::table_of);
                 if group.field.is_empty() {
                     widgets::table_mark(ui, table.unwrap_or_default());
                 } else {
                     widgets::badge(ui, Badge::of_tag(&group.field, table));
-                }
-                if !group.field.is_empty() && group.field != name {
-                    ui.label(face::mono(&group.field).size(13.0));
-                    ui.label(theme::faint("·"));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if group.count > 1 {
@@ -63,15 +64,16 @@ pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str) {
                         );
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(face::mono(name).size(13.0).color(theme::CODE))
-                                .truncate(),
-                        );
+                        ui.label(face::body(name));
+                        if !group.field.is_empty() {
+                            let field = face::small_faint(schema::title(&group.field));
+                            ui.add(egui::Label::new(field).truncate());
+                        }
                     });
                 });
             })
-            .response
-            .interact(Sense::click());
+        })
+        .response;
         if response.clicked() {
             open = row.map(str::to_owned);
         }

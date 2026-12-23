@@ -12,13 +12,13 @@ use crate::app::Editor;
 use crate::findings;
 use crate::forms::{self, FormCx};
 use crate::keymap::EditorKey;
-use crate::lists::{self, ListedThings};
+use crate::lists;
 use crate::make;
 use crate::moves::fixed_place;
 use crate::project::{ContentEdit, Project};
 use crate::rows;
 use crate::shown::{self, ShownNaming};
-use crate::tabs::{EditorPage, page_in_front, shown_path};
+use crate::tabs::{EditorPage, page_in_front};
 
 /// The name being typed on the page in front.
 pub struct Naming {
@@ -51,7 +51,7 @@ pub fn begin_new(editor: &mut Editor, table: &str) {
     let needs = needs_of(project, table);
     drop_unmade(editor);
     if let Some(list) = lists::list_of_kind(table)
-        && list.holds != ListedThings::Pages
+        && !list.is_fixed()
     {
         lists::show_list(editor, list);
     }
@@ -74,7 +74,10 @@ pub fn begin(editor: &mut Editor, path: &str) {
     };
     let takes_name = registry().name_field(table).is_some();
     if let Some(reason) = fixed_place(path).filter(|_| !takes_name) {
-        editor.warn(format!("{} stays: {reason}", shown_path(path)));
+        {
+            let named = editor.name_of(path);
+            editor.warn(format!("{named} stays: {reason}"));
+        }
         return;
     }
     let shown = page_in_front(editor).and_then(|page| page.file());

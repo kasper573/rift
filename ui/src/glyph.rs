@@ -207,7 +207,8 @@ impl Mark {
             Mark::CaretRight => phosphor::CARET_RIGHT,
             Mark::Warning => phosphor::WARNING,
             Mark::Play => phosphor::PLAY,
-            Mark::Pause => phosphor::PAUSE,
+            // Its outline is two hollow bars, which read as missing letters at the size of text.
+            Mark::Pause => return Icon::fill(phosphor::PAUSE),
             Mark::Stop => phosphor::STOP,
             Mark::Skip => phosphor::SKIP_FORWARD,
             Mark::Dot => phosphor::DOT_OUTLINE,

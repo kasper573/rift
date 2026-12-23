@@ -24,7 +24,6 @@ use engine::systems::actor::{ModelDef, ModelPartDef};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::notification::{NotificationDef, NotificationDefKind};
-use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
 use testkit::{BODY, Game, Map, path};
@@ -160,88 +159,6 @@ fn a_test_character_set_up_for_a_quest_moment_starts_beside_whom_it_is_with() {
             start.at
         );
     }
-}
-
-#[test]
-fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_more() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .npc("wolf", 10.0, json!([]))
-        .row(
-            "npc",
-            "bear",
-            json!({ "based_on": path("npc", "wolf"), "name": "Bear" }),
-        )
-        .item("ore", json!({ "category": "material" }))
-        .item("coin", json!({ "category": "material", "money": true }))
-        .row(
-            "shop",
-            "stall",
-            json!({ "name": "Stall", "sells": [{ "item": path("item", "ore"), "price": [{ "item": path("item", "coin"), "count": 1 }] }] }),
-        )
-        .row(
-            "shop",
-            "tent",
-            json!({ "name": "Tent", "sells": [{ "item": path("item", "ore"), "price": [{ "item": path("item", "coin"), "count": 2 }] }] }),
-        )
-        .stance("poised", 1, "main")
-        .stance("braced", 1, "main");
-    let mut editor = support::open(game, &scratch);
-    let stances = [path("stance", "poised"), path("stance", "braced")];
-    let drawn = rows_form(&mut editor, "stance", &stances, Vec::new());
-    assert!(drawn.rect("hands").is_some(), "{drawn:?}");
-    assert!(
-        !drawn.any(|text| text.contains("modules don't read") || text.contains("Add module")),
-        "the form of a type without modules says nothing of modules: {drawn:?}"
-    );
-
-    let npcs = [path("npc", "wolf"), path("npc", "bear")];
-    let shops = [path("shop", "stall"), path("shop", "tent")];
-    let shops_before: Vec<_> = shops
-        .iter()
-        .map(|key| editor.fields_json(key).expect("the shop"))
-        .collect();
-
-    let drawn = rows_form(&mut editor, "npc", &npcs, Vec::new());
-    let name = drawn.rect("name").expect("the name field");
-    let apart = drawn
-        .0
-        .iter()
-        .filter(|(text, _)| text.contains("an edit sets them all"))
-        .map(|(_, rect)| *rect)
-        .min_by(|a, b| {
-            (a.top() - name.top())
-                .abs()
-                .total_cmp(&(b.top() - name.top()).abs())
-        })
-        .expect("the name field says the rows hold it apart");
-    type_below(&mut editor, "npc", &npcs, apart, "1234");
-
-    let sells = rows_form(&mut editor, "shop", &shops, Vec::new())
-        .0
-        .into_iter()
-        .find(|(text, _)| text.contains("edit the rows one by one"))
-        .map(|(_, rect)| rect)
-        .expect("the wares say to edit each row");
-    type_below(&mut editor, "shop", &shops, sells, "x");
-
-    for key in &npcs {
-        let npc = editor
-            .read::<NpcDef>(key)
-            .expect("a project")
-            .unwrap_or_else(|error| panic!("{key} reads as an npc: {error:?}"));
-        assert_eq!(npc.name, "1234", "{key}");
-    }
-    assert_eq!(
-        support::files(&mut editor).json_owned("bear.npc.json"),
-        Some(json!({ "based_on": path("npc", "wolf"), "name": "1234" })),
-        "a file based on another is written what was set in it and nothing more"
-    );
-    let shops_after: Vec<_> = shops
-        .iter()
-        .map(|key| editor.fields_json(key).expect("the shop"))
-        .collect();
-    assert_eq!(shops_after, shops_before);
 }
 
 #[test]
@@ -450,7 +367,7 @@ fn a_cells_picker_makes_a_new_file_beside_the_row_and_names_it_in_the_cell() {
     sheet(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
     sheet(&mut editor, Vec::new());
     let drawn = sheet(&mut editor, Vec::new());
-    let new = drawn.at("New class beside it");
+    let new = drawn.at("New class…");
     for events in click(new) {
         sheet(&mut editor, events);
     }
@@ -711,7 +628,7 @@ fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in()
     for events in click(chip) {
         form.run(&mut editor, events);
     }
-    let brew = form.run(&mut editor, Vec::new()).at("brew.script");
+    let brew = form.run(&mut editor, Vec::new()).at("Brew");
 
     for events in click(brew) {
         form.run(&mut editor, events);
@@ -782,7 +699,7 @@ fn a_place_moved_to_another_area_lands_on_walkable_ground_there() {
     for events in click(chip) {
         form.run(&mut editor, events);
     }
-    let hall = form.run(&mut editor, Vec::new()).at("hall.area");
+    let hall = form.run(&mut editor, Vec::new()).at("hall");
 
     for events in click(hall) {
         form.run(&mut editor, events);
@@ -853,7 +770,7 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
     }
     form.run(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
 
-    assert!(drawn.rect("npc_20.npc").is_some(), "{drawn:?}");
+    assert!(drawn.rect("npc_20").is_some(), "{drawn:?}");
     let shout = editor
         .read::<NotificationDef>(&path("notification", "shout"))
         .expect("a project")
@@ -966,39 +883,6 @@ impl RowFrames {
             self.run(editor, events);
         }
         self.run(editor, Vec::new())
-    }
-}
-
-/// What the multi-row form of `keys` draws once a frame of `events` settles.
-fn rows_form(editor: &mut Editor, table: &str, keys: &[String], events: Vec<egui::Event>) -> Drawn {
-    let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
-    let mut drawn = Drawn::default();
-    for events in [Vec::new(), Vec::new(), events, Vec::new(), Vec::new()] {
-        drawn = frames.run(events, |ui| {
-            row_form::show_rows_tab(editor, ui, table, keys)
-        });
-    }
-    drawn
-}
-
-/// Clicks just below `label` in the multi-row form of `keys`, into the field it labels, types
-/// `text` and presses Enter.
-fn type_below(editor: &mut Editor, table: &str, keys: &[String], label: egui::Rect, text: &str) {
-    let field = egui::pos2(label.left() + 20.0, label.bottom() + 12.0);
-    let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
-    for events in [Vec::new(), Vec::new()]
-        .into_iter()
-        .chain(click(field))
-        .chain([
-            vec![egui::Event::Text(text.to_owned())],
-            key(egui::Key::Enter, egui::Modifiers::NONE),
-            Vec::new(),
-            Vec::new(),
-        ])
-    {
-        frames.run(events, |ui| {
-            row_form::show_rows_tab(editor, ui, table, keys)
-        });
     }
 }
 

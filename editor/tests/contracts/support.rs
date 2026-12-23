@@ -319,6 +319,11 @@ impl Frames {
         }
     }
 
+    /// Where what has the keys stands.
+    pub fn focused(&self) -> Option<egui::Rect> {
+        ui::keys::focused(&self.ctx).map(|at| at.rect)
+    }
+
     /// Draws a frame of `events` with `show`, giving the texts it drew: while the forms it shows
     /// have their schemas made beside the frames, the frames after, until the editor shows them.
     pub fn run(&mut self, events: Vec<egui::Event>, mut show: impl FnMut(&mut egui::Ui)) -> Drawn {
@@ -527,6 +532,28 @@ impl Window {
         self.frame(editor, vec![egui::Event::PointerMoved(at)]);
         self.frame(editor, vec![press(true)]);
         self.frame(editor, vec![press(false)])
+    }
+
+    /// Where what has the keys stands.
+    pub fn focused(&self) -> Option<egui::Rect> {
+        self.0.focused()
+    }
+
+    /// Clicks at `at` with `held` down.
+    pub fn click_holding(&mut self, editor: &mut Editor, at: egui::Pos2, held: egui::Modifiers) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: held,
+        };
+        self.frame(editor, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let holding = egui::Event::ModifiersChanged(held);
+            self.frame(editor, vec![holding, press(pressed)]);
+        }
+        let let_go = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+        self.frame(editor, vec![let_go]);
     }
 }
 

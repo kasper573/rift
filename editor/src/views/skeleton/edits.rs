@@ -1,7 +1,6 @@
 use super::{layers, rigging};
 use crate::app::Editor;
 use crate::project::ContentEdit;
-use crate::tabs::shown_path;
 use engine::core::units::MetersPerSec;
 use engine::systems::actor::skeleton::{
     Clip, ClipCues, ClipPace, Cue, GroupName, Hand, JointName, Layer, SkeletonDef,
@@ -15,7 +14,7 @@ pub fn change(
     label: &str,
     change: impl FnOnce(&mut SkeletonDef) -> Result<(), String>,
 ) -> bool {
-    let edit = ContentEdit::new(format!("{label} in {}", shown_path(key)));
+    let edit = ContentEdit::new(format!("{label} in {}", editor.name_of(key)));
     editor.change(edit, key, change)
 }
 
@@ -42,7 +41,8 @@ pub fn set_cues(editor: &mut Editor, key: &str, clip: &Clip, mut cues: Vec<Cue>)
 
 /// Gives the clip `clip` the pace `pace`, merging with the pace set just before it as one drag does.
 pub fn set_pace(editor: &mut Editor, key: &str, clip: &Clip, pace: MetersPerSec) -> bool {
-    let edit = ContentEdit::new(format!("Pace {} in {}", clip.shown(), shown_path(key))).merging();
+    let edit =
+        ContentEdit::new(format!("Pace {} in {}", clip.shown(), editor.name_of(key))).merging();
     editor.change(edit, key, |skeleton: &mut SkeletonDef| {
         match skeleton.paces.iter_mut().find(|held| held.clip == *clip) {
             Some(held) => held.pace = pace,
@@ -61,8 +61,12 @@ pub fn set_pace(editor: &mut Editor, key: &str, clip: &Clip, pace: MetersPerSec)
 /// Changes the hand at `index` to `hand`, merging with the change made just before it as one drag
 /// does.
 pub fn set_hand(editor: &mut Editor, key: &str, index: usize, hand: Hand) -> bool {
-    let edit =
-        ContentEdit::new(format!("Change hand {} in {}", hand.name, shown_path(key))).merging();
+    let edit = ContentEdit::new(format!(
+        "Change hand {} in {}",
+        hand.name,
+        editor.name_of(key)
+    ))
+    .merging();
     editor.change(edit, key, |skeleton: &mut SkeletonDef| {
         let held = skeleton
             .hands

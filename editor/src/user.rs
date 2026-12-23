@@ -3,6 +3,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::picker::LastUsed;
 use engine::core::os::Profile;
 use engine::core::render::video::VideoPreferences;
 use engine::core::time::UnixMillis;
@@ -144,6 +145,9 @@ pub struct RememberedGame {
     /// Whether the area and blueprint boxes above a scene graph are folded to one line.
     #[serde(default)]
     pub boxes_folded: bool,
+    /// What was picked last for the boxes of each kind.
+    #[serde(default)]
+    pub last_used: LastUsed,
 }
 
 impl RememberedGame {
@@ -158,6 +162,7 @@ impl RememberedGame {
             hotbar: Hotbar::default(),
             scene_trees: BTreeMap::new(),
             boxes_folded: false,
+            last_used: LastUsed::default(),
         }
     }
 }

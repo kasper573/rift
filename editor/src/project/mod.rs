@@ -61,6 +61,7 @@ use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::apply_all;
 use crate::inbox::ChannelInbox;
+use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
 use crate::unused::UnusedContent;
 use crate::usages::ContentUsages;
@@ -78,6 +79,10 @@ pub struct ContentEdit {
     /// The label of the last step this edit joins, taking its own label, when that step is still
     /// the last one made.
     pub amends: Option<String>,
+    /// Where it takes what moves.
+    pub moves: Vec<PathMove>,
+    /// The files it writes from JSON, whose types have yet to say how they are written.
+    loose: BTreeSet<String>,
 }
 
 impl ContentEdit {
@@ -88,6 +93,8 @@ impl ContentEdit {
             scenes: Vec::new(),
             merge: false,
             amends: None,
+            moves: Vec::new(),
+            loose: BTreeSet::new(),
         }
     }
 
@@ -122,6 +129,7 @@ impl ContentEdit {
 
     pub fn write(&mut self, file: impl Into<String>, bytes: FileBytes) -> &mut ContentEdit {
         let file = file.into();
+        self.loose.remove(&file);
         self.changes.retain(|change| change.file != file);
         self.changes.push(FileChange {
             file,
@@ -130,12 +138,19 @@ impl ContentEdit {
         self
     }
 
+    /// Writes `file` with what `bytes` hold, laid out as the game writes it.
+    fn write_loose(&mut self, file: String, bytes: FileBytes) -> &mut ContentEdit {
+        self.write(file.clone(), bytes);
+        self.loose.insert(file);
+        self
+    }
+
     pub(crate) fn write_json(
         &mut self,
         file: impl Into<String>,
         value: &serde_json::Value,
     ) -> &mut ContentEdit {
-        self.write(file, json_bytes(value))
+        self.write_loose(file.into(), json_bytes(value))
     }
 
     pub fn update_json(
@@ -219,7 +234,7 @@ impl ContentEdit {
         };
         let own = systems::registry().own_fields(table, fields.clone());
         match project.reader().stating(path, &own) {
-            Some(bytes) => self.write(fields_file(path), FileBytes::from(bytes)),
+            Some(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
             None => self.write_json(fields_file(path), fields),
         }
     }
@@ -358,20 +373,59 @@ pub struct AreaCameraState {
     pub camera: crate::views::area::camera::OrbitCamera,
 }
 
+/// What going back over steps of the history did, or making them again.
 pub struct AppliedStep {
     pub viewpoint: EditViewpoint,
     pub label: String,
+    /// The things and other files the last of them changed.
+    pub touched: Vec<String>,
+    /// Where each of them took what moved, in the order they were gone over.
+    pub moves: Vec<Vec<PathMove>>,
 }
 
 impl AppliedStep {
     fn of(step: &EditStep) -> AppliedStep {
+        let scenes = step.scenes.iter().map(|scene| scene.bundle.clone());
+        let written = step.before.iter().map(|change| {
+            let thing = content_of(&change.file).map(|(_, path)| path);
+            thing.unwrap_or(&change.file).to_owned()
+        });
         AppliedStep {
             viewpoint: EditViewpoint {
                 selection: step.selection.clone(),
                 camera: step.camera.clone(),
             },
             label: step.words.clone(),
+            touched: scenes.chain(written).collect(),
+            moves: Vec::new(),
         }
+    }
+
+    fn undone(step: &EditStep) -> AppliedStep {
+        let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
+        AppliedStep {
+            moves: vec![step.moves.iter().rev().map(back).collect()],
+            ..AppliedStep::of(step)
+        }
+    }
+
+    fn redone(step: &EditStep) -> AppliedStep {
+        let mut applied = AppliedStep::of(step);
+        for key in &mut applied.viewpoint.selection.keys {
+            if let Some(to) = step.moves.iter().find_map(|step| step.moved(key)) {
+                *key = to;
+            }
+        }
+        applied.moves.push(step.moves.clone());
+        applied
+    }
+
+    /// This after `earlier`, gone over just before it.
+    fn after(mut self, earlier: Option<AppliedStep>) -> AppliedStep {
+        if let Some(earlier) = earlier {
+            self.moves.splice(0..0, earlier.moves);
+        }
+        self
     }
 }
 
@@ -925,7 +979,11 @@ impl Project {
             scenes,
             merge,
             amends,
+            moves,
+            loose,
         } = edit;
+        let mut changes = changes;
+        self.lay_out(&mut changes, &loose);
         let mut changes: Vec<FileChange> = changes
             .into_iter()
             .filter(
@@ -995,6 +1053,7 @@ impl Project {
             label,
             merge,
             amends,
+            moves,
             from: self.files.revision(),
             next_reader: self.reader_of(&next),
             next,
@@ -1003,6 +1062,22 @@ impl Project {
             touched,
             known,
         }))
+    }
+
+    /// Has each file of `loose` in `changes` written as the game writes it.
+    fn lay_out(&self, changes: &mut [FileChange], loose: &BTreeSet<String>) {
+        if loose.is_empty() {
+            return;
+        }
+        let reader = self.reader_of(&self.files.with(changes));
+        for change in changes
+            .iter_mut()
+            .filter(|change| loose.contains(&change.file))
+        {
+            if let Some(bytes) = reader.as_written(&change.file) {
+                change.bytes = Some(FileBytes::from(bytes));
+            }
+        }
     }
 
     /// Gives each content file `changes` makes an identity of its own where the one it has is
@@ -1065,6 +1140,8 @@ impl Project {
                 scenes: checked.scenes,
                 merge: checked.merge,
                 amends: checked.amends,
+                moves: checked.moves,
+                loose: BTreeSet::new(),
             };
             return match self.prepare(edit)? {
                 Some(prepared) => self.commit(prepared.check(), viewpoint),
@@ -1078,6 +1155,7 @@ impl Project {
             label,
             merge,
             amends,
+            moves,
             next,
             changes,
             scenes,
@@ -1153,6 +1231,7 @@ impl Project {
                 before,
                 after: changes.into_iter().map(FileAfter::of).collect(),
                 scenes: scene_steps,
+                moves,
                 selection: viewpoint.selection,
                 camera: viewpoint.camera,
                 at: SystemTime::now(),
@@ -1170,7 +1249,7 @@ impl Project {
     /// or its place not what they were, is let go of, and those before it with it.
     pub fn undo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.undo_step()?.clone();
-        let applied = AppliedStep::of(&step);
+        let applied = AppliedStep::undone(&step);
         for after in &mut step.after {
             if let HeldAfter::Hash(_) = after.held {
                 after.held = HeldAfter::Bytes(self.files.get(&after.file));
@@ -1190,7 +1269,7 @@ impl Project {
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
-        let applied = AppliedStep::of(&step);
+        let applied = AppliedStep::redone(&step);
         let changes: Vec<FileChange> = step
             .after
             .iter()
@@ -1219,13 +1298,13 @@ impl Project {
             let Some(applied) = self.undo() else {
                 break;
             };
-            last = Some(applied);
+            last = Some(applied.after(last));
         }
         while self.history.applied() < index {
             let Some(applied) = self.redo() else {
                 break;
             };
-            last = Some(applied);
+            last = Some(applied.after(last));
         }
         last
     }
@@ -1856,6 +1935,7 @@ pub struct PreparedEdit {
     label: String,
     merge: bool,
     amends: Option<String>,
+    moves: Vec<PathMove>,
     /// The revision of the files it was worked out against.
     from: u64,
     next: ProjectFiles,
@@ -1879,6 +1959,7 @@ pub struct CheckedEdit {
     label: String,
     merge: bool,
     amends: Option<String>,
+    moves: Vec<PathMove>,
     from: u64,
     next: ProjectFiles,
     changes: Vec<FileChange>,
@@ -1924,6 +2005,7 @@ impl PreparedEdit {
             label: self.label,
             merge: self.merge,
             amends: self.amends,
+            moves: self.moves,
             from: self.from,
             checked: None,
             next: self.next,
@@ -1960,6 +2042,7 @@ impl PreparedEdit {
             label: self.label,
             merge: self.merge,
             amends: self.amends,
+            moves: self.moves,
             from: self.from,
             checked: Some(Checked {
                 revision: self.next.revision(),
@@ -2197,7 +2280,8 @@ fn load_for(
 ) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
-    systems::load_making(folder, "the folder did not load", purpose, earlier)
+    let spare = crate::templates::starters_default;
+    systems::load_making(folder, "the folder did not load", purpose, earlier, spare)
         .map(|content| (content, started.elapsed()))
 }
 

@@ -7,14 +7,15 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorBasedOn, EditorCard, EditorCatalogue, EditorDrawing, EditorField, EditorFieldState,
-    EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine,
-    EditorLineButton, EditorLinePlace, EditorListShown, EditorMarkedPlace, EditorMenu,
-    EditorMenuRow, EditorNaming, EditorPlace, EditorPlay, EditorProblem, EditorRegion,
+    EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDrawing, EditorField,
+    EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion, EditorHotbarSlot,
+    EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace,
+    EditorListChip, EditorListShown, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming,
+    EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorProblem, EditorRegion,
     EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
-    EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTab, EditorThing, EditorTopBar, EditorTree,
-    EditorTreeRow, EditorTrees,
+    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
+    EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
+    EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{

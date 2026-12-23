@@ -51,12 +51,13 @@ impl Default for WieldView {
 
 /// Puts the held item at `key` in the stance at `stance`, held by `grip`.
 pub fn set_wield(editor: &mut Editor, key: &str, stance: &str, grip: Grip) -> bool {
+    let named = editor.name_of(key);
     set_wield_as(
         editor,
         key,
         stance,
         grip,
-        ContentEdit::new(format!("Wield {}", shown_path(key))),
+        ContentEdit::new(format!("Wield {named}")),
     )
 }
 
@@ -165,9 +166,9 @@ fn fields(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: 
     );
     if picked != stance_path || edited != grip {
         let label = if picked != stance_path {
-            format!("Put {} in {}", shown_path(key), shown_path(&picked))
+            format!("Put {} in {}", editor.name_of(key), editor.name_of(&picked))
         } else {
-            format!("Grip {}", shown_path(key))
+            format!("Grip {}", editor.name_of(key))
         };
         set_wield_as(
             editor,

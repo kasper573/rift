@@ -2,9 +2,13 @@
 //! clips to, the hairline between panels and the resizable column of a sidebar.
 
 use std::hash::Hash;
+use std::ops::RangeInclusive;
 
-use egui::{Align, Id, Layout, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{
+    Align, CursorIcon, Id, Layout, Pos2, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
 
+use crate::controls;
 use crate::face;
 use crate::face::TextRole;
 use crate::glyph::Mark;
@@ -232,20 +236,68 @@ pub enum Side {
     Right,
 }
 
+/// A panel along the `side` of the room left whose inner edge the pointer pulls, `size` deep until
+/// it is pulled and always within `range`. The edge is no stop for the keys, which can't pull it.
+pub fn resizable<R>(
+    ui: &mut Ui,
+    id: Id,
+    side: Edge,
+    size: f32,
+    range: RangeInclusive<f32>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let room = ui.available_rect_before_wrap();
+    let pulled: Option<f32> = ui.data(|data| data.get_temp(id));
+    let within = |size: f32| size.min(*range.end()).max(*range.start());
+    let size = within(pulled.unwrap_or(size));
+    let panel = match side {
+        Edge::Top => egui::Panel::top(id),
+        Edge::Bottom => egui::Panel::bottom(id),
+        Edge::Left => egui::Panel::left(id),
+        Edge::Right => egui::Panel::right(id),
+    };
+    let shown = panel
+        .exact_size(size)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, add);
+    let rect = shown.response.rect;
+    let (edge, cursor) = match side {
+        Edge::Top => (rect.with_min_y(rect.bottom()), CursorIcon::ResizeVertical),
+        Edge::Bottom => (rect.with_max_y(rect.top()), CursorIcon::ResizeVertical),
+        Edge::Left => (rect.with_min_x(rect.right()), CursorIcon::ResizeHorizontal),
+        Edge::Right => (rect.with_max_x(rect.left()), CursorIcon::ResizeHorizontal),
+    };
+    let reach = ui.style().interaction.resize_grab_radius_side;
+    let grip = ui.interact(edge.expand(reach), id.with("edge"), Sense::DRAG);
+    if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+        let size = within(match side {
+            Edge::Top => at.y - room.top(),
+            Edge::Bottom => room.bottom() - at.y,
+            Edge::Left => at.x - room.left(),
+            Edge::Right => room.right() - at.x,
+        });
+        ui.data_mut(|data| data.insert_temp(id, size));
+        ui.ctx().request_repaint();
+    }
+    if grip.hovered() || grip.dragged() {
+        let stroke = ui.visuals().widgets.hovered.fg_stroke;
+        ui.painter()
+            .line_segment([edge.left_top(), edge.right_bottom()], stroke);
+    }
+    grip.on_hover_and_drag_cursor(cursor);
+    shown
+}
+
 /// A resizable column on one `side` of its window, its inner edge drawn.
 pub fn column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, side: Side, add: impl FnOnce(&mut Ui)) {
     let id = egui::Id::new(("column", id));
-    let (panel, divider) = match side {
-        Side::Left => (egui::Panel::left(id), Edge::Right),
-        Side::Right => (egui::Panel::right(id), Edge::Left),
+    let (edge, divider) = match side {
+        Side::Left => (Edge::Left, Edge::Right),
+        Side::Right => (Edge::Right, Edge::Left),
     };
-    let column = panel
-        .resizable(true)
-        .default_size(360.0)
-        .size_range(260.0..=720.0)
-        .show_separator_line(false)
-        .frame(egui::Frame::new())
-        .show(ui, |ui| rest(ui, add));
+    let column = resizable(ui, id, edge, 360.0, 260.0..=720.0, |ui| rest(ui, add));
     divide(ui, column.response.rect, divider);
     // What stands beside a column may want more room than is left, and would draw over it.
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
@@ -256,13 +308,14 @@ pub fn column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, side: Side, add: imp
 pub fn page_column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
     let room = ui.available_width();
     let widest = (room - LEAST_BESIDE).max(LEAST_PAGE);
-    let column = egui::Panel::left(egui::Id::new(("column", id)))
-        .resizable(true)
-        .default_size((room * PAGE_SHARE).clamp(LEAST_PAGE, widest))
-        .size_range(LEAST_PAGE..=widest)
-        .show_separator_line(false)
-        .frame(egui::Frame::new())
-        .show(ui, |ui| rest(ui, add));
+    let column = resizable(
+        ui,
+        egui::Id::new(("column", id)),
+        Edge::Left,
+        room * PAGE_SHARE,
+        LEAST_PAGE..=widest,
+        |ui| rest(ui, add),
+    );
     divide(ui, column.response.rect, Edge::Right);
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
 }
@@ -275,24 +328,36 @@ const LEAST_BESIDE: f32 = 280.0;
 /// works on `state`.
 pub fn told_below<S>(ui: &mut Ui, state: &mut S, id: &str, body: impl FnOnce(&mut S, &mut Ui)) {
     let room = ui.available_height();
-    let band = egui::Panel::bottom(egui::Id::new(("told below", id)))
-        .resizable(true)
-        .default_size(room * 0.4)
-        .size_range(60.0..=(room * 0.7).max(60.0))
-        .show_separator_line(false)
-        .frame(egui::Frame::new())
-        .show(ui, |ui| rest(ui, |ui| scrolled(ui, |ui| body(state, ui))));
+    let band = resizable(
+        ui,
+        egui::Id::new(("told below", id)),
+        Edge::Bottom,
+        room * 0.4,
+        60.0..=(room * 0.7).max(60.0),
+        |ui| rest(ui, |ui| scrolled(ui, |ui| body(state, ui))),
+    );
     divide(ui, band.response.rect, Edge::Top);
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
 }
 
 /// What a column holds, scrolling when it outgrows it.
 pub fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    scrolled_to_edges(ui, |ui| {
+        egui::Frame::new().inner_margin(PADDING).show(ui, add);
+    });
+}
+
+/// What fills the room there is to its edges, scrolling when it outgrows it. What it holds is as
+/// wide with the bar as without: a picture that is taller the wider it is would else outgrow the
+/// room only while the bar is away, and come and go with it for ever.
+pub fn scrolled_to_edges(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let room = ui.available_width() - ui.spacing().scroll.allocated_width();
     egui::ScrollArea::vertical()
         .id_salt("column")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Frame::new().inner_margin(PADDING).show(ui, add);
+            ui.set_max_width(room);
+            add(ui);
         });
 }
 
@@ -397,8 +462,8 @@ fn heading(
     subtitle: &str,
     trailing: impl FnOnce(&mut Ui),
 ) -> Response {
-    let response = ui
-        .horizontal(|ui| {
+    controls::pressable(ui, |ui| {
+        ui.horizontal(|ui| {
             ui.set_min_height(ui.spacing().interact_size.y);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 trailing(ui);
@@ -408,8 +473,8 @@ fn heading(
                 ui.with_layout(Layout::left_to_right(Align::Center), title);
             });
         })
-        .response;
-    response.interact(Sense::click())
+    })
+    .response
 }
 
 /// A view's right panel: the inspector of what is selected inside it. A resizable column on the

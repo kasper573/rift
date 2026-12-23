@@ -4,7 +4,7 @@ use testkit::path;
 use crate::support::{self, Window};
 
 #[test]
-fn the_line_shows_the_newest_message_counts_those_waiting_and_takes_no_room_without_one() {
+fn the_line_shows_the_newest_message_counts_those_waiting_and_moves_nothing_as_it_comes_and_goes() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game().npc("orc", 10.0, json!([]));
     let mut editor = support::open(game, &scratch);
@@ -18,7 +18,7 @@ fn the_line_shows_the_newest_message_counts_those_waiting_and_takes_no_room_with
     let told = window.frame(&mut editor, Vec::new());
     assert!(told.any(|text| text == "Looked round"));
     assert!(told.any(|text| text == "· 1 more"));
-    assert!(rail_at(&told) > quiet, "the line takes its room");
+    assert_eq!(rail_at(&told), quiet, "nothing under it moves");
 
     editor.warn("That won't do");
     let told = window.frame(&mut editor, Vec::new());
@@ -40,5 +40,5 @@ fn the_line_shows_the_newest_message_counts_those_waiting_and_takes_no_room_with
 
     editor.close_message();
     let closed = window.frame(&mut editor, Vec::new());
-    assert_eq!(rail_at(&closed), quiet, "and gives it back");
+    assert_eq!(rail_at(&closed), quiet, "nor as it goes");
 }

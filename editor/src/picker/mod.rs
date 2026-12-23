@@ -1,33 +1,41 @@
-//! The picker field: how every content relation is assigned. A field holds one [`PickedKey`] and
-//! draws it as a chip; clicking the chip opens a popover that lists what a [`PickSource`] offers,
-//! filtered by free text and by the source's category chips, and dropping something dragged
-//! from a browser onto the chip assigns it when the source accepts it.
+//! The picker: how every reference is given what it names. A box holds one [`PickedKey`] and draws
+//! it as a chip; pressing the chip opens the list of what a [`PickSource`] offers: first what makes
+//! a new one, then the ones used last, then all of them by group, and at the end what doesn't fit,
+//! with why. Typing narrows it. What is dragged from a list onto the chip is taken as well, where
+//! it fits.
 
 pub mod assets;
+pub(crate) mod base;
 pub mod rows;
 
 pub use self::assets::AssetSource;
 pub use self::rows::RowSource;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 use ui::chip;
 use ui::controls;
 use ui::drag;
 use ui::egui;
-use ui::face;
+use ui::face::{self, TextRole};
+use ui::ink;
 use ui::menu;
 use ui::theme;
+use ui::words;
 
-use engine::core::content::AssetKind;
-use engine::core::content::{ContentFile, ContentId, table_of};
+use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of, table_of};
 use engine::systems::area::prop::PropDef;
-use ui::egui::{Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use ui::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
-use crate::forms::{FormAction, FormCx};
+use crate::forms::{FormAction, FormCx, plain_pointer};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
+use crate::lists;
 use crate::schema;
+use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::tabs::shown_path;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::input;
@@ -53,6 +61,26 @@ impl PickedKey {
     }
 }
 
+/// The things picked last for the boxes of each kind, the latest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LastUsed(BTreeMap<String, Vec<String>>);
+
+impl LastUsed {
+    const KEPT: usize = 5;
+
+    fn of(&self, kind: &str) -> &[String] {
+        self.0.get(kind).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn used(&mut self, kind: &str, key: &str) {
+        let used = self.0.entry(kind.to_owned()).or_default();
+        used.retain(|known| known != key);
+        used.insert(0, key.to_owned());
+        used.truncate(LastUsed::KEPT);
+    }
+}
+
 /// Something carried out of a browser by the pointer; a picker field takes it when its source
 /// accepts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +98,7 @@ impl Dragged {
     }
 }
 
-/// A chip in the popover that narrows the list to one category.
+/// A chip over the list that narrows it to one of several kinds.
 #[derive(Clone)]
 pub struct PickerCategory {
     pub id: String,
@@ -81,61 +109,48 @@ pub struct PickerCategory {
 #[derive(Clone)]
 pub struct PickerCandidate {
     pub pick: PickedKey,
-    /// The category chip that keeps this candidate listed.
-    pub category: String,
-    /// A secondary name shown beside the key, when the key alone says little.
+    /// What it is called.
     pub name: String,
-    /// The line under the key.
-    pub hint: String,
-    /// Why this candidate can't be picked here, when it can't.
+    /// The folder it lies in, whose group it stands in.
+    pub folder: String,
+    /// Why it doesn't fit here, when it doesn't.
     pub blocked: Option<String>,
-    /// How far the candidate sits from the file being edited: how many folders up from it their
-    /// paths meet. Nearer candidates are listed first.
-    pub nearness: usize,
+}
+
+/// The first line of the list: what makes the thing picked there and then.
+pub(crate) struct PickerNew {
+    pub label: String,
+    pub action: FormAction,
 }
 
 /// What a picker field lists, how it shows a pick, and what it takes by drop.
 pub(crate) trait PickSource {
-    fn placeholder(&self) -> String;
+    /// What the things picked last are kept under: the kind the field takes.
+    fn kind(&self) -> &str;
+    /// What one of the things listed is called.
+    fn one(&self) -> String;
     /// What the field says while it holds nothing.
     fn invites(&self) -> String {
-        format!("pick {}…", self.placeholder())
+        "Choose…".to_owned()
     }
-    /// The chips offered for quick filtering; none hides the chip row.
-    fn categories(&self, cx: &FormCx) -> Vec<PickerCategory>;
+    /// The kinds listed together, where there are several.
+    fn categories(&self) -> Vec<PickerCategory> {
+        Vec::new()
+    }
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate>;
+    /// What makes a new one called what was `typed`, linked where the field is: none where the
+    /// field can take no new one.
+    fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew>;
     /// The pick a dragged thing becomes on this field, or why the field refuses it.
     fn accepts(&self, cx: &FormCx, dragged: &Dragged) -> Result<PickedKey, String>;
-    /// The muted folder and the file a pick is shown as.
-    fn shown(&self, pick: &PickedKey) -> (String, String);
     /// What a pick is called on the chip that shows it.
     fn named(&self, cx: &FormCx, pick: &PickedKey) -> String;
-    /// The pick's name alone, as a grid labels it.
-    fn short(&self, pick: &PickedKey) -> String;
     /// What stands for a pick that has no picture.
     fn icon(&self, pick: &PickedKey) -> KindIcon;
-    /// What is said about a pick under the list beyond its name: its picture, its uses.
-    fn describe(&self, cx: &FormCx, pick: &PickedKey) -> String;
-    /// How the candidates are laid out until the user picks another layout.
-    fn layout(&self) -> PickLayout {
-        PickLayout::List
-    }
     /// The action behind the arrow button beside a held pick.
     fn opens(&self, _pick: &PickedKey) -> Option<FormAction> {
         None
     }
-    /// "New …" lines at the popover's foot that create and pick in one step.
-    fn creates(&self, _cx: &FormCx) -> Vec<(String, FormAction)> {
-        Vec::new()
-    }
-}
-
-/// How a popover lays its candidates out: pictures with their names, or a line each with its
-/// whole path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PickLayout {
-    Grid,
-    List,
 }
 
 pub fn row(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &mut String, path: &str) -> bool {
@@ -242,7 +257,7 @@ pub(crate) fn asset_of(
     path: &str,
 ) -> bool {
     let mut pick = PickedKey::new(<&str>::from(kind), file.as_str());
-    let changed = field(ui, cx, &AssetSource::of(kind), &mut pick, path);
+    let changed = field(ui, cx, &AssetSource::of(kind, path), &mut pick, path);
     if changed {
         *file = pick.key;
     }
@@ -283,7 +298,7 @@ fn opened(
         if !pick.is_empty()
             && let Some(action) = source.opens(pick)
             && glyph::button(ui, Mark::Arrow, 22.0, theme::MUTED, "Open")
-                .on_hover_text(format!("Open {}", source.shown(pick).1))
+                .on_hover_text(format!("Open {}", source.named(cx, pick)))
                 .clicked()
         {
             cx.actions.push(action);
@@ -300,7 +315,7 @@ fn opened(
             let (ink, text) = match &verdict {
                 Ok(dropped) => (
                     theme::ACCENT,
-                    format!("drop to pick {}", source.shown(dropped).1),
+                    format!("drop to pick {}", source.named(cx, dropped)),
                 ),
                 Err(reason) => (theme::DANGER, reason.clone()),
             };
@@ -341,12 +356,23 @@ fn opened(
         }
         let popup = egui::Popup::from_toggle_button_response(&response)
             .id(id)
-            .width(440.0);
-        popup.show(|ui| {
-            if popover(ui, cx, source, pick, path, id) {
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(WIDTH);
+        let shown = popup.show(|ui| choose(ui, cx, source, pick, path, id));
+        let Some(chosen) = shown.map(|shown| shown.inner) else {
+            return;
+        };
+        match chosen {
+            Some(Chosen::Pick(chosen)) if chosen != *pick => {
+                *pick = chosen;
                 changed = true;
             }
-        });
+            Some(Chosen::New(action)) => cx.actions.push(action),
+            _ => {}
+        }
+        if !egui::Popup::is_id_open(ui.ctx(), id) {
+            response.request_focus();
+        }
     });
     changed
 }
@@ -364,24 +390,26 @@ fn chip(
     } else {
         source.named(cx, pick)
     };
-    let framed = input::frame().show(ui, |ui| {
-        let row = egui::vec2(ui.available_width(), input::ROW_HEIGHT);
-        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-            ui.label(Mark::CaretDown.text(11.0).color(theme::MUTED));
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let words = if pick.is_empty() {
-                    theme::muted(&name)
-                } else {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                    let mut unlimited = u32::MAX;
-                    face(ui, cx, source, pick, rect, &mut unlimited);
-                    face::body(&name)
-                };
-                ui.add(egui::Label::new(words).truncate().selectable(false));
+    let response = controls::pressable(ui, |ui| {
+        input::frame().show(ui, |ui| {
+            let row = egui::vec2(ui.available_width(), input::ROW_HEIGHT);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                ui.label(Mark::CaretDown.text(11.0).color(theme::MUTED));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let words = if pick.is_empty() {
+                        theme::muted(&name)
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        let mut unlimited = u32::MAX;
+                        face(ui, cx, source, pick, rect, &mut unlimited);
+                        face::body(&name)
+                    };
+                    ui.add(egui::Label::new(words).truncate().selectable(false));
+                });
             });
-        });
-    });
-    let response = framed.response.interact(Sense::click());
+        })
+    })
+    .response;
     let field = path.rsplit('/').next().unwrap_or(path);
     response.widget_info(|| {
         let said = format!("{}: {name}", schema::title(field));
@@ -394,444 +422,437 @@ fn chip(
     if pick.is_empty() {
         return response;
     }
-    let (folder, file) = source.shown(pick);
-    response.on_hover_text(format!("{folder}{file}"))
+    response.on_hover_text(shown_path(&pick.key))
 }
 
-fn popover(
+/// What was chosen in an open list.
+pub(crate) enum Chosen {
+    Pick(PickedKey),
+    /// Something new, which the action makes and links.
+    New(FormAction),
+}
+
+/// The list the picker `id` opens for the value at `path`, `held` marked in it: what was chosen.
+/// The keys it takes are its own while it is open.
+pub(crate) fn choose(
     ui: &mut Ui,
     cx: &mut FormCx,
     source: &dyn PickSource,
-    pick: &mut PickedKey,
+    held: &PickedKey,
     path: &str,
     id: egui::Id,
-) -> bool {
-    let mut changed = false;
+) -> Option<Chosen> {
     if menu::opened_afresh(ui, id) {
         forget(ui, id);
     }
-    let field = path.rsplit('/').next().unwrap_or(path);
-    cx.state.status = vec![
-        field.to_owned(),
-        if pick.is_empty() {
-            format!(
-                "{} move · {} picks · {} closes",
-                EditorKey::Move.name(),
-                EditorKey::Confirm.name(),
-                EditorKey::Cancel.name()
-            )
-        } else {
-            format!(
-                "{} move · {} picks · {} keeps {}",
-                EditorKey::Move.name(),
-                EditorKey::Confirm.name(),
-                EditorKey::Cancel.name(),
-                source.short(pick)
-            )
-        },
-    ];
     let search_id = id.with("search");
-    let category_id = id.with("category");
-    let layout_id = egui::Id::new(("picker layout", source.placeholder()));
-    let mut search = draft_of(ui, search_id).unwrap_or_default();
-    let mut category = draft_of(ui, category_id);
-    let mut layout = ui
-        .ctx()
-        .data(|d| d.get_temp::<PickLayout>(layout_id))
-        .unwrap_or_else(|| source.layout());
-    let needle = search.to_lowercase();
-    let found = found(ui, cx, source, id);
-    let categories = &found.categories;
-    let all = &found.candidates;
-    let total = all.len();
-    let mut candidates: Vec<&PickerCandidate> = all
-        .iter()
-        .filter(|candidate| {
-            category
-                .as_ref()
-                .is_none_or(|category| candidate.category == *category)
-        })
-        .filter(|candidate| {
-            needle.is_empty()
-                || candidate.pick.key.to_lowercase().contains(&needle)
-                || candidate.name.to_lowercase().contains(&needle)
-                || candidate.category.to_lowercase().contains(&needle)
-        })
-        .collect();
-    candidates.sort_by(|a, b| {
-        a.nearness
-            .cmp(&b.nearness)
-            .then(a.blocked.is_some().cmp(&b.blocked.is_some()))
-            .then((a.pick != *pick).cmp(&(b.pick != *pick)))
-            .then(a.pick.category.cmp(&b.pick.category))
-            .then(a.pick.key.cmp(&b.pick.key))
-    });
-    let counted = if all.iter().any(|candidate| candidate.blocked.is_some()) {
-        let pickable = candidates
-            .iter()
-            .filter(|candidate| candidate.blocked.is_none())
-            .count();
-        format!("{pickable} pickable")
-    } else {
-        format!("{} of {total}", candidates.len())
-    };
-    let highlight_id = id.with("highlight");
-    let mut highlight: usize = ui.ctx().data(|d| d.get_temp(highlight_id)).unwrap_or(0);
-    ui.horizontal(|ui| {
-        let layouts = [
-            (PickLayout::List, Mark::List, "List"),
-            (PickLayout::Grid, Mark::Grid, "Grid"),
-        ];
-        let buttons = layouts.len() as f32 * (LAYOUT_BUTTON + ui.spacing().item_spacing.x);
-        ui.scope(|ui| {
-            ui.set_max_width(ui.available_width() - buttons);
-            input::boxed(ui, None, |ui| {
-                glyph::show(ui, Mark::Search, 13.0, theme::MUTED);
-                let count = ui.painter().layout_no_wrap(
-                    counted.clone(),
-                    egui::FontId::monospace(11.5),
-                    theme::MUTED,
-                );
-                let response = ui.add(
-                    input::unframed(egui::TextEdit::singleline(&mut search))
-                        .hint_text(theme::muted(format!("filter · {}", source.placeholder())))
-                        .desired_width(ui.available_width() - count.size().x - 8.0),
-                );
-                input::default_focus(ui, &response);
-                if response.changed() {
-                    set_draft(ui, search_id, &search);
-                    highlight = 0;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(theme::muted(&counted).monospace().size(11.5));
-                });
-                response
-            });
-        });
-        for (choice, mark, label) in layouts {
-            let color = if layout == choice {
-                theme::ACCENT
-            } else {
-                theme::FAINT
-            };
-            if glyph::button(ui, mark, LAYOUT_BUTTON, color, label)
-                .on_hover_text(label)
-                .clicked()
-            {
-                layout = choice;
-                ui.ctx().data_mut(|d| d.insert_temp(layout_id, choice));
-            }
-        }
-    });
-    if !categories.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for listed in categories.iter() {
-                let on = category.as_deref() == Some(listed.id.as_str());
-                let count = all
-                    .iter()
-                    .filter(|candidate| candidate.category == listed.id)
-                    .count();
-                if chip::toggle(ui, &format!("{} · {count}", listed.label), on).clicked() {
-                    category = (!on).then(|| listed.id.clone());
-                    match &category {
-                        Some(picked) => set_draft(ui, category_id, picked),
-                        None => clear_draft(ui, category_id),
-                    }
-                    highlight = 0;
-                }
-            }
-        });
+    let mut typed = draft_of(ui, search_id).unwrap_or_default();
+    let hint = format!("Filter {}", words::several(&source.one()));
+    let search = input::search(ui, &mut typed, &hint, None);
+    input::default_focus(ui, &search);
+    if search.changed() {
+        set_draft(ui, search_id, &typed);
+        light(ui, id, None);
     }
-    let columns = match layout {
-        PickLayout::Grid => GRID_COLUMNS,
-        PickLayout::List => 1,
-    };
-    let (up, down, left, right, enter, escape) = ui.input(|i| {
+    let typed = typed.trim().to_owned();
+    let category = categories(ui, source, id);
+    let found = found(ui, cx, source, id);
+    let new = source.news(cx, &typed);
+    let list = Listed::of(
+        cx,
+        source,
+        &found,
+        (&typed, category.as_deref()),
+        new.is_some(),
+    );
+    let choices = list.choices();
+    let begins = list.begins(held, &typed);
+    let mut lit = lit(ui, id).or(begins);
+    let (up, down, enter, escape) = ui.input(|i| {
         let arrow = EditorKey::Move.arrow(i);
         (
             arrow == Some([0, -1]),
             arrow == Some([0, 1]),
-            arrow == Some([-1, 0]),
-            arrow == Some([1, 0]),
             EditorKey::Confirm.pressed(i),
             EditorKey::Cancel.pressed(i),
         )
     });
-    let last = candidates.len().saturating_sub(1);
-    if down {
-        highlight = (highlight + columns).min(last);
+    if up || down {
+        let at = lit.and_then(|lit| choices.iter().position(|line| *line == lit));
+        let to = match at {
+            Some(at) if down => (at + 1).min(choices.len().saturating_sub(1)),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        lit = choices.get(to).copied();
+        light(ui, id, lit);
     }
-    if up {
-        highlight = highlight.saturating_sub(columns);
-    }
-    if layout == PickLayout::Grid {
-        if right {
-            highlight = (highlight + 1).min(last);
-        }
-        if left {
-            highlight = highlight.saturating_sub(1);
-        }
-    }
-    let mut picked: Option<PickedKey> = None;
-    let mut hovered: Option<usize> = None;
-    let mut budget = icons::DECODES_PER_FRAME;
-    let moved = up || down || left || right;
-    let (row_height, gap) = match layout {
-        PickLayout::Grid => (TILE, GRID_GAP),
-        PickLayout::List => (LINE, 0.0),
+    let mut drawing = Drawing {
+        source,
+        held,
+        lit,
+        budget: icons::DECODES_PER_FRAME,
+        pressed: None,
+        told: Vec::new(),
     };
-    let rows = candidates.len().div_ceil(columns);
+    ui.add_space(2.0);
+    let area = egui::ScrollArea::vertical()
+        .max_height(LIST_HEIGHT)
+        .auto_shrink([false, true])
+        .id_salt(id.with("list"));
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(gap);
-        egui::ScrollArea::vertical()
-            .max_height(300.0)
-            .id_salt(id.with("list"))
-            .show_rows(ui, row_height, rows, |ui, shown| {
-                let top = ui.cursor().top();
-                for row in shown.clone() {
-                    ui.horizontal(|ui| {
-                        let in_row = candidates.iter().enumerate().skip(row * columns);
-                        for (index, &candidate) in in_row.take(columns) {
-                            let cell = CandidateState {
-                                lit: index == highlight,
-                                held: candidate.pick == *pick,
-                            };
-                            let response = match layout {
-                                PickLayout::Grid => {
-                                    ground(ui, cx, source, candidate, cell, &mut budget)
-                                }
-                                PickLayout::List => {
-                                    line(ui, cx, source, candidate, cell, &mut budget)
-                                }
-                            };
-                            if response.hovered() {
-                                hovered = Some(index);
-                            }
-                            if response.clicked() && candidate.blocked.is_none() {
-                                picked = Some(candidate.pick.clone());
-                            }
-                        }
-                    });
-                }
-                if moved {
-                    let row = highlight / columns;
-                    let y = top + (row as f32 - shown.start as f32) * (row_height + gap);
-                    let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + row_height);
-                    ui.scroll_to_rect(rect, None);
-                }
-                if candidates.is_empty() {
-                    ui.label(theme::muted("nothing matches"));
-                }
-            });
+        ui.spacing_mut().item_spacing.y = 0.0;
+        area.show_rows(ui, LINE, list.lines.len(), |ui, shown| {
+            let top = ui.cursor().top();
+            for index in shown.clone() {
+                let label = new.as_ref().map(|new| new.label.as_str());
+                drawing.line(
+                    ui,
+                    cx,
+                    (index, &list.lines[index]),
+                    label.unwrap_or_default(),
+                );
+            }
+            let brought = lit.filter(|_| up || down || menu::opened_afresh(ui, id.with("lit")));
+            if let Some(lit) = brought {
+                let y = top + (lit as f32 - shown.start as f32) * LINE;
+                let line = Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + LINE);
+                ui.scroll_to_rect(line, None);
+            }
+        });
     });
-    if enter
-        && let Some(candidate) = candidates.get(highlight)
-        && candidate.blocked.is_none()
-    {
-        picked = Some(candidate.pick.clone());
-    }
-    ui.separator();
-    let described = hovered
-        .or((up || down || left || right).then_some(highlight))
-        .and_then(|index| candidates.get(index).copied())
-        .or_else(|| candidates.iter().copied().find(|c| c.pick == *pick));
-    describe(ui, cx, source, described, pick);
-    for (label, action) in source.creates(cx) {
-        let response = ui
-            .horizontal(|ui| {
-                glyph::show(ui, Mark::Plus, 14.0, theme::CODE);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(label);
-                    ui.label(theme::muted("creates the row and picks it, as one step").size(11.5));
-                });
-            })
-            .response
-            .interact(Sense::click());
-        if response.clicked() {
-            cx.actions.push(action);
-            ui.close();
+    let Drawing { pressed, told, .. } = drawing;
+    tell(
+        ui,
+        &list,
+        (path, &typed),
+        search.rect,
+        told,
+        lit,
+        new.as_ref(),
+    );
+    let chosen = pressed.or(lit.filter(|_| enter));
+    let chosen = chosen.and_then(|line| match &list.lines[line] {
+        Line::New => new.map(|new| Chosen::New(new.action)),
+        Line::Thing(candidate, _) if candidate.blocked.is_none() => {
+            Some(Chosen::Pick(candidate.pick.clone()))
         }
-    }
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(highlight_id, highlight));
-    if let Some(chosen) = picked {
-        if chosen != *pick {
-            *pick = chosen;
-            changed = true;
-        }
-        close(ui, id);
-    }
-    if escape {
-        close(ui, id);
-    }
-    changed
-}
-
-const LAYOUT_BUTTON: f32 = 22.0;
-const GRID_COLUMNS: usize = 5;
-const GRID_GAP: f32 = 4.0;
-const TILE: f32 = 78.0;
-const TILE_PICTURE: f32 = 48.0;
-const LINE: f32 = 24.0;
-const LINE_ICON: f32 = 16.0;
-
-/// How a candidate stands among the rest: under the keyboard, and whether the field holds it.
-#[derive(Clone, Copy)]
-struct CandidateState {
-    lit: bool,
-    held: bool,
-}
-
-impl CandidateState {
-    fn fill(self, hovered: bool) -> Color32 {
-        if self.lit {
-            theme::ACCENT_SOFT
-        } else if hovered {
-            ui::ink::gold_wash(0.2)
-        } else if self.held {
-            theme::RAISED
-        } else {
-            Color32::TRANSPARENT
-        }
-    }
-}
-
-/// The line under the candidates, about the one the pointer is on, else the one the keys moved
-/// to, else the one the field holds.
-fn describe(
-    ui: &mut Ui,
-    cx: &FormCx,
-    source: &dyn PickSource,
-    described: Option<&PickerCandidate>,
-    held: &PickedKey,
-) {
-    let Some(candidate) = described else {
-        ui.label(theme::faint("point at one to read about it").size(11.5));
-        return;
-    };
-    ui.horizontal(|ui| {
-        ui.label(face::mono(source.shown(&candidate.pick).1).size(12.5));
-        if !candidate.name.is_empty() {
-            ui.label(theme::muted(&candidate.name).size(12.0));
-        }
-        if candidate.pick == *held {
-            ui.label(theme::faint("· held").size(11.5));
-        }
+        _ => None,
     });
-    let said = match &candidate.blocked {
-        Some(reason) => RichText::new(reason).color(theme::DANGER),
-        None => theme::muted(&candidate.hint),
-    };
-    ui.add(egui::Label::new(said.size(11.5)).wrap());
-    ui.add(
-        egui::Label::new(
-            theme::faint(source.describe(cx, &candidate.pick))
-                .monospace()
-                .size(11.5),
-        )
-        .wrap(),
-    );
+    if let Some(Chosen::Pick(pick)) = &chosen {
+        cx.state.last_used.used(source.kind(), &pick.key);
+    }
+    if chosen.is_some() || escape {
+        forget(ui, id);
+        ui.close();
+    }
+    chosen
 }
 
-fn line(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    source: &dyn PickSource,
-    candidate: &PickerCandidate,
-    cell: CandidateState,
-    budget: &mut u32,
-) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, LINE), Sense::click());
-    ui.painter()
-        .rect_filled(rect, 3.0, cell.fill(response.hovered()));
-    let icon = Rect::from_center_size(
-        egui::pos2(rect.left() + 6.0 + LINE_ICON / 2.0, rect.center().y),
-        Vec2::splat(LINE_ICON),
-    );
-    face(ui, cx, source, &candidate.pick, icon, budget);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                egui::pos2(icon.right() + 6.0, rect.top()),
-                egui::pos2(rect.right() - 6.0, rect.bottom()),
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 6.0;
-    let (prefix, text) = source.shown(&candidate.pick);
-    let ink = if candidate.blocked.is_some() {
-        theme::FAINT
-    } else {
-        theme::TEXT
-    };
-    let mut job = egui::text::LayoutJob::default();
-    let font = egui::FontId::monospace(12.5);
-    job.append(
-        &prefix,
-        0.0,
-        egui::TextFormat::simple(font.clone(), theme::MUTED),
-    );
-    job.append(&text, 0.0, egui::TextFormat::simple(font, ink));
-    child.add(egui::Label::new(job).truncate().selectable(false));
-    if !candidate.name.is_empty() && child.available_width() > 40.0 {
-        child.add(
-            egui::Label::new(theme::muted(&candidate.name).size(12.0))
-                .truncate()
-                .selectable(false),
+const LIST_HEIGHT: f32 = 360.0;
+const LINE: f32 = 28.0;
+const FACE: f32 = 18.0;
+pub(crate) const WIDTH: f32 = 340.0;
+
+/// A line of the open list.
+enum Line {
+    /// Makes a new thing.
+    New,
+    Heading {
+        title: String,
+        count: Option<usize>,
+    },
+    /// A thing, under the heading at the place given.
+    Thing(PickerCandidate, usize),
+    /// What the list says in the place of things.
+    Said(String),
+}
+
+/// The lines of an open list as what was typed narrows them, all as tall as one another.
+struct Listed {
+    lines: Vec<Line>,
+}
+
+impl Listed {
+    fn of(
+        cx: &FormCx,
+        source: &dyn PickSource,
+        found: &Found,
+        (typed, category): (&str, Option<&str>),
+        makes_new: bool,
+    ) -> Listed {
+        let needle = typed.to_lowercase();
+        let passes = |candidate: &&PickerCandidate| {
+            category.is_none_or(|category| candidate.pick.category == category)
+                && (needle.is_empty()
+                    || candidate.name.to_lowercase().contains(&needle)
+                    || name_of(&candidate.pick.key).contains(&needle))
+        };
+        let (fits, misfits): (Vec<_>, Vec<_>) = (found.candidates.iter())
+            .filter(passes)
+            .partition(|candidate| candidate.blocked.is_none());
+        let mut listed = Listed { lines: Vec::new() };
+        if makes_new {
+            listed.lines.push(Line::New);
+        }
+        if fits.is_empty() && misfits.is_empty() {
+            listed.lines.push(Line::Said(match typed {
+                "" => format!("No {} to choose from yet.", words::several(&source.one())),
+                typed => format!("Nothing here is called '{typed}'."),
+            }));
+            return listed;
+        }
+        if typed.is_empty() {
+            let used = cx.state.last_used.of(source.kind()).iter();
+            let used = used.filter_map(|key| fits.iter().find(|fit| fit.pick.key == *key));
+            listed.group(LAST_USED, None, used.copied().collect());
+        }
+        for (folder, title) in &*found.groups {
+            let held: Vec<_> = fits
+                .iter()
+                .filter(|fit| fit.folder == *folder)
+                .copied()
+                .collect();
+            listed.group(title, Some(held.len()), held);
+        }
+        listed.group(MISFITS, None, misfits);
+        listed
+    }
+
+    fn group(&mut self, title: &str, count: Option<usize>, held: Vec<&PickerCandidate>) {
+        if held.is_empty() {
+            return;
+        }
+        let heading = self.lines.len();
+        self.lines.push(Line::Heading {
+            title: title.to_owned(),
+            count,
+        });
+        let held = held.into_iter().cloned();
+        self.lines
+            .extend(held.map(|candidate| Line::Thing(candidate, heading)));
+    }
+
+    /// The places of the lines that can be chosen.
+    fn choices(&self) -> Vec<usize> {
+        let chosen = |line: &Line| match line {
+            Line::New => true,
+            Line::Thing(candidate, _) => candidate.blocked.is_none(),
+            Line::Heading { .. } | Line::Said(_) => false,
+        };
+        let lines = self.lines.iter().enumerate();
+        lines
+            .filter(|(_, line)| chosen(line))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// The line lit before the keys move: what the field holds, the first thing that fits, or what
+    /// makes a new one where a name is typed that nothing has.
+    fn begins(&self, held: &PickedKey, typed: &str) -> Option<usize> {
+        let fits = |line: &Line| matches!(line, Line::Thing(one, _) if one.blocked.is_none());
+        let is_held =
+            |line: &Line| fits(line) && matches!(line, Line::Thing(one, _) if one.pick == *held);
+        let mut lines = self.lines.iter();
+        let first = self.lines.iter().position(fits);
+        let new = matches!(self.lines.first(), Some(Line::New)).then_some(0);
+        (typed.is_empty().then(|| lines.position(is_held)).flatten())
+            .or(first)
+            .or(new)
+    }
+}
+
+const LAST_USED: &str = "Last used";
+const MISFITS: &str = "These don't fit here";
+
+/// What the lines of an open list are drawn with, and which was pressed.
+struct Drawing<'a> {
+    source: &'a dyn PickSource,
+    held: &'a PickedKey,
+    lit: Option<usize>,
+    budget: u32,
+    pressed: Option<usize>,
+    /// Where each line in sight stands, for a probe.
+    told: Vec<(usize, Rect)>,
+}
+
+impl Drawing<'_> {
+    fn line(&mut self, ui: &mut Ui, cx: &mut FormCx, (index, line): (usize, &Line), new: &str) {
+        let size = Vec2::new(ui.available_width(), LINE);
+        let sense = match line {
+            Line::New | Line::Thing(..) => Sense::CLICK,
+            Line::Heading { .. } | Line::Said(_) => Sense::hover(),
+        };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
+        self.told.push((index, rect.intersect(ui.clip_rect())));
+        let within = rect.shrink2(Vec2::new(8.0, 0.0));
+        let mut inside = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(within)
+                .layout(Layout::left_to_right(Align::Center)),
         );
+        inside.spacing_mut().item_spacing.x = 8.0;
+        match line {
+            Line::Heading { title, count } => {
+                let said = match count {
+                    Some(count) => format!("{title} · {}", words::thousands(*count)),
+                    None => title.clone(),
+                };
+                let heading = TextRole::Band.widget_text(&said, ink::RUBRIC);
+                inside.add(egui::Label::new(heading).truncate().selectable(false));
+            }
+            Line::Said(said) => {
+                let said = face::small_faint(said);
+                inside.add(egui::Label::new(said).truncate().selectable(false));
+            }
+            Line::New => {
+                self.ground(ui, index, rect, &response, true, new);
+                let (mark, _) = inside.allocate_exact_size(Vec2::splat(FACE), Sense::hover());
+                Mark::Plus.paint(ui.painter(), mark.shrink(2.0), ink::INK2);
+                inside.add(
+                    egui::Label::new(face::body(new))
+                        .truncate()
+                        .selectable(false),
+                );
+            }
+            Line::Thing(candidate, _) => {
+                let fits = candidate.blocked.is_none();
+                self.ground(ui, index, rect, &response, fits, &candidate.name);
+                self.thing(&mut inside, cx, candidate);
+                let tip = shown_path(&candidate.pick.key).to_owned();
+                match &candidate.blocked {
+                    Some(reason) => response.on_hover_text(format!("{tip}\n{reason}")),
+                    None => response.on_hover_text(tip),
+                };
+            }
+        }
     }
-    match &candidate.blocked {
-        Some(reason) => response.on_hover_text(reason),
-        None => response,
+
+    /// What a line that can be pressed stands on, and what pressing it does.
+    fn ground(
+        &mut self,
+        ui: &Ui,
+        index: usize,
+        rect: Rect,
+        response: &egui::Response,
+        fits: bool,
+        name: &str,
+    ) {
+        let lit = self.lit == Some(index);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, fits, lit, name));
+        let wash = match (lit, response.hovered() && fits) {
+            (true, _) => theme::ACCENT_SOFT,
+            (false, true) => ink::gold_wash(0.2),
+            (false, false) => Color32::TRANSPARENT,
+        };
+        ui.painter().rect_filled(rect, 3.0, wash);
+        if fits && response.clicked() {
+            self.pressed = Some(index);
+        }
+    }
+
+    fn thing(&mut self, ui: &mut Ui, cx: &mut FormCx, candidate: &PickerCandidate) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(FACE), Sense::hover());
+        if candidate.blocked.is_some() {
+            ui.multiply_opacity(MISFIT);
+        }
+        face(ui, cx, self.source, &candidate.pick, rect, &mut self.budget);
+        let name = face::body(&candidate.name);
+        let name = if candidate.pick == *self.held {
+            face::bold(&candidate.name)
+        } else {
+            name
+        };
+        ui.add(egui::Label::new(name).truncate().selectable(false));
+        if let Some(reason) = &candidate.blocked {
+            let reason = face::small(reason);
+            ui.add(egui::Label::new(reason).truncate().selectable(false));
+        }
     }
 }
 
-fn ground(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    source: &dyn PickSource,
-    candidate: &PickerCandidate,
-    cell: CandidateState,
-    budget: &mut u32,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(TILE, TILE), Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, cell.fill(response.hovered()));
-    let picture = Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.top() + 6.0 + TILE_PICTURE / 2.0),
-        Vec2::splat(TILE_PICTURE),
-    );
-    face(ui, cx, source, &candidate.pick, picture, budget);
-    let ink = if candidate.blocked.is_some() {
-        theme::FAINT
-    } else {
-        theme::TEXT
+/// How strongly what doesn't fit shows.
+const MISFIT: f32 = 0.6;
+
+/// The chips of the kinds listed together, where there are several: the one picked.
+fn categories(ui: &mut Ui, source: &dyn PickSource, id: egui::Id) -> Option<String> {
+    let category_id = id.with("category");
+    let mut picked = draft_of(ui, category_id);
+    let categories = source.categories();
+    if categories.is_empty() {
+        return None;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for listed in &categories {
+            let on = picked.as_deref() == Some(listed.id.as_str());
+            if chip::toggle(ui, &listed.label, on).clicked() {
+                picked = (!on).then(|| listed.id.clone());
+                match &picked {
+                    Some(picked) => set_draft(ui, category_id, picked),
+                    None => clear_draft(ui, category_id),
+                }
+                light(ui, id, None);
+            }
+        }
+    });
+    picked
+}
+
+/// Tells a probe what the open list shows.
+fn tell(
+    ui: &Ui,
+    list: &Listed,
+    (path, typed): (&str, &str),
+    search: Rect,
+    drawn: Vec<(usize, Rect)>,
+    lit: Option<usize>,
+    new: Option<&PickerNew>,
+) {
+    if !shown::probed(ui.ctx()) {
+        return;
+    }
+    let mut picker = ShownPicker {
+        pointer: plain_pointer(path),
+        rect: ui.min_rect(),
+        search,
+        typed: typed.to_owned(),
+        new: None,
+        groups: Vec::new(),
+        rows: Vec::new(),
     };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        source.short(&candidate.pick),
-        egui::FontId::monospace(11.0),
-        ink,
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 8.0);
-    let name = ui.painter().layout_job(job);
-    painter.galley(
-        egui::pos2(
-            rect.center().x - name.size().x / 2.0,
-            picture.bottom() + 4.0,
-        ),
-        name,
-        ink,
-    );
-    if candidate.blocked.is_some() {
-        painter.rect_filled(rect, 4.0, theme::PANEL.gamma_multiply(0.4));
+    for (index, line) in list.lines.iter().enumerate() {
+        if let Line::Heading { title, .. } = line {
+            let under = |line: &&Line| matches!(line, Line::Thing(_, heading) if *heading == index);
+            let held = list.lines.iter().filter(under).count();
+            picker.groups.push((title.clone(), held));
+        }
     }
-    match &candidate.blocked {
-        Some(reason) => response.on_hover_text(reason),
-        None => response,
+    for (index, rect) in drawn.into_iter().filter(|(_, rect)| rect.is_positive()) {
+        let row = |name: &str| ShownPickerRow {
+            group: None,
+            name: name.to_owned(),
+            file: None,
+            lit: lit == Some(index),
+            refused: None,
+            rect,
+        };
+        match (&list.lines[index], new) {
+            (Line::New, Some(new)) => picker.new = Some(row(&new.label)),
+            (Line::Thing(one, heading), _) => picker.rows.push(ShownPickerRow {
+                group: match &list.lines[*heading] {
+                    Line::Heading { title, .. } => Some(title.clone()),
+                    _ => None,
+                },
+                file: Some(one.pick.key.clone()),
+                refused: one.blocked.clone(),
+                ..row(&one.name)
+            }),
+            _ => {}
+        }
     }
+    shown::picker(ui.ctx(), picker);
 }
 
 /// What stands for a pick: its picture, or its kind's icon.
@@ -868,38 +889,71 @@ fn face(
 #[derive(Clone)]
 struct Found {
     from: (u64, u64),
-    categories: Arc<[PickerCategory]>,
     candidates: Arc<[PickerCandidate]>,
+    /// The folders they lie in, each with what its group is called, in order.
+    groups: Arc<[(String, String)]>,
 }
 
 fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
     let key = id.with("found");
     let from = (cx.project.files.revision(), cx.project.generation);
-    if let Some(found) = ui
-        .ctx()
-        .data(|d| d.get_temp::<Found>(key))
-        .filter(|found| found.from == from)
-    {
+    let known = ui.data(|data| data.get_temp::<Found>(key));
+    if let Some(found) = known.filter(|found| found.from == from) {
         return found;
     }
+    let mut candidates = source.candidates(cx);
+    candidates.sort_by_cached_key(|one| (one.name.to_lowercase(), one.pick.key.clone()));
     let found = Found {
         from,
-        categories: source.categories(cx).into(),
-        candidates: source.candidates(cx).into(),
+        groups: groups_of(cx, &candidates).into(),
+        candidates: candidates.into(),
     };
-    ui.ctx().data_mut(|d| d.insert_temp(key, found.clone()));
+    ui.data_mut(|data| data.insert_temp(key, found.clone()));
     found
 }
 
-fn close(ui: &mut Ui, id: egui::Id) {
-    forget(ui, id);
-    ui.close();
+/// The groups `candidates` stand in as their lists name them, what every game starts with last.
+fn groups_of(cx: &FormCx, candidates: &[PickerCandidate]) -> Vec<(String, String)> {
+    let index = cx.files.index();
+    let mut groups: BTreeMap<&str, &str> = BTreeMap::new();
+    for one in candidates {
+        groups.entry(&one.folder).or_insert(&one.pick.key);
+    }
+    let mut groups: Vec<(String, String)> = groups
+        .into_iter()
+        .map(|(folder, within)| {
+            let list = lists::list_of(&index, within);
+            let title = list.map_or_else(
+                || folder.to_owned(),
+                |list| lists::group_name(&index, list, folder),
+            );
+            (folder.to_owned(), title)
+        })
+        .collect();
+    groups.sort_by_cached_key(|(folder, title)| (folder == STARTER_DIR, title.to_lowercase()));
+    groups
+}
+
+/// The line the keys moved to.
+fn lit(ui: &Ui, id: egui::Id) -> Option<usize> {
+    ui.data(|data| data.get_temp(id.with("lit line")))
+}
+
+fn light(ui: &Ui, id: egui::Id, line: Option<usize>) {
+    let id = id.with("lit line");
+    ui.data_mut(|data| match line {
+        Some(line) => {
+            data.insert_temp(id, line);
+        }
+        None => {
+            data.remove_temp::<usize>(id);
+        }
+    });
 }
 
 fn forget(ui: &Ui, id: egui::Id) {
-    ui.ctx().data_mut(|d| d.remove::<Found>(id.with("found")));
+    ui.data_mut(|data| data.remove::<Found>(id.with("found")));
     clear_draft(ui, id.with("search"));
     clear_draft(ui, id.with("category"));
-    ui.ctx()
-        .data_mut(|d| d.remove_temp::<usize>(id.with("highlight")));
+    light(ui, id, None);
 }

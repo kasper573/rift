@@ -3,7 +3,7 @@
 use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{face, form, ink, panel, theme, words};
+use ui::{ends, face, form, ink, panel, theme, words};
 
 use crate::app::Editor;
 use crate::findings::{self, Finding, Mend};
@@ -116,14 +116,10 @@ impl ProblemPart {
         let mut inside = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
-                .layout(Layout::right_to_left(Align::Center)),
+                .layout(Layout::left_to_right(Align::Center)),
         );
         let ui = &mut inside;
-        let button = finding.mend.as_ref().map(|mend| {
-            let pressed = controls::button(ui, mend.label());
-            (mend, pressed)
-        });
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        let words = |editor: &mut Editor, ui: &mut Ui| {
             picture(editor, ui, &finding.thing);
             ui.add_space(4.0);
             ui.vertical(|ui| {
@@ -137,7 +133,12 @@ impl ProblemPart {
                 ui.add(egui::Label::new(face::body(finding.under_its_name())).truncate())
                     .on_hover_text(finding.sentence());
             });
-        });
+        };
+        let mend = |_: &mut Editor, ui: &mut Ui| {
+            let mend = finding.mend.as_ref()?;
+            Some((mend, controls::button(ui, mend.label())))
+        };
+        let ((), button) = ends::show(ui, editor, words, mend);
         shown::problem(
             ui.ctx(),
             ShownProblem {
