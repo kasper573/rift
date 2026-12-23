@@ -709,15 +709,19 @@ impl InstanceArena {
         }
     }
 
-    /// The room the prop instances' pool gives an arena: as many records, with the share shown
-    /// of each, as the pool may hold, or as one buffer binds on every device while nothing bounds
-    /// the pool.
-    pub fn pooled_room() -> u32 {
-        let most = PROP_INSTANCES.most().map_or(
-            WgpuLimits::default().max_storage_buffer_binding_size,
-            |most| most.0,
+    /// The room the prop instances' pool gives an arena drawn on `device`: as many records, with
+    /// the share shown of each, as the pool may hold, and never more than one buffer of the
+    /// device binds, since the records are bound whole. Where nothing draws, as one buffer binds
+    /// on every device.
+    pub fn pooled_room(device: Option<&RenderDevice>) -> u32 {
+        let binds = device.map_or_else(
+            || WgpuLimits::default().max_storage_buffer_binding_size,
+            |device| device.limits().max_storage_buffer_binding_size,
         );
-        (most / (InstanceRecord::BYTES + SHOWN_BYTES)).min(u64::from(u32::MAX)) as u32
+        let pooled = PROP_INSTANCES.most().map_or(binds, |most| most.0)
+            / (InstanceRecord::BYTES + SHOWN_BYTES);
+        let bound = binds / InstanceRecord::BYTES;
+        pooled.min(bound).min(u64::from(u32::MAX)) as u32
     }
 
     /// The records it has room for.

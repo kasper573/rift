@@ -18,6 +18,7 @@ use bevy::gltf::{Gltf, GltfMaterial};
 use bevy::math::DVec2;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::render::renderer::RenderDevice;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
@@ -181,8 +182,14 @@ struct Wanted {
 }
 
 impl Instances {
-    /// What the arena of an area holding the content's props and strewing `copies` holds.
-    pub(super) fn new(content: &Content, area: &Area, copies: Arc<[CopyPiece]>) -> Instances {
+    /// What the arena of an area holding the content's props and strewing `copies` holds, with
+    /// the room `world` gives it.
+    pub(super) fn new(
+        world: &World,
+        content: &Content,
+        area: &Area,
+        copies: Arc<[CopyPiece]>,
+    ) -> Instances {
         let props = content.table::<PropDef>().len() as u32;
         let rows = Rows {
             props,
@@ -190,7 +197,7 @@ impl Instances {
             cuts: 2 * props + copies.len() as u32,
         };
         Instances {
-            arena: InstanceArena::new(InstanceArena::pooled_room()),
+            arena: InstanceArena::new(room_in(world)),
             copies,
             filed: area.sources_by_chunk.clone(),
             sizes: sizes_of(content, &area.prop_kinds),
@@ -718,7 +725,7 @@ pub(super) fn stand(
     plan: &Arc<Plan>,
     root: Entity,
 ) -> Shortfalls {
-    let room = InstanceArena::pooled_room();
+    let room = room_in(world);
     if streaming.instances.arena.room() != room {
         refit(world, &mut streaming.instances, root, room);
     }
@@ -753,6 +760,11 @@ pub(super) fn stand(
     }
     shortfalls += picking;
     shortfalls
+}
+
+/// The records an arena has room for in `world`, on the device that draws it where one does.
+fn room_in(world: &World) -> u32 {
+    InstanceArena::pooled_room(world.get_resource::<RenderDevice>())
 }
 
 /// Lets go of everything the arena holds and makes it anew with `room` records, for the lots

@@ -311,7 +311,7 @@ pub fn spawn(
         mirrored: sky,
         terrain,
         grass,
-        instances: Instances::new(content, area, covers.copies()),
+        instances: Instances::new(world, content, area, covers.copies()),
         planner,
         sight: None,
         seen: false,
