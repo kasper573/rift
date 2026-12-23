@@ -8,7 +8,8 @@ use bevy::prelude::*;
 use bevy::render::gpu_readback::ReadbackOnce;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::{Content, fields_file};
-use engine::core::units::{Meters, Seconds};
+use engine::core::math::Offset;
+use engine::core::units::{Degrees, Meters, Seconds};
 use engine::core::vfx::render::VfxPreview;
 use engine::core::vfx::{VfxDef, VfxId, VfxParams};
 use engine::systems::actor::ModelDef;
@@ -21,13 +22,18 @@ use crate::row_form::preview::starting_model;
 use crate::stage::{self, PosedVfx};
 use crate::views::area::camera::OrbitCamera;
 use crate::views::stage as view_stage;
-use crate::views::vfx::PlayedOnKind;
+use crate::views::vfx::{APART, PlayedOnKind};
 
 const SIZE: u32 = 128;
 const VIEW: &str = "effect stills";
-/// How far from its middle a still takes in: a body, or the two an effect runs between.
-const REACH: Meters = Meters(2.2);
-const REACH_OF_A_PATH: Meters = Meters(3.4);
+/// How far from its middle a still takes in: a body, the two an effect runs between, or a patch
+/// of ground.
+const REACH: Meters = Meters(1.9);
+const REACH_OF_A_PATH: Meters = Meters(3.0);
+const REACH_OF_GROUND: Meters = Meters(3.2);
+const PITCH: Degrees = Degrees(30.0);
+/// How far over the ground a still's middle lies: about that of a body.
+const MIDDLE: Meters = Meters(0.9);
 /// How many pictures of the empty stage pass before one is taken as it: each is smoothed with those
 /// before it, which still show the effect drawn last.
 const UNTIL_CLEAR: u32 = 6;
@@ -122,10 +128,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(mut drawing) = stills.drawing.take() else {
         return;
     };
-    let camera = OrbitCamera {
-        target: stage::center(&content),
-        ..view_stage::framing(drawing.reach().0)
-    };
+    let camera = drawing.camera(&content);
     if !editor.views.area.viewports.asked_beside(&camera) {
         drawing.give_up(world);
         return;
@@ -217,10 +220,23 @@ impl Drawing {
         })
     }
 
-    fn reach(&self) -> Meters {
-        match self.on {
-            PlayedOnKind::Path => REACH_OF_A_PATH,
-            _ => REACH,
+    /// A camera looks at a point of the ground, so one with a body's `MIDDLE` in the middle of its picture
+    /// looks at the ground its line of sight meets behind it.
+    fn camera(&self, content: &Content) -> OrbitCamera {
+        let (reach, along, over) = match self.on {
+            PlayedOnKind::Path => (REACH_OF_A_PATH, Meters(APART.0 / 2.0), MIDDLE),
+            PlayedOnKind::Ground => (REACH_OF_GROUND, Meters(0.0), Meters(0.0)),
+            PlayedOnKind::Person | PlayedOnKind::Thing => (REACH, Meters(0.0), MIDDLE),
+        };
+        let framing = view_stage::framing(reach.0);
+        let pitch = PITCH.radians();
+        let behind = over.0 / f64::from(pitch.0.tan());
+        let (sin, cos) = framing.yaw.0.sin_cos();
+        let past = Offset::new(along.0 - behind * f64::from(sin), -behind * f64::from(cos));
+        OrbitCamera {
+            target: stage::center(content) + past,
+            pitch,
+            ..framing
         }
     }
 

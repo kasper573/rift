@@ -31,7 +31,7 @@ const SLIDER_SURROUND: f32 = 130.0;
 const MOST_ACTORS: u32 = 100;
 const ON: f32 = 150.0;
 /// How far apart the two a path runs between stand.
-const APART: Meters = Meters(3.0);
+pub(crate) const APART: Meters = Meters(3.0);
 const FIELD_WIDTH: f32 = 72.0;
 
 /// The vfx previews: what the open row asked to see, and the values tried for its parameters in

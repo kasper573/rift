@@ -10,8 +10,8 @@ mod shader_code;
 pub use page::fresh_layer;
 pub use params::{ParamOwner, ParamSpec, param_fill, params_of, shader_params};
 pub(crate) use params::{let_choose, rename_value};
-pub(crate) use preview::PlayedOnKind;
 pub use preview::VfxViews;
+pub(crate) use preview::{APART, PlayedOnKind};
 
 use std::sync::Arc;
 use ui::controls;
