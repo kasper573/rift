@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::animation::graph::AnimationNodeType;
 use bevy::animation::{AnimatedBy, AnimationTargetId};
 use bevy::camera::primitives::Aabb;
 use bevy::math::Affine3A;
@@ -283,6 +284,33 @@ fn spawn_skin(world: &mut World, body: Entity, skin: &Skin) -> Entity {
             ChildOf(body),
         ))
         .id()
+}
+
+/// Tells the bodies that play a clip still being made, which moves none of their joints until it is.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Unposed<'w, 's> {
+    players: Query<'w, 's, (&'static AnimationPlayer, &'static AnimationGraphHandle)>,
+    graphs: Option<Res<'w, Assets<AnimationGraph>>>,
+    pending: Option<Res<'w, PendingClips>>,
+}
+
+impl Unposed<'_, '_> {
+    /// Whether `body` plays a clip that is still to be made.
+    pub fn is(&self, body: &Body) -> bool {
+        let (Some(graphs), Some(pending)) = (&self.graphs, &self.pending) else {
+            return false;
+        };
+        let Ok((player, graph)) = self.players.get(body.rig) else {
+            return false;
+        };
+        let Some(graph) = graphs.get(graph) else {
+            return false;
+        };
+        player.playing_animations().any(|(node, _)| {
+            let played = graph.get(*node).map(|node| &node.node_type);
+            matches!(played, Some(AnimationNodeType::Clip(clip)) if pending.awaits(clip))
+        })
+    }
 }
 
 pub struct BodyPlugin;

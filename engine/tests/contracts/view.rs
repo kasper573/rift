@@ -1228,6 +1228,73 @@ fn a_body_holding_an_item_closes_its_hand_as_the_clasp_poses_it_and_carries_it_a
     );
 }
 
+/// A snake that comes into view lies as its idle clip coils it, though the clip is ready only after
+/// the snake stands: the tail that follows its body begins from the clip, not from its rig at rest.
+#[test]
+fn a_tail_that_follows_its_body_lies_as_the_clip_it_stands_in_coils_it() {
+    const TAIL: [&str; 4] = ["tail.1", "tail.2", "tail.3", "tail.4"];
+    let mut tree = testkit::rig();
+    for name in TAIL {
+        let mut joint = tree.nodes[1].clone();
+        joint.name = name.to_owned();
+        joint.parent = Some(if name == TAIL[0] {
+            1
+        } else {
+            tree.nodes.len() - 1
+        });
+        joint.rest.translation = Vec3::new(0.0, 0.0, -0.2);
+        tree.nodes.push(joint);
+    }
+    let coiled = Quat::from_rotation_y(0.8);
+    let coils = TAIL.map(|name| (name, coiled));
+    let joints: BTreeMap<&str, &str> = (tree.nodes.iter())
+        .map(|joint| (joint.name.as_str(), joint.name.as_str()))
+        .collect();
+    let game = Game::new()
+        .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
+        .edit("body", "hero", |hero| {
+            hero["springs"] = json!([{ "from": [TAIL[0]], "follow": true }]);
+            hero["retarget"] = json!([{ "clips": ["coil.glb"], "joints": joints }]);
+        })
+        .plays("hero", json!({ "idle": "coil" }))
+        .asset("coil.glb", testkit::pose_glb(&tree, "coil", &coils))
+        .part(
+            "body",
+            "hero",
+            ".glb",
+            gltf::sign(&testkit::skin_glb(&tree, &testkit::body_clips())).expect("a model"),
+        );
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, content) = viewer(game, folder.path());
+    spawn_hero(&mut app, &content, Action::Idle);
+    app.world_mut()
+        .run_system_cached(render::dress)
+        .expect("dressed");
+    let [root, tip] = ["body", TAIL[3]].map(|name| joint(&mut app, name).expect("the rig stands"));
+    let step = |app: &mut App| {
+        app.world_mut()
+            .run_system_cached(render::pose)
+            .expect("posed");
+        app.update();
+        let tip = app.world().get::<Transform>(tip).expect("a joint");
+        tip.rotation.angle_between(coiled) < 0.01
+    };
+    assert!(!step(&mut app), "the body stands before its clip is ready");
+    testkit::until(&mut app, step);
+    for _ in 0..10 {
+        step(&mut app);
+    }
+    let lies = placed_under(app.world(), tip, root).expect("a joint under it");
+    let lies = lies.w_axis.truncate();
+    let bone = Vec3::new(0.0, 0.0, -0.2);
+    let coil = bone + coiled * (bone + coiled * (bone + coiled * bone));
+    assert!(
+        lies.abs_diff_eq(coil, 0.01),
+        "the tail's tip lies at {coil} off the body, as the clip coils it, not at {lies}"
+    );
+}
+
 #[test]
 fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_strap_poses_it() {
     let bent = Quat::from_rotation_z(0.9);

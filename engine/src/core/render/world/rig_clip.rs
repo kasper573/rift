@@ -92,7 +92,16 @@ pub fn maker(rig: Arc<NodeTree>, pairs: Option<Vec<(String, String)>>) -> ClipMa
 #[derive(Resource, Default)]
 pub struct PendingClips {
     waiting: Vec<Pending>,
-    making: Vec<Task<(Handle<AnimationClip>, AnimationClip)>>,
+    making: Vec<(Handle<AnimationClip>, Task<AnimationClip>)>,
+}
+
+impl PendingClips {
+    /// Whether `clip` is still to be made: until it is, it moves no joint of a body playing it.
+    pub fn awaits(&self, clip: &Handle<AnimationClip>) -> bool {
+        let mut awaited = (self.waiting.iter().map(|waiting| &waiting.clip))
+            .chain(self.making.iter().map(|(made, _)| made));
+        awaited.any(|awaited| awaited == clip)
+    }
 }
 
 struct Pending {
@@ -143,6 +152,7 @@ pub fn make_pending(
     files: Res<Assets<GltfClips>>,
     assets: Res<AssetServer>,
     mut clips: ResMut<Assets<AnimationClip>>,
+    mut changed: MessageWriter<AssetEvent<AnimationClip>>,
 ) {
     let pending = &mut *pending;
     let (read, waiting): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut pending.waiting)
@@ -164,18 +174,19 @@ pub fn make_pending(
             continue;
         };
         let tree = file.tree.clone();
-        pending
-            .making
-            .push(work.spawn(&PREPARING_CLIPS, async move {
-                let made = animation_clip(&read.rig, &(read.make)(&tree, &keys));
-                (read.clip, made)
-            }));
+        let making = work.spawn(&PREPARING_CLIPS, async move {
+            animation_clip(&read.rig, &(read.make)(&tree, &keys))
+        });
+        pending.making.push((read.clip, making));
     }
-    pending.making.retain_mut(|task| {
-        let Some((clip, made)) = check_ready(task) else {
+    pending.making.retain_mut(|(clip, task)| {
+        let Some(made) = check_ready(task) else {
             return true;
         };
         let _ = clips.insert(clip.id(), made);
+        // The animations hear of a change to an asset the frame after it, unless told: until they
+        // do, the clip moves no joint.
+        changed.write(AssetEvent::Modified { id: clip.id() });
         false
     });
 }

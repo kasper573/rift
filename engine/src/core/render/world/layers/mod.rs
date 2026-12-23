@@ -24,6 +24,7 @@ use bevy::prelude::*;
 use bevy_skeleton_modifiers::core::{BonePose, SkeletonView};
 
 use crate::core::render::RenderOrigin;
+use crate::core::render::world::body::{Body, Unposed};
 use crate::core::render::world::camera::{GroundHeights, WorldCamera};
 
 /// Within this distance of the camera a body's layers run every frame, and up to `FAR` every other
@@ -140,6 +141,8 @@ pub struct Layered {
     written: Vec<Option<(BonePose, BonePose)>>,
     last: Option<(f32, glam::Vec3)>,
     skipped: bool,
+    /// Whether the body has stood in its clips: until the first of them are made it stands at rest.
+    posed: bool,
 }
 
 impl Layered {
@@ -152,6 +155,7 @@ impl Layered {
             stepped: false,
             last: None,
             skipped: false,
+            posed: false,
         }
     }
 
@@ -185,7 +189,8 @@ pub(super) fn run(
     ground: Option<Res<GroundHeights>>,
     origin: Res<RenderOrigin>,
     cameras: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
-    mut bodies: Query<&mut Layered>,
+    unposed: Unposed,
+    mut bodies: Query<(&mut Layered, Option<&Body>)>,
     mut transforms: Query<(&mut Transform, Option<&ChildOf>)>,
 ) {
     let now = time.elapsed_secs();
@@ -197,7 +202,7 @@ pub(super) fn run(
                 .0 as f32
         })
     };
-    for mut body in &mut bodies {
+    for (mut body, stands) in &mut bodies {
         let body = &mut *body;
         let Some(root_global) = body
             .rig
@@ -238,7 +243,10 @@ pub(super) fn run(
             .iter()
             .zip(&body.on)
             .all(|(layer, on)| !on && layer.resting());
-        if !seen || distance > FAR || idle {
+        // What a layer keeps of the pose it begins at (a chain its path) must come from a clip: one
+        // begun at rest would hold the body there once its clip plays.
+        body.posed = body.posed || !idle && !stands.is_some_and(|stands| unposed.is(stands));
+        if !seen || distance > FAR || idle || !body.posed {
             for layer in &mut body.layers {
                 layer.reset();
             }

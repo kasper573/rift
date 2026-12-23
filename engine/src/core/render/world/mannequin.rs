@@ -29,8 +29,12 @@ impl Mannequin {
 pub fn mannequin(world: &mut World, clip: Handle<AnimationClip>) -> Mannequin {
     let mut graph = AnimationGraph::new();
     let node = graph.add_clip(clip, 1.0, graph.root);
+    let graph = world.resource_mut::<Assets<AnimationGraph>>().add(graph);
+    // Heard of by the animations at once, not the frame after, so the body stands in its clip as
+    // soon as it plays it.
+    world.write_message(AssetEvent::Modified { id: graph.id() });
     Mannequin {
-        graph: world.resource_mut::<Assets<AnimationGraph>>().add(graph),
+        graph,
         node,
         hold: None,
     }
