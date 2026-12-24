@@ -4,7 +4,7 @@
 use bevy::math::{DVec2, DVec3, Vec3};
 
 use super::outline;
-use super::stood::{BuildingPlan, LaidBuilding, WallOpening};
+use super::stood::{BuildingPlan, BuiltPiece, LaidBuilding, WallOpening};
 use super::{BuiltModel, MaterialId, roof, storey};
 use crate::core::content::Content;
 use crate::core::math::Pos;
@@ -53,7 +53,7 @@ pub fn part_pointed_at(
     let dressed = strewn.iter().filter_map(|(module, prop)| {
         let index = picture.placed.get(*module as usize)?.dressing?;
         let ground = area.heights.height_at(prop.at);
-        let along = box_entered(content, prop, ground, ray)?;
+        let along = TurnedBox::of_prop(content, prop, ground)?.entered_by(ray)?;
         Some((along, BuildingPart::Dressing(index)))
     });
     built
@@ -234,25 +234,52 @@ fn wall_of(plan: &BuildingPlan, storey: usize) -> usize {
     storey.min(plan.def.walls.len().saturating_sub(1))
 }
 
-/// How far along `ray` it enters the box round the model of `prop` standing on `ground`.
-fn box_entered(
-    content: &Content,
-    prop: &PropPlacement,
-    ground: Meters,
-    ray: WorldRay,
-) -> Option<f64> {
-    let bounds = prop.prop.get(content).info(content)?.bounds;
-    let local = turned(ray, prop.at, prop.yaw, ground + prop.rise);
-    let scale = f64::from(prop.scale);
-    let (low, high) = (bounds.min.as_dvec3() * scale, bounds.max.as_dvec3() * scale);
-    let (mut enter, mut leave) = (0.0f64, f64::INFINITY);
-    for axis in 0..3 {
-        let (a, b) = (
-            (low[axis] - local.from[axis]) / local.way[axis],
-            (high[axis] - local.from[axis]) / local.way[axis],
-        );
-        enter = enter.max(a.min(b));
-        leave = leave.min(a.max(b));
+/// The box round something as it stands: what is built, or a prop.
+#[derive(Clone, Copy, Debug)]
+pub struct TurnedBox {
+    at: Pos<Meters>,
+    yaw: Degrees,
+    foot: Meters,
+    low: DVec3,
+    high: DVec3,
+}
+
+impl TurnedBox {
+    pub fn of_piece(piece: &BuiltPiece) -> TurnedBox {
+        TurnedBox {
+            at: piece.at,
+            yaw: piece.yaw,
+            foot: piece.foot,
+            low: piece.shape.low.as_dvec3(),
+            high: piece.shape.high.as_dvec3(),
+        }
     }
-    (enter <= leave).then_some(enter)
+
+    /// Round the model of `prop` standing on `ground`: none while the model isn't read.
+    pub fn of_prop(content: &Content, prop: &PropPlacement, ground: Meters) -> Option<TurnedBox> {
+        let bounds = prop.prop.get(content).info(content)?.bounds;
+        let scale = f64::from(prop.scale);
+        Some(TurnedBox {
+            at: prop.at,
+            yaw: prop.yaw,
+            foot: ground + prop.rise,
+            low: bounds.min.as_dvec3() * scale,
+            high: bounds.max.as_dvec3() * scale,
+        })
+    }
+
+    /// How far along `ray` it enters the box, if it does.
+    pub fn entered_by(&self, ray: WorldRay) -> Option<f64> {
+        let local = turned(ray, self.at, self.yaw, self.foot);
+        let (mut enter, mut leave) = (0.0f64, f64::INFINITY);
+        for axis in 0..3 {
+            let (a, b) = (
+                (self.low[axis] - local.from[axis]) / local.way[axis],
+                (self.high[axis] - local.from[axis]) / local.way[axis],
+            );
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        (enter <= leave).then_some(enter)
+    }
 }

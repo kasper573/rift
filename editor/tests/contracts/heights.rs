@@ -17,7 +17,7 @@ use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::area::AreaDef;
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, LumaA, Rgb};
 use serde_json::json;
-use testkit::{HEIGHTS, Map};
+use testkit::{HEIGHTS, Map, path};
 use ui::egui;
 
 use crate::support::{self, Drawn, Window, area};
@@ -30,6 +30,7 @@ fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
     a_picture_laid_on_a_shaped_area_moves_its_water_when_asked();
     a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled();
     an_empty_area_stands_as_wide_as_the_picture_before_it_is();
+    the_person_for_scale_stands_where_a_house_does_not_hide_it();
 }
 
 fn an_empty_area_takes_the_pictures_size() {
@@ -292,6 +293,47 @@ fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
     );
     editor.undo();
     assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+fn the_person_for_scale_stands_where_a_house_does_not_hide_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let middle = Pos::new(GROUND_ORIGIN.x + 32.0, GROUND_ORIGIN.y + 32.0);
+    let wall = middle.y + 1.0;
+    let game = support::game()
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "material",
+            "stone",
+            json!({ "drawn_by": { "shader": path("shader", "stone") } }),
+        )
+        .row(
+            "wall",
+            "high",
+            json!({ "made_of": path("material", "stone"), "height": 12.0, "thick": 0.3 }),
+        )
+        .area(
+            support::AREA,
+            &Map::open(64, 64),
+            json!([{
+                "type": "wall",
+                "wall": path("wall", "high"),
+                "points": [{ "x": 4.0, "y": wall }, { "x": 60.0, "y": wall }],
+            }]),
+        );
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1400.0);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    window.frame(&mut editor, Vec::new());
+    let gentle = ImageBuffer::from_fn(33, 33, |x, _| Luma([if x == 0 { 0u16 } else { 1000 }]));
+    height_import::begin(&mut editor, &area(), Ok(read(gentle)), Some(middle));
+    let height = 50.0 * 1000.0 / f64::from(u16::MAX);
+    stands_at(&mut editor, &mut window, middle, height);
+    let asked = editor.views.area.viewports.asked().last().expect("asked");
+    let person = asked.cast.first().expect("a person").place.at;
+    assert!(
+        person.y > wall,
+        "the camera looks from the south, over the wall: {person:?}"
+    );
 }
 
 fn an_empty_area_stands_as_wide_as_the_picture_before_it_is() {

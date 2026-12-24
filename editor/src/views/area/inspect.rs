@@ -202,7 +202,8 @@ fn amount_row(
             let widest = (LARGEST_RADIUS.0 * 2.0) as f32;
             let narrowest = (SMALLEST_RADIUS.0 * 2.0) as f32;
             let words = |across: f32| format!("{} m across", forms::metres(f64::from(across)));
-            ui.spacing_mut().slider_width = room_beside(ui, &words(widest));
+            let room = left_beside(ui, &words(widest));
+            ui.spacing_mut().slider_width = room.clamp(MIN_SLIDER, ui.spacing().slider_width);
             if controls::doubling_slider(ui, &mut across, narrowest..=widest).changed() {
                 view.brush.radius = Meters(f64::from(across) / 2.0);
             }
@@ -229,8 +230,8 @@ fn amount_row(
     }
 }
 
-/// What the row has left for a slider with `words` after it.
-fn room_beside(ui: &Ui, words: &str) -> f32 {
+/// What the row has left for something with `words` after it.
+fn left_beside(ui: &Ui, words: &str) -> f32 {
     let galley = egui::WidgetText::from(words).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -238,7 +239,7 @@ fn room_beside(ui: &Ui, words: &str) -> f32 {
         egui::TextStyle::Body,
     );
     let taken = galley.size().x + ui.spacing().item_spacing.x;
-    (ui.available_width() - taken).clamp(MIN_SLIDER, ui.spacing().slider_width)
+    (ui.available_width() - taken).max(0.0)
 }
 
 fn less_and_more(ui: &mut Ui) {
@@ -1030,7 +1031,11 @@ fn module_inspector(
             }
             None => widgets::badge(ui, Badge::of_module(kind)),
         }
-        ui.label(theme::strong(&name));
+        let room = left_beside(ui, &shown_kind);
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(egui::Label::new(theme::strong(&name)).truncate());
+        });
         ui.label(theme::muted(&shown_kind).size(12.5));
     });
     if let AreaModule::Place(place) = &*module {
@@ -1047,6 +1052,15 @@ fn module_inspector(
         }
         AreaModule::Building(building) => {
             forms::of_type_only(ui, cx, building, &path, &[field!(Building, building)]).is_some()
+        }
+        AreaModule::Floor(floor) => {
+            forms::of_type_only(ui, cx, floor, &path, &[field!(Floor, floor)]).is_some()
+        }
+        AreaModule::Wall(run) => {
+            forms::of_type_only(ui, cx, run, &path, &[field!(WallRun, wall)]).is_some()
+        }
+        AreaModule::Way(way) => {
+            forms::of_type_only(ui, cx, way, &path, &[field!(Way, way)]).is_some()
         }
         _ => false,
     };
@@ -1537,19 +1551,14 @@ fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static 
         }
         AreaModule::Building(_) => hidden.push("building"),
         AreaModule::Floor(_) => {
+            hidden.push("floor");
             if next.is_some() {
-                hidden.extend(["floor", "height"]);
+                hidden.push("height");
             }
         }
-        AreaModule::Wall(_) => {
-            if next.is_some() {
-                hidden.push("wall");
-            }
-        }
+        AreaModule::Wall(_) => hidden.push("wall"),
         AreaModule::Way(way) => {
-            if next.is_some() {
-                hidden.push("way");
-            }
+            hidden.push("way");
             if next.is_some() || !is_steps(cx, way) {
                 hidden.push("storeys");
             }

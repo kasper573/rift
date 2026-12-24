@@ -581,6 +581,8 @@ struct Waiting {
     headings: Vec<Draft>,
     lasting: bool,
     topics: Vec<String>,
+    /// The lists that stand in a field of their own, by its name.
+    lists: Vec<String>,
 }
 
 fn waiting_id(cx: &FormCx, path: &str) -> Id {
@@ -628,13 +630,15 @@ pub(crate) fn show(
         outline.topic_names.extend(still.iter().cloned());
         outline.waiting_topics = still;
     }
-    let top = ui.cursor().min;
-    sheet::section(ui, "What it does");
-    forms::heading(
-        cx,
-        "What it does",
-        egui::Rect::from_min_size(top, forms::HEADING),
-    );
+    if parts.headings.is_some() {
+        let top = ui.cursor().min;
+        sheet::section(ui, "What it does");
+        forms::heading(
+            cx,
+            "What it does",
+            egui::Rect::from_min_size(top, forms::HEADING),
+        );
+    }
     if let Some((name, field)) = parts.routines {
         let mut apart = None;
         if path.is_empty() && owner.table == NpcDef::TABLE {
@@ -719,20 +723,60 @@ pub(crate) fn show(
     if let Some((name, field)) = parts.topics {
         changed |= topics(ui, cx, &mut outline, (name, field), value);
     }
-    for (name, field) in &parts.lists {
-        let Held::Steps(rows) = held(root, field) else {
-            continue;
-        };
-        let at = format!("/{}", locate::escape(name));
-        sheet::section(ui, &schema::title(name));
-        let look = ListLook::steps(false, true);
-        changed |= outline.list(ui, cx, rows, value.get_mut(*name), &at, &look);
-    }
+    changed |= own_lists(ui, cx, &mut outline, &mut waiting, &parts, value);
     waiting.topics = std::mem::take(&mut outline.waiting_topics);
     ui.data_mut(|data| data.insert_temp(waiting_at, waiting));
     changed |= outline.end(ui, cx, value);
     if path.is_empty() && owner.table == StatusEffectDef::TABLE {
         strength::show(ui, cx);
+    }
+    changed
+}
+
+/// The lists of steps that stand in a field of their own, each under its heading while the file
+/// holds it or it was just added, with a menu of the others.
+fn own_lists(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    outline: &mut Outline,
+    waiting: &mut Waiting,
+    parts: &Parts,
+    value: &mut Value,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    let mut absent = Vec::new();
+    for (name, field) in &parts.lists {
+        let Held::Steps(rows) = held(cx.root, field) else {
+            continue;
+        };
+        let title = schema::label(name, field);
+        let written = value.get(*name).is_some_and(|steps| !steps.is_null());
+        if !written && !waiting.lists.iter().any(|waits| waits == name) {
+            absent.push((*name, title));
+            continue;
+        }
+        let at = format!("/{}", locate::escape(name));
+        let taken_off = sheet::section_with(ui, &title, |ui| {
+            controls::remove(ui, &format!("Remove {title} with its steps")).clicked()
+        });
+        let look = ListLook::steps(false, true);
+        changed |= outline.list(ui, cx, rows, value.get_mut(*name), &at, &look);
+        if taken_off {
+            waiting.lists.retain(|waits| waits != name);
+            if written {
+                outline.acts.push(Act::Take { at });
+            }
+        }
+    }
+    if !absent.is_empty() {
+        let button = list_row::adder(ui, true, "When…");
+        egui::Popup::menu(&button).show(|ui| {
+            for (name, title) in absent {
+                if ui::menu::entry(ui, title).clicked() {
+                    waiting.lists.push(name.to_owned());
+                }
+            }
+        });
     }
     changed
 }

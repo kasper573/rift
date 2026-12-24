@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use engine::core::content::{Content, ContentFile};
+use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::{Offset, Pos, Rect, Rng, Size};
 use engine::core::script::{LoweredOwners, Node};
 use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
@@ -8,7 +8,7 @@ use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::actor::Pose;
 use engine::systems::area::life::{ComesBack, Life, LifeKind, LifeRound, LifeShare, RoundCount};
-use engine::systems::area::{self};
+use engine::systems::area::{self, AreaDef};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::spawner::{Stocked, WakeLife};
@@ -21,9 +21,13 @@ use ui::sheet;
 use ui::theme;
 
 use super::draw::box_outline;
+use super::{nodes, shapes};
+use crate::does;
 use crate::forms::{self, FormAction, FormCx};
 use crate::landing::PagePlace;
+use crate::project::Project;
 use crate::project::files::content_holding;
+use crate::scene_graph::node_pointer;
 
 /// The fields of a life, at `path` of the form: who lives, where, when they are back, and what else
 /// it has. `ground` is the ground of the area it stands in, for a life that stands already: none
@@ -37,11 +41,11 @@ pub(super) fn fields(
     next: bool,
 ) -> bool {
     let before = life.clone();
-    let first = match life.waves {
-        Some(_) => field!(Life, waves),
-        None => field!(Life, who),
-    };
-    let mut changed = forms::of_type_only(ui, cx, life, path, &[first]).is_some();
+    let mut changed = match &mut life.waves {
+        Some(waves) => forms::of_type(ui, cx, waves, &format!("{path}{}", field!(Life, waves))),
+        None => forms::of_type_only(ui, cx, life, path, &[field!(Life, who)]),
+    }
+    .is_some();
     if !next {
         changed |= where_they_live(ui, cx, life, path, ground);
     }
@@ -85,20 +89,22 @@ fn where_they_live(
 ) -> bool {
     let now = Where::of(life);
     let mut to = now;
-    ui.horizontal_wrapped(|ui| {
-        for place in [Where::Here, Where::Outline, Where::Everywhere] {
-            let can = match place {
-                Where::Here => life.waves.is_none() && life.who.len() <= 1,
-                Where::Outline => true,
-                Where::Everywhere => ground.is_some(),
-            };
-            ui.add_enabled_ui(can || place == now, |ui| {
-                if chip::mode(ui, place.says(), place == now).clicked() {
-                    to = place;
-                }
-            });
-        }
-    });
+    for row in [&[Where::Here, Where::Outline][..], &[Where::Everywhere]] {
+        ui.horizontal(|ui| {
+            for &place in row {
+                let can = match place {
+                    Where::Here => life.waves.is_none() && life.who.len() <= 1,
+                    Where::Outline => true,
+                    Where::Everywhere => ground.is_some(),
+                };
+                ui.add_enabled_ui(can || place == now, |ui| {
+                    if chip::mode(ui, place.says(), place == now).clicked() {
+                        to = place;
+                    }
+                });
+            }
+        });
+    }
     let mut changed = to != now;
     if changed {
         move_to(life, to, ground);
@@ -280,6 +286,9 @@ fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
     }
 }
 
+/// How wide the box of the time a life is back after stands.
+const BACK_WIDTH: f32 = 84.0;
+
 /// *Comes back after*: the game's own time in grey until the life says its own, or *never*.
 fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool {
     let game = (cx.content.as_ref())
@@ -294,15 +303,13 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
             ComesBack::AsGame | ComesBack::Never => String::new(),
         });
         let hint = match (life.respawn, game) {
-            (ComesBack::AsGame, Some(game)) => {
-                format!("{} s, the game's", forms::metres(f64::from(game.0)))
-            }
+            (ComesBack::AsGame, Some(game)) => forms::metres(f64::from(game.0)),
             _ => String::new(),
         };
         let field = InputField::new(&mut typed)
             .hint(hint.as_str())
             .unit("s")
-            .width(130.0)
+            .width(BACK_WIDTH)
             .show(ui);
         if field.changed() {
             ui::draft::set_draft(ui, id, &typed);
@@ -328,9 +335,12 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
             };
         }
     });
-    if life.respawn == ComesBack::Never && !alone {
-        ui.label(theme::muted("not while anyone keeps the ground awake").size(12.5));
-    }
+    let whose = match life.respawn {
+        ComesBack::AsGame => "The game's, from the settings",
+        ComesBack::Never if !alone => "Not while anyone keeps the ground awake",
+        ComesBack::After(_) | ComesBack::Never => "For this life only",
+    };
+    form::hint(ui, whose);
     life.respawn != before
 }
 
@@ -379,8 +389,8 @@ pub(super) fn woken_by(ui: &mut Ui, cx: &mut FormCx, life: &Life) {
             return;
         }
         ui.label(theme::muted("Woken by"));
-        for (thing, step) in wakers {
-            let shown = format!("{} →", forms::name_of_thing(cx.project, &thing));
+        for (waker, step) in wakers {
+            let shown = format!("{} →", waker.told(cx.project));
             if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
                 cx.actions.push(FormAction::OpenPlace(step));
             }
@@ -388,9 +398,43 @@ pub(super) fn woken_by(ui: &mut Ui, cx: &mut FormCx, life: &Life) {
     });
 }
 
-/// The things of the game whose steps wake the life called `name`, each with the first step of it
-/// that does.
-fn wakers(content: &Content, name: &str) -> BTreeMap<String, PagePlace> {
+/// What wakes a life: a thing, or what stands at `node` of its scene, and the heading its step is
+/// under.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Waker {
+    thing: String,
+    node: Option<String>,
+    heading: Option<&'static str>,
+}
+
+impl Waker {
+    fn of(thing: &str, pointer: &str) -> Waker {
+        let headings = |part: &str| does::row::heading_said(part).map(|said| said.title);
+        Waker {
+            thing: thing.to_owned(),
+            node: (table_of(thing) == Some(AreaDef::TABLE))
+                .then(|| node_pointer(pointer))
+                .filter(|node| !node.is_empty()),
+            heading: pointer.split('/').find_map(headings),
+        }
+    }
+
+    fn told(&self, project: &Project) -> String {
+        let reader = project.reader();
+        let scene = nodes::bundle_in(project, &self.thing);
+        let node = (scene.as_ref().zip(self.node.as_deref()))
+            .and_then(|(scene, node)| nodes::node(scene.nodes(), node))
+            .map(|node| shapes::node_label(node, reader.as_ref(), project));
+        let who = node.unwrap_or_else(|| forms::name_of_thing(project, &self.thing));
+        match self.heading {
+            Some(heading) => format!("{who} · {heading}"),
+            None => who,
+        }
+    }
+}
+
+/// What of the game wakes the life called `name`, each with the first step of it that does.
+fn wakers(content: &Content, name: &str) -> BTreeMap<Waker, PagePlace> {
     let mut wakers = BTreeMap::new();
     let Some(lowered) = content.try_built::<LoweredOwners>() else {
         return wakers;
@@ -402,7 +446,8 @@ fn wakers(content: &Content, name: &str) -> BTreeMap<String, PagePlace> {
             continue;
         };
         if let Some(thing) = content_holding(&site.file) {
-            wakers.entry(thing.to_owned()).or_insert_with(|| PagePlace {
+            let waker = Waker::of(thing, &site.pointer);
+            wakers.entry(waker).or_insert_with(|| PagePlace {
                 file: site.file.clone(),
                 pointer: site.pointer.clone(),
             });

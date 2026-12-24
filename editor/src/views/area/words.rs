@@ -10,7 +10,7 @@ use engine::systems::area::place::PlaceFog;
 use engine::systems::area::prop::{PropLight, Scatter};
 use engine::systems::area::soundscape::SoundLoop;
 use engine::systems::area::{AreaPlace, Life, Thing};
-use engine::systems::build::Building;
+use engine::systems::build::{Building, Floor, WallRun};
 use engine::systems::interact::ThingUse;
 use engine::systems::way::Way;
 use serde_json::Value;
@@ -23,12 +23,19 @@ pub(crate) fn call(kind: TypeId, shape: &mut Value) {
         thing(shape);
     } else if kind == TypeId::of::<Life>() {
         life(shape);
+    } else if kind == TypeId::of::<LifeWaves>() {
+        rounds::<LifeWaves>(shape, "");
     } else if kind == TypeId::of::<AreaPlace>() {
         place(shape);
     } else if kind == TypeId::of::<Building>() {
         building(shape);
     } else if kind == TypeId::of::<Way>() {
+        name::<Way>(shape, "", field!(Way, way), "Kind");
         name::<Way>(shape, "", field!(Way, width), "Width of its own");
+    } else if kind == TypeId::of::<Floor>() {
+        name::<Floor>(shape, "", field!(Floor, floor), "Kind");
+    } else if kind == TypeId::of::<WallRun>() {
+        name::<WallRun>(shape, "", field!(WallRun, wall), "Kind");
     } else if kind == TypeId::of::<GroupCopy>() {
         name::<GroupCopy>(shape, "", field!(GroupCopy, turn), "Facing");
     }
@@ -56,7 +63,6 @@ fn thing(shape: &mut Value) {
 }
 
 fn life(shape: &mut Value) {
-    let rounds = concat_path(field!(Life, waves), field!(LifeWaves, rounds));
     name::<Life>(shape, "", field!(Life, count), "How many");
     name::<Life>(shape, "", field!(Life, per_square_km), "How many");
     name::<Life>(shape, "", field!(Life, when), "Only there when");
@@ -67,19 +73,36 @@ fn life(shape: &mut Value) {
         field!(LifeShare, when),
         "Only when",
     );
-    let waves = field!(Life, waves);
-    name::<Life>(shape, waves, field!(LifeWaves, waits), "Waits to be woken");
-    name::<Life>(shape, waves, field!(LifeWaves, pause), "Pause between");
-    name::<Life>(shape, waves, field!(LifeWaves, again), "When all are done");
-    let order = concat_path(waves, field!(LifeWaves, order));
-    word::<Life>(shape, &order, "listed", "In order");
-    word::<Life>(shape, &order, "random", "At random");
-    name::<Life>(shape, &rounds, field!(LifeRound, count), "How many");
-    name::<Life>(shape, &rounds, field!(LifeRound, at_once), "At once");
-    let of_round = concat_path(&rounds, field!(LifeRound, who));
-    name::<Life>(shape, &of_round, field!(LifeShare, when), "Only when");
+    rounds::<Life>(shape, field!(Life, waves));
     waits_to_be_added(shape, field!(Life, on_water), Value::Bool(true));
     add_mark(shape, field!(Life, when), SchemaMark::Part, true);
+}
+
+/// The words of the rounds that lie at `waves` of the shape of a `T`.
+fn rounds<T>(shape: &mut Value, waves: &str) {
+    name::<T>(shape, waves, field!(LifeWaves, waits), "Waits to be woken");
+    name::<T>(shape, waves, field!(LifeWaves, pause), "Pause between");
+    name::<T>(shape, waves, field!(LifeWaves, again), "When all are done");
+    let order = concat_path(waves, field!(LifeWaves, order));
+    word::<T>(shape, &order, "listed", "In order");
+    word::<T>(shape, &order, "random", "At random");
+    let round = concat_path(waves, field!(LifeWaves, rounds));
+    name::<T>(shape, &round, field!(LifeRound, count), "How many");
+    name::<T>(shape, &round, field!(LifeRound, at_once), "At once");
+    name::<T>(
+        shape,
+        &round,
+        field!(LifeRound, when_started),
+        "When it begins",
+    );
+    name::<T>(
+        shape,
+        &round,
+        field!(LifeRound, when_cleared),
+        "When cleared",
+    );
+    let who = concat_path(&round, field!(LifeRound, who));
+    name::<T>(shape, &who, field!(LifeShare, when), "Only when");
 }
 
 fn place(shape: &mut Value) {

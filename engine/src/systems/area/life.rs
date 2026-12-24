@@ -231,6 +231,7 @@ pub struct LifeRound {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RoundCount {
+    #[schemars(title = "A number")]
     Of(u32),
     Without(EndlessRound),
 }

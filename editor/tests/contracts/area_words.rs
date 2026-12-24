@@ -72,7 +72,15 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             &["Name", "Shown as", "a border", "Safe ground"],
             &["Shows name", "Safe", "More", "Outlines"],
         ),
-        ("/4", &["Woken by"], &["Nothing wakes this yet"]),
+        (
+            "/4",
+            &[
+                "Woken by",
+                "Trigger · When it starts →",
+                "Waits to be woken",
+            ],
+            &["Nothing wakes this yet"],
+        ),
         ("/5", &["Nothing wakes this yet"], &["Woken by"]),
     ];
     for (node, words, never) in cases {
@@ -89,6 +97,52 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             );
         }
     }
+}
+
+/// What happens as a round begins and once it is cleared is offered until it is there, and stands
+/// under its heading from then on.
+#[test]
+fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
+    let scene = json!([{
+        "type": "life",
+        "name": "pack",
+        "waves": {
+            "rounds": [{
+                "who": [{ "what": path("npc", "wolf") }],
+                "when_cleared": [{ "wake": { "life": "pack" } }],
+            }],
+        },
+    }]);
+    let game =
+        support::game()
+            .npc("wolf", 10.0, json!({}))
+            .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut frame =
+        |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
+    let stands = |drawn: &support::Drawn| {
+        ["When it begins", "When cleared"].map(|heading| drawn.rect(heading).is_some())
+    };
+    frame(Vec::new());
+    let mut drawn = frame(Vec::new());
+    for (press, expected) in [
+        ("Round 1", [false, true]),
+        ("When…", [true, true]),
+        ("When it begins", [true, true]),
+    ] {
+        for events in support::click(drawn.at(press)) {
+            frame(events);
+        }
+        drawn = frame(Vec::new());
+        assert_eq!(stands(&drawn), expected, "after {press}: {drawn:?}");
+    }
+    assert!(
+        drawn.rect("When…").is_none(),
+        "nothing is left to offer: {drawn:?}"
+    );
 }
 
 /// Things of different kinds selected together show what all of them have, and an edit reaches each.

@@ -47,7 +47,7 @@ pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidWork};
 pub use look::{FacedWall, FloorLook, PostsLook, StepsLook, WallLook};
 pub use mesh::{BuiltModel, BuiltPart};
 pub use pieces::BuiltPieces;
-pub use pointed::{BuildingPart, part_pointed_at};
+pub use pointed::{BuildingPart, TurnedBox, part_pointed_at};
 pub use run::{WallGap, WallRun};
 pub use stood::{
     BuiltKey, BuiltPiece, BuiltShape, DoorLeaf, LaidBuilding, LaidRoom, StoodBuilding, StoreySight,

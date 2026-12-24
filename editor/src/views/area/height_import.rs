@@ -7,6 +7,7 @@ use std::sync::Arc;
 use bevy::math::DVec3;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
+use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::WorldPlace;
 use engine::core::units::{MeterSize, Meters};
@@ -23,6 +24,7 @@ use super::camera::{AreaCanvas, OrbitCamera};
 use super::heights::{
     self, HeightExtent, HeightNote, HeightPicture, HeightReview, HeightSettings, metres,
 };
+use super::in_view::InTheWay;
 use super::show::ShowTick;
 use super::viewport::StandingActor;
 use super::{AreaFrame, AreaSnapshot, SnapshotParts, area_fields, tools};
@@ -50,7 +52,7 @@ pub struct HeightImport {
     preview: Option<Preview>,
     working: Option<Task<Preview>>,
     grabbed: Option<Grabbed>,
-    person: Option<(Pos<Meters>, StandingActor)>,
+    person: Option<StoodPerson>,
     before: Before,
     /// Why the last *Import* was refused.
     refused: Option<String>,
@@ -145,6 +147,14 @@ pub(super) fn holds(editor: &Editor, view_key: &str) -> bool {
     (views.get(view_key))
         .and_then(|view| view.height_import.as_ref())
         .is_some_and(|import| import.written.is_none())
+}
+
+/// The player's body on the stage for scale.
+struct StoodPerson {
+    at: Pos<Meters>,
+    body: StandingActor,
+    /// The camera it was last found to show to.
+    shows_to: OrbitCamera,
 }
 
 /// Works out the ground as it is laid now, off the frame, and takes in what was worked out.
@@ -577,44 +587,65 @@ impl HeightImport {
     }
 }
 
-/// The player's body standing on the new ground for scale: where it stood while the stage shows
-/// that spot, else in the open near the middle of the stage.
+/// The player's body standing on the new ground for scale: where it stood while it shows there,
+/// else in the open near the middle of the stage, where nothing hides it if there is such a spot.
 pub(super) fn person(
     editor: &mut Editor,
     view_key: &str,
     frame: &AreaFrame,
 ) -> Option<StandingActor> {
+    let tall = person_height(&frame.content);
     let view = editor.views.area.view_mut(view_key);
+    let camera = view.camera;
     let import = view
         .height_import
         .as_mut()
         .filter(|import| import.written.is_none())?;
     let ground = import.preview.as_ref()?.ground?;
-    let shows = |at: Pos<Meters>| {
+    let on_stage = |at: Pos<Meters>| {
         ground.contains(at) && frame.canvas.sees(Rect::new(at, Size::new(0.0, 0.0)))
     };
-    let (at, mut stands) = match import.person.take() {
-        Some((at, person)) if shows(at) => (at, person),
-        kept => {
-            let target = view.camera.target;
-            let target = Pos::new(
-                target.x.clamp(ground.min_x(), ground.max_x()),
-                target.y.clamp(ground.min_y(), ground.max_y()),
-            );
-            let (area, walk) = (frame.area(), frame.area().walk());
-            let in_the_open =
-                |at: &Pos<Meters>| shows(*at) && walk.walkable(*at) && !area.covered(*at);
-            let at = round(target).find(in_the_open).unwrap_or(target);
-            let person = kept.map(|(_, person)| person);
-            (
-                at,
-                person.unwrap_or_else(|| crate::views::stage::person(&frame.content, Meters(0.0))),
-            )
-        }
+    let in_the_way = |at: Pos<Meters>, reach: f64| {
+        let near = Rect::new(at, Size::new(0.0, 0.0)).inflate(reach, reach);
+        InTheWay::of(&frame.canvas, &frame.content, frame.area(), near)
     };
-    stands.place = WorldPlace::at(at, frame.area().heights.height_at(at));
-    import.person = Some((at, stands.clone()));
-    Some(stands)
+    let stood = import.person.take();
+    let stays = stood.as_ref().map(|stood| stood.at).filter(|at| {
+        let looked = stood.as_ref().is_some_and(|stood| stood.shows_to == camera);
+        on_stage(*at) && (looked || !in_the_way(*at, 0.0).hides(*at, tall))
+    });
+    let at = stays.unwrap_or_else(|| {
+        let target = Pos::new(
+            camera.target.x.clamp(ground.min_x(), ground.max_x()),
+            camera.target.y.clamp(ground.min_y(), ground.max_y()),
+        );
+        let (area, walk) = (frame.area(), frame.area().walk());
+        let hidden = in_the_way(target, f64::from(NEAR));
+        let mut open = round(target)
+            .filter(|at| on_stage(*at) && walk.walkable(*at) && !area.covered(*at))
+            .peekable();
+        let nearest = open.peek().copied();
+        open.find(|at| !hidden.hides(*at, tall))
+            .or(nearest)
+            .unwrap_or(target)
+    });
+    let mut body = stood.map_or_else(
+        || crate::views::stage::person(&frame.content, Meters(0.0)),
+        |stood| stood.body,
+    );
+    body.place = WorldPlace::at(at, frame.area().heights.height_at(at));
+    import.person = Some(StoodPerson {
+        at,
+        body: body.clone(),
+        shows_to: camera,
+    });
+    Some(body)
+}
+
+fn person_height(content: &Content) -> Meters {
+    let class = player::def(content).first_class().get(content);
+    let body = class.look.resolve(content).body;
+    ActorModel::get(content, body).hitbox().height
 }
 
 /// The points a metre apart round `middle`, the nearest rings first, as far as a person is still
@@ -653,12 +684,8 @@ pub(super) fn overlay(
     let Some(preview) = &import.preview else {
         return;
     };
-    if let Some((at, _)) = &import.person {
-        let class = player::def(&frame.content)
-            .first_class()
-            .get(&frame.content);
-        let body = class.look.resolve(&frame.content).body;
-        let tall = ActorModel::get(&frame.content, body).hitbox().height;
+    if let Some(StoodPerson { at, .. }) = &import.person {
+        let tall = person_height(&frame.content);
         let foot = frame.canvas.to_screen(*at) + Vec2::new(0.0, 26.0);
         let text = format!("A person, {} m", crate::forms::metres(tall.0));
         frame.labels.chip(foot, text, theme::TEXT);

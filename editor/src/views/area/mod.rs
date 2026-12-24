@@ -20,6 +20,7 @@ pub mod handles;
 pub mod height_import;
 pub mod heights;
 pub mod hour;
+mod in_view;
 pub mod inspect;
 pub mod kinds;
 pub mod lay;
