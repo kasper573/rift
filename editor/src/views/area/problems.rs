@@ -22,6 +22,7 @@ use engine::systems::npc::{NPC_RUNNER, NpcId};
 
 use super::{nodes, warps};
 use crate::app::Editor;
+use crate::forms::metres;
 use crate::landing::PagePlace;
 use crate::project::files::bundle_of;
 use crate::project::{RowSelection, scene_kept_in};
@@ -314,13 +315,13 @@ pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {
         let from = super::shapes::bounds(module, None)?.center();
         module.shift(to.x - from.x, to.y - from.y);
         Some(format!(
-            "Move {} to {:.2}, {:.2}",
+            "Move {} to {}, {}",
             reader
                 .as_ref()
                 .map(|reader| super::shapes::label(module, reader.as_ref(), names.as_ref()))
                 .unwrap_or_default(),
-            to.x,
-            to.y
+            metres(to.x),
+            metres(to.y)
         ))
     });
 }

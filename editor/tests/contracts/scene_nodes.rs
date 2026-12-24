@@ -1769,10 +1769,22 @@ fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
         barrel(28.5, 1),
         barrel(31.5, 1),
         barrel(28.5, 0),
-        barrel(45.5, 0)
+        barrel(45.5, 0),
+        { "type": "group", "based_on": path("group", "shelf"), "at": { "x": 30.0, "y": 28.0 } },
+        { "type": "group", "based_on": path("group", "pew"), "at": { "x": 30.0, "y": 28.0 } },
     ]);
+    let upstairs = json!([{
+        "type": "thing", "prop": path("prop", "barrel"),
+        "at": { "x": 0.5, "y": 0.5 }, "storey": 1,
+    }]);
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(housed(rooms, barrels), &scratch);
+    let game = housed(rooms, barrels).group("shelf", upstairs);
+    let mut editor = support::open(game, &scratch);
+    let copies = |editor: &Editor| {
+        let laid = nodes::modules(&support::scene(editor, &area()));
+        let copy = |placed: &&nodes::SceneModule| matches!(placed.module, AreaModule::Group(_));
+        laid.iter().filter(copy).count()
+    };
     let standing = |editor: &Editor| -> (usize, Vec<u8>) {
         let laid = nodes::modules(&support::scene(editor, &area()));
         let things = laid.iter().filter_map(|placed| match &placed.module {
@@ -1800,12 +1812,14 @@ fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
     told(&mut editor, less);
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(standing(&editor), (1, vec![0, 0]));
-    assert!(support::told(&editor).contains("2 things"));
+    assert_eq!(copies(&editor), 1, "the copy that stands upstairs goes too");
+    assert!(support::told(&editor).contains("3 things"));
     let (row, _) = house_of(&editor).expect("the house");
     assert_eq!(editor.selection.parts, [row], "the house stays selected");
     editor.undo();
     support::shown(&mut editor, &area());
     assert_eq!(standing(&editor), (2, vec![1, 1, 0, 0]), "all in one step");
+    assert_eq!(copies(&editor), 2);
 }
 
 /// Steps begin on the storey the button went down on, and end on the one gone on to while it was

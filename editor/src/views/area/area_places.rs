@@ -5,9 +5,10 @@
 use engine::core::content::{Content, ContentFile, name_of, table_of};
 use engine::core::script::{Steps, Trigger};
 use engine::systems::GameSettings;
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::steps::{WhenEntered, WhenLeft, WhenTime};
-use engine::systems::area::{AreaDef, AreaModule, AreaPlace, TimeOfDayName};
+use engine::systems::area::{self, AreaDef, AreaModule, AreaPlace, LaidModule, TimeOfDayName};
 use ui::egui::{self, Ui};
 use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
@@ -317,8 +318,15 @@ pub struct Way {
 
 /// The doors of other areas that lead here, each by its area and its node there.
 pub fn ways_in(editor: &Editor, bundle: &str) -> Vec<Way> {
-    let mut ways: Vec<Way> = pins::arrivals(editor, bundle)
-        .into_iter()
+    let arrivals = pins::arrivals(editor, bundle);
+    let grouped = (arrivals.iter())
+        .filter_map(|arrival| scene_kept_in(&arrival.file))
+        .any(|scene| table_of(scene) == Some(GroupDef::TABLE));
+    let copied = (editor.loaded())
+        .filter(|_| grouped)
+        .map(|content| copied_ways_in(&content, bundle))
+        .unwrap_or_default();
+    let mut ways: Vec<Way> = (arrivals.into_iter())
         .filter_map(|arrival| {
             let area = scene_kept_in(&arrival.file)?;
             (area != bundle && table_of(area) == Some(AreaDef::TABLE)).then(|| Way {
@@ -326,10 +334,53 @@ pub fn ways_in(editor: &Editor, bundle: &str) -> Vec<Way> {
                 node: scene_graph::node_pointer(&arrival.pointer),
             })
         })
+        .chain(copied)
         .collect();
     ways.sort();
     ways.dedup();
     ways
+}
+
+/// The copies of saved groups in other areas that bring a door leading here.
+fn copied_ways_in(content: &Content, bundle: &str) -> Vec<Way> {
+    let others = content
+        .ids::<AreaDef>()
+        .map(|area| area.path(content))
+        .filter(|area| *area != bundle);
+    others
+        .flat_map(|area| {
+            copied_doors(content, area)
+                .into_iter()
+                .filter(|door| door.area == bundle)
+                .map(|door| Way {
+                    area: area.to_owned(),
+                    node: door.node,
+                })
+        })
+        .collect()
+}
+
+/// The doors the copies of saved groups bring to the area at `bundle`, each by the area it leads
+/// to and the node of its copy.
+fn copied_doors(content: &Content, bundle: &str) -> Vec<Way> {
+    let Some(area) = content.by_path::<AreaDef>(bundle) else {
+        return Vec::new();
+    };
+    (area::placed(content, area).iter())
+        .filter(|placed| !placed.chain.is_empty())
+        .filter_map(|placed| match &placed.module {
+            LaidModule::Object(object) => Some((placed, object)),
+            _ => None,
+        })
+        .flat_map(|(placed, object)| {
+            (warps::warp_destinations(&object.behaviour, content).into_iter()).map(|(area, _)| {
+                Way {
+                    area,
+                    node: placed.origin.clone(),
+                }
+            })
+        })
+        .collect()
 }
 
 /// The doors here that lead to other areas, each by the area it leads to and its node here.
@@ -350,6 +401,8 @@ pub fn ways_out(snapshot: &AreaSnapshot) -> Vec<Way> {
                 }),
         );
     });
+    let copied = copied_doors(&snapshot.content, &snapshot.bundle);
+    ways.extend(copied.into_iter().filter(|way| way.area != snapshot.bundle));
     ways.sort();
     ways.dedup();
     ways

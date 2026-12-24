@@ -6,6 +6,7 @@ use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::shown::{ShownFormula, ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
+use editor::views::area::area_places::{self, Way};
 use editor::views::area::automatic::{self, Worked};
 use editor::views::area::draw::{CardSet, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
@@ -14,7 +15,7 @@ use editor::views::area::pins;
 use editor::views::area::scene_tree;
 use editor::views::area::show::ShowTick;
 use editor::views::area::warps::LeadsTo;
-use editor::views::area::{AreaAction, nodes, run_action, select, view_key};
+use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action, select, view_key};
 use engine::core::content::ContentFile;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Meters, Storey, StoreyPos};
@@ -485,6 +486,51 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
         .map(|arrival| arrival.names(&editor, &shown))
         .collect();
     assert_eq!(names, [("Hall".to_owned(), Some("door".to_owned()))]);
+}
+
+/// The ways in and out of an area count the doors that copies of saved groups bring, a copy inside
+/// another too, each going to its copy: a door a copy leaves out is none.
+#[test]
+fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let door = |to: String| {
+        json!([{
+            "type": "place",
+            "name": "door",
+            "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
+            "does": [{ "when_entered": { "who": "characters", "do": [
+                { "send_to": { "to": { "area": to, "x": 3.5, "y": 3.5 } } },
+            ] } }],
+        }])
+    };
+    let copy = |group: &str, at: f64| {
+        json!({
+            "type": "group",
+            "based_on": path("group", group),
+            "at": { "x": at, "y": 1.0 },
+        })
+    };
+    let mut shut = copy("gate", 6.0);
+    shut["own"] = json!({ "door": null });
+    let game = support::game()
+        .group("gate", door(path("area", "hall")))
+        .group("back", door(area()))
+        .group("porch", json!([copy("back", 0.0)]))
+        .area("hall", &Map::open(8, 8), json!([copy("porch", 1.0)]))
+        .area(
+            support::AREA,
+            &Map::open(8, 8),
+            json!([shut, copy("gate", 4.0)]),
+        );
+    let mut editor = support::open(game, &scratch);
+    support::shown(&mut editor, &area());
+    let way = |node: &str| Way {
+        area: path("area", "hall"),
+        node: node.to_owned(),
+    };
+    assert_eq!(area_places::ways_in(&editor, &area()), [way("/0")]);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
+    assert_eq!(area_places::ways_out(&snapshot), [way("/1")]);
 }
 
 /// What a thing or a place does is read and added to on its card in the panel, in one place.

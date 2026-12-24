@@ -768,7 +768,9 @@ pub(crate) fn group_name(index: &FolderIndex, list: &EditorList, folder: &str) -
 
 /// How the group of each folder reads: the folder's name, after as many of those it lies in as
 /// tell it from the other groups.
-fn group_titles<'f>(folders: impl Iterator<Item = &'f String>) -> HashMap<String, String> {
+pub(crate) fn group_titles<'f>(
+    folders: impl Iterator<Item = &'f String>,
+) -> HashMap<String, String> {
     let folders: Vec<&String> = folders.collect();
     folders
         .iter()

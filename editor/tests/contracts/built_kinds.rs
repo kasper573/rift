@@ -794,10 +794,20 @@ fn a_part_of_a_building_begins_as_something_it_can_be() {
 /// What only a slab has under it is told and not offered for a floor that is the ground levelled,
 /// which slopes back to the ground around it.
 #[test]
-fn a_floor_made_of_a_terrain_is_offered_only_what_it_can_have() {
+fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
     let scratch = tempfile::tempdir().expect("scratch");
     let quay = json!({ "made_of": path("terrain", testkit::TURF) });
-    let game = street_with_openings().row("floor", "quay", quay);
+    let flat = json!({
+        "based_on": path("building", "hut"),
+        "roof": { "shape": "flat", "height": null, "span": null },
+    });
+    let game = (street_with_openings().row("floor", "quay", quay))
+        .edit("building", "hut", |hut| {
+            hut["roof"]["shape"] = json!("gable");
+            hut["roof"]["height"] = json!(2.0);
+            hut["roof"]["span"] = json!(6.0);
+        })
+        .row("building", "shed", flat);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "floor", "quay");
     page.click_on(&mut editor, "Add");
@@ -809,6 +819,18 @@ fn a_floor_made_of_a_terrain_is_offered_only_what_it_can_have() {
     page.pick(&mut editor, "Slope back to the ground");
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(page.file(&mut editor)["skirt"], json!(2.0));
+    support::settled(&mut editor);
+
+    let needs_a_ridge = "Only a gable roof has a ridge to span under";
+    let mut page = Page::of(&mut editor, "building", "house");
+    let add = page.drawn.following("Shape", "Add");
+    page.click(&mut editor, add);
+    let said = format!("Span\n{needs_a_ridge}");
+    let barred = page.drawn.any(|text| text.starts_with(&said));
+    assert!(barred, "never stated: {:?}", page.drawn);
+    let page = Page::of(&mut editor, "building", "shed");
+    let barred = page.drawn.any(|text| text == needs_a_ridge);
+    assert!(barred, "taken off its kind's: {:?}", page.drawn);
 }
 
 #[test]

@@ -1091,6 +1091,10 @@ pub(crate) fn fields(
             let at = format!("{path}/{}", locate::escape(field.name));
             let held = value.get(field.name);
             let stands = terms.standing(cx, *field, standing(cx, *field, held, &at));
+            let stands = match (stands, cx.terms.barred_within.get(&at)) {
+                (Standing::TakenOff { .. }, Some(why)) => Standing::Barred { why: why.clone() },
+                (stands, _) => stands,
+            };
             let tucked = terms.tucked.contains(&field.name)
                 && matches!(stands, Standing::Inherited { .. })
                 && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
@@ -1133,7 +1137,7 @@ pub(crate) fn fields(
                 }
                 Holding::Row => row(ui, cx, *field, &stands, object, &at),
                 Holding::Choice => choice(ui, cx, *field, &stands, object, &at),
-                _ if matches!(stands, Standing::TakenOff { .. }) => {
+                _ if matches!(stands, Standing::TakenOff { .. } | Standing::Barred { .. }) => {
                     gone(ui, cx, *field, &stands, object, &at)
                 }
                 Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
@@ -1232,6 +1236,7 @@ impl Holding {
         let told = matches!(
             stands,
             Standing::TakenOff { .. }
+                | Standing::Barred { .. }
                 | Standing::Changed { .. }
                 | Standing::Lacking { .. }
                 | Standing::EachItsOwn { .. }

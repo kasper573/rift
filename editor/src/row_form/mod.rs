@@ -2,7 +2,7 @@
 //! from its kind over what is laid for it.
 
 pub(crate) mod appears;
-mod built;
+pub(crate) mod built;
 mod grounds;
 pub(crate) mod head;
 pub mod preview;
@@ -21,6 +21,7 @@ use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::LookDef;
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::prop::PropDef;
+use engine::systems::build::BuildingDef;
 use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
@@ -524,6 +525,7 @@ fn terms_of(
             let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
             class::terms_of(project, value, own)
         }
+        BuildingDef::TABLE => built::terms_of(project, key),
         _ => world::terms_of(table, laid)
             .unwrap_or_else(|| crate::does::terms_of(project, (table, key), value, laid)),
     }

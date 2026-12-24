@@ -179,7 +179,11 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     let Some(area) = project.reader().id_of::<AreaDef>(area_key) else {
         return;
     };
-    let mut edit = ContentEdit::new(format!("Place for {whose}: {here} {}, {}", at.x, at.y));
+    let mut edit = ContentEdit::new(format!(
+        "Place for {whose}: {here} {}, {}",
+        metres(at.x),
+        metres(at.y)
+    ));
     if let Err(error) = edit.update_at(project, &file, &pointer, |place: &mut Option<Place>| {
         *place = Some(Place::ground(area, at));
     }) {

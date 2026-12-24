@@ -285,6 +285,10 @@ pub enum Standing {
     Added {
         off: String,
     },
+    /// The thing says it has none of what is under it, and can't take it back as it now is.
+    Barred {
+        why: String,
+    },
     /// Only a thing of the kind can say it, not what all of them start from.
     EachItsOwn {
         said: String,
@@ -304,6 +308,7 @@ impl Standing {
             Standing::HeldBySome { said, .. } => FieldState::HeldBySome { said },
             Standing::Lacking { offered } => FieldState::Lacking { offered: *offered },
             Standing::Added { off } => FieldState::SetForAll { off },
+            Standing::Barred { why } => FieldState::NotHere { said: why },
             Standing::EachItsOwn { said } => FieldState::NotHere { said },
         }
     }

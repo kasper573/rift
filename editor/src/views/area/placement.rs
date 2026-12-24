@@ -190,6 +190,40 @@ pub(super) fn copy_covers(
     Some(bounds.unwrap_or_else(|| shapes::cell_rect(copy.at)))
 }
 
+/// What `copy` brings to the scene it lies in, where and as it has each, what the copies in its
+/// group bring among them.
+pub(super) fn brought(reader: &FolderReader, copy: &GroupCopy) -> Vec<AreaModule> {
+    let mut found = Vec::new();
+    bring(reader, copy, &mut Vec::new(), &mut found);
+    found
+}
+
+fn bring(
+    reader: &FolderReader,
+    copy: &GroupCopy,
+    within: &mut Vec<GroupId>,
+    found: &mut Vec<AreaModule>,
+) {
+    if within.contains(&copy.based_on) {
+        return;
+    }
+    let group = reader.path_of(copy.based_on);
+    let Some(def) = group.and_then(|group| reader.read_so_far::<GroupDef>(group)) else {
+        return;
+    };
+    let Ok(stood) = group::standing_alone(reader.scope(), &def.row, copy) else {
+        return;
+    };
+    within.push(copy.based_on);
+    for held in nodes::modules(&stood.children) {
+        match held.module {
+            AreaModule::Group(inner) => bring(reader, &inner, within, found),
+            module => found.push(module),
+        }
+    }
+    within.pop();
+}
+
 /// Makes a copy stand alone: a group of its name holding its things as they stand, as one step.
 pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let bundle = frame.bundle.clone();

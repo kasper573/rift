@@ -27,6 +27,7 @@ use super::{AreaSnapshot, nodes, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
+use crate::lists::group_titles;
 use crate::naming;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
@@ -464,13 +465,14 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
         }
         let shelf = catalogue.shelf;
         let choices: Vec<Narrowing> = (shelf.narrowings().iter().cloned())
-            .chain(folders.into_iter().map(Narrowing::Folder))
+            .chain(folders.iter().cloned().map(Narrowing::Folder))
             .collect();
         if choices.is_empty() {
             return;
         }
+        let groups = group_titles(folders.iter());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = catalogue.narrowing.said(shelf);
+            let said = catalogue.narrowing.said(shelf, &groups);
             let list = ui::controls::combo((view_key, "catalogue narrowing"))
                 .selected_text(said.clone())
                 .named("Narrow the shelf")
@@ -479,7 +481,10 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
                 .show_ui(ui, |ui| {
                     for choice in &choices {
                         let lit = *choice == catalogue.narrowing;
-                        if ui.selectable_label(lit, choice.said(shelf)).clicked() {
+                        if ui
+                            .selectable_label(lit, choice.said(shelf, &groups))
+                            .clicked()
+                        {
                             catalogue.narrowing = choice.clone();
                             catalogue.search.clear();
                             catalogue.opened = None;

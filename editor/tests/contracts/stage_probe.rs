@@ -1,7 +1,7 @@
 use editor::app::Editor;
 use editor::shown::{self, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
-use editor::views::area::kinds::{Armed, ReadyCard};
+use editor::views::area::kinds::{Armed, Narrowing, ReadyCard, Shelf};
 use editor::views::area::show::ShowTick;
 use editor::views::area::{nodes, view_key};
 use engine::core::ground::{GroundSize, Heightfield};
@@ -425,6 +425,22 @@ fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
         let done = support::key(egui::Key::Enter, egui::Modifiers::NONE);
         support::area_frames(&mut frames, &mut editor, &area(), done);
     }
+}
+
+/// The list that narrows a shelf says a folder as the lists say a group: by its name in words.
+#[test]
+fn a_shelf_narrows_by_the_names_of_groups() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = field().prop("old_woods/stump", testkit::box_footprint(1.0, 1.0));
+    let mut editor = support::open(game, &scratch);
+    let stump = path("prop", "old_woods/stump");
+    let (folder, _) = stump.rsplit_once('/').expect("it lies in a folder");
+    let view = editor.views.area.ensure_view(&area());
+    view.catalogue.shelf = Shelf::Things;
+    view.catalogue.narrowing = Narrowing::Folder(folder.to_owned());
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(drawn.rect("Old woods").is_some(), "{drawn:?}");
 }
 
 /// A pin is taken by a drag as by a click, though a handle of what is selected stands on it.

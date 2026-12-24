@@ -800,7 +800,7 @@ pub(super) fn change_amount(
         let mut changed = false;
         let mut gone = Vec::new();
         for node in selected {
-            if !more && let Some(done) = super::taken_out::top_storey(scene, node) {
+            if !more && let Some(done) = super::taken_out::top_storey(scene, &reader, node) {
                 match done {
                     Ok(stood) => {
                         gone.extend(stood);

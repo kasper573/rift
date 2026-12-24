@@ -35,7 +35,7 @@ pub(crate) use panel::{
 };
 pub use panel::{is_shown, press_section};
 use source::{ListRows, Listing};
-pub(crate) use source::{group_name, new_name};
+pub(crate) use source::{group_name, group_titles, new_name};
 
 #[derive(
     Clone,

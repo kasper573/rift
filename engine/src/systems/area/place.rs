@@ -339,7 +339,7 @@ impl AreaPlace {
                 format!("{pointer}/inside"),
                 "a nameless place inside another",
                 "a place whose name isn't on the map",
-                "Pick a place players know.",
+                "Only a place with its name on the map lies in another.",
             );
         }
         for (index, outline) in self.outlines.iter().enumerate() {

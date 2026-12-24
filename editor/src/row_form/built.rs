@@ -8,14 +8,16 @@ use engine::field;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured};
-use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, WallDef};
+use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, RoofShape, WallDef};
 use engine::systems::way::WayDef;
 use ui::egui::{Ui, Vec2};
 use ui::{chip, form, sheet, theme};
 
 use super::grounds::{lights, looking_down_on, stand, turntable};
 use crate::app::Editor;
+use crate::forms::PageTerms;
 use crate::landing::PagePlace;
+use crate::project::Project;
 use crate::project::files::content_holding;
 use crate::tabs::file_title;
 use crate::views::area::camera::OrbitCamera;
@@ -87,6 +89,23 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         };
         editor.open_at(&place, false);
     }
+}
+
+/// What the page of the building at `key` knows of its fields by the roof it has.
+pub(super) fn terms_of(project: &Project, key: &str) -> PageTerms {
+    let mut terms = PageTerms::default();
+    if let Ok(building) = project.read::<BuildingDef>(key) {
+        let barred = span_barred(&building.roof, field!(BuildingDef, roof));
+        terms.barred_within.extend(barred);
+    }
+    terms
+}
+
+/// The span of `roof`, whose fields stand at `at` of a page, with why it can have none.
+pub(crate) fn span_barred(roof: &Roof, at: &str) -> Option<(String, String)> {
+    let why = "Only a gable roof has a ridge to span under";
+    (roof.shape != RoofShape::Gable)
+        .then(|| (format!("{at}{}", field!(Roof, span)), why.to_owned()))
 }
 
 /// Where a building's file says what `part` of it is.

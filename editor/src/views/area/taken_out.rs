@@ -1,6 +1,7 @@
 //! What is taken out of a building on the stage: a door, stairs, an inner wall or a room picked
 //! inside of it, and its top storey with all that stands on it.
 
+use engine::core::content::FolderReader;
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Storey};
@@ -9,7 +10,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::build::Building;
 
 use super::handles::Fitting;
-use super::{AreaSnapshot, enclose, lay, nodes};
+use super::{AreaSnapshot, enclose, lay, nodes, placement};
 use crate::app::Editor;
 use crate::doc::SceneEdit;
 
@@ -62,7 +63,11 @@ pub(super) fn picked(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) 
 
 /// Takes the top storey off the building at `node`: where all that stood on it is written, which
 /// goes with it. None where no building is written there.
-pub(super) fn top_storey(scene: &mut SceneEdit, node: &str) -> Option<Result<Vec<String>, String>> {
+pub(super) fn top_storey(
+    scene: &mut SceneEdit,
+    reader: &FolderReader,
+    node: &str,
+) -> Option<Result<Vec<String>, String>> {
     let AreaModule::Building(building) = scene.module_mut(node)? else {
         return None;
     };
@@ -71,7 +76,7 @@ pub(super) fn top_storey(scene: &mut SceneEdit, node: &str) -> Option<Result<Vec
     if let Err(why) = building.remove_storey(top) {
         return Some(Err(why));
     }
-    Some(Ok(standing_on(scene.nodes(), &stood, top)))
+    Some(Ok(standing_on(scene.nodes(), reader, &stood, top)))
 }
 
 fn take_fitting(
@@ -104,8 +109,14 @@ fn take_fitting(
     }
 }
 
-/// Where the modules of `scene` are written that stand on the `top`th storey of `building`.
-fn standing_on(scene: &[SceneNode], building: &Building, top: usize) -> Vec<String> {
+/// Where the modules of `scene` are written that stand on the `top`th storey of `building`: a copy
+/// of a saved group does once anything it brings does.
+fn standing_on(
+    scene: &[SceneNode],
+    reader: &FolderReader,
+    building: &Building,
+    top: usize,
+) -> Vec<String> {
     let Some(storey) = u8::try_from(top).ok().map(Storey) else {
         return Vec::new();
     };
@@ -115,23 +126,27 @@ fn standing_on(scene: &[SceneNode], building: &Building, top: usize) -> Vec<Stri
             .iter()
             .any(|room| inside_outline(room, at) || lay::from_edge(room, at) <= ON_ITS_EDGE.0)
     };
+    let stands = |module: &AreaModule| match module {
+        AreaModule::Thing(thing) => thing.storey == storey && within(thing.at),
+        AreaModule::Life(life) => life.storey == storey && life.anchor().is_some_and(within),
+        AreaModule::Floor(floor) => {
+            floor.storey == storey && floor.outline.iter().copied().all(within)
+        }
+        AreaModule::Way(way) => {
+            let ends = [way.points.first(), way.points.last()];
+            (ends.into_iter().zip(way.storeys))
+                .any(|(end, on)| on == storey && end.is_some_and(|end| within(*end)))
+        }
+        _ => false,
+    };
     let mut found = Vec::new();
     nodes::walk(scene, &mut |pointer, node| {
         let SceneNode::Module(module) = node else {
             return;
         };
         let stands = match module.as_ref() {
-            AreaModule::Thing(thing) => thing.storey == storey && within(thing.at),
-            AreaModule::Life(life) => life.storey == storey && life.anchor().is_some_and(within),
-            AreaModule::Floor(floor) => {
-                floor.storey == storey && floor.outline.iter().copied().all(within)
-            }
-            AreaModule::Way(way) => {
-                let ends = [way.points.first(), way.points.last()];
-                (ends.into_iter().zip(way.storeys))
-                    .any(|(end, on)| on == storey && end.is_some_and(|end| within(*end)))
-            }
-            _ => false,
+            AreaModule::Group(copy) => placement::brought(reader, copy).iter().any(stands),
+            module => stands(module),
         };
         if stands {
             found.push(pointer.to_owned());

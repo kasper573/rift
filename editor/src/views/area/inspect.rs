@@ -21,7 +21,7 @@ use engine::systems::area::{
 };
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId,
-    MAX_STOREYS, Roof, RoofShape, WallDef, WallRun,
+    MAX_STOREYS, WallDef, WallRun,
 };
 use engine::systems::interact::ThingUse;
 use engine::systems::way::{Way, WayDef};
@@ -1678,10 +1678,9 @@ fn offers(cx: &FormCx, module: &AreaModule, path: &str) -> PageTerms {
                 let own = building.roof.as_ref();
                 Over::laid(reader.scope(), own, Some(&kind.roof), "the roof").ok()?
             });
-            if roof.is_some_and(|roof| roof.shape != RoofShape::Gable) {
-                let span = format!("{}{}", at(field!(Building, roof)), field!(Roof, span));
-                (terms.barred_within).insert(span, SPAN_NEEDS_A_RIDGE.to_owned());
-            }
+            let roofed = at(field!(Building, roof));
+            (terms.barred_within)
+                .extend(roof.and_then(|roof| row_form::built::span_barred(&roof, &roofed)));
         }
         AreaModule::Place(place) => {
             let fog = at(field!(AreaPlace, fog));
@@ -1713,8 +1712,6 @@ fn ground_under(cx: &FormCx, life: &Life) -> Option<LifeGround> {
 
 const ON_WATER: &str = "It lies on water, whichever liquid that is";
 const ON_GROUND: &str = "What it lives on is picked already";
-
-const SPAN_NEEDS_A_RIDGE: &str = "Only a gable roof has a ridge to span under";
 
 const FOG_NEEDS_BOXES: &str = "Fog takes boxes only, and this outline isn't one";
 

@@ -803,7 +803,9 @@ fn editor_field(ctx: &egui::Context, field: ShownField) -> EditorField {
             Standing::Set { .. } | Standing::Added { .. } => EditorFieldState::Own,
             Standing::Changed { back } => EditorFieldState::Changed { back },
             Standing::Inherited { from, .. } => EditorFieldState::Inherited { from },
-            Standing::TakenOff { gone } => EditorFieldState::TakenOff { gone },
+            Standing::TakenOff { gone } | Standing::Barred { why: gone } => {
+                EditorFieldState::TakenOff { gone }
+            }
             Standing::Needed => EditorFieldState::Needed,
             Standing::Empty => EditorFieldState::Empty,
             Standing::Mixed { said } => EditorFieldState::Mixed { said },

@@ -28,7 +28,8 @@ use ui::glyph::{Icon, phosphor};
 
 use super::draw::{Amount, AmountStep, DrawShape, loaded};
 use crate::icons::{KindFamily, KindIcon};
-use crate::names::title_of_file;
+use crate::moves::file_name;
+use crate::names::{in_words, title_of_file};
 
 /// The card a designer holds, as the hotbar keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -346,8 +347,8 @@ pub enum Narrowing {
 }
 
 impl Narrowing {
-    /// The choice as the list says it on `shelf`.
-    pub fn said(&self, shelf: Shelf) -> String {
+    /// The choice as the list says it on `shelf`, whose folders read as `groups` calls them.
+    pub fn said(&self, shelf: Shelf, groups: &HashMap<String, String>) -> String {
         match self {
             Narrowing::All => match shelf {
                 Shelf::Ground => "All ground".to_owned(),
@@ -369,7 +370,9 @@ impl Narrowing {
             Narrowing::InThisArea => "In this area".to_owned(),
             Narrowing::GivesLight => "Gives light".to_owned(),
             Narrowing::Groups => "Groups".to_owned(),
-            Narrowing::Folder(folder) => folder.clone(),
+            Narrowing::Folder(folder) => {
+                (groups.get(folder).cloned()).unwrap_or_else(|| in_words(file_name(folder)))
+            }
         }
     }
 }
