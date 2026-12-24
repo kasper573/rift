@@ -3,11 +3,12 @@
 
 use editor::app::Editor;
 use editor::forms;
+use editor::project::ContentEdit;
 use editor::row_form;
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
 use editor::tabs::EditorPage;
-use engine::core::content::SchemaMark;
+use engine::core::content::{SchemaMark, fields_file};
 use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
 use serde_json::{Map, Value, json};
@@ -480,6 +481,50 @@ fn a_thing_that_lacks_what_it_needs_is_set_right_on_its_page() {
 
     page.type_over(&mut editor, "Cold", "Bitter cold");
     assert_eq!(page.file(&mut editor)["description"], "Bitter cold");
+}
+
+#[test]
+fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let line = |n: usize| format!("{n}{}", " bottles of beer on the wall".repeat(6));
+    let mut says: Vec<Value> = (0..12)
+        .map(|n| json!({ "say": { "text": line(n) } }))
+        .collect();
+    says.push(json!({ "say": { "text": "Cheers." } }));
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": says } }]);
+    let game = support::game().npc("wolf", 10.0, json!({ "does": talks }));
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    let wolf = path("npc", "wolf");
+    editor.open_path(&wolf);
+    let page = window.frame(&mut editor, Vec::new()).leftmost("Strength");
+    for _ in 0..20 {
+        let down = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        };
+        window.frame(&mut editor, vec![egui::Event::PointerMoved(page), down]);
+    }
+    let said = |drawn: &support::Drawn| drawn.seen(&line(11)).map(|line| line.top());
+    let stood = said(&window.frame(&mut editor, Vec::new()));
+    assert!(stood.is_some(), "the end of the page is in view");
+
+    let files = support::files(&mut editor).clone();
+    let mut edit = ContentEdit::new("Run a topic in place of the last line");
+    edit.update_json(&files, &fields_file(&wolf), |fields| {
+        let last = fields.pointer_mut("/does/0/when_talked_to/do/12");
+        *last.expect("the last line") = json!({ "run": {} });
+        Some(())
+    })
+    .expect("the wolf is there");
+    editor.try_apply(edit).expect("applies");
+    support::settled(&mut editor);
+
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text.starts_with("Needs ")), "{drawn:?}");
+    assert_eq!(said(&drawn), stood);
 }
 
 #[test]

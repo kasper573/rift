@@ -82,7 +82,7 @@ fn a_step_names_the_field_it_changed_as_its_page_does_and_a_list_as_one() {
     support::game()
         .rarity("fine", json!({ "name": "Fine steel" }))
         .resource("ore", 10)
-        .asset("icons/time.png", testkit::png(1, 1))
+        .asset("icons/time.png", testkit::png(4, 4))
         .edit_settings(|settings| {
             settings["daylight"] = json!({
                 "day_length": 1200.0, "start": 12.0,
@@ -100,12 +100,31 @@ fn a_step_names_the_field_it_changed_as_its_page_does_and_a_list_as_one() {
     set(&mut editor, &path("item", "ore"), |ore| {
         ore["rarity"] = json!("fine");
     });
+    set(&mut editor, SETTINGS_FILE, |settings| {
+        settings["start"]["x"] = json!(2.5);
+        settings["start"]["y"] = json!(3.0);
+    });
+    set(&mut editor, SETTINGS_FILE, |settings| {
+        settings["start"]["y"] = json!(4.0);
+    });
+    let cursor =
+        |point: [u8; 2]| json!({ "attack": { "picture": "icons/time.png", "point": point } });
+    for point in [[0, 0], [1, 1], [1, 2]] {
+        set(&mut editor, SETTINGS_FILE, |settings| {
+            settings["interface"] = json!({ "cursors": cursor(point) });
+        });
+    }
     assert_eq!(
         words(&editor),
         [
             "The game · A new world starts at 12 → 13",
             "The game · Times of day",
             "ore · Rarity plain → Fine steel",
+            "The game · Start start 1, 1 → start 2.5, 3",
+            "The game · Start start 2.5, 3 → start 2.5, 4",
+            "The game · Attack · Picture Attack → Time",
+            "The game · Attack · Point",
+            "The game · Attack · Point 1 → 2",
         ]
     );
 }

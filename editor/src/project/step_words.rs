@@ -3,16 +3,17 @@
 
 use engine::core::content::files::{may_be_left_out, without_extension};
 use engine::core::content::{
-    FolderReader, RULES_FILE, SETTINGS_FILE, fields_file, parent_of, table_of,
+    FolderReader, How, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, parent_of, table_of,
 };
 use engine::systems;
+use engine::systems::area::Place;
 use serde_json::Value;
 use ui::words;
 
 use super::files::{content_holding, fields_in};
 use super::history::EditStep;
 use super::{Project, laid_path};
-use crate::forms::named_in;
+use crate::forms::{metres, named_in};
 use crate::lists::{self, LISTS, ListedThings};
 use crate::moves::{PathMove, file_name};
 use crate::names::{in_words, title_of_file};
@@ -220,7 +221,7 @@ impl Told<'_> {
     /// What holds under `name` in it, where it holds `value`: a field by what its type calls it
     /// on a page, an entry kept under a word or a thing by the name of that.
     fn held<'t>(&'t self, name: &'t str, label: &'t mut String, value: &Value) -> Told<'t> {
-        let shape = schema::settle(self.root, schema::non_null(self.root, self.schema), value);
+        let shape = self.shape_of(value);
         let field = match schema::kind(self.root, shape) {
             SchemaKind::Map(entries) => {
                 let named = thing_named(self.after, name);
@@ -240,8 +241,37 @@ impl Told<'_> {
         }
     }
 
-    /// `value` of it as a line shows it: what stands for something by the name its page says.
+    fn change(&self, was: &Value, now: &Value) -> FieldChange {
+        FieldChange {
+            field: self.field.to_owned(),
+            old: self.shown(was),
+            new: self.shown(now),
+        }
+    }
+
+    /// Whether it is a field laid as one value whatever `value` holds.
+    fn is_one_value(&self, value: &Value) -> bool {
+        let how = SchemaMark::Lays.text_on(self.shape_of(value));
+        !self.field.is_empty() && how.and_then(|how| how.parse().ok()) == Some(How::Value)
+    }
+
+    /// The shape `value` of it has.
+    fn shape_of(&self, value: &Value) -> &Value {
+        schema::settle(self.root, schema::non_null(self.root, self.schema), value)
+    }
+
+    /// `value` of it as a line shows it: what stands for something by the name its page says, and
+    /// a place by its area and where in it.
     fn shown(&self, value: &Value) -> Option<String> {
+        if SchemaMark::Place.is_on(self.shape_of(value)) {
+            let place: Place = self.after.from_json(value).ok()?;
+            let area = thing_named(self.after, self.after.path_of(place.area)?)?;
+            return Some(format!(
+                "{area} {}, {}",
+                metres(place.at.x),
+                metres(place.at.y)
+            ));
+        }
         let text = value.as_str();
         let named = text.and_then(|text| named_in(self.project, self.root, self.schema, text));
         named.or_else(|| shown(self.after, value))
@@ -250,25 +280,28 @@ impl Told<'_> {
 
 /// Every field `now` holds otherwise than `was` does, each at the deepest place its page shows
 /// as one: a list whose entries hold more than a value each is one field, whatever changed in
-/// it, and so is a list of numbers more than one of which changed.
+/// it, and so is a list of numbers more than one of which changed. What holds several fields and
+/// is one value, as a place or a cursor's picture, is one field too, and says which it is of
+/// where only one of them changed.
 fn differences(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldChange>) {
     let one_each = |list: &[Value]| !list.iter().any(|held| held.is_array() || held.is_object());
     match (was, now) {
         (was, now) if alike(was, now) => {}
-        (Value::Object(was), Value::Object(now)) => {
-            let gone = was.iter().filter(|(name, _)| !now.contains_key(*name));
-            let gone = gone.map(|(name, value)| (name, value, &Value::Null));
-            let held = now.iter().map(|(name, value)| {
-                let before = was.get(name).unwrap_or(&Value::Null);
-                (name, before, value)
-            });
-            for (name, before, value) in held.chain(gone) {
-                let shaped = if value.is_null() { before } else { value };
-                let mut label = String::new();
-                let field = told.held(name, &mut label, shaped);
-                differences(&field, (before, value), found);
+        (Value::Object(_), Value::Object(_)) if SchemaMark::Place.is_on(told.shape_of(now)) => {
+            found.push(told.change(was, now));
+        }
+        (Value::Object(_), Value::Object(_)) if told.is_one_value(now) => {
+            let mut within = Vec::new();
+            fields_apart(told, (was, now), &mut within);
+            match <[FieldChange; 1]>::try_from(within) {
+                Ok([one]) => found.push(FieldChange {
+                    field: format!("{} · {}", told.field, one.field),
+                    ..one
+                }),
+                Err(_) => found.push(told.change(was, now)),
             }
         }
+        (Value::Object(_), Value::Object(_)) => fields_apart(told, (was, now), found),
         (Value::Array(was), Value::Array(now))
             if was.len() == now.len() && one_each(was) && one_each(now) && !as_one(was, now) =>
         {
@@ -276,16 +309,26 @@ fn differences(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldC
                 differences(told, (was, now), found);
             }
         }
-        (Value::Array(_), Value::Array(_)) => found.push(FieldChange {
-            field: told.field.to_owned(),
-            old: None,
-            new: None,
-        }),
-        (was, now) => found.push(FieldChange {
-            field: told.field.to_owned(),
-            old: told.shown(was),
-            new: told.shown(now),
-        }),
+        (was, now) => found.push(told.change(was, now)),
+    }
+}
+
+/// The [`differences`] of each field of two values that hold their fields by name.
+fn fields_apart(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldChange>) {
+    let (Some(was), Some(now)) = (was.as_object(), now.as_object()) else {
+        return;
+    };
+    let gone = was.iter().filter(|(name, _)| !now.contains_key(*name));
+    let gone = gone.map(|(name, value)| (name, value, &Value::Null));
+    let held = now.iter().map(|(name, value)| {
+        let before = was.get(name).unwrap_or(&Value::Null);
+        (name, before, value)
+    });
+    for (name, before, value) in held.chain(gone) {
+        let shaped = if value.is_null() { before } else { value };
+        let mut label = String::new();
+        let field = told.held(name, &mut label, shaped);
+        differences(&field, (before, value), found);
     }
 }
 

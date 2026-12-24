@@ -438,8 +438,8 @@ fn fitted(
     LookEdit::Changed
 }
 
-/// Whether the look is its own or a shared one, chosen from those there are, and where it
-/// `shares`, what makes it a shared one.
+/// Whether the look is its own or a shared one, chosen from those there are, and what makes it a
+/// shared one, which can be pressed where it `shares`.
 fn shared(
     ui: &mut Ui,
     project: &Project,
@@ -485,12 +485,15 @@ fn shared(
                     }
                 }
             });
-        if shares
-            && before.is_none()
-            && look.body.is_some()
-            && controls::button(ui, "Make this a shared look…").clicked()
-        {
-            edit = LookEdit::Share;
+        if before.is_none() && look.body.is_some() {
+            if !shares {
+                ui.disable();
+            }
+            let button = controls::button(ui, "Make this a shared look…");
+            let waits = "It can be shared once nothing on this page is missing";
+            if button.on_disabled_hover_text(waits).clicked() {
+                edit = LookEdit::Share;
+            }
         }
     };
     match place {

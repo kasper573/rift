@@ -11,7 +11,7 @@ use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorRegion;
-use ui::egui::{self, Align, Layout, Ui};
+use ui::egui::{self, Align, Layout, Ui, UiBuilder};
 use ui::glyph::{self, Mark};
 use ui::{controls, ends, face, ink, panel, theme, words};
 
@@ -66,7 +66,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         panel::divide(ui, shown.response.rect, panel::Edge::Top);
     }
     editor.foot = Default::default();
-    ui.push_id(&page, |ui| {
+    // A page is told apart by what it is alone. What comes and goes above it while it is worked on
+    // would else make all of it new to a click under way and to the widths its rows measured last.
+    let of_page = UiBuilder::new().id(ui.id().with(&page));
+    ui.scope_builder(of_page, |ui| {
         if lays_itself_out(&page) {
             body(editor, ui, &page);
         } else {

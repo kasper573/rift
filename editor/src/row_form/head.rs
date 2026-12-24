@@ -97,13 +97,16 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let size = egui::vec2(ui.available_width(), NEEDS);
     let (line, _) = ui.allocate_exact_size(size, Sense::hover());
-    let Some(needs) = findings::needs(editor, key) else {
-        return;
-    };
     let within = egui::UiBuilder::new()
         .max_rect(line)
         .layout(Layout::left_to_right(Align::Center));
+    // Made with nothing in it too: the rows of the page find the widths they measured last by how
+    // many children came before them, and without those the page is drawn once at another length,
+    // which moves it where it is scrolled.
     let mut inside = ui.new_child(within);
+    let Some(needs) = findings::needs(editor, key) else {
+        return;
+    };
     glyph::show(&mut inside, Mark::Warning, 16.0, theme::DANGER);
     let said = Label::new(face::small(&needs).color(theme::DANGER)).truncate();
     inside.add(said).on_hover_text(needs.as_str());
