@@ -13,9 +13,9 @@ pub mod uniform;
 
 pub use layer::{
     ColorFill, LayerMotion, LayerPlace, LayerRun, LayerScale, LayerSpan, LightLayer, ModelLayer,
-    ParticleEmit, ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity, ShaderFit,
-    ShaderLayer, ShaderShape, ShakeLayer, SurfaceLayer, Travel, VfxAnchor, VfxBlend, VfxColor,
-    VfxEase, VfxLayer, VfxTrack,
+    NOT_OF_ITS_SHAPE, ParticleEmit, ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity,
+    ShaderFit, ShaderLayer, ShaderShape, ShakeLayer, SurfaceLayer, Travel, VfxAnchor, VfxBlend,
+    VfxColor, VfxEase, VfxLayer, VfxTrack,
 };
 pub use play::LayerTime;
 pub use shader::{
@@ -24,7 +24,7 @@ pub use shader::{
 };
 pub use stage::{ShaderPass, Stage, StageKind, StageSpec, Stages};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::core::content::SchemaMark;
 use crate::core::math::PosSchema;
@@ -36,7 +36,7 @@ use serde_json::{Map, Value};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, ContentRegistry, InOrder, Laid, LoadStep,
-    Loading, RowCheck, serial,
+    Loading, RowCheck, RowError, serial,
 };
 use crate::core::geometry::PlacedShape;
 use crate::core::math::{Pos, Rgba};
@@ -391,10 +391,27 @@ impl ContentFile for VfxDef {
     ) {
         default::unlay(default, stated, own);
     }
+
+    fn lines_under(
+        default: &Map<String, Value>,
+        laid: &Map<String, Value>,
+        under: &mut Laid,
+    ) -> Vec<String> {
+        default::lie_under(default, laid, under)
+    }
 }
 
 /// Where a vfx row's layers are refused for the sites they play on.
 impl VfxDef {
+    /// What the layer at `index` holds that no site would mend, as loading the effect tells it.
+    pub fn wrong_with(&self, index: usize) -> Vec<RowError> {
+        let mut check = RowCheck::default();
+        if let Some(layer) = self.layers.get(index) {
+            layer.check(self, &format!("/layers/{index}"), &mut check);
+        }
+        check.into_errors()
+    }
+
     /// Refuses, at each layer, one that a site of `sites` the vfx plays on, `by` whom, cannot
     /// carry.
     pub fn check_sites(&self, sites: &[SiteKind], by: &str, check: &mut RowCheck) {
@@ -427,9 +444,42 @@ pub fn check_site_layers(def: &VfxDef, site: SiteKind, pointer: &str, check: &mu
     }
 }
 
+/// Built into content: the kinds of site each effect is played on, by whatever plays it.
+#[derive(Clone, Default)]
+pub struct PlayedSites(HashMap<VfxId, Vec<SiteKind>>);
+
+impl PlayedSites {
+    /// The kinds of site the game `content` is of plays `vfx` on: none for one nothing plays.
+    pub fn of(content: &Content, vfx: VfxId) -> &[SiteKind] {
+        let played = content.try_built::<PlayedSites>();
+        played
+            .and_then(|played| played.0.get(&vfx))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Tells that the game plays `vfx` on `sites`.
+pub fn tell_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind]) {
+    let content = loading.content();
+    let known = PlayedSites::of(&content, vfx);
+    if sites.iter().all(|site| known.contains(site)) {
+        return;
+    }
+    let played = content.try_built::<PlayedSites>();
+    let mut played = played.cloned().unwrap_or_default();
+    let known = played.0.entry(vfx).or_default();
+    for site in sites {
+        if !known.contains(site) {
+            known.push(*site);
+        }
+    }
+    loading.built(played);
+}
+
 /// Refuses, on the vfx row, a layer that a site of `sites` the vfx is played on, `by` whom,
 /// cannot carry.
 pub fn check_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind], by: &str) {
+    tell_played(loading, vfx, sites);
     let content = loading.content();
     let mut check = RowCheck::default();
     vfx.get(&content).check_sites(sites, by, &mut check);
@@ -469,12 +519,8 @@ fn check_all(loading: &mut Loading) {
     let content = loading.content();
     for (id, def) in loading.rows::<VfxDef>(&content) {
         if let Some(inside) = def.on_actors_inside {
-            let mut check = RowCheck::default();
             let by = format!("{} on the actors inside it", id.path(&content));
-            inside
-                .get(&content)
-                .check_sites(&[SiteKind::Actor], &by, &mut check);
-            loading.row_errors(inside, check);
+            check_played(loading, inside, &[SiteKind::Actor], &by);
         }
         if def.layers.is_empty() {
             loading.row_warning(

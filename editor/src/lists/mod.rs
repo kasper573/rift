@@ -8,6 +8,7 @@ mod source;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use engine::core::audio::playback::SfxDef;
 use engine::core::content::{
     AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
 };
@@ -241,7 +242,10 @@ impl EditorList {
 
     pub fn holds(&self, index: &FolderIndex, path: &str) -> bool {
         match self.holds {
-            ListedThings::Kind(table) => table_of(path) == Some(table) && index.is_content(path),
+            ListedThings::Kind(table) => {
+                table_of(path) == Some(table) && index.is_content(path)
+                    || table == SfxDef::TABLE && index.is_letters(path)
+            }
             ListedThings::Media(kind) => {
                 index.media.contains(path) && AssetKind::of(path) == Some(kind)
             }
@@ -259,6 +263,10 @@ impl EditorList {
     /// name.
     pub(crate) fn rows(&self, index: &FolderIndex) -> Vec<String> {
         match self.holds {
+            ListedThings::Kind(SfxDef::TABLE) => (index.paths_of(SfxDef::TABLE))
+                .chain(index.letters())
+                .map(str::to_owned)
+                .collect(),
             ListedThings::Kind(table) => index.paths_of(table).map(str::to_owned).collect(),
             ListedThings::Media(kind) => index
                 .media
@@ -279,7 +287,13 @@ impl EditorList {
 
     pub fn count(&self, index: &FolderIndex) -> usize {
         match self.holds {
-            ListedThings::Kind(table) => index.content.get(table).map_or(0, |paths| paths.len()),
+            ListedThings::Kind(table) => {
+                let letters = match table {
+                    SfxDef::TABLE => index.letters().count(),
+                    _ => 0,
+                };
+                index.content.get(table).map_or(0, |paths| paths.len()) + letters
+            }
             ListedThings::Media(kind) => (index.media.iter())
                 .filter(|path| AssetKind::of(path) == Some(kind))
                 .count(),
@@ -570,7 +584,7 @@ pub fn new_file(editor: &mut Editor, table: &str) {
 }
 
 /// The folder files brought into the open list land in: the group marked, or the one of what is
-/// marked, or the one that holds most of the list's things.
+/// marked, or the one most of the list's things lie in.
 pub fn current_folder(editor: &Editor) -> String {
     folder_of_list(editor, open_list(editor))
 }
@@ -581,8 +595,8 @@ pub(crate) fn folder_of_list(editor: &Editor, list: &EditorList) -> String {
     };
     let index = project.files.index();
     match editor.lists.marked(list).first() {
-        Some(path) if index.folders.contains(path) => return path.clone(),
         Some(path) if list.holds(&index, path) => return parent_of(path).to_owned(),
+        Some(path) if index.folders.contains(path) => return path.clone(),
         _ => {}
     }
     if list.is_fixed() {

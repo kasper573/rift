@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use super::based::Laid;
 use super::files::{
     FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
     fields_text, list_files, with_fields, without_extension,
@@ -56,7 +57,7 @@ pub fn load_making(
         let completed: Arc<dyn ContentFolder> =
             Arc::new(PatchedFolder::over(folder.clone(), whole));
         match load(completed.clone(), earlier.clone()) {
-            Ok(content) => return Ok(content.with_gaps(gaps)),
+            Ok(content) => return Ok(still_lacking(&content, &gaps, |_| false)),
             Err(kept) if kept.report.errors.is_empty() && !kept.gapped.is_empty() => {
                 folder = completed;
                 first = kept;
@@ -72,19 +73,36 @@ pub fn load_making(
     // the turns.
     while standing.settle() {
         kept = match load(Arc::new(standing.folder.clone()), earlier.clone()) {
-            Ok(content) => return Ok(content.with_gaps(gaps)),
+            Ok(content) => {
+                let stood_in = |error: &LoadError| standing.stands_in_for(error);
+                return Ok(still_lacking(&content, &gaps, stood_in));
+            }
             Err(kept) => kept,
         };
         let faulty = standing.answer(&kept.gapped, &kept.report.errors);
         standing.stand_in(faulty);
     }
     // A file nothing stands in for is there, and lacks only what is told of it.
-    let stood_in = |error: &LoadError| {
-        let file = standing.thing_of(error);
-        file.is_some_and(|file| standing.touched.contains(&file))
-    };
-    kept.report.errors.retain(|error| !stood_in(error));
+    kept.report
+        .errors
+        .retain(|error| !standing.stands_in_for(error));
     Err(held(*kept, &gaps))
+}
+
+/// `content`, read with something else in place of what lacks `gaps`, as that of a game that lacks
+/// them and what only the whole of it told: all but what is told of what `stands_in`.
+fn still_lacking(
+    content: &Content,
+    gaps: &[LoadError],
+    stands_in: impl Fn(&LoadError) -> bool,
+) -> Content {
+    let mut gaps = gaps.to_vec();
+    for told in content.gaps().iter().filter(|told| !stands_in(told)) {
+        if !gaps.contains(told) {
+            gaps.push(told.clone());
+        }
+    }
+    content.with_gaps(gaps)
 }
 
 /// The bytes of another default file of a type, where there is one.
@@ -186,6 +204,12 @@ impl StandingIn {
         let table = super::files::table_of(path)?;
         let loader = self.registry.loader_named(table)?;
         Some((loader.name(), path.to_owned()))
+    }
+
+    /// Whether `error` is told of what stands in for a file.
+    fn stands_in_for(&self, error: &LoadError) -> bool {
+        self.thing_of(error)
+            .is_some_and(|file| self.touched.contains(&file))
     }
 
     /// Has each of the things `files` read as it last was when whole, or without what in it lacks
@@ -318,7 +342,11 @@ impl StandingIn {
         Some(match (row, default) {
             (Value::Object(row), Some(Value::Object(default))) => {
                 let lays = self.registry.lays(table)?;
-                Value::Object(lays.own_after(&Default::default(), &default, None, &row))
+                let lower = Laid {
+                    value: default,
+                    ..Laid::default()
+                };
+                Value::Object(lays.own_after(&Map::new(), &lower, None, &row))
             }
             (row, _) => row,
         })
@@ -522,7 +550,7 @@ impl StandingIn {
             under: &under,
         };
         let mut errors = reads.file(loader, false, path).errors;
-        errors.retain(|error| error.problem.weight != Weight::Flaw);
+        errors.retain(|error| !matches!(error.problem.weight, Weight::Flaw | Weight::Short));
         errors
     }
 

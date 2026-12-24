@@ -1559,9 +1559,14 @@ impl Loading {
     pub fn error(&mut self, error: LoadError) {
         match error.problem.weight {
             Weight::Flaw => self.flaws.push(error),
-            Weight::Gap if self.making() => self.gaps.push(error),
-            Weight::Gap | Weight::Refused => self.errors.push(error),
+            weight if weight.is_lacking() && self.making() => self.gaps.push(error),
+            Weight::Gap | Weight::Short | Weight::Refused => self.errors.push(error),
         }
+    }
+
+    /// Whether what `problem` is told of can't do as it is.
+    fn fails(&self, problem: &ContentProblem) -> bool {
+        !(problem.weight == Weight::Short && self.making())
     }
 
     pub fn file_error(&mut self, file: impl Into<String>, at: ErrorPlace, problem: ContentProblem) {
@@ -1843,7 +1848,7 @@ impl Loading {
                         self.indexes.insert(fields_file(&path), index);
                     }
                     self.indexes.extend(parsed.parts);
-                    if !parsed.errors.is_empty() {
+                    if parsed.errors.iter().any(|error| self.fails(&error.problem)) {
                         self.failed.insert(file.clone());
                     }
                     if !parsed.whole {
@@ -2030,8 +2035,11 @@ impl Loading {
             check,
         } in errors
         {
-            self.failed.insert(row.clone());
-            for error in check.into_errors() {
+            let errors = check.into_errors();
+            if errors.iter().any(|error| self.fails(&error.problem)) {
+                self.failed.insert(row.clone());
+            }
+            for error in errors {
                 if error.problem.weight == Weight::Gap && self.making() {
                     self.gapped.insert(row.clone());
                 }
@@ -3412,6 +3420,17 @@ pub(super) trait Laying: Send + Sync {
     ) {
     }
 
+    /// Tells in `under` what [`Laying::lay`] lays under each line of the lists of `laid`, as
+    /// [`ContentFile::lines_under`] tells.
+    fn lines_under(
+        &self,
+        _default: &serde_json::Map<String, serde_json::Value>,
+        _laid: &serde_json::Map<String, serde_json::Value>,
+        _under: &mut Laid,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether anything can lie under a file.
     fn laid(&self) -> bool {
         self.heads().based_on || self.defaulted()
@@ -3520,7 +3539,7 @@ impl Stated {
             self.before.as_ref()
         };
         let lays = laying.lays();
-        let mut own = lays.own_after(&self.own, &self.lower.value, before, &after);
+        let mut own = lays.own_after(&self.own, &self.lower, before, &after);
         if let Some(default) = self.default.as_ref().and_then(|default| default.fields()) {
             laying.unlay(default, &self.own, &mut own);
         }
@@ -3629,6 +3648,15 @@ impl<Row: ContentFile> Laying for RowLoader<Row> {
         own: &mut serde_json::Map<String, serde_json::Value>,
     ) {
         Row::unlay_lines(default, stated, own);
+    }
+
+    fn lines_under(
+        &self,
+        default: &serde_json::Map<String, serde_json::Value>,
+        laid: &serde_json::Map<String, serde_json::Value>,
+        under: &mut Laid,
+    ) -> Vec<String> {
+        Row::lines_under(default, laid, under)
     }
 
     fn heads(&self) -> Heads {

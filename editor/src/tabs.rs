@@ -1,6 +1,7 @@
 //! The pages open in the window: a list of tabs, each showing one page with its way back and
 //! forward to those it showed before and after it.
 
+use engine::core::audio::playback::SfxDef;
 use engine::core::content::{
     ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS, SETTINGS_FILE, table_of,
 };
@@ -21,6 +22,7 @@ use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::lists::{self, EditorList};
 use crate::moves::file_name;
+use crate::names::title_of_file;
 use crate::project::{ProjectFiles, RowSelection};
 use crate::rules;
 use crate::user::RememberedGame;
@@ -67,6 +69,10 @@ pub enum EditorPage {
     Controls,
     Asset {
         path: String,
+    },
+    /// The set of letters in a folder.
+    Letters {
+        folder: String,
     },
     /// What the loader finds wrong with the game.
     Problems,
@@ -115,6 +121,7 @@ impl EditorPage {
             EditorPage::Interface => "Interface".to_owned(),
             EditorPage::Controls => "Controls".to_owned(),
             EditorPage::Asset { path } => file_name(path).to_owned(),
+            EditorPage::Letters { folder } => title_of_file(folder),
             EditorPage::Problems => "Problems".to_owned(),
             EditorPage::PlayLog => "Play log".to_owned(),
             EditorPage::EditorSettings => "Editor settings".to_owned(),
@@ -147,6 +154,7 @@ impl EditorPage {
                 icons::NOTE
             }
             EditorPage::Asset { path } => icons::of_media(path),
+            EditorPage::Letters { .. } => icons::of_table(SfxDef::TABLE),
             other => other
                 .row()
                 .map_or(icons::TABLE, |(table, _)| icons::of_table(&table)),
@@ -168,6 +176,7 @@ impl EditorPage {
             | EditorPage::Interface
             | EditorPage::Controls
             | EditorPage::Asset { .. }
+            | EditorPage::Letters { .. }
             | EditorPage::Problems
             | EditorPage::PlayLog
             | EditorPage::EditorSettings
@@ -175,10 +184,11 @@ impl EditorPage {
         }
     }
 
-    /// The one file of the game the page is about: a content file, a media file or a note.
+    /// The one file of the game the page is about: a content file, a media file or a note, or the
+    /// folder of a set of letters.
     pub fn file(&self) -> Option<String> {
         match self {
-            EditorPage::Asset { path } => Some(path.clone()),
+            EditorPage::Asset { path } | EditorPage::Letters { folder: path } => Some(path.clone()),
             other => other.row().map(|(_, key)| key),
         }
     }
@@ -294,6 +304,10 @@ impl EditorPage {
             Some(EditorPage::Asset {
                 path: path.to_owned(),
             })
+        } else if index.is_letters(path) {
+            Some(EditorPage::Letters {
+                folder: path.to_owned(),
+            })
         } else {
             None
         }
@@ -315,6 +329,7 @@ impl EditorPage {
     pub(crate) fn stands(&self, files: &ProjectFiles) -> bool {
         match self {
             EditorPage::Rows { keys, .. } => keys.iter().all(|key| files.index().holds_thing(key)),
+            EditorPage::Letters { folder } => files.index().folders.contains(folder),
             other => other.file().is_none_or(|path| {
                 files.index().holds_thing(&path) || (self.is_default() && files.contains(&path))
             }),

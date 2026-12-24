@@ -385,9 +385,13 @@ fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> L
     };
     let scope = cx.reader.scope();
     let stated = part.fields(scope);
+    let lower = engine::core::content::Laid {
+        value: stated.clone(),
+        ..Default::default()
+    };
     let says = (part.lays()).own_after(
         &Default::default(),
-        &stated,
+        &lower,
         Some(&stated),
         &drawn.fields(scope),
     );

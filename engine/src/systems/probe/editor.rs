@@ -618,8 +618,9 @@ pub enum EditorDrop {
     MakesUpBody { body: String },
     /// It becomes the body of the creature whose page is in front.
     BecomesBodyOf { creature: String },
-    /// They fill the letters the creature whose page is in front speaks with.
-    FillsLetters { creature: String },
+    /// They fill the set of letters in a folder: the one in front, or the one the creature in front
+    /// speaks with.
+    FillsLetters { folder: String },
     /// They are imported into a folder of the game.
     ComesIn { folder: String },
 }

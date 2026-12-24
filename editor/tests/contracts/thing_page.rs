@@ -169,7 +169,10 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
 #[test]
 fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_off() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop("lamp", json!([]));
+    let game = support::game()
+        .prop("lamp", json!([]))
+        .npc("wolf", 10.0, json!([]))
+        .letters("low");
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "prop", "lamp");
     let bare = page.file(&mut editor);
@@ -197,6 +200,18 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
 
     page.mark(&mut editor, "/light");
     assert_eq!(page.file(&mut editor), bare);
+
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    page.click_on(&mut editor, "Add");
+    page.type_text(&mut editor, "voice");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor)["voice"],
+        json!({}),
+        "how it speaks is the default's, and its letters are its own to say"
+    );
+    page.type_in(&mut editor, "/voice/pitch", "1.5");
+    assert_eq!(page.file(&mut editor)["voice"], json!({ "pitch": 1.5 }));
 }
 
 #[test]
@@ -465,9 +480,10 @@ fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_si
         });
     let mut down = [name, health, leash, attitude];
     down.sort_unstable();
-    let top = |pointer: &str| page.field(pointer).rect.top();
+    // Those scrolled out above are all cut off at the same top.
+    let foot = |pointer: &str| page.field(pointer).rect.bottom();
     let mut drawn = ["/name", "/stats/health", "/leash", "/attitude"];
-    drawn.sort_by(|a, b| top(a).total_cmp(&top(b)));
+    drawn.sort_by(|a, b| foot(a).total_cmp(&foot(b)));
     assert_eq!(drawn.map(|pointer| place(pointer).expect("reached")), down);
 }
 

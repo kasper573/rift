@@ -47,7 +47,7 @@ pub(super) fn fields_over<T: JsonSchema + 'static>(
     if let Some(FormAction::BackToInherited { pointer }) =
         back.map(|back| cx.actions.remove(asked + back))
     {
-        return Some(lays.without(own, &lower, &pointer[path.len()..]));
+        return Some(lays.without(own, &lower.value, &pointer[path.len()..]));
     }
     let (Value::Object(before), Value::Object(after)) = (&before, &value) else {
         return None;

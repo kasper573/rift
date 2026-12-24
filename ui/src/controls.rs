@@ -723,6 +723,16 @@ fn hint_width(ui: &Ui, hint: &KeyHint) -> f32 {
     cap + HINT_INNER_GAP + does
 }
 
+/// How wide a button [`keyed`] draws is.
+pub fn keyed_width(ui: &Ui, label: &str, keys: Option<&KeyCap>) -> f32 {
+    let font = Face::BookMedium.id(14.0);
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, ink::INK);
+    let cap = keys.map(|keys| LaidCap::new(ui, keys, ink::INK2).size().x + KEYED_GAP);
+    text.size().x + cap.unwrap_or_default() + 2.0 * BUTTON_PADDING.x
+}
+
 /// A button reading `label`, the `keys` that press it too on a cap beside it.
 pub fn keyed(ui: &mut Ui, label: &str, keys: Option<&KeyCap>, enabled: bool) -> Response {
     let ink = if enabled { ink::INK } else { ink::INK3 };

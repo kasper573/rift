@@ -66,6 +66,8 @@ pub struct LaidThing {
     pub values: Vec<String>,
     /// Every group of `fields`, by pointer: what is laid key by key.
     pub groups: Vec<String>,
+    /// Every line of its lists that is laid key by key over something, by pointer.
+    pub lines: Vec<String>,
     /// What it still lacks, told once at the file it is missing in.
     pub gaps: Vec<LoadError>,
 }
@@ -674,12 +676,13 @@ impl FolderReader {
             }
             _ => Default::default(),
         };
-        let under = layers.lower(laying);
+        let (under, lines) = layers.lower_with_lines(laying);
         Some(LaidThing {
             under: Value::Object(under.value),
             under_from: under.from,
             values,
             groups,
+            lines,
             header: layers.own.header.clone(),
             fields: layers.value,
             from: layers.from,
@@ -707,7 +710,7 @@ impl FolderReader {
                 let own = layers.own.fields()?;
                 let lower = layers.lower(laying);
                 let lays = laying.lays();
-                let stated = lays.own_after(own, &lower.value, Some(before), after);
+                let stated = lays.own_after(own, &lower, Some(before), after);
                 Value::Object(layers.unlaid(laying, stated))
             }
             _ => after.clone(),

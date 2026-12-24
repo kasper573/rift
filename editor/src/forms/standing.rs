@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use engine::core::content::based::{Layer, Lays, Sources};
+use engine::core::content::based::{Laid, Layer, Lays, Sources};
 use engine::core::content::reader::LaidThing;
 use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
 use engine::systems::messages::MESSAGES_FILE;
@@ -31,6 +31,8 @@ pub struct LaidFields {
     /// Every value a file states whole.
     values: Vec<String>,
     groups: HashSet<String>,
+    /// Every line of its lists something lies under.
+    lines: Vec<String>,
     /// Where it lacks a value it can't be without.
     pub needs: Vec<String>,
 }
@@ -74,7 +76,8 @@ impl LaidFields {
             under: laid.under,
             under_from: laid.under_from,
             values: laid.values,
-            groups: laid.groups.into_iter().collect(),
+            groups: laid.groups.into_iter().chain(laid.lines.clone()).collect(),
+            lines: laid.lines,
             needs,
         }
     }
@@ -93,7 +96,7 @@ impl LaidFields {
         own: &Map<String, Value>,
         beneath: &[Beneath],
         at: &str,
-    ) -> (Map<String, Value>, Map<String, Value>, LaidFields) {
+    ) -> (Map<String, Value>, Laid, LaidFields) {
         let (nearest, lowest) = match beneath {
             [] => (None, None),
             [only] => (Some(only), None),
@@ -114,12 +117,13 @@ impl LaidFields {
             starts_as: lowest.map_or_else(String::new, |lowest| lowest.whose.clone()),
             values: lays.values(&laid.value),
             groups: lays.groups_in(&laid.value).into_iter().collect(),
+            lines: Vec::new(),
             from: laid.from,
             under: Value::Object(under.value.clone()),
-            under_from: under.from,
+            under_from: under.from.clone(),
             needs: Vec::new(),
         };
-        (laid.value, under.value, fields)
+        (laid.value, under, fields)
     }
 
     /// How many of the thing's values its base states, and how many it has.
@@ -188,11 +192,18 @@ impl LaidFields {
     }
 
     /// Where in the thing the field at `path` of the form is, when it is laid by itself: it stands
-    /// in the thing or a group of it.
+    /// in the thing or a group of it, or in what a line of a list takes whole from under it.
     fn laid_at<'p>(&self, path: &'p str) -> Option<&'p str> {
         let pointer = path.strip_prefix(self.at.as_str())?;
         let around = pointer.rsplit_once('/').map_or("", |(around, _)| around);
-        (around.is_empty() || self.groups.contains(around)).then_some(pointer)
+        let taken = || {
+            let within = |line: &String| {
+                let rest = pointer.strip_prefix(line.as_str());
+                rest.is_some_and(|rest| rest.starts_with('/'))
+            };
+            !self.is_own(pointer) && self.lines.iter().any(within)
+        };
+        (around.is_empty() || self.groups.contains(around) || taken()).then_some(pointer)
     }
 
     fn whose(&self, layer: Layer) -> &str {
@@ -377,7 +388,10 @@ pub(super) fn stands(
             Some(_) if laid.groups.contains(path) => Standing::Set { off },
             Some((beneath, whose)) => Standing::Changed {
                 back: match worded(cx, field.schema, beneath) {
-                    Some(was) => format!("{was}, from {whose}"),
+                    Some(was) => format!(
+                        "{}, from {whose}",
+                        was.trim_end_matches(['.', ',', ';', ':'])
+                    ),
                     None => format!("as {whose} has it"),
                 },
             },
@@ -399,7 +413,13 @@ pub(super) fn beneath_of<'l>(laid: &'l LaidFields, pointer: &str) -> Option<&'l 
 pub(super) fn says_nothing(root: &Value, field: FieldOf, value: &Value) -> bool {
     let names_a_file = || {
         let schema = schema::non_null(root, field.schema);
-        SchemaMark::Table.is_on(schema) || SchemaMark::Asset.is_on(schema)
+        [
+            SchemaMark::Table,
+            SchemaMark::Asset,
+            SchemaMark::AssetFolder,
+        ]
+        .iter()
+        .any(|mark| mark.is_on(schema))
     };
     value.is_null() || value.as_str() == Some("") && names_a_file()
 }
@@ -428,7 +448,11 @@ pub(crate) fn worded_in(
             let called = words.into_iter().find(|(word, _)| word == text);
             called.map_or_else(|| name_in(project, table, text), |(_, called)| called)
         }
-        Value::String(text) if SchemaMark::Asset.is_on(schema) => title_of_file(text),
+        Value::String(text)
+            if SchemaMark::Asset.is_on(schema) || SchemaMark::AssetFolder.is_on(schema) =>
+        {
+            title_of_file(text)
+        }
         Value::String(text) => match schema::kind(root, schema) {
             SchemaKind::Enum(_) => schema::called(root, schema, text),
             SchemaKind::Choice(shapes) => {

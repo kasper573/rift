@@ -32,9 +32,19 @@ pub enum Weight {
     /// The game doesn't start for want of a value that is still to be stated, though it can be
     /// worked on.
     Gap,
+    /// The game doesn't start for want of more of what is there already, which does as it is for
+    /// whoever works on it.
+    Short,
     /// The game loads with it: something wrong with the world the files make, which its designer
     /// mends there.
     Flaw,
+}
+
+impl Weight {
+    /// Whether the game waits only for its maker to give what it still lacks.
+    pub fn is_lacking(self) -> bool {
+        matches!(self, Weight::Gap | Weight::Short)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +156,14 @@ impl ContentProblem {
     pub fn gap(self) -> ContentProblem {
         ContentProblem {
             weight: Weight::Gap,
+            ..self
+        }
+    }
+
+    /// The problem as something there that is still to be filled.
+    pub fn short(self) -> ContentProblem {
+        ContentProblem {
+            weight: Weight::Short,
             ..self
         }
     }

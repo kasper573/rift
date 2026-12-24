@@ -1,22 +1,27 @@
-//! The letters a creature speaks with: a box for each, holding its clip or one proposed for it.
+//! A set of letters, which voices speak with: a folder with a clip for each, and its page, a box for
+//! each holding its clip or one proposed for it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use engine::core::babble::{LETTERS, Voice};
-use engine::core::content::{AssetKind, AudioRef, ClipFolder, ContentFile, parent_of};
+use engine::core::content::files::{NAME_RULE, valid_name};
+use engine::core::content::{AssetKind, ClipFolder, ContentFile, parent_of};
 use engine::field;
 use engine::systems::npc::NpcDef;
 use serde_json::Value;
 use ui::egui::{self, Color32, Key, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::input::InputField;
-use ui::{controls, face, field, sheet, theme};
+use ui::{controls, face, field, theme};
 
 use super::sound::AskedClip;
 use crate::app::Editor;
-use crate::project::{ContentEdit, FileBytes};
-use crate::tabs::file_title;
+use crate::moves::free_path;
+use crate::names::title_of_file;
+use crate::naming;
+use crate::project::files::folder_entry;
+use crate::project::{ContentEdit, FileBytes, Project};
+use crate::tabs::EditorPage;
 
 /// A clip brought in for a letter, in the game only once it is accepted.
 #[derive(Clone)]
@@ -29,11 +34,67 @@ pub struct ProposedClip {
 
 #[derive(Default)]
 pub struct LettersView {
-    /// What was brought in for the letters of each creature.
+    /// What was brought in for each set, by its folder.
     proposed: HashMap<String, BTreeMap<char, ProposedClip>>,
-    /// The name typed for letters that have no folder yet.
-    names: HashMap<String, String>,
     marked: Option<char>,
+}
+
+impl LettersView {
+    /// Has what was brought in for a set go where `moved` says its folder went.
+    pub(crate) fn follow(&mut self, moved: impl Fn(&str) -> Option<String>) {
+        let sets = std::mem::take(&mut self.proposed).into_iter();
+        self.proposed = sets
+            .map(|(folder, clips)| (moved(&folder).unwrap_or(folder), clips))
+            .collect();
+    }
+}
+
+/// The folder of every set of letters: each that a voice names, and each that holds nothing but
+/// clips named by one letter.
+pub(crate) fn sets(project: &Project) -> BTreeSet<String> {
+    let index = project.files.index();
+    let named = project.usages.media().map(|(path, _)| path);
+    let named = named.filter(|path| index.folders.contains(*path));
+    index.letters().chain(named).map(str::to_owned).collect()
+}
+
+/// Makes an empty set of letters called `name`, or after the thing at `key` where that is empty,
+/// for the voice whose letters stand at `pointer` of that thing. Its page opens, with its name to
+/// be typed where none was.
+pub(crate) fn make(
+    editor: &mut Editor,
+    key: &str,
+    pointer: &str,
+    name: &str,
+) -> Result<(), String> {
+    let called = match name {
+        "" => editor.name_of(key),
+        name => name.to_owned(),
+    };
+    let mut laid = editor.fields_json(key).ok_or("the thing doesn't read")?;
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let stem = crate::rows::name_from(&called);
+    if !valid_name(&stem) {
+        return Err(format!(
+            "Letters can't go by that name: it takes {NAME_RULE}"
+        ));
+    }
+    let folder = free_path(&project.files, &beside_other_letters(project), &stem, &[]);
+    let (voice, field) = pointer.rsplit_once('/').unwrap_or(("", pointer));
+    let voice = laid.pointer_mut(voice).and_then(Value::as_object_mut);
+    let voice = voice.ok_or("it has no voice")?;
+    voice.insert(field.to_owned(), Value::String(folder.clone()));
+    let mut edit = ContentEdit::new(format!("New letters {}", title_of_file(&folder)));
+    edit.write(folder_entry(&folder), FileBytes::from([]));
+    edit.write_laid(project, key, &laid);
+    editor.try_apply(edit)?;
+    editor.open_page(EditorPage::Letters {
+        folder: folder.clone(),
+    });
+    if name.is_empty() {
+        naming::begin(editor, &folder);
+    }
+    Ok(())
 }
 
 /// Which letter each of the clips called `names` is for: the one its name says, else the next one
@@ -73,8 +134,7 @@ fn said_by(name: &str) -> Option<char> {
     alone.next().is_none().then_some(only)
 }
 
-/// The folder of the letters the creature at `key` speaks with, empty while it has a voice and no
-/// letters: none for what has no voice.
+/// The folder of the letters the creature at `key` speaks with, for one that has any.
 pub(crate) fn spoken_by(editor: &Editor, key: &str) -> Option<String> {
     let project = editor.project.as_ref()?;
     if engine::core::content::table_of(key) != Some(NpcDef::TABLE) {
@@ -82,18 +142,13 @@ pub(crate) fn spoken_by(editor: &Editor, key: &str) -> Option<String> {
     }
     let laid = project.laid_json(key)?;
     let letters = format!("{}{}", field!(NpcDef, voice), field!(Voice, letters));
-    if let Some(named) = laid.pointer(&letters).filter(|named| !named.is_null()) {
-        let folder = project.reader().from_json::<ClipFolder>(named).ok()?;
-        return Some(folder.path().to_owned());
-    }
-    let own = project
-        .files
-        .json(&engine::core::content::fields_file(key))?;
-    own.pointer(field!(NpcDef, voice)).map(|_| String::new())
+    let named = laid.pointer(&letters).filter(|named| !named.is_null())?;
+    let folder = project.reader().from_json::<ClipFolder>(named).ok()?;
+    Some(folder.path().to_owned()).filter(|folder| !folder.is_empty())
 }
 
-/// Proposes the clips in the files `sources` for the letters of the creature at `key`.
-pub(crate) fn take(editor: &mut Editor, key: &str, sources: &[PathBuf]) {
+/// Proposes the clips in the files `sources` for the letters of the set in `folder`.
+pub(crate) fn take(editor: &mut Editor, folder: &str, sources: &[PathBuf]) {
     let mut brought = Vec::new();
     for source in sources {
         match read(source) {
@@ -101,9 +156,9 @@ pub(crate) fn take(editor: &mut Editor, key: &str, sources: &[PathBuf]) {
             Err(why) => editor.warn(why),
         }
     }
-    let held = clips_of(editor, key);
+    let held = clips_of(editor, folder);
     let view = &mut editor.views.letters;
-    let proposed = view.proposed.entry(key.to_owned()).or_default();
+    let proposed = view.proposed.entry(folder.to_owned()).or_default();
     let free: Vec<char> = LETTERS
         .chars()
         .filter(|letter| !held.contains_key(letter) && !proposed.contains_key(letter))
@@ -132,10 +187,9 @@ fn read(source: &Path) -> Result<ProposedClip, String> {
     })
 }
 
-/// The clip of each letter the creature at `key` has one for.
-fn clips_of(editor: &Editor, key: &str) -> BTreeMap<char, String> {
-    let folder = spoken_by(editor, key).filter(|folder| !folder.is_empty());
-    let (Some(folder), Some(project)) = (folder, &editor.project) else {
+/// The clip of each letter the set in `folder` has one for.
+fn clips_of(editor: &Editor, folder: &str) -> BTreeMap<char, String> {
+    let Some(project) = &editor.project else {
         return BTreeMap::new();
     };
     let known = AssetKind::Audio.extensions().iter();
@@ -148,6 +202,25 @@ fn clips_of(editor: &Editor, key: &str) -> BTreeMap<char, String> {
         .map(|(letter, file)| (letter, format!("{folder}/{file}")))
         .filter(|(_, file)| project.files.contains(file))
         .collect()
+}
+
+/// What the set in `folder` still lacks, as whoever makes it is told.
+pub(crate) fn lacks(editor: &Editor, folder: &str) -> Option<String> {
+    let held = clips_of(editor, folder);
+    let missing = LETTERS.chars().filter(|letter| !held.contains_key(letter));
+    let missing: Vec<String> = missing.map(String::from).collect();
+    let (all, them) = match missing.as_slice() {
+        [] => return None,
+        [one] => (one.clone(), "it"),
+        [before @ .., last] => (format!("{} and {last}", before.join(", ")), "them"),
+    };
+    let all = if missing.len() == LETTERS.len() {
+        "every letter, a to z".to_owned()
+    } else {
+        all
+    };
+    let starts = "The game doesn't start until it has";
+    Some(format!("Needs a clip for {all}. {starts} {them}."))
 }
 
 /// Something asked of the boxes.
@@ -165,44 +238,41 @@ enum BoxAct {
 struct CarriedLetter(char);
 
 const BOX: Vec2 = Vec2::new(84.0, 84.0);
+/// The marks that take or refuse a clip offered for a letter, and what they stand on in the corner
+/// of its box.
+const ANSWER: f32 = 16.0;
+const ANSWERS: Vec2 = Vec2::new(52.0, 26.0);
 
-/// The boxes of the creature at `key`, and what fills them.
-pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(folder) = spoken_by(editor, key) else {
-        return;
-    };
-    let held = clips_of(editor, key);
-    let proposed = editor.views.letters.proposed.get(key).cloned();
+/// The page of the set in `folder`: its boxes, and what fills them.
+pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, folder: &str) {
+    let held = clips_of(editor, folder);
+    let proposed = editor.views.letters.proposed.get(folder).cloned();
     let proposed = proposed.unwrap_or_default();
     let mut choose = false;
     let mut act = None;
-    let called = match folder.rsplit('/').next() {
-        Some(name) if !name.is_empty() => file_title(name).to_owned(),
-        _ => "New".to_owned(),
-    };
-    sheet::section_with(ui, &format!("{called} · Letters"), |ui| {
+    if let Some(lacks) = lacks(editor, folder) {
+        field::refusal(ui, &lacks);
+        ui.add_space(4.0);
+    }
+    ui.horizontal(|ui| {
+        choose = controls::marked(ui, Mark::Folder, "Choose clips…").clicked();
         if !proposed.is_empty() {
             let all = format!("Accept all {}", proposed.len());
             if controls::marked_primary(ui, Mark::Check, all).clicked() {
                 act = Some(BoxAct::Accept(proposed.keys().copied().collect()));
             }
         }
-        choose = controls::marked(ui, Mark::Folder, "Choose clips…").clicked();
     });
-    if folder.is_empty() {
-        let name = editor.views.letters.names.entry(key.to_owned());
-        let name = name.or_insert_with(|| file_title(key).to_owned());
-        ui.horizontal(|ui| {
-            ui.label("Letters named");
-            InputField::new(name).width(160.0).show(ui);
-        });
-    }
-    if !proposed.is_empty() {
-        ui.label(face::small_faint(format!(
+    ui.label(face::small_faint(if proposed.is_empty() {
+        "Each file goes to the letter its name says. Drag a clip to another box to move it."
+            .to_owned()
+    } else {
+        format!(
             "{} came in. A box marked ? holds a proposal.",
             ui::words::counted(proposed.len(), "clip")
-        )));
-    }
+        )
+    }));
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for letter in LETTERS.chars() {
@@ -217,18 +287,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             }
         }
     });
-    let missing: Vec<String> = LETTERS
-        .chars()
-        .filter(|letter| !held.contains_key(letter))
-        .map(String::from)
-        .collect();
-    if let [before @ .., last] = missing.as_slice() {
-        let all = match before {
-            [] => last.clone(),
-            before => format!("{} and {last}", before.join(", ")),
-        };
-        field::refusal(ui, &format!("Needs a clip for {all}"));
-    }
     if choose
         && let Some(sources) = crate::rows::picked_files(
             rfd::FileDialog::new()
@@ -236,10 +294,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 .add_filter("sound", AssetKind::Audio.extensions()),
         )
     {
-        take(editor, key, &sources);
+        take(editor, folder, &sources);
     }
     if let Some(act) = act {
-        settle(editor, key, &held, act);
+        settle(editor, folder, &held, act);
     }
 }
 
@@ -307,17 +365,21 @@ impl LetterBox<'_> {
                 theme::RAISED,
             );
             if ui.rect_contains_pointer(rect) {
-                let corner =
-                    Rect::from_min_size(rect.min + Vec2::splat(4.0), Vec2::new(44.0, 18.0));
+                let band = Rect::from_min_size(rect.min + Vec2::splat(3.0), ANSWERS);
+                painter.rect_filled(band, 3.0, theme::RAISED);
+                let edge = egui::Stroke::new(1.0, theme::BORDER);
+                painter.rect_stroke(band, 3.0, edge, egui::StrokeKind::Inside);
                 let mut over = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(corner)
+                        .max_rect(band)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                if glyph::button(&mut over, Mark::Check, 12.0, theme::TEXT, "Accept").clicked() {
+                over.spacing_mut().item_spacing.x = 0.0;
+                if glyph::button(&mut over, Mark::Check, ANSWER, theme::OK, "Accept").clicked() {
                     act = Some(BoxAct::Accept(vec![self.letter]));
                 }
-                if glyph::button(&mut over, Mark::Cross, 12.0, theme::TEXT, "Refuse").clicked() {
+                if glyph::button(&mut over, Mark::Cross, ANSWER, theme::DANGER, "Refuse").clicked()
+                {
                     act = Some(BoxAct::Refuse(self.letter));
                 }
             }
@@ -349,12 +411,12 @@ impl LetterBox<'_> {
     }
 }
 
-fn settle(editor: &mut Editor, key: &str, held: &BTreeMap<char, String>, act: BoxAct) {
+fn settle(editor: &mut Editor, folder: &str, held: &BTreeMap<char, String>, act: BoxAct) {
     let proposed = editor
         .views
         .letters
         .proposed
-        .entry(key.to_owned())
+        .entry(folder.to_owned())
         .or_default();
     match act {
         BoxAct::Hear(letter) => {
@@ -376,13 +438,13 @@ fn settle(editor: &mut Editor, key: &str, held: &BTreeMap<char, String>, act: Bo
             match picked.map(|source| read(&source)) {
                 Some(Ok(clip)) => {
                     proposed.insert(letter, clip);
-                    accept(editor, key, held, &[letter]);
+                    accept(editor, folder, held, &[letter]);
                 }
                 Some(Err(why)) => editor.warn(why),
                 None => {}
             }
         }
-        BoxAct::Accept(letters) => accept(editor, key, held, &letters),
+        BoxAct::Accept(letters) => accept(editor, folder, held, &letters),
         BoxAct::Refuse(letter) => {
             proposed.remove(&letter);
         }
@@ -410,78 +472,30 @@ fn settle(editor: &mut Editor, key: &str, held: &BTreeMap<char, String>, act: Bo
     }
 }
 
-/// Puts the clips proposed for `letters` into the game, making their folder where there is none.
-fn accept(editor: &mut Editor, key: &str, held: &BTreeMap<char, String>, letters: &[char]) {
-    let Some(folder) = spoken_by(editor, key) else {
-        return;
-    };
-    let called = editor.name_of(key);
-    let Some(project) = editor.project.as_ref() else {
-        return;
-    };
-    let proposed = editor.views.letters.proposed.get(key);
+/// Puts the clips proposed for `letters` into the set in `folder`.
+fn accept(editor: &mut Editor, folder: &str, held: &BTreeMap<char, String>, letters: &[char]) {
+    let set = title_of_file(folder);
+    let proposed = editor.views.letters.proposed.get(folder);
     let taken: Vec<(char, ProposedClip)> = letters
         .iter()
         .filter_map(|letter| Some((*letter, proposed?.get(letter)?.clone())))
         .collect();
     let mut edit = ContentEdit::new(match taken.as_slice() {
-        [(letter, _)] => format!("Give {called} the letter {letter}"),
-        many => format!("Give {called} {} letters", many.len()),
+        [(letter, _)] => format!("Give {set} the letter {letter}"),
+        many => format!("Give {set} {} letters", many.len()),
     });
-    let place = if folder.is_empty() {
-        let name = editor
-            .views
-            .letters
-            .names
-            .get(key)
-            .cloned()
-            .unwrap_or(called);
-        let place = format!(
-            "{}/{}",
-            beside_other_letters(editor),
-            crate::rows::name_from(&name)
-        );
-        if project
-            .files
-            .paths_under(&format!("{place}/"))
-            .next()
-            .is_some()
-        {
-            editor.warn(format!(
-                "{place} is there already: give the letters another name"
-            ));
-            return;
-        }
-        place
-    } else {
-        folder.clone()
-    };
-    let mut clips = Vec::new();
     for (letter, clip) in &taken {
         if let Some(known) = held.get(letter) {
             edit.remove(known.clone());
         }
-        let file = format!("{place}/{letter}.{}", clip.ext);
-        clips.push(AudioRef::new(file.clone()));
-        edit.write(file, clip.bytes.clone());
-    }
-    if folder.is_empty() {
-        let (Some(mut laid), Ok(named)) = (
-            editor.fields_json(key),
-            project.reader().to_json(&ClipFolder::of(place, clips)),
-        ) else {
-            return;
-        };
-        let voice = laid.pointer_mut(field!(NpcDef, voice));
-        let Some(Value::Object(voice)) = voice else {
-            return;
-        };
-        voice.insert(field!(Voice, letters)[1..].to_owned(), named);
-        edit.write_laid(project, key, &laid);
+        edit.write(
+            format!("{folder}/{letter}.{}", clip.ext),
+            clip.bytes.clone(),
+        );
     }
     match editor.try_apply(edit) {
         Ok(()) => {
-            let proposed = editor.views.letters.proposed.entry(key.to_owned());
+            let proposed = editor.views.letters.proposed.entry(folder.to_owned());
             let proposed = proposed.or_default();
             for (letter, _) in taken {
                 proposed.remove(&letter);
@@ -491,18 +505,11 @@ fn accept(editor: &mut Editor, key: &str, held: &BTreeMap<char, String>, letters
     }
 }
 
-/// Where the letters of the game's other creatures stand.
-fn beside_other_letters(editor: &Editor) -> String {
-    let creatures = editor
-        .project
-        .iter()
-        .flat_map(|project| project.files.paths_of(NpcDef::TABLE));
-    let folder = creatures
-        .filter_map(|path| spoken_by(editor, &path))
-        .find(|folder| !folder.is_empty());
-    match folder {
-        Some(folder) => parent_of(&folder).to_owned(),
-        None => "sfx".to_owned(),
+/// Where the sets of letters stand that the game has, and a first one goes.
+fn beside_other_letters(project: &Project) -> String {
+    match sets(project).first() {
+        Some(folder) => parent_of(folder).to_owned(),
+        None => "letters".to_owned(),
     }
 }
 

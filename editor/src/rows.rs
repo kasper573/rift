@@ -119,24 +119,34 @@ pub(crate) fn content_file_path(folder: &str, name: &str, table: &str) -> String
     content_path(folder, name, table, shape)
 }
 
-/// The folder new things of `table` lie in: the one that holds most of them, and one named after
+/// The folder new things of `table` lie in: the one most of them lie in, and one named after
 /// the kind while there are none.
 pub(crate) fn home_of(index: &FolderIndex, table: &str) -> String {
     let own = index.paths_of(table).filter(|path| !is_starters(path));
     fullest_folder(own.map(str::to_owned)).unwrap_or_else(|| table.to_owned())
 }
 
-/// The folder most of `paths` lie in, leaving out those the engine finds where they are.
+/// The deepest folder more than half of `paths` lie in, itself or its folders, leaving out those the
+/// engine finds where they are: where one more of them is looked for, however they are divided.
 pub(crate) fn fullest_folder(paths: impl IntoIterator<Item = String>) -> Option<String> {
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
-    for path in paths {
-        if fixed_place(&path).is_none() {
-            *held.entry(parent_of(&path).to_owned()).or_default() += 1;
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|path| fixed_place(path).is_none())
+        .collect();
+    let mut within: BTreeMap<&str, usize> = BTreeMap::new();
+    for path in &paths {
+        let mut folder = parent_of(path);
+        while !folder.is_empty() {
+            *within.entry(folder).or_default() += 1;
+            folder = parent_of(folder);
         }
     }
-    let most = held.values().copied().max()?;
-    let (folder, _) = held.into_iter().find(|(_, count)| *count == most)?;
-    Some(folder)
+    let holding = within
+        .into_iter()
+        .filter(|(_, held)| held * 2 > paths.len());
+    let deepest = holding.max_by_key(|(folder, _)| folder.len());
+    let folder = deepest.map_or("", |(folder, _)| folder);
+    (!paths.is_empty()).then(|| folder.to_owned())
 }
 
 /// Whether `path` is one of the few things every game starts with, which lie beside its default

@@ -1,7 +1,8 @@
 use std::sync::LazyLock;
 
+use engine::core::babble::LETTERS;
 use engine::core::content::files::{self, FileType, GameFile};
-use engine::core::content::table_of;
+use engine::core::content::{AssetKind, table_of};
 use engine::systems::registry;
 use imbl::{OrdMap, OrdSet};
 
@@ -65,6 +66,21 @@ impl FolderIndex {
     /// Whether `path` is a thing of the game: a content file, a media file or a note.
     pub(crate) fn holds_thing(&self, path: &str) -> bool {
         self.is_content(path) || self.media.contains(path) || self.notes.contains(path)
+    }
+
+    /// Whether `folder` holds nothing but clips named by one letter: what a voice speaks with.
+    pub(crate) fn is_letters(&self, folder: &str) -> bool {
+        self.children.get(folder).is_some_and(|held| {
+            held.iter().all(|path| {
+                AssetKind::of(path) == Some(AssetKind::Audio) && letter_named(path).is_some()
+            })
+        })
+    }
+
+    /// Every folder of letters.
+    pub(crate) fn letters(&self) -> impl Iterator<Item = &str> {
+        let folders = self.children.keys().map(String::as_str);
+        folders.filter(|folder| self.is_letters(folder))
     }
 
     /// Takes in `entry`, a file or a kept folder's entry, as one more of the files.
@@ -167,6 +183,13 @@ impl FolderIndex {
             Class::Unknown => &mut self.unknown,
         }
     }
+}
+
+/// The letter the file at `path` is named by, where one letter is all its name.
+fn letter_named(path: &str) -> Option<char> {
+    let mut name = files::name_of(path).chars();
+    let first = name.next().filter(|letter| LETTERS.contains(*letter))?;
+    name.next().is_none().then_some(first)
 }
 
 /// Which set of the index a file or bundle is sorted into.

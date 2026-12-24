@@ -14,7 +14,7 @@ use ui::input::NumberField;
 use ui::timeline::{Timeline, TimelineAct, TimelineHolds, TimelineRow};
 use ui::{controls, face};
 
-use super::colour::colour;
+use super::colour::{FieldOffers, OVER_TIME, colour, field_menu};
 use super::page::EffectView;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
 use crate::schema;
@@ -33,6 +33,15 @@ pub(super) struct CurveField<'a> {
     pub holds: CurveHolds,
     /// The colours the effect lets whoever plays it choose.
     pub named: &'a [(String, Rgb)],
+}
+
+impl CurveField<'_> {
+    /// Whether whoever plays the effect can be let choose `value`, that of a key.
+    fn lets_choose(&self, value: &Value) -> bool {
+        self.holds == CurveHolds::Colours
+            && serde_json::from_value::<VfxColor>(value.clone())
+                .is_ok_and(|colour| colour.named().is_none())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +67,15 @@ impl Keys {
             (track.keys, track.ease)
         };
         Some(Keys { keys, ease, listed })
+    }
+
+    /// Has a value that is the same all through change from the layer's start to its end.
+    fn begin_changing(&mut self) {
+        if let [(from, value)] = self.keys.as_mut_slice() {
+            *from = 0.0;
+            let last = value.clone();
+            self.keys.push((1.0, last));
+        }
     }
 
     fn write(&self) -> Value {
@@ -157,42 +175,65 @@ pub(super) fn show(
     };
     let Some(mut keys) = keys else {
         let words = schema::blank_words(cx.root, curve.field.schema).unwrap_or("none");
-        return row.show(ui, cx, object, |ui, cx, value| {
-            let said = format!("Set {}", curve.label.to_lowercase());
-            if !control::blank(ui, words, &said).clicked() {
-                return FormChange::default();
+        let start = schema::template(cx.root, curve.field.schema, cx.nearby());
+        let shown = ui.scope(|ui| {
+            row.show(ui, cx, object, |ui, _, value| {
+                let said = format!("Set {}", curve.label.to_lowercase());
+                if !control::blank(ui, words, &said).clicked() {
+                    return FormChange::default();
+                }
+                *value = start.clone();
+                FormChange::at(curve.path)
+            })
+        });
+        let offers = FieldOffers {
+            keys: true,
+            ..FieldOffers::default()
+        };
+        if field_menu(ui, cx, shown.response.rect, curve.path, offers)
+            && let Some(mut keys) = Keys::read(&start, curve.listed)
+        {
+            keys.begin_changing();
+            view.curves.insert(curve.path.to_owned());
+            object.insert(name.to_owned(), keys.write());
+            return FormChange::at(curve.path);
+        }
+        return shown.inner;
+    };
+    let mut over_time = false;
+    let shown = ui.scope(|ui| {
+        row.show(ui, cx, object, |ui, cx, value| {
+            let mut changed = FormChange::default();
+            if let [(_, only)] = keys.keys.as_mut_slice() {
+                changed |= key_value(ui, cx, curve, held_schema, value, (0, only));
+                over_time = controls::faded(ui, OVER_TIME).clicked();
+            } else {
+                let mark = if open { Mark::CaretUp } else { Mark::CaretDown };
+                let said = format!("{} keys", keys.keys.len());
+                if controls::marked(ui, mark, said).clicked() && !view.curves.remove(curve.path) {
+                    view.curves.insert(curve.path.to_owned());
+                }
             }
-            *value = schema::template(cx.root, held_schema, cx.nearby());
-            if let Some(mut keys) = Keys::read(value, curve.listed) {
-                keys.keys.truncate(1);
+            if changed.is_some() {
                 *value = keys.write();
             }
-            FormChange::at(curve.path)
-        });
-    };
-    let mut changed = row.show(ui, cx, object, |ui, cx, value| {
-        let mut changed = FormChange::default();
-        if let [(_, only)] = keys.keys.as_mut_slice() {
-            changed |= key_value(ui, cx, curve, held_schema, value, (0, only));
-            if controls::faded(ui, "Change over time").clicked() {
-                let last = keys.keys[0].1.clone();
-                keys.keys[0].0 = 0.0;
-                keys.keys.push((1.0, last));
-                view.curves.insert(curve.path.to_owned());
-                changed = FormChange::at(curve.path);
-            }
-        } else {
-            let mark = if open { Mark::CaretUp } else { Mark::CaretDown };
-            let said = format!("{} keys", keys.keys.len());
-            if controls::marked(ui, mark, said).clicked() && !view.curves.remove(curve.path) {
-                view.curves.insert(curve.path.to_owned());
-            }
-        }
-        if changed.is_some() {
-            *value = keys.write();
-        }
-        changed
+            changed
+        })
     });
+    let mut changed = shown.inner;
+    let one = keys.keys.len() == 1;
+    let key = key_path(curve, 0);
+    let offers = FieldOffers {
+        choice: one && curve.lets_choose(&keys.keys[0].1),
+        keys: one,
+    };
+    over_time |= field_menu(ui, cx, shown.response.rect, &key, offers);
+    if over_time {
+        keys.begin_changing();
+        view.curves.insert(curve.path.to_owned());
+        object.insert(name.to_owned(), keys.write());
+        changed = FormChange::at(curve.path);
+    }
     if !open || changed.is_some() {
         return changed;
     }
@@ -255,7 +296,8 @@ fn opened(
     let mut moved = None;
     for index in 0..keys.keys.len() {
         let (at, held) = &mut keys.keys[index];
-        ui.horizontal(|ui| {
+        let choice = curve.lets_choose(held);
+        let row = ui.horizontal(|ui| {
             let mut share = tidy(*at * 100.0);
             let field = NumberField::new(&mut share).range(0.0..=100.0).unit("%");
             if field.width(MOMENT).show(ui) {
@@ -271,6 +313,12 @@ fn opened(
                 remove = Some(index);
             }
         });
+        let offers = FieldOffers {
+            choice,
+            ..FieldOffers::default()
+        };
+        let key = key_path(curve, index);
+        field_menu(ui, cx, row.response.rect, &key, offers);
     }
     if let Some((index, at)) = moved {
         keys.moved(index, at);
@@ -327,6 +375,19 @@ fn opened(
     changed
 }
 
+/// Where the value holds that of its key at `index`.
+fn key_within(curve: &CurveField, index: usize) -> String {
+    if curve.listed {
+        format!("/{index}/1")
+    } else {
+        format!("{}/{index}/1", field!(VfxTrack<f32>, keys))
+    }
+}
+
+fn key_path(curve: &CurveField, index: usize) -> String {
+    format!("{}{}", curve.path, key_within(curve, index))
+}
+
 /// The box of one key's value.
 fn key_value(
     ui: &mut Ui,
@@ -336,18 +397,14 @@ fn key_value(
     value: &Value,
     (index, held): (usize, &mut Value),
 ) -> FormChange {
-    let within = if curve.listed {
-        format!("/{index}/1")
-    } else {
-        format!("{}/{index}/1", field!(VfxTrack<f32>, keys))
-    };
-    let path = format!("{}{within}", curve.path);
+    let within = key_within(curve, index);
+    let path = key_path(curve, index);
     if curve.holds == CurveHolds::Colours {
         return forms::as_type(ui, cx, held, &path, |ui, cx, held| {
             colour(ui, cx, held, curve.named, &path)
         });
     }
-    let pair = within.trim_end_matches("/1");
+    let pair = within.rsplit_once('/').map_or("", |(pair, _)| pair);
     let cell = schema::at_pointer(cx.root, held_schema, value, pair)
         .and_then(|pair| schema::cells(cx.root, pair)?.into_iter().nth(1));
     let Some(cell) = cell else {
@@ -398,11 +455,18 @@ fn said(value: &Value, holds: CurveHolds) -> String {
     }
     match value {
         Value::Array(numbers) => {
-            let numbers: Vec<String> = numbers.iter().map(Value::to_string).collect();
+            let numbers: Vec<String> = numbers.iter().map(plain).collect();
             numbers.join(", ")
         }
-        number => number.to_string(),
+        number => plain(number),
     }
+}
+
+/// `number` without the point of a whole one.
+fn plain(number: &Value) -> String {
+    number
+        .as_f64()
+        .map_or_else(String::new, |number| number.to_string())
 }
 
 fn tidy(value: f32) -> f32 {

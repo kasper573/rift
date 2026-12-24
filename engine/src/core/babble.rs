@@ -125,7 +125,7 @@ impl Voice {
                 [] => last.clone(),
                 before => format!("{} and {last}", before.join(", ")),
             };
-            check.gap(
+            check.short(
                 &at,
                 format!("no clip for {lacking}"),
                 "a clip for every letter, a to z",

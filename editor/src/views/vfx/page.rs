@@ -9,22 +9,22 @@ use engine::core::content::{ContentFile, default_file, name_of};
 use engine::core::math::{Rgb, Rgba};
 use engine::core::units::Seconds;
 use engine::core::vfx::{
-    ColorFill, LayerMotion, LayerPlace, LayerSpan, LightLayer, MAX_LAYERS, ModelLayer, ParamFill,
-    ParamKind, ParamValue, ParticleLayer, ParticleLook, ShaderLayer, ShaderShape, SurfaceLayer,
-    VfxDef, VfxLayer,
+    ColorFill, LayerMotion, LayerPlace, LayerSpan, LightLayer, MAX_LAYERS, ModelLayer,
+    NOT_OF_ITS_SHAPE, ParamFill, ParamKind, ParamValue, ParticleLayer, ParticleLook, PlayedSites,
+    ShaderLayer, ShaderShape, SiteKind, SurfaceLayer, VfxDef, VfxLayer,
 };
 use engine::field;
 use serde_json::{Map, Value};
 use strum::VariantArray;
-use ui::draft::drafted;
+use ui::draft::{clear_draft, draft_of, drafted, set_draft};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice};
 use ui::glyph::{self, Mark};
-use ui::input::InputField;
+use ui::input::{self, InputField};
 use ui::timeline::{Timeline, TimelineAct, TimelineHolds, TimelineRow};
 use ui::{chip, controls, face, list_row, menu, sheet, theme};
 
-use super::colour::{self, LET_CHOOSE, named_colours};
+use super::colour::{self, FieldOffers, LET_CHOOSE, named_colours};
 use super::keys::{self, CurveField, CurveHolds};
 use super::params::{ParamSpec, fresh_value, kind_name, param_control};
 use crate::forms::{self, AbsentPart, Added, FieldOf, FormAction, FormChange, FormCx};
@@ -55,8 +55,19 @@ pub struct EffectView {
     /// The values that change over time whose keys are shown.
     pub curves: HashSet<String>,
     renaming: bool,
+    /// What was last pressed on the page, which the key that renames is for.
+    chosen: Option<Chosen>,
     /// A run typed for a layer that ends after the effect does.
     past: Option<(usize, LayerSpan)>,
+}
+
+/// What of an effect is worked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Chosen {
+    /// The layer that is open.
+    Layer,
+    /// What whoever plays the effect may set, by its name.
+    Value(String),
 }
 
 impl EffectView {
@@ -89,10 +100,25 @@ pub(crate) fn effect_fields(
     let Ok(def) = cx.project.reader().row_from_json::<VfxDef>(value) else {
         return FormChange::default();
     };
+    if ui.input(|input| input.pointer.primary_pressed()) && on_page(ui) {
+        view.chosen = None;
+    }
     let mut changed = length(ui, cx, value);
     changed |= colours(ui, cx, &def, value);
     changed |= layers(ui, cx, &def, value, view);
-    changed |= settable(ui, cx, &def, value);
+    changed |= settable(ui, cx, &def, value, view);
+    let renames = view.chosen.is_some()
+        && !ui.ctx().text_edit_focused()
+        && ui.input_mut(|input| EditorKey::Rename.consume(input));
+    match &view.chosen {
+        Some(Chosen::Layer) if renames && view.open.is_some() => view.renaming = true,
+        Some(Chosen::Value(name)) if renames => {
+            let id = value_box(name);
+            ui.memory_mut(|memory| memory.request_focus(id));
+            input::select_all(ui.ctx(), id, name);
+        }
+        _ => {}
+    }
     if changed.is_some()
         && let Ok(read) = cx.project.reader().row_from_json::<VfxDef>(value)
         && let Ok(written) = cx.project.reader().to_json(&read)
@@ -100,6 +126,21 @@ pub(crate) fn effect_fields(
         *value = written;
     }
     changed
+}
+
+/// Whether the pointer is on the page itself rather than on a menu or a window over it.
+fn on_page(ui: &Ui) -> bool {
+    let at = ui.input(|input| input.pointer.interact_pos());
+    at.and_then(|at| ui.ctx().layer_id_at(at)) == Some(ui.layer_id())
+}
+
+fn pressed_within(ui: &Ui, rect: egui::Rect) -> bool {
+    ui.input(|input| input.pointer.primary_pressed()) && ui.rect_contains_pointer(rect)
+}
+
+/// The box the name of a value of the effect is typed in.
+fn value_box(name: &str) -> egui::Id {
+    egui::Id::new(("name of a value", name))
 }
 
 /// Writes `def` into `value`, changed at `path`.
@@ -186,7 +227,7 @@ fn colours(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> For
             ui.push_id(("swatch", index), |ui| {
                 chip::holding(ui, theme::RAISED, theme::BORDER, |ui| {
                     let mut channels = rgb.0;
-                    if ui.color_edit_button_srgb(&mut channels).changed() {
+                    if ui::colour::solid(ui, &mut channels) {
                         painted = Some((*rgb, Rgb(channels)));
                     }
                     let layers = match layers.len() {
@@ -429,11 +470,8 @@ fn layers(
             (&rows, &line),
             |index| format!("{path}/{index}"),
         );
-        if line.focused
-            && view.open.is_some()
-            && ui.input_mut(|input| EditorKey::Rename.consume(input))
-        {
-            view.renaming = true;
+        if line.focused || pressed_within(ui, line.rect) {
+            view.chosen = Some(Chosen::Layer);
         }
         match line.act {
             Some(TimelineAct::Open(index)) => {
@@ -569,6 +607,9 @@ fn layer_card(
             changed |= layer_fields(ui, cx, (def, open), within, &mut held, &path, view);
         });
     cx.drawn(ui, &path, card.response.rect);
+    if pressed_within(ui, card.response.rect) {
+        view.chosen = Some(Chosen::Layer);
+    }
     match act {
         Some(LayerAct::Copy) if def.layers.len() < MAX_LAYERS => {
             let mut def = def.clone();
@@ -713,7 +754,7 @@ fn layer_fields(
     {
         let at = format!("{path}/{colour}");
         let schema = schema::property(within, colour);
-        changed |= OwnRow {
+        let row = OwnRow {
             label: "Colour",
             about: forms::about(cx.root, schema),
             field: FieldOf {
@@ -724,12 +765,20 @@ fn layer_fields(
             path: &at,
             width: None,
             back: None,
-        }
-        .show(ui, cx, object, |ui, cx, held| {
-            forms::as_type(ui, cx, held, &at, |ui, cx, held| {
-                colour::colour(ui, cx, held, &named, &at)
+        };
+        let shown = ui.scope(|ui| {
+            row.show(ui, cx, object, |ui, cx, held| {
+                forms::as_type(ui, cx, held, &at, |ui, cx, held| {
+                    colour::colour(ui, cx, held, &named, &at)
+                })
             })
         });
+        changed |= shown.inner;
+        let offers = FieldOffers {
+            choice: matches!(layer, VfxLayer::Light(light) if light.color.named().is_none()),
+            ..FieldOffers::default()
+        };
+        colour::field_menu(ui, cx, shown.response.rect, &at, offers);
     }
     let run = def.run(layer);
     for (name, there, label, holds, listed) in curves {
@@ -822,8 +871,87 @@ fn layer_fields(
             }
         });
     }
-    changed |= add_part(ui, cx, absent, held, path);
+    let offered = absent
+        .into_iter()
+        .filter_map(|(within, part)| fitted(cx, (def, open), held, within, part))
+        .collect();
+    changed |= add_part(ui, cx, offered, held, path);
     changed
+}
+
+/// `part` of the layer at `open` with the first of what it may begin as that the layer and all that
+/// plays the effect take: barred where none is taken, and none where the layer's shape never has
+/// such a part.
+fn fitted<'a>(
+    cx: &FormCx,
+    (def, open): (&VfxDef, usize),
+    held: &Value,
+    within: Option<&'a str>,
+    mut part: AbsentPart,
+) -> Option<(Option<&'a str>, AbsentPart)> {
+    let played = cx.row_key.as_deref().and_then(|key| {
+        let effect = cx.content.as_ref()?.by_path::<VfxDef>(key)?;
+        Some(PlayedSites::of(cx.content.as_ref()?, effect))
+    });
+    let played = played.unwrap_or_default();
+    let known = def.wrong_with(open);
+    let mut refused = None;
+    let mut out_of_shape = false;
+    for start in part.starts() {
+        let mut layer = held.clone();
+        let put = |fields: &mut Value| {
+            if let Some(fields) = fields.as_object_mut() {
+                fields.insert(part.name().to_owned(), start.clone());
+            }
+        };
+        match within {
+            Some(group) => with_part(&mut layer, group, put),
+            None => put(&mut layer),
+        }
+        let Ok(layer) = cx.project.reader().from_json::<VfxLayer>(&layer) else {
+            continue;
+        };
+        let mut tried = def.clone();
+        tried.layers[open] = layer;
+        let wrong = tried
+            .wrong_with(open)
+            .into_iter()
+            .find(|wrong| !known.contains(wrong));
+        if let Some(wrong) = wrong {
+            out_of_shape |= wrong.problem.rule == NOT_OF_ITS_SHAPE;
+            refused = Some(format!("It takes {}", wrong.problem.expected));
+            continue;
+        }
+        match off_site(&tried, played) {
+            None => {
+                part.begin_as(start);
+                return Some((within, part));
+            }
+            Some(why) => refused = Some(why),
+        }
+    }
+    if out_of_shape {
+        return None;
+    }
+    if let Some(why) = refused {
+        part.bar(why);
+    }
+    Some((within, part))
+}
+
+/// Why the layers of `def` can't play on all of `played`, the kinds of site it is played on, or on
+/// any one site while nothing plays it.
+fn off_site(def: &VfxDef, played: &[SiteKind]) -> Option<String> {
+    let carries = |site: &SiteKind| def.layers.iter().all(|layer| layer.plays_on(*site));
+    if played.is_empty() {
+        let none = !SiteKind::VARIANTS.iter().any(carries);
+        return none.then(|| "No one place takes this and what its layers have already".to_owned());
+    }
+    let off = played.iter().find(|site| !carries(site))?;
+    Some(format!(
+        "The effect plays on {}, which takes no such thing",
+        off.label()
+    ))
 }
 
 /// Edits the part `name` of `held` with `edit`, which a thing without it is taken to have empty.
@@ -1025,14 +1153,11 @@ fn rolled(
         return FormChange::default();
     };
     let at = format!("{path}{}", field!(LayerPlace, roll));
-    let mut changed = own(
-        ui,
-        cx,
-        object,
-        ("Roll", within),
-        field!(LayerPlace, roll),
-        &at,
-    );
+    let row = ui.scope(|ui| {
+        let field = field!(LayerPlace, roll);
+        own(ui, cx, object, ("Roll", within), field, &at)
+    });
+    let mut changed = row.inner;
     let by = field!(LayerPlace, roll_by).trim_start_matches('/');
     let adds = object.get(by).and_then(Value::as_str).map(str::to_owned);
     let numbers: Vec<&str> = def
@@ -1042,6 +1167,11 @@ fn rolled(
         .map(|(name, _)| name)
         .collect();
     let by_at = format!("{path}/{by}");
+    let offers = FieldOffers {
+        choice: adds.is_none(),
+        ..FieldOffers::default()
+    };
+    colour::field_menu(ui, cx, row.response.rect, &at, offers);
     ui.horizontal(|ui| {
         ui.add_space(INDENT);
         ui.label(face::small("plus"));
@@ -1080,14 +1210,19 @@ const INDENT: f32 = 170.0;
 
 /// What whoever plays the effect may set: each by its name, with the value it has otherwise and
 /// what takes it.
-fn settable(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> FormChange {
+fn settable(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    def: &VfxDef,
+    value: &mut Value,
+    view: &mut EffectView,
+) -> FormChange {
     let path = field!(VfxDef, params);
     let top = ui.cursor().min;
     ui.add_space(6.0);
     sheet::section(ui, "Set by whoever plays it");
     cx.heading("Set by whoever plays it", top);
     let mut changed = FormChange::default();
-    let mut remove = None;
     let mut edited = def.clone();
     let taken: HashSet<String> = def.params.names().map(str::to_owned).collect();
     for (index, (name, held)) in edited.params.0.iter_mut().enumerate() {
@@ -1095,7 +1230,8 @@ fn settable(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> Fo
         let users = takers(cx, def, name);
         let row = ui.horizontal(|ui| {
             let typed = drafted(ui, ui.id().with(("value", index)), name, |ui, draft| {
-                InputField::new(draft).width(NAME).show(ui)
+                let field = InputField::new(draft).id(value_box(name));
+                field.width(NAME).show(ui)
             });
             if let Some(typed) = typed.map(|typed| name_from(&typed))
                 && !typed.is_empty()
@@ -1116,41 +1252,54 @@ fn settable(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> Fo
             };
             ui.add(egui::Label::new(face::small_faint(&said)).truncate())
                 .on_hover_text(said);
-            let off = users.is_empty();
-            let cross = ui.add_enabled_ui(off, |ui| {
-                controls::remove(ui, "Take the value off").clicked()
-            });
-            let cross = if off {
-                cross
-            } else {
-                egui::InnerResponse::new(
-                    false,
-                    cross.response.on_hover_text("A layer still takes it"),
-                )
-            };
-            if cross.inner {
-                remove = Some(index);
+            if controls::remove(ui, "Take the value off").clicked() {
+                cx.actions.push(FormAction::RemoveValue(name.clone()));
             }
         });
         cx.drawn(ui, &at, row.response.rect);
-    }
-    if let Some(index) = remove {
-        edited.params.0.remove(index);
-        changed = FormChange::at(path);
+        if pressed_within(ui, row.response.rect) {
+            view.chosen = Some(Chosen::Value(name.clone()));
+        }
     }
     let add = list_row::adder(ui, true, "Value");
-    egui::Popup::menu(&add).show(|ui| {
-        for &kind in ParamKind::VARIANTS {
-            if menu::entry(ui, kind_name(kind)).clicked() {
-                add_value(&mut edited, "value", fresh_value(kind));
-                changed = FormChange::at(path);
-            }
-        }
-    });
+    let added = egui::Popup::menu(&add)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(asked_value);
+    if let Some((name, kind)) = added.and_then(|asked| asked.inner) {
+        let name = add_value(&mut edited, &name, fresh_value(kind));
+        view.chosen = Some(Chosen::Value(name));
+        changed = FormChange::at(path);
+    }
     if changed.is_some() {
         return keep(cx, value, &edited, changed.0.as_deref().unwrap_or(path));
     }
     changed
+}
+
+/// Asks what a new value is called and what it is: `Enter` makes it the first of the kinds.
+fn asked_value(ui: &mut Ui) -> Option<(String, ParamKind)> {
+    let id = ui.id().with("new value");
+    if menu::opened_afresh(ui, id) {
+        clear_draft(ui, id);
+    }
+    let mut typed = draft_of(ui, id).unwrap_or_default();
+    let field = InputField::new(&mut typed).hint("What it is called");
+    let named = field.width(NAME).show(ui);
+    if named.changed() {
+        set_draft(ui, id, &typed);
+    }
+    input::default_focus(ui, &named);
+    let name = name_from(&typed);
+    let confirmed = !name.is_empty() && ui.input(|input| EditorKey::Confirm.pressed(input));
+    let mut picked = confirmed.then_some(ParamKind::VARIANTS[0]);
+    for &kind in ParamKind::VARIANTS {
+        if menu::entry_if(ui, !name.is_empty(), kind_name(kind)).clicked() {
+            picked = Some(kind);
+        }
+    }
+    let picked = picked?;
+    ui.close();
+    Some((name, picked))
 }
 
 /// What takes the value `name` of the effect: *added to Roll of Arc*, *colour of Sparks*.

@@ -30,6 +30,8 @@ pub enum SchemaMark {
     AssetFolder,
     /// A script's assignment to a variable.
     Assignment,
+    /// The word of one of the marks put over heads, as the game's settings hold them.
+    Attention,
     /// The file of its own type a file holds only what differs from, kept beside its type's own
     /// fields.
     Base,

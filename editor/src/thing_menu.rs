@@ -13,7 +13,7 @@ use crate::moves::fixed_place;
 use crate::naming;
 use crate::project::files::FolderIndex;
 use crate::rows;
-use crate::tabs::EditorPage;
+use crate::tabs::{EditorPage, page_in_front};
 use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +171,9 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
             }
         }
         ThingAction::ShowInList => lists::reveal(editor, path),
-        ThingAction::Rename if of_a_thing(editor, path) => naming::begin(editor, path),
+        ThingAction::Rename if of_a_thing(editor, path) || is_letters_page(editor, path) => {
+            naming::begin(editor, path);
+        }
         ThingAction::Rename => match fixed_place(path) {
             Some(reason) => {
                 let named = editor.name_of(path);
@@ -229,6 +231,11 @@ fn duplicate(editor: &mut Editor, path: &str) -> Result<(), String> {
         naming::begin(editor, &copy);
     }
     Ok(())
+}
+
+/// Whether the page in front is of the set of letters at `path`, which goes by a name there too.
+fn is_letters_page(editor: &Editor, path: &str) -> bool {
+    matches!(page_in_front(editor), Some(EditorPage::Letters { folder }) if folder == path)
 }
 
 /// Whether `path` is a content file, which goes by a name on its page.

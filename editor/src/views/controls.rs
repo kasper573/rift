@@ -29,8 +29,19 @@ use crate::schema;
 pub struct ControlsView {
     /// The action whose keys are open under its row.
     pub open: Option<InputAction>,
-    /// Whether the next key or button pressed is bound to it.
-    pub taking: bool,
+    /// The next key or button pressed is bound to it, while that is waited for.
+    pub taking: Option<Taking>,
+    /// What was waited for until the press that is still held, whose release doesn't ask anew.
+    left: Option<Taking>,
+}
+
+/// What the next key or button pressed is taken as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taking {
+    /// One key more.
+    More,
+    /// Another in the place of the one there.
+    InPlaceOf(usize),
 }
 
 const NAMES: f32 = 270.0;
@@ -137,7 +148,7 @@ fn table(
         cx.drawn(ui, &pointer, row.rect);
         if row.clicked() {
             view.open = (!open).then_some(action);
-            view.taking = false;
+            view.taking = None;
         }
         if view.open == Some(action) {
             let opened = Opened {
@@ -264,8 +275,12 @@ impl Opened<'_> {
 
     /// Whether anything was bound or taken off.
     fn keys(&self, ui: &mut Ui, view: &mut ControlsView, bindings: &mut Vec<InputBinding>) -> bool {
+        if !ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
+            view.left = None;
+        }
         let mut changed = false;
         let mut remove = None;
+        let mut again = None;
         let last = bindings.len() == 1;
         ui.horizontal_wrapped(|ui| {
             for (index, binding) in bindings.iter_mut().enumerate() {
@@ -277,7 +292,18 @@ impl Opened<'_> {
                 };
                 let shown = chip::holding(ui, theme::RAISED, edge, |ui| {
                     if let Some(words) = self.words {
-                        controls::key_hint(ui, &binding.cap(words));
+                        let cap = ui.scope(|ui| controls::key_hint(ui, &binding.cap(words)));
+                        let name = format!("Press another in the place of {}", binding.name(words));
+                        let cap = cap.response.interact(Sense::click());
+                        cap.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                        });
+                        if cap
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            again = Some(Taking::InPlaceOf(index));
+                        }
                     }
                     if let InputBinding::Click(click) = binding {
                         changed |= times(ui, index, &mut click.times);
@@ -299,6 +325,7 @@ impl Opened<'_> {
         });
         if let Some(index) = remove {
             bindings.remove(index);
+            view.taking = None;
             changed = true;
         }
         let reads: Vec<InputBindingKind> = self
@@ -308,42 +335,74 @@ impl Opened<'_> {
             .flat_map(|gesture| gesture.bindings())
             .copied()
             .collect();
-        ui.horizontal(|ui| {
-            if view.taking {
-                ui.label(theme::strong("Press a key…"));
-            } else if controls::marked(ui, glyph::Mark::Plus, "Key").clicked() {
-                view.taking = true;
-                ui.ctx().request_repaint();
-            }
-        });
-        let kinds: Vec<String> = reads
+        let takes: Vec<String> = reads
             .iter()
             .map(|kind| schema::title((*kind).into()))
             .collect();
-        ui.label(face::small_faint(if view.taking {
+        let takes = takes.join(", ").to_lowercase();
+        let mut here = None;
+        ui.horizontal(|ui| {
+            if controls::marked(ui, glyph::Mark::Plus, "Key").clicked() {
+                again = Some(Taking::More);
+            }
+            if view.taking.is_some() {
+                here = Some(waits(ui, &reads));
+            }
+        });
+        ui.label(face::small_faint(if view.taking.is_some() {
             format!(
-                "The next of these is taken: {}",
-                kinds.join(", ").to_lowercase()
+                "The next of these is taken: {takes}. A click anywhere else leaves it as it is."
             )
         } else {
-            format!("It takes: {}", kinds.join(", ").to_lowercase())
+            format!("It takes: {takes}")
         }));
-        if !view.taking {
+        if let Some(asked) = again {
+            let stops = [view.taking, view.left].contains(&Some(asked));
+            view.taking = (!stops).then_some(asked);
+            view.left = None;
+            ui.ctx().request_repaint();
             return changed;
         }
-        match ui.input_mut(|input| capture(input, &reads)) {
+        let (Some(taking), Some(here)) = (view.taking, here) else {
+            return changed;
+        };
+        match ui.input_mut(|input| capture(input, &reads, here)) {
             Some(Capture::Bound(binding)) => {
                 if !bindings.contains(&binding) {
-                    bindings.push(binding);
+                    match taking {
+                        Taking::InPlaceOf(index) if index < bindings.len() => {
+                            bindings[index] = binding;
+                        }
+                        _ => bindings.push(binding),
+                    }
                     changed = true;
                 }
-                view.taking = false;
+                view.taking = None;
             }
-            Some(Capture::Cancelled) => view.taking = false,
+            Some(Capture::Elsewhere) => view.left = view.taking.take(),
             None => {}
         }
         changed
     }
+}
+
+/// Says that a key is waited for, where a click of the left button is taken as one: anywhere else
+/// it is the page's own.
+fn waits(ui: &mut Ui, reads: &[InputBindingKind]) -> Rect {
+    let presses = [
+        InputBindingKind::Click,
+        InputBindingKind::Drag,
+        InputBindingKind::Mouse,
+    ];
+    let said = if reads.iter().any(|kind| presses.contains(kind)) {
+        "Press a key, or click here…"
+    } else {
+        "Press a key…"
+    };
+    let shown = chip::holding(ui, theme::ACCENT_SOFT, theme::ACCENT, |ui| {
+        ui.label(theme::strong(said));
+    });
+    shown.response.rect
 }
 
 /// How many clicks in a row it takes.
@@ -369,15 +428,25 @@ fn times(ui: &mut Ui, index: usize, times: &mut Clicks) -> bool {
 
 enum Capture {
     Bound(InputBinding),
-    Cancelled,
+    /// The left button, pressed where it isn't taken.
+    Elsewhere,
 }
 
 /// The binding the input's first key, click or turn of the wheel makes, taken out of the input so
-/// the page doesn't act on it as well.
-fn capture(input: &mut egui::InputState, reads: &[InputBindingKind]) -> Option<Capture> {
+/// the page doesn't act on it as well. The left button makes one only `here`.
+fn capture(
+    input: &mut egui::InputState,
+    reads: &[InputBindingKind],
+    here: Rect,
+) -> Option<Capture> {
     let reads = |kind: InputBindingKind| reads.contains(&kind);
-    if input.consume_key(egui::Modifiers::NONE, Key::Escape) {
-        return Some(Capture::Cancelled);
+    let left = input.events.iter().any(|event| {
+        matches!(event, egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed: true, ..
+        } if !here.contains(*pos))
+    });
+    if left {
+        return Some(Capture::Elsewhere);
     }
     let (index, capture) = input.events.iter().enumerate().find_map(|(index, event)| {
         let binding = match event {

@@ -949,7 +949,12 @@ fn unlisted(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> Option<Opt
                 .or_else(|| nearby.content(table)),
         );
     }
-    let kind = schema::marker(item).and_then(NameKind::of_mark)?;
+    let marker = schema::marker(item)?;
+    if let Some(words) = values::settings_words(cx, marker) {
+        let mut words = words.into_iter().map(|(word, _)| word);
+        return Some(words.find(|word| !listed.contains(&word.as_str())));
+    }
+    let kind = NameKind::of_mark(marker)?;
     let at = format!("{path}/{}", held.len());
     let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
     let known = (cx.content.as_ref())

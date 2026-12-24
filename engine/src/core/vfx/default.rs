@@ -39,6 +39,33 @@ pub(super) fn lay(default: &Map<String, Value>, laid: &mut Laid) {
     }
 }
 
+/// Tells in `under` the layer of its type `default` holds for each layer of `laid`: the pointer of
+/// every layer it holds one for.
+pub(super) fn lie_under(
+    default: &Map<String, Value>,
+    laid: &Map<String, Value>,
+    under: &mut Laid,
+) -> Vec<String> {
+    let layers = laid.get(LAYERS).and_then(Value::as_array);
+    let alike: Vec<Option<&Map<String, Value>>> = layers
+        .into_iter()
+        .flatten()
+        .map(|layer| of_its_type(default, layer))
+        .collect();
+    let list = format!("/{LAYERS}");
+    let lines = alike.iter().enumerate();
+    let lines = lines
+        .filter(|(_, alike)| alike.is_some())
+        .map(|(index, _)| format!("{list}/{index}"))
+        .collect();
+    let held = alike
+        .into_iter()
+        .map(|alike| alike.map_or(Value::Null, |alike| Value::Object(alike.clone())));
+    under.value.insert(LAYERS.to_owned(), held.collect());
+    under.from.states(list, Layer::Default);
+    lines
+}
+
 /// Takes out of the layers `own` is about to state each value the layer of its type in `default`
 /// lays there, but for one `stated`, what the file states now, states in the same layer; and states
 /// that a layer is without what that layer would lay.

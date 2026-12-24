@@ -35,7 +35,7 @@ use bevy::prelude::*;
 use bevy::winit::{UpdateMode, WinitSettings};
 use engine::core::assets::{self, SyncedAssetReader};
 use engine::core::content::sync::SyncedAssets;
-use engine::core::content::{Content, ContentFile, LoadError, Weight, table_of};
+use engine::core::content::{Content, ContentFile, LoadError, table_of};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::core::work;
@@ -165,7 +165,7 @@ pub(crate) fn unread(editor: &mut Editor, ui: &mut Ui, key: &str, errors: &[Load
 }
 
 fn only_lacks(errors: &[LoadError]) -> bool {
-    (errors.iter()).all(|error| error.problem.weight == Weight::Gap)
+    (errors.iter()).all(|error| error.problem.weight.is_lacking())
 }
 
 pub fn sync(editor: &mut Editor, world: &mut World) {

@@ -407,6 +407,18 @@ impl Layers {
     pub fn lower(&self, loader: &dyn Laying) -> Laid {
         loader.lay(lower(self.default.as_deref(), self.base.as_deref()))
     }
+
+    /// What is laid under the thing's own file with what lies under the lines of its lists, and the
+    /// pointer of every such line.
+    pub fn lower_with_lines(&self, loader: &dyn Laying) -> (Laid, Vec<String>) {
+        let mut under = self.lower(loader);
+        let default = self.default.as_ref().and_then(|default| default.fields());
+        let lines = match (default, self.value.as_object()) {
+            (Some(default), Some(laid)) => loader.lines_under(default, laid, &mut under),
+            _ => Vec::new(),
+        };
+        (under, lines)
+    }
 }
 
 fn lower<'f>(

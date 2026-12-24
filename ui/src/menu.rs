@@ -55,6 +55,13 @@ pub fn at_pointer<R>(response: &Response, open: bool, add: impl FnOnce(&mut Ui) 
         .map(|shown| shown.inner)
 }
 
+/// The menu a right click anywhere in `rect` opens at the pointer.
+pub fn of_area<R>(ui: &Ui, id: Id, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let area = ui.interact(rect, id, egui::Sense::hover());
+    let asked = area.contains_pointer() && ui.input(|input| input.pointer.secondary_clicked());
+    at_pointer(&area, asked, add)
+}
+
 /// An entry of an open menu, which picking closes.
 pub fn entry(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.button(text)

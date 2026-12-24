@@ -344,6 +344,9 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             | FormAction::NewScriptModule
             | FormAction::LetChoose { .. }
             | FormAction::RenameValue { .. }
+            | FormAction::RemoveValue(_)
+            | FormAction::NewLetters { .. }
+            | FormAction::OpenLetters(_)
             | FormAction::NewObjectScript { .. } => {}
             open @ (FormAction::OpenRow { .. } | FormAction::Hear(_)) => {
                 act(editor, open, table, "");

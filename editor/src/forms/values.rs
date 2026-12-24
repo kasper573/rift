@@ -5,14 +5,16 @@ use engine::core::content::{AssetKind, ContentFile, SchemaMark};
 use engine::core::script::{Assignment, Target};
 use engine::field;
 use engine::systems::area::{AreaDef, Place};
+use engine::systems::attention::AttentionMark;
 use engine::systems::item::sounds::ItemSoundsDef;
 use serde_json::{Map, Value};
+use strum::VariantArray;
 use ui::draft::{Typed, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
 use ui::input::InputField;
-use ui::{controls, face, theme};
+use ui::{colour, controls, face, theme};
 
 use super::{
     FormAction, FormChange, FormCx, as_type, choices, error_line, lists, name_in, object, several,
@@ -89,9 +91,12 @@ pub(super) fn plain(
         match marker {
             SchemaMark::Table => return reference(ui, cx, schema, value, path),
             SchemaMark::Asset => return asset(ui, cx, schema, value, path),
+            SchemaMark::AssetFolder => return letters(ui, cx, value, path),
             SchemaMark::Place => return place(ui, cx, value, path),
             SchemaMark::Color => return color(ui, cx, schema, value, path),
-            SchemaMark::Role => return role(ui, cx, value, path),
+            SchemaMark::Role | SchemaMark::Attention => {
+                return settings_word(ui, cx, marker, value, path);
+            }
             SchemaMark::Line => {
                 return as_type(ui, cx, value, path, |ui, cx, text| {
                     spans::line_field(ui, cx, text, path)
@@ -157,7 +162,10 @@ pub(super) fn one_control(schema: &Value) -> bool {
 fn begins_with_a_press(root: &Value, schema: &Value) -> bool {
     if let Some(marker) = schema::marker(schema)
         && (NameKind::of_mark(marker).is_some()
-            || matches!(marker, SchemaMark::Table | SchemaMark::Asset))
+            || matches!(
+                marker,
+                SchemaMark::Table | SchemaMark::Asset | SchemaMark::AssetFolder
+            ))
     {
         return false;
     }
@@ -246,9 +254,11 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
     if let Some(marker) = schema::marker(schema) {
         let named = NameKind::of_mark(marker).is_some();
         match marker {
-            SchemaMark::Table | SchemaMark::Asset => return Some(REFERENCE),
+            SchemaMark::Table | SchemaMark::Asset | SchemaMark::AssetFolder => {
+                return Some(REFERENCE);
+            }
             SchemaMark::Color => return Some(COLOUR),
-            SchemaMark::Role => return Some(CHOICE),
+            SchemaMark::Role | SchemaMark::Attention => return Some(CHOICE),
             _ if named || SchemaMark::TimeOfDay.is_on(schema) => return Some(CHOICE),
             _ => {}
         }
@@ -710,17 +720,17 @@ fn coloured(
     let mut changed = FormChange::default();
     ui.horizontal(|ui| {
         let moved = if clear {
-            ui.color_edit_button_srgba_unmultiplied(rgba).changed()
+            colour::clear(ui, rgba)
         } else {
             let mut rgb = [rgba[0], rgba[1], rgba[2]];
-            let moved = ui.color_edit_button_srgb(&mut rgb).changed();
+            let moved = colour::solid(ui, &mut rgb);
             rgba[..3].copy_from_slice(&rgb);
             moved
         };
         if moved {
             changed = FormChange::at(path);
         }
-        let held = hex(*rgba);
+        let held = colour::hex(*rgba);
         let id = ui.id().with(path).with("hex");
         let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
             InputField::new(draft).show(ui)
@@ -728,7 +738,7 @@ fn coloured(
         let Some(typed) = typed else {
             return;
         };
-        match from_hex(&typed).filter(|read| clear || read[3] == u8::MAX) {
+        match colour::from_hex(&typed).filter(|read| clear || read[3] == u8::MAX) {
             Some(read) => {
                 cx.state.accept(path);
                 *rgba = read;
@@ -741,27 +751,6 @@ fn coloured(
         }
     });
     changed
-}
-
-fn hex([r, g, b, a]: [u8; 4]) -> String {
-    if a == u8::MAX {
-        format!("#{r:02x}{g:02x}{b:02x}")
-    } else {
-        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
-    }
-}
-
-fn from_hex(typed: &str) -> Option<[u8; 4]> {
-    let digits = typed.trim().trim_start_matches('#');
-    let bytes: Option<Vec<u8>> = (0..digits.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok())
-        .collect();
-    match *bytes? {
-        [r, g, b] => Some([r, g, b, u8::MAX]),
-        [r, g, b, a] => Some([r, g, b, a]),
-        _ => None,
-    }
 }
 
 fn reference(
@@ -823,6 +812,16 @@ fn asset(
     let mut file = value.as_str().unwrap_or_default().to_owned();
     if picker::asset_of(ui, cx, kind, &mut file, path) {
         *value = Value::String(file);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+/// The folder of the clips of a set of letters.
+fn letters(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+    let mut folder = value.as_str().unwrap_or_default().to_owned();
+    if picker::letters_of(ui, cx, &mut folder, path) {
+        *value = Value::String(folder);
         return FormChange::at(path);
     }
     FormChange::default()
@@ -905,21 +904,49 @@ fn named(
     FormChange::default()
 }
 
-/// One of the roles the game's settings give accounts.
-fn role(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
-    let settings = cx.project.settings();
-    let roles = settings
-        .as_ref()
-        .map_or(&[][..], |settings| &settings.roles);
-    let titles: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
-    let choices: Vec<Choice> = titles
+/// The words the settings name things by that a field of `marker` picks among, each with what it is
+/// called: the roles an account may hold, or the marks put over heads.
+pub(super) fn settings_words(cx: &FormCx, marker: SchemaMark) -> Option<Vec<(String, String)>> {
+    let settings = cx.project.settings().ok()?;
+    match marker {
+        SchemaMark::Role => {
+            let roles = settings.roles.iter();
+            Some(
+                roles
+                    .map(|role| (role.word.0.clone(), role.name.clone()))
+                    .collect(),
+            )
+        }
+        SchemaMark::Attention => {
+            let slots = AttentionMark::VARIANTS.iter().map(|&mark| {
+                let word: &str = mark.into();
+                (word.to_owned(), schema::title(word))
+            });
+            let own = settings.interface.own_marks.iter();
+            let own = own.map(|(word, mark)| (word.clone(), mark.name.clone()));
+            Some(own.chain(slots).collect())
+        }
+        _ => None,
+    }
+}
+
+/// One of the settings' own words, picked by what it is called.
+fn settings_word(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    marker: SchemaMark,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let words = settings_words(cx, marker).unwrap_or_default();
+    let choices: Vec<Choice> = words
         .iter()
-        .map(|title| Choice { title, about: None })
+        .map(|(_, title)| Choice { title, about: None })
         .collect();
     let held = value.as_str().unwrap_or_default().to_owned();
-    let picked = roles.iter().position(|role| role.word.0 == held);
+    let picked = words.iter().position(|(word, _)| *word == held);
     let shown = match picked {
-        Some(at) => egui::RichText::new(titles[at]),
+        Some(at) => egui::RichText::new(&words[at].1),
         None if held.is_empty() => theme::muted(cx.empty_words()),
         None => egui::RichText::new(&held).color(theme::DANGER),
     };
@@ -930,11 +957,15 @@ fn role(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChan
         })
         .inner;
     if picked.is_none() && !held.is_empty() {
-        control::refusal(ui, "no role of the game's settings");
+        let refused = match marker {
+            SchemaMark::Role => "no role of the game's settings",
+            _ => "no mark of the game's settings",
+        };
+        control::refusal(ui, refused);
     }
     match pressed {
         Some(at) => {
-            *value = Value::String(roles[at].word.0.clone());
+            *value = Value::String(words[at].0.clone());
             FormChange::at(path)
         }
         None => FormChange::default(),

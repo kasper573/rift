@@ -27,7 +27,7 @@ use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::try_this;
 use crate::views::{
-    area, body as body_view, character, class, item, npc, prop, script, spreadsheet, vfx,
+    area, body as body_view, character, class, item, letters, npc, prop, script, spreadsheet, vfx,
 };
 use crate::widgets::VIEW_PADDING;
 
@@ -332,6 +332,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             EditorPage::Game => row_form::settings::show_game(editor, ui),
             EditorPage::Controls => crate::views::controls::show(editor, ui),
             EditorPage::Asset { path } => row_form::usages::show_asset(editor, ui, path),
+            EditorPage::Letters { folder } => letters::show(editor, ui, folder),
             EditorPage::Problems => problems::show(editor, ui),
             EditorPage::PlayLog => play_log::show(editor, ui),
             EditorPage::EditorSettings => preferences::show(editor, ui),

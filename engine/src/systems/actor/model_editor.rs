@@ -396,9 +396,15 @@ impl ModelEditor {
             TextRole::Small.font_id(),
             ink::INK3,
         );
+        let (reads, key) = (words.randomize(), cx.randomize_key.clone());
+        let key = key.as_ref();
+        let beside =
+            controls::keyed_width(ui, reads, key) + controls::keyed_width(ui, words.reset(), None);
+        let stacked = beside + FOOT_GAP > rect.width();
+        let foot_height = if stacked { 2.0 * FOOT } else { FOOT };
         let body = Rect::from_min_max(
             Pos2::new(rect.min.x, rect.min.y + 40.0),
-            Pos2::new(rect.max.x, rect.max.y - 52.0),
+            Pos2::new(rect.max.x, rect.max.y - foot_height - FOOT_GAP),
         );
         let now = ui.input(|input| input.time);
         match &option.of {
@@ -408,20 +414,29 @@ impl ModelEditor {
             LookOptionOf::Size(range) => size_slider(ui, words, look, *range, body),
             _ => self.tiles(ui, cx, words, option, &choices, look, body, now),
         }
-        let foot = Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 34.0), rect.max);
+        let foot = Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - foot_height), rect.max);
         ui.scope_builder(UiBuilder::new().max_rect(foot), |ui| {
-            ui.horizontal(|ui| {
-                let randomize =
-                    controls::keyed(ui, words.randomize(), cx.randomize_key.as_ref(), true);
-                if randomize.clicked() {
+            let layout = if stacked {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center)
+            };
+            ui.with_layout(layout, |ui| {
+                if controls::keyed(ui, reads, key, true).clicked() {
                     let offered = offered(cx.content, look, cx.only);
                     self.randomize(cx.content, &offered, look);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut reset = |ui: &mut Ui| {
                     if controls::button_if(ui, *look != self.opened, words.reset()).clicked() {
                         self.resetting = true;
                     }
-                });
+                };
+                if stacked {
+                    reset(ui);
+                } else {
+                    let end = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(end, reset);
+                }
             });
         });
     }
@@ -769,6 +784,9 @@ const ROW: f32 = 34.0;
 const HEADING: f32 = 26.0;
 const FADE: f32 = 30.0;
 const TILE: f32 = 86.0;
+/// How tall a row of what stands under the choices is, and how far apart they keep.
+const FOOT: f32 = 34.0;
+const FOOT_GAP: f32 = 18.0;
 const TILE_GAP: f32 = 10.0;
 const LABEL_ROOM: f32 = 22.0;
 /// How deep the ground a choice's picture is shown on is inked: a mid tone, which a pale face and

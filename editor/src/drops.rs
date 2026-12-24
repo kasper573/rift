@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use engine::core::content::{ContentFile, table_of};
+use engine::core::content::{AssetKind, ContentFile, table_of};
 use engine::systems::actor::BodyDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
@@ -25,8 +25,8 @@ pub enum FileDrop {
     Body { body: String },
     /// The body of the creature or the class whose page is in front.
     BodyOf { creature: String },
-    /// The clips of the letters the creature in front speaks with.
-    Letters { creature: String },
+    /// The clips of the set of letters in front, or of the one the creature in front speaks with.
+    Letters { folder: String },
     /// Files of the game, in the folder of what the open list holds.
     Import { folder: String },
 }
@@ -34,11 +34,13 @@ pub enum FileDrop {
 impl FileDrop {
     /// What the files called `names` are taken as.
     pub fn on(editor: &Editor, names: &[String]) -> FileDrop {
-        let models = |name: &String| {
+        let ends = |name: &String, among: &[&str]| {
             let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase());
-            matches!(ext.as_deref(), Some("glb" | "fbx"))
+            ext.is_some_and(|ext| among.contains(&ext.as_str()))
         };
-        let models = !names.is_empty() && names.iter().all(models);
+        let all = |among: &[&str]| !names.is_empty() && names.iter().all(|name| ends(name, among));
+        let models = all(&["glb", "fbx"]);
+        let clips = all(AssetKind::Audio.extensions());
         match page_in_front(editor) {
             Some(EditorPage::Prop { key }) => FileDrop::Model { prop: key },
             Some(EditorPage::Body { key }) => FileDrop::Body { body: key },
@@ -47,8 +49,11 @@ impl FileDrop {
             {
                 FileDrop::BodyOf { creature: key }
             }
-            Some(EditorPage::Row { key, .. }) if letters::spoken_by(editor, &key).is_some() => {
-                FileDrop::Letters { creature: key }
+            Some(EditorPage::Letters { folder }) => FileDrop::Letters { folder },
+            Some(EditorPage::Row { key, .. })
+                if clips && let Some(folder) = letters::spoken_by(editor, &key) =>
+            {
+                FileDrop::Letters { folder }
             }
             _ => FileDrop::Import {
                 folder: lists::current_folder(editor),
@@ -66,9 +71,7 @@ impl FileDrop {
                 let table = table_of(creature).unwrap_or_default();
                 format!("becomes the body of {}", named(editor, table, creature))
             }
-            FileDrop::Letters { creature } => {
-                format!("fills the letters of {}", file_title(creature))
-            }
+            FileDrop::Letters { folder } => format!("fills the letters {}", file_title(folder)),
             FileDrop::Import { folder } => {
                 format!("comes into {}", lists::group_in_open_list(editor, folder))
             }
@@ -101,7 +104,10 @@ pub(crate) fn take(editor: &mut Editor, ctx: &Context) {
     let names: Vec<String> = dropped.iter().map(|path| name_of(path)).collect();
     match FileDrop::on(editor, &names) {
         FileDrop::Model { .. } => editor.views.prop.drops = dropped,
-        FileDrop::Letters { creature } => letters::take(editor, &creature, &dropped),
+        FileDrop::Letters { folder } => {
+            letters::take(editor, &folder, &dropped);
+            editor.open_page(EditorPage::Letters { folder });
+        }
         FileDrop::Body { body } => {
             let view = editor.views.body.views.view(&body);
             let group = view.group.clone();

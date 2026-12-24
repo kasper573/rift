@@ -96,7 +96,11 @@ fn an_action_takes_the_next_key_pressed_beside_those_it_has_and_keeps_its_last()
         !page.drawn.any(|text| text == "Take the key off"),
         "its only key has no cross"
     );
-    page.click_on(&mut editor, "Key");
+    let add = page.drawn.at("Key");
+    page.click(&mut editor, add);
+    page.click(&mut editor, add);
+    page.run(&mut editor, key(Key::J, Modifiers::NONE));
+    page.click(&mut editor, add);
     page.run(&mut editor, key(Key::K, Modifiers::NONE));
     page.settle(&mut editor);
 
@@ -107,7 +111,54 @@ fn an_action_takes_the_next_key_pressed_beside_those_it_has_and_keeps_its_last()
         .iter()
         .map(|binding| binding["input"].clone())
         .collect();
-    assert_eq!(inputs, [json!("KeyA"), json!("KeyK")]);
+    assert_eq!(
+        inputs,
+        [json!("KeyA"), json!("KeyK")],
+        "pressed again, what adds a key takes none"
+    );
+}
+
+#[test]
+fn an_action_the_mouse_can_do_takes_the_next_button_and_not_the_click_that_asked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let mut page = TallPage::of(&mut editor, EditorPage::Controls);
+    let action = InputAction::OpenQuests;
+    let pointer = action.pointer();
+    let called = support::content(&mut editor);
+    let called = messages::of(called).controls.of(action).to_owned();
+    let keys = |editor: &mut Editor| {
+        let laid = editor.fields_json(SETTINGS_FILE).expect("the settings");
+        laid.pointer(&pointer)
+            .and_then(Value::as_array)
+            .cloned()
+            .expect("its keys")
+    };
+    let before = keys(&mut editor);
+    page.click_on(&mut editor, &called);
+
+    page.click_on(&mut editor, "Key");
+    assert_eq!(keys(&mut editor), before, "it waits for the next");
+    let aside = page.drawn.at(&called);
+    page.run(
+        &mut editor,
+        [true, false]
+            .map(|pressed| egui::Event::PointerButton {
+                pos: aside,
+                button: egui::PointerButton::Middle,
+                pressed,
+                modifiers: Modifiers::NONE,
+            })
+            .to_vec(),
+    );
+    page.settle(&mut editor);
+
+    let after = keys(&mut editor);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(
+        after.last().expect("a button")["input"],
+        json!("mouse_middle")
+    );
 }
 
 #[test]

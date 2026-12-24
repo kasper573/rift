@@ -1,0 +1,140 @@
+//! What effects are drawn with: their layers and what each can be given, and the code of shaders.
+
+use editor::app::Editor;
+use editor::tabs::EditorPage;
+use engine::core::content::fields_file;
+use engine::core::vfx::Stage;
+use serde_json::{Value, json};
+use testkit::{Game, path};
+use ui::egui::{self, Key, Modifiers, PointerButton};
+
+use crate::page::{Page, TallPage};
+use crate::support::{self, key};
+
+/// An effect of one ring, which nothing plays.
+fn arc() -> Game {
+    let layer = json!({
+        "type": "shader",
+        "shader": path("shader", "blade"),
+        "on": { "type": "ring", "inner": 0.5, "outer": 1.0 },
+        "blend": "add",
+    });
+    support::game().shader_on("blade", Stage::EFFECT).row(
+        "effect",
+        "arc",
+        json!({ "lasts": 1.0, "layers": [layer] }),
+    )
+}
+
+fn layer(page: &Page, editor: &mut Editor, pointer: &str) -> Option<Value> {
+    let laid = page.file(editor);
+    laid.pointer(&format!("/layers/0{pointer}")).cloned()
+}
+
+#[test]
+fn whatever_a_layer_is_given_by_name_it_then_has_and_shows() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(arc(), &scratch);
+    let mut page = Page::of(&mut editor, "effect", "arc");
+    page.click_on(&mut editor, "Blade");
+    for (name, pointer) in [
+        ("Fit", "/fit"),
+        ("Faces the viewer", "/faces_viewer"),
+        ("Turn", "/motion/spin"),
+        ("Turned by", "/place/turn"),
+        ("Roll", "/place/roll"),
+        ("Stays where it was laid", "/place/stays"),
+    ] {
+        assert_eq!(layer(&page, &mut editor, pointer), None);
+        // The first of the word is how the layer is laid over what is behind it.
+        let add = page.drawn.nth("Add", 1);
+        page.click(&mut editor, add);
+        page.type_text(&mut editor, name);
+        page.press(&mut editor, Key::Enter, Modifiers::NONE);
+        assert!(layer(&page, &mut editor, pointer).is_some(), "{name}");
+        page.field(&format!("/layers/0{pointer}"));
+        support::content(&mut editor);
+    }
+}
+
+#[test]
+fn a_value_is_one_until_it_is_let_change_and_one_again_when_a_key_is_left() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(arc(), &scratch);
+    let mut page = Page::of(&mut editor, "effect", "arc");
+    page.click_on(&mut editor, "Blade");
+    let size = "/motion/size";
+    let keys = |page: &Page, editor: &mut Editor| {
+        let track = layer(page, editor, size).expect("a size");
+        track["keys"].as_array().expect("its keys").len()
+    };
+
+    let row = page.field(&format!("/layers/0{size}")).rect.center();
+    page.click_with(&mut editor, row, PointerButton::Secondary);
+    page.click_on(&mut editor, "Change over time");
+    assert_eq!(keys(&page, &mut editor), 2);
+    page.drawn.nth("The same each way", 1);
+    // The last row of the keys, by the moment it stands at.
+    let moment = page.drawn.rect("1 s").expect("the last key's moment");
+    let cross = ui::glyph::Mark::Cross.text(1.0).text().to_owned();
+    let crosses = page.drawn.0.iter().filter(|(text, _)| *text == cross);
+    let cross = crosses
+        .map(|(_, rect)| rect.center())
+        .find(|at| moment.y_range().contains(at.y))
+        .expect("what takes the key off");
+    page.click(&mut editor, cross);
+    assert_eq!(keys(&page, &mut editor), 1);
+    support::content(&mut editor);
+}
+
+#[test]
+fn what_is_worked_on_of_an_effect_is_what_is_renamed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(arc(), &scratch);
+    let mut page = Page::of(&mut editor, "effect", "arc");
+    page.click_on(&mut editor, "Blade");
+    page.press(&mut editor, Key::F2, Modifiers::NONE);
+    page.run(&mut editor, key(Key::A, Modifiers::COMMAND));
+    page.type_text(&mut editor, "Cut");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(layer(&page, &mut editor, "/name"), Some(json!("Cut")));
+
+    page.click_on(&mut editor, "Value");
+    page.type_text(&mut editor, "tilt");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    page.press(&mut editor, Key::F2, Modifiers::NONE);
+    page.type_text(&mut editor, "lean");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let params = page.file(&mut editor)["params"].clone();
+    assert_eq!(params, json!({ "lean": 0.0 }));
+}
+
+#[test]
+fn a_mistake_in_a_shader_stays_as_it_is_typed_and_the_game_keeps_the_last_that_compiled() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(arc(), &scratch);
+    let blade = path("shader", "blade");
+    let file = fields_file(&blade);
+    let code = |editor: &mut Editor| {
+        let files = support::files(editor);
+        files.text(&file).expect("the shader").to_string()
+    };
+    let before = code(&mut editor);
+    let mut page = TallPage::of(&mut editor, EditorPage::for_row("shader", &blade));
+    let written = |page: &TallPage, text: &str| page.drawn.any(|drawn| drawn.contains(text));
+
+    page.click_on(&mut editor, "compiles");
+    page.click_on(&mut editor, "uv");
+    page.settle(&mut editor);
+    assert!(written(&page, "uv"));
+    assert_eq!(code(&mut editor), before, "it doesn't compile");
+    assert!(written(&page, "the last that compiled goes on drawing"));
+
+    for _ in 0.."uv".len() {
+        page.run(&mut editor, key(Key::Backspace, Modifiers::NONE));
+    }
+    let comment = vec![egui::Event::Text("\n// a note".to_owned())];
+    page.run(&mut editor, comment);
+    page.settle(&mut editor);
+    assert!(code(&mut editor).contains("// a note"), "it compiles again");
+}

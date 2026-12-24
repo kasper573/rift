@@ -411,11 +411,11 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
     }
     let project = editor.project.as_ref()?;
     if let Some(table) = default_of
-        && let Some(lacking) = of_rule(DEFAULT).filter(|error| error.problem.weight == Weight::Gap)
+        && let Some(lacking) = of_rule(DEFAULT).filter(|error| error.problem.weight.is_lacking())
     {
         let lacks = errors
             .iter()
-            .filter(|error| error.problem.rule == DEFAULT && error.problem.weight == Weight::Gap);
+            .filter(|error| error.problem.rule == DEFAULT && error.problem.weight.is_lacking());
         let pointers: Vec<&str> = lacks.map(|error| error.at.pointer()).collect();
         let fields: Vec<String> = pointers.iter().map(|at| in_words(at)).collect();
         let wants: Vec<String> = fields.iter().map(|field| with_article(field)).collect();
@@ -429,7 +429,7 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
     }
     let gaps: Vec<&LoadError> = errors
         .iter()
-        .filter(|error| error.problem.weight == Weight::Gap)
+        .filter(|error| error.problem.weight.is_lacking())
         .collect();
     if let Some(lacking) = gaps.first() {
         let lacks: Vec<(String, String)> = gaps
@@ -510,8 +510,11 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
 /// What `error` tells `thing` lacks: each field in words, beside what fills it.
 fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, String)> {
     let pointer = place_in_thing(project, error);
-    if error.problem.rule != NEEDED || pointer.is_empty() {
+    if pointer.is_empty() || ![NEEDED, MISSING_FILE].contains(&error.problem.rule) {
         return parts_lacking(project, thing);
+    }
+    if error.problem.weight == Weight::Short {
+        return vec![(in_words(pointer), error.problem.wanted().to_owned())];
     }
     let (holder, key) = pointer.rsplit_once('/').unwrap_or(("", pointer));
     let laid = project.laid_json(thing);
@@ -766,7 +769,7 @@ pub fn needs(editor: &mut Editor, path: &str) -> Option<String> {
         .gaps
         .iter()
         .chain(project.report.iter().flat_map(|report| &report.errors))
-        .filter(|error| error.problem.weight == Weight::Gap)
+        .filter(|error| error.problem.weight.is_lacking())
         .filter(|error| error.file == file || error.file == path)
         .cloned()
         .collect();

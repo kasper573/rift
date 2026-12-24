@@ -18,7 +18,7 @@ use crate::core::content::{
 };
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::vfx::{
-    ParamKind, SiteKind, Stage, VfxId, VfxPlay, VfxShaderId, check_site_layers,
+    ParamKind, SiteKind, Stage, VfxId, VfxPlay, VfxShaderId, check_site_layers, tell_played,
 };
 use crate::systems::GameSettings;
 use crate::systems::area::AreaId;
@@ -435,6 +435,7 @@ pub fn check(loading: &mut Loading) {
         let name: &str = slot.into();
         let def = effect.get(&content);
         let pointer = format!("/interface/effects/{name}");
+        tell_played(loading, *effect, &[slot.site()]);
         check_site_layers(def, slot.site(), &pointer, &mut check);
         for (param, kind) in slot.sets() {
             if def.declares(param) != Some(*kind) {

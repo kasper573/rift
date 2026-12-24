@@ -7,12 +7,13 @@ use engine::systems::npc::NpcDef;
 use ui::egui::Ui;
 use ui::glyph::Mark;
 use ui::input::InputField;
-use ui::{controls, sheet};
+use ui::{controls, field, sheet};
 
 use super::sound::SpokenLine;
 use super::{letters, look};
 use crate::app::Editor;
 use crate::row_form;
+use crate::tabs::EditorPage;
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, NpcDef::TABLE, key);
@@ -21,12 +22,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     });
 }
 
-/// What the npc sounds like: a line it speaks, again with every change of its voice, and the
-/// letters it speaks with.
+/// What the npc sounds like: a line it speaks, again with every change of its voice, and what the
+/// letters it speaks with still lack.
 fn spoken(editor: &mut Editor, ui: &mut Ui, key: &str, voice: Option<&Voice>) {
-    if letters::spoken_by(editor, key).is_none() {
+    let Some(folder) = letters::spoken_by(editor, key) else {
         return;
-    }
+    };
     if let Some(voice) = voice {
         sheet::section(ui, "Voice");
         let sound = &mut editor.views.sound;
@@ -43,11 +44,17 @@ fn spoken(editor: &mut Editor, ui: &mut Ui, key: &str, voice: Option<&Voice>) {
         speaks |= known.is_some_and(|(of, was)| of == key && was != *voice);
         if speaks {
             sound.speak = Some(SpokenLine {
+                speaker: key.to_owned(),
                 voice: voice.clone(),
                 text: sound.line.clone(),
             });
         }
     }
-    letters::show(editor, ui, key);
+    if let Some(lacks) = letters::lacks(editor, &folder) {
+        field::refusal(ui, &lacks);
+    }
+    if controls::faded(ui, "Open its letters").clicked() {
+        editor.open_page(EditorPage::Letters { folder });
+    }
     ui.add_space(12.0);
 }

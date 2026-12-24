@@ -2618,7 +2618,7 @@ fn load_for(
 /// may leave one, for its maker to give later. The settings lack none, since nothing reads without them.
 fn left_to_state(error: &LoadError) -> bool {
     [NEEDED, MISSING_FILE].contains(&error.problem.rule)
-        && error.problem.weight == Weight::Gap
+        && error.problem.weight.is_lacking()
         && error.file != SETTINGS_FILE
 }
 

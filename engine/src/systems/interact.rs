@@ -325,6 +325,7 @@ pub(crate) fn marks(
 /// The word of one of the marks the game's settings hold.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(transparent)]
+#[schemars(transform = SchemaMark::Attention.with(true))]
 pub struct MarkWord(pub String);
 
 /// A player used the owner: talked to it, opened it, read it.

@@ -9,7 +9,7 @@ mod shader_code;
 
 pub use page::fresh_layer;
 pub use params::{ParamOwner, ParamSpec, param_fill, params_of, shader_params};
-pub(crate) use params::{let_choose, rename_value};
+pub(crate) use params::{let_choose, remove_value, rename_value};
 pub use preview::VfxViews;
 pub(crate) use preview::{APART, PlayedOnKind};
 
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use ui::controls;
 use ui::egui;
 use ui::form;
+use ui::input;
 use ui::panel;
 use ui::sheet;
 use ui::theme;
@@ -29,7 +30,7 @@ use engine::core::vfx::{
 };
 use ui::egui::{Color32, FontId, Ui, Vec2 as EVec2};
 
-use self::preview::{Previewed, preview};
+use self::preview::{CodeDraft, Previewed, preview};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
@@ -89,7 +90,6 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .as_ref()
         .and_then(|project| project.files.text(&file))
         .unwrap_or_default();
-    row_form::page_beside(editor, ui, VfxShaderDef::TABLE, key);
     panel::told_below(ui, editor, "shader code", |editor, ui| match &read {
         Ok(def) => code_pane(editor, ui, def, key, &file, &current),
         Err(errors) => {
@@ -97,6 +97,7 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
             widgets::unreadable(ui, key, errors);
         }
     });
+    row_form::page_beside(editor, ui, VfxShaderDef::TABLE, key);
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
         show_shader_played(editor, ui, key);
@@ -168,10 +169,10 @@ fn show_shader_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
     preview(editor, ui, shown);
 }
 
-const READS: f32 = 170.0;
+const READS: f32 = 230.0;
 
 /// The names the engine gives a shader of `def`'s stage and its own params: the one pressed, to
-/// put where the caret is.
+/// put in the place of what is marked.
 fn reads(ui: &mut Ui, def: &VfxShaderDef) -> Option<String> {
     let mut put = None;
     ui.label(form::section_heading("Reads"));
@@ -196,8 +197,28 @@ fn code_under(text: &str) -> &str {
     code.strip_prefix('\n').unwrap_or(code)
 }
 
-/// The shader's code, edited in place: every change is a step in the editor's history, merged with
-/// the last, so the preview follows the typing and undo takes it back.
+/// Puts `name` into `code`, which the box `id` holds, in the place of what is marked there, and the
+/// caret behind it.
+fn put_in(ui: &Ui, id: egui::Id, code: &mut String, name: &str) {
+    let state = egui::TextEdit::load_state(ui.ctx(), id);
+    let marked = state.and_then(|state| state.cursor.char_range());
+    let [from, to] = marked.map_or([usize::MAX; 2], |range| {
+        range.sorted_cursors().map(|cursor| cursor.index.0)
+    });
+    let place = |letter: usize| {
+        let found = code.char_indices().nth(letter);
+        found.map_or(code.len(), |(at, _)| at)
+    };
+    let (start, end) = (place(from), place(to));
+    let before = code[..start].chars().count();
+    code.replace_range(start..end, name);
+    input::caret_to(ui.ctx(), id, before + name.chars().count());
+    ui.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// The shader's code, edited in place: every change that compiles is a step in the editor's history,
+/// merged with the last, so the preview follows the typing and undo takes it back. What doesn't
+/// compile stays as it is typed, and the file as it was.
 fn code_pane(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -212,9 +233,18 @@ fn code_pane(
     let id = egui::Id::new(("shader-code", key));
     let unfolds = id.with("comment");
     let unfolded = ui.data(|data| data.get_temp(unfolds)).unwrap_or(false);
-    let (above, code) = match current.len() - code_under(current).len() {
-        apart if !unfolded => current.split_at(apart),
-        _ => ("", current),
+    let unfinished = &mut editor.views.vfx.unfinished;
+    if unfinished
+        .get(file)
+        .is_some_and(|draft| *draft.over != *current)
+    {
+        unfinished.remove(file);
+    }
+    let draft = unfinished.get(file).map(|draft| draft.text.clone());
+    let typed = draft.as_deref().unwrap_or(current);
+    let (above, code) = match typed.len() - code_under(typed).len() {
+        apart if !unfolded => typed.split_at(apart),
+        _ => ("", typed),
     };
     let mut code = code.to_owned();
     let mut put = None;
@@ -238,21 +268,23 @@ fn code_pane(
         })
         .inner;
     if let Some(name) = &put {
-        let state = egui::TextEdit::load_state(ui.ctx(), response.id);
-        let caret = state.and_then(|state| state.cursor.char_range());
-        let caret = caret.map_or(usize::MAX, |range| range.primary.index.0);
-        let at = code
-            .char_indices()
-            .nth(caret)
-            .map_or(code.len(), |(at, _)| at);
-        code.insert_str(at, name);
+        put_in(ui, response.id, &mut code, name);
     }
     if response.changed() || put.is_some() {
-        let text = format!("{above}{code}");
-        let label = format!("Edit the code of {}", editor.name_of(key));
-        let mut edit = ContentEdit::new(label).merging();
-        edit.write_as_is(file.to_owned(), Arc::from(text.as_bytes()));
-        editor.apply(edit);
+        let draft = CodeDraft {
+            over: Arc::from(current),
+            text: format!("{above}{code}"),
+        };
+        editor.views.vfx.unfinished.insert(file.to_owned(), draft);
+        ui.ctx().request_repaint();
+    } else if verdict.is_ok() && draft.is_some() {
+        editor.views.vfx.unfinished.remove(file);
+        if typed != current {
+            let label = format!("Edit the code of {}", editor.name_of(key));
+            let mut edit = ContentEdit::new(label).merging();
+            edit.write_as_is(file.to_owned(), Arc::from(typed.as_bytes()));
+            editor.apply(edit);
+        }
     }
     let status = match &verdict {
         Ok(()) => theme::ok("compiles"),
@@ -261,7 +293,10 @@ fn code_pane(
                 ErrorPlace::Text { line, column } => format!("line {line}:{column} · "),
                 _ => String::new(),
             };
-            theme::warn(format!("{place}{}", error.message))
+            theme::warn(format!(
+                "{place}{} · the last that compiled goes on drawing",
+                error.message
+            ))
         }
     };
     let heading = egui::Rect::from_min_size(

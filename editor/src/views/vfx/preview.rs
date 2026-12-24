@@ -45,6 +45,15 @@ pub struct VfxViews {
     pub tried: HashMap<String, BTreeMap<String, ParamValue>>,
     /// How the page of each effect stands, by its file.
     pub pages: HashMap<String, EffectView>,
+    /// The code typed for each shader that doesn't compile yet, by its file.
+    pub(super) unfinished: HashMap<String, CodeDraft>,
+}
+
+/// Code that stands in the editor alone until it compiles, so the last that did goes on drawing.
+pub(super) struct CodeDraft {
+    /// What the file held as it was typed: another change to the file ends the draft.
+    pub over: Arc<str>,
+    pub text: String,
 }
 
 impl Default for VfxViews {
@@ -59,6 +68,7 @@ impl Default for VfxViews {
             crowd: 0,
             tried: HashMap::new(),
             pages: HashMap::new(),
+            unfinished: HashMap::new(),
         }
     }
 }

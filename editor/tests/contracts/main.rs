@@ -11,6 +11,7 @@ mod clothes;
 mod content_integrity;
 mod day;
 mod default_page;
+mod effects;
 mod fit;
 mod heights;
 

@@ -34,10 +34,18 @@ pub struct InterfaceView {
     crop: Option<Crop>,
     /// The slot whose effect plays beside the page.
     plays: Option<InterfaceEffect>,
-    /// The name typed for a mark to add.
-    mark_name: Option<String>,
+    new_mark: Option<NewMark>,
     /// The sounds pressed this pass.
     heard: Vec<String>,
+}
+
+/// A mark of the game's own that is still to be added.
+#[derive(Default)]
+struct NewMark {
+    name: String,
+    picked: Option<Picked>,
+    /// Whether its box was drawn already, which has the keyboard as it opens.
+    shown: bool,
 }
 
 /// A picture chosen for the slot at `slot` that isn't of the slot's size, and the square of it
@@ -46,6 +54,8 @@ struct Crop {
     slot: String,
     name: String,
     picture: DynamicImage,
+    /// Where the part taken is kept, once it is in the game.
+    file: String,
     texture: Option<egui::TextureHandle>,
     corner: Vec2,
     side: f32,
@@ -319,38 +329,61 @@ fn own(
         let at = format!("{at}/{}", locate::escape(&word));
         changed |= slot_row(ui, cx, view, (field, Fills::OwnMark), &at, marks);
     }
-    let Some(name) = &mut view.mark_name else {
+    let Some(mut new) = view.new_mark.take() else {
         if controls::marked(ui, Mark::Plus, "Add mark").clicked() {
-            view.mark_name = Some(String::new());
+            view.new_mark = Some(NewMark::default());
         }
         return changed;
     };
+    let beside = first.as_ref().and_then(Value::as_str).unwrap_or_default();
+    let word = name_from(&new.name);
+    let free = !word.is_empty() && !marks.contains_key(&word);
+    let at_new = format!("{at}/ new");
     let mut done = false;
     let mut given_up = false;
     ui.horizontal(|ui| {
-        let field = InputField::new(name)
+        let field = InputField::new(&mut new.name)
             .hint("What the mark tells")
             .width(200.0);
         let field = field.show(ui);
-        let word = name_from(name);
-        let free = !word.is_empty() && !marks.contains_key(&word);
-        done = controls::button_if(ui, free, "Add").clicked();
-        done |= free && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if !std::mem::replace(&mut new.shown, true) {
+            field.request_focus();
+        }
+        let ready = free && new.picked.is_some();
+        done = controls::button_if(ui, ready, "Add")
+            .on_disabled_hover_text("It needs a name no other mark has, and a picture")
+            .clicked();
+        done |=
+            ready && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         given_up = controls::faded(ui, "Cancel").clicked();
     });
-    if done && let Some(Value::String(picture)) = first {
+    let held = new.picked.as_ref().and_then(|picked| picked.held.clone());
+    if let Some(picked) = choosing(ui, cx, &mut view.open, &held.unwrap_or_default(), &at_new) {
+        let fits = picked.picture.dimensions() == MARK_PICTURE_SIZE;
+        view.crop = (!fits).then(|| Crop::of(&at_new, picked.clone()));
+        new.picked = Some(picked);
+    }
+    let mut crop = view.crop.take_if(|crop| crop.slot == at_new);
+    if let Some(crop) = &mut crop {
+        crop.show(ui, MARK_PICTURE_SIZE);
+    }
+    if done && let Some(picked) = new.picked.take() {
+        let picture = match &crop {
+            Some(crop) => bring(cx, beside, &crop.name, &crop.cut(MARK_PICTURE_SIZE)),
+            None => picked.kept(cx, beside),
+        };
         let mark = MarkPicture {
             picture: ImageRef::new(picture),
-            name: name.trim().to_owned(),
+            name: new.name.trim().to_owned(),
         };
-        let word = name_from(name);
         if let Ok(mark) = cx.project.reader().to_json(&mark) {
             marks.insert(word.clone(), mark);
             changed = FormChange::at(&format!("{at}/{word}"));
         }
     }
-    if done || given_up {
-        view.mark_name = None;
+    if !done && !given_up {
+        view.crop = crop.or(view.crop.take());
+        view.new_mark = Some(new);
     }
     changed
 }
@@ -440,7 +473,7 @@ fn pointer(
 }
 
 /// A slot's picture, small beside what chooses it; one that must be of `size` is cut to it as it
-/// is chosen. Whether another was taken.
+/// is chosen, in a frame that stays to be dragged. Whether another was taken.
 fn pictured(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -449,13 +482,79 @@ fn pictured(
     at: &str,
     size: Option<(u32, u32)>,
 ) -> bool {
-    let mut picked = None;
-    let mut held = file.clone();
+    if let Some(picked) = choosing(ui, cx, &mut view.open, file, at) {
+        view.crop = None;
+        match size.filter(|size| *size != picked.picture.dimensions()) {
+            None => *file = picked.kept(cx, file),
+            Some(size) => {
+                let mut crop = Crop::of(at, picked);
+                crop.file = bring(cx, file, &crop.name, &crop.cut(size));
+                file.clone_from(&crop.file);
+                view.crop = Some(crop);
+            }
+        }
+        return true;
+    }
+    let (Some(size), Some(crop)) = (size, &mut view.crop) else {
+        return false;
+    };
+    if crop.slot != at {
+        return false;
+    }
+    if crop.file != *file {
+        view.crop = None;
+        return false;
+    }
+    match crop.show(ui, size) {
+        Framing::Stands => false,
+        Framing::Done => {
+            view.crop = None;
+            false
+        }
+        Framing::Moved => {
+            bring_as(cx, &crop.file, &crop.cut(size));
+            true
+        }
+    }
+}
+
+/// A picture as it is chosen, which the game has or doesn't.
+#[derive(Clone)]
+struct Picked {
+    name: String,
+    picture: DynamicImage,
+    /// Where it is in the game already.
+    held: Option<String>,
+}
+
+impl Picked {
+    /// Where the game keeps the whole of it, brought beside the picture at `beside` if it isn't in
+    /// the game.
+    fn kept(self, cx: &mut FormCx, beside: &str) -> String {
+        let Picked {
+            name,
+            picture,
+            held,
+        } = self;
+        held.unwrap_or_else(|| bring(cx, beside, &name, &picture))
+    }
+}
+
+/// The picture at `file`, small beside what chooses another: the one that was.
+fn choosing(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    large: &mut Option<String>,
+    file: &str,
+    at: &str,
+) -> Option<Picked> {
+    let mut source = None;
+    let mut held = file.to_owned();
     ui.horizontal(|ui| {
         let (small, _) = drawn(ui, cx, file, SMALL, "Show it large");
         if small.clicked() {
-            let open = view.open.as_deref() == Some(at);
-            view.open = (!open).then(|| at.to_owned());
+            let open = large.as_deref() == Some(at);
+            *large = (!open).then(|| at.to_owned());
         }
         if glyph::button(
             ui,
@@ -466,50 +565,33 @@ fn pictured(
         )
         .clicked()
         {
-            picked = rfd::FileDialog::new()
+            source = rfd::FileDialog::new()
                 .set_title("Choose a picture")
                 .add_filter("picture", AssetKind::Image.extensions())
                 .pick_file();
         }
         crate::picker::asset_of(ui, cx, AssetKind::Image, &mut held, at);
     });
-    let brought = picked.and_then(|source| {
+    let brought = source.and_then(|source| {
         let name = source.file_stem()?.to_string_lossy().into_owned();
         Some((name, FileBytes::from(std::fs::read(&source).ok()?), None))
     });
-    let chosen = brought.or_else(|| {
-        let bytes = cx.files.get(&held).filter(|_| held != *file)?;
+    let (name, bytes, held) = brought.or_else(|| {
+        let bytes = cx.files.get(&held).filter(|_| held != file)?;
         Some((file_title(&held).to_owned(), bytes, Some(held)))
-    });
-    if let Some((name, bytes, held)) = chosen {
-        match image::load_from_memory(&bytes) {
-            Err(error) => {
-                let why = format!("the picture can't be read: {error}");
-                cx.state.refuse(at, name, why);
-            }
-            Ok(picture) if size.is_some_and(|size| size != picture.dimensions()) => {
-                view.crop = Some(Crop::of(at, name, picture));
-            }
-            Ok(picture) => {
-                *file = held.unwrap_or_else(|| bring(cx, file, &name, &picture));
-                return true;
-            }
+    })?;
+    match image::load_from_memory(&bytes) {
+        Ok(picture) => Some(Picked {
+            name,
+            picture,
+            held,
+        }),
+        Err(error) => {
+            let why = format!("the picture can't be read: {error}");
+            cx.state.refuse(at, name, why);
+            None
         }
     }
-    let (Some(size), Some(crop)) = (size, &mut view.crop) else {
-        return false;
-    };
-    if crop.slot != at {
-        return false;
-    }
-    let Some(taken) = crop.show(ui, size) else {
-        return false;
-    };
-    if taken {
-        *file = bring(cx, file, &crop.name, &crop.cut(size));
-    }
-    view.crop = None;
-    taken
 }
 
 /// Has the change to the settings bring `picture` into the game beside the one it takes the place
@@ -529,23 +611,37 @@ fn bring(cx: &mut FormCx, before: &str, name: &str, picture: &DynamicImage) -> S
         path = format!("{folder}/{name}_{number}.png");
         number += 1;
     }
+    bring_as(cx, &path, picture);
+    path
+}
+
+fn bring_as(cx: &mut FormCx, path: &str, picture: &DynamicImage) {
     let mut png = std::io::Cursor::new(Vec::new());
     if picture.write_to(&mut png, image::ImageFormat::Png).is_ok() {
         let bytes = FileBytes::from(png.into_inner());
-        cx.state.brings.push((path.clone(), bytes));
+        cx.state.brings.push((path.to_owned(), bytes));
     }
-    path
+}
+
+/// How the frame over a picture stands.
+enum Framing {
+    Stands,
+    /// It was let go of over another part.
+    Moved,
+    Done,
 }
 
 impl Crop {
     /// The whole of `picture` as far as a square of it goes, round its middle.
-    fn of(slot: &str, name: String, picture: DynamicImage) -> Crop {
+    fn of(slot: &str, picked: Picked) -> Crop {
+        let Picked { name, picture, .. } = picked;
         let across = Vec2::new(picture.width() as f32, picture.height() as f32);
         let side = across.min_elem();
         Crop {
             slot: slot.to_owned(),
             name,
             picture,
+            file: String::new(),
             texture: None,
             corner: (across - Vec2::splat(side)) / 2.0,
             side,
@@ -563,10 +659,15 @@ impl Crop {
         )
     }
 
-    /// The picture with the square of it to take, which is dragged: whether it is taken, once that
-    /// is said.
-    fn show(&mut self, ui: &mut Ui, (width, _): (u32, u32)) -> Option<bool> {
+    /// The picture with the square of it that is taken, which is dragged.
+    fn show(&mut self, ui: &mut Ui, (width, height): (u32, u32)) -> Framing {
         let across = Vec2::new(self.picture.width() as f32, self.picture.height() as f32);
+        let opens = self.texture.is_none();
+        let top = ui.cursor().min;
+        ui.label(face::small(format!(
+            "{} is {} × {}, and a mark {width} × {height}. Drag the frame over the part to keep.",
+            self.name, across.x, across.y
+        )));
         let texture = self.texture.get_or_insert_with(|| {
             let pixels = self.picture.to_rgba8();
             let size = [pixels.width() as usize, pixels.height() as usize];
@@ -585,14 +686,15 @@ impl Crop {
         ui.painter()
             .image(texture.id(), rect, whole, Color32::WHITE);
         let least = CROP_LEAST.min(across.min_elem());
-        let mut answered = None;
+        let mut framing = Framing::Stands;
         ui.horizontal(|ui| {
-            controls::slider(ui, &mut self.side, least..=across.min_elem());
-            if controls::primary(ui, "Use this part").clicked() {
-                answered = Some(true);
+            let sized = controls::slider(ui, &mut self.side, least..=across.min_elem());
+            let typed = sized.changed() && !sized.dragged();
+            if dragged.drag_stopped() || sized.drag_stopped() || typed {
+                framing = Framing::Moved;
             }
-            if controls::faded(ui, "Cancel").clicked() {
-                answered = Some(false);
+            if controls::button(ui, "Done").clicked() {
+                framing = Framing::Done;
             }
         });
         self.corner = self
@@ -612,7 +714,11 @@ impl Crop {
                 times(width as f32 / side)
             )));
         }
-        answered
+        if opens {
+            let whole = Rect::from_min_max(top, ui.min_rect().max);
+            ui.scroll_to_rect(whole, None);
+        }
+        framing
     }
 }
 
@@ -634,7 +740,7 @@ fn behind_a_picture(ui: &mut Ui, colours: &mut ColorGradient, at: &str) -> FormC
     let mut changed = FormChange::default();
     ui.horizontal(|ui| {
         for colour in [&mut colours.from, &mut colours.to] {
-            if ui.color_edit_button_srgb(&mut colour.0).changed() {
+            if ui::colour::solid(ui, &mut colour.0) {
                 changed = FormChange::at(at);
             }
         }

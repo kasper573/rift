@@ -13,6 +13,9 @@ use crate::core::content::{ModelRef, RowCheck, SchemaMark, serial};
 use crate::core::math::Rgb;
 use crate::core::units::{Degrees, DegreesPerSec, Hertz, Meters, MetersPerSec, Seconds};
 
+/// The rule a layer breaks that states what the shape it is drawn on doesn't take.
+pub const NOT_OF_ITS_SHAPE: &str = "nothing its shape takes";
+
 /// The most letters a layer's name has.
 const LONGEST_NAME: usize = 40;
 
@@ -82,7 +85,7 @@ pub struct ShaderLayer {
     /// Whether it is turned to whoever looks at it, however the thing it plays on stands.
     // Its own y axis turns toward their eye and its x axis to their right, so a flat shape laid in
     // its x and z reads upright from anywhere, as a sign over a head must. Its spin still turns it.
-    #[schemars(extend("default" = false))]
+    #[schemars(title = "Faces the viewer", extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
@@ -132,17 +135,20 @@ pub struct LayerMotion {
     /// How many times its own measures it is drawn over the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("its own size"))]
+    #[schemars(transform = SchemaMark::Start.with(one_key(1.0)))]
     pub size: Option<VfxTrack<LayerScale>>,
     /// How far it moves from where it stands over the run, in its own frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("stays in place"))]
+    #[schemars(transform = SchemaMark::Start.with(one_key([0.0; 3])))]
     pub drift: Option<VfxTrack<[Meters; 3]>>,
     /// Pitch, yaw and roll added to its turn over the run: a jaw snapping shut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no swing"))]
+    #[schemars(transform = SchemaMark::Start.with(one_key([0.0; 3])))]
     pub swing: Option<VfxTrack<[Degrees; 3]>>,
     /// Spin while it plays: how fast it turns round its own x, y and z.
-    #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
+    #[schemars(title = "Turn", extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.0, 90.0, 0.0])))]
@@ -549,6 +555,7 @@ pub struct SurfaceLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no tint"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(one_key(half_seen())))]
     pub tint: Option<VfxTrack<VfxColor>>,
     /// A glow round the silhouette, brightest where the surface turns away from the eye.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,7 +600,7 @@ pub struct LightLayer {
     /// out, nothing casts one. What carries the light stands nearer and is spared, as the head of
     /// a torch is; the frame of a lantern stands farther, and throws its bars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("minimum" = super::NEAREST_SHADOW))]
+    #[schemars(title = "Casts shadows from", extend("minimum" = super::NEAREST_SHADOW))]
     #[schemars(transform = SchemaMark::Blank.with("casts no shadows"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub shadows_from: Option<Meters>,
@@ -604,6 +611,7 @@ pub struct LightLayer {
     #[schemars(extend("minimum" = super::NARROWEST_AURA))]
     #[schemars(transform = SchemaMark::Blank.with("shines from one point"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(super::SHORTEST_REACH))]
     pub aura: Option<Meters>,
     /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
@@ -647,7 +655,7 @@ pub struct LayerPlace {
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub offset: [Meters; 3],
     /// Pitch, yaw and roll, after facing the heading.
-    #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
+    #[schemars(title = "Turned by", extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.0, 45.0, 0.0])))]
@@ -664,7 +672,7 @@ pub struct LayerPlace {
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub roll_by: Option<String>,
     /// Left where it started rather than following the thing it plays on.
-    #[schemars(extend("default" = false))]
+    #[schemars(title = "Stays where it was laid", extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
@@ -903,6 +911,23 @@ fn fading() -> serde_json::Value {
         ease: VfxEase::default(),
     };
     serde_json::to_value(track).unwrap_or_default()
+}
+
+/// What a value that may change over a run starts as when it is given one: a single key, the same
+/// all through.
+fn one_key<T: Serialize>(value: T) -> serde_json::Value {
+    let track = VfxTrack {
+        keys: vec![(0.0, value)],
+        ease: VfxEase::default(),
+    };
+    serde_json::to_value(track).unwrap_or_default()
+}
+
+fn half_seen() -> VfxColor {
+    VfxColor {
+        alpha: 0.5,
+        ..VfxColor::plain(Rgb::WHITE)
+    }
 }
 
 impl VfxLayer {
@@ -1262,7 +1287,7 @@ impl ShaderLayer {
     /// Refuses what the layer states that the shape it is drawn on doesn't take.
     fn check_shape(&self, at: &impl Fn(&str) -> String, check: &mut RowCheck) {
         let mut refuse = |field: &str, found: &str, expected: &str| {
-            check.error(at(field), "nothing its shape takes", found, expected);
+            check.error(at(field), NOT_OF_ITS_SHAPE, found, expected);
         };
         let ringed = matches!(self.on, ShaderShape::Ring { .. });
         match self.on {

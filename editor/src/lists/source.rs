@@ -583,6 +583,9 @@ impl TreeSource for ListRows<'_> {
             row.icon = Some(icons::FILE);
             row.tip = Some("a file the game never reads".to_owned());
         }
+        if self.index.is_letters(id) {
+            row.detail = "voice".to_owned();
+        }
         if self.list.holds == ListedThings::Pages {
             row.tip = None;
         }

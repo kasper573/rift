@@ -35,6 +35,19 @@ impl RowCheck {
         self.problem(pointer, ContentProblem::new(NEEDED, found, expected).gap());
     }
 
+    /// More that is still to be put in what is there, which does as it is until then.
+    pub fn short(
+        &mut self,
+        pointer: impl Into<String>,
+        found: impl Display,
+        expected: impl Display,
+    ) {
+        self.problem(
+            pointer,
+            ContentProblem::new(NEEDED, found, expected).short(),
+        );
+    }
+
     /// Something wrong the game loads with all the same.
     pub fn flaw(
         &mut self,

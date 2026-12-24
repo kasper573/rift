@@ -227,7 +227,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             FileDrop::Model { prop } => EditorDrop::ReplacesModel { prop },
             FileDrop::Body { body } => EditorDrop::MakesUpBody { body },
             FileDrop::BodyOf { creature } => EditorDrop::BecomesBodyOf { creature },
-            FileDrop::Letters { creature } => EditorDrop::FillsLetters { creature },
+            FileDrop::Letters { folder } => EditorDrop::FillsLetters { folder },
             FileDrop::Import { folder } => EditorDrop::ComesIn { folder },
         },
         files,

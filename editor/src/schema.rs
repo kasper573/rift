@@ -1243,7 +1243,9 @@ pub fn variant_template(root: &Value, variant: &SchemaVariant, nearby: Nearby) -
 }
 
 fn names_a_file(schema: &Value) -> bool {
-    table_of(schema).is_some() || SchemaMark::Asset.text_on(schema).is_some()
+    table_of(schema).is_some()
+        || SchemaMark::Asset.text_on(schema).is_some()
+        || SchemaMark::AssetFolder.is_on(schema)
 }
 
 /// The content or media file nearest where a text of `schema` is written, when it names one.

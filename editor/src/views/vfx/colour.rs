@@ -3,9 +3,9 @@
 
 use engine::core::math::{Rgb, Rgba};
 use engine::core::vfx::{ColorFill, ParamValue, VfxColor, VfxDef};
-use ui::egui::Ui;
+use ui::egui::{Rect, Ui};
 use ui::input::NumberField;
-use ui::{chip, face, menu};
+use ui::{chip, colour, face, menu};
 
 use crate::forms::{FormAction, FormChange, FormCx};
 
@@ -31,7 +31,7 @@ pub(super) fn colour(
     ui.horizontal(|ui| {
         match held.color.clone() {
             ColorFill::Value(mut rgb) => {
-                if ui.color_edit_button_srgb(&mut rgb.0).changed() {
+                if colour::solid(ui, &mut rgb.0) {
                     held.color = ColorFill::Value(rgb);
                     changed = true;
                 }
@@ -77,6 +77,41 @@ pub(super) fn colour(
     }
 }
 
+/// What a field of a layer offers besides its box.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FieldOffers {
+    /// Whoever plays the effect can be let choose the value.
+    pub choice: bool,
+    /// The value can be given keys to change by.
+    pub keys: bool,
+}
+
+/// The menu of the field at `path`, which a right click on its row at `rect` opens: whether it is
+/// to change over time.
+pub(super) fn field_menu(
+    ui: &Ui,
+    cx: &mut FormCx,
+    rect: Rect,
+    path: &str,
+    offers: FieldOffers,
+) -> bool {
+    if !offers.choice && !offers.keys {
+        return false;
+    }
+    let id = ui.id().with(("field menu", path));
+    let picked = menu::of_area(ui, id, rect, |ui| {
+        let keyed = offers.keys && menu::entry(ui, OVER_TIME).clicked();
+        if offers.choice && menu::entry(ui, LET_CHOOSE).clicked() {
+            cx.actions.push(FormAction::LetChoose {
+                pointer: path.to_owned(),
+            });
+        }
+        keyed
+    });
+    picked.unwrap_or(false)
+}
+
+pub(super) const OVER_TIME: &str = "Change over time";
 pub(crate) const LET_CHOOSE: &str = "Let whoever plays this choose it";
 const SHARE: f32 = 62.0;
 /// As bright as a box lets a colour be made: past it, any colour is drawn white.

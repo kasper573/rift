@@ -151,12 +151,18 @@ impl JsonSchema for ClipFolder {
 
 impl Serialize for ClipFolder {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // A folder moves as every file in it does.
-        let goes = self.clips.first().map(|clip| {
+        let written = super::id::written_path(&self.path);
+        if written != self.path {
+            return serializer.serialize_str(&written);
+        }
+        // One whose files all go to one place went there with them.
+        let mut goes = self.clips.iter().map(|clip| {
             let written = super::id::written_path(&clip.0);
             super::files::parent_of(&written).to_owned()
         });
-        serializer.serialize_str(goes.as_deref().unwrap_or(&self.path))
+        let first = goes.next().unwrap_or_else(|| self.path.clone());
+        let whole = goes.all(|folder| folder == first);
+        serializer.serialize_str(if whole { &first } else { &self.path })
     }
 }
 

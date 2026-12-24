@@ -1,17 +1,19 @@
 //! The text page: every message the engine says to a player, found by the words it is read as.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use engine::core::content::{Content, ContentFile, fields_file};
 use engine::core::text::{LineText, SpanInk, StyledLine, TextPiece};
-use engine::systems::messages::{DeclaredMessage, Drawn, Messages, tags};
+use engine::systems;
+use engine::systems::messages::{DeclaredMessage, Drawn, Messages, Phrase, tags};
 use serde_json::Value;
 use ui::egui::text::{CCursor, CCursorRange};
 use ui::egui::{self, Id, Rect, Sense, Ui, Vec2};
 use ui::field::{Beside, FieldShown};
 use ui::glyph::{self, Mark};
 use ui::ink::Ground;
-use ui::{chip, controls, face, field, input, sheet, theme};
+use ui::{chip, controls, face, field, input, sheet, theme, words};
 
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormCx};
@@ -27,6 +29,55 @@ pub struct TextView {
     all: bool,
     open: Option<OpenMessage>,
     listed: Option<(ListedFor, Arc<Vec<ListedMessage>>)>,
+    samples: Samples,
+}
+
+/// What the arguments of the messages stand for as they are shown: a thing of the game, where the
+/// argument is named after a kind.
+#[derive(Default)]
+struct Samples {
+    /// What they were worked out from: the files as they were, and whether the game had loaded.
+    of: Option<(u64, bool)>,
+    named: HashMap<&'static str, String>,
+}
+
+impl Samples {
+    fn follow(&mut self, cx: &FormCx) {
+        let of = Some((cx.files.revision(), cx.content.is_some()));
+        if self.of == of {
+            return;
+        }
+        self.of = of;
+        self.named.clear();
+        let Some(content) = &cx.content else {
+            return;
+        };
+        let known = known(cx.shapes).iter();
+        for (argument, _) in known.flat_map(|known| &known.declared.takes) {
+            if !self.named.contains_key(argument)
+                && let Some(sample) = sample_of(content, argument)
+            {
+                self.named.insert(argument, sample);
+            }
+        }
+    }
+
+    fn line(&self, declared: &DeclaredMessage, phrase: &Phrase) -> LineText {
+        declared.sample(phrase, |argument| self.named.get(argument).cloned())
+    }
+}
+
+/// The first thing of `content` of the kind an argument is named after: two of them where it is
+/// named after several.
+fn sample_of(content: &Content, argument: &str) -> Option<String> {
+    let registry = systems::registry();
+    let first = |table: &str| {
+        let names = registry.shown_names(content, table)?.into_iter();
+        names
+            .map(|(_, name)| name)
+            .find(|name| !name.trim().is_empty())
+    };
+    first(argument).or_else(|| Some(format!("2 {}", first(argument.strip_suffix('s')?)?)))
 }
 
 /// The message open above the list, and what is typed over it.
@@ -41,6 +92,7 @@ struct OpenMessage {
 #[derive(Clone, PartialEq, Eq)]
 struct ListedFor {
     revision: u64,
+    loaded: bool,
     search: String,
     all: bool,
 }
@@ -179,11 +231,12 @@ impl TextView {
             )));
         }
         ui.add_space(4.0);
+        self.samples.follow(cx);
         let mut said = None;
         if let Some(open) = &mut self.open
             && let Some(known) = all.iter().find(|known| known.pointer == open.pointer)
         {
-            let (closed, reworded) = open.show(ui, cx, known, value);
+            let (closed, reworded) = open.show(ui, cx, known, value, &self.samples);
             said = reworded.map(|words| (known.pointer.clone(), words));
             if closed {
                 self.open = None;
@@ -221,6 +274,7 @@ impl TextView {
         let searched = self.search.trim().to_lowercase();
         let wanted = ListedFor {
             revision: cx.files.revision(),
+            loaded: cx.content.is_some(),
             all: self.all || !searched.is_empty(),
             search: searched,
         };
@@ -240,7 +294,8 @@ impl TextView {
                 let source = value.pointer(&known.pointer)?.as_str()?;
                 let read = match known.declared.read(source) {
                     Ok(phrase) => {
-                        said_plainly(&known.declared.sample(&phrase), cx.content.as_ref())
+                        let line = self.samples.line(&known.declared, &phrase);
+                        said_plainly(&line, cx.content.as_ref())
                     }
                     Err(_) => String::new(),
                 };
@@ -309,6 +364,7 @@ impl OpenMessage {
         cx: &mut FormCx,
         known: &KnownMessage,
         value: &Value,
+        samples: &Samples,
     ) -> (bool, Option<String>) {
         let held = value.pointer(&known.pointer).and_then(Value::as_str);
         let held = held.unwrap_or_default();
@@ -360,7 +416,7 @@ impl OpenMessage {
             }
             ui::form::divider(ui, "as a player reads it");
             if let (Ok(phrase), Some(content)) = (&read, &cx.content) {
-                let line = known.declared.sample(phrase).styled(content);
+                let line = samples.line(&known.declared, phrase).styled(content);
                 ui.label(read_as(&line));
             }
             let sends = edit.response.has_focus()
@@ -375,8 +431,9 @@ impl OpenMessage {
             }
             if own(cx, &known.pointer) {
                 let beneath = cx.laid.as_ref().and_then(|laid| {
-                    let (words, whose) = laid.beneath(&known.pointer)?;
-                    Some(format!("{}, from {whose}", words.as_str()?))
+                    let (said, whose) = laid.beneath(&known.pointer)?;
+                    let whose = words::capitalised(whose);
+                    Some(format!("{whose} says: {}", said.as_str()?))
                 });
                 ui.horizontal(|ui| {
                     let back = controls::marked(ui, Mark::Undo, field::BACK_TO_INHERITED);
@@ -476,7 +533,8 @@ fn told(
         schema: &Value::Null,
         required: true,
     };
-    let stands = forms::standing(cx, field, None, &known.pointer);
+    let held = Value::String(said.to_owned());
+    let stands = forms::standing(cx, field, Some(&held), &known.pointer);
     let label = schema::title(known.declared.name);
     let beside = Beside {
         mark,

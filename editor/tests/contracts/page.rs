@@ -129,6 +129,20 @@ impl Page {
         self.click(editor, self.drawn.at(text));
     }
 
+    pub fn click_with(&mut self, editor: &mut Editor, at: egui::Pos2, button: egui::PointerButton) {
+        self.run(editor, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.run(editor, vec![event]);
+        }
+        self.settle(editor);
+    }
+
     pub fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {
         self.run(editor, key(pressed, held));
         self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);

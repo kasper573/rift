@@ -434,9 +434,10 @@ impl Boosted {
     }
 }
 
-/// Marks each stat's unit and what it does, and leaves out the stats nobody holds of their own. A stat unlisted is
-/// one its owner doesn't have, which is not to have none of it, so the schema says that the names
-/// are a map's keys rather than fields.
+/// Marks each stat's unit and what it does, puts the stats in the order the map has them, and
+/// leaves out those nobody holds of their own. A stat unlisted is one its owner doesn't have, which
+/// is not to have none of it, so the schema says that the names are a map's keys rather than
+/// fields.
 fn base_stats_schema(schema: &mut schemars::Schema) {
     let Some(properties) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) else {
         return;
@@ -457,6 +458,12 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
         }
     }
     let names: Vec<String> = properties.keys().cloned().collect();
+    // Files are written in the schema's order, which must be the one the map itself writes.
+    let ordered: Vec<_> = StatKind::VARIANTS
+        .iter()
+        .filter_map(|kind| properties.remove_entry(kind.key()))
+        .collect();
+    properties.extend(ordered);
     schema.insert(
         "propertyNames".to_owned(),
         serde_json::json!({ "enum": names }),

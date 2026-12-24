@@ -15,7 +15,7 @@ use strum::VariantArray;
 use ui::chip;
 use ui::controls;
 use ui::draft::{clear_draft, draft_of, set_draft};
-use ui::egui::{self, Color32, Ui};
+use ui::egui::{self, Ui};
 use ui::face;
 use ui::form;
 use ui::glyph::{self, Mark};
@@ -24,7 +24,7 @@ use ui::list_row::{self, ListRow, RowAct};
 use ui::menu;
 use ui::theme;
 
-use super::colour::{self, LET_CHOOSE};
+use super::colour::{self, FieldOffers, LET_CHOOSE};
 use super::page;
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx};
@@ -179,6 +179,79 @@ pub(crate) fn rename_value(
             );
         }
     }
+    wherever_set(project, key, &mut edit, |fields| {
+        let renamed = std::mem::take(fields).into_iter().map(|(name, value)| {
+            if name == from {
+                (to.to_owned(), value)
+            } else {
+                (name, value)
+            }
+        });
+        *fields = renamed.collect();
+    });
+    editor.try_apply(edit)
+}
+
+/// Takes the value `name` off those the effect at `key` lets others set: what took it holds what it
+/// is otherwise as its own, and no file sets it any more.
+pub(crate) fn remove_value(editor: &mut Editor, key: &str, name: &str) -> Result<(), String> {
+    let called = editor.name_of(key);
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let read = project.read::<VfxDef>(key);
+    let mut def = read
+        .map_err(|_| format!("{} doesn't read", shown_path(key)))?
+        .as_ref()
+        .clone();
+    let place = def.params.names().position(|held| held == name);
+    let (_, value) = def
+        .params
+        .0
+        .remove(place.ok_or("the effect has no such value")?);
+    for layer in &mut def.layers {
+        hold_as_own(layer, name, value);
+    }
+    let mut edit = ContentEdit::new(format!("Take {name} off what {called} lets others set"));
+    let json = project.reader().to_json(&def)?;
+    edit.write_laid(project, key, &json);
+    wherever_set(project, key, &mut edit, |fields| {
+        fields.remove(name);
+    });
+    editor.try_apply(edit)
+}
+
+/// `layer` with `value` as its own wherever it took it by `name`.
+fn hold_as_own(layer: &mut VfxLayer, name: &str, value: ParamValue) {
+    if let ParamValue::Color(colour) = value {
+        let [r, g, b, _] = colour.into();
+        for colour in layer.colors_mut() {
+            if colour.named() == Some(name) {
+                colour.color = ColorFill::Value(Rgb([r, g, b]));
+            }
+        }
+    }
+    if let ParamValue::Number(added) = value
+        && let Some(place) = layer.place_mut()
+        && place.roll_by.as_deref() == Some(name)
+    {
+        place.roll_by = None;
+        place.roll.0 += added;
+    }
+    if let VfxLayer::Shader(shader) = layer {
+        for fill in shader.params.values_mut() {
+            if matches!(fill, ParamFill::Param(taken) if taken == name) {
+                *fill = filling(value, None);
+            }
+        }
+    }
+}
+
+/// Has `edit` change with `change` what each file sets of the thing at `key`.
+fn wherever_set(
+    project: &Project,
+    key: &str,
+    edit: &mut ContentEdit,
+    change: impl Fn(&mut Map<String, Value>),
+) {
     for usage in project.usages.of_content(key) {
         let Some((holder, named_at)) = usage.pointer.rsplit_once('/') else {
             continue;
@@ -200,19 +273,10 @@ pub(crate) fn rename_value(
         };
         edit.update_json(&project.files, file, |json| {
             let set = json.pointer_mut(holder)?.as_object_mut()?.get_mut(&set)?;
-            let fields = set.as_object_mut()?;
-            let renamed = std::mem::take(fields).into_iter().map(|(name, value)| {
-                if name == from {
-                    (to.to_owned(), value)
-                } else {
-                    (name, value)
-                }
-            });
-            *fields = renamed.collect();
+            change(set.as_object_mut()?);
             Some(())
         });
     }
-    editor.try_apply(edit)
 }
 
 /// `def` with its value `from` called `to`, and taken by that name in its layers.
@@ -295,9 +359,9 @@ pub(crate) fn param_control(ui: &mut Ui, spec: &ParamSpec, value: &mut ParamValu
                 ParamValue::Color(color) => *color,
                 _ => Rgba::WHITE,
             };
-            let mut color = Color32::from(held);
-            if ui.color_edit_button_srgba(&mut color).changed() {
-                *value = ParamValue::Color(Rgba::from(color.to_srgba_unmultiplied()));
+            let mut channels = <[u8; 4]>::from(held);
+            if ui::colour::clear(ui, &mut channels) {
+                *value = ParamValue::Color(Rgba::from(channels));
                 return true;
             }
         }
@@ -347,7 +411,7 @@ pub fn param_fill(
         };
         changed = FormChange::at(path);
     };
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         forms::label_column(ui).label(theme::muted(&spec.name).monospace().size(13.0));
         let beside = if bindable.is_empty() {
             VALUE_AND_RESET
@@ -421,6 +485,16 @@ pub fn param_fill(
             set(fills, None);
         }
     });
+    let choice = match &fill {
+        Some(ParamFill::Param(_)) => false,
+        Some(ParamFill::Color(held)) => held.named().is_none(),
+        _ => true,
+    };
+    let offers = FieldOffers {
+        choice: within && choice,
+        ..FieldOffers::default()
+    };
+    colour::field_menu(ui, cx, row.response.rect, path, offers);
     forms::error_line(ui, cx, path);
     changed
 }
@@ -508,9 +582,9 @@ fn params(
                 let default_path = format!("{param_path}{}", field!(ShaderParam, default));
                 match &mut param.default {
                     ParamValue::Color(color) => {
-                        let mut shown = Color32::from(*color);
-                        if ui.color_edit_button_srgba(&mut shown).changed() {
-                            *color = Rgba::from(shown.to_srgba_unmultiplied());
+                        let mut channels = <[u8; 4]>::from(*color);
+                        if ui::colour::clear(ui, &mut channels) {
+                            *color = Rgba::from(channels);
                             changed |= FormChange::at(&default_path);
                         }
                     }

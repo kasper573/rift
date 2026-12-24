@@ -6,6 +6,7 @@
 
 pub mod assets;
 pub(crate) mod base;
+mod letters;
 pub mod rows;
 
 pub use self::assets::AssetSource;
@@ -380,6 +381,16 @@ pub(crate) fn asset_of(
     let changed = field(ui, cx, &AssetSource::of(kind, path), &mut pick, path);
     if changed {
         *file = pick.key;
+    }
+    changed
+}
+
+pub(crate) fn letters_of(ui: &mut Ui, cx: &mut FormCx, folder: &mut String, path: &str) -> bool {
+    let source = letters::LettersSource::at(path);
+    let mut pick = PickedKey::new(source.kind(), folder.as_str());
+    let changed = field(ui, cx, &source, &mut pick, path);
+    if changed {
+        *folder = pick.key;
     }
     changed
 }

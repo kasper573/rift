@@ -270,7 +270,7 @@ impl Leaf {
             ),
             (LeafKind::Folder, LeafProblem::Unknown { among }) => (
                 super::MISSING_FILE,
-                "the path of a folder with media files in it, from the game folder".to_owned(),
+                "a folder with clips in it, by its path from the game folder".to_owned(),
                 among.as_ref().and_then(|among| among.nearest(&self.value)),
             ),
             (LeafKind::Row(_) | LeafKind::Folder, LeafProblem::InBundle { .. }) => return None,
@@ -281,10 +281,13 @@ impl Leaf {
                 None,
             ),
         };
-        Some(
-            ContentProblem::new(rule, format!("{:?}", self.value), expected)
-                .near(nearest.map(|near| format!("{near:?}"))),
-        )
+        let problem = ContentProblem::new(rule, format!("{:?}", self.value), expected)
+            .near(nearest.map(|near| format!("{near:?}")));
+        Some(match (&self.kind, &self.problem) {
+            // No folder is there until something is in it.
+            (LeafKind::Folder, Some(LeafProblem::Unknown { .. })) => problem.short(),
+            _ => problem,
+        })
     }
 }
 

@@ -53,6 +53,16 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     ) {
     }
 
+    /// Tells in `under`, what lies under a thing laid as `laid`, what [`ContentFile::lay_lines`]
+    /// lays under each line of its lists from `default`: the pointer of every line something does.
+    fn lines_under(
+        _default: &Map<String, Value>,
+        _laid: &Map<String, Value>,
+        _under: &mut Laid,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
     /// What `base`, the fields of the file another is based on, states for that other, whose own
     /// fields are `own`: nothing where it states just what it states for itself.
     fn lent(_base: &Map<String, Value>, _own: &Map<String, Value>) -> Option<Map<String, Value>> {

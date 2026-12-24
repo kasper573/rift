@@ -146,8 +146,11 @@ fn fields_told(
     if let [_] = changed {
         return Some(match &told[..] {
             [one] => format!("{name} · {}", one.said()),
-            few if few.len() <= 3 => {
-                let fields: Vec<String> = few.iter().map(|change| change.field.clone()).collect();
+            [first, rest @ ..] if rest.iter().all(|change| change == first) => {
+                format!("{name} · {}", first.said())
+            }
+            many if fields_of(many).len() <= 3 => {
+                let fields = fields_of(many);
                 format!("{name} · {}", words::join_and(&fields))
             }
             many => format!("{name} · {} values", many.len()),
@@ -162,6 +165,17 @@ fn fields_told(
     } else {
         format!("{what} changed")
     })
+}
+
+/// The fields `changes` are of, each once.
+fn fields_of(changes: &[FieldChange]) -> Vec<String> {
+    let mut fields: Vec<String> = Vec::new();
+    for change in changes {
+        if !fields.contains(&change.field) {
+            fields.push(change.field.clone());
+        }
+    }
+    fields
 }
 
 /// A field of a thing that changed: its name in words, and the values it went from and to where
@@ -203,7 +217,7 @@ fn differences(
                 }
             }
         }
-        (Value::Array(was), Value::Array(now)) if was.len() == now.len() => {
+        (Value::Array(was), Value::Array(now)) if was.len() == now.len() && !as_one(was, now) => {
             for (was, now) in was.iter().zip(now) {
                 differences(after, (was, now), field, found);
             }
@@ -214,6 +228,13 @@ fn differences(
             new: shown(after, now),
         }),
     }
+}
+
+/// Whether two lists of numbers differ in more than one, and so as one value: a colour, a spot.
+fn as_one(was: &[Value], now: &[Value]) -> bool {
+    let numbers = |list: &[Value]| list.iter().all(Value::is_number);
+    let unlike = was.iter().zip(now).filter(|(was, now)| was != now).count();
+    numbers(was) && numbers(now) && unlike > 1
 }
 
 /// `value` as a line shows it, none for one a line has no room for.

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use engine::core::content::{FolderReader, LoadPurpose, LoadReport, load, load_making, version};
+use engine::core::content::{
+    Content, FolderReader, LoadPurpose, LoadReport, load, load_making, version,
+};
 use engine::core::script::ScriptDef;
 use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
@@ -166,6 +168,20 @@ fn a_game_that_lacks_a_value_is_not_played() {
     }
 }
 
+/// `game` as whoever makes it works on it, loaded after it was `earlier`.
+fn made(game: &Game, earlier: Option<Content>) -> Content {
+    load_making(
+        game.registry(),
+        Arc::new(game.folder()),
+        version::build(),
+        "the game did not load",
+        LoadPurpose::Check,
+        earlier,
+        |_| None,
+    )
+    .unwrap_or_else(|report| panic!("{report}"))
+}
+
 /// Whoever makes a game works on it while a line of a list still lacks its value: the thing is
 /// read without the line, so what names the thing is read as it stands, and what is lacking is
 /// told all the same. So it is too once the game has loaded with the line whole, and what the
@@ -197,18 +213,6 @@ fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_m
                     { "type": "hand_over", "text": "Done." },
                 ] }),
             )
-    };
-    let made = |game: &Game, earlier| {
-        load_making(
-            game.registry(),
-            Arc::new(game.folder()),
-            version::build(),
-            "the game did not load",
-            LoadPurpose::Check,
-            earlier,
-            |_| None,
-        )
-        .unwrap_or_else(|report| panic!("{report}"))
     };
     let whole = made(&hunted(Some(json!(path("npc", "bear")))), None);
     assert!(whole.gaps().is_empty());
@@ -423,6 +427,15 @@ fn an_npc_speaks_once_it_has_letters_and_needs_a_clip_for_each() {
     let short = wolf(voiced)
         .remove(&format!("{}/q.wav", testkit::letters("low")))
         .remove(&format!("{}/x.wav", testkit::letters("low")));
+    let making = made(&short, None);
+    let wolf_made = making.by_path::<NpcDef>(&path("npc", "wolf"));
+    let wolf_made = wolf_made.expect("the wolf").get(&making);
+    assert!(
+        wolf_made.voice().is_some(),
+        "it keeps its voice while the clips are gathered"
+    );
+    let gaps: Vec<&str> = making.gaps().iter().map(|gap| gap.at.pointer()).collect();
+    assert_eq!(gaps, ["/voice/letters"]);
     let told = told(&refused(short));
     assert!(
         told.iter().any(|(file, at, problem)| {

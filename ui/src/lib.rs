@@ -4,6 +4,7 @@ pub use egui_snarl;
 
 pub mod card;
 pub mod chip;
+pub mod colour;
 pub mod controls;
 pub mod day_strip;
 pub mod dialog;

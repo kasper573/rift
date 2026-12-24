@@ -124,6 +124,8 @@ pub fn listen(
 
 /// A line to speak aloud, and the voice it is spoken in.
 pub struct SpokenLine {
+    /// Whose voice it is, by its path.
+    pub speaker: String,
     pub voice: Voice,
     pub text: String,
 }
@@ -169,7 +171,14 @@ pub struct SoundViews {
     pub line: String,
     /// The voice the creature in front was last seen with, and whose it is.
     pub(super) voice_of: Option<(String, Voice)>,
-    babbler: Option<Entity>,
+    babbler: Option<Babbler>,
+}
+
+/// The line being spoken.
+struct Babbler {
+    entity: Entity,
+    speaker: String,
+    since: Seconds,
 }
 
 impl SoundViews {
@@ -185,12 +194,17 @@ impl SoundViews {
         self.playing.iter().any(|sound| sound.path == path)
     }
 
-    /// Every sound the editor plays and how long ago it began, the first begun first.
+    /// Every sound the editor plays, a line being spoken by whose voice it is, and how long ago
+    /// each began, the first begun first.
     pub(crate) fn told(&self) -> Vec<(String, Seconds)> {
-        let playing = self.playing.iter();
-        playing
-            .map(|sound| (sound.path.clone(), self.now - sound.since))
-            .collect()
+        let playing = self.playing.iter().map(|sound| (&sound.path, sound.since));
+        let spoken = self.babbler.iter().map(|line| (&line.speaker, line.since));
+        let mut told: Vec<(String, Seconds)> = playing
+            .chain(spoken)
+            .map(|(path, since)| (path.clone(), self.now - since))
+            .collect();
+        told.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0));
+        told
     }
 }
 
@@ -295,13 +309,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     if std::mem::take(&mut views.stop_speaking)
         && let Some(previous) = views.babbler.take()
     {
-        world.despawn(previous);
+        world.despawn(previous.entity);
     }
     if let Some(line) = views.speak.take() {
         if let Some(previous) = views.babbler.take() {
-            world.despawn(previous);
+            world.despawn(previous.entity);
         }
-        let speaker = world
+        let entity = world
             .spawn((
                 Typewriter::default(),
                 StyledLine::plain_text(line.text),
@@ -312,9 +326,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 },
             ))
             .id();
-        views.babbler = Some(speaker);
+        views.babbler = Some(Babbler {
+            entity,
+            speaker: line.speaker,
+            since: now,
+        });
     }
-    if let Some(speaker) = views.babbler
+    if let Some(speaker) = views.babbler.as_ref().map(|line| line.entity)
         && world
             .get::<Typewriter>(speaker)
             .is_none_or(Typewriter::is_finished)

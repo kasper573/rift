@@ -126,6 +126,7 @@ impl Holds {
     pub(super) fn of(schema: &Schema) -> Holds {
         match () {
             () if is_type(schema, "array") => Holds::List,
+            () if SchemaMark::AssetFolder.is_on(schema.as_value()) => Holds::List,
             () if map_values(schema).is_some() => Holds::Map,
             () => Holds::One,
         }
@@ -441,9 +442,9 @@ pub struct Sources {
     stated: BTreeMap<String, Layer>,
     /// Every value taken away, by the layer that takes it.
     taken: BTreeMap<String, Layer>,
-    /// The optional groups the default file holds values for that no thing asked for: switched
-    /// off, for want of a value only the thing can state.
-    waiting: Vec<String>,
+    /// What the default file holds of each optional group that no thing asked for: switched off, for
+    /// want of a value only the thing can state.
+    waiting: BTreeMap<String, Map<String, Value>>,
 }
 
 impl Sources {
@@ -475,11 +476,6 @@ impl Sources {
     /// The layer that takes the value at `pointer` away, where one does.
     pub fn taken_off(&self, pointer: &str) -> Option<Layer> {
         self.taken.get(pointer).copied()
-    }
-
-    /// The optional groups switched off, though the default file holds values for them.
-    pub fn waiting(&self) -> &[String] {
-        &self.waiting
     }
 }
 
@@ -542,7 +538,7 @@ impl Lays {
             let asked = inner.iter().any(|(layer, _)| *layer != Layer::Default);
             let value = group.lay_group(&inner, &at, (layer, over), from);
             if !asked && field.may_go() && group.lacks_essential(&value) {
-                from.waiting.push(at);
+                from.waiting.insert(at, value);
             } else {
                 laid.insert(key.clone(), Value::Object(value));
             }
@@ -595,28 +591,59 @@ impl Lays {
     pub fn own_after(
         &self,
         own: &Map<String, Value>,
-        lower: &Map<String, Value>,
+        lower: &Laid,
         before: Option<&Map<String, Value>>,
         after: &Map<String, Value>,
     ) -> Map<String, Value> {
+        let waiting = &lower.from.waiting;
+        self.own_within((own, &lower.value), before, after, ("", waiting))
+    }
+
+    /// [`Lays::own_after`] of the group at `pointer`, `waiting` what the default file holds of each
+    /// group that is switched off until a thing asks for it.
+    fn own_within(
+        &self,
+        (own, lower): (&Map<String, Value>, &Map<String, Value>),
+        before: Option<&Map<String, Value>>,
+        after: &Map<String, Value>,
+        (pointer, waiting): (&str, &BTreeMap<String, Map<String, Value>>),
+    ) -> Map<String, Value> {
         let mut result = Map::new();
         for key in self.ordered(after, own, lower) {
+            let at = under(pointer, key);
             let field = self.field(key);
             let (stated, below) = (own.get(key), lower.get(key));
             let was = before.and_then(|before| before.get(key));
             let group = field.and_then(|field| field.group.as_ref());
             match (after.get(key), stated) {
+                (Some(Value::Object(after)), None | Some(Value::Object(_)))
+                    if let Some(group) = group
+                        && below.is_none()
+                        && let Some(waited) = waiting.get(&at) =>
+                {
+                    let nothing = Map::new();
+                    let inner = group.own_within(
+                        (
+                            stated.and_then(Value::as_object).unwrap_or(&nothing),
+                            waited,
+                        ),
+                        Some(was.and_then(Value::as_object).unwrap_or(waited)),
+                        after,
+                        (&at, waiting),
+                    );
+                    result.insert(key.clone(), Value::Object(inner));
+                }
                 (Some(Value::Object(after)), _)
                     if let Some(group) = group
                         && let Some(Value::Object(below)) = below
                         && !stated.is_some_and(|stated| !stated.is_object()) =>
                 {
                     let nothing = Map::new();
-                    let inner = group.own_after(
-                        stated.and_then(Value::as_object).unwrap_or(&nothing),
-                        below,
+                    let inner = group.own_within(
+                        (stated.and_then(Value::as_object).unwrap_or(&nothing), below),
                         before.map(|_| was.and_then(Value::as_object).unwrap_or(&nothing)),
                         after,
+                        (&at, waiting),
                     );
                     if stated.is_some() || !inner.is_empty() {
                         result.insert(key.clone(), Value::Object(inner));

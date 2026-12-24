@@ -57,12 +57,14 @@ use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
 use crate::schema;
 use crate::shown;
-use crate::tabs::shown_path;
+use crate::tabs::{EditorPage, shown_path};
 use crate::views::EditorViews;
 use crate::views::body::page;
 use crate::views::sound;
 use crate::views::vfx::page::EFFECT_FIELDS;
-use crate::views::{character, class, item, recipe_book, shop, skill, spreadsheet, status, vfx};
+use crate::views::{
+    character, class, item, letters, recipe_book, shop, skill, spreadsheet, status, vfx,
+};
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
 const FIELDS: f32 = 680.0;
@@ -729,6 +731,13 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 editor.warn(error);
             }
         }
+        FormAction::NewLetters { path, name } => {
+            let pointer = forms::plain_pointer(&path);
+            if let Err(error) = letters::make(editor, key, &pointer, &name) {
+                editor.warn(error);
+            }
+        }
+        FormAction::OpenLetters(folder) => editor.open_page(EditorPage::Letters { folder }),
         FormAction::TakeFile { kind, path } => {
             take_file(
                 editor,
@@ -760,6 +769,11 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         }
         FormAction::RenameValue { from, to } => {
             if let Err(error) = vfx::rename_value(editor, key, &from, &to) {
+                editor.warn(error);
+            }
+        }
+        FormAction::RemoveValue(name) => {
+            if let Err(error) = vfx::remove_value(editor, key, &name) {
                 editor.warn(error);
             }
         }

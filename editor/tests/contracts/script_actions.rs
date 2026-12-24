@@ -548,7 +548,7 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
             "mend",
             "npc",
             json!({
-                "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "heal" },
+                "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "marks": ["news"], "next": "heal" },
                 "heal": { "type": "heal", "by": "full" },
             }),
         )
@@ -619,6 +619,31 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
         };
         let heal = effect.downcast_ref::<Heal>().expect("heal is a heal");
         assert!(matches!(heal.by, HealBy::Amount(_)));
+    }
+    {
+        let at = ScriptRow::new(path("script", "mend"));
+        let selection = RowSelection::parts("script", &at.key, vec!["node:start".to_owned()]);
+        let mut frames = Frames::new(SCREEN);
+        let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                let doc = ScriptDoc::load(editor, &at).expect("the script");
+                script::inspect::show(editor, ui, &doc, &selection);
+            })
+        };
+        for (pressed, marks) in [
+            ("Mark", ["news", "quest_ready"]),
+            ("Quest ready", ["news", "quest_ready"]),
+            ("Talking", ["news", "talking"]),
+        ] {
+            inspect(&mut editor, Vec::new());
+            let pressed = inspect(&mut editor, Vec::new()).at(pressed);
+            for events in click(pressed) {
+                inspect(&mut editor, events);
+            }
+            let script = support::files(&mut editor).json_owned(&at.key);
+            let script = script.expect("the script");
+            assert_eq!(script["nodes"]["start"]["marks"], json!(marks));
+        }
     }
     {
         let at = ScriptRow::new(path("script", "watch"));

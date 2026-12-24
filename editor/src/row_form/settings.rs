@@ -374,12 +374,17 @@ fn name_roles(settings: &mut Value) {
 }
 
 fn write(editor: &mut Editor, label: String, before: &Value, value: &Value) {
-    let mut edit = ContentEdit::new(label);
+    let mut edit = ContentEdit::new(label.clone());
     let Some(project) = editor.project.as_ref() else {
         return;
     };
     edit.write_laid(project, SETTINGS_FILE, value);
-    for (file, bytes) in std::mem::take(&mut editor.form.brings) {
+    let brings = std::mem::take(&mut editor.form.brings);
+    // A file brought again is the last change made otherwise, not another change.
+    if brings.iter().any(|(file, _)| project.files.contains(file)) {
+        edit = edit.amending(&label);
+    }
+    for (file, bytes) in brings {
         edit.write(file, bytes);
     }
     let mut said = Vec::new();

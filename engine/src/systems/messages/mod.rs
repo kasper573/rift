@@ -365,10 +365,10 @@ impl DeclaredMessage {
     }
 
     /// What `phrase` says in the place of this one with its arguments made up: 2 for a number, and
-    /// the argument's own name for words.
-    pub fn sample(&self, phrase: &Phrase) -> LineText {
+    /// for words what `named` gives for the argument's name, or that name itself.
+    pub fn sample(&self, phrase: &Phrase, named: impl Fn(&str) -> Option<String>) -> LineText {
         let made_up = self.takes.iter().map(|&(name, holds)| {
-            let words = name.replace('_', " ");
+            let words = named(name).unwrap_or_else(|| name.replace('_', " "));
             let value = match holds {
                 ArgumentHolds::Number => Number::from(2_u32).into(),
                 ArgumentHolds::Text => Text::from(words).into(),

@@ -465,6 +465,24 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
         held_as_the_game_writes_it(&mut editor, &format!("{key} {stated} typed"));
     }
 
+    let mut page = Page::at(&mut editor, "npc", vec![wolf.clone()]);
+    let turns = |page: &Page, editor: &mut Editor| {
+        let stats = page.file(editor)["stats"].clone();
+        let stats = stats.as_object().expect("its numbers").clone();
+        stats.keys().cloned().collect::<Vec<_>>()
+    };
+    let before = turns(&page, &mut editor);
+    page.click_on(&mut editor, "Add");
+    page.type_text(&mut editor, "voice");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert!(page.file(&mut editor)["voice"].is_object());
+    assert_eq!(
+        turns(&page, &mut editor),
+        before,
+        "one that lacks its letters is still written as it was"
+    );
+    editor.undo();
+
     let mut page = Page::at(&mut editor, "npc", vec![cub.clone()]);
     page.mark(&mut editor, "/leash");
     held_as_the_game_writes_it(&mut editor, "a value given back");

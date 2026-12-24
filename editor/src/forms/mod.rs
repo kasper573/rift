@@ -573,6 +573,14 @@ pub enum FormAction {
         path: String,
         name: String,
     },
+    /// Makes an empty set of letters, called `name` where one was typed, names it at `path` and
+    /// opens its page.
+    NewLetters {
+        path: String,
+        name: String,
+    },
+    /// Opens the page of the set of letters in this folder.
+    OpenLetters(String),
     /// Brings a file of `kind` from outside into the game and names it at `path`.
     TakeFile {
         kind: AssetKind,
@@ -609,6 +617,8 @@ pub enum FormAction {
         from: String,
         to: String,
     },
+    /// Takes off a value the effect lets others set: what took it keeps what it is as its own.
+    RemoveValue(String),
     /// Has the default file the form is of state at `pointer` what the starter's states there.
     TakeStarters {
         pointer: String,
@@ -728,6 +738,8 @@ pub(crate) struct AbsentPart {
     /// Why it can't be given now.
     barred: Option<String>,
     fresh: Value,
+    /// Every word it may be, where it is one of a few.
+    others: Vec<Value>,
     /// Whether it is there and empty until it is given its first entry.
     begins_empty: bool,
     /// What else the thing is given with it.
@@ -738,6 +750,28 @@ pub(crate) struct AbsentPart {
 }
 
 impl AbsentPart {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What it may begin as, the likeliest first.
+    pub(crate) fn starts(&self) -> Vec<Value> {
+        let others = self.others.iter().filter(|other| **other != self.fresh);
+        std::iter::once(&self.fresh)
+            .chain(others)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn begin_as(&mut self, start: Value) {
+        self.fresh = start;
+    }
+
+    /// Says why it can't be given now.
+    pub(crate) fn bar(&mut self, why: String) {
+        self.barred = Some(why);
+    }
+
     /// What it is called, where it can be given now.
     pub(crate) fn offered(&self) -> Option<&str> {
         self.barred.is_none().then_some(self.title.as_str())
@@ -858,6 +892,7 @@ pub(crate) fn fields(
             about: about(cx.root, schema).map(str::to_owned),
             barred: None,
             fresh: offered.fresh.clone(),
+            others: Vec::new(),
             begins_empty: false,
             with: offered.with.clone(),
             asks: None,
@@ -994,6 +1029,10 @@ fn absent_part(
         about: about(cx.root, field.schema).map(str::to_owned),
         barred: terms.barred.get(field.name).cloned(),
         fresh,
+        others: schema::words_of(cx.root, held)
+            .into_iter()
+            .map(|(word, _)| Value::String(word))
+            .collect(),
         begins_empty: holding == Holding::Map,
         with: Vec::new(),
         path,
@@ -1128,12 +1167,14 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     let typed = typed.trim().to_lowercase();
     let near = |title: &str, about: &str| {
         let title = title.to_lowercase();
-        if title.starts_with(&typed) {
+        if title == typed {
             Some(0)
-        } else if title.contains(&typed) {
+        } else if title.starts_with(&typed) {
             Some(1)
+        } else if title.contains(&typed) {
+            Some(2)
         } else {
-            about.to_lowercase().contains(&typed).then_some(2)
+            about.to_lowercase().contains(&typed).then_some(3)
         }
     };
     let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));

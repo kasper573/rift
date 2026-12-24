@@ -473,6 +473,9 @@ pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
         EditorPage::Script(owner) => moved(&owner.key)
             .map(|to| EditorPage::Script(crate::views::script::ScriptRow::new(&to))),
         EditorPage::Asset { path } => moved(path).map(|path| EditorPage::Asset { path }),
+        EditorPage::Letters { folder } => {
+            moved(folder).map(|folder| EditorPage::Letters { folder })
+        }
         EditorPage::Rows { table, keys } => {
             keys.iter()
                 .any(|key| moved(key).is_some())
@@ -495,6 +498,7 @@ pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
         }
     }
     editor.views.area.moved(&moved);
+    editor.views.letters.follow(moved);
 }
 
 /// The last segment of `path`: the name of its file or folder.

@@ -75,12 +75,10 @@ pub fn begin_new(editor: &mut Editor, table: &str) {
     });
 }
 
-/// Puts the name of the thing at `path` up for typing on its page, which opens for it.
+/// Puts the name of the thing at `path` up for typing on its page, which opens for a content file.
 pub fn begin(editor: &mut Editor, path: &str) {
-    let Some(table) = table_of(path) else {
-        return;
-    };
-    let takes_name = registry().name_field(table).is_some();
+    let table = table_of(path);
+    let takes_name = table.is_some_and(|table| registry().name_field(table).is_some());
     if let Some(reason) = fixed_place(path).filter(|_| !takes_name) {
         {
             let named = editor.name_of(path);
@@ -90,7 +88,10 @@ pub fn begin(editor: &mut Editor, path: &str) {
     }
     let shown = page_in_front(editor).and_then(|page| page.file());
     if shown.as_deref() != Some(path) {
-        editor.open_row(table, path);
+        match table {
+            Some(table) => editor.open_row(table, path),
+            None => return,
+        }
     }
     let name = editor.name_of(path);
     editor.naming = Some(Naming::of(
