@@ -718,5 +718,5 @@ pub(super) fn picked() -> Option<Result<HeightPicture, HeightNote>> {
 }
 
 pub(super) fn metres(value: f64) -> String {
-    format!("{}", (value * 10.0).round() / 10.0)
+    ui::words::with_minus((value * 10.0).round() / 10.0)
 }

@@ -114,6 +114,7 @@ fn a_number_field_takes_what_is_typed_only_once_it_reads_and_is_confirmed() {
         case(&[1.0], "7.5", None, Key::Enter, &[7.5], true),
         case(&[1.0], "99", Some(0.0..=10.0), Key::Enter, &[10.0], true),
         case(&[1.0], "-3", Some(0.0..=10.0), Key::Enter, &[0.0], true),
+        case(&[1.0], "−3", None, Key::Enter, &[-3.0], true),
         case(&[1.0], "seven", None, Key::Enter, &[1.0], false),
         case(&[1.0], "7", None, Key::Escape, &[1.0], false),
         case(&[1.0, 2.0], "3, 4", None, Key::Enter, &[3.0, 4.0], true),

@@ -622,7 +622,7 @@ fn at_each_step(
 }
 
 pub fn metres(value: f64) -> String {
-    ((value * 1000.0).round() / 1000.0).to_string()
+    words::with_minus((value * 1000.0).round() / 1000.0)
 }
 
 /// A yes or no, showing the `usual` answer faintly while it has none of its own.

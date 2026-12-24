@@ -6,7 +6,7 @@ use egui::{Id, KeyboardShortcut, Response, TextEdit, Ui};
 
 use crate::draft::{Typed, clear_draft, draft_of, set_draft, typed};
 use crate::keys::KeyCap;
-use crate::{controls, keys, menu, theme};
+use crate::{controls, keys, menu, theme, words};
 
 /// The text field: a line, or `rows` of them, typed in the input box.
 pub struct InputField<'t> {
@@ -239,7 +239,7 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
         let id = ui.next_auto_id().with("number");
         let current = values
             .iter()
-            .map(|value| value.to_string())
+            .map(words::with_minus)
             .collect::<Vec<_>>()
             .join(", ");
         let width = width.map(|width| {
@@ -264,12 +264,7 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
         };
         let Some(typed) = draft
             .split(',')
-            .map(|part| {
-                part.trim()
-                    .parse::<N>()
-                    .ok()
-                    .and_then(|n| nearest(n, &range))
-            })
+            .map(|part| words::read_number(part).and_then(|n| nearest(n, &range)))
             .collect::<Option<Vec<N>>>()
             .filter(|typed| typed.len() == K)
         else {
@@ -333,7 +328,7 @@ impl<N: Copy + PartialOrd + Display + FromStr> OptionalNumberField<'_, N> {
             width,
         } = self;
         let id = ui.next_auto_id().with("optional number");
-        let current = value.map_or_else(String::new, |value| value.to_string());
+        let current = value.map_or_else(String::new, words::with_minus);
         let mut draft = draft_of(ui, id).unwrap_or(current);
         let mut field = InputField::new(&mut draft);
         field.unit = unit;
@@ -349,7 +344,7 @@ impl<N: Copy + PartialOrd + Display + FromStr> OptionalNumberField<'_, N> {
         }
         let typed = match draft.trim() {
             "" => None,
-            typed => match typed.parse().ok().and_then(|n| nearest(n, &range)) {
+            typed => match words::read_number(typed).and_then(|n| nearest(n, &range)) {
                 Some(typed) => Some(typed),
                 None => return false,
             },

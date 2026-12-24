@@ -1,6 +1,7 @@
 //! How numbers and lists read in a line of text.
 
 use std::fmt::Display;
+use std::str::FromStr;
 
 pub fn plural<N: PartialEq + From<u8>>(count: N) -> &'static str {
     if count == N::from(1) { "" } else { "s" }
@@ -38,6 +39,17 @@ pub fn several(noun: &str) -> String {
 /// as a number first.
 pub fn figure<N: Display + Into<f64>>(number: N) -> String {
     number.to_string()
+}
+
+/// `number` as a line of text shows it: one below nothing after a true minus sign, where a file
+/// writes a hyphen.
+pub fn with_minus(number: impl Display) -> String {
+    number.to_string().replace('-', "−")
+}
+
+/// The number `typed` means, its minus a hyphen or a true minus sign.
+pub fn read_number<N: FromStr>(typed: &str) -> Option<N> {
+    typed.trim().replace('−', "-").parse().ok()
 }
 
 /// `count` as a word of a sentence: *five*, and numerals past ten.

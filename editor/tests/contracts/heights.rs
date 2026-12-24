@@ -253,6 +253,14 @@ fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
             "{drawn:?}"
         );
     }
+    let rail = |editor: &mut Editor, window: &mut Window| {
+        window.click(editor, "Look & sound");
+        editor.lists.shows_scene()
+    };
+    assert!(
+        rail(&mut editor, &mut window),
+        "the rail waits for the import"
+    );
     let shows_walk = |editor: &Editor| {
         let view = editor.views.area.view(&view_key(&area()));
         view.show.contains(&ShowTick::Walk)

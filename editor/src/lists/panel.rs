@@ -74,12 +74,25 @@ pub(crate) fn close_over_page(editor: &mut Editor) {
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui) {
+    if holds_still(editor) {
+        ui.disable();
+    }
     if editor.lists.shows_scene()
         && let Some(EditorPage::Area { key } | EditorPage::Group { key }) = page_in_front(editor)
     {
         scene(editor, ui, &key);
     } else {
         list(editor, ui);
+    }
+}
+
+/// Whether the lists wait for what the page in front is in the middle of.
+fn holds_still(editor: &Editor) -> bool {
+    match page_in_front(editor) {
+        Some(EditorPage::Area { key } | EditorPage::Group { key }) => {
+            area::height_import::holds(editor, &area::view_key(&key))
+        }
+        _ => false,
     }
 }
 
@@ -636,6 +649,9 @@ fn keys(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
 
 /// Draws the rail of the sections, a press on each opening its lists.
 pub(crate) fn rail(editor: &mut Editor, ui: &mut Ui) -> Vec<ShownSection> {
+    if holds_still(editor) {
+        ui.disable();
+    }
     let lit = is_shown(editor, ui.ctx()).then(|| editor.lists.section());
     let entries: Vec<ui::rail::RailEntry> = EditorSection::VARIANTS
         .iter()

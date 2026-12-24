@@ -97,11 +97,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 /// The scene list of an area or a saved group, in the shell's list panel.
 pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     editor.views.area.ensure_view(bundle);
-    let view_key = view_key(bundle);
-    if height_import::holds(editor, &view_key) {
-        ui.disable();
-    }
-    panel::show(editor, ui, &view_key);
+    panel::show(editor, ui, &view_key(bundle));
 }
 
 /// Whether the area or the saved group of the view may yet show as it stands: it is being read, or

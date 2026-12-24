@@ -142,7 +142,7 @@ pub fn begin(
 }
 
 /// Whether an import holds the stage of the view.
-pub(super) fn holds(editor: &Editor, view_key: &str) -> bool {
+pub(crate) fn holds(editor: &Editor, view_key: &str) -> bool {
     let views = &editor.views.area.views;
     (views.get(view_key))
         .and_then(|view| view.height_import.as_ref())
