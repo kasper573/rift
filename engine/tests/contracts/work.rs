@@ -1,6 +1,12 @@
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
+use bevy::app::AppExit;
 use bevy::prelude::*;
+use bevy::tasks::AsyncComputeTaskPool;
+use engine::core::jobs;
 use engine::core::work::{ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
 
 static READING: WorkKind = WorkKind::new("Reading", WorkStep::Loading);
@@ -45,4 +51,41 @@ fn work_is_told_as_under_way_while_it_lasts() {
     app.update();
     assert!(told(&app).is_empty());
     assert!(app.world().resource::<WorkUnderWay>().foremost().is_none());
+}
+
+/// A program ends only once the work off the frame it began is done, though the app that asked for
+/// it is gone by then: what such work holds of the machine, as the graphics driver, goes with the
+/// program.
+#[test]
+fn a_program_ends_once_the_work_it_began_is_done_though_its_app_is_gone() {
+    /// Goes with the app, which the work begun hears of.
+    #[derive(Resource)]
+    struct Asking(#[expect(dead_code, reason = "heard as it is dropped")] Mutex<mpsc::Sender<()>>);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = done.clone();
+    let mut app = App::new();
+    app.add_plugins(TaskPoolPlugin::default());
+    app.set_runner(move |mut app| {
+        let (asking, asked) = mpsc::channel::<()>();
+        let (begin, begun) = mpsc::channel::<()>();
+        app.insert_resource(Asking(Mutex::new(asking)));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "bevy hands out the making of a pipeline so, uncounted"
+        )]
+        let making = AsyncComputeTaskPool::get().spawn(async move {
+            let _ = begin.send(());
+            let _ = asked.recv();
+            thread::sleep(Duration::from_millis(100));
+            ended.store(true, Ordering::Release);
+        });
+        begun.recv().expect("the work begins");
+        drop(making);
+        drop(app);
+        AppExit::Success
+    });
+
+    assert_eq!(jobs::run(&mut app), AppExit::Success);
+    assert!(done.load(Ordering::Acquire), "its work went on after it");
 }

@@ -146,14 +146,22 @@ impl FieldRow<'_> {
     }
 
     fn label(&self, ui: &mut Ui, width: f32) {
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
+        let words = egui::WidgetText::from(theme::muted(self.label).color(ink::INK)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width,
+            egui::TextStyle::Body,
+        );
+        let line = words.rows.first().map_or(0.0, |row| row.height());
+        let over = (CONTROL_HEIGHT - line).max(0.0);
+        let size = Vec2::new(width, words.size().y + over);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let mut within = ui.new_child(
             UiBuilder::new()
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        within.add(Label::new(theme::muted(self.label).color(ink::INK)).truncate());
+        within.add(Label::new(words));
         if self.room == FieldRoom::Narrow
             && let Some(about) = self.about
         {

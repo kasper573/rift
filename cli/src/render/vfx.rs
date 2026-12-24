@@ -28,7 +28,7 @@ use engine::core::content::{Content, LoadPurpose};
 use engine::core::geometry::{PlacedShape, Shape, facing_from};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, Relief};
 use engine::core::gui::{self, Band, GuiPlugin};
-use engine::core::jobs::Handoff;
+use engine::core::jobs::{self, Handoff};
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
 use engine::core::render::RenderOrigin;
@@ -121,8 +121,8 @@ pub fn run(folder: &Path, sheet: &Path, out: &Path, names: &[String]) {
         })
         .add_systems(Startup, set_stage)
         .add_systems(Update, step)
-        .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
-        .run();
+        .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage));
+    jobs::run(&mut app);
     for path in unshown {
         println!("no tile shows {path}");
     }

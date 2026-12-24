@@ -1,6 +1,7 @@
 use bevy::app::AppExit;
 use std::sync::Arc;
 
+use engine::core::jobs;
 use engine::core::os::{Http, Profile, SignIn, StartParams, exit_when_stdin_closes};
 use engine::core::timeline;
 use engine::core::update;
@@ -44,5 +45,5 @@ fn main() -> AppExit {
     if config.exit_on_stdin_eof {
         exit_when_stdin_closes(&mut app);
     }
-    app.run()
+    jobs::run(&mut app)
 }

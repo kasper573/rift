@@ -31,7 +31,7 @@ use bevy::time::TimeUpdateStrategy;
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::ground::Heightfield;
-use engine::core::jobs::Handoff;
+use engine::core::jobs::{self, Handoff};
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
 use engine::core::render::camera::{self, Zoom};
@@ -513,8 +513,8 @@ pub fn area(folder: &Path, shot: &Path, out: &Path, profile: Option<&Path>) {
                 frame: 0,
             });
         })
-        .add_systems(Update, step)
-        .run();
+        .add_systems(Update, step);
+    jobs::run(&mut app);
 }
 
 /// Draws `shot` twice, each in a process of its own, and tells how far the two pictures differ:

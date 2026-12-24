@@ -120,8 +120,8 @@ fn main() -> AppExit {
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })
-    .add_plugins(jobs::FramesOnOneThread)
-    .run()
+    .add_plugins(jobs::FramesOnOneThread);
+    jobs::run(&mut app)
 }
 
 /// How many workers at most run the parallel passes within a frame's systems. The editor's frame

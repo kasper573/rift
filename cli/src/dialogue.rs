@@ -15,6 +15,7 @@ use bevy_egui::{EguiPrimaryContextPass, PrimaryEguiContext};
 use engine::core::assets::loader::PngLoader;
 use engine::core::content::{Content, LoadPurpose};
 use engine::core::gui::{self, Band, GuiPlugin};
+use engine::core::jobs;
 use engine::core::text::{LineText, SpanText, TextFx, TextInk, TextMotion, TextVoice};
 use engine::systems::GameSettings;
 use engine::systems::dialogue::sheet::{self, DialogueSheet, SheetChoice, SheetToCome};
@@ -70,8 +71,8 @@ pub fn run(folder: &Path, out: &Path, over: &[PathBuf]) {
         })
         .add_systems(Startup, aim)
         .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
-        .add_systems(Update, step)
-        .run();
+        .add_systems(Update, step);
+    jobs::run(&mut app);
 }
 
 /// How large the dialogue is drawn: a screen many play on.

@@ -4,10 +4,12 @@
 //!
 //! The work itself is handed out through [`Work`](work::Work), which counts it.
 
-use bevy::app::{TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
+use std::sync::Barrier;
+
+use bevy::app::{AppExit, TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
 use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
 use bevy::prelude::*;
-use bevy::tasks::{Task, block_on};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 
 use crate::core::{par, work};
 
@@ -32,6 +34,34 @@ pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
         },
         ..shares
     }
+}
+
+/// Runs `app` to its end, and gives how it ended only once the last thread of bevy's pool for work
+/// off the frame is done with what it began. The end of a program takes the graphics driver down
+/// from under every thread still in it, and a pipeline whose making was begun is made to its end in
+/// the driver though the app that asked for it is gone.
+pub fn run(app: &mut App) -> AppExit {
+    let exit = app.run();
+    finish_begun();
+    exit
+}
+
+/// Waits for every thread of the pool to be free of what it had in hand: each comes to the barrier
+/// with nothing else begun, and none goes on before all of them are there.
+fn finish_begun() {
+    let Some(pool) = AsyncComputeTaskPool::try_get() else {
+        return;
+    };
+    let threads = pool.thread_num();
+    let all_free = Barrier::new(threads);
+    // Not helped by this thread, which would stand at the barrier in the place of one still busy.
+    pool.scope_with_executor(false, None, |scope| {
+        for _ in 0..threads {
+            scope.spawn(async {
+                all_free.wait();
+            });
+        }
+    });
 }
 
 /// Runs every schedule of a program that draws a view, in its main world and its render world,

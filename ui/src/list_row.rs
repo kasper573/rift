@@ -68,6 +68,9 @@ impl ListRow<'_> {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.ordered {
                         let grip = controls::drag_handle(ui, self.list, self.index);
+                        if grip.clicked() {
+                            focus(ui, self.list, self.index);
+                        }
                         marks.grip = Some(grip.rect);
                     }
                     let ends = if self.copies { 2.0 } else { 1.0 } * MARK + 6.0;
