@@ -54,7 +54,7 @@ use super::arena::{
     InstanceArenas, InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, BodySpan, Clearing, FollowedBody, FramedWhole};
-use super::impostor::{self, AtlasKey, ImpostorAtlas};
+use super::impostor::{self, AtlasKey, ImpostorAtlas, ImpostorKeys};
 use super::kept::{self, KeptBindGroup};
 use crate::core::math::Pos;
 use crate::core::render::camera::ShownStoreys;
@@ -508,7 +508,7 @@ pub struct DrawTable {
     pub proxies: Range<u32>,
     /// The atlas each prop is drawn from afar by, by its place among `props`: none for a prop
     /// drawn by nothing or as its mesh alone.
-    pub atlases: Vec<Option<AtlasKey>>,
+    pub atlases: Vec<Option<ImpostorKeys>>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -597,7 +597,7 @@ pub struct DrawnProp<'a> {
     /// How translucent its materials are at most.
     pub translucency: f32,
     /// The atlas it is drawn from afar by, if it has one.
-    pub impostor: Option<AtlasKey>,
+    pub impostor: Option<ImpostorKeys>,
     /// How far its instances vary in colour.
     pub variety: ColorVariety,
 }
@@ -813,7 +813,7 @@ pub struct GpuDrawTable {
     levels: StorageBuffer<Vec<LevelDraw>>,
     /// Each prop's layer of the impostor atlas, one more than it is, 0 for none, and the
     /// residency's round it was written after.
-    impostors: StorageBuffer<Vec<u32>>,
+    impostors: StorageBuffer<Vec<UVec2>>,
     impostors_after: Option<u64>,
     /// The commands as each frame starts them, after the bytes the counts take.
     starts: Buffer,
@@ -832,7 +832,7 @@ impl GpuDrawTable {
         let mut props = StorageBuffer::from(table.props.clone());
         let mut parts = StorageBuffer::from(table.parts.clone());
         let mut levels = StorageBuffer::from(table.levels.clone());
-        let mut impostors = StorageBuffer::from(vec![0u32; table.props.len().max(1)]);
+        let mut impostors = StorageBuffer::from(vec![UVec2::ZERO; table.props.len().max(1)]);
         props.write_buffer(device, queue);
         parts.write_buffer(device, queue);
         levels.write_buffer(device, queue);
@@ -859,8 +859,8 @@ impl GpuDrawTable {
         &self.table
     }
 
-    /// Tells the kernel which props the impostor atlas holds a picture of, at which layer, as
-    /// `layer_of` says, once the atlas's `round` differs from the one told before.
+    /// Tells the kernel which props the impostor atlas holds a picture of, at which layer, and at
+    /// which what glows of them, as `layer_of` says, once the atlas's `round` differs from the one told before.
     pub fn place_impostors(
         &mut self,
         device: &RenderDevice,
@@ -871,14 +871,22 @@ impl GpuDrawTable {
         if self.impostors_after == Some(round) {
             return;
         }
-        let layers: Vec<u32> = self
+        let placed = |key: Option<AtlasKey>| key.and_then(&layer_of).map_or(0, |layer| layer + 1);
+        let layers: Vec<UVec2> = self
             .table
             .atlases
             .iter()
-            .map(|key| key.and_then(&layer_of).map_or(0, |layer| layer + 1))
+            .map(|keys| {
+                let whole = keys.map(|keys| keys.whole);
+                let glow = keys.and_then(|keys| keys.glow);
+                UVec2::new(placed(whole), placed(glow))
+            })
             .collect();
-        self.impostors
-            .set(if layers.is_empty() { vec![0] } else { layers });
+        self.impostors.set(if layers.is_empty() {
+            vec![UVec2::ZERO]
+        } else {
+            layers
+        });
         self.impostors.write_buffer(device, queue);
         self.impostors_after = Some(round);
     }

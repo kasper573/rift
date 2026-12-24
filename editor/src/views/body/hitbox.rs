@@ -9,7 +9,7 @@ use engine::core::units::Meters;
 use engine::systems::actor::body::{HITBOX_HEIGHTS, HITBOX_RADII};
 use ui::egui::{self, Pos2, Response, Stroke, Ui, Vec2};
 use ui::input::NumberField;
-use ui::{form, theme};
+use ui::{drag, form, theme};
 
 use super::super::area::camera::AreaCanvas;
 use super::super::stage;
@@ -115,20 +115,14 @@ pub fn overlay(
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
-    let hot = pointer.and_then(|pointer| {
-        if pointer.distance(radius_handle) <= REACH {
-            Some(Handle::Radius)
-        } else if pointer.distance(height_handle) <= REACH {
-            Some(Handle::Height)
-        } else {
-            None
-        }
-    });
-    let held = handles.drag.as_ref().map(|drag| drag.handle);
-    for (handle, place) in [
+    let stood = [
         (Handle::Radius, radius_handle),
         (Handle::Height, height_handle),
-    ] {
+    ];
+    let handle_at = |pointer: Pos2| drag::nearest(stood, pointer, REACH);
+    let hot = pointer.and_then(handle_at);
+    let held = handles.drag.as_ref().map(|drag| drag.handle);
+    for (handle, place) in stood {
         stage::handle(
             &painter,
             place,
@@ -137,10 +131,7 @@ pub fn overlay(
         );
     }
     let mut touched = Touched {
-        handles: vec![
-            (Handle::Radius, radius_handle),
-            (Handle::Height, height_handle),
-        ],
+        handles: stood.to_vec(),
         ..Touched::default()
     };
     if response.clicked()
@@ -151,8 +142,9 @@ pub fn overlay(
                 .iter()
                 .any(|[a, b]| distance_to_segment(pointer, *a, *b) <= REACH);
     }
+    let pressed = drag::pressed_on(response, handle_at);
     if response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(handle) = hot
+        && let Some(handle) = pressed
     {
         handles.drag = Some(Drag {
             handle,
@@ -172,13 +164,11 @@ pub fn overlay(
                 }
             }
             Handle::Height => {
-                let per_metre = canvas.to_screen(at).y - canvas.lifted(at, Meters(1.0)).y;
-                if per_metre.abs() > f32::EPSILON {
-                    let delta = -response.drag_delta().y / per_metre;
-                    drag.hitbox.height = Meters(within(
-                        &HITBOX_HEIGHTS,
-                        drag.hitbox.height.0 + f64::from(delta),
-                    ));
+                if let Some(height) = response
+                    .interact_pointer_pos()
+                    .and_then(|pointer| height_under(canvas, at, pointer))
+                {
+                    drag.hitbox.height = Meters(within(&HITBOX_HEIGHTS, height.0));
                 }
             }
         }
@@ -220,6 +210,17 @@ pub fn fields(ui: &mut Ui, hitbox: Capsule) -> Option<Capsule> {
          the radius and its top handle for the height.",
     );
     (edited != hitbox).then_some(edited)
+}
+
+/// How high over `at` the pointer points on the upright that stands there: none where the camera
+/// looks straight down it.
+fn height_under(canvas: &AreaCanvas, at: Pos<Meters>, pointer: Pos2) -> Option<Meters> {
+    let foot = canvas.world_point(at, canvas.ground().height_at(at));
+    let ray = canvas.ray(pointer);
+    let facing = canvas.transform().forward().with_y(0.0);
+    let along = facing.dot(*ray.direction);
+    let height = ray.get_point(facing.dot(foot - ray.origin) / along).y - foot.y;
+    (along > f32::EPSILON).then_some(Meters(f64::from(height)))
 }
 
 fn closed(mut ring: Vec<Pos2>) -> Vec<Pos2> {

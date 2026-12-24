@@ -27,6 +27,8 @@ import bevy_pbr::render::{pbr_fragment::pbr_input_from_standard_material, pbr_fu
 @if(IMPOSTOR_BAKE)
 import engine::core::render::world::gpu::impostor_bake::{BakeOutput, bake_clip, baked};
 @if(IMPOSTOR_BAKE)
+import engine::core::render::world::shade::glows;
+@if(IMPOSTOR_BAKE)
 import engine::core::render::world::wear::worn;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import engine::core::render::world::clearing::VEIL;
@@ -152,7 +154,7 @@ fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> BakeO
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     ), bevy_output(in));
-    return baked(base.rgb, pbr_input.N, in.position.z);
+    return baked(base.rgb, glows(bevy_output(in)), pbr_input.N, in.position.z);
 }
 
 @if(PREPASS_PIPELINE && PREPASS_FRAGMENT)

@@ -1,9 +1,16 @@
 use std::collections::BTreeMap;
 use std::iter;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
+use async_lock::{Mutex, MutexGuardArc};
 use bevy::animation::AnimationPlugin;
 use bevy::asset::AssetPlugin;
+use bevy::asset::io::file::FileAssetReader;
+use bevy::asset::io::{
+    AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, PathStream, Reader,
+};
 use bevy::gltf::GltfPlugin;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::prelude::*;
@@ -1266,7 +1273,7 @@ fn a_tail_that_follows_its_body_lies_as_the_clip_it_stands_in_coils_it() {
             gltf::sign(&testkit::skin_glb(&tree, &testkit::body_clips())).expect("a model"),
         );
     let folder = tempfile::tempdir().expect("a scratch folder");
-    let (mut app, content) = viewer(game, folder.path());
+    let (mut app, content, held_back) = viewer_holding_back("coil.glb", game, folder.path());
     spawn_hero(&mut app, &content, Action::Idle);
     app.world_mut()
         .run_system_cached(render::dress)
@@ -1280,7 +1287,13 @@ fn a_tail_that_follows_its_body_lies_as_the_clip_it_stands_in_coils_it() {
         let tip = app.world().get::<Transform>(tip).expect("a joint");
         tip.rotation.angle_between(coiled) < 0.01
     };
-    assert!(!step(&mut app), "the body stands before its clip is ready");
+    for _ in 0..3 {
+        assert!(
+            !step(&mut app),
+            "it stands uncoiled until its clip is there"
+        );
+    }
+    drop(held_back);
     testkit::until(&mut app, step);
     for _ in 0..10 {
         step(&mut app);
@@ -1535,10 +1548,76 @@ fn viewer_with(
     folder: &std::path::Path,
     more: impl FnOnce(&mut App),
 ) -> (App, engine::core::content::Content) {
-    game.write_to(folder);
-    let content = game.load();
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder);
+    viewer_on(app, game, folder, more)
+}
+
+/// As `viewer`, with `file` read only once the lock it gives is let go of.
+fn viewer_holding_back(
+    file: &'static str,
+    game: Game,
+    folder: &std::path::Path,
+) -> (App, engine::core::content::Content, MutexGuardArc<()>) {
+    let let_go = Arc::new(Mutex::new(()));
+    let held = let_go.try_lock_arc().expect("nobody holds it yet");
+    let mut app = App::new();
+    engine::core::assets::serve_folder(&mut app, folder);
+    let served = folder.to_owned();
+    let source = AssetSourceBuilder::new(move || {
+        Box::new(HeldBack {
+            folder: FileAssetReader::new(&served),
+            file,
+            let_go: let_go.clone(),
+        })
+    });
+    app.register_asset_source(AssetSourceId::Default, source);
+    let (app, content) = viewer_on(app, game, folder, |_| {});
+    (app, content, held)
+}
+
+/// A game folder one file of which is read only once a lock is let go of, so a test decides what
+/// happens before it is there.
+struct HeldBack {
+    folder: FileAssetReader,
+    file: &'static str,
+    let_go: Arc<Mutex<()>>,
+}
+
+impl AssetReader for HeldBack {
+    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        if path == Path::new(self.file) {
+            drop(self.let_go.lock().await);
+        }
+        self.folder.read(path).await
+    }
+
+    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        self.folder.read_meta(path).await
+    }
+
+    async fn read_directory<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<Box<PathStream>, AssetReaderError> {
+        self.folder.read_directory(path).await
+    }
+
+    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+        self.folder.is_directory(path).await
+    }
+}
+
+/// `app`, which reads `folder`, as an app that shows `game`, with `more` added before it is
+/// finished.
+fn viewer_on(
+    mut app: App,
+    game: Game,
+    folder: &std::path::Path,
+    more: impl FnOnce(&mut App),
+) -> (App, engine::core::content::Content) {
+    game.write_to(folder);
+    let content = game.load();
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),

@@ -366,7 +366,7 @@ fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> BakeOutp
     eye_way = bake_seen(prop.cell);
     read_weather();
     still_weather();
-    return baked(vfx(uv_of(in)).rgb, facing, prop.position.z);
+    return baked(vfx(uv_of(in)).rgb, false, facing, prop.position.z);
 }
 @else
 @fragment

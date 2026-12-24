@@ -31,7 +31,7 @@ use offset_allocator::{Allocation, Allocator};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::impostor::AtlasKey;
+use super::impostor::ImpostorKeys;
 use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{self, Pool};
@@ -177,7 +177,15 @@ pub struct ModelVertex {
 
 impl ModelVertex {
     pub const BYTES: u64 = std::mem::size_of::<ModelVertex>() as u64;
+
+    /// Whether its colour marks it as glowing, as the world's shaders tell it.
+    fn glows(&self) -> bool {
+        self.color[3] < GLOWING
+    }
 }
+
+/// A vertex colour's alpha under this marks what glows with its own colour rather than being lit.
+const GLOWING: f32 = 0.5;
 
 /// The bytes an index takes in the index slab.
 pub const INDEX_BYTES: u64 = 4;
@@ -230,6 +238,11 @@ pub struct PreparedLevel {
 }
 
 impl PreparedModel {
+    /// Whether anything of it glows.
+    fn glows(&self) -> bool {
+        (self.parts.iter()).any(|part| part.vertices.iter().any(ModelVertex::glows))
+    }
+
     /// The model of `pieces`, each carried through its transform, simplified level by level as
     /// [`lod`] simplifies every mesh of the world: worked out off the main thread. None when no
     /// piece holds a vertex.
@@ -632,7 +645,7 @@ pub struct DressedProp {
     /// How translucent its materials are at most.
     pub translucency: f32,
     /// The atlas it is drawn from afar as a picture of, none for a cover's copy.
-    pub impostor: Option<AtlasKey>,
+    pub impostor: Option<ImpostorKeys>,
     /// How far its instances vary in colour from one to the next.
     pub variety: ColorVariety,
 }
@@ -992,7 +1005,7 @@ impl PropModels {
         let newly_taken_from = (carvable || leaf.is_some()) && self.taken_from.insert(gltf.id());
         match self.models.entry(key) {
             Entry::Occupied(mut held) => {
-                if newly_taken_from && matches!(held.get(), ModelState::Sent(..)) {
+                if newly_taken_from && matches!(held.get(), ModelState::Sent { .. }) {
                     self.anew.push(gltf.clone());
                     held.insert(ModelState::Loading(gltf.clone()));
                 }
@@ -1040,7 +1053,7 @@ impl PropModels {
             if key.base() != Some(gltf.id()) {
                 continue;
             }
-            if matches!(state, ModelState::Sent(..)) {
+            if matches!(state, ModelState::Sent { .. }) {
                 self.replacing.insert(key);
             }
             *state = if key == ModelKey::Whole(gltf.id()) {
@@ -1081,7 +1094,7 @@ impl PropModels {
     pub fn bounds(&self, model: ModelKey) -> Option<Aabb> {
         match self.models.get(&model)? {
             ModelState::Prepared { model, .. } => Some(model.bounds),
-            ModelState::Sent(_, bounds) => Some(*bounds),
+            ModelState::Sent { bounds, .. } => Some(*bounds),
             _ => None,
         }
     }
@@ -1090,9 +1103,18 @@ impl PropModels {
     /// this frame.
     pub fn parts(&self, model: ModelKey) -> Option<&[PartMaterial]> {
         match self.models.get(&model)? {
-            ModelState::Sent(parts, _) => Some(parts),
+            ModelState::Sent { parts, .. } => Some(parts),
             _ => None,
         }
+    }
+
+    /// Whether anything of `model` is marked as glowing, once the model is on the GPU or on its
+    /// way there this frame.
+    pub fn glows(&self, model: ModelKey) -> bool {
+        matches!(
+            self.models.get(&model),
+            Some(ModelState::Sent { glows: true, .. })
+        )
     }
 }
 
@@ -1191,8 +1213,12 @@ enum ModelState {
         model: Arc<PreparedModel>,
         _asset: Option<Handle<Gltf>>,
     },
-    /// On the GPU, with the material of each of its parts and its bounds.
-    Sent(Arc<[PartMaterial]>, Aabb),
+    /// On the GPU, with the material of each of its parts, its bounds and whether any of it glows.
+    Sent {
+        parts: Arc<[PartMaterial]>,
+        bounds: Aabb,
+        glows: bool,
+    },
 }
 
 /// What a model is taken from the whole model of its asset as: cut by openings, or a part of a
@@ -1247,7 +1273,7 @@ fn forget_models(
             if !gone(*key) {
                 return true;
             }
-            if replacing.remove(key) || matches!(state, ModelState::Sent(..)) {
+            if replacing.remove(key) || matches!(state, ModelState::Sent { .. }) {
                 outgoing.push((*key, None));
             }
             taken.remove(key);
@@ -1360,7 +1386,11 @@ fn prepare_models(
                                 *replaced += 1;
                                 outgoing.push((*key, None));
                             }
-                            ModelState::Sent(Arc::new([]), Aabb::default())
+                            ModelState::Sent {
+                                parts: Arc::new([]),
+                                bounds: Aabb::default(),
+                                glows: false,
+                            }
                         }
                     };
                 }
@@ -1393,14 +1423,15 @@ pub(super) fn send_models(mut models: ResMut<PropModels>, mut budget: UploadBudg
         if replacing.remove(&id) {
             *replaced += 1;
         }
-        *state = ModelState::Sent(
-            prepared
+        *state = ModelState::Sent {
+            parts: prepared
                 .parts
                 .iter()
                 .map(|part| part.material.clone())
                 .collect(),
-            prepared.bounds,
-        );
+            bounds: prepared.bounds,
+            glows: prepared.glows(),
+        };
     }
 }
 

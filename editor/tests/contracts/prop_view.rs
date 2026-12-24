@@ -1,14 +1,19 @@
+use std::cell::RefCell;
+
 use editor::app::Editor;
+use editor::shown;
 use editor::views::prop;
 use engine::core::content::gltf;
 use engine::core::math::Pos;
 use engine::systems::area::prop::{Footprint, PropDef};
 use serde_json::json;
 use testkit::{box_footprint, path};
+use ui::egui;
 
-use crate::support;
+use crate::support::{self, Frames, drag};
 
 const STONE: &str = "stone";
+const SPARK: &str = "spark";
 
 /// The model of the prop at `key`, once the project settles.
 fn model_of(editor: &mut Editor, key: &str) -> Vec<u8> {
@@ -73,9 +78,16 @@ fn a_fitted_outline_follows_its_model_when_the_model_is_replaced_and_a_drawn_one
 }
 
 #[test]
-fn an_outline_drawn_lands_in_the_prop_and_undoes() {
+fn an_outline_drawn_and_what_is_dragged_land_in_the_prop_and_undo() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop(STONE, json!([]));
+    let game = (support::game().vfx(SPARK)).prop_of(
+        STONE,
+        testkit::box_glb(bevy::math::Vec3::splat(2.0), "stone", [1.0; 4]),
+        json!({
+            "footprint": [],
+            "effects": [{ "play": { "effect": path("effect", SPARK) } }],
+        }),
+    );
     let mut editor = support::open(game, &scratch);
     let key = path("prop", STONE);
     let drawn = Footprint(vec![vec![
@@ -93,4 +105,43 @@ fn an_outline_drawn_lands_in_the_prop_and_undoes() {
     editor.undo();
     support::settled(&mut editor);
     assert_eq!(footprint_of(&editor, &key), Footprint::default());
+
+    assert!(prop::shape(&mut editor, &key, drawn.clone()));
+    support::settled(&mut editor);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
+    let mut stands = |editor: &mut Editor, moves: &str, events: Vec<egui::Event>| {
+        let told = RefCell::new(None);
+        frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
+            prop::show(editor, ui, &key);
+            told.replace(shown::pass(ui.ctx()).preview);
+        });
+        let preview = told.take().expect("the prop is on its stage");
+        let mut handles = preview.handles.into_iter();
+        let handle = handles.find(|handle| handle.moves == moves);
+        handle.expect("a handle of the prop").at
+    };
+    let by = egui::vec2(30.0, -20.0);
+    for moves in ["Corner 3", "Spark"] {
+        let mut from = stands(&mut editor, moves, Vec::new());
+        for _ in 0..3 {
+            from = stands(&mut editor, moves, Vec::new());
+        }
+        for events in drag(from, from + by) {
+            stands(&mut editor, moves, events);
+        }
+    }
+    support::settled(&mut editor);
+    let dragged = footprint_of(&editor, &key);
+    assert_eq!(dragged.0[0][..2], drawn.0[0][..2]);
+    assert!(
+        dragged.0[0][2].x > 0.1 && dragged.0[0][2].y < 0.9,
+        "a corner comes along with the pointer that pressed it: {dragged:?}"
+    );
+    let stone = editor.read::<PropDef>(&key).expect("there").expect("reads");
+    let point = stone.effects[0].at.expect("the effect plays at a point");
+    assert!(
+        point.height.0 > 0.0,
+        "and so does the point of an effect: {point:?}"
+    );
 }

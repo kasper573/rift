@@ -170,8 +170,9 @@ struct Commands {
 @group(0) @binding(7) var<storage, read_write> drawn: array<vec4<u32>>;
 // How far each instance shows, by its place among `instances`: 1 whole, 0 lifted off.
 @group(0) @binding(8) var<storage, read_write> shown: array<f32>;
-// Each prop's layer of the impostor atlas, one more than it is: 0 for none.
-@group(0) @binding(9) var<storage, read> impostors: array<u32>;
+// Each prop's layer of the impostor atlas and that of what glows of it, each one more than it is:
+// 0 for none.
+@group(0) @binding(9) var<storage, read> impostors: array<vec2<u32>>;
 // Where each chunk's anchor lies east and south of the views' origin, by its place among the
 // arena's anchors.
 @group(0) @binding(10) var<storage, read> anchors: array<vec2<f32>>;
@@ -510,7 +511,7 @@ fn sight(index: u32, instance: Instance) -> Sighted {
     // How far across the band the instance lies: 1 all model, 0 all impostor.
     let share = clamp((across - handing_over_at(off)) / max(view.band_pixels, 1e-6) + 0.5, 0.0, 1.0);
     let has_model = prop.parts > 0u;
-    let has_impostor = impostors[instance.prop] != 0u;
+    let has_impostor = impostors[instance.prop].x != 0u;
     sighted.model = 0.0;
     sighted.impostor = 0.0;
     sighted.proxy = 0.0;

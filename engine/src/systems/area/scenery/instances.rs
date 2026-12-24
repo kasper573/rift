@@ -47,8 +47,8 @@ use crate::core::render::world::gpu::arena::{
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
 use crate::core::render::world::gpu::impostor::{
-    self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorStore, LookBakeKey, LookFromAbove,
-    WearBakeKey,
+    self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorKeys, ImpostorStore, LookBakeKey,
+    LookFromAbove, WearBakeKey,
 };
 use crate::core::render::world::gpu::upload;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS};
@@ -2704,7 +2704,8 @@ pub(super) fn impostor_of(
         .iter()
         .map(|part| part.gltf().cloned())
         .collect();
-    prop_dress(world, content, prop, (model, key), &parts)?.impostor
+    let keys = prop_dress(world, content, prop, (model, key), &parts)?.impostor?;
+    Some(keys.whole)
 }
 
 /// How the arena draws `prop` of `content`, as the model `key` the arena holds of its glTF
@@ -2778,7 +2779,7 @@ fn prop_dress(
 /// Wants the atlas of the model `key` the arena holds of the glTF `model`, dressed by
 /// `materials`, the world materials its parts are drawn in under `looks`, framed `overhang` past
 /// the model: read from the file kept for a model made of the same and dressed alike, else
-/// baked. The atlas's key.
+/// baked. The atlas's key, and that of what glows of the model where anything does.
 #[allow(clippy::too_many_arguments)]
 fn want_impostor(
     world: &mut World,
@@ -2789,7 +2790,7 @@ fn want_impostor(
     looks: &[Option<&MaterialLook>],
     materials: &[Handle<WorldMaterial>],
     overhang: Meters,
-) -> Option<AtlasKey> {
+) -> Option<ImpostorKeys> {
     let path = model.path().cloned()?;
     let keys: Vec<BakeMaterialKey> = parts
         .iter()
@@ -2859,18 +2860,20 @@ fn want_impostor(
 
 /// Wants the atlas of the model `model_key` the arena holds, made of what `model_hash` tells,
 /// dressed by `materials`, each as its key among `keys` tells, framed `overhang` past the model.
-/// The atlas's key.
+/// The atlas's key, and that of what glows of the model where anything does.
 fn want_atlas(
     world: &mut World,
     (model_key, model_hash): (ModelKey, &str),
     keys: &[BakeMaterialKey],
     materials: &[Handle<WorldMaterial>],
     overhang: Meters,
-) -> AtlasKey {
-    let key = impostor::atlas_key(model_hash, overhang, keys);
-    let bounds = world
-        .get_resource::<PropModels>()
-        .and_then(|models| models.bounds(model_key));
+) -> ImpostorKeys {
+    let models = world.get_resource::<PropModels>();
+    let bounds = models.and_then(|models| models.bounds(model_key));
+    let keys = ImpostorKeys::of(
+        impostor::atlas_key(model_hash, overhang, keys),
+        models.is_some_and(|models| models.glows(model_key)),
+    );
     if let Some(bounds) = bounds
         && world.contains_resource::<ImpostorStore>()
     {
@@ -2879,9 +2882,9 @@ fn want_atlas(
         let frame = ImpostorFrame { bounds, overhang };
         world
             .resource_mut::<ImpostorStore>()
-            .want(model_key, key, materials, frame);
+            .want(model_key, keys, materials, frame);
     }
-    key
+    keys
 }
 
 /// What of the look `material` gives a part its bake shows, as the content tells it: the

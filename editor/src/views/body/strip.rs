@@ -11,7 +11,7 @@ use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
 use ui::input::NumberField;
-use ui::{controls, face, sheet, theme};
+use ui::{controls, drag, face, sheet, theme};
 
 use super::BodyClip;
 use crate::app::Editor;
@@ -294,13 +294,11 @@ fn timeline(
         );
     }
     let pointer = response.hover_pos().or(response.interact_pointer_pos());
-    let hot = pointer.and_then(|pointer| {
-        let near = marked
-            .iter()
-            .map(|mark| (mark.0, place(*mark).distance(pointer)));
-        let near = near.filter(|(_, distance)| *distance <= REACH);
-        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(of, _)| of)
-    });
+    let mark_at = |pointer: Pos2| {
+        let marks = marked.iter().map(|&mark| (mark, place(mark)));
+        drag::nearest(marks, pointer, REACH)
+    };
+    let hot = pointer.and_then(mark_at).map(|(of, _)| of);
     for &(of, at) in &marked {
         let lit = hot == Some(of) || state.marked == Some(of);
         diamond(&painter, place((of, at)), color_of(of), lit);
@@ -330,26 +328,28 @@ fn timeline(
     );
     let mut landed = None;
     let at_pointer = pointer.map(|pointer| time_at(&time, length, pointer.x));
-    if response.drag_started_by(egui::PointerButton::Primary)
-        && let Some((of, at)) = hot.zip(at_pointer)
-    {
-        state.marked = Some(of);
-        state.drag = Some((of, at));
+    let pressed = drag::pressed_on(&response, mark_at);
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        state.drag = pressed;
+        state.marked = pressed.map(|(of, _)| of);
     }
-    if let Some(at) = at_pointer
-        && (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
-    {
-        match &mut state.drag {
-            Some((_, dragged)) => *dragged = at,
-            None if response.clicked() && hot.is_some() => state.marked = hot,
-            None => {
-                state.marked = None;
-                view.scrub.playing = false;
-                view.scrub.playhead = at;
-            }
+    if let Some(at) = at_pointer {
+        let dragged = response.dragged_by(egui::PointerButton::Primary);
+        if dragged && let Some((_, held)) = &mut state.drag {
+            *held = at;
+        } else if response.clicked()
+            && let Some(of) = pressed.map(|(of, _)| of).or(hot)
+        {
+            state.marked = Some(of);
+        } else if dragged || response.clicked() {
+            state.marked = None;
+            view.scrub.playing = false;
+            view.scrub.playhead = at;
         }
-        response.request_focus();
-        ui.ctx().request_repaint();
+        if dragged || response.clicked() {
+            response.request_focus();
+            ui.ctx().request_repaint();
+        }
     }
     if response.drag_stopped()
         && let Some((of, at)) = state.drag.take()

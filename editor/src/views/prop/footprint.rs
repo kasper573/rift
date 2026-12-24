@@ -7,8 +7,8 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::prop::{Footprint, MAX_POLYGON_POINTS, MIN_POLYGON_POINTS, PropDef};
 use engine::systems::area::{AreaModuleKind, Picture};
-use ui::egui::{self, Sense, Stroke, Ui, Vec2};
-use ui::theme;
+use ui::egui::{self, Pos2, Sense, Stroke, Ui, Vec2};
+use ui::{drag, theme};
 
 use super::super::area::camera::{self, AreaCanvas, OrbitCamera};
 use super::super::area::overlays::module_color;
@@ -16,6 +16,7 @@ use super::super::area::shapes::draw_footprint;
 use super::super::stage;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::shown::{self, ShownHandle};
 
 /// How close to a handle, in points, the pointer takes it.
 const GRIP: f32 = 10.0;
@@ -28,6 +29,7 @@ pub struct Corner {
 }
 
 /// A corner being dragged, and the outline as the drag has shaped it so far.
+#[derive(Clone)]
 pub struct Drag {
     pub corner: Corner,
     pub footprint: Footprint,
@@ -88,11 +90,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
-    let near = |local: Pos<Meters>| {
-        pointer.is_some_and(|pointer| {
-            canvas.to_screen(at + local.to_vector()).distance(pointer) <= GRIP
-        })
-    };
     let ground = pointer
         .and_then(|pointer| canvas.to_ground(pointer))
         .map(|ground| Pos::origin() + (ground - at));
@@ -114,45 +111,45 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         return;
     }
     let corners = corners_of(&working);
-    let hot = corners.iter().position(|(_, local)| near(*local));
-    let held = view.drag.as_ref().map(|drag| drag.corner);
-    for (index, (corner, local)) in corners.iter().enumerate() {
-        let lit = hot == Some(index) || held == Some(*corner);
-        stage::handle(
-            &painter,
-            canvas.to_screen(at + local.to_vector()),
-            lit,
-            color,
-        );
-    }
     let midpoints = midpoints_of(&working);
-    for (_, midpoint) in &midpoints {
-        painter.circle_stroke(
-            canvas.to_screen(at + midpoint.to_vector()),
-            3.5,
-            Stroke::new(1.0, color),
-        );
+    let stood = |local: Pos<Meters>| canvas.to_screen(at + local.to_vector());
+    let corner_at = |pointer: Pos2| {
+        let corners = corners.iter();
+        let stood = corners.map(|(corner, local)| (*corner, stood(*local)));
+        drag::nearest(stood, pointer, GRIP)
+    };
+    let hot = pointer.and_then(corner_at);
+    let held = view.drag.as_ref().map(|drag| drag.corner);
+    for (corner, local) in &corners {
+        let lit = hot == Some(*corner) || held == Some(*corner);
+        stage::handle(&painter, stood(*local), lit, color);
     }
+    let handles = corners.iter().enumerate();
+    shown::preview_handles(
+        ui.ctx(),
+        handles.map(|(index, (corner, local))| ShownHandle {
+            moves: format!("Corner {}", index + 1),
+            picked: held == Some(*corner),
+            at: stood(*local),
+        }),
+    );
+    for (_, midpoint) in &midpoints {
+        painter.circle_stroke(stood(*midpoint), 3.5, Stroke::new(1.0, color));
+    }
+    let pressed = drag::pressed_on(&response, |pointer| {
+        let whole = |corner| Drag {
+            corner,
+            footprint: working.clone(),
+        };
+        corner_at(pointer).map(whole).or_else(|| {
+            let middles = midpoints.iter();
+            let stood = middles.map(|&(before, middle)| ((before, middle), stood(middle)));
+            let (before, middle) = drag::nearest(stood, pointer, GRIP)?;
+            split(&working, before, middle)
+        })
+    });
     if response.drag_started_by(egui::PointerButton::Primary) {
-        if let Some(index) = hot {
-            view.drag = Some(Drag {
-                corner: corners[index].0,
-                footprint: working.clone(),
-            });
-        } else if let Some(&(Corner { part, corner }, midpoint)) =
-            midpoints.iter().find(|(_, midpoint)| near(*midpoint))
-            && working.0[part].len() < MAX_POLYGON_POINTS
-        {
-            let mut footprint = working.clone();
-            footprint.0[part].insert(corner + 1, midpoint);
-            view.drag = Some(Drag {
-                corner: Corner {
-                    part,
-                    corner: corner + 1,
-                },
-                footprint,
-            });
-        }
+        view.drag = pressed;
     }
     if response.dragged_by(egui::PointerButton::Primary)
         && let Some(Drag { corner, footprint }) = &mut view.drag
@@ -169,13 +166,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     }
     let removes = response.secondary_clicked()
         || response.hovered() && ui.input(|input| EditorKey::Delete.pressed(input));
-    if removes && let Some(index) = hot {
-        let Corner { part, corner } = corners[index].0;
-        if working.0[part].len() > MIN_POLYGON_POINTS {
-            let mut footprint = working.clone();
-            footprint.0[part].remove(corner);
-            landed = Some(footprint);
-        }
+    if removes
+        && let Some(Corner { part, corner }) = hot
+        && working.0[part].len() > MIN_POLYGON_POINTS
+    {
+        let mut footprint = working.clone();
+        footprint.0[part].remove(corner);
+        landed = Some(footprint);
     }
     painter.text(
         rect.left_top() + Vec2::new(8.0, 6.0),
@@ -236,6 +233,20 @@ fn draw_new(
     if laid.len() >= MIN_POLYGON_POINTS {
         super::shape(editor, key, Footprint(vec![laid]));
     }
+}
+
+/// `footprint` with a corner put in at `middle`, after the corner `before`, to be dragged on: none
+/// where the outline has as many as it can.
+fn split(footprint: &Footprint, before: Corner, middle: Pos<Meters>) -> Option<Drag> {
+    let Corner { part, corner } = before;
+    let mut footprint = footprint.clone();
+    let points = &mut footprint.0[part];
+    (points.len() < MAX_POLYGON_POINTS).then(|| points.insert(corner + 1, middle))?;
+    let corner = Corner {
+        part,
+        corner: corner + 1,
+    };
+    Some(Drag { corner, footprint })
 }
 
 fn corners_of(footprint: &Footprint) -> Vec<(Corner, Pos<Meters>)> {

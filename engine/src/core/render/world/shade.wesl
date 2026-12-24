@@ -67,6 +67,11 @@ fn glows(in: VertexOutput) -> bool {
     return false;
 }
 
+// The light a glowing pixel of `color` sheds toward the eye, before the fog.
+fn glow_of(color: vec3<f32>) -> vec3<f32> {
+    return color * GLOW_NITS * view.exposure;
+}
+
 // `lit`, the material's colour strayed as an instance's `variety` says.
 fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -80,7 +85,7 @@ fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     var color: vec4<f32>;
     if glows(in) {
         pbr_input.material.base_color.a = 1.0;
-        color = vec4<f32>(base.rgb * GLOW_NITS * view.exposure, 1.0);
+        color = vec4<f32>(glow_of(base.rgb), 1.0);
     } else {
         color = lighting(pbr_input);
     }

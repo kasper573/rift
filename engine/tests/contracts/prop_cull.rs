@@ -22,7 +22,7 @@ use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
     IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
 };
-use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
+use engine::core::render::world::gpu::impostor::{AtlasKey, ImpostorKeys, atlas_key};
 use engine::core::render::world::gpu::slab::{SLABS, Slab};
 use engine::core::render::world::lod::SPLIT_SHARE;
 use engine::core::units::{Degrees, MeterSize, Meters};
@@ -1097,7 +1097,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
                     fades: false,
                     overhang: 0.0,
                     translucency: 0.0,
-                    impostor: Some(atlas_of(prop)),
+                    impostor: Some(ImpostorKeys::of(atlas_of(prop), false)),
                     variety: ColorVariety::default(),
                 },
             )

@@ -1262,8 +1262,9 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
 }
 
 /// What a model marks as glowing shines with its own colour whatever light falls on it: its side
-/// in the shade is far brighter than the same side of a twin that doesn't glow, until the twin's
-/// file marks it as glowing too while the scenery stands.
+/// in the shade is far brighter than the same side of a twin that doesn't glow, seen near and from
+/// so far that both are drawn as pictures of themselves, until the twin's file marks it as glowing
+/// too while the scenery stands.
 #[test]
 fn what_a_model_marks_as_glowing_shines_in_the_shade() {
     let gpu = crate::gpu::exclusive();
@@ -1291,12 +1292,20 @@ fn what_a_model_marks_as_glowing_shines_in_the_shade() {
         let shown = ORIGIN.world_point(at, Meters(f64::from(PROP_TALL) / 2.0));
         luminance(picture.around(shown + Vec3::Z * size.z / 2.0, 2))
     };
-    let picture = staged.shoot();
-    let (dull, bright) = (side(&picture, plain), side(&picture, glowing));
-    assert!(
-        bright > dull * 1.5,
-        "the glowing side outshines its twin: {bright} against {dull}"
-    );
+    let mut dull = 0.0;
+    for away in [80.0, 16.0] {
+        let toward = ORIGIN.world_space(middle);
+        let eye = toward + DVec3::Z * away;
+        staged.look(eye, toward);
+        staged.reorigin(eye, toward, ORIGIN);
+        let picture = staged.shoot();
+        let bright = side(&picture, glowing);
+        dull = side(&picture, plain);
+        assert!(
+            bright > dull * 1.5,
+            "the glowing side outshines its twin from {away} m: {bright} against {dull}"
+        );
+    }
 
     game(0.0).write_to(staged.folder.path());
     let model = format!("{}.glb", path("prop", "plain"));

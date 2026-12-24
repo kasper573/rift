@@ -6,7 +6,8 @@
 
 // A cell of the atlas: the clip space of its view from the model's own metres, the way it looks
 // from, the ways its picture's right and up run in the model, and where its square lies in the
-// layer, as an offset and a scale of its clip space.
+// layer, as an offset and a scale of its clip space, with whether the atlas's coverage is of what
+// glows alone last, the same for every cell.
 struct BakeCell {
     clip_from_model: mat4x4<f32>,
     seen: vec4<f32>,
@@ -44,11 +45,12 @@ fn bake_up(cell: u32) -> vec3<f32> {
     return bake_cells[cell].up.xyz;
 }
 
-// What the atlas keeps of a pixel: `color` covering it whole, `normal`, and `depth` as the
-// pixel's own.
-fn baked(color: vec3<f32>, normal: vec3<f32>, depth: f32) -> BakeOutput {
+// What the atlas keeps of a pixel: `color` covering it whole, or not at all where the atlas is of
+// what glows and the pixel doesn't, `normal`, and `depth` as the pixel's own.
+fn baked(color: vec3<f32>, glows: bool, normal: vec3<f32>, depth: f32) -> BakeOutput {
     var out: BakeOutput;
-    out.albedo = vec4<f32>(color, 1.0);
+    let covers = glows || bake_cells[0].place.w == 0.0;
+    out.albedo = vec4<f32>(color, select(0.0, 1.0, covers));
     out.normal = fold_oct(normalize(normal));
     out.depth = depth;
     return out;

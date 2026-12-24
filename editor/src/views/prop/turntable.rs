@@ -9,7 +9,7 @@ use engine::core::units::{Degrees, Meters};
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::prop::{EffectPoint, PropDef};
 use ui::egui::{Align2, FontId, PointerButton, Pos2, Stroke, Ui, Vec2};
-use ui::theme;
+use ui::{drag, theme};
 
 use super::super::area::overlays::module_color;
 use super::super::area::shapes::draw_footprint;
@@ -127,13 +127,15 @@ fn place_effects(
         .collect();
     let response = &turntable.response;
     let painter = ui.painter_at(turntable.rect);
-    let hot = response.hover_pos().and_then(|pointer| {
-        let near = |point: &EffectPoint| stood_at(turntable, point).distance(pointer) <= GRIP;
-        placed.iter().find(|(_, _, point)| near(point))
-    });
+    let point_at = |pointer: Pos2| {
+        let points = placed.iter();
+        let stood = points.map(|(index, _, point)| ((*index, *point), stood_at(turntable, point)));
+        drag::nearest(stood, pointer, GRIP)
+    };
+    let hot = response.hover_pos().and_then(point_at);
     for (index, name, point) in &placed {
         let lit =
-            hot.is_some_and(|(of, ..)| of == index) || held.is_some_and(|(of, _)| of == *index);
+            hot.is_some_and(|(of, _)| of == *index) || held.is_some_and(|(of, _)| of == *index);
         let at = stood_at(turntable, point);
         stage::handle(&painter, at, lit, theme::ACCENT);
         if lit {
@@ -146,10 +148,9 @@ fn place_effects(
             );
         }
     }
-    if response.drag_started_by(PointerButton::Primary)
-        && let Some((index, _, point)) = hot
-    {
-        editor.views.prop.views.view_mut(key).effect_point = Some((*index, *point));
+    let pressed = drag::pressed_on(response, point_at);
+    if response.drag_started_by(PointerButton::Primary) {
+        editor.views.prop.views.view_mut(key).effect_point = pressed;
     }
     if response.dragged_by(PointerButton::Primary)
         && let Some((index, point)) = held

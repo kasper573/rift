@@ -956,6 +956,15 @@ pub fn preview(ctx: &Context, preview: ShownPreview) {
     with_pass(ctx, |pass| pass.preview = Some(preview));
 }
 
+/// Tells of more handles of the preview told of before, drawn in a view beside it.
+pub fn preview_handles(ctx: &Context, handles: impl IntoIterator<Item = ShownHandle>) {
+    with_pass(ctx, |pass| {
+        if let Some(preview) = &mut pass.preview {
+            preview.handles.extend(handles);
+        }
+    });
+}
+
 pub fn edited_elsewhere(ctx: &Context, models: ShownModels) {
     with_pass(ctx, |pass| pass.edited_elsewhere = Some(models));
 }

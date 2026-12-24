@@ -621,7 +621,7 @@ fn draw_bakes(bakes: BakeQueue) {
             orders.bakes.push(job);
             continue;
         };
-        let cells = impostor::bake_cells(job.frame());
+        let cells = impostor::bake_cells(&job);
         let mut written = encase::StorageBuffer::new(Vec::<u8>::new());
         written
             .write(&cells)

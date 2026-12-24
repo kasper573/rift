@@ -2,7 +2,8 @@
 // the near side of the instance's bounding sphere, a radius each way, on which the model's
 // picture from the eye's direction is read between the four cells of the atlas round that
 // direction, each cell's picture seen through its own orthographic view. The pixel is dropped as
-// often as its coverage falls short, lit by the baked normal in the world's light, and given the
+// often as its coverage falls short, lit by the baked normal in the world's light or, as far as
+// the atlas of what glows of the model covers it, glowing with its own colour, and given the
 // depth the baked depth puts it at, so an impostor sorts against the ground and its neighbours as
 // the model would. The square stands at the sphere's near side so that depth is never nearer
 // than the square's own, which lets the depth test run before the pixel is shaded.
@@ -20,7 +21,7 @@ import bevy_pbr::render::{
     pbr_types::{pbr_input_new, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
 };
 @if(!PREPASS_PIPELINE)
-import engine::core::render::world::shade::{caster_way, lighting};
+import engine::core::render::world::shade::{caster_way, glow_of, lighting};
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings::lights;
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -36,8 +37,9 @@ import engine::core::render::world::gpu::instance::id_of;
 @if(MARK)
 import engine::core::render::world::gpu::instance::{mark_clip, marked, marks_of};
 
-// Each prop's layer of the atlas, one more than it is: 0 for a prop the atlas holds no picture of.
-@group(2) @binding(104) var<storage, read> layers: array<u32>;
+// Each prop's layer of the atlas, one more than it is, 0 for a prop the atlas holds no picture of,
+// and likewise the layer of what glows of it.
+@group(2) @binding(104) var<storage, read> layers: array<vec2<u32>>;
 
 @group(3) @binding(100) var albedo: texture_2d_array<f32>;
 @group(3) @binding(101) var normals: texture_2d_array<f32>;
@@ -72,7 +74,7 @@ struct ImpostorOutput {
     @location(2) @interpolate(flat) direction: vec3<f32>,
     @location(3) @interpolate(flat) middle: vec3<f32>,
     @location(4) @interpolate(flat) turn: vec4<f32>,
-    @location(5) @interpolate(flat) radius_layer: vec2<f32>,
+    @location(5) @interpolate(flat) radius_layers: vec3<f32>,
     @location(6) @interpolate(flat) shown: vec2<f32>,
     @location(7) world_normal: vec3<f32>,
     @location(8) @interpolate(flat) color: vec3<f32>,
@@ -120,7 +122,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         out.position = position_world_to_clip(world);
         out.world_position = vec4<f32>(world, 1.0);
         out.direction = unturned(placed.turn, eye);
-        out.radius_layer = vec2<f32>(radius, f32(layers[prop_of(instance)]));
+        out.radius_layers = vec3<f32>(radius, vec2<f32>(layers[prop_of(instance)]));
         out.world_normal = eye;
     }
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -138,9 +140,11 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
 }
 
 // What a pixel of the square shows of the instance: its colour and coverage, its normal in the
-// world, where in the world its surface lies, and how much of it the clearing keeps.
+// world, where in the world its surface lies, how much of it the clearing keeps, and how much of
+// what it shows glows.
 struct Surface {
     color: vec4<f32>,
+    glowing: f32,
     normal: vec3<f32>,
     world: vec3<f32>,
     kept: f32,
@@ -173,8 +177,8 @@ const COVER_OFFSET: vec2<f32> = vec2<f32>(41.0, 11.0);
 // four reads and no lighting.
 @if(!PROXY)
 fn read_atlas(in: ImpostorOutput, kept: f32) -> Surface {
-    let layer = i32(in.radius_layer.y) - 1;
-    let radius = in.radius_layer.x;
+    let layer = i32(in.radius_layers.y) - 1;
+    let radius = in.radius_layers.x;
     let at = fold_hemi(in.direction) * (CELLS - 1.0);
     let low = floor(min(at, vec2<f32>(CELLS - 1.001)));
     let t = at - low;
@@ -227,6 +231,17 @@ fn read_atlas(in: ImpostorOutput, kept: f32) -> Surface {
     var out: Surface;
     out.color = vec4<f32>(color.rgb / coverage, color.a);
     out.normal = normalize(turned(in.turn, normal / coverage));
+    @if(!PREPASS_PIPELINE)
+    if in.radius_layers.z > 0.0 {
+        let glow_layer = i32(in.radius_layers.z) - 1;
+        var glowing = 0.0;
+        for (var k = 0u; k < 4u; k++) {
+            if weighed[k] > 0.0 {
+                glowing += textureSampleLevel(albedo, atlas_sampler, texels[k], glow_layer, 0.0).a * weights[k];
+            }
+        }
+        out.glowing = min(glowing / coverage, 1.0);
+    }
     // The baked depth runs from the cell's near plane, a radius out from the middle the way the
     // cell looks from, to a diameter in.
     let surface = point + heaviest_seen * (1.0 - 2.0 * depth / coverage);
@@ -254,13 +269,17 @@ fn fragment(in: ImpostorOutput) -> LitOutput {
     input.material.diffuse_transmission = in.translucency;
     input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT;
     input.frag_coord = vec4<f32>(in.position.xy, clip.z / clip.w, in.position.w);
-    input.world_position = vec4<f32>(clear_of_its_shadow(found.world, in.radius_layer.x), 1.0);
+    input.world_position = vec4<f32>(clear_of_its_shadow(found.world, in.radius_layers.x), 1.0);
     input.world_normal = found.normal;
     input.N = found.normal;
     input.is_orthographic = view.clip_from_view[3].w == 1.0;
     input.V = calculate_view(input.world_position, input.is_orthographic);
     var out: LitOutput;
-    out.color = main_pass_post_lighting_processing(input, lighting(input));
+    var color = lighting(input);
+    if found.glowing > 0.0 {
+        color = vec4<f32>(mix(color.rgb, glow_of(input.material.base_color.rgb), found.glowing), color.a);
+    }
+    out.color = main_pass_post_lighting_processing(input, color);
     if VEIL {
         out.color.a = found.kept;
     }
@@ -366,7 +385,7 @@ fn point_of(in: ImpostorOutput) -> vec3<f32> {
         ray = pixel - view.world_position;
     }
     let hit = pixel + ray * (dot(in.middle - pixel, eye) / dot(ray, eye));
-    return unturned(in.turn, hit - in.middle) / in.radius_layer.x;
+    return unturned(in.turn, hit - in.middle) / in.radius_layers.x;
 }
 
 // The way from `at` to the eye: straight back through the view where it is orthographic.

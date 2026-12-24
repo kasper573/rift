@@ -2,7 +2,8 @@
 //! upper hemisphere, baked on the GPU by the shaders that draw the model once it is in the slabs,
 //! and kept in the derived store so the next start reads it instead. A cell of the atlas looks at the middle of the model's
 //! bounding sphere from one direction, orthographically, framed to the sphere, and holds what it
-//! sees: the base colour with its coverage, the normal and the depth. The directions lie on a
+//! sees: the base colour with its coverage, the normal and the depth. A model with anything marked
+//! as glowing has a second atlas, whose coverage is of what glows alone. The directions lie on a
 //! hemi-octahedron, so a direction finds its cell by a fold and a cell its direction by the
 //! unfold, and neighbouring cells look neighbouring ways.
 
@@ -190,19 +191,29 @@ pub enum ImpostorOrder {
         model: ModelKey,
         materials: Arc<[UntypedHandle]>,
         overhang: Meters,
+        covers: Covers,
     },
     Forget {
         key: AtlasKey,
     },
 }
 
-/// An atlas something wants on the GPU: the model it is baked from, by which materials and
-/// framed how, kept for as long as the model's asset so it can be sent again, and how far it
+/// What of its model an atlas's coverage is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Covers {
+    All,
+    /// What its vertices mark as glowing, where nothing else of it is before that.
+    Glowing,
+}
+
+/// An atlas something wants on the GPU: the model it is baked from, by which materials, framed
+/// how and covering what of it, kept for as long as the model's asset so it can be sent again, and how far it
 /// has come.
 struct WantedAtlas {
     model: ModelKey,
     materials: Arc<[UntypedHandle]>,
     frame: ImpostorFrame,
+    covers: Covers,
     stage: AtlasStage,
 }
 
@@ -282,23 +293,30 @@ impl ImpostorStore {
         }
     }
 
-    /// Wants the atlas kept under `key` on the GPU: read as the derived store keeps it, else baked
+    /// Wants the atlases kept under `keys` on the GPU: read as the derived store keeps it, else baked
     /// from `model` by `materials`, the world materials its parts are drawn in, framed as `frame`
     /// says; until the model's asset goes. Two props of one model dressed alike share the atlas,
     /// dressed apart each have their own.
     pub fn want(
         &mut self,
         model: ModelKey,
-        key: AtlasKey,
+        keys: ImpostorKeys,
         materials: Arc<[UntypedHandle]>,
         frame: ImpostorFrame,
     ) {
-        self.atlases.entry(key).or_insert_with(|| WantedAtlas {
-            model,
-            materials,
-            frame,
-            stage: AtlasStage::first(),
-        });
+        let ImpostorKeys { whole, glow } = keys;
+        for (key, covers) in [(Some(whole), Covers::All), (glow, Covers::Glowing)] {
+            let Some(key) = key else {
+                continue;
+            };
+            self.atlases.entry(key).or_insert_with(|| WantedAtlas {
+                model,
+                materials: materials.clone(),
+                frame,
+                covers,
+                stage: AtlasStage::first(),
+            });
+        }
     }
 
     /// How many atlases are still on their way to the GPU.
@@ -407,6 +425,7 @@ fn keep_impostors(
                     model: wanted.model,
                     materials: wanted.materials.clone(),
                     overhang: wanted.frame.overhang,
+                    covers: wanted.covers,
                 });
                 wanted.stage = AtlasStage::Baking;
             }
@@ -493,6 +512,7 @@ pub(super) struct BakeJob {
     pub materials: Arc<[UntypedHandle]>,
     pub placed: PlacedModel,
     pub overhang: Meters,
+    pub covers: Covers,
 }
 
 impl BakeJob {
@@ -539,7 +559,8 @@ fn prepare_impostors(
         .0
         .values()
         .flat_map(|arena| arena.dressed.values())
-        .filter_map(|dressed| dressed.impostor);
+        .filter_map(|dressed| dressed.impostor)
+        .flat_map(|keys| std::iter::once(keys.whole).chain(keys.glow));
     let mut without_layer = HashSet::new();
     for key in drawn {
         if atlas.layers.want(key).is_none() {
@@ -585,6 +606,7 @@ fn prepare_impostors(
                 model,
                 ref materials,
                 overhang,
+                covers,
             } => match models.slabs.get(&model) {
                 Some(placed) if started < BAKES_PER_FRAME => {
                     debug!("atlas {key} baked from {model:?}");
@@ -594,6 +616,7 @@ fn prepare_impostors(
                         materials: materials.clone(),
                         placed: placed.clone(),
                         overhang,
+                        covers,
                     });
                 }
                 _ => later.push(order),
@@ -1104,6 +1127,31 @@ impl AtlasKey {
     pub fn as_bytes(&self) -> &[u8; blake3::OUT_LEN] {
         &self.0
     }
+
+    /// The key of the atlas of what glows of the model this one is the key of.
+    fn of_its_glow(self) -> AtlasKey {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.0);
+        hasher.update(b"glow");
+        AtlasKey(*hasher.finalize().as_bytes())
+    }
+}
+
+/// The atlases a prop is drawn from afar by: that of all its model, and that of what glows of it
+/// where anything does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImpostorKeys {
+    pub whole: AtlasKey,
+    pub glow: Option<AtlasKey>,
+}
+
+impl ImpostorKeys {
+    pub fn of(whole: AtlasKey, glows: bool) -> ImpostorKeys {
+        ImpostorKeys {
+            whole,
+            glow: glows.then(|| whole.of_its_glow()),
+        }
+    }
 }
 
 impl fmt::Display for AtlasKey {
@@ -1501,7 +1549,8 @@ fn layer_view(texture: &Texture, layer: u32) -> TextureView {
 
 /// A cell of the atlas as the bake draws it: the clip space of its view from the model's own
 /// metres, the way it looks from, the ways its picture's right and up run in the model, and
-/// where its square lies in the layer as an offset and a scale of its clip space.
+/// where its square lies in the layer as an offset and a scale of its clip space, with whether
+/// its coverage is of what glows alone last.
 #[derive(ShaderType, Clone, Copy, Debug)]
 pub(super) struct BakeCell {
     clip_from_model: Mat4,
@@ -1511,8 +1560,10 @@ pub(super) struct BakeCell {
     place: Vec4,
 }
 
-/// Every cell of an atlas framed by `frame`, in the order the bake draws them as instances.
-pub(super) fn bake_cells(frame: ImpostorFrame) -> Vec<BakeCell> {
+/// Every cell of the atlas `job` bakes, in the order the bake draws them as instances.
+pub(super) fn bake_cells(job: &BakeJob) -> Vec<BakeCell> {
+    let frame = job.frame();
+    let glowing = f32::from(u8::from(job.covers == Covers::Glowing));
     let cells = CELLS as f32;
     CellView::all()
         .map(|view| {
@@ -1534,7 +1585,7 @@ pub(super) fn bake_cells(frame: ImpostorFrame) -> Vec<BakeCell> {
                     (1.0 + 2.0 * cell.x) / cells - 1.0,
                     (-1.0 - 2.0 * cell.y) / cells + 1.0,
                     1.0 / cells,
-                    0.0,
+                    glowing,
                 ),
             }
         })

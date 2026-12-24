@@ -18,7 +18,7 @@ use testkit::{path, piece_file};
 use ui::egui;
 
 use crate::page::Page;
-use crate::support::{self, Frames, click, key};
+use crate::support::{self, Frames, click, drag, key};
 
 const BODY: &str = "dummy";
 const SWORD: &str = "sword";
@@ -52,6 +52,62 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
         "in order of time"
     );
     assert_eq!((kept.hit, kept.pace), (marks.hit, marks.pace));
+
+    let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
+    let mut laid_out = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let told = RefCell::new(None);
+        frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
+            body::show(editor, ui, &key);
+            told.replace(Some(shown::pass(ui.ctx())));
+        });
+        let pass = told.take().expect("a frame was drawn");
+        let handles = pass.preview.expect("the body is on its stage").handles;
+        let strip = pass.strip.expect("the clip on the stage has its strip");
+        (strip, handles)
+    };
+    let clip = ClipName::new(laid_out(&mut editor, Vec::new()).0.clip);
+    let stepped = ClipMarks {
+        steps: vec![Millis(100.0)],
+        ..ClipMarks::default()
+    };
+    assert!(strip::set_marks(&mut editor, &key, &clip, stepped));
+    let (before, _) = laid_out(&mut editor, Vec::new());
+    let step = before.marks[0].at;
+    let there = step + egui::vec2(120.0, 0.0);
+    for events in drag(step, there) {
+        laid_out(&mut editor, events);
+    }
+    let (after, _) = laid_out(&mut editor, Vec::new());
+    let moved = body_of(&mut editor, &key).marks[&clip].steps[0];
+    assert!(
+        moved > Millis(100.0) && (after.marks[0].at.x - there.x).abs() < 10.0,
+        "a mark comes along with the pointer that pressed it: {moved:?}"
+    );
+    assert_eq!(
+        after.playing, before.playing,
+        "and the playhead is not taken"
+    );
+
+    for (moves, by) in [
+        ("Hitbox height", egui::vec2(0.0, -40.0)),
+        ("Hitbox radius", egui::vec2(25.0, 0.0)),
+    ] {
+        let mut stands = |events| {
+            let (_, handles) = laid_out(&mut editor, events);
+            let handle = handles.into_iter().find(|handle| handle.moves == moves);
+            handle.expect("the hitbox has its handles").at
+        };
+        let from = stands(Vec::new());
+        for events in drag(from, from + by) {
+            stands(events);
+        }
+        let moved = stands(Vec::new());
+        assert!(
+            moved.distance(from + by) < 3.0,
+            "{moves} comes along with the pointer that pressed it: {from} by {by} to {moved}"
+        );
+    }
 
     assert!(plays::add_stance(&mut editor, &key, SWORD));
     let struck = cell(Some(SWORD), "slash");
