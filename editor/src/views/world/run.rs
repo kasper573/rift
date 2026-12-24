@@ -12,7 +12,7 @@ use engine::systems::area::weather::{ClimateRegion, SpellCourse, WeatherDef};
 use engine::systems::area::{self, AreaDef, AreaId, Pictured};
 use ui::egui::{self, Id, Ui, Vec2};
 use ui::timeline::{RunHolds, RunRow, RunSpan, TimelineRun};
-use ui::{controls, face, tab_stop, theme};
+use ui::{controls, face, tab_stop};
 
 use super::areas;
 use super::weather::chosen_spell;
@@ -20,6 +20,7 @@ use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPreview, ShownRun};
 use crate::views::area::camera::{OrbitCamera, PITCH};
+use crate::views::not_shown;
 use crate::views::stage::{self as view_stage, StageLight, StageState};
 
 /// How many spells a run shows from the chosen one on.
@@ -158,11 +159,11 @@ pub(crate) fn preview(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str)
 
 fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview stands once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(weather) = content.by_path::<WeatherDef>(loaded) else {
-        ui.label(theme::muted("the preview stands once the weather loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let weather = weather.get(&content);

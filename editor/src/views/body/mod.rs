@@ -27,7 +27,6 @@ use engine::systems::actor::skeleton::{ClipName, ClothesGroup, PieceKey, TintNam
 use engine::systems::actor::{ActorModel, BodyId};
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Ui};
-use ui::form;
 
 use self::motion::PlayedMotion;
 use super::area::viewport::StageClip;
@@ -39,6 +38,7 @@ use crate::project::{ContentEdit, GltfCache, ProjectFiles};
 use crate::row_form;
 use crate::shell;
 use crate::views::ViewMap;
+use crate::views::not_shown;
 
 #[derive(Default)]
 pub struct BodyViews {
@@ -164,7 +164,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ui.set_min_size(ui.available_size());
             shell::region(ui, EditorRegion::Preview, ui.max_rect());
             if built(editor, key).is_none() {
-                form::hint(ui, "It stands here once what is wrong with it is mended.");
+                not_shown(editor, ui, key);
                 return;
             }
             let playing = stage::show(editor, ui, key, &row);

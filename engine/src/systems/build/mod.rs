@@ -235,6 +235,7 @@ impl ContentFile for WallDef {
     const TABLE: &'static str = "wall";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/height", self.height.0, 0.05, HIGHEST_WALL.0, "m high");
@@ -429,6 +430,7 @@ impl ContentFile for FloorDef {
     const TABLE: &'static str = "floor";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/thick", self.thick.0, 0.01, 2.0, "m deep");

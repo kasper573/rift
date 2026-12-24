@@ -293,6 +293,7 @@ impl ContentFile for TestCharacterDef {
     const TABLE: &'static str = "test_character";
     const PICKED_FROM_TABLE: bool = true;
     const BASED: bool = true;
+    const ROW_ALONE: bool = true;
 }
 
 impl TestCharacterDef {

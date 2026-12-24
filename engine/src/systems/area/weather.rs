@@ -1066,6 +1066,7 @@ impl ContentFile for WeatherDef {
     const TABLE: &'static str = "weather";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/spells", self.spells.len(), 1, MAX_SPELLS, "spells");

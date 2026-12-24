@@ -188,6 +188,22 @@ impl FileNames {
         FileNames::new(self.stated().chain([(path.to_owned(), Header::default())]))
     }
 
+    /// These files, each going by the id it has, and `made` after them, where none of them is.
+    pub(super) fn followed_by(&self, made: &[(String, Header)]) -> FileNames {
+        let known = (0..self.len() as u32)
+            .filter_map(|id| Some((self.path(id)?.to_owned(), self.identity(id)?.to_owned())));
+        let mut bases = (*self.bases).clone();
+        let added = made.iter().map(|(path, header)| {
+            if let Some(base) = &header.based_on {
+                bases.insert(path.clone(), base.clone());
+            }
+            let identity = header.id.clone().unwrap_or_else(|| path.clone());
+            (path.clone(), identity)
+        });
+        let files: Vec<(String, String)> = known.chain(added).collect();
+        FileNames::by_id(files, bases)
+    }
+
     /// These files, each of `files` among them stating the header beside it in place of its own.
     pub(super) fn restating(&self, files: &[(String, Header)]) -> FileNames {
         let files: HashMap<&String, &Header> =

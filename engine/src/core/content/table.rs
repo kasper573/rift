@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use super::based::Laid;
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
-use super::id::{ContentId, ScopeTable, ScopeTables};
+use super::id::{ContentId, ContentScope, ScopeTable, ScopeTables};
 use super::identity::FileNames;
 use super::load::{ParseError, parse_value};
 
@@ -39,6 +39,9 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     const BASED: bool = false;
     /// Whether the type has a default file, which states what every file of it starts from.
     const DEFAULTED: bool = false;
+    /// Whether a load builds nothing of a file of this type but its row, so that content can hold
+    /// one made since it loaded.
+    const ROW_ALONE: bool = false;
 
     fn check(&self, _cx: &mut RowCheck) {}
 
@@ -227,7 +230,13 @@ pub trait AnyTable: Any + Send + Sync {
     fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
+    /// The table of `files`, which are this one's and more after them, holding `rows` too, each
+    /// read as the table's type.
+    fn with(&self, files: Arc<FileNames>, rows: Vec<MadeRow>) -> Arc<dyn AnyTable>;
 }
+
+/// The row of a content file made since a load, by the file's path.
+pub(super) type MadeRow = (String, Box<dyn Any + Send + Sync>);
 
 /// A content file read whole, as `FolderReader::read` reads it: its path, its type and its row.
 pub struct ReadRow {
@@ -293,6 +302,17 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
                 .collect(),
         })
     }
+
+    fn with(&self, files: Arc<FileNames>, made: Vec<MadeRow>) -> Arc<dyn AnyTable> {
+        let mut rows = self.rows.clone();
+        rows.resize(files.len(), None);
+        let mut table = Table::<Row> { files, rows };
+        for (path, row) in made {
+            let row = row.downcast::<Row>();
+            table.keep(&path, Arc::new(*row.expect("a file read as its own type")));
+        }
+        Arc::new(table)
+    }
 }
 
 type Tables = HashMap<TypeId, Arc<dyn AnyTable>, NoOpHash>;
@@ -347,6 +367,30 @@ impl Content {
             built,
             scope: self.0.scope.clone(),
             saved: self.0.saved.clone(),
+        }))
+    }
+
+    /// This content holding `made` too, whose names `scope` has after those of the files here.
+    pub(super) fn with_rows(&self, scope: &ContentScope, made: Vec<MadeRow>) -> Content {
+        let mut rows: HashMap<&str, Vec<MadeRow>> = HashMap::default();
+        for (path, row) in made {
+            if let Some(table) = scope.table_holding(&path) {
+                rows.entry(table).or_default().push((path, row));
+            }
+        }
+        let mut tables = self.0.tables.clone();
+        for (row_type, table) in &mut tables {
+            if let Some(rows) = rows.remove(table.name())
+                && let Some(files) = scope.files_of_type(*row_type)
+            {
+                *table = table.with(files.clone(), rows);
+            }
+        }
+        Content(Arc::new(Loaded {
+            tables,
+            built: self.0.built.clone(),
+            scope: OnceLock::new(),
+            saved: OnceLock::new(),
         }))
     }
 

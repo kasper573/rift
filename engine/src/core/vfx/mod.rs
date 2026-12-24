@@ -364,6 +364,7 @@ impl ContentFile for VfxDef {
     const TABLE: &'static str = "effect";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.at_least("/lasts", f64::from(self.lasts.0), SHORTEST_RUN, "seconds");

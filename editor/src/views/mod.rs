@@ -47,6 +47,7 @@ use ui::egui::{self, Ui};
 use ui::form;
 
 use crate::app::Editor;
+use crate::findings;
 use crate::play;
 use crate::project::AreaCameraState;
 use crate::row_form::preview::RowPreviewState;
@@ -68,7 +69,6 @@ pub(crate) struct EditorCamera;
 #[derive(Default)]
 pub struct EditorViews {
     pub gltfs: crate::project::GltfCache,
-    shared_generation: Option<u64>,
     /// The files the world reads its assets from, as they stood at the generation beside them.
     shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
@@ -136,6 +136,26 @@ pub(crate) fn read_beside<Row: ContentFile>(
     }
 }
 
+/// Says why the view of the thing at `key` shows nothing, though its files read: the game is still
+/// being read with it, or what the thing lacks.
+pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
+    let needs = (project.reader().laid(key))
+        .and_then(|laid| findings::needs_of_new(project, key, &laid.gaps));
+    let why = if let Some(needs) = needs {
+        needs
+    } else if project.loading() {
+        "Still reading it. It shows here in a moment.".to_owned()
+    } else if let Some(finding) = findings::of_thing(editor, key) {
+        finding.under_its_name()
+    } else {
+        "It shows here once what keeps the game from starting is mended.".to_owned()
+    };
+    form::hint(ui, &why);
+}
+
 /// Stands in for the view of the thing at `key`, which doesn't read for `errors`.
 pub(crate) fn unread(editor: &mut Editor, ui: &mut Ui, key: &str, errors: &[LoadError]) {
     let Some(table) = table_of(key).filter(|_| only_lacks(errors)) else {
@@ -186,20 +206,15 @@ fn pace(editor: &Editor, world: &mut World) {
 }
 
 fn share_content(editor: &mut Editor, world: &mut World) {
-    let content = editor
-        .project
-        .as_ref()
-        .and_then(|project| Some((project.content.clone()?, project.generation)));
-    let Some((content, generation)) = content else {
-        editor.views.shared_generation = None;
+    let Some(content) = editor.loaded() else {
         return;
     };
-    if editor.views.shared_generation != Some(generation) {
+    let shared = world.get_resource::<Content>();
+    if !shared.is_some_and(|shared| shared.is(&content)) {
         if let Some(replaced) = world.remove_resource::<Content>() {
             work::drop_off_thread(replaced);
         }
         world.insert_resource(content);
-        editor.views.shared_generation = Some(generation);
     }
 }
 

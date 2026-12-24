@@ -465,6 +465,37 @@ impl ContentScope {
         Some(files.header_at(path))
     }
 
+    /// This scope with the files at `made` too, each with the header beside it: every id stands
+    /// for what it stood for.
+    pub(super) fn followed_by(&self, made: &[(String, Header)]) -> ContentScope {
+        let mut scope = self.clone();
+        for table in Arc::make_mut(&mut scope.tables).values_mut() {
+            let of_type: Vec<(String, Header)> = (made.iter())
+                .filter(|(path, _)| table_of(path) == Some(table.name))
+                .cloned()
+                .collect();
+            if !of_type.is_empty() {
+                table.files = Arc::new(table.files.followed_by(&of_type));
+            }
+        }
+        scope
+    }
+
+    /// This scope with its references resolved among the content files of `other`.
+    pub(super) fn among(&self, other: &ContentScope) -> ContentScope {
+        ContentScope {
+            tables: other.tables.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// The type of content the file at `path` is, where this scope has it.
+    pub(super) fn table_holding(&self, path: &str) -> Option<&'static str> {
+        let table = table_of(path)?;
+        let known = self.tables.values().find(|known| known.name == table)?;
+        known.files.id_at(path).map(|_| known.name)
+    }
+
     /// This scope, each content file of `files` in it with the header beside it.
     pub(super) fn restating(&self, files: &[(String, Header)]) -> ContentScope {
         let mut scope = self.clone();

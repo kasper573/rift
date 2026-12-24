@@ -754,3 +754,74 @@ fn a_new_building_is_a_whole_house() {
         "as the game's others climb"
     );
 }
+
+#[test]
+fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_why() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut game = street_with_openings();
+    for (name, tall, passes) in [
+        ("arch", 2.0, "open"),
+        ("door", 2.0, "shut"),
+        ("pane", 1.0, "sight"),
+    ] {
+        let model = testkit::box_glb(Vec3::new(1.0, tall, 0.1), "wood", [0.5, 0.5, 0.5, 1.0]);
+        game = game.prop_of(
+            name,
+            model,
+            json!({ "footprint": [], "opening": { "passes": passes } }),
+        );
+    }
+    let blessed = json!({ "name": "Blessed", "icon": "icons/halo.png", "kind": "buff" });
+    let game = game
+        .asset("icons/halo.png", testkit::png(8, 8))
+        .status("blessed", blessed);
+    let mut editor = support::open(game, &scratch);
+    let beside = |editor: &mut Editor, table: &str, key: &str| {
+        let mut frames = support::Frames::new(ui::egui::vec2(800.0, 600.0));
+        frames.run(Vec::new(), |ui| {
+            row_form::preview::show(editor, ui, table, key)
+        })
+    };
+    let stands = |drawn: &support::Drawn| drawn.any(|text| text == "standing the scenery…");
+
+    let plank = fields_file(&path("prop", "plank"));
+    let mut lasting = file_of(&mut editor, &path("prop", "plank"));
+    lasting["lasts"] = json!(12.0);
+    let mut edit = ContentEdit::new("Last less");
+    edit.write(plank, lasting.to_string().into_bytes().into());
+    assert!(editor.apply(edit));
+    let mut made = Vec::new();
+    for table in ["building", "floor"] {
+        let thing = rows::new_file(&mut editor, table, "Trial", None).expect("made");
+        let drawn = beside(&mut editor, table, &thing);
+        assert!(stands(&drawn), "{table}: {drawn:?}");
+        made.push((table, thing));
+    }
+    let project = editor.project.as_mut().expect("a project");
+    assert!(project.loading(), "the game isn't read with them yet");
+    while !project.poll() {
+        std::thread::yield_now();
+    }
+    assert!(project.loading(), "what was read is from before them");
+    for (table, thing) in &made {
+        let drawn = beside(&mut editor, table, thing);
+        assert!(stands(&drawn), "{table} stays: {drawn:?}");
+    }
+
+    let guard = rows::new_file(&mut editor, "npc", "Guard", None).expect("made");
+    let haste = path("status_effect", "haste");
+    let mut edit = ContentEdit::new("New haste");
+    let fields = json!({ "name": "Haste", "icon": "icons/halo.png", "kind": "buff" });
+    edit.write(fields_file(&haste), fields.to_string().into_bytes().into());
+    assert!(editor.apply(edit));
+    for (table, thing, said) in [
+        ("npc", &guard, "Needs a"),
+        ("status_effect", &haste, "Still reading it"),
+    ] {
+        let drawn = beside(&mut editor, table, thing);
+        assert!(
+            drawn.any(|text| text.starts_with(said)),
+            "{table}: {drawn:?}"
+        );
+    }
+}

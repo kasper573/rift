@@ -169,6 +169,7 @@ impl ContentFile for BuildingDef {
     const TABLE: &'static str = "building";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.count("/walls", self.walls.len(), 1, MAX_STOREYS, "walls");

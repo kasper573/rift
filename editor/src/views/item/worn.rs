@@ -19,6 +19,7 @@ use ui::{chip, face, form, theme};
 use crate::app::Editor;
 use crate::names::in_words;
 use crate::views::area::viewport::StandingActor;
+use crate::views::not_shown;
 use crate::views::stage::{self, StageState};
 
 /// The worn page's stage, framed for the bodies it first shows.
@@ -29,14 +30,11 @@ pub struct WornView {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        form::hint(ui, "The stage stands once the content loads.");
+        not_shown(editor, ui, key);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
-        form::hint(
-            ui,
-            "It shows here once what is wrong with the item is mended.",
-        );
+        not_shown(editor, ui, key);
         return;
     };
     let Some(Wear::Worn { looks, .. }) = item.get(&content).wear(&content) else {

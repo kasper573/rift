@@ -42,6 +42,7 @@ use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
+use crate::views::not_shown;
 use crate::views::stage::{self as view_stage, StageState};
 use crate::views::world;
 
@@ -170,11 +171,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 /// game world that plays the effect out for real.
 fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview plays once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(effect) = content.by_path::<StatusEffectDef>(key) else {
-        ui.label(theme::muted("the preview plays once the row loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let bodies = content.table::<BodyDef>().paths().iter();
@@ -224,11 +225,11 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
 /// world that plays each cast out for real.
 fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview plays once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(skill) = content.by_path::<SkillDef>(key) else {
-        ui.label(theme::muted("the preview plays once the row loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let scene = Scene::Live(Scenario::Skill { skill });
@@ -273,11 +274,11 @@ fn draw_preview(
     }
     let show_equipment = editor.views.preview.show_equipment;
     let Some(dressed) = dressed(&content, table, loaded, show_equipment) else {
-        ui.label(theme::muted("the preview stands once the row loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(model) = ActorModel::loaded(&content, dressed.appearance.body) else {
-        ui.label(theme::muted("the preview stands once its body loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let stance = stance::of_hands(&content, &dressed.hands);

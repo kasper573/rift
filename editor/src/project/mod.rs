@@ -1404,6 +1404,8 @@ impl Project {
             .collect();
         self.adopt(next);
         self.paths_moved(moves.iter().cloned());
+        let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
+        self.hold_made(&written);
         self.typed.keep(&self.files, read);
         self.keep_scenes(&scenes);
         for scene in &scenes {
@@ -1599,6 +1601,8 @@ impl Project {
             kept.push(changed);
         }
         self.adopt(next);
+        let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
+        self.hold_made(&written);
         self.keep_scenes(&kept);
         for scene in kept {
             self.moved(&scene.bundle, scene.changes.moves);
@@ -1645,6 +1649,23 @@ impl Project {
     fn adopt(&mut self, next: ProjectFiles) {
         self.files = next;
         self.begin_load();
+    }
+
+    /// Has the content in hand hold the things made in the files `changed` since it was loaded, as
+    /// far as it can without the load after them, so their views show them at once.
+    fn hold_made(&mut self, changed: &[String]) {
+        let Some(content) = &self.content else {
+            return;
+        };
+        let made: BTreeSet<&str> = (changed.iter())
+            .filter(|file| self.files.contains(file))
+            .filter_map(|file| content_holding(file))
+            .filter(|path| self.loaded_as(path) == **path)
+            .collect();
+        let made: Vec<String> = made.into_iter().map(str::to_owned).collect();
+        if !made.is_empty() {
+            self.content = Some(self.reader().holding(content, &made));
+        }
     }
 
     /// Keeps `moves`, just made, until a load of the files they left is in.
@@ -1726,6 +1747,7 @@ impl Project {
         drop_in_background(replaced);
         self.asset_copies = loaded.asset_copies;
         self.generation += 1;
+        self.hold_made(&self.changed_since_loaded());
     }
 
     /// Has the reads of the files take their rows from the content `loaded` holds, when it was

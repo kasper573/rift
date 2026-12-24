@@ -26,6 +26,7 @@ use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
 use crate::tabs::file_title;
 use crate::views::area::viewport::PlayedOn;
+use crate::views::not_shown;
 
 const SLIDER_SURROUND: f32 = 130.0;
 const MOST_ACTORS: u32 = 100;
@@ -194,7 +195,7 @@ pub(super) struct Previewed<'a> {
 
 pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview plays once the content loads"));
+        not_shown(editor, ui, shown.key);
         return;
     };
     let Previewed {

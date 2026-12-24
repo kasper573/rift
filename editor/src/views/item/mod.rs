@@ -18,7 +18,7 @@ use engine::systems::messages;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Sense, Ui, Vec2};
 use ui::field::{self, Choice};
-use ui::{face, form, sheet, theme};
+use ui::{face, sheet, theme};
 
 use super::area::camera;
 use super::stage::{self, StagePicture};
@@ -26,6 +26,7 @@ use crate::app::Editor;
 use crate::row_form;
 use crate::shell;
 use crate::thumbs::ProjectImages;
+use crate::views::not_shown;
 
 pub struct ItemView {
     pub page: ItemPage,
@@ -150,10 +151,11 @@ fn unfit(editor: &mut Editor, ui: &mut Ui, key: &str) {
 fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
-        form::hint(ui, "The card shows once the content loads.");
+        not_shown(editor, ui, key);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
+        not_shown(editor, ui, key);
         return;
     };
     let Editor { project, form, .. } = &mut *editor;

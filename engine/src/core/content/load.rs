@@ -3510,6 +3510,7 @@ pub(super) trait TableLoader: Laying {
     fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value>;
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn picked_from_table(&self) -> bool;
+    fn row_alone(&self) -> bool;
     fn saved(&self) -> bool;
     fn ordered(&self) -> bool;
     fn read_parts(&self, row: &mut (dyn Any + Send + Sync), parts: &mut Parts);
@@ -3818,6 +3819,10 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn picked_from_table(&self) -> bool {
         Row::PICKED_FROM_TABLE
+    }
+
+    fn row_alone(&self) -> bool {
+        Row::ROW_ALONE
     }
 
     fn saved(&self) -> bool {

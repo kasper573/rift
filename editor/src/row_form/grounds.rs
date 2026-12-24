@@ -20,13 +20,14 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::player;
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{self, Color32, Rect, Ui, Vec2};
-use ui::{chip, controls, theme};
+use ui::{chip, controls};
 
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPreview, ShownRun, ShownWay};
 use crate::views::area::camera::{LENS, OrbitCamera, PITCH};
 use crate::views::area::viewport::{StageClip, StandingActor};
+use crate::views::not_shown;
 use crate::views::stage::{self as view_stage, StageLight, StageState, Turntable};
 use crate::views::world;
 
@@ -147,11 +148,11 @@ pub struct Walker {
 /// `key` as `loaded`.
 pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview stands once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(terrain) = content.by_path::<TerrainDef>(loaded) else {
-        ui.label(theme::muted("the preview stands once the row loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let GroundPreview { hour, lies, .. } = editor.views.preview.ground;
@@ -246,11 +247,11 @@ fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> Vec<Shown
 /// lets them. The game in hand knows the liquid at `key` as `loaded`.
 pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview stands once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let Some(liquid) = content.by_path::<LiquidDef>(loaded) else {
-        ui.label(theme::muted("the preview stands once the row loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let clarity = liquid.get(&content).clarity;

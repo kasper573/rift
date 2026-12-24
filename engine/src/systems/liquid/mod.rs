@@ -338,6 +338,7 @@ impl ContentFile for LiquidDef {
     const TABLE: &'static str = "liquid";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+    const ROW_ALONE: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range(

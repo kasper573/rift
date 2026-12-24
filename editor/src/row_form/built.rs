@@ -19,6 +19,7 @@ use crate::landing::PagePlace;
 use crate::project::files::content_holding;
 use crate::tabs::file_title;
 use crate::views::area::camera::OrbitCamera;
+use crate::views::not_shown;
 use crate::views::stage;
 
 /// How many of the things made of a material its page shows by name.
@@ -26,18 +27,19 @@ const NAMED: usize = 24;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview stands once the content loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let shown = match table {
         MaterialDef::TABLE => made_of(editor, ui, key),
         _ => Some(key.to_owned()),
     };
-    let Some(pictured) = shown.as_deref().and_then(|path| pictured(&content, path)) else {
-        ui.label(theme::muted(match table {
-            MaterialDef::TABLE => "Nothing is made of it yet",
-            _ => "the preview stands once it says what it is made of",
-        }));
+    let Some(shown) = shown else {
+        ui.label(theme::muted("Nothing is made of it yet"));
+        return;
+    };
+    let Some(pictured) = pictured(&content, &shown) else {
+        not_shown(editor, ui, &shown);
         return;
     };
     lights(editor, ui);
@@ -52,7 +54,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         _ => looking_down_on(middle, 11.0),
     };
     let width = ui.available_width();
-    let view_key = format!("preview:{}", shown.unwrap_or_default());
+    let view_key = format!("preview:{shown}");
     let turntable = turntable(
         editor,
         ui,

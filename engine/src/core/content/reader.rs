@@ -24,7 +24,7 @@ use super::load::{
 };
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
 use super::rows::{ListedNames, arranged_rules, read_rules};
-use super::table::ContentFile;
+use super::table::{Content, ContentFile};
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
 /// every path the folder holds: how a tool that edits a file reads it, and writes it back as the
@@ -274,6 +274,41 @@ impl FolderReader {
             parsed.errors = self.parse_in(loader, base, scope).errors;
         }
         whole(parsed.row, parsed.errors, path)
+    }
+
+    /// `content`, loaded from this folder as it stood before, holding also each content file of
+    /// `made` that reads whole among what it holds, for the types a load builds nothing more of
+    /// (`ContentFile::ROW_ALONE`). Every id stands for what it stood for in `content`.
+    pub fn holding(&self, content: &Content, made: &[String]) -> Content {
+        let known = ContentScope::of(content);
+        let mut made: Vec<(&dyn TableLoader, &String)> = (made.iter())
+            .filter(|path| known.table_holding(path).is_none())
+            .filter_map(|path| Some((self.registry.loader_named(table_of(path)?)?, path)))
+            .filter(|(loader, _)| loader.row_alone())
+            .collect();
+        // One made may name another that doesn't read, which leaves it out too.
+        while !made.is_empty() {
+            let headed: Vec<(String, Header)> = (made.iter())
+                .filter_map(|(_, path)| Some(((*path).clone(), self.listed.scope.header_at(path)?)))
+                .collect();
+            let holding = known.followed_by(&headed);
+            let scope = self.listed.scope.among(&holding);
+            let read: Vec<_> = (made.iter())
+                .map(|(loader, path)| {
+                    let parsed = self.parse_in(*loader, path, &scope);
+                    read_whole(parsed.row, parsed.errors, path).ok()
+                })
+                .collect();
+            if read.iter().all(Option::is_some) {
+                let paths = made.iter().map(|(_, path)| (*path).clone());
+                let rows = paths.zip(read.into_iter().flatten()).collect();
+                return content.with_rows(&holding, rows);
+            }
+            made = (made.into_iter().zip(read))
+                .filter_map(|(made, read)| read.map(|_| made))
+                .collect();
+        }
+        content.clone()
     }
 
     /// The row of the rules whose word is `word`.

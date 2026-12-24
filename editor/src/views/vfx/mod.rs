@@ -34,6 +34,7 @@ use self::preview::{CodeDraft, Previewed, preview};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
+use crate::views::not_shown;
 use crate::widgets;
 
 const HEADING_HEIGHT: f32 = 24.0;
@@ -50,7 +51,7 @@ pub(crate) fn show_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
         Some((effect, effect.get(&content).clone()))
     });
     let Some((effect, def)) = shown else {
-        ui.label(theme::muted("the preview plays once the effect loads"));
+        not_shown(editor, ui, key);
         return;
     };
     let shown = Previewed {
@@ -115,7 +116,7 @@ fn show_shader_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
         Some((shader, shader.get(&content).clone(), effect))
     });
     let Some((shader, def, effect)) = loaded else {
-        ui.label(theme::muted("the preview plays once the shader loads"));
+        not_shown(editor, ui, key);
         return;
     };
     if def.stage.kind() != StageKind::Effect {
