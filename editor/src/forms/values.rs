@@ -818,27 +818,39 @@ fn reference(
 ) -> FormChange {
     let table = schema::table_of(schema).unwrap_or_default().to_owned();
     let mut key = value.as_str().unwrap_or_default().to_owned();
-    let sound = sound_of(cx, &table, &key);
+    if reference_or_input(ui, cx, (&table, &[]), &mut key, path) {
+        *value = Value::String(key);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+/// The thing of `table` a value names by `key`, or one of the `inputs` that name one: whether
+/// another was picked.
+pub(crate) fn reference_or_input(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, inputs): (&str, &[&str]),
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let sound = sound_of(cx, table, key);
     let mut changed = false;
     if cx.takes_wait(path) {
         cx.autofocus = true;
     }
     if let Some(sound) = sound {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = format!("Play {}", name_in(cx.project, &table, &key));
+            let said = format!("Play {}", name_in(cx.project, table, key));
             if glyph::button(ui, Mark::Play, 22.0, theme::MUTED, &said).clicked() {
                 cx.actions.push(FormAction::Hear(sound));
             }
-            changed = picker::row(ui, cx, &table, &mut key, path);
+            changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
         });
     } else {
-        changed = picker::row(ui, cx, &table, &mut key, path);
+        changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
     }
-    if changed {
-        *value = Value::String(key);
-        return FormChange::at(path);
-    }
-    FormChange::default()
+    changed
 }
 
 /// The heading a thing is listed under, where `headings` says things of its kind hold theirs.

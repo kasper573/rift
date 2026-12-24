@@ -22,13 +22,13 @@ use std::collections::BTreeMap;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, locate};
 use engine::core::script::{
-    Behaviour, Facts, Heading, NoHeading, RoutineDef, RunnerKind, Them, Trigger, Vocabulary,
+    Ask, Behaviour, Facts, Heading, NoHeading, RoutineDef, RunnerKind, Them, Trigger, Vocabulary,
 };
 use engine::field;
 use engine::systems::actor::BodyDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AREA_RUNNER, AreaModuleKind, OBJECT_RUNNER};
-use engine::systems::command::TerminalCommandDef;
+use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::item::ItemDef;
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::npc::NpcDef;
@@ -41,6 +41,7 @@ use ui::egui::{self, Id, Ui};
 use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
+use self::formula::InputName;
 pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
@@ -435,7 +436,7 @@ impl Owner {
     /// game says it.
     fn needs(&self, cx: &FormCx, heading: &Value) -> Option<String> {
         let kind = self.kind?;
-        let read: Trigger = cx.project.reader().from_json(heading).ok()?;
+        let read = read_by_itself(cx.project, heading)?;
         let facts = Facts::default();
         let heading = Heading {
             owner: kind,
@@ -453,7 +454,7 @@ impl Owner {
         let Some(kind) = self.kind else {
             return Some((true, true));
         };
-        let read: Trigger = project.reader().from_json(heading).ok()?;
+        let read = read_by_itself(project, heading)?;
         let facts = Facts::default();
         let here = !matches!(
             read.event(&Heading {
@@ -464,6 +465,21 @@ impl Owner {
         );
         Some((here, !matches!(read.them(kind), Them::Nobody)))
     }
+}
+
+/// The heading written as `heading` with none of its steps: when it happens and whom it is about
+/// hang on none of them, and one may still lack a value.
+fn read_by_itself(project: &Project, heading: &Value) -> Option<Trigger> {
+    let root = schema::of_type::<Trigger>();
+    let (word, body) = keyed(heading)?;
+    let shape = shape_of(root, root, word)?;
+    let mut alone = body.as_object()?.clone();
+    for list in lists_of(root, shape) {
+        alone.insert(list, Value::Array(Vec::new()));
+    }
+    let mut heading = Map::new();
+    heading.insert(word.clone(), Value::Object(alone));
+    project.reader().from_json(&Value::Object(heading)).ok()
 }
 
 /// The heading written with `word` as the page of a thing of `table` says it, where that is not
@@ -485,7 +501,7 @@ fn heading_reads(table: &str, word: &str) -> Option<&'static str> {
 pub(crate) struct NamesHere<Things> {
     things: Things,
     kept: Option<Vec<String>>,
-    inputs: Vec<String>,
+    inputs: Vec<InputName>,
     times: Vec<String>,
 }
 
@@ -526,7 +542,7 @@ pub(crate) fn names_here<'a>(
     let (kept, inputs) = match (known, cx.row_key.as_deref()) {
         // The sky is the same for everyone, so a condition of it has nothing kept to ask of.
         _ if cx.of_the_sky => (Some(Vec::new()), Vec::new()),
-        (true, Some(key)) => (kept_in(cx, key), inputs_of(cx, key)),
+        (true, Some(key)) => (kept_in(cx, key), inputs_of(cx)),
         _ => (None, Vec::new()),
     };
     NamesHere {
@@ -565,24 +581,37 @@ fn kept_in(cx: &FormCx, key: &str) -> Option<Vec<String>> {
     Some(kept)
 }
 
-fn inputs_of(cx: &FormCx, key: &str) -> Vec<String> {
+/// What is typed or filled in for the thing of the page `cx` draws, each read by itself: a step of
+/// the thing, or another input, may still lack a value.
+fn inputs_of(cx: &FormCx) -> Vec<InputName> {
+    let laid = (cx.row_key.as_deref()).and_then(|key| cx.project.laid_json(key));
+    let Some(laid) = laid else {
+        return Vec::new();
+    };
+    let reader = cx.project.reader();
     match cx.row_table.as_deref() {
-        Some(TerminalCommandDef::TABLE) => cx
-            .project
-            .read::<TerminalCommandDef>(key)
-            .map(|command| {
-                command
-                    .inputs
-                    .iter()
-                    .map(|input| input.name.clone())
-                    .collect()
+        Some(TerminalCommandDef::TABLE) => {
+            let inputs = laid.pointer(field!(TerminalCommandDef, inputs));
+            let inputs = inputs.and_then(Value::as_array).into_iter().flatten();
+            let read = inputs.filter_map(|input| reader.from_json::<CommandInputDef>(input).ok());
+            read.map(|input| InputName {
+                name: input.name,
+                takes: input.takes,
             })
-            .unwrap_or_default(),
-        Some(RoutineDef::TABLE) => cx
-            .project
-            .read::<RoutineDef>(key)
-            .map(|routine| routine.asks.keys().cloned().collect())
-            .unwrap_or_default(),
+            .collect()
+        }
+        Some(RoutineDef::TABLE) => {
+            let asks = laid.pointer(field!(RoutineDef, asks));
+            let asks = asks.and_then(Value::as_object).into_iter().flatten();
+            let read = asks.filter_map(|(name, ask)| {
+                let ask: Ask = reader.from_json(ask).ok()?;
+                Some(InputName {
+                    name: name.clone(),
+                    takes: ask.takes,
+                })
+            });
+            read.collect()
+        }
         _ => Vec::new(),
     }
 }

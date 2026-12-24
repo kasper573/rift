@@ -356,6 +356,17 @@ impl FieldOf<'_> {
             && !SchemaMark::Ticked.is_on(self.schema)
     }
 
+    /// Whether a thing of the form can be without what it has at `path`: a value no file may take
+    /// away still goes where nothing under the thing states one.
+    pub fn may_go_at(&self, root: &Value, laid: Option<&LaidFields>, path: &str) -> bool {
+        let beneath = || {
+            let pointer = laid.and_then(|laid| Some((laid, laid.laid_at(path)?)));
+            pointer.is_some_and(|(laid, pointer)| laid.lies_under(pointer))
+        };
+        self.may_go(root)
+            || marked(root, self.schema, SchemaMark::Kept) && self.may_lack(root) && !beneath()
+    }
+
     /// Whether a thing may state none of it where nothing under the thing has one.
     pub fn may_lack(&self, root: &Value) -> bool {
         (!self.required || schema::is_optional(self.schema)) && !self.essential(root)
@@ -390,7 +401,7 @@ pub(super) fn stands(
     value: Option<&Value>,
     path: &str,
 ) -> Standing {
-    let off = field.may_go(cx.root);
+    let off = field.may_go_at(cx.root, laid, path);
     let value = value.filter(|value| !says_nothing(cx.root, field, value));
     let missing = if field.may_lack(cx.root) {
         Standing::Empty

@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use engine::core::content::{SchemaMark, name_of};
-use engine::core::script::{Formula, Vocabulary};
+use engine::core::audio::playback::SfxDef;
+use engine::core::content::{ContentFile, SchemaMark, name_of};
+use engine::core::script::{Formula, Takes, VariableType, Vocabulary};
 use serde_json::{Map, Value};
 use winnow::ascii::multispace0;
 use winnow::combinator::{alt, delimited, eof, fail, opt};
@@ -24,9 +25,40 @@ pub struct Names<'a> {
     /// The names kept where the line stands, when they are known: any name passes while not.
     pub kept: Option<Vec<String>>,
     /// What is typed or filled in for whatever the line belongs to.
-    pub inputs: Vec<String>,
+    pub inputs: Vec<InputName>,
     /// The game's times of day.
     pub times: Vec<String>,
+}
+
+/// An input of a command or a routine, as its steps read it.
+#[derive(Clone, Debug)]
+pub struct InputName {
+    pub name: String,
+    pub takes: Takes,
+}
+
+impl InputName {
+    /// Whether it is filled with a thing of `table`, and so stands wherever a step takes one.
+    pub fn names_one_of(&self, table: &str) -> bool {
+        match self.takes.ty() {
+            VariableType::Audio => table == SfxDef::TABLE,
+            _ => self.takes.table() == Some(table),
+        }
+    }
+
+    fn names_someone(&self) -> bool {
+        matches!(
+            self.takes.ty(),
+            VariableType::LocalPlayer | VariableType::GlobalPlayer
+        )
+    }
+
+    fn offer(&self) -> Offer {
+        Offer {
+            text: self.name.clone(),
+            means: "What was typed or filled in".to_owned(),
+        }
+    }
 }
 
 /// Why a line doesn't read, and the stretch of it that is wrong.
@@ -46,6 +78,11 @@ pub fn read(line: &str, names: &Names) -> Result<Value, Wrong> {
         words: Words::get(),
     }
     .value(&typed)
+}
+
+/// The tree that reads the input `name` and nothing else.
+pub(crate) fn input_named(name: &str) -> Value {
+    Words::get().named(INPUT, name).unwrap_or_default()
 }
 
 /// The line `tree` is typed as, where every word of it is one the line knows.
@@ -92,13 +129,16 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
                 means: String::new(),
             })
             .collect(),
-        Asked::Thing(table) => (names.things)(&table)
-            .iter()
-            .map(|key| Offer {
+        Asked::Thing { table, or_input } => {
+            let inputs = names.inputs.iter();
+            let inputs = inputs.filter(|input| or_input && input.names_one_of(&table));
+            let things = (names.things)(&table);
+            let things = things.iter().map(|key| Offer {
                 text: thing_typed(names, &table, key),
                 means: crate::lists::one_of_kind(&table),
-            })
-            .collect(),
+            });
+            inputs.map(InputName::offer).chain(things).collect()
+        }
         Asked::Someone => {
             let mut offered = people(names);
             if !begun.is_empty() {
@@ -271,7 +311,7 @@ const SHAPES: &[Shape] = &[
         means: "A value kept above",
     },
     Shape {
-        word: "input",
+        word: INPUT,
         form: Form::Named { field: "input" },
         means: "What was typed or filled in",
     },
@@ -450,6 +490,7 @@ const SAID_AS: &[(&str, &str, &str)] = &[
     ("quest", "cooling", "done for today"),
 ];
 
+const INPUT: &str = "input";
 const IS: &str = "is";
 const YES: &str = "yes";
 const NO: &str = "no";
@@ -500,10 +541,27 @@ impl Words {
             .map_or(&Value::Null, |(_, held)| schema::property(held, field))
     }
 
+    /// The tree of `word`, one typed by the name it holds, holding `name`.
+    fn named(&self, word: &str, name: &str) -> Option<Value> {
+        let Form::Named { field } = self.shape(word)?.form else {
+            return None;
+        };
+        let mut held = Map::new();
+        held.insert(self.tag.clone(), Value::from(word));
+        held.insert(field.to_owned(), Value::from(name));
+        Some(Value::Object(held))
+    }
+
     fn needed(&self, word: &str, field: &str) -> bool {
         self.known
             .get(word)
             .is_some_and(|(_, held)| schema::required(held).contains(&field))
+    }
+
+    /// Whether a value of the shape `shape` may be a formula beside what else it may be.
+    fn may_be_worked_out(&self, shape: &Value) -> bool {
+        let mut among = schema::alternatives(shape).iter();
+        among.any(|one| std::ptr::eq(schema::resolve(self.root, one), self.whole))
     }
 
     /// The words a field of a word is one of.
@@ -920,7 +978,7 @@ impl Reading<'_> {
     fn unknown(&self, name: &str, at: &Range<usize>) -> Wrong {
         let mut known = self.words.every_typed();
         known.extend(self.names.kept.iter().flatten().cloned());
-        known.extend(self.names.inputs.iter().cloned());
+        known.extend(self.names.inputs.iter().map(|input| input.name.clone()));
         let time = nearest(name, self.names.times.iter().map(String::as_str));
         let nearest = (time.map(|time| during(&time)))
             .or_else(|| nearest(name, known.iter().map(String::as_str)));
@@ -970,14 +1028,12 @@ impl Reading<'_> {
         if self.words.by_field(name, true).is_some() {
             return Err(wrong(at, format!("Say whose: {name}(me)")));
         }
-        let named = |word: &str| match self.words.shape(word).map(|shape| shape.form) {
-            Some(Form::Named { field }) => {
-                Ok(self.word(word, [(field, Value::String(name.to_owned()))]))
-            }
-            _ => Err(self.unknown(name, at)),
+        let named = |word: &str| {
+            let held = self.words.named(word, name);
+            held.ok_or_else(|| self.unknown(name, at))
         };
-        if self.names.inputs.iter().any(|input| input == name) {
-            return named("input");
+        if self.names.inputs.iter().any(|input| input.name == name) {
+            return named(INPUT);
         }
         match &self.names.kept {
             Some(kept) if !kept.iter().any(|kept| kept == name) => Err(self.unknown(name, at)),
@@ -1190,10 +1246,7 @@ impl Reading<'_> {
                 {
                     return Ok(Value::String(thing));
                 }
-                let formula = schema::alternatives(shape)
-                    .iter()
-                    .any(|one| std::ptr::eq(schema::resolve(root, one), self.words.whole));
-                if formula {
+                if self.words.may_be_worked_out(shape) {
                     return self.value(typed);
                 }
                 match (plain, table) {
@@ -1583,8 +1636,11 @@ enum Asked {
     Anything,
     /// Whom a word asks of.
     Someone,
-    /// One of the things of a kind.
-    Thing(String),
+    /// One of the things of a kind, or where it says so an input that names one.
+    Thing {
+        table: String,
+        or_input: bool,
+    },
     /// One of these words.
     Said(Vec<String>),
     /// One of the game's times of day.
@@ -1690,17 +1746,25 @@ fn asked_in(word: &str, place: usize, words: &Words) -> Asked {
         shape = schema::non_null(root, first);
     }
     if let Some(table) = schema::table_of(shape) {
-        return Asked::Thing(table.to_owned());
+        return Asked::Thing {
+            table: table.to_owned(),
+            or_input: false,
+        };
     }
     if SchemaMark::TimeOfDay.is_on(shape) {
         return Asked::Time;
     }
     match schema::kind(root, shape) {
         SchemaKind::Enum(said) => Asked::Said(said),
-        SchemaKind::Choice(among) => among
-            .iter()
-            .find_map(|one| schema::table_of(one))
-            .map_or(Asked::Anything, |table| Asked::Thing(table.to_owned())),
+        SchemaKind::Choice(among) => {
+            among
+                .iter()
+                .find_map(|one| schema::table_of(one))
+                .map_or(Asked::Anything, |table| Asked::Thing {
+                    table: table.to_owned(),
+                    or_input: words.may_be_worked_out(shape),
+                })
+        }
         _ => Asked::Anything,
     }
 }
@@ -1717,21 +1781,19 @@ fn people(names: &Names) -> Vec<Offer> {
         text,
         means: means.to_owned(),
     });
-    offered.collect()
+    let inputs = names.inputs.iter().filter(|input| input.names_someone());
+    offered.chain(inputs.map(InputName::offer)).collect()
 }
 
 /// Every word that can begin a value, as it is typed, and the names known here.
 fn anything(words: &Words, names: &Names) -> Vec<Offer> {
-    let mut offered = Vec::new();
+    let mut offered: Vec<Offer> = names.inputs.iter().map(InputName::offer).collect();
     let mut offer = |text: String, means: &str| {
         offered.push(Offer {
             text,
             means: means.to_owned(),
         });
     };
-    for name in &names.inputs {
-        offer(name.clone(), "What was typed or filled in");
-    }
     for name in names.kept.iter().flatten() {
         offer(name.clone(), "Kept above");
     }

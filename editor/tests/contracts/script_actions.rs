@@ -4,13 +4,13 @@
 
 use std::collections::HashSet;
 
-use editor::does::formula::{self, Names};
+use editor::does::formula::{self, InputName, Names};
 use editor::does::row;
 use editor::does::talk::{Line, LinePart};
 use editor::landing::PagePlace;
 use editor::schema::{self, Nearby, SchemaKind};
 use editor::tabs::EditorPage;
-use engine::core::script::{Behaviour, Formula, Vocabulary};
+use engine::core::script::{Behaviour, Formula, Takes, Vocabulary};
 use engine::core::text::{TextFx, TextInk};
 use serde_json::{Value, json};
 use testkit::{Game, path};
@@ -954,6 +954,103 @@ fn a_share_is_told_and_typed_in_per_cent() {
     }
 }
 
+/// Whatever kind of thing an input names, a step that takes one of the kind lists the input before
+/// the game's own and takes its name typed, though the step lacks the thing until then; and the row
+/// beside it reads as its own file has it all the while.
+#[test]
+fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
+    let shows = json!({ "show_item": { "item": { "type": "input", "input": "shown" } } });
+    for (table, takes, word, body, field, fitting) in [
+        (
+            "command",
+            "item",
+            "give",
+            json!({}),
+            "item",
+            &["shown", "what"][..],
+        ),
+        (
+            "command",
+            "npc",
+            "spawn",
+            json!({ "spread": 1.0 }),
+            "npc",
+            &["what"],
+        ),
+        (
+            "command",
+            "status_effect",
+            "apply",
+            json!({ "for": 1 }),
+            "status",
+            &["what"],
+        ),
+        ("routine", "sound", "sound", json!({}), "sound", &["what"]),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let lacking = json!({ word: body });
+        let thing = if table == "command" {
+            json!({
+                "inputs": [{ "name": "shown", "takes": "item" }, { "name": "what", "takes": takes }],
+                "does": [{ "when_sent": { "do": [lacking, shows] } }],
+            })
+        } else {
+            json!({
+                "asks": { "what": { "label": "What", "takes": takes } },
+                "does": [{ "when_started": { "do": [lacking] } }],
+            })
+        };
+        let game = support::game()
+            .resource("ore", 10)
+            .row(table, "asks", thing);
+        let mut editor = support::open_as_is(game, &scratch);
+        let mut page = Page::of(&mut editor, table, "asks");
+        let said = said_in(&page, "/do");
+        let reads_as_told = |page: &Page| {
+            let now = said_in(page, "/do");
+            assert_eq!(now[1..], said[1..], "{takes}: whatever its neighbour lacks");
+            assert!(now[1..].iter().all(|row| row == "show me shown"), "{now:?}");
+        };
+        reads_as_told(&page);
+
+        let row = shown_list(&page, "/do").rows[0].rect;
+        page.click(&mut editor, row.right_center() - ui::egui::vec2(120.0, 0.0));
+        page.click_on(&mut editor, "Choose");
+        let open = page.picker.as_ref().expect("the list of what it takes");
+        let first = open
+            .rows
+            .iter()
+            .take_while(|row| row.group.as_deref() == Some("Inputs"));
+        let first: Vec<&str> = first.map(|row| row.name.as_str()).collect();
+        assert_eq!(first, fitting, "{takes}");
+        page.pick(&mut editor, "what");
+        let what = json!({ "type": "input", "input": "what" });
+        let held = |editor: &mut editor::app::Editor, page: &Page| {
+            let file = page.file(editor);
+            let heading = file["does"][0].as_object().expect("a heading");
+            let steps = heading.values().next().expect("its steps");
+            steps["do"][0][word].get(field).cloned()
+        };
+        assert_eq!(
+            held(&mut editor, &page),
+            Some(what.clone()),
+            "{takes}: picked"
+        );
+        support::settled(&mut editor);
+        reads_as_told(&page);
+
+        editor.undo();
+        page.settle(&mut editor);
+        assert_eq!(held(&mut editor, &page), None, "{takes}: lacking again");
+        let mut lines = page.formulas.iter();
+        let line = lines.rfind(|line| line.pointer.ends_with(&format!("/{word}/{field}")));
+        let line = line.expect("the line it is typed on").rect.center();
+        page.type_at(&mut editor, line, "what");
+        assert_eq!(held(&mut editor, &page), Some(what), "{takes}: typed");
+        support::settled(&mut editor);
+    }
+}
+
 /// What is typed takes the step it names before any other that only holds it, and that step stands
 /// above whatever could be made by the name typed.
 #[test]
@@ -1198,10 +1295,20 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
     let mut editor = support::open(support::game(), &scratch);
     let project = support::settled(&mut editor);
     let things = |table: &str| vec![path(table, "sample")];
+    let input = |(name, takes): (&str, &str)| InputName {
+        name: name.to_owned(),
+        takes: Takes::named(takes).expect("something an input takes"),
+    };
     let names = Names {
         things: &things,
         kept: Some(vec!["target".to_owned()]),
-        inputs: vec!["amount".to_owned()],
+        inputs: [
+            ("amount", "number"),
+            ("a_player", "player"),
+            ("a_prop", "prop"),
+        ]
+        .map(input)
+        .to_vec(),
         times: vec!["Night".to_owned()],
     };
     let nearby = Nearby {
@@ -1269,6 +1376,12 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
     let (_, offers) = formula::offers("nig", 3, &names);
     if !offers.iter().any(|offer| offer.text == "during(Night)") {
         wrong.push("a time of day begun is not offered".to_owned());
+    }
+    for (line, input) in [("resources(", "a_prop"), ("level(", "a_player")] {
+        let (_, offers) = formula::offers(line, line.len(), &names);
+        if !offers.iter().any(|offer| offer.text == input) {
+            wrong.push(format!("{input} is not offered after {line}: {offers:?}"));
+        }
     }
     let bare = formula::read("night", &names).err();
     if bare.and_then(|wrong| wrong.nearest).as_deref() != Some("during(Night)") {

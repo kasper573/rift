@@ -47,7 +47,7 @@ pub(crate) use self::starts::StartsFrom;
 pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, PageTerms};
 pub(crate) use self::values::boxed;
 pub use self::values::metres;
-pub(crate) use self::values::{number_box, text_of};
+pub(crate) use self::values::{number_box, reference_or_input, text_of};
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -579,8 +579,9 @@ impl FormState {
     }
 
     /// Keeps why nothing could be added to the object or the list at `pointer`, for its adder to
-    /// tell.
+    /// tell and nothing else there.
     pub(crate) fn refuse_add(&mut self, label: String, pointer: &str, reason: String) {
+        self.errors.remove(pointer);
         self.add_refused = Some(AddRefused {
             label,
             adder: pointer.to_owned(),
@@ -2029,7 +2030,15 @@ fn card_with(
     }
     heading(cx, &title, shown.rect);
     if changed.is_some() {
-        put(object, field.name, held);
+        // A list no file may take away says nothing once it is empty, where the thing may have none.
+        let says_nothing = SchemaMark::Kept.is_on(field.schema)
+            && matches!(stands, Standing::Set { off: true })
+            && held.as_array().is_some_and(Vec::is_empty);
+        put(
+            object,
+            field.name,
+            if says_nothing { Value::Null } else { held },
+        );
         // One entry more may make the list a long one, which would fold under who added it.
         cx.state.unfolded.insert(folds);
     }

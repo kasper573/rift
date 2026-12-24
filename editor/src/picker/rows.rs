@@ -26,6 +26,8 @@ pub struct RowSource {
     makes: bool,
     /// What may be picked besides things, each with what it is called.
     words: Vec<(String, String)>,
+    /// What those are listed under.
+    words_under: &'static str,
 }
 
 impl RowSource {
@@ -40,6 +42,7 @@ impl RowSource {
             adds: false,
             makes: true,
             words: Vec::new(),
+            words_under: "",
         }
     }
 
@@ -67,6 +70,18 @@ impl RowSource {
 
     pub(super) fn or_words(self, words: Vec<(String, String)>) -> RowSource {
         RowSource { words, ..self }
+    }
+
+    /// The source of a field an input may stand in: `inputs` are the names of those that fit.
+    pub(super) fn or_inputs(self, inputs: &[&str]) -> RowSource {
+        let named = inputs
+            .iter()
+            .map(|name| ((*name).to_owned(), (*name).to_owned()));
+        RowSource {
+            words: named.collect(),
+            words_under: "Inputs",
+            ..self
+        }
     }
 
     fn word(&self, pick: &PickedKey) -> Option<&str> {
@@ -116,7 +131,7 @@ impl PickSource for RowSource {
         let words = self.words.iter().map(|(word, called)| PickerCandidate {
             pick: PickedKey::new(self.kind(), word.as_str()),
             name: called.clone(),
-            folder: String::new(),
+            folder: self.words_under.to_owned(),
             note: None,
             blocked: crate::does::barred(cx, &self.path, word),
         });

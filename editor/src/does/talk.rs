@@ -576,7 +576,7 @@ fn values_named(cx: &FormCx, typed: &str) -> Vec<NamedValue> {
     let kept = names.kept.into_iter().flatten();
     let kept = kept.map(|name| (name, "a value kept by a step"));
     let asked = names.inputs.into_iter();
-    kept.chain(asked.map(|name| (name, "what was asked for")))
+    kept.chain(asked.map(|input| (input.name, "what was asked for")))
         .collect()
 }
 

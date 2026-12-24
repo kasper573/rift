@@ -14,7 +14,7 @@ use ui::{face, ink, input};
 
 use super::formula::{self, Names, Wrong};
 use super::going_on::{self, GoingOn, Way, Ways, caret_in};
-use super::{Held, held, names_here, outline, ranks, row};
+use super::{Held, held, inputs_of, names_here, outline, ranks, row};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::rules;
 use crate::schema::{self, SchemaKind};
@@ -154,15 +154,23 @@ fn mixed(
                         None => rules::lists(table) && !beside.iter().any(is_word),
                     }
                 });
+                let read_here = if typed { inputs_of(cx) } else { Vec::new() };
+                let inputs = read_here.iter().filter(|input| input.names_one_of(table));
+                let inputs: Vec<&str> = inputs.map(|input| input.name.as_str()).collect();
+                let reads = input_read(cx, value).filter(|name| inputs.contains(&name.as_str()));
                 let mut picked = if names_one {
-                    value.clone()
+                    value.as_str().unwrap_or_default().to_owned()
                 } else {
-                    Value::Null
+                    reads.unwrap_or_default()
                 };
-                let edited = forms::value(ui, cx, one, &mut picked, path);
-                if edited.is_some() {
-                    *value = picked;
-                    changed = edited;
+                if forms::reference_or_input(ui, cx, (table, &inputs), &mut picked, path) {
+                    *value = if inputs.contains(&picked.as_str()) {
+                        formula::input_named(&picked)
+                    } else {
+                        Value::String(picked)
+                    };
+                    cx.state.accept(path);
+                    changed = FormChange::at(path);
                 }
             }
         }
@@ -185,6 +193,13 @@ fn mixed(
         changed = edited;
     }
     changed
+}
+
+/// The name of the input `value` reads, where it is that and nothing else.
+fn input_read(cx: &FormCx, value: &Value) -> Option<String> {
+    let formula = value.is_object().then(|| cx.project.reader());
+    let formula: Formula = formula?.from_json(value).ok()?;
+    formula.as_input().map(str::to_owned)
 }
 
 /// The line the formula `value` is typed on.

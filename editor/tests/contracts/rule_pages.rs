@@ -545,6 +545,69 @@ fn a_role_added_to_the_settings_is_named_by_its_name() {
     ));
 }
 
+/// A command is for everyone again once its last role is taken off, by its row or with the whole
+/// list. One based on a command for a role never is, and says so once.
+#[test]
+fn a_commands_last_role_taken_off_opens_it_to_everyone_where_the_game_lets_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let keeper =
+        json!({ "word": "keeper", "name": "Keeper", "claim": "/roles", "value": "keeper" });
+    let does = json!([{ "when_sent": { "do": [{ "list_commands": {} }] } }]);
+    let game = support::game()
+        .edit_settings(|settings| settings["roles"] = json!([keeper]))
+        .row(
+            "command",
+            "ban",
+            json!({ "roles": ["keeper"], "does": does }),
+        )
+        .row(
+            "command",
+            "kick",
+            json!({ "based_on": path("command", "ban") }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let take_last_off = |page: &mut Page, editor: &mut Editor| {
+        let mut lists = page.thing.lists.iter();
+        let roles = lists.find(|list| list.pointer == "/roles").expect("roles");
+        let [role] = roles.rows.as_slice() else {
+            panic!("one role: {:?}", page.drawn);
+        };
+        let remove = role.marks.remove.expect("what takes it off");
+        page.click(editor, remove.center());
+    };
+
+    let mut page = Page::of(&mut editor, "command", "ban");
+    let before = page.file(&mut editor);
+    for whole_list in [false, true] {
+        if whole_list {
+            page.mark(&mut editor, "/roles");
+        } else {
+            take_last_off(&mut page, &mut editor);
+        }
+        assert_eq!(page.file(&mut editor).get("roles"), None);
+        assert_eq!(page.field("/roles").value.as_deref(), Some("everyone"));
+        support::settled(&mut editor);
+        editor.undo();
+        page.settle(&mut editor);
+        assert_eq!(page.file(&mut editor), before, "one step");
+    }
+
+    let mut page = Page::of(&mut editor, "command", "kick");
+    let before = page.file(&mut editor);
+    assert!(
+        page.field("/roles").mark.is_none(),
+        "no way to be rid of it"
+    );
+    take_last_off(&mut page, &mut editor);
+    support::files(&mut editor);
+    editor.tell_of_load();
+    page.settle(&mut editor);
+    assert_eq!(page.file(&mut editor), before, "taken back");
+    let drawn = page.drawn.0.iter();
+    let said = drawn.filter(|(text, _)| text.contains("no role: an empty list"));
+    assert_eq!(said.count(), 1, "why, once: {:?}", page.drawn);
+}
+
 /// Whom a ware is sold to is typed on a line in its row, beside what it costs.
 #[test]
 fn who_may_buy_a_ware_is_typed_in_its_row_as_a_formula() {

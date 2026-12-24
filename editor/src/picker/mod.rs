@@ -210,6 +210,23 @@ pub(crate) fn row_or_word(
     changed
 }
 
+/// The same where the value may be one of the `inputs` that name a thing of `table`.
+pub(crate) fn row_or_input(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, inputs): (&str, &[&str]),
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let source = RowSource::table(table, path).or_inputs(inputs);
+    let mut pick = PickedKey::new(table, key.as_str());
+    let changed = field(ui, cx, &source, &mut pick, path);
+    if changed {
+        *key = pick.key;
+    }
+    changed
+}
+
 /// A field picking the heading a thing of `table`, which holds it at `pointer`, is listed under:
 /// one others of its kind are under already, or a new one.
 pub(crate) fn heading(
@@ -1104,7 +1121,7 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
         let after = !source.comes_first(&one.pick);
         (after, one.name.to_lowercase(), one.pick.key.clone())
     });
-    let groups = groups_of(cx, &candidates);
+    let groups = groups_of(cx, source, &candidates);
     let found = Found {
         from,
         apart: told_apart(&candidates, &groups).into(),
@@ -1146,8 +1163,13 @@ fn told_apart(
     apart
 }
 
-/// The groups `candidates` stand in as their lists name them, what every game starts with last.
-fn groups_of(cx: &FormCx, candidates: &[PickerCandidate]) -> Vec<(String, String)> {
+/// The groups `candidates` stand in as their lists name them, that of what comes first at the top
+/// and what every game starts with last.
+fn groups_of(
+    cx: &FormCx,
+    source: &dyn PickSource,
+    candidates: &[PickerCandidate],
+) -> Vec<(String, String)> {
     let index = cx.files.index();
     let mut groups: BTreeMap<&str, &str> = BTreeMap::new();
     for one in candidates {
@@ -1164,7 +1186,12 @@ fn groups_of(cx: &FormCx, candidates: &[PickerCandidate]) -> Vec<(String, String
             (folder.to_owned(), title)
         })
         .collect();
-    groups.sort_by_cached_key(|(folder, title)| (folder == STARTER_DIR, title.to_lowercase()));
+    let leads = candidates.iter().find(|one| source.comes_first(&one.pick));
+    let leads = leads.map(|one| one.folder.as_str());
+    groups.sort_by_cached_key(|(folder, title)| {
+        let after = leads != Some(folder.as_str());
+        (after, folder == STARTER_DIR, title.to_lowercase())
+    });
     groups
 }
 
