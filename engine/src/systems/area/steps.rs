@@ -180,8 +180,7 @@ impl StepDef for ShowStep {
     }
 
     fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let at = self.at.clone().map(Who);
-        let on = cx.who(&at);
+        let on = cx.spot(&self.at);
         let site = match &self.from {
             None => VfxTarget::Place,
             Some(from) => {
@@ -215,7 +214,7 @@ failing_steps! {
     PlaceStep { prop: PropId, at: Option<Formula> } falls on Them fails [(REFUSED, Why::Refused)]
         => |step, cx| SpawnObject {
             prop: step.prop,
-            at: cx.who(&step.at.clone().map(Who)),
+            at: cx.spot(&step.at),
             next: Arrow::default(),
             refused: Arrow::default(),
         };

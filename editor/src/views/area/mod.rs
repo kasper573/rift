@@ -2067,8 +2067,7 @@ impl AreaSnapshot {
         }
         let placed = placed()?;
         let standing = self.entered(placed, canvas.origin().ray(canvas.ray(screen)));
-        let reach = Meters(f64::from(EDGE_PIXELS / canvas.scale().max(f32::EPSILON)));
-        standing.or_else(|| self.smallest_at(placed, ground?, reach))
+        standing.or_else(|| self.smallest_at(placed, ground?, edge_reach(canvas.scale())))
     }
 
     /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters:
@@ -2141,13 +2140,28 @@ impl AreaSnapshot {
         self.doc
             .doc_module(id)
             .is_some_and(|module| match module.module {
-                AreaModule::Place(place) => place.outlines.iter().any(|outline| {
-                    lay::closed_sides(outline).any(|[from, to]| {
-                        lay::nearest_on(from, to, ground).distance_to(ground) <= reach.0
-                    })
-                }),
+                AreaModule::Place(place) => (place.outlines.iter())
+                    .any(|outline| lay::from_edge(outline, ground) <= reach.0),
                 _ => true,
             })
+    }
+
+    /// The piece of the place at `pointer` whose edge a pointer on `ground` is at, where it has
+    /// several: the smaller of two that share the edge.
+    fn piece_at(&self, pointer: &str, ground: Pos<Meters>, scale: f32) -> Option<usize> {
+        let AreaModule::Place(place) = self.module(pointer)? else {
+            return None;
+        };
+        let reach = edge_reach(scale).0.max(EDGE_REACH.0);
+        let pieces = place.outlines.iter().enumerate();
+        let near = pieces.filter(|(_, outline)| lay::from_edge(outline, ground) <= reach);
+        near.min_by(|(_, a), (_, b)| {
+            let far = |outline: &[Pos<Meters>]| lay::from_edge(outline, ground);
+            let size = |outline: &[Pos<Meters>]| enclose::area_of(outline);
+            (far(a).total_cmp(&far(b))).then(size(a).total_cmp(&size(b)))
+        })
+        .map(|(piece, _)| piece)
+        .filter(|_| place.outlines.len() > 1)
     }
 
     /// The modules the selection `parts` takes on the map: those selected, and every visible
@@ -2600,6 +2614,11 @@ fn remember_camera(editor: &mut Editor, view_key: &str) {
     }
 }
 
+/// How near an edge a pointer is at it, `scale` points of the screen to a metre.
+fn edge_reach(scale: f32) -> Meters {
+    Meters(f64::from(EDGE_PIXELS / scale.max(f32::EPSILON)))
+}
+
 pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {
     editor.open_page(EditorPage::Area {
         key: area.to_owned(),
@@ -2641,7 +2660,11 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
     match action {
         AreaAction::Copy => select::copy_selection(editor, frame),
         AreaAction::Duplicate => select::duplicate_selection(editor, frame),
-        AreaAction::Delete => select::delete_selection(editor, frame),
+        AreaAction::Delete => {
+            if !handles::remove_piece(editor, frame) {
+                select::delete_selection(editor, frame);
+            }
+        }
         AreaAction::OpenSavedGroup(key) => {
             editor.select(RowSelection::row(GroupDef::TABLE, &key));
             editor.open_page(EditorPage::Group { key });

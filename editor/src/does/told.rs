@@ -5,7 +5,7 @@ use engine::core::script::{RoutineDef, RunnerKind};
 use serde_json::{Map, Value};
 use ui::words;
 
-use super::row::{self, Said};
+use super::row::{self, Known, Said};
 use super::{Held, Owner, Parts, Rows, held, keyed, outline, rows_of, shape_of};
 use crate::forms;
 use crate::project::Project;
@@ -391,7 +391,16 @@ impl Telling<'_> {
 
     fn sentence(&self, list: &List, row: &Value) -> Option<String> {
         let (said, shape, body) = self.reads(list, row)?;
-        let laid = row::lay_in(self.project, self.root, &said, (shape, body), list.them);
+        let laid = row::lay_in(
+            self.project,
+            self.root,
+            &said,
+            (shape, body),
+            Known {
+                them: list.them,
+                ..Known::BOTH
+            },
+        );
         Some(laid.words())
     }
 

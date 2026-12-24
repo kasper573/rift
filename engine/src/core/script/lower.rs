@@ -936,11 +936,34 @@ impl<'a> Lowering<'a> {
 
     /// Whom something beside the step's own acts on or asks, always said.
     pub fn someone_or(&mut self, who: &Option<Who>, falls_on: FallsOn) -> Expr {
-        match (who, falls_on) {
-            (Some(who), _) => self.formula(&who.0),
+        let who = who.as_ref().map(|who| &who.0);
+        self.said_or(who, falls_on, "someone it is for")
+    }
+
+    /// Where the step does what it does, as an effect says it: nothing where that is by whoever
+    /// the flow is about. While `at` says nowhere, that is by whom the step says it falls on.
+    pub fn spot(&mut self, at: &Option<Formula>) -> Option<Expr> {
+        let falls_on = self.falls_on();
+        let spot = self.said_or(at.as_ref(), falls_on, "a spot");
+        (!self.is_subject(&spot)).then_some(spot)
+    }
+
+    fn said_or(&mut self, said: Option<&Formula>, falls_on: FallsOn, needed: &str) -> Expr {
+        match (said, falls_on) {
+            (Some(said), _) => self.formula(said),
             (None, FallsOn::Them) if self.here.them.is_some() => self.them(),
-            (None, _) => self.me(),
+            (None, _) => self.me_or(needed),
         }
+    }
+
+    /// Whom or where a step is by while it doesn't say, which is *me*: where that is nobody the
+    /// step still lacks `needed`.
+    pub fn me_or(&mut self, needed: &str) -> Expr {
+        if self.me == Me::Nobody {
+            self.lacks(needed);
+            return Expr::Bool(false);
+        }
+        self.me()
     }
 
     pub(super) fn about(&mut self, who: &Who, word: &dyn WordDef) -> Expr {

@@ -11,7 +11,7 @@ use engine::core::math::Pos;
 use engine::core::render::camera::facing_rotation;
 use engine::core::units::{Degrees, HourOfDay, Meters};
 use engine::systems::area::{AreaModule, AreaModuleKind};
-use serde_json::json;
+use serde_json::{Value, json};
 use strum::VariantArray;
 use testkit::{Game, HEIGHTS, Map, POND, box_footprint, path};
 use ui::egui;
@@ -495,6 +495,49 @@ fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
         settings.start.at
     );
     assert_eq!(corners(&editor), stood, "the place keeps its shape");
+}
+
+/// A place of several pieces is taken away a piece at a time by its edge, and whole by its name.
+#[test]
+fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name() {
+    let boxed = |x: f64, y: f64, to_x: f64, to_y: f64| {
+        let corners = [(x, y), (to_x, y), (to_x, to_y), (x, to_y)];
+        json!(corners.map(|(x, y)| json!({ "x": x, "y": y })))
+    };
+    let (quay, pier) = (boxed(4.0, 6.0, 10.0, 14.0), boxed(10.0, 9.0, 15.0, 11.0));
+    for (by_its_edge, left) in [(true, vec![quay.clone()]), (false, Vec::new())] {
+        let place = json!([{
+            "type": "place", "name": "quay", "safe": true, "outlines": [quay, pier],
+        }]);
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let game = field().edit_scene(support::AREA, |scene| *scene = place);
+        let mut editor = support::open(game, &scratch);
+        let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let on_its_edge = vec![Pos::new(13.0, 11.0)];
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), on_its_edge, Vec::new());
+        let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let at = if by_its_edge {
+            stage.spots[0].expect("the pier shows")
+        } else {
+            drawn.leftmost("quay")
+        };
+        for events in support::click(at) {
+            support::area_frames(&mut frames, &mut editor, &area(), events);
+        }
+        assert_eq!(editor.selection.parts, ["/0"], "by its edge: {by_its_edge}");
+        let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
+        support::area_frames(&mut frames, &mut editor, &area(), delete);
+        assert_eq!(support::refused(&mut editor), None);
+        support::written(&mut editor);
+        let file = scratch.path().join("game").join(area()).join("scene.json");
+        let scene = std::fs::read(file).expect("the scene is on disk");
+        let scene: Vec<Value> = serde_json::from_slice(&scene).expect("it reads");
+        let outlines = scene
+            .first()
+            .map_or(json!([]), |place| place["outlines"].clone());
+        assert_eq!(outlines, json!(left), "by its edge: {by_its_edge}");
+    }
 }
 
 /// How low the ground lies in the hollow the things of the field stand in.

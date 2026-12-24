@@ -179,6 +179,8 @@ pub struct RowSelection {
     pub table: String,
     pub keys: Vec<String>,
     pub parts: Vec<String>,
+    /// The piece picked of the only part's outlines, none while all of it is.
+    piece: Option<usize>,
 }
 
 impl RowSelection {
@@ -186,7 +188,7 @@ impl RowSelection {
         RowSelection {
             table: table.to_owned(),
             keys,
-            parts: Vec::new(),
+            ..RowSelection::default()
         }
     }
 
@@ -199,7 +201,18 @@ impl RowSelection {
             table: table.to_owned(),
             keys: vec![key.to_owned()],
             parts,
+            piece: None,
         }
+    }
+
+    /// The selection with the piece `piece` of its only part picked, all of it while none.
+    pub(crate) fn with_piece(self, piece: Option<usize>) -> RowSelection {
+        RowSelection { piece, ..self }
+    }
+
+    /// The piece picked of the only part selected.
+    pub(crate) fn piece(&self) -> Option<usize> {
+        self.piece.filter(|_| self.parts.len() == 1)
     }
 
     pub fn game() -> RowSelection {

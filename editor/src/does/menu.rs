@@ -9,7 +9,7 @@ use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Response, Ui};
 use ui::{face, form, ink, input, sheet, words};
 
-use super::row::{self, Group, Piece, Said};
+use super::row::{self, Group, Known, Piece, Said};
 use super::{Held, Owner, formula, held, keyed, names_here, shape_of};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormCx};
@@ -289,7 +289,7 @@ pub(super) fn headings_by_name(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<
         };
         let titled = |row: &Value| {
             let body = row.get(word).unwrap_or(&Value::Null);
-            row::lay(cx, &said, shape, body, true).words()
+            row::lay(cx, &said, shape, body, Known::BOTH).words()
         };
         let Some((field, words)) = told_by else {
             named.push(NamedHeading {
@@ -574,7 +574,9 @@ impl ThingHeld {
     fn said(&self, cx: &FormCx, said: &Said, shape: &Value, body: &Value) -> Option<String> {
         let under = format!("/{}", locate::escape(&self.field));
         let mut says = String::new();
-        let mut pieces = row::lay(cx, said, shape, body, true).pieces.into_iter();
+        let mut pieces = row::lay(cx, said, shape, body, Known::BOTH)
+            .pieces
+            .into_iter();
         loop {
             match pieces.next()? {
                 Piece::Words { text, .. } => says.push_str(&text),

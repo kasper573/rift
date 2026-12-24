@@ -12,7 +12,7 @@ use engine::systems::build::Lattice;
 use ui::egui::{self, Color32, Pos2, Stroke as EStroke};
 
 use super::select::selected_nodes;
-use super::{AreaFrame, draw, enclose, nodes, shapes};
+use super::{AreaFrame, AreaSnapshot, draw, enclose, nodes, shapes};
 use crate::app::Editor;
 use crate::shown::ShownHandle;
 use crate::views::snap;
@@ -46,8 +46,8 @@ const ARROW_OFF: f32 = 16.0;
 const MOST_HANDLED: usize = 32;
 
 /// The points of `module` that are handled, and whether they close into a patch: none for a
-/// module that has neither a line nor one outline.
-fn points_of(module: &AreaModule) -> Option<(Vec<Pos<Meters>>, bool)> {
+/// module that has neither a line nor one outline, `piece` being the one meant of several.
+fn points_of(module: &AreaModule, piece: Option<usize>) -> Option<(Vec<Pos<Meters>>, bool)> {
     Some(match module {
         AreaModule::Wall(run) => (run.points.clone(), false),
         AreaModule::Way(way) => (way.points.clone(), false),
@@ -55,20 +55,27 @@ fn points_of(module: &AreaModule) -> Option<(Vec<Pos<Meters>>, bool)> {
         AreaModule::Life(life) if !life.outline.is_empty() => (life.outline.clone(), true),
         AreaModule::Place(place) => match place.outlines.as_slice() {
             [only] => (only.clone(), true),
-            _ => return None,
+            several => (several.get(piece?)?.clone(), true),
         },
         _ => return None,
     })
 }
 
-/// Sets the points of `module` to `points`.
-fn set_points(module: &mut AreaModule, points: Vec<Pos<Meters>>) {
+/// Sets the points [`points_of`] gives of `module` to `points`.
+fn set_points(module: &mut AreaModule, piece: Option<usize>, points: Vec<Pos<Meters>>) {
     match module {
         AreaModule::Wall(run) => run.points = points,
         AreaModule::Way(way) => way.points = points,
         AreaModule::Floor(floor) => floor.outline = points,
         AreaModule::Life(life) => life.outline = points,
-        AreaModule::Place(place) => place.outlines = vec![points],
+        AreaModule::Place(place) => match place.outlines.as_mut_slice() {
+            [only] => *only = points,
+            several => {
+                if let Some(outline) = piece.and_then(|piece| several.get_mut(piece)) {
+                    *outline = points;
+                }
+            }
+        },
         _ => {}
     }
 }
@@ -215,7 +222,7 @@ pub(super) fn at(
             .map(|side| (node, Handle::RoomSide { storey, room, side }));
     }
     let (node, module) = alone(editor, frame)?;
-    let (points, closed) = points_of(&module)?;
+    let (points, closed) = points_of(&module, editor.selection.piece())?;
     let steps = is_steps(frame, &module);
     (handled(frame, &points, closed, steps).into_iter())
         .find(|(_, at)| (*at - screen).length() <= REACH)
@@ -301,7 +308,7 @@ pub(super) fn shown(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<S
     let Some((_, module)) = alone(editor, frame) else {
         return shown;
     };
-    let Some((points, closed)) = points_of(&module) else {
+    let Some((points, closed)) = points_of(&module, editor.selection.piece()) else {
         return shown;
     };
     let point = if closed { "corner" } else { "point" };
@@ -356,7 +363,7 @@ pub(super) fn step(editor: &mut Editor, view_key: &str, frame: &AreaFrame, forwa
     let Some((_, module)) = alone(editor, frame) else {
         return;
     };
-    let Some((points, _)) = points_of(&module) else {
+    let Some((points, _)) = points_of(&module, editor.selection.piece()) else {
         return;
     };
     let count = points.len();
@@ -375,7 +382,7 @@ pub(super) fn step(editor: &mut Editor, view_key: &str, frame: &AreaFrame, forwa
 /// The module at `node` as dragging `handle` from `from` to `to` leaves it; why not, when the
 /// drag can't be made.
 fn dragged(
-    module: &AreaModule,
+    (module, piece): (&AreaModule, Option<usize>),
     handle: Handle,
     from: Pos<Meters>,
     to: Pos<Meters>,
@@ -384,7 +391,7 @@ fn dragged(
     let mut changed = module.clone();
     match handle {
         Handle::Point(index) => {
-            let (mut points, _) = points_of(module).ok_or("Nothing here has points")?;
+            let (mut points, _) = points_of(module, piece).ok_or("Nothing here has points")?;
             let to = snap(to, fine);
             if boxes_only(module) {
                 let across = points.get((index + 2) % 4).ok_or("The corner is gone")?;
@@ -392,19 +399,19 @@ fn dragged(
             } else {
                 *points.get_mut(index).ok_or("The point is gone")? = to;
             }
-            set_points(&mut changed, points);
+            set_points(&mut changed, piece, points);
         }
         Handle::Add(_) if boxes_only(module) => return Err(FOG_TAKES_BOXES.to_owned()),
         Handle::Add(after) => {
-            let (mut points, _) = points_of(module).ok_or("Nothing here has points")?;
+            let (mut points, _) = points_of(module, piece).ok_or("Nothing here has points")?;
             if after >= points.len() {
                 return Err("The stretch is gone".to_owned());
             }
             points.insert(after + 1, snap(to, fine));
-            set_points(&mut changed, points);
+            set_points(&mut changed, piece, points);
         }
         Handle::Side(side) => {
-            let (mut points, _) = points_of(module).ok_or("Nothing here has sides")?;
+            let (mut points, _) = points_of(module, piece).ok_or("Nothing here has sides")?;
             if side >= points.len() {
                 return Err("The side is gone".to_owned());
             }
@@ -414,7 +421,7 @@ fn dragged(
             let next = (side + 1) % points.len();
             points[side] += out * by;
             points[next] += out * by;
-            set_points(&mut changed, points);
+            set_points(&mut changed, piece, points);
         }
         Handle::RoomSide { storey, room, side } => {
             let AreaModule::Building(building) = &mut changed else {
@@ -455,7 +462,8 @@ pub(super) fn finish(
     let Some(module) = frame.module(node) else {
         return;
     };
-    match dragged(module, handle, from, to, fine) {
+    let piece = editor.selection.piece();
+    match dragged((module, piece), handle, from, to, fine) {
         Ok(changed) => {
             let label = format!("Reshape {}", frame.label(&changed));
             nodes::change_scene(editor, &frame.bundle, |scene| {
@@ -479,7 +487,8 @@ pub(super) fn add_at(
     let Some(module) = frame.module(node) else {
         return;
     };
-    let Some((mut points, _)) = points_of(module) else {
+    let piece = editor.selection.piece();
+    let Some((mut points, _)) = points_of(module, piece) else {
         return;
     };
     if after >= points.len() {
@@ -492,7 +501,7 @@ pub(super) fn add_at(
     let (from, to) = (points[after], points[(after + 1) % points.len()]);
     points.insert(after + 1, snap(from + (to - from) * 0.5, false));
     let mut changed = module.clone();
-    set_points(&mut changed, points);
+    set_points(&mut changed, piece, points);
     nodes::change_scene(editor, &frame.bundle, |scene| {
         *scene.module_mut(node)? = changed;
         Some("Add a corner".to_owned())
@@ -509,7 +518,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
     let Some((node, module)) = alone(editor, frame) else {
         return false;
     };
-    let Some((mut points, closed)) = points_of(&module) else {
+    let Some((mut points, closed)) = points_of(&module, editor.selection.piece()) else {
         return false;
     };
     if picked >= points.len() || is_steps(frame, &module) {
@@ -526,12 +535,41 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
         return true;
     }
     points.remove(picked);
+    let piece = editor.selection.piece();
     let mut changed = module;
-    set_points(&mut changed, points);
+    set_points(&mut changed, piece, points);
     nodes::change_scene(editor, &frame.bundle, |scene| {
         *scene.module_mut(&node)? = changed;
         Some("Remove a corner".to_owned())
     });
+    true
+}
+
+/// Takes the piece picked of the place selected alone away: whether there was one to take. The
+/// place stays selected, as all of what is left.
+pub(super) fn remove_piece(editor: &mut Editor, frame: &AreaSnapshot) -> bool {
+    let Some(piece) = editor.selection.piece() else {
+        return false;
+    };
+    let [node] = editor.selection.parts.as_slice() else {
+        return false;
+    };
+    let node = node.clone();
+    let Some(AreaModule::Place(place)) = frame.module(&node) else {
+        return false;
+    };
+    if place.outlines.len() < 2 || piece >= place.outlines.len() {
+        return false;
+    }
+    let mut left = place.clone();
+    left.outlines.remove(piece);
+    let changed = AreaModule::Place(left);
+    let label = format!("Delete a piece of {}", frame.label(&changed));
+    nodes::change_scene(editor, &frame.bundle, |scene| {
+        *scene.module_mut(&node)? = changed;
+        Some(label)
+    });
+    editor.selection = std::mem::take(&mut editor.selection).with_piece(None);
     true
 }
 
@@ -566,7 +604,8 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
     if let Some((node, handle, from, to)) = dragging
         && let Some(module) = frame.module(node)
     {
-        match dragged(module, handle, from, to, fine) {
+        let piece = editor.selection.piece();
+        match dragged((module, piece), handle, from, to, fine) {
             Ok(AreaModule::Building(building)) => {
                 if let Handle::RoomSide { storey, .. } = handle {
                     for room in building.rooms(storey) {
@@ -580,7 +619,7 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
                 }
             }
             Ok(changed) => {
-                if let Some((points, closed)) = points_of(&changed) {
+                if let Some((points, closed)) = points_of(&changed, piece) {
                     let mut line = canvas.polyline(&points);
                     if closed {
                         line.extend(line.first().copied());
@@ -616,7 +655,7 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
     let Some((_, module)) = alone(editor, frame) else {
         return;
     };
-    let Some((points, closed)) = points_of(&module) else {
+    let Some((points, closed)) = points_of(&module, editor.selection.piece()) else {
         return;
     };
     let steps = is_steps(frame, &module);

@@ -431,7 +431,7 @@ pub const STEPS: &[Said] = &[
         Group::Goods,
         phosphor::TREASURE_CHEST,
         ("Drop loot", "Leaves items on the ground."),
-        "*drop loot* {items}< at {at}><?from_bag , out of the bag of {who}>",
+        "*drop loot* {items}<~from_bag < at {at}>><?from_bag , out of the bag of {who}>",
         r#"{"items":[{"item":""}]}"#,
     ),
     step(
@@ -1211,16 +1211,59 @@ fn words_of(pieces: &[Piece]) -> String {
     said.collect()
 }
 
+/// Who is known where a row stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known {
+    /// Whether whoever does it has a body to act on.
+    pub me: bool,
+    /// Whether the heading the row stands under is about someone.
+    pub them: bool,
+}
+
+impl Known {
+    pub const BOTH: Known = Known {
+        me: true,
+        them: true,
+    };
+
+    pub fn nobody(self) -> bool {
+        !self.me && !self.them
+    }
+
+    /// Whom what falls on `falls_on` is about here: nobody where neither is known.
+    fn word(self, falls_on: FallsOn) -> Option<&'static str> {
+        match falls_on {
+            FallsOn::Them if self.them => Some("them"),
+            _ => self.me.then_some("me"),
+        }
+    }
+}
+
 const WHO_FIELD: &str = "who";
+const AT_FIELD: &str = "at";
+/// The steps done somewhere, with whom that is by while the step doesn't say where.
+const DONE_AT: &[(&str, FallsOn)] = &[
+    ("show", FallsOn::Them),
+    ("place", FallsOn::Them),
+    ("drop_loot", FallsOn::Me),
+    ("clear_loot", FallsOn::Me),
+    ("spawn", FallsOn::Me),
+];
 const BESIDE: &str = ";;";
 /// Stands in a sentence for whoever the row falls on while it names nobody.
 const FALLS_ON: &str = "@";
 const NEEDED_BOX: &str = "[   ]";
 
+/// Whether the value at `path` says whom or where a step is for.
+pub fn says_whom(path: &str) -> bool {
+    let field = path.rsplit('/').next();
+    field.is_some_and(|field| [WHO_FIELD, AT_FIELD].contains(&field))
+}
+
 /// Lays the row `body` of the kind `said` out as its sentence, `shape` being what its type says
-/// it holds and `them` whether the heading it stands under is about someone.
-pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, them: bool) -> Laid {
-    lay_in(cx.project, cx.root, said, (shape, body), them)
+/// it holds and `known` who is known where it stands.
+pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, known: Known) -> Laid {
+    lay_in(cx.project, cx.root, said, (shape, body), known)
 }
 
 /// The row `body` laid out as [`lay`] does, `root` being what holds the shapes it is made of.
@@ -1229,23 +1272,31 @@ pub(crate) fn lay_in(
     root: &Value,
     said: &Said,
     (shape, body): (&Value, &Value),
-    them: bool,
+    known: Known,
 ) -> Laid {
-    let known = Vocabulary::get();
-    let is_step = known.step_names().any(|step| step == said.word);
-    let falls_on = match is_step.then(|| known.falls_on(said.word)).flatten() {
-        Some(FallsOn::Them) if them => "them",
-        _ => "me",
+    let vocabulary = Vocabulary::get();
+    let is_step = vocabulary.step_names().any(|step| step == said.word);
+    let falls_on = match is_step.then(|| vocabulary.falls_on(said.word)).flatten() {
+        Some(falls_on) => known.word(falls_on),
+        None => Some("me"),
     };
+    let done_at = DONE_AT.iter().find(|(word, _)| *word == said.word);
+    let nowhere = is_step && done_at.is_some_and(|(_, by)| known.word(*by).is_none());
     let mut laying = Laying {
         falls_on,
+        nowhere,
         ..Laying::of(project, root, said.word)
     };
     let (reads, beside) = said.reads.split_once(BESIDE).unwrap_or((said.reads, ""));
     let mut laid = Laid::default();
     laying.lay(reads, shape, body, "", &mut laid.pieces);
     laying.lay(beside, shape, body, "", &mut laid.beside);
-    laid.needs = laying.needs.or_else(|| lacked(root, shape, body));
+    let needs = laying.needs.or_else(|| lacked(root, shape, body));
+    let needs: Vec<String> = needs
+        .into_iter()
+        .chain(laying.needs_whom.map(str::to_owned))
+        .collect();
+    laid.needs = (!needs.is_empty()).then(|| ui::words::join_and(&needs));
     laid.named = laying.named;
     laid
 }
@@ -1300,7 +1351,7 @@ fn names_nothing(value: &Value) -> bool {
 fn needed_words(root: &Value, field: &str, shape: &Value) -> String {
     SchemaMark::Lacked.text_on(shape).map_or_else(
         || {
-            let name = field.replace('_', " ");
+            let name = field.rsplit('.').next().unwrap_or(field).replace('_', " ");
             match schema::kind(root, schema::non_null(root, shape)) {
                 SchemaKind::Array(_) | SchemaKind::Map(_) => name,
                 _ => format!("{} {name}", ui::words::article(&name)),
@@ -1314,9 +1365,14 @@ struct Laying<'a> {
     project: &'a Project,
     root: &'a Value,
     word: &'a str,
-    falls_on: &'a str,
+    /// Whom the row falls on while it names nobody.
+    falls_on: Option<&'a str>,
+    /// Whether the row is done somewhere that only it can say.
+    nowhere: bool,
     named: Vec<String>,
     needs: Option<String>,
+    /// Whom or where the row must say it is for, there being nobody it falls on.
+    needs_whom: Option<&'static str>,
 }
 
 impl<'a> Laying<'a> {
@@ -1325,9 +1381,11 @@ impl<'a> Laying<'a> {
             project,
             root,
             word,
-            falls_on: "me",
+            falls_on: Some("me"),
+            nowhere: false,
             named: Vec::new(),
             needs: None,
+            needs_whom: None,
         }
     }
 
@@ -1387,6 +1445,7 @@ impl<'a> Laying<'a> {
                 .1
                 .is_some_and(|held| !names_nothing(held))
         };
+        let stands = |field: &str| set(field) || self.must_say(field).is_some();
         let conditioned = |sign: char| {
             let (fields, shown) = within.strip_prefix(sign)?.split_once(' ')?;
             Some((fields, shown))
@@ -1396,12 +1455,26 @@ impl<'a> Laying<'a> {
             return yes.then_some(shown);
         }
         if let Some((fields, shown)) = conditioned('~') {
-            return (!fields.split(',').any(set)).then_some(shown);
+            let states = |field| {
+                let no = self.at(shape, body, field).1 == Some(&Value::Bool(false));
+                set(field) && !no
+            };
+            return (!fields.split(',').any(states)).then_some(shown);
         }
         let named = fields_of(within);
-        let all =
-            named.iter().all(|field| set(field)) && (!within.contains("{who}") || set(WHO_FIELD));
+        let all = named.iter().all(|field| stands(field))
+            && (!within.contains("{who}") || stands(WHO_FIELD));
         all.then_some(within)
+    }
+
+    /// What the row lacks while its `field` is not set, where that says whom or where it is for
+    /// and nobody is known for it to fall on.
+    fn must_say(&self, field: &str) -> Option<&'static str> {
+        match field {
+            WHO_FIELD if self.falls_on.is_none() => Some("someone it is for"),
+            AT_FIELD if self.nowhere => Some("a spot"),
+            _ => None,
+        }
     }
 
     /// The shape and the value at `field` of `body`, a field of it or of a part of it: `a.b`.
@@ -1446,14 +1519,20 @@ impl<'a> Laying<'a> {
         let (held_shape, value) = self.at(shape, body, field);
         let value = value.filter(|held| !names_nothing(held));
         let Some(value) = value else {
-            let who = field == WHO_FIELD;
-            let (said, look) = match unset {
-                Some(FALLS_ON) => (self.falls_on.to_owned(), Look::Unset),
-                Some(unset) => (self.worded(field, unset), Look::Unset),
-                None if who => (self.falls_on.to_owned(), Look::Unset),
-                None => (NEEDED_BOX.to_owned(), Look::Needed),
+            let must_say = self.must_say(field).filter(|_| under.is_empty());
+            let falls_on = match unset {
+                Some(unset) => unset == FALLS_ON,
+                None => field == WHO_FIELD,
             };
-            if look == Look::Needed && self.needs.is_none() {
+            let (said, look) = match (unset, self.falls_on) {
+                _ if must_say.is_some() => (NEEDED_BOX.to_owned(), Look::Needed),
+                (_, Some(whom)) if falls_on => (whom.to_owned(), Look::Unset),
+                (Some(unset), _) => (self.worded(field, unset), Look::Unset),
+                (None, _) => (NEEDED_BOX.to_owned(), Look::Needed),
+            };
+            if must_say.is_some() {
+                self.needs_whom = self.needs_whom.or(must_say);
+            } else if look == Look::Needed && self.needs.is_none() {
                 self.needs = Some(needed_words(self.root, field, held_shape));
             }
             into.push(Piece::Value {

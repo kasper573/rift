@@ -8,18 +8,20 @@ use engine::systems::quest::QuestDef;
 use engine::systems::shop::OpensShop;
 use engine::systems::status::effects::Applies;
 use serde_json::{Map, Value};
-use ui::egui::{self, Id, Margin, Rect, Sense, Stroke, Ui, pos2};
+use ui::egui::{self, Id, Margin, Rect, RichText, Sense, Stroke, Ui, pos2};
+use ui::field::FieldRoom;
 use ui::glyph::{self, Icon, Mark};
 use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{controls, ends, face, field, ink, words};
 
 use super::menu::Opens;
-use super::row::{self, Look, Piece};
+use super::row::{self, Known, Look, Piece};
 use super::{Held, Owner, goes_on, held, keyed, menu, ranks, shape_of, talk};
 use crate::forms::{self, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::landing::PagePlace;
 use crate::picker;
+use crate::project::Project;
 use crate::reaches::{ItemVerb, QuestVerb, item_reach, quest_reach};
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow, ShownStep};
@@ -125,8 +127,29 @@ pub(super) struct Draft {
     at: Option<usize>,
     /// The row as the game last refused it: it is sent again once it differs.
     refused: Option<Value>,
-    /// How many rows its list held as the row was sent to the file, when the pass before sent it.
-    sent: Option<usize>,
+    sent: Option<SentRow>,
+}
+
+/// A row on its way into the file.
+#[derive(Clone, Copy)]
+struct SentRow {
+    /// How many rows its list held as it was sent.
+    count: usize,
+    /// How many edits the project had taken back as it was sent.
+    taken_back: u64,
+    /// Whether the file was seen to hold it.
+    held: bool,
+}
+
+/// Where a row added stands with its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DraftStands {
+    /// The file doesn't hold it, so its page does: `back` where it was sent and refused.
+    OnThePage { back: bool },
+    /// The file holds it, and the game has yet to load with it.
+    InTheFile,
+    /// The game loads with it.
+    Kept,
 }
 
 impl Draft {
@@ -140,26 +163,45 @@ impl Draft {
         }
     }
 
-    /// Whether the file took the row the pass before sent, its list holding `count` rows now: one
-    /// it didn't take was refused, and stays as it is until it is changed.
-    pub fn landed(&mut self, count: usize) -> bool {
-        let Some(before) = self.sent.take() else {
-            return false;
+    /// Where the row stands now that its list holds `count` rows: one that was sent and isn't
+    /// among them was refused, and stays on its page as it is until it is changed.
+    pub fn stands(&mut self, project: &Project, count: usize) -> DraftStands {
+        let Some(sent) = &mut self.sent else {
+            return DraftStands::OnThePage { back: false };
         };
-        if count > before {
-            return true;
+        let taken_back = sent.taken_back != project.taken_back();
+        if count > sent.count {
+            sent.held = true;
+            return if project.awaits_load() {
+                DraftStands::InTheFile
+            } else {
+                DraftStands::Kept
+            };
         }
+        if sent.held && !taken_back {
+            return DraftStands::Kept;
+        }
+        self.sent = None;
         self.refused = Some(self.row.clone());
-        false
+        DraftStands::OnThePage { back: true }
+    }
+
+    /// Whether the row is on its page, neither in the file nor on its way there.
+    fn waits(&self) -> bool {
+        self.sent.is_none()
     }
 
     /// The row to write into its list of `count` rows, where it isn't the one the game refused
     /// last.
-    pub fn send(&mut self, count: usize) -> Option<Value> {
+    pub fn send(&mut self, project: &Project, count: usize) -> Option<Value> {
         if self.refused.as_ref() == Some(&self.row) {
             return None;
         }
-        self.sent = Some(count);
+        self.sent = Some(SentRow {
+            count,
+            taken_back: project.taken_back(),
+            held: false,
+        });
         Some(self.row.clone())
     }
 }
@@ -182,17 +224,16 @@ pub(super) enum RowsLook {
 
 pub(super) struct ListLook {
     pub rows: RowsLook,
-    /// Whether the heading the list stands under is about someone.
-    pub them: bool,
+    pub known: Known,
     /// Whether it is a list of a step, which ends in its add row only while at hand.
     pub inside: bool,
 }
 
 impl ListLook {
-    pub fn steps(talk: bool, them: bool) -> ListLook {
+    pub fn steps(talk: bool, known: Known) -> ListLook {
         ListLook {
             rows: RowsLook::Steps { talk },
-            them,
+            known,
             inside: false,
         }
     }
@@ -200,7 +241,7 @@ impl ListLook {
     pub fn lasting() -> ListLook {
         ListLook {
             rows: RowsLook::Lasting,
-            them: false,
+            known: Known::BOTH,
             inside: false,
         }
     }
@@ -208,7 +249,7 @@ impl ListLook {
     fn within(&self, rows: RowsLook) -> ListLook {
         ListLook {
             rows,
-            them: self.them,
+            known: self.known,
             inside: true,
         }
     }
@@ -258,6 +299,8 @@ pub(super) struct Outline<'a> {
     running: Option<String>,
     told: Vec<ShownList>,
     drafts: Vec<Draft>,
+    /// Whether a row says what it lacks.
+    lacking: bool,
     /// The row to have at hand once the acts are made, where a row written took it along.
     lands: Option<(String, usize)>,
     /// The list whose box a line was typed in this pass: the box keeps the keyboard for the next
@@ -313,6 +356,7 @@ impl<'a> Outline<'a> {
             drafts: ui
                 .data(|data| data.get_temp(drafts_id(key, path)))
                 .unwrap_or_default(),
+            lacking: false,
             lands: None,
             typing: None,
         }
@@ -393,12 +437,16 @@ impl<'a> Outline<'a> {
         self.drafts = others;
         let mut stand: Vec<Draft> = Vec::new();
         for mut draft in mine {
-            let sent = draft.sent.is_some();
-            if draft.landed(count) {
-                continue;
-            }
+            let back = match draft.stands(cx.project, count) {
+                DraftStands::OnThePage { back } => back,
+                DraftStands::InTheFile => {
+                    self.drafts.push(draft);
+                    continue;
+                }
+                DraftStands::Kept => continue,
+            };
             let index = count + stand.len();
-            if sent {
+            if back {
                 self.hand_to(ui, at, index);
             }
             let before = self.acts.len();
@@ -411,7 +459,7 @@ impl<'a> Outline<'a> {
             if awaits {
                 ui.label(face::small_faint("Written once its topic holds a line"));
             }
-            if !awaits && let Some(row) = draft.send(count) {
+            if !awaits && let Some(row) = draft.send(cx.project, count) {
                 let lands = draft.at.unwrap_or(count).min(count);
                 self.follow(&format!("{at}/{index}"), &format!("{at}/{lands}"));
                 let held = self.at_hand.as_ref();
@@ -526,10 +574,11 @@ impl<'a> Outline<'a> {
             if self.typing.is_none() {
                 ui.data_mut(|data| data.insert_temp(added_id(self.key), true));
             }
+            self.lacking |= lacks(cx, rows, &row, look);
             let mut draft = Draft::new(list, row);
             draft.at = Some(after);
             let sent = (!self.awaits_topic(&draft.row))
-                .then(|| draft.send(count))
+                .then(|| draft.send(cx.project, count))
                 .flatten();
             match sent {
                 Some(row) => self.acts.push(Act::Insert {
@@ -538,7 +587,8 @@ impl<'a> Outline<'a> {
                     row,
                 }),
                 None => {
-                    let waiting = self.drafts.iter().filter(|draft| draft.list == list);
+                    let waiting = self.drafts.iter();
+                    let waiting = waiting.filter(|draft| draft.list == list && draft.waits());
                     let at = count + waiting.count();
                     self.hand_to(ui, list, at);
                 }
@@ -617,7 +667,8 @@ impl<'a> Outline<'a> {
             cx.drawn(ui, &format!("{}{pointer}", self.path), rows.response.rect);
             return rows.inner;
         }
-        let laid = row::lay(cx, said, shape, body, look.them);
+        let laid = row::lay(cx, said, shape, body, look.known);
+        self.lacking |= laid.needs.is_some();
         let id = self.list_id(list);
         let here = (list.to_owned(), index);
         let marked = list_row::marked(ui, id) == Some(index);
@@ -666,6 +717,20 @@ impl<'a> Outline<'a> {
         let keeps_for_all = self.owner.keeps_for_all() && keeps_for_good(&word, body);
         let running = self.running.as_deref() == Some(body_path.as_str())
             || self.running.as_deref() == Some(&format!("{}{pointer}", self.path));
+        let mut aside = Vec::new();
+        if !beside.is_empty() {
+            aside.push(face::small_faint(&beside));
+        }
+        if keeps_for_all {
+            aside.push(face::small_faint("one value for everyone in the area"));
+        }
+        if let Some(needs) = &laid.needs {
+            aside.push(face::small(format!("needs {needs}")).color(ink::RUBRIC));
+        }
+        if folded {
+            aside.push(face::small_faint(words::counted(within, "step")));
+        }
+        let narrow = cx.room != FieldRoom::Page;
         let mut done = RowDone::default();
         let shown = ListRow {
             list: id,
@@ -676,43 +741,40 @@ impl<'a> Outline<'a> {
             kept: None,
         }
         .show(ui, |ui| {
-            ends::show(
-                ui,
-                &mut done,
-                |done, ui| {
-                    icon(ui, said.icon);
-                    if holds_lists {
-                        let mark = if folded {
-                            Mark::CaretRight
-                        } else {
-                            Mark::CaretDown
-                        };
-                        let said = if folded { "Open" } else { "Fold" };
-                        done.turned = glyph::button(ui, mark, 12.0, ink::INK3, said).clicked();
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        done.asked = sentence(ui, &laid.pieces);
-                    });
-                },
-                |done, ui| {
-                    if !beside.is_empty() {
-                        ui.label(face::small_faint(&beside));
-                    }
-                    if keeps_for_all {
-                        ui.label(face::small_faint("one value for everyone in the area"));
-                    }
-                    if let Some(needs) = &laid.needs {
-                        ui.label(face::small(format!("needs {needs}")).color(ink::RUBRIC));
-                    }
-                    if folded {
-                        ui.label(face::small_faint(words::counted(within, "step")));
-                    }
-                    if let Some(fails) = &fails {
-                        done.fails = fails_menu(ui, id.with(index).with("fails"), fails);
-                    }
-                },
-            );
+            let words = |done: &mut RowDone, ui: &mut Ui| {
+                icon(ui, said.icon);
+                if holds_lists {
+                    let mark = if folded {
+                        Mark::CaretRight
+                    } else {
+                        Mark::CaretDown
+                    };
+                    let said = if folded { "Open" } else { "Fold" };
+                    done.turned = glyph::button(ui, mark, FOLD, ink::INK3, said).clicked();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    done.asked = sentence(ui, &laid.pieces);
+                });
+            };
+            let rest = |done: &mut RowDone, ui: &mut Ui| {
+                for said in &aside {
+                    ui.label(said.clone());
+                }
+                if let Some(fails) = &fails {
+                    done.fails = fails_menu(ui, id.with(index).with("fails"), fails);
+                }
+            };
+            let alone = aside.is_empty() && fails.is_none();
+            if !narrow
+                || alone
+                || on_one_line(ui, &laid.pieces, holds_lists, &aside, fails.as_ref())
+            {
+                ends::show(ui, &mut done, words, rest);
+            } else {
+                ui.horizontal_top(|ui| words(&mut done, ui));
+                ui.horizontal_wrapped(|ui| rest(&mut done, ui));
+            }
         });
         if running {
             let frame = Stroke::new(2.0, ink::RUBRIC);
@@ -811,7 +873,9 @@ impl<'a> Outline<'a> {
             let line = (talk && word == row::SAYS).then_some((list, index));
             let of = (word.as_str(), said, follows, line);
             let top = ui.cursor().min;
+            let around = std::mem::replace(&mut cx.known, look.known);
             changed |= self.at_hand_fields(ui, cx, of, shape, body, &body_at, &lists);
+            cx.known = around;
             let fields = Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().top()));
             list_row::hold_within(ui, id, index, fields);
         }
@@ -1022,12 +1086,15 @@ impl<'a> Outline<'a> {
             ui.ctx().request_repaint();
         }
         let mut changed = FormChange::default();
+        let mut acts = self.acts.iter();
+        let adds = acts.any(|act| matches!(act, Act::Insert { .. } | Act::Land { .. }));
+        cx.state.adds_unfinished = adds && self.lacking;
         for act in std::mem::take(&mut self.acts) {
             if let Some(at) = self.make(ui, (value, ""), act) {
                 changed |= FormChange::at(&format!("{}{at}", self.path));
             }
         }
-        changed |= self.go_to_made(ui, value);
+        changed |= self.go_to_made(ui, cx.project, value);
         if changed.is_some() {
             cx.state.went_through();
         }
@@ -1063,13 +1130,13 @@ impl<'a> Outline<'a> {
 
     /// Writes each step that waited for its topic together with the first line of that topic: one
     /// act made both.
-    fn go_to_made(&mut self, ui: &Ui, value: &mut Value) -> FormChange {
+    fn go_to_made(&mut self, ui: &Ui, project: &Project, value: &mut Value) -> FormChange {
         let Some(topics) = self.topics.clone() else {
             return FormChange::default();
         };
         let mut changed = FormChange::default();
         let mut drafts = std::mem::take(&mut self.drafts);
-        for draft in drafts.iter_mut().filter(|draft| draft.sent.is_none()) {
+        for draft in drafts.iter_mut().filter(|draft| draft.waits()) {
             let made = |topic: &str| value.pointer(&talk::topic_at(&topics, topic)).is_some();
             let within = draft.list.rsplit_once('/').map(|(within, _)| within);
             let stands = within.is_some_and(|within| value.pointer(within).is_some());
@@ -1079,7 +1146,7 @@ impl<'a> Outline<'a> {
             let list = draft.list.clone();
             let count = self.rows_in(&list).unwrap_or_default();
             let at = draft.at.unwrap_or(count).min(count);
-            if let Some(row) = draft.send(count)
+            if let Some(row) = draft.send(project, count)
                 && let Some(at) = self.make(ui, (value, ""), Act::Land { list, at, row })
             {
                 changed |= FormChange::at(&format!("{}{at}", self.path));
@@ -1510,6 +1577,15 @@ pub(super) fn set_insert_at(ui: &Ui, list: Id, at: Option<usize>) {
     });
 }
 
+/// Whether the step `row`, one of the kinds `rows` describes, says that it lacks something.
+fn lacks(cx: &FormCx, rows: &Value, row: &Value, look: &ListLook) -> bool {
+    let laid = keyed(row).and_then(|(word, body)| {
+        let (said, shape) = (row::step_said(word)?, shape_of(cx.root, rows, word)?);
+        Some(row::lay(cx, said, shape, body, look.known))
+    });
+    laid.is_some_and(|laid| laid.needs.is_some())
+}
+
 /// What a row told while it was drawn.
 #[derive(Default)]
 struct RowDone {
@@ -1519,12 +1595,57 @@ struct RowDone {
     fails: Option<Failing>,
 }
 
+/// How wide the icon of a step is, and the mark that folds it.
+const ICON: f32 = 22.0;
+const FOLD: f32 = 12.0;
+
 fn icon(ui: &mut Ui, glyph: &'static str) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), Sense::hover());
     if ui.is_rect_visible(rect) {
         ui.painter()
             .rect_filled(rect, 4.0, ink::wash(ink::HONEY2, 0.55));
         Icon::regular(glyph).paint(ui.painter(), rect.shrink(4.0), ink::INK2);
+    }
+}
+
+/// Whether the sentence of `pieces` and what stands `aside` of it fit on one line of `ui`.
+fn on_one_line(
+    ui: &Ui,
+    pieces: &[Piece],
+    folds: bool,
+    aside: &[RichText],
+    fails: Option<&Fails>,
+) -> bool {
+    let gap = ui.spacing().item_spacing.x;
+    let wide = |said: RichText| {
+        let said = egui::WidgetText::from(said);
+        let extends = Some(egui::TextWrapMode::Extend);
+        let laid = said.into_galley(ui, extends, f32::INFINITY, egui::TextStyle::Body);
+        laid.size().x
+    };
+    let sentence: f32 = pieces.iter().map(|piece| wide(worded(piece))).sum();
+    let aside = aside.iter().cloned().chain(fails.map(fails_said));
+    let aside: f32 = aside.map(|said| gap + wide(said)).sum();
+    let marks = ICON + gap + if folds { FOLD + gap } else { 0.0 };
+    marks + sentence + aside <= ui.available_width()
+}
+
+/// A piece of a row in the letters and the ink of what it is.
+fn worded(piece: &Piece) -> RichText {
+    match piece {
+        Piece::Words { text, strong } if *strong => face::bold(text.as_str()),
+        Piece::Words { text, .. } => face::body(text.as_str()),
+        Piece::Value {
+            said, look, strong, ..
+        } => match look {
+            Look::Formula => face::mono(said.as_str()).color(ink::OCHRE),
+            Look::Thing => face::body(said.as_str()).color(ink::AZURE),
+            Look::Unset if *strong => face::bold(said.as_str()),
+            Look::Unset => face::body(said.as_str()).color(ink::INK3),
+            Look::Needed => face::mono(said.as_str()).color(ink::RUBRIC),
+            Look::Plain if *strong => face::bold(said.as_str()),
+            Look::Plain => face::body(said.as_str()),
+        },
     }
 }
 
@@ -1534,32 +1655,13 @@ fn sentence(ui: &mut Ui, pieces: &[Piece]) -> Option<String> {
     let mut asked = None;
     for piece in pieces {
         match piece {
-            Piece::Words { text, strong } => {
+            Piece::Words { text, .. } => {
                 if !text.is_empty() {
-                    let words = if *strong {
-                        face::bold(text.as_str())
-                    } else {
-                        face::body(text.as_str())
-                    };
-                    ui.add(egui::Label::new(words).selectable(false));
+                    ui.add(egui::Label::new(worded(piece)).selectable(false));
                 }
             }
-            Piece::Value {
-                at,
-                said,
-                look,
-                strong,
-            } => {
-                let words = match look {
-                    Look::Formula => face::mono(said.as_str()).color(ink::OCHRE),
-                    Look::Thing => face::body(said.as_str()).color(ink::AZURE),
-                    Look::Unset if *strong => face::bold(said.as_str()),
-                    Look::Unset => face::body(said.as_str()).color(ink::INK3),
-                    Look::Needed => face::mono(said.as_str()).color(ink::RUBRIC),
-                    Look::Plain if *strong => face::bold(said.as_str()),
-                    Look::Plain => face::body(said.as_str()),
-                };
-                let value = egui::Label::new(words)
+            Piece::Value { at, .. } => {
+                let value = egui::Label::new(worded(piece))
                     .selectable(false)
                     .sense(Sense::click());
                 let pressed = ui.add(value);
@@ -1664,6 +1766,14 @@ fn fails_of<'a>(root: &'a Value, shape: &'a Value, body: &Value) -> Option<Fails
         })
 }
 
+fn fails_said(fails: &Fails) -> RichText {
+    let now = FAILINGS
+        .iter()
+        .find(|(failing, ..)| *failing == fails.now)
+        .map_or("stop", |(_, said, _)| said.trim_end_matches('…'));
+    face::small(format!("if not: {now}")).color(ink::INK2)
+}
+
 const FAILINGS: [(Failing, &str, &str); 3] = [
     (
         Failing::Stops,
@@ -1684,12 +1794,7 @@ const FAILINGS: [(Failing, &str, &str); 3] = [
 
 /// The words *if not* of a row with what it does then, pressed for the menu that changes it.
 fn fails_menu(ui: &mut Ui, id: Id, fails: &Fails) -> Option<Failing> {
-    let now = FAILINGS
-        .iter()
-        .find(|(failing, ..)| *failing == fails.now)
-        .map_or("stop", |(_, said, _)| said.trim_end_matches('…'));
-    let said = face::small(format!("if not: {now}")).color(ink::INK2);
-    let button = ui.add(egui::Button::new(said).frame(false));
+    let button = ui.add(egui::Button::new(fails_said(fails)).frame(false));
     let mut picked = None;
     egui::Popup::from_toggle_button_response(&button)
         .id(id)

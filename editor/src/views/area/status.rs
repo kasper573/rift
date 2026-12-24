@@ -136,7 +136,8 @@ fn selected(
         return;
     };
     let mut changed: Option<AreaModule> = None;
-    if let Some(corners) = corners_of(module) {
+    let piece = editor.selection.piece();
+    if let Some(corners) = corners_of(module, piece) {
         let lit = editor.views.area.view(view_key).picked_point;
         let said = format!("{} corner{}", corners.len(), words::plural(corners.len()));
         menu::button(ui, said, |ui| {
@@ -157,7 +158,7 @@ fn selected(
                     {
                         let mut moved = module.clone();
                         if let Some(point) =
-                            corners_mut(&mut moved).and_then(|held| held.get_mut(nth))
+                            corners_mut(&mut moved, piece).and_then(|held| held.get_mut(nth))
                         {
                             *point = Pos::new(x, y);
                         }
@@ -222,23 +223,24 @@ fn spot_of(module: &AreaModule) -> Option<Pos<Meters>> {
     }
 }
 
-/// The corners of the outline `module` is drawn as, or the points of its line.
-fn corners_of(module: &AreaModule) -> Option<&Vec<Pos<Meters>>> {
+/// The corners of the outline `module` is drawn as, of the piece `piece` where it has several, or
+/// the points of its line.
+fn corners_of(module: &AreaModule, piece: Option<usize>) -> Option<&Vec<Pos<Meters>>> {
     match module {
         AreaModule::Floor(floor) => Some(&floor.outline),
         AreaModule::Life(life) if !life.outline.is_empty() => Some(&life.outline),
-        AreaModule::Place(place) => place.outlines.first(),
+        AreaModule::Place(place) => place.outlines.get(piece.unwrap_or_default()),
         AreaModule::Wall(run) => Some(&run.points),
         AreaModule::Way(way) => Some(&way.points),
         _ => None,
     }
 }
 
-fn corners_mut(module: &mut AreaModule) -> Option<&mut Vec<Pos<Meters>>> {
+fn corners_mut(module: &mut AreaModule, piece: Option<usize>) -> Option<&mut Vec<Pos<Meters>>> {
     match module {
         AreaModule::Floor(floor) => Some(&mut floor.outline),
         AreaModule::Life(life) if !life.outline.is_empty() => Some(&mut life.outline),
-        AreaModule::Place(place) => place.outlines.first_mut(),
+        AreaModule::Place(place) => place.outlines.get_mut(piece.unwrap_or_default()),
         AreaModule::Wall(run) => Some(&mut run.points),
         AreaModule::Way(way) => Some(&mut way.points),
         _ => None,

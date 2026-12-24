@@ -696,6 +696,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if pressed(EditorKey::Delete)
         && !super::handles::remove_point(editor, view_key, frame)
         && !super::copy_card::leave_picked_out(editor, view_key, frame)
+        && !super::handles::remove_piece(editor, frame)
     {
         delete_selection(editor, frame);
     }

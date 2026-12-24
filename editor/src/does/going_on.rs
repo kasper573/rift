@@ -7,6 +7,7 @@ use ui::egui::{Id, Key, Modifiers, Response, Ui};
 use ui::input;
 use ui::suggest::{Suggestion, suggestions};
 
+use super::formula::Offer;
 use crate::keymap::EditorKey;
 
 /// A way to go on: what it is listed as, what it is, and what is typed as it is taken.
@@ -23,6 +24,22 @@ pub(super) struct Ways {
     /// What is said over them.
     pub heading: String,
     pub ways: Vec<Way>,
+}
+
+impl Ways {
+    /// The ways `offers` in place of `stretch`, each typed as it is listed.
+    pub fn of(stretch: Range<usize>, offers: Vec<Offer>) -> Ways {
+        let ways = offers.into_iter().map(|offer| Way {
+            said: offer.text.clone(),
+            means: offer.means,
+            types: offer.text,
+        });
+        Ways {
+            stretch,
+            heading: String::new(),
+            ways: ways.collect(),
+        }
+    }
 }
 
 /// What a box offered in the pass before.

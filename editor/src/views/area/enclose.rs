@@ -320,6 +320,12 @@ pub fn joined(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> Option<Vec<Pos<
     Some(corners_of(one.exterior()))
 }
 
+/// Whether `piece` lies over ground of `outline`, more than along an edge they share.
+pub fn overlaps(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> bool {
+    let shared = polygon_of(outline).intersection(&polygon_of(piece));
+    shared.unsigned_area() >= SLIVER
+}
+
 /// What is left of an outline a piece is cut out of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cut {
@@ -357,7 +363,7 @@ pub fn cut(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> Cut {
     }
 }
 
-/// The least ground a cut leaves as a piece of its own, in square metres.
+/// The least ground that counts as a piece of its own, in square metres.
 const SLIVER: f64 = 0.01;
 
 pub(super) fn polygon_of(outline: &[Pos<Meters>]) -> Polygon {

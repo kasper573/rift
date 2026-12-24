@@ -1295,3 +1295,54 @@ fn the_rounds_of_a_life_are_headings_of_its_area_that_each_answer_their_own() {
         }
     });
 }
+
+/// A step where nobody is known lacks whom or where it is for while it doesn't say, which is
+/// unfinished; naming somebody who isn't there is a mistake.
+#[test]
+fn a_step_of_a_round_lacks_whom_it_is_for_until_it_says() {
+    let coin = json!([{ "item": path("item", "map") }]);
+    let fire = path("prop", "fire");
+    let cases = [
+        (json!({ "place": { "prop": fire } }), "a spot"),
+        (json!({ "drop_loot": { "items": coin } }), "a spot"),
+        (json!({ "clear_loot": { "within": 5 } }), "a spot"),
+        (json!({ "open_market": {} }), "someone it is for"),
+    ];
+    each(cases, |(step, needed)| {
+        let faults = |step: Value| {
+            let round = json!({ "when_cleared": [step] });
+            let round: RoundSteps = parse_in(content(), round);
+            let mut behaviour = Behaviour::default();
+            behaviour.does.extend(round.headings(SpawnerAt(0), 1));
+            let lowered = lower_read(
+                content(),
+                "area",
+                &behaviour,
+                Facts::default(),
+                BTreeMap::new(),
+            );
+            let faults = lowered.err().unwrap_or_default().into_iter();
+            let told = faults.map(|fault| (fault.lacking, fault.expected));
+            told.collect::<Vec<_>>()
+        };
+        assert_eq!(faults(step.clone()), [(true, needed.to_owned())], "{step}");
+        let (word, _) = step
+            .as_object()
+            .and_then(|step| step.iter().next())
+            .expect("a word");
+        let field = if needed == "a spot" { "at" } else { "who" };
+        let naming = |whom: &str| {
+            let mut said = step.clone();
+            said[word][field] = json!({ "type": whom });
+            faults(said)
+        };
+        let theirs = naming("them");
+        assert!(
+            theirs.iter().any(|(lacking, _)| !lacking),
+            "{step}: {theirs:?}"
+        );
+        if field == "at" {
+            assert_eq!(naming("there"), [], "{step} where the last one fell");
+        }
+    });
+}

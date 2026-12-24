@@ -136,10 +136,14 @@ pub(super) fn select_input(
                 let picked = placement::part_at(frame, &node, ground);
                 editor.views.area.view_mut(view_key).copy_part =
                     picked.filter(|picked| part.as_ref() != Some(picked));
+                let piece = frame.piece_at(&node, ground, frame.canvas.scale());
+                editor.selection = std::mem::take(&mut editor.selection).with_piece(piece);
             }
             Some(node) => {
+                let piece = frame.piece_at(&node, ground, frame.canvas.scale());
                 let parts = toggled(editor, table, &frame.bundle, node, modifiers);
-                editor.selection = RowSelection::parts(table, &frame.bundle, parts);
+                editor.selection = RowSelection::parts(table, &frame.bundle, parts)
+                    .with_piece(piece.filter(|_| plain));
             }
             None if plain => {
                 editor.selection = RowSelection::row(table, &frame.bundle);

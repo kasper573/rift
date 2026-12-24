@@ -335,11 +335,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::Part { table, key, nodes } => {
-            editor.select(RowSelection {
-                table: table.clone(),
-                keys: vec![key.clone()],
-                parts: nodes.clone(),
-            });
+            editor.select(RowSelection::parts(table, key, nodes.clone()));
             editor.open_page(EditorPage::for_row(table, key));
         }
         SceneStep::Row { table, key } => {
@@ -450,11 +446,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         SceneStep::Screenshot(_) => {}
         SceneStep::Select(rows) => {
             if let Some((table, key)) = scene_in_front(editor) {
-                editor.select(RowSelection {
-                    table: table.to_owned(),
-                    keys: vec![key],
-                    parts: rows.clone(),
-                });
+                editor.select(RowSelection::parts(table, &key, rows.clone()));
             }
         }
         SceneStep::Drag { rows, dx, dy } => {

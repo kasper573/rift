@@ -23,7 +23,8 @@ use std::collections::BTreeMap;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, locate};
 use engine::core::script::{
-    Ask, Behaviour, Facts, Heading, NoHeading, RoutineDef, RunnerKind, Them, Trigger, Vocabulary,
+    Ask, Behaviour, Facts, Heading, Me, NoHeading, RoutineDef, RunnerKind, Them, Trigger,
+    Vocabulary,
 };
 use engine::field;
 use engine::systems::actor::BodyDef;
@@ -46,8 +47,9 @@ use self::formula::InputName;
 pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
-use self::outline::{Act, Draft, ListLook, Outline};
+use self::outline::{Act, Draft, DraftStands, ListLook, Outline};
 pub(crate) use self::ranks::RankCasters;
+use self::row::Known;
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{rows_told, topic_step};
 use crate::day;
@@ -362,7 +364,12 @@ impl Owner {
 
     /// What the thing at `path` of a file of `table` runs as.
     fn runs_as(cx: &FormCx, table: &str, path: &str) -> Option<RunnerKind> {
-        if let Some((_, module)) = cx.placed.as_ref().filter(|(at, _)| at == path) {
+        let placed = cx.placed.as_ref();
+        // What happens around a part of what is placed is the area's to do.
+        if placed.is_some_and(|(at, _)| path.starts_with(&format!("{at}/"))) {
+            return Some(AREA_RUNNER);
+        }
+        if let Some((_, module)) = placed.filter(|(at, _)| at == path) {
             let kind = TypeTag::of_json(module)?;
             let is_place = kind == AreaModuleKind::Place.tag();
             return Some(if is_place { AREA_RUNNER } else { OBJECT_RUNNER });
@@ -381,6 +388,14 @@ impl Owner {
             (table, "") => RunnerKind::named(table),
             _ => None,
         }
+    }
+
+    /// Who is known to its steps under a heading that is about someone where `them`.
+    fn knows(&self, them: bool) -> Known {
+        let me = self
+            .kind
+            .is_none_or(|kind| Vocabulary::get().spec(kind).me != Me::Nobody);
+        Known { me, them }
     }
 
     fn heading_reads(&self, word: &str) -> Option<&'static str> {
@@ -504,6 +519,7 @@ pub(crate) struct NamesHere<Things> {
     kept: Option<Vec<String>>,
     inputs: Vec<InputName>,
     times: Vec<String>,
+    known: Known,
 }
 
 impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
@@ -513,6 +529,7 @@ impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
             kept: self.kept.clone(),
             inputs: self.inputs.clone(),
             times: self.times.clone(),
+            known: self.known,
         }
     }
 }
@@ -529,6 +546,7 @@ pub(crate) fn typed_as(project: &Project, value: &Value) -> Option<String> {
         kept: None,
         inputs: Vec::new(),
         times: Vec::new(),
+        known: Known::BOTH,
     };
     formula::typed(value, &names)
 }
@@ -551,6 +569,7 @@ pub(crate) fn names_here<'a>(
         kept,
         inputs,
         times: day::times_of_the_game(project),
+        known: cx.known,
     }
 }
 
@@ -622,6 +641,8 @@ fn inputs_of(cx: &FormCx) -> Vec<InputName> {
 #[derive(Clone, Default)]
 struct Waiting {
     headings: Vec<Draft>,
+    /// The headings written that the game has yet to load with.
+    in_the_file: Vec<Draft>,
     lasting: bool,
     topics: Vec<String>,
     /// The lists that stand in a field of their own, by its name.
@@ -788,7 +809,7 @@ pub(crate) fn show(
     if let Some((name, field)) = parts.topics {
         changed |= topics(ui, cx, &mut outline, (name, field), value);
     }
-    changed |= own_lists(ui, cx, &mut outline, &mut waiting, &parts, value);
+    changed |= own_lists(ui, cx, &mut outline, (&owner, &mut waiting), &parts, value);
     waiting.topics = std::mem::take(&mut outline.waiting_topics);
     ui.data_mut(|data| data.insert_temp(waiting_at, waiting));
     changed |= outline.end(ui, cx, value);
@@ -804,7 +825,7 @@ fn own_lists(
     ui: &mut Ui,
     cx: &mut FormCx,
     outline: &mut Outline,
-    waiting: &mut Waiting,
+    (owner, waiting): (&Owner, &mut Waiting),
     parts: &Parts,
     value: &mut Value,
 ) -> FormChange {
@@ -824,7 +845,7 @@ fn own_lists(
         let taken_off = sheet::section_with(ui, &title, |ui| {
             controls::remove(ui, &format!("Remove {title} with its steps")).clicked()
         });
-        let look = ListLook::steps(false, true);
+        let look = ListLook::steps(false, owner.knows(false));
         changed |= outline.list(ui, cx, rows, value.get_mut(*name), &at, &look);
         if taken_off {
             waiting.lists.retain(|waits| waits != name);
@@ -891,9 +912,15 @@ fn headings(
         .get(name)
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    waiting
-        .headings
-        .retain_mut(|heading| !heading.landed(written));
+    let on_their_way = std::mem::take(&mut waiting.in_the_file);
+    let added = std::mem::take(&mut waiting.headings);
+    for mut heading in on_their_way.into_iter().chain(added) {
+        match heading.stands(cx.project, written) {
+            DraftStands::OnThePage { .. } => waiting.headings.push(heading),
+            DraftStands::InTheFile => waiting.in_the_file.push(heading),
+            DraftStands::Kept => {}
+        }
+    }
     let has = |word: &str, waiting: &Waiting| {
         let written = value.get(name).and_then(Value::as_array);
         let waiting = waiting.headings.iter().map(|heading| &heading.row);
@@ -941,7 +968,7 @@ fn headings(
             continue;
         }
         if holds_step(&heading.row)
-            && let Some(row) = heading.send(written)
+            && let Some(row) = heading.send(cx.project, written)
         {
             outline.follow(&row_at, &format!("{list_at}/{written}"));
             outline.acts.push(Act::Land {
@@ -1067,7 +1094,13 @@ fn heading_shown(
     let title = match said {
         Some(said) => {
             let reads = owner.heading_reads(&word).unwrap_or(said.reads);
-            let laid = row::lay(cx, &row::Said { reads, ..*said }, shape, body, them);
+            let laid = row::lay(
+                cx,
+                &row::Said { reads, ..*said },
+                shape,
+                body,
+                owner.knows(them),
+            );
             laid.words()
         }
         None => schema::title(&word),
@@ -1114,6 +1147,8 @@ fn heading_shown(
     {
         let about = if them {
             format!("Them is {}.", said.about)
+        } else if owner.knows(them).nobody() {
+            "It is about nobody: a step says whom or where it is for.".to_owned()
         } else {
             "It is about nobody: a step acts on me.".to_owned()
         };
@@ -1127,7 +1162,7 @@ fn heading_shown(
             continue;
         };
         let list_pointer = format!("{at}/{}", locate::escape(list));
-        let look = ListLook::steps(menu::is_talk(&word), them);
+        let look = ListLook::steps(menu::is_talk(&word), owner.knows(them));
         if !in_file
             && body.get(list.as_str()).is_none()
             && let Some(body) = body.as_object_mut()
@@ -1192,7 +1227,7 @@ fn topics(
         let list = value
             .get_mut(name)
             .and_then(|topics| topics.get_mut(topic.as_str()));
-        let look = ListLook::steps(true, true);
+        let look = ListLook::steps(true, Known::BOTH);
         changed |= outline.list(ui, cx, rows, list, &at, &look);
         match (waits, removed, renamed) {
             (true, true, _) => outline.waiting_topics.retain(|waiting| *waiting != topic),

@@ -14,7 +14,7 @@ use engine::systems::status::steps::BoostedStat;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::row::{self, COUNTED, Counted, Said};
+use super::row::{self, COUNTED, Counted, Known, Said};
 use super::{
     BodyDef, ContentFile, Held, Owner, Rows, held, keyed, lists_of, menu, rows_of, shape_of,
 };
@@ -103,7 +103,7 @@ pub(crate) fn said_of_row(
     let (word, body) = keyed(row)?;
     let shape = shape_of(root, schema::resolve(root, items), word)?;
     let said = row::row_said(word).or_else(|| row::step_said(word))?;
-    let whole = row::lay_in(project, root, said, (shape, body), true).words();
+    let whole = row::lay_in(project, root, said, (shape, body), Known::BOTH).words();
     let name = Counted::of(word).map(|counted| named(project, root, counted, shape, body));
     Some(std::iter::once(whole).chain(name).collect())
 }
@@ -363,6 +363,7 @@ impl CountedRow {
             kept: None,
             inputs: Vec::new(),
             times: crate::day::times_of_the_game(project),
+            known: Known::BOTH,
         };
         super::field::read_line(project, text, &names)
     }
@@ -413,7 +414,8 @@ impl Finding<'_> {
             for told in told {
                 let body = Value::Object(told.clone());
                 let said = Said { reads, ..*said };
-                let title = row::lay_in(self.project, self.root, &said, (shape, &body), true);
+                let title =
+                    row::lay_in(self.project, self.root, &said, (shape, &body), Known::BOTH);
                 let under = UnderHeading {
                     word: said.word.to_owned(),
                     told,

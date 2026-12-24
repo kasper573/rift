@@ -161,7 +161,7 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
         let attacks = fights.iter().find_map(|(word, body)| {
             let said = row::step_said(word).filter(|_| *word == row::ATTACKS)?;
             let shape = super::shape_of(cx.root, steps?, word)?;
-            Some(row::lay(cx, said, shape, body, true).words())
+            Some(row::lay(cx, said, shape, body, row::Known::BOTH).words())
         });
         found.fighting.push(Fighting {
             name: forms::name_in(cx.project, RoutineDef::TABLE, &path),

@@ -766,11 +766,8 @@ fn act(
 }
 
 fn select(editor: &mut Editor, table: &str, row: &SpreadsheetRow, column: &str) {
-    editor.select(RowSelection {
-        table: table.to_owned(),
-        keys: vec![row.file.clone()],
-        parts: vec![sheet_part(column)],
-    });
+    let parts = vec![sheet_part(column)];
+    editor.select(RowSelection::parts(table, &row.file, parts));
 }
 
 /// Every marked cell that can be written, in the order drawn.

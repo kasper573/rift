@@ -282,7 +282,7 @@ fn loot_spot(cx: &mut Lowering, at: &Option<Where>) -> Option<Spot> {
             });
         }
         Some(Where::Formula(formula)) => cx.formula(formula),
-        None => cx.someone_or(&None, FallsOn::Me),
+        None => cx.me_or("a spot"),
     };
     (!cx.is_subject(&actor)).then_some(Spot::Actor(actor))
 }

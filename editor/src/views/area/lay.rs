@@ -1196,8 +1196,8 @@ impl Laying {
 }
 
 /// A place: a click lays a box, or the room the pointer is in, and a drag lays a box. Shift adds
-/// a piece to the place the box touches, else to the one the card names, and Ctrl cuts the box
-/// out of the places the card lays.
+/// a piece to the place the box touches, else to the one the card names, one piece with that it
+/// lies over, and Ctrl cuts the box out of the places the card lays.
 fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let name = cx.name(kind);
     let piece = box_of(kind, gesture, cx)?;
@@ -1210,20 +1210,29 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     };
     let called = |place: &AreaPlace| place.name.clone().unwrap_or_else(|| name.clone());
     if gesture.adds {
-        let touched = places().find_map(|(pointer, place)| {
-            let (at, outline) = place
-                .outlines
-                .iter()
-                .enumerate()
-                .find_map(|(at, outline)| Some((at, enclose::joined(outline, &piece)?)))?;
-            Some((pointer, place, Some((at, outline))))
+        let over = places().find_map(|(pointer, place)| {
+            let mut outlines = place.outlines.iter().enumerate();
+            let (at, outline) = outlines.find(|(_, outline)| enclose::overlaps(outline, &piece))?;
+            Some((
+                pointer,
+                place,
+                Some((at, enclose::joined(outline, &piece)?)),
+            ))
         });
+        let touched = || {
+            let (pointer, place) = places().find(|(_, place)| {
+                let mut outlines = place.outlines.iter();
+                outlines.any(|outline| enclose::joined(outline, &piece).is_some())
+            })?;
+            Some((pointer, place, None))
+        };
         let named = || {
             let pointer = cx.card.adds_to.as_deref()?;
             let (pointer, place) = places().find(|(at, _)| *at == pointer)?;
             Some((pointer, place, None))
         };
-        let (pointer, place, joined) = touched
+        let (pointer, place, joined) = over
+            .or_else(touched)
             .or_else(named)
             .ok_or_else(|| Refused::because("Nothing to add to"))?;
         if place.fog.is_some() {
@@ -1865,6 +1874,13 @@ fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx, name: String
 /// The sides of the closed outline through `corners`.
 pub(super) fn closed_sides(corners: &[Pos<Meters>]) -> impl Iterator<Item = [Pos<Meters>; 2]> + '_ {
     (0..corners.len()).map(|at| [corners[at], corners[(at + 1) % corners.len()]])
+}
+
+/// How far `at` lies from the nearest side of the closed outline through `corners`, in metres.
+pub(super) fn from_edge(corners: &[Pos<Meters>], at: Pos<Meters>) -> f64 {
+    closed_sides(corners)
+        .map(|[from, to]| nearest_on(from, to, at).distance_to(at))
+        .fold(f64::MAX, f64::min)
 }
 
 /// The point of the segment from `from` to `to` nearest `at`.

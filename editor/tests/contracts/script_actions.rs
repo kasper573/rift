@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use editor::does::formula::{self, InputName, Names};
-use editor::does::row;
+use editor::does::row::{self, Known};
 use editor::does::talk::{Line, LinePart};
 use editor::landing::PagePlace;
 use editor::schema::{self, Nearby, SchemaKind};
@@ -615,6 +615,7 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
         kept: None,
         inputs: Vec::new(),
         times: Vec::new(),
+        known: Known::BOTH,
     };
     let tree = |typed: &str| formula::read(typed, &names).expect("it reads");
     let type_over = |page: &mut Page, editor: &mut editor::app::Editor, typed: &str| {
@@ -1310,6 +1311,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         .map(input)
         .to_vec(),
         times: vec!["Night".to_owned()],
+        known: Known::BOTH,
     };
     let nearby = Nearby {
         files: &project.files,

@@ -16,6 +16,7 @@ use winnow::stream::{Location, Stream};
 use winnow::token::{one_of, take_while};
 use winnow::{LocatingSlice, ModalResult, Parser};
 
+use super::row::Known;
 use crate::schema::{self, SchemaKind};
 
 /// What a line is typed among.
@@ -28,6 +29,7 @@ pub struct Names<'a> {
     pub inputs: Vec<InputName>,
     /// The game's times of day.
     pub times: Vec<String>,
+    pub known: Known,
 }
 
 /// An input of a command or a routine, as its steps read it.
@@ -115,7 +117,7 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
     let stretch = begins..before.len();
     let begun = before[begins..].to_lowercase();
     let words = Words::get();
-    let asked = asked_at(&before[..begins], words);
+    let asked = asked_at(&before[..begins], words, names.known);
     // Where anything could be typed, nothing begun names nothing to go on with.
     if begun.is_empty() && matches!(asked, Asked::Anything) {
         return (stretch, Vec::new());
@@ -150,6 +152,10 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
             offered
         }
         Asked::Anything => anything(words, names),
+        Asked::Around => vec![Offer {
+            text: format!("from {THERE})"),
+            means: "Around where the last one fell".to_owned(),
+        }],
         Asked::Time => {
             let offer = |time: &String| Offer {
                 text: name_typed(time),
@@ -171,6 +177,22 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
     }
     offered.truncate(MOST_OFFERS);
     (stretch, offered)
+}
+
+/// The ways to say whom or where a step is for, where nobody is known for it to fall on.
+pub fn whom_offers() -> Vec<Offer> {
+    let offered = [THERE, EVERYONE].into_iter().filter_map(|word| {
+        let shape = Words::get().shape(word)?;
+        let among = match shape.form {
+            Form::Bare => String::new(),
+            _ => "(characters, ".to_owned(),
+        };
+        Some(Offer {
+            text: format!("{word}{among}"),
+            means: shape.means.to_owned(),
+        })
+    });
+    offered.collect()
 }
 
 const MOST_OFFERS: usize = 9;
@@ -288,7 +310,7 @@ const SHAPES: &[Shape] = &[
     bare("my_target", "Whom it is fighting"),
     bare("aim", "The spot the skill is aimed at"),
     bare("area", "The skill's area as it is laid"),
-    bare("there", "Where the last one fell"),
+    bare(THERE, "Where the last one fell"),
     bare("unseen", "Whether the skill was used from concealment"),
     bare("harm", "The health a blow took, with the part shields took"),
     bare("absorbed", "The part of a blow shields took"),
@@ -420,7 +442,7 @@ const SHAPES: &[Shape] = &[
         "The nearest of them",
     ),
     keyed(
-        "everyone",
+        EVERYONE,
         &["among", "within"],
         &["from", "npc"],
         "All of them near",
@@ -1645,11 +1667,13 @@ enum Asked {
     Said(Vec<String>),
     /// One of the game's times of day.
     Time,
+    /// Around whom or where it looks, where nobody is known for it to look around.
+    Around,
 }
 
 /// What the place right after `before` asks for: the words of an `is`, or what the value of a
 /// call at that place is.
-fn asked_at(before: &str, words: &Words) -> Asked {
+fn asked_at(before: &str, words: &Words, known: Known) -> Asked {
     let trimmed = before.trim_end();
     if let Some(subject) = trimmed.strip_suffix(IS)
         && subject.ends_with(char::is_whitespace)
@@ -1675,7 +1699,7 @@ fn asked_at(before: &str, words: &Words) -> Asked {
             ',' if depth == 0 => place += 1,
             '(' => {
                 let word = last_word(&before[..at]);
-                return asked_in(word, place, words);
+                return asked_in(word, place, words, known);
             }
             _ => {}
         }
@@ -1712,7 +1736,7 @@ fn last_word(line: &str) -> &str {
     &line[begins..]
 }
 
-fn asked_in(word: &str, place: usize, words: &Words) -> Asked {
+fn asked_in(word: &str, place: usize, words: &Words, known: Known) -> Asked {
     let of_stat = |shape: &Shape| match shape.form {
         Form::Stat { field } => words
             .said(shape.word, field)
@@ -1722,6 +1746,13 @@ fn asked_in(word: &str, place: usize, words: &Words) -> Asked {
     };
     if SHAPES.iter().any(of_stat) {
         return Asked::Someone;
+    }
+    let looks_around = |shape: &Shape| match shape.form {
+        Form::Call { takes, keyed } => place >= takes.len() && keyed.contains(&"from"),
+        _ => false,
+    };
+    if !known.me && words.shape(word).is_some_and(looks_around) {
+        return Asked::Around;
     }
     let takes: &[&str] = match words.shape(word).map(|shape| shape.form) {
         Some(Form::Call { takes, .. } | Form::Is { takes, .. }) => takes,
@@ -1769,15 +1800,28 @@ fn asked_in(word: &str, place: usize, words: &Words) -> Asked {
     }
 }
 
+const THERE: &str = "there";
+const EVERYONE: &str = "everyone";
 const ME: (&str, &str) = ("me", "Whoever does it");
 const THEM: (&str, &str) = ("them", "Whoever it is about");
 
+impl Known {
+    /// Those known, by the word each is typed as, with what it means.
+    fn offered(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let known = [(self.me, ME), (self.them, THEM)];
+        known.into_iter().filter(|(is, _)| *is).map(|(_, who)| who)
+    }
+}
+
 /// Whom a word can ask of by a name alone.
 fn people(names: &Names) -> Vec<Offer> {
-    let known = [ME, THEM].map(|(who, means)| (who.to_owned(), means));
+    let known = names
+        .known
+        .offered()
+        .map(|(who, means)| (who.to_owned(), means));
     let kept = names.kept.iter().flatten();
     let kept = kept.map(|name| (name.clone(), "Kept above"));
-    let offered = known.into_iter().chain(kept).map(|(text, means)| Offer {
+    let offered = known.chain(kept).map(|(text, means)| Offer {
         text,
         means: means.to_owned(),
     });
@@ -1800,6 +1844,9 @@ fn anything(words: &Words, names: &Names) -> Vec<Offer> {
     for shape in SHAPES {
         let word = shape.word;
         match shape.form {
+            Form::Bare
+                if [ME.0, THEM.0].contains(&word)
+                    && !names.known.offered().any(|(who, _)| who == word) => {}
             Form::Bare | Form::Not { .. } => offer(word.to_owned(), shape.means),
             Form::Own { field } => {
                 for said in words.said(word, field) {
@@ -1809,17 +1856,30 @@ fn anything(words: &Words, names: &Names) -> Vec<Offer> {
             Form::Stat { field } => {
                 for said in words.said(word, field) {
                     let stat = said.replace('_', " ");
-                    offer(format!("{said}(me)"), &format!("My {stat}"));
-                    offer(format!("{said}(them)"), &format!("Their {stat}"));
+                    if names.known.nobody() {
+                        offer(format!("{said}("), &format!("Someone's {stat}"));
+                    }
+                    for (who, _) in names.known.offered() {
+                        let whose = if who == ME.0 { "My" } else { "Their" };
+                        offer(format!("{said}({who})"), &format!("{whose} {stat}"));
+                    }
                 }
             }
             Form::Call { takes: [], .. } if asks_someone(word) => {
-                offer(format!("{word}(me)"), shape.means);
-                offer(format!("{word}(them)"), shape.means);
+                if names.known.nobody() {
+                    offer(format!("{word}("), shape.means);
+                }
+                for (who, _) in names.known.offered() {
+                    offer(format!("{word}({who})"), shape.means);
+                }
             }
             Form::Call { .. } | Form::Is { .. } if asks_someone(word) => {
-                offer(format!("{word}(me, "), shape.means);
-                offer(format!("{word}(them, "), shape.means);
+                if names.known.nobody() {
+                    offer(format!("{word}("), shape.means);
+                }
+                for (who, _) in names.known.offered() {
+                    offer(format!("{word}({who}, "), shape.means);
+                }
             }
             Form::Call { takes, .. } if !takes.iter().any(|field| words.needed(word, field)) => {
                 offer(word.to_owned(), shape.means);

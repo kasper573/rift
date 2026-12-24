@@ -817,6 +817,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                     bundle: &bundle,
                     node,
                     group: group.as_deref(),
+                    piece: selection.piece(),
                 },
                 &mut inspected,
                 &mut out,
@@ -921,6 +922,7 @@ pub(super) fn act_on_module(
         bundle,
         node,
         group: None,
+        piece: None,
     };
     match action {
         FormAction::NewRow { table, path, name } => {
@@ -949,6 +951,8 @@ struct ModuleSpot<'a> {
     node: &'a str,
     /// What the group it stands in is called.
     group: Option<&'a str>,
+    /// The piece picked of its outlines.
+    piece: Option<usize>,
 }
 
 /// What is made or brought in from where a module of a scene names it.
@@ -1093,7 +1097,10 @@ fn module_inspector(
     }
     if let AreaModule::Place(place) = &*module {
         let pieces = place.outlines.len();
-        let pieces = (pieces > 1).then(|| format!("{pieces} pieces"));
+        let pieces = (pieces > 1).then(|| match spot.piece {
+            Some(piece) => format!("Piece {} of {pieces}", piece + 1),
+            None => format!("{pieces} pieces"),
+        });
         let inside = inside.map(|name| format!("Inside {name}"));
         for said in pieces.into_iter().chain(inside) {
             ui.label(theme::muted(said).size(12.5));

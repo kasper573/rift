@@ -100,7 +100,7 @@ fn near(cx: &mut Lowering, at: &Option<Where>) -> SpawnNear {
         }
         Some(Where::Named(named)) => return SpawnNear::Named(named.place.clone()),
         Some(Where::Formula(formula)) => cx.formula(formula),
-        None => cx.me(),
+        None => cx.me_or("a spot"),
     };
     if cx.is_subject(&who) {
         SpawnNear::Subject

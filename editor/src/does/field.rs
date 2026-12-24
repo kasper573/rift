@@ -12,7 +12,7 @@ use ui::egui::text::{LayoutJob, TextFormat};
 use ui::egui::{self, Stroke, TextBuffer, TextEdit, Ui};
 use ui::{face, ink, input};
 
-use super::formula::{self, Names, Wrong};
+use super::formula::{self, Names, Offer, Wrong};
 use super::going_on::{self, GoingOn, Way, Ways, caret_in};
 use super::{Held, held, inputs_of, names_here, outline, ranks, row};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
@@ -156,7 +156,11 @@ fn mixed(
                         None => rules::lists(table) && !beside.iter().any(is_word),
                     }
                 });
-                let read_here = if typed.is_some() { inputs_of(cx) } else { Vec::new() };
+                let read_here = if typed.is_some() {
+                    inputs_of(cx)
+                } else {
+                    Vec::new()
+                };
                 let inputs = read_here.iter().filter(|input| input.names_one_of(table));
                 let inputs: Vec<&str> = inputs.map(|input| input.name.as_str()).collect();
                 let reads = input_read(cx, value).filter(|name| inputs.contains(&name.as_str()));
@@ -302,7 +306,12 @@ fn line_of(
             wrong
         };
         let caret = caret_in(ui, box_id, draft);
-        let ways = ways_on(draft, caret, &names, wrong.as_ref(), &now);
+        let whom = row::says_whom(path) && names.known.nobody() && draft.trim().is_empty();
+        let ways = if whom {
+            Ways::of(0..draft.len(), formula::whom_offers())
+        } else {
+            ways_on(draft, caret, &names, wrong.as_ref(), &now)
+        };
         let offered = going_on.end(ui, &response, draft, &ways);
         if shown::probed(ui.ctx()) {
             told = Some(ShownFormula {
@@ -444,20 +453,15 @@ fn ways_on(
 ) -> Ways {
     let (stretch, offers) = formula::offers(draft, caret, names);
     if !offers.is_empty() {
-        let ways = offers.into_iter().map(|offer| Way {
+        let offers = offers.into_iter().map(|offer| Offer {
             means: match now.get(&offer.text) {
                 Some(now) if offer.means.is_empty() => format!("= {now}"),
                 Some(now) => format!("{} = {now}", offer.means),
                 None => offer.means,
             },
-            said: offer.text.clone(),
-            types: offer.text,
+            ..offer
         });
-        return Ways {
-            stretch,
-            heading: String::new(),
-            ways: ways.collect(),
-        };
+        return Ways::of(stretch, offers.collect());
     }
     let Some((wrong, nearest)) = wrong.and_then(|wrong| Some((wrong, wrong.nearest.clone()?)))
     else {

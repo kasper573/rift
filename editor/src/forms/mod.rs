@@ -17,10 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::BitOrAssign;
 use std::sync::Arc;
 
-use engine::core::content::serial::json_of;
 use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
-    parent_of, table_of, with_content,
+    parent_of, table_of,
 };
 use engine::core::stage::card::StagedCard;
 use schemars::JsonSchema;
@@ -48,6 +47,7 @@ pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, Pag
 pub(crate) use self::values::boxed;
 pub use self::values::metres;
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
+use crate::does::row::Known;
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -93,6 +93,8 @@ pub struct FormCx<'a> {
     in_outline: bool,
     /// Whether what is drawn is a condition of the sky.
     pub(crate) of_the_sky: bool,
+    /// Who is known to the steps whose values are drawn.
+    pub(crate) known: Known,
     /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
     follows: Option<String>,
     /// The place of the field being drawn, and what its page calls it.
@@ -228,6 +230,7 @@ impl<'a> FormCx<'a> {
             within: 0,
             in_outline: false,
             of_the_sky: false,
+            known: Known::BOTH,
             follows: None,
             named: None,
             empty: None,
@@ -444,6 +447,8 @@ pub struct FormState {
     /// The lists of the default file whose page is in front that the line told the reach of.
     pub(crate) lists_told: HashSet<String>,
     added: Option<takers::AddedRow>,
+    /// Whether the change being made adds a row that itself says what it lacks.
+    pub(crate) adds_unfinished: bool,
     /// The box a row just added waits at for the thing it is of, by its thing and its place: the
     /// list of that box opens when it is next drawn.
     waits: Option<(String, String)>,
@@ -2379,8 +2384,7 @@ fn as_shaped<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
     edit: impl FnOnce(&mut Ui, &mut FormCx, &'static Value, &mut Value) -> FormChange,
 ) -> FormChange {
     let reader = cx.project.reader();
-    let in_scope = || reader.scope().clone();
-    let Ok(mut json) = with_content(in_scope(), || json_of(typed)).0 else {
+    let Ok(mut json) = reader.to_json(typed) else {
         form::hint(ui, "does not write as the game reads it");
         return FormChange::default();
     };
@@ -2391,16 +2395,19 @@ fn as_shaped<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
     let root = std::mem::replace(&mut cx.root, shape);
     let changed = edit(ui, cx, shape, &mut json);
     cx.root = root;
+    let says_why = std::mem::take(&mut cx.state.adds_unfinished);
     if !changed.is_some() {
         return changed;
     }
-    match with_content(in_scope(), || serde_json::from_value::<T>(json)).0 {
+    match reader.from_json(&json) {
         Ok(read) => {
             *typed = read;
             changed
         }
         Err(error) => {
-            cx.state.errors.insert(path.to_owned(), error.to_string());
+            if !says_why {
+                cx.state.errors.insert(path.to_owned(), error);
+            }
             FormChange::default()
         }
     }
