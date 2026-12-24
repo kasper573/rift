@@ -2,8 +2,9 @@
 //! it. Rows are added at the end of their list, carried by their grip or the keys into another
 //! place or another list, copied and taken away; a routine a thing shares is one row.
 
-use engine::core::content::{ContentFile, fields_file, locate};
+use engine::core::content::{ContentFile, fields_file, locate, table_of};
 use engine::core::script::{Ask, RoutineDef, Scripts, Takes, VariableType};
+use engine::systems::quest::QuestDef;
 use engine::systems::shop::OpensShop;
 use engine::systems::status::effects::Applies;
 use serde_json::{Map, Value};
@@ -2013,6 +2014,23 @@ pub(super) fn may_do(ui: &mut Ui, cx: &FormCx) {
         if !said.contains(&does) {
             said.push(does);
         }
+    }
+    // The game leaves out a step that still lacks something, with all that stands under it.
+    let laid = cx.project.laid_json(key);
+    let mut steps = Vec::new();
+    laid.iter()
+        .for_each(|laid| super::kinds::steps_in(laid, &mut steps));
+    for (word, body) in steps {
+        let verb = match word {
+            row::OFFERS => "gives",
+            row::HANDS_IN => "takes back",
+            _ => continue,
+        };
+        let held = body.as_object().into_iter().flat_map(Map::values);
+        let mut held = held.filter_map(Value::as_str);
+        let quest = held.find(|held| table_of(held) == Some(QuestDef::TABLE));
+        let does = quest.map(|quest| format!("{verb} {}", named(quest)));
+        said.extend(does.filter(|does| !said.contains(does)));
     }
     if !said.is_empty() {
         ui.label(face::small_faint(words::capitalised(&said.join(", "))));

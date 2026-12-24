@@ -177,6 +177,7 @@ impl StepDef for RepeatStep {
 #[serde(deny_unknown_fields)]
 struct WaitStep {
     /// 0 is a moment: one tick.
+    #[schemars(transform = SchemaMark::Lacked.with("a time"))]
     seconds: Formula,
 }
 

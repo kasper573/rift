@@ -112,6 +112,8 @@ pub enum SchemaMark {
     /// A condition of the sky: a formula that asks only about the hour, the times of day and the
     /// weather.
     SkyCondition,
+    /// A number, or a formula, that is a part of a whole: 1 is all of it, 0.5 half.
+    Share,
     /// A place on a body something is worn.
     Slot,
     /// What a value nothing states yet starts as when a thing is given it, where the least its type
@@ -182,6 +184,7 @@ impl SchemaMark {
                 | SchemaMark::Least
                 | SchemaMark::Part
                 | SchemaMark::Ready
+                | SchemaMark::Share
                 | SchemaMark::Start
                 | SchemaMark::Steps
                 | SchemaMark::Tabled

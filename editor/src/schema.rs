@@ -316,10 +316,10 @@ pub(crate) fn step_of<'a>(root: &'a Value, field: &'a Value) -> Option<Cow<'a, V
     shapes.first().map(|one| bounded(field, resolve(root, one)))
 }
 
-/// The number `held` describes, bounded as the field that holds it says.
+/// The number `held` describes, bounded and told as the field that holds it says.
 pub(crate) fn bounded<'a>(field: &Value, held: &'a Value) -> Cow<'a, Value> {
     let mut held = Cow::Borrowed(held);
-    for mark in [SchemaMark::Least, SchemaMark::Above] {
+    for mark in [SchemaMark::Least, SchemaMark::Above, SchemaMark::Share] {
         if let Some(bound) = mark.on(field)
             && !mark.is_on(&held)
         {
@@ -338,6 +338,17 @@ pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Opti
     } else {
         None
     }
+}
+
+/// The share `number` of a whole in per cent, as a line has it.
+pub(crate) fn share_said(number: f64) -> String {
+    format!("{}%", words::figure((number * 1e6).round() / 1e4))
+}
+
+/// The share `typed` says in per cent, where it says one so.
+pub(crate) fn share_typed(typed: &str) -> Option<f64> {
+    let number = typed.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    Some((number * 1e4).round() / 1e6)
 }
 
 /// What the entries of the field `schema` describes are, as its type says in a few words.

@@ -20,7 +20,7 @@ use super::vfx::{PlayVfx, VfxArg, VfxTarget};
 use super::warp::{ReturnToSpawn, Warp, WarpToActor};
 use super::weather::TimeOfDayName;
 use super::{AreaDef, AreaId, PropId};
-use crate::core::content::{ContentFile, serial, table_of};
+use crate::core::content::{ContentFile, SchemaMark, serial, table_of};
 use crate::core::math::Rgba;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, headings};
@@ -149,6 +149,7 @@ pub struct EffectPlay {
     #[schemars(extend("default" = VfxPart::default()))]
     pub part: Option<VfxPart>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
     pub params: BTreeMap<String, PlayParam>,
 }
 
@@ -287,6 +288,7 @@ impl JsonSchema for Destination {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendToStep {
+    #[schemars(transform = SchemaMark::Lacked.with("a place"))]
     pub to: Destination,
     pub who: Option<Who>,
 }

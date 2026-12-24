@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use super::effects::{HoldShield, StripShield};
+use crate::core::content::SchemaMark;
 use crate::core::script::{
     After, Arrow, FallsOn, Formula, Lowering, RowDef, ScriptEffect, StepDef, Vocabulary, Who,
 };
@@ -52,6 +53,7 @@ impl StepDef for StripShieldStep {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShieldRow {
+    #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
     pub points: Formula,
     pub stays: Option<bool>,
 }

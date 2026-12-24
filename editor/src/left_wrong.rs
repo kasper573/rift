@@ -7,7 +7,7 @@ use std::sync::Arc;
 use engine::core::content::LoadError;
 
 use crate::app::Editor;
-use crate::findings::{self, Weighs, worth_a_look};
+use crate::findings::{self, Finding, Weighs, worth_a_look};
 use crate::messages::{EditorMessage, MessageAction, MessagePlace};
 use crate::project::{CheckedEdit, Project, error_key};
 use crate::views::area::problems::Problem;
@@ -30,7 +30,8 @@ impl UnseenActs {
         let mut acts = earlier.unwrap_or_else(|| UnseenActs {
             written: BTreeSet::new(),
             made: BTreeSet::new(),
-            lacked: Some(project.gaps.clone()),
+            // While a load is under way, the gaps told are those of the files before it.
+            lacked: (!project.loading()).then(|| project.gaps.clone()),
             flawed: project.knows_flaws().then(|| worth_a_look(project)),
         });
         for file in edit.writes() {
@@ -115,11 +116,25 @@ impl Editor {
             self.tell_left_flawed(brought);
             return;
         }
+        let unreached = match left.values().next() {
+            Some(gaps) if left.len() == 1 && findings::all_unreached(gaps) => {
+                Some(gaps.iter().map(|gap| ((*gap).clone(), Weighs::Stops)))
+            }
+            _ => None,
+        };
+        let unreached = unreached.map(Iterator::collect::<Vec<_>>);
         let left: Vec<LeftLacking> = left
             .into_iter()
             .map(|(thing, gaps)| LeftLacking::of(project, thing, &gaps))
             .collect();
         let applied = project.history.applied();
+        if let Some(unreached) = unreached {
+            let found = findings::findings(self, unreached);
+            let text = found.first().map(Finding::brought).unwrap_or_default();
+            let text = format!("{text}. The game doesn't start until players can come to it.");
+            self.tell_left(text, found.into_iter().map(place_of).collect(), applied);
+            return;
+        }
         let text = match left.as_slice() {
             [one] => {
                 let base = one.base.as_deref();
@@ -159,14 +174,7 @@ impl Editor {
             [one] => one.brought(),
             several => format!("This change left {} things to look at", several.len()),
         };
-        let changed = found.into_iter().map(|one| MessagePlace {
-            file: one.thing,
-            name: one.name,
-            left: one.said,
-            node: one.first.node,
-        });
-        let changed = changed.collect();
-        self.tell_left(text, changed, applied);
+        self.tell_left(text, found.into_iter().map(place_of).collect(), applied);
     }
 
     fn tell_left(&mut self, text: String, changed: Vec<MessagePlace>, applied: usize) {
@@ -179,6 +187,15 @@ impl Editor {
             unfolded: false,
             standing: false,
         });
+    }
+}
+
+fn place_of(found: Finding) -> MessagePlace {
+    MessagePlace {
+        file: found.thing,
+        name: found.name,
+        left: found.said,
+        node: found.first.node,
     }
 }
 

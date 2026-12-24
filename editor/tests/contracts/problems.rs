@@ -461,6 +461,26 @@ fn what_no_player_comes_to_stops_the_game_and_is_mended_where_it_appears() {
         [unoffered],
         "who offers it lives somewhere"
     );
+
+    let smith = path("npc", "smith");
+    let mut edit = ContentEdit::new("Take the offer out");
+    let silent = support::files(&mut editor).json_owned(&smith);
+    let mut silent = silent.expect("it reads");
+    let steps = &mut silent["does"][0]["when_talked_to"]["do"];
+    steps.as_array_mut().expect("steps").remove(0);
+    edit.write(smith, silent.to_string().into_bytes().into());
+    assert!(editor.apply(edit));
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    let told = editor.messages.newest().expect("told").clone();
+    assert_eq!(
+        told.text,
+        "After this change nobody offers The Hunt. \
+         The game doesn't start until players can come to it."
+    );
+    let places = told.places();
+    assert_eq!(places.len(), 1, "{told:?}");
+    assert_eq!(places[0].file, hunt, "the quest, not who was edited");
 }
 
 #[test]

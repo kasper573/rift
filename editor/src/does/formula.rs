@@ -1295,7 +1295,7 @@ fn one(table: &str) -> String {
     format!("{} {one}", ui::words::article(&one))
 }
 
-fn number_value(number: f64) -> Value {
+pub(super) fn number_value(number: f64) -> Value {
     if number.fract() == 0.0 && number.abs() < 1e15 {
         Value::from(number as i64)
     } else {

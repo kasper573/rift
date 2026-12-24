@@ -356,7 +356,7 @@ fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
     let hostile = json!({ "set_attitude": { "attitude": "hostile" } });
     let hunts = json!({ "does": [{ "when_started": { "do": [hostile] } }] });
     let shares = |routine: &str| json!({ "routine": path("routine", routine) });
-    let wolf = json!({ "routines": [shares("barks"), shares("hunts")] });
+    let wolf = json!({ "routines": [shares("hunts"), shares("barks")] });
     let barks = json!({ "does": [{ "when_told": { "do": [{ "wait": { "seconds": 1 } }] } }] });
     let game = support::game()
         .routine("hunts", hunts)
@@ -372,7 +372,7 @@ fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
     assert_eq!(support::refused(&mut editor), None);
     let file = page.file(&mut editor);
     let routines = file["routines"].as_array().expect("its routines").clone();
-    let [kept, made] = routines.as_slice() else {
+    let [made, kept] = routines.as_slice() else {
         panic!("one in place of the other: {file}");
     };
     assert_eq!(*kept, shares("barks"));
@@ -386,8 +386,8 @@ fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
     assert_eq!(page.file(&mut editor), before, "one step brings it back");
 }
 
-/// Only the way it fights changes hands: the new one takes over what both ask for, and says what
-/// it lacks where the one before had nothing to give.
+/// Only the way it fights changes hands, in the place the one before had among its routines and
+/// told by name: the new one takes over what both ask for, and says what it lacks where the one before had nothing to give.
 #[test]
 fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_routines() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -441,7 +441,10 @@ fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_rou
         page.click(&mut editor, picked);
         assert_eq!(support::refused(&mut editor), None, "{way}");
         let file = page.file(&mut editor);
-        assert_eq!(file["routines"], json!([shares("reacts"), held]), "{way}");
+        assert_eq!(file["routines"], json!([held, shares("reacts")]), "{way}");
+        let project = editor.project.as_ref().expect("a project");
+        let done = project.history.steps().last().expect("a step");
+        assert_eq!(done.words, format!("wolf · {fights} → {way}"));
         fights = way;
     }
     let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();

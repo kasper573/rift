@@ -1,12 +1,13 @@
 //! What an edit changed in a list of what a thing does, each row told as its page says it.
 
-use engine::core::content::table_of;
-use engine::core::script::RunnerKind;
+use engine::core::content::{ContentFile, table_of};
+use engine::core::script::{RoutineDef, RunnerKind};
 use serde_json::{Map, Value};
 use ui::words;
 
 use super::row::{self, Said};
 use super::{Held, Owner, Parts, Rows, held, keyed, outline, rows_of, shape_of};
+use crate::forms;
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 
@@ -19,6 +20,9 @@ pub(crate) fn rows_told(
     shape: &Value,
     (was, now): (&Value, &Value),
 ) -> Option<Vec<String>> {
+    if let Some((names, _)) = super::outline::routine_fields(root, shape) {
+        return routines_told(project, names, (rows_in(was)?, rows_in(now)?));
+    }
     let table = table_of(path).unwrap_or_default();
     let telling = Telling {
         project,
@@ -133,6 +137,35 @@ fn without_empty(value: &Value) -> Value {
         }
         value => value.clone(),
     }
+}
+
+/// The routines a thing came to share and those it no longer does, `names` being the field of a
+/// row that names one: none where it shares the same ones.
+fn routines_told(
+    project: &Project,
+    names: &str,
+    (was, now): (&[Value], &[Value]),
+) -> Option<Vec<String>> {
+    let shared = |rows: &[Value], elsewhere: &[Value]| -> Vec<String> {
+        let named = |row: &Value| row.get(names).and_then(Value::as_str).map(str::to_owned);
+        let others: Vec<_> = elsewhere.iter().filter_map(named).collect();
+        let only_here = rows.iter().filter_map(named);
+        only_here
+            .filter(|path| !others.contains(path))
+            .map(|path| forms::name_in(project, RoutineDef::TABLE, &path))
+            .collect()
+    };
+    let changes = match (shared(was, now), shared(now, was)) {
+        (gone, came) if gone.is_empty() && came.is_empty() => return None,
+        (gone, came) if gone.len() == 1 && came.len() == 1 => {
+            vec![Change::Reworded(gone.concat(), came.concat())]
+        }
+        (gone, came) => {
+            let gone = gone.into_iter().map(Change::Removed);
+            gone.chain(came.into_iter().map(Change::Added)).collect()
+        }
+    };
+    Some(changes.iter().map(Change::said).collect())
 }
 
 /// A change to the rows of a list, each as its page says it.

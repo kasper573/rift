@@ -541,7 +541,7 @@ fn finding(
         let (fields, wants): (Vec<String>, Vec<String>) = lacks.into_iter().unzip();
         return Some(told(
             fields,
-            format!("needs {}", words::join_and(&wants)),
+            format!("needs {}", each_once(wants)),
             None,
             lacking,
         ));
@@ -631,6 +631,11 @@ impl Unreached {
     }
 }
 
+/// Whether all that `gaps` tell is that no player comes to a thing the game holds whole.
+pub(crate) fn all_unreached(gaps: &[&LoadError]) -> bool {
+    gaps.iter().all(|gap| Unreached::of(gap).is_some())
+}
+
 /// The fields `errors` are about, in words.
 fn fields_of(errors: &[LoadError]) -> Vec<String> {
     let mut fields: Vec<String> = errors
@@ -673,6 +678,10 @@ fn hinted(project: &Project, thing: &str, errors: &[LoadError]) -> String {
                 "does nothing: it has no steps when it is used, and none while it is known"
                     .to_owned()
             }
+            "skills nothing uses" if found.contains(", ") => {
+                format!("has skills nothing uses: {found}")
+            }
+            "skills nothing uses" => format!("has a skill nothing uses: {found}"),
             "too loud" => format!("has a sound {found}"),
             _ if first.found == thing => format!("wants {}", first.expected),
             _ => format!("is worth a look: {found}"),
@@ -770,6 +779,11 @@ fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, S
     }
     let (holder, key) = pointer.rsplit_once('/').unwrap_or(("", pointer));
     let laid = project.laid_json(thing);
+    // What is told at a step itself, not at a value of it, says in its own words what it lacks.
+    let itself = |laid: &Value| laid.pointer(pointer).is_some_and(Value::is_object);
+    if laid.as_deref().is_some_and(itself) {
+        return vec![(in_words(pointer), error.problem.wanted().to_owned())];
+    }
     let names = laid
         .as_ref()
         .and_then(|laid| kind_named(project, thing, laid, holder, key))
@@ -1082,8 +1096,8 @@ pub(crate) fn needs_of_new(project: &Project, path: &str, laid: &[LoadError]) ->
         .chain(parts_lacking(project, path))
         .collect();
     let wants: Vec<String> = lacks.into_iter().map(|(_, want)| want).collect();
-    let said = format!("Needs {}.", words::join_and(&wants));
-    (!wants.is_empty()).then(|| needs_line(&said, wants.len()))
+    let count = wants.len();
+    (count > 0).then(|| needs_line(&format!("Needs {}.", each_once(wants)), count))
 }
 
 /// What `gaps` say `thing` lacks, each with the part of it that lacks it, and how many they are.
@@ -1101,7 +1115,24 @@ pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -
                 .map(move |(_, want)| format!("{want}{for_part}"))
         })
         .collect();
-    (words::join_and(&wants), wants.len())
+    let count = wants.len();
+    (each_once(wants), count)
+}
+
+/// `wants` as a line lists them, one wanted in several places told once with how many.
+fn each_once(wants: Vec<String>) -> String {
+    let mut told: Vec<(String, usize)> = Vec::new();
+    for want in wants {
+        match told.iter_mut().find(|(said, _)| *said == want) {
+            Some((_, places)) => *places += 1,
+            None => told.push((want, 1)),
+        }
+    }
+    let told = told.into_iter().map(|(want, places)| match places {
+        1 => want,
+        places => format!("{want} in {places} places"),
+    });
+    words::join_and(&told.collect::<Vec<_>>())
 }
 
 pub(crate) fn needs_line(said: &str, count: usize) -> String {

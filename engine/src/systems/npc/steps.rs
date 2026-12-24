@@ -7,6 +7,7 @@ use serde_with::skip_serializing_none;
 use super::body::{Attack, FaceTarget, FaceToward, Outcome, WalkTarget, WalkTo, Wander};
 use super::summon::{Despawn, SetAttitude, ShownFor, SpawnNear, SpawnNpcs};
 use super::{Attacked, CameNear, Defeated, DiedHere, NPC_RUNNER, NpcDef, NpcId};
+use crate::core::content::SchemaMark;
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
     After, Arrow, Expr, Fill, Formula, Lowering, Named, REFUSED, RunnerKind, StepDef, Steps, Them,
@@ -36,7 +37,11 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    FaceStep { toward: Where, who: Option<Who> } falls on Me => |step, cx| FaceToward {
+    FaceStep {
+        #[schemars(transform = SchemaMark::Lacked.with("someone or a place to face"))]
+        toward: Where,
+        who: Option<Who>,
+    } falls on Me => |step, cx| FaceToward {
         who: face_who(cx, &step.who),
         toward: match &step.toward {
             Where::Spot(place) => FaceTarget::Place(*place),
@@ -112,7 +117,13 @@ failing_steps! {
         done: Arrow::default(),
         refused: Arrow::default(),
     };
-    WalkToStep { to: Where, within: Formula, priority: u8 }
+    WalkToStep {
+        #[schemars(transform = SchemaMark::Lacked.with("a place"))]
+        to: Where,
+        #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
+        within: Formula,
+        priority: u8,
+    }
         only for [NPC_RUNNER]
         fails [
             (Outcome::Blocked.name(), Why::Blocked),
@@ -137,6 +148,7 @@ failing_steps! {
 #[serde(deny_unknown_fields)]
 pub struct AttackStep {
     pub target: Formula,
+    #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
     pub within: Formula,
     pub priority: u8,
     pub then: Option<Steps>,
@@ -182,7 +194,13 @@ impl StepDef for AttackStep {
 }
 
 headings! {
-    WhenNear { within: Meters, who: Option<Among>, npc: Option<NpcId>, fliers: Option<bool> }
+    WhenNear {
+        #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
+        within: Meters,
+        who: Option<Among>,
+        npc: Option<NpcId>,
+        fliers: Option<bool>,
+    }
         them |_owner| Them::Subject;
         answers |held, at| only(at.owner, &[NPC_RUNNER], CameNear {
             within: held.within,

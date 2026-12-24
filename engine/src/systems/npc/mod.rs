@@ -117,7 +117,7 @@ pub fn check_all(loading: &mut Loading) {
                 );
             }
             if !passive && Some(listed.skill) != fights_with && !casts.contains(&listed.skill) {
-                unused.push(listed.skill.name(&content));
+                unused.push(listed.skill.path(&content));
             }
         }
         loading.row_errors(id, check);

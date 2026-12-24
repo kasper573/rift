@@ -6,7 +6,7 @@ use serde_with::skip_serializing_none;
 
 use super::displace::{BLOCKED, Displace, DisplaceTravel, DisplaceWay, Trail};
 use super::query::{ClearLine, OffsetPoint, PointAhead, PositionOf};
-use crate::core::content::serial;
+use crate::core::content::{SchemaMark, serial};
 use crate::core::script::formula::plain_words;
 use crate::core::script::{
     After, Arrow, Else, Expr, FallsOn, Formula, Lowering, StepDef, Steps, ValueType, Vocabulary,
@@ -56,7 +56,9 @@ pub struct MoveTrail {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveStep {
+    #[schemars(transform = SchemaMark::Lacked.with("a place"))]
     pub to: Formula,
+    #[schemars(transform = SchemaMark::Lacked.with("a way to move"))]
     pub by: MoveWay,
     pub up: Option<Meters>,
     pub down: Option<Meters>,

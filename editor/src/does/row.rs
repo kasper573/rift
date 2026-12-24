@@ -1205,7 +1205,7 @@ pub fn lacked(root: &Value, shape: &Value, body: &Value) -> Option<String> {
             Some(Value::Array(rows)) if steps => rows.is_empty().then(|| "a step".to_owned()),
             None if steps => Some("a step".to_owned()),
             Some(held) if !names_nothing(held) => None,
-            _ => Some(needed_words(field, schema::property(shape, field))),
+            _ => Some(needed_words(root, field, schema::property(shape, field))),
         }
     })
 }
@@ -1215,11 +1215,14 @@ fn names_nothing(value: &Value) -> bool {
 }
 
 /// What a row that lacks its value `field`, of the shape `shape`, is said to need.
-fn needed_words(field: &str, shape: &Value) -> String {
+fn needed_words(root: &Value, field: &str, shape: &Value) -> String {
     SchemaMark::Lacked.text_on(shape).map_or_else(
         || {
             let name = field.replace('_', " ");
-            format!("{} {name}", ui::words::article(&name))
+            match schema::kind(root, schema::non_null(root, shape)) {
+                SchemaKind::Array(_) | SchemaKind::Map(_) => name,
+                _ => format!("{} {name}", ui::words::article(&name)),
+            }
         },
         str::to_owned,
     )
@@ -1358,7 +1361,7 @@ impl<'a> Laying<'a> {
                 None => (NEEDED_BOX.to_owned(), Look::Needed),
             };
             if look == Look::Needed && self.needs.is_none() {
-                self.needs = Some(needed_words(field, held_shape));
+                self.needs = Some(needed_words(self.root, field, held_shape));
             }
             into.push(Piece::Value {
                 at,
@@ -1369,6 +1372,9 @@ impl<'a> Laying<'a> {
             return;
         };
         let root = self.root;
+        let share = value
+            .as_f64()
+            .filter(|_| SchemaMark::Share.is_on(held_shape));
         let held_shape = schema::non_null(root, held_shape);
         match (
             HELD_AS
@@ -1409,7 +1415,10 @@ impl<'a> Laying<'a> {
             self.lay(reads, inner_shape, inner, &format!("{at}/{key}"), into);
             return;
         }
-        let (said, look) = self.said(field, held_shape, value);
+        let (said, look) = match share {
+            Some(share) => (schema::share_said(share), Look::Formula),
+            None => self.said(field, held_shape, value),
+        };
         into.push(Piece::Value {
             at,
             said,
@@ -1476,7 +1485,9 @@ impl<'a> Laying<'a> {
             },
             (_, Value::Object(held))
                 if !held.is_empty()
-                    && held.values().all(|one| !one.is_object())
+                    && held
+                        .values()
+                        .all(|one| !one.is_object() || formula::word_of(one).is_some())
                     && matches!(schema::kind(root, shape), SchemaKind::Map(_)) =>
             {
                 (

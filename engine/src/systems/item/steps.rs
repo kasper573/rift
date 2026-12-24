@@ -14,6 +14,7 @@ use super::effects::{
 };
 use super::query::{FreeSlots, GroundItems, Holding};
 use super::{ITEM_RUNNER, ItemDef, ItemId, ItemStack, PickedUp, Used};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
@@ -127,7 +128,11 @@ plain_steps! {
         item: step.item.lower(cx),
         next: Arrow::default(),
     };
-    ClearLootStep { within: Formula, at: Option<Where> } => |step, cx| ClearGroundItems {
+    ClearLootStep {
+        #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
+        within: Formula,
+        at: Option<Where>,
+    } => |step, cx| ClearGroundItems {
         at: loot_spot(cx, &step.at),
         within: cx.formula(&step.within),
         next: Arrow::default(),

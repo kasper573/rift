@@ -175,7 +175,7 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
 }
 
 /// Every row of one key under `value`, by its word: the steps among them, and what they hold.
-fn steps_in<'v>(value: &'v Value, into: &mut Vec<(&'v str, &'v Value)>) {
+pub(super) fn steps_in<'v>(value: &'v Value, into: &mut Vec<(&'v str, &'v Value)>) {
     match value {
         Value::Array(each) => each.iter().for_each(|one| steps_in(one, into)),
         Value::Object(fields) => {
@@ -313,7 +313,6 @@ pub(super) fn fights(
         .use_skills
         .first()
         .filter(|_| has_skills(value) && !uses_skills(value, &attached, &known));
-    let mut left = attached.len();
     let way = match picked {
         None => return (changed, at_row),
         Some(Way::Shared(path)) if now.is_some_and(|now| now.path == path) => {
@@ -333,12 +332,13 @@ pub(super) fn fights(
         });
         return (changed, at_row);
     }
+    let left = attached.len() - out.len();
+    let stood = out.first().copied().unwrap_or(left);
     for at in out.into_iter().rev() {
         outline.acts.push(Act::Remove {
             list: list.clone(),
             at,
         });
-        left -= 1;
     }
     match way {
         Way::None | Way::New => return (changed, at_row),
@@ -348,7 +348,7 @@ pub(super) fn fights(
             super::outline::share_instead(cx, &mut row, (names.as_str(), with), &path);
             outline.acts.push(Act::Insert {
                 list: list.clone(),
-                at: left,
+                at: stood,
                 row,
             });
         }
@@ -557,7 +557,7 @@ fn skill_of(row: &Value) -> Option<&str> {
 
 /// Makes a routine a creature fights by, one that has it hostile from the moment it appears,
 /// and has the creature at `key` share it, in its list of routines at `list`, in place of those
-/// at `out`, with the routine `uses` after it. Its page opens in the next tab.
+/// at `out`, with the routine `uses` at the end. Its page opens in the next tab.
 pub(crate) fn new_way_to_fight(
     editor: &mut Editor,
     key: &str,
@@ -588,7 +588,8 @@ pub(crate) fn new_way_to_fight(
         .filter(|(at, _)| !out.contains(at))
         .map(|(_, row)| row.clone())
         .collect();
-    shared.push(sharing(names, &routine));
+    let stood = out.first().copied().unwrap_or(shared.len());
+    shared.insert(stood, sharing(names, &routine));
     shared.extend(uses.map(|uses| sharing(names, uses)));
     forms::put_at(&mut fields, list, Some(Value::Array(shared)));
     edit.write_laid(project, key, &fields);

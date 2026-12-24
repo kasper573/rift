@@ -7,6 +7,7 @@ use serde_with::skip_serializing_none;
 use super::effects::{AcceptQuest, CANCELLED, CompleteTask, Decide, FailQuest, OfferQuest, TurnIn};
 use super::query::{OnQuest, QuestCooling, QuestDone, QuestResetsIn, TaskDone};
 use super::{Accepted, Completed, Failed, QUEST_RUNNER, QuestDef, QuestId};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
@@ -151,7 +152,10 @@ pub enum QuestTurn {
 }
 
 headings! {
-    WhenQuest { turns: QuestTurn }
+    WhenQuest {
+        #[schemars(transform = SchemaMark::Lacked.with("a turn of the quest"))]
+        turns: QuestTurn,
+    }
         them |_owner| Them::Subject;
         answers |held, at| {
             if at.owner != QUEST_RUNNER {

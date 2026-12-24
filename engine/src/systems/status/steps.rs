@@ -219,7 +219,10 @@ headings! {
     WhenEnded {}
         them |_owner| Them::Nobody;
         answers |_held, at| of_aspect(at, Deactivated {});
-    Every { seconds: Seconds }
+    Every {
+        #[schemars(transform = SchemaMark::Lacked.with("a time"))]
+        seconds: Seconds,
+    }
         them |_owner| Them::Nobody;
         answers |held, at| of_aspect(at, Interval { seconds: held.seconds });
     WhenHit { by: Option<DamageTypeId> }
@@ -400,6 +403,8 @@ fn on_blow(cx: &mut Lowering, when: &Option<Formula>, them: &str) -> Option<Expr
 #[serde(deny_unknown_fields)]
 pub struct ResistRow {
     pub damage: Option<DamageTypeId>,
+    #[schemars(transform = SchemaMark::Lacked.with("a share"))]
+    #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: ResistedShare,
     pub when: Option<Formula>,
     pub id: Option<String>,
@@ -438,7 +443,8 @@ pub struct EmpowerRow {
     pub damage: Option<DamageTypeId>,
     pub skills: Option<SkillTypeId>,
     pub against: Option<EmpowerAgainst>,
-    #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
+    #[schemars(transform = SchemaMark::Lacked.with("a share"))]
+    #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: Formula,
     pub when: Option<Formula>,
     pub id: Option<String>,
@@ -537,6 +543,7 @@ impl RowDef for BanRow {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExemptRow {
+    #[schemars(transform = SchemaMark::Lacked.with("what it is exempt from"))]
     pub from: Vec<Exemption>,
 }
 

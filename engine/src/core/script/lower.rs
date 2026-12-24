@@ -703,9 +703,13 @@ impl<'a> Lowering<'a> {
         let def = routine.get(content);
         let Some(steps) = def.topics.get(topic) else {
             let near = nearest_note(topic, def.topics.keys());
+            let (who, routine) = (self.scope().label.clone(), routine.path(content));
             self.fault(
                 "unknown topic",
-                format!("a topic of {}: {topic:?}{near}", routine.path(content)),
+                format!(
+                    "{who} runs the topic {topic:?} of {routine}{near}. \
+                     Have that step run another, or take it out."
+                ),
             );
             return After::End;
         };

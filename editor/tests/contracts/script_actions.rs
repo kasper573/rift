@@ -520,6 +520,32 @@ fn delete_after_leaving_a_box_takes_away_the_row_it_is_of_and_never_the_thing() 
 }
 
 #[test]
+fn a_topic_another_thing_runs_stays_and_the_refusal_says_whose_step_runs_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let greets = json!({ "topics": { "greet": [{ "wait": { "seconds": 1 } }] } });
+    let runs = json!({ "run": { "routine": path("routine", "errands"), "topic": "greet" } });
+    let game = support::game().row("routine", "errands", greets).npc(
+        "bram",
+        8.0,
+        json!({ "does": [{ "when_attacked": { "do": [runs] } }] }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "routine", "errands");
+    let before = page.file(&mut editor);
+    let heading = page.drawn.rect("# greet").expect("the topic's heading");
+    let line = shown_list(&page, "/topics/greet").rows[0].rect;
+    page.click(
+        &mut editor,
+        ui::egui::pos2(line.right() - 8.0, heading.center().y),
+    );
+    let told = support::refused(&mut editor).expect("the topic stays");
+    assert_eq!(page.file(&mut editor), before);
+    for why in ["runs the topic \"greet\"", "Have that step run another"] {
+        assert!(told.contains(why), "{told}");
+    }
+}
+
+#[test]
 fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
     let scratch = tempfile::tempdir().expect("scratch");
     let goes = |topic: &str| json!({ "go_to": { "topic": topic } });
@@ -556,7 +582,7 @@ fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
     let lacks = gone_to.and_then(|step| step.lacks.as_deref());
     assert_eq!(lacks, Some("a topic"));
     let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
-    assert!(needs.contains("a topic"), "{needs}");
+    assert!(needs.contains("a topic for Go to in 2 places"), "{needs}");
     assert_eq!(steps_told(&editor), ["bram · # bye removed"]);
 
     editor.undo();
@@ -861,6 +887,73 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
     }
 }
 
+/// What an effect lets whoever shows it set is a line a formula is typed on, by the name the effect
+/// gives it.
+#[test]
+fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let shows = json!({ "effect": path("effect", "slash"), "params": { "angle": 45 } });
+    let game = caster()
+        .vfx("slash")
+        .edit("effect", "slash", |slash| {
+            slash["params"] = json!({ "angle": 30.0, "tilt": 5.0 })
+        })
+        .edit("skill", "strike", |strike| {
+            strike["does"] = json!([{ "when_used": { "do": [{ "show": { "play": shows } }] } }]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "skill", "strike");
+    let row = shown_list(&page, "/when_used/do").rows[0].rect;
+    page.click(&mut editor, row.center());
+    for (value, typed) in [("angle", "level(me) * 10"), ("tilt", "power * 10")] {
+        let at = format!("/play/params/{value}");
+        let line = page
+            .formulas
+            .iter()
+            .find(|line| line.pointer.ends_with(&at));
+        let line = line.unwrap_or_else(|| panic!("{value} is typed on a line: {:?}", page.drawn));
+        let (pointer, center) = (line.pointer.clone(), line.rect.center());
+        page.type_at(&mut editor, center, typed);
+        assert_eq!(support::refused(&mut editor), None, "{typed}");
+        let file = page.file(&mut editor);
+        assert!(
+            file.pointer(&pointer).is_some_and(Value::is_object),
+            "{typed}: {file}"
+        );
+    }
+}
+
+/// A part of a whole is told and typed in per cent, and may still be typed as the number it is.
+#[test]
+fn a_share_is_told_and_typed_in_per_cent() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let tough = json!({ "while_active": [{ "resist": { "by": 0.5 } }] });
+    let mut editor = support::open(support::game().npc("guard", 8.0, tough), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "guard");
+    let row = shown_list(&page, "/while_active").rows[0].clone();
+    assert!(row.said.contains("50%"), "{}", row.said);
+    page.click(&mut editor, row.rect.center());
+    for (typed, by, told) in [
+        ("25%", json!(0.25), "25%"),
+        ("0.3", json!(0.3), "30%"),
+        ("12.5 %", json!(0.125), "12.5%"),
+    ] {
+        let mut lines = page.formulas.iter();
+        let line = lines.rfind(|line| line.pointer.ends_with("/resist/by"));
+        let at = line.expect("its line").rect.center();
+        page.click(&mut editor, at);
+        page.press(&mut editor, Key::A, Modifiers::COMMAND);
+        page.type_text(&mut editor, typed);
+        page.press(&mut editor, Key::Enter, Modifiers::NONE);
+        assert_eq!(support::refused(&mut editor), None, "{typed}");
+        let file = page.file(&mut editor);
+        assert_eq!(file["while_active"][0]["resist"]["by"], by, "{typed}");
+        let mut lines = page.formulas.iter();
+        let line = lines.rfind(|line| line.pointer.ends_with("/resist/by"));
+        assert_eq!(line.expect("its line").text, told, "{typed}");
+    }
+}
+
 /// What is typed takes the step it names before any other that only holds it, and that step stands
 /// above whatever could be made by the name typed.
 #[test]
@@ -1010,6 +1103,26 @@ fn every_row_reads_as_a_sentence_of_fields_its_kind_has() {
             Some((root, shape)) if has_field(root, shape, &field) => {}
             Some(_) => wrong.push(format!("{word} has no {field}")),
             None => wrong.push(format!("{word} is in no list")),
+        }
+    }
+    let no_name = [
+        "at", "by", "for", "from", "holds", "in", "of", "to", "toward", "turns", "until", "within",
+    ];
+    for said in row::STEPS.iter().chain(row::HEADINGS).chain(row::ROWS) {
+        let (root, shape) = shape_of(said.word).expect("its shape");
+        let needs = schema::required(schema::non_null(root, shape));
+        for lacks in &needs {
+            let others = needs.iter().filter(|field| *field != lacks);
+            let body: Value = others
+                .map(|field| ((*field).to_owned(), json!(1)))
+                .collect();
+            let told = row::lacked(root, shape, &body).unwrap_or_default();
+            let named = told
+                .split_once(' ')
+                .map_or(told.as_str(), |(_, named)| named);
+            if no_name.contains(&named) {
+                wrong.push(format!("{} without {lacks} needs {told:?}", said.word));
+            }
         }
     }
     for said in row::BRANCHES {

@@ -2,6 +2,7 @@
 
 use super::effect::EnterInstance;
 use super::query::InInstance;
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{Arrow, Expr, REFUSED, Vocabulary, Who, Why};
@@ -15,7 +16,14 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 failing_steps! {
-    EnterInstanceStep { to: Where, return_to: Where, reward: Option<Reward>, who: Option<Who> } falls on Them
+    EnterInstanceStep {
+        #[schemars(transform = SchemaMark::Lacked.with("a place"))]
+        to: Where,
+        #[schemars(transform = SchemaMark::Lacked.with("a place to come back to"))]
+        return_to: Where,
+        reward: Option<Reward>,
+        who: Option<Who>,
+    } falls on Them
         fails [(REFUSED, Why::Refused)]
         => |step, cx| EnterInstance {
             who: cx.who(&step.who),

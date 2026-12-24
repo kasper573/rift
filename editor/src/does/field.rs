@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use engine::core::content::ContentFile;
+use engine::core::content::{ContentFile, SchemaMark};
 use engine::core::script::Formula;
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
@@ -71,13 +71,13 @@ pub(crate) fn any(
     path: &str,
 ) -> FormChange {
     match held(cx.root, shape) {
-        Held::Formula => line(ui, cx, value, path),
+        Held::Formula => line_of(ui, cx, shape, value, path),
         Held::Mixed(beside) if typed_here(cx.root, shape) => {
-            mixed(ui, cx, &beside, value, path, true)
+            mixed(ui, cx, (&beside, Some(shape)), value, path)
         }
         _ => match among(cx.root, shape) {
             Some(among) => {
-                let row = ui.horizontal_wrapped(|ui| mixed(ui, cx, &among, value, path, false));
+                let row = ui.horizontal_wrapped(|ui| mixed(ui, cx, (&among, None), value, path));
                 row.inner
             }
             None => forms::value(ui, cx, shape, value, path),
@@ -85,19 +85,18 @@ pub(crate) fn any(
     }
 }
 
-/// A value that is one of the things `beside`, or where `typed` a formula: what it is picked or
-/// typed as.
+/// A value that is one of the things `beside`, or a formula where it is of the shape `typed`: what
+/// it is picked or typed as.
 fn mixed(
     ui: &mut Ui,
     cx: &mut FormCx,
-    beside: &[&Value],
+    (beside, typed): (&[&Value], Option<&Value>),
     value: &mut Value,
     path: &str,
-    typed: bool,
 ) -> FormChange {
     let root = cx.root;
     let mut changed = FormChange::default();
-    let is_formula = typed
+    let is_formula = typed.is_some()
         && !value.is_null()
         && !beside
             .iter()
@@ -172,15 +171,15 @@ fn mixed(
         changed |= forms::value(ui, cx, fields, value, path);
         return changed;
     }
-    if !typed {
+    let Some(shape) = typed else {
         return changed;
-    }
+    };
     let mut formula = if is_formula {
         value.clone()
     } else {
         Value::Null
     };
-    let edited = line(ui, cx, &mut formula, path);
+    let edited = line_of(ui, cx, shape, &mut formula, path);
     if edited.is_some() {
         *value = formula;
         changed = edited;
@@ -190,31 +189,50 @@ fn mixed(
 
 /// The line the formula `value` is typed on.
 pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+    line_of(ui, cx, &Value::Null, value, path)
+}
+
+/// The line the formula `value`, of the shape `shape`, is typed on: a share of a whole is typed
+/// and told in per cent.
+fn line_of(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    shape: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let share = SchemaMark::Share.is_on(shape);
     let here = names_here(cx, true);
     let names = here.as_names();
     let held = match &*value {
         Value::Null => String::new(),
+        Value::Number(number) if share => schema::share_said(number.as_f64().unwrap_or_default()),
         tree => formula::typed(tree, &names).unwrap_or_default(),
+    };
+    let read = |typed: &str| match schema::share_typed(typed).filter(|_| share) {
+        Some(share) => Ok(formula::number_value(share)),
+        None => formula::read(typed, &names),
     };
     let id = ui.id().with(path).with("formula");
     let asked = cx
         .row_key
         .as_deref()
         .is_some_and(|key| outline::asked_for(ui, key, path));
-    let hint = cx
-        .said_while_empty()
-        .unwrap_or_else(|| "A number, or a formula".to_owned());
+    let hint = cx.said_while_empty().unwrap_or_else(|| {
+        let number = if share { "A share, as 50%" } else { "A number" };
+        format!("{number}, or a formula")
+    });
     let box_id = id.with("box");
     let now = worked_out_now(cx, path, &names, going_on::offered(ui, box_id));
     let mut told = None;
     let typed = forms::boxed(ui, cx, id, &held, path, |ui, draft| {
         let wrong_in = |draft: &str| {
             let typed = !draft.trim().is_empty();
-            typed.then(|| formula::read(draft, &names).err()).flatten()
+            typed.then(|| read(draft).err()).flatten()
         };
         let wrong = wrong_in(draft);
         let mark = wrong.as_ref().map(|wrong| wrong.at.clone());
-        let mut lay = |ui: &Ui, text: &dyn TextBuffer, _wrap: f32| -> Arc<egui::Galley> {
+        let mut lay = |ui: &Ui, text: &dyn TextBuffer, wrap: f32| -> Arc<egui::Galley> {
             let text = text.as_str();
             let plain = TextFormat {
                 font_id: face::Face::Mono.id(13.0),
@@ -222,6 +240,8 @@ pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) 
                 ..TextFormat::default()
             };
             let mut job = LayoutJob::default();
+            job.wrap.max_width = wrap;
+            job.keep_trailing_whitespace = true;
             match &mark {
                 Some(at)
                     if at.end <= text.len()
@@ -293,7 +313,7 @@ pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) 
         *value = Value::Null;
         return FormChange::at(path);
     }
-    let read = formula::read(&typed, &names).map_err(|wrong| said_wrong(&wrong));
+    let read = read(&typed).map_err(|wrong| said_wrong(&wrong));
     let read = read.and_then(|tree| {
         let reads = cx.project.reader().from_json::<Formula>(&tree);
         reads.map(|_| tree).map_err(|error| error.to_string())

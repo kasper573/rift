@@ -15,6 +15,7 @@ use ui::{chip, controls, face, glyph, theme, words};
 use super::standing::{FieldOf, Standing, name_in, name_of_thing, standing, worded_in};
 use super::{FormAction, FormChange, FormCx, Holding, choices, error_line, several, value, values};
 use crate::body_names::{self, NameChoice, NameKind};
+use crate::does::holds_a_formula;
 use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::project::Project;
@@ -1658,8 +1659,16 @@ fn as_declared<'a>(
     let Ok(default) = serial::json_of(&spec.default) else {
         return values;
     };
-    let declared = schema::settle(root, values, &default);
-    if held.is_null() || std::ptr::eq(schema::settle(root, values, held), declared) {
+    // A value that may be worked out is of the formula's form, not of the number's in it.
+    let formula = schema::alternatives(schema::non_null(root, values))
+        .iter()
+        .find(|form| holds_a_formula(root, form));
+    let form_of = |value: &Value| match formula {
+        Some(formula) if schema::fits(root, formula, value) => formula,
+        _ => schema::settle(root, values, value),
+    };
+    let declared = form_of(&default);
+    if held.is_null() || std::ptr::eq(form_of(held), declared) {
         declared
     } else {
         values

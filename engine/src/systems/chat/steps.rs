@@ -1,6 +1,7 @@
 //! What a thing says for all around to hear, and the heading of what it is told.
 
 use super::{Heard, Say};
+use crate::core::content::SchemaMark;
 use crate::core::script::steps::{headings, plain_steps};
 use crate::core::script::{Arrow, Formula, Them, Vocabulary};
 use crate::core::units::Meters;
@@ -28,7 +29,12 @@ plain_steps! {
 }
 
 headings! {
-    WhenTold { words: Vec<String>, within: Meters }
+    WhenTold {
+        #[schemars(transform = SchemaMark::Lacked.with("words to listen for"))]
+        words: Vec<String>,
+        #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
+        within: Meters,
+    }
         them |_owner| Them::Subject;
         answers |held, at| only(at.owner, &[OBJECT_RUNNER, NPC_RUNNER], Heard {
             words: held.words.clone(),

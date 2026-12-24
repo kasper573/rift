@@ -2,6 +2,7 @@
 
 use super::query::Offered;
 use super::{ItemPrompt, TakeOffer};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::plain_words;
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{Arrow, CLOSED, Expr, FallsOn, REFUSED, Vocabulary, Who, Why};
@@ -19,6 +20,7 @@ failing_steps! {
     AskForItemsStep {
         title: String,
         text: Option<ScriptText>,
+        #[schemars(transform = SchemaMark::Lacked.with("a number of slots"))]
         slots: u32,
         who: Option<Who>,
     } falls on Them fails [(CLOSED, Why::Declined)] => |step, cx| {
