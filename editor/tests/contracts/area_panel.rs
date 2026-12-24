@@ -7,6 +7,7 @@ use editor::views::area::area_places::{self, Heading};
 use editor::views::area::area_select;
 use editor::views::area::area_size;
 use editor::views::area::area_start::{self, StartAs};
+use editor::views::area::kinds::Armed;
 use editor::views::area::nodes::{self, SceneTree};
 use editor::views::area::{inspect, view_key};
 use engine::core::ground::GroundSize;
@@ -15,7 +16,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule, TimeOfDayName};
 use ui::egui;
 
-use crate::support::{self, Frames, area};
+use crate::support::{self, Frames, Window, area};
 
 fn size(width: u32, height: u32) -> GroundSize {
     GroundSize { width, height }
@@ -114,6 +115,36 @@ fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed()
     editor.undo();
     assert_eq!(read(&mut editor).size, size(16, 16), "growing is one undo");
     assert_eq!(things(&mut editor), placed, "growing moved nothing");
+}
+
+/// What is done to an area whole is done from its panel: its page has no other head.
+#[test]
+fn an_area_is_renamed_from_the_menu_over_its_panel_even_as_a_card_is_picked_up() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open_with_things(&scratch);
+    let mut window = Window::new(1600.0);
+    editor.open_path(&area());
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text.starts_with("Used by")), "{drawn:?}");
+
+    let more = ui::glyph::Mark::More.text(1.0).text().to_owned();
+    let menu = window.click(&mut editor, &more);
+    for entry in ["Duplicate", "Delete", "Start ground from a heightmap…"] {
+        assert!(menu.any(|text| text == entry), "{entry}: {menu:?}");
+    }
+    window.click(&mut editor, "Rename");
+    editor
+        .views
+        .area
+        .view_mut(&view_key(&area()))
+        .drawing
+        .arm(Armed::Shape);
+    window.type_text(&mut editor, "Low fen");
+    window.press(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
+    support::settled(&mut editor);
+    let page = editor::tabs::page_in_front(&editor).and_then(|page| page.file());
+    let page = page.expect("the area's page is still in front");
+    assert_eq!(editor.name_of(&page), "Low fen");
 }
 
 #[test]

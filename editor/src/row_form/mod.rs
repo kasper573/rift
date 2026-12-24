@@ -4,7 +4,7 @@
 pub(crate) mod appears;
 mod built;
 mod grounds;
-mod head;
+pub(crate) mod head;
 pub mod preview;
 mod reads;
 pub mod rows;

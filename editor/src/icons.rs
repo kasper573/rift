@@ -112,7 +112,7 @@ impl KindIcon {
         }
     }
 
-    const fn in_family(self, family: KindFamily) -> KindIcon {
+    pub(crate) const fn in_family(self, family: KindFamily) -> KindIcon {
         KindIcon {
             family: Some(family),
             ..self

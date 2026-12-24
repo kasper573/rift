@@ -296,7 +296,9 @@ fn working_on(editor: &Editor) -> Option<String> {
 /// Whether the page is a thing's own, which has its head on it.
 fn heads_itself(page: &EditorPage) -> bool {
     match page {
-        EditorPage::Body { .. }
+        EditorPage::Area { .. }
+        | EditorPage::Group { .. }
+        | EditorPage::Body { .. }
         | EditorPage::Prop { .. }
         | EditorPage::Rows { .. }
         | EditorPage::Spreadsheet { .. } => true,

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::core::content::{ContentFile, FolderReader, parent_of, table_of};
+use engine::core::content::{Content, ContentFile, FolderReader, parent_of, table_of};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
@@ -776,26 +776,7 @@ fn group_cards(snapshot: &AreaSnapshot) -> Vec<Card> {
 
 /// The kinds the group of the card `group` holds, one card each.
 fn kinds_in(snapshot: &AreaSnapshot, group: &Armed) -> Vec<Card> {
-    let content = &snapshot.content;
-    let held: Vec<SceneNode> = match group {
-        Armed::AreaGroup { area, name } => content
-            .by_path::<AreaDef>(area)
-            .and_then(|id| {
-                let mut found = None;
-                nodes::walk(&id.get(content).scene, &mut |_, node| {
-                    if found.is_none() && nodes::is_group(node) && node.name() == Some(name) {
-                        found = Some(node.children().to_vec());
-                    }
-                });
-                found
-            })
-            .unwrap_or_default(),
-        Armed::File(path) => content
-            .by_path::<GroupDef>(path)
-            .map(|id| id.get(content).children.clone())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let held = held_in(&snapshot.content, group);
     let mut cards: Vec<Card> = Vec::new();
     for module in nodes::modules(&held) {
         let Some(armed) = Armed::of_module(&module.module, &snapshot.reader) else {
@@ -814,6 +795,29 @@ fn kinds_in(snapshot: &AreaSnapshot, group: &Armed) -> Vec<Card> {
         });
     }
     cards
+}
+
+/// What the group of the card `group` holds, nothing for any other card.
+pub(crate) fn held_in(content: &Content, group: &Armed) -> Vec<SceneNode> {
+    match group {
+        Armed::AreaGroup { area, name } => content
+            .by_path::<AreaDef>(area)
+            .and_then(|id| {
+                let mut found = None;
+                nodes::walk(&id.get(content).scene, &mut |_, node| {
+                    if found.is_none() && nodes::is_group(node) && node.name() == Some(name) {
+                        found = Some(node.children().to_vec());
+                    }
+                });
+                found
+            })
+            .unwrap_or_default(),
+        Armed::File(path) => content
+            .by_path::<GroupDef>(path)
+            .map(|id| id.get(content).children.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// The shelf the card `armed` lies on.
@@ -968,7 +972,7 @@ fn show_card(
     response.on_hover_text(says)
 }
 
-/// A card's picture: a prop's thumbnail, a terrain's picture, else the icon of what it is, which
+/// A card's picture: a prop's or a group's thumbnail, a terrain's picture, else the icon of what it is, which
 /// also stands in for a picture until one of the frame's `decodes` is left to decode it with.
 pub(super) fn art_of(
     editor: &mut Editor,
@@ -978,39 +982,48 @@ pub(super) fn art_of(
     art: ERect,
     decodes: &mut u32,
 ) {
+    if !ui.is_rect_visible(art) {
+        return;
+    }
     let painter = ui.painter_at(art);
     let table = match armed {
         Armed::File(path) | Armed::Harvest(path) => table_of(path),
         Armed::Shape => Some(TerrainDef::TABLE),
-        Armed::Ready(card) => Some(card.icon_table()),
+        Armed::Ready(_) => None,
         Armed::AreaGroup { .. } | Armed::Copied => Some(GroupDef::TABLE),
     };
-    if let Armed::File(path) | Armed::Harvest(path) = armed {
-        let pictured = match table {
-            Some(PropDef::TABLE) => editor.form.renders.props.thumbnail(path),
-            Some(TerrainDef::TABLE) => snapshot
-                .content
-                .by_path::<TerrainDef>(path)
-                .and_then(|terrain| terrain.get(&snapshot.content).picture.as_ref())
-                .and_then(|picture| editor.thumb_within(ui.ctx(), &picture.image.path(), decodes))
-                .map(|thumb| thumb.texture.id()),
-            _ => None,
-        };
-        if let Some(texture) = pictured {
-            painter.image(texture, art, crate::thumbs::FULL_UV, egui::Color32::WHITE);
-            return;
+    let renders = &mut editor.form.renders.props;
+    let pictured = match (armed, table) {
+        (Armed::File(path) | Armed::Harvest(path), Some(PropDef::TABLE)) => renders.thumbnail(path),
+        (Armed::File(_) | Armed::AreaGroup { .. }, Some(GroupDef::TABLE)) => {
+            renders.of_group(armed)
         }
-        if table == Some(PropDef::TABLE) {
-            ui.ctx().request_repaint();
-        }
+        (Armed::File(path), Some(TerrainDef::TABLE)) => snapshot
+            .content
+            .by_path::<TerrainDef>(path)
+            .and_then(|terrain| terrain.get(&snapshot.content).picture.as_ref())
+            .and_then(|picture| editor.thumb_within(ui.ctx(), &picture.image.path(), decodes))
+            .map(|thumb| thumb.texture.id()),
+        _ => None,
+    };
+    if let Some(texture) = pictured {
+        painter.image(texture, art, crate::thumbs::FULL_UV, egui::Color32::WHITE);
+        return;
+    }
+    if editor.form.renders.props.at_work() {
+        ui.ctx().request_repaint();
     }
     painter.rect_filled(art, 3.0, theme::INPUT);
     if *armed == Armed::Shape {
         Mark::Raise.paint(&painter, art.shrink(art.width() * 0.3), theme::TEXT);
         return;
     }
-    if let Some(table) = table {
-        icons::of_table(table).paint(&painter, art.shrink(art.width() * 0.25), IconTone::Normal);
+    let icon = match armed {
+        Armed::Ready(card) => Some(card.icon()),
+        _ => table.map(icons::of_table),
+    };
+    if let Some(icon) = icon {
+        icon.paint(&painter, art.shrink(art.width() * 0.25), IconTone::Normal);
     }
 }
 

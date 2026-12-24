@@ -3,7 +3,8 @@
 use egui::containers::menu::{MenuConfig, menu_style};
 use egui::{
     Align, Context, FocusDirection, Id, InnerResponse, Key, LayerId, Layout, Order,
-    PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, Ui, Vec2, WidgetText,
+    PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, TextStyle, TextWrapMode, Ui,
+    Vec2, WidgetInfo, WidgetText, WidgetType,
 };
 
 use crate::draft::{clear_draft, draft_of, set_draft};
@@ -19,9 +20,13 @@ pub fn button<R>(
     MenuButton::new(text).show(ui, contents)
 }
 
+/// How tall the mark before a button's words is.
+const MARK: f32 = 15.0;
+
 /// [`button`] for a place with little room, or for a menu that is more than a choice.
 pub struct MenuButton {
     text: RichText,
+    mark: Option<Mark>,
     width: Option<f32>,
     stays: bool,
 }
@@ -30,9 +35,27 @@ impl MenuButton {
     pub fn new(text: impl Into<RichText>) -> Self {
         Self {
             text: text.into(),
+            mark: None,
             width: None,
             stays: false,
         }
+    }
+
+    /// With `mark` before its words.
+    pub fn marked(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    /// How much wider `mark` makes a button.
+    pub(crate) fn mark_room(ui: &Ui, mark: Mark) -> f32 {
+        let wide = WidgetText::from(mark.text(MARK)).into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Button,
+        );
+        wide.size().x + ui.spacing().icon_spacing
     }
 
     /// Just this wide, its words cut short where they need more.
@@ -53,7 +76,12 @@ impl MenuButton {
         ui: &mut Ui,
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
-        let mut button = egui::Button::new(self.text).right_text(Mark::CaretDown.text(11.0));
+        let words = self.text.text().to_owned();
+        let button = match self.mark {
+            Some(mark) => egui::Button::new((mark.text(MARK), self.text)),
+            None => egui::Button::new(self.text),
+        };
+        let mut button = button.right_text(Mark::CaretDown.text(11.0));
         if let Some(width) = self.width {
             button = button.truncate().min_size(Vec2::new(width, 0.0));
         }
@@ -72,6 +100,8 @@ impl MenuButton {
             }
             None => menu.ui(ui, contents),
         };
+        let enabled = ui.is_enabled();
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &words));
         InnerResponse::new(inner.map(|inner| inner.inner), response)
     }
 }

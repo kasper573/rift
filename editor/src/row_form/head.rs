@@ -94,7 +94,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 /// What the thing at `key` still needs, in a line whose place is kept while it needs nothing: the
 /// check that finds what it needs ends a while after the edit, and the page under the line must
 /// not move then.
-fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
+pub(crate) fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let size = egui::vec2(ui.available_width(), NEEDS);
     let (line, _) = ui.allocate_exact_size(size, Sense::hover());
     let within = egui::UiBuilder::new()
@@ -225,7 +225,7 @@ fn menu_of(editor: &mut Editor, ui: &mut Ui, page: &EditorPage, key: &str, model
     }
 }
 
-fn used_by(editor: &mut Editor, ui: &mut Ui, key: &str) {
+pub(crate) fn used_by(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let text = match usages::count(editor, key) {
         0 => "Used by nothing yet".to_owned(),
         uses => format!("Used by {}", words::thousands(uses)),

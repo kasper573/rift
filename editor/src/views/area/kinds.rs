@@ -5,9 +5,8 @@
 
 use std::collections::HashMap;
 
-use engine::core::audio::playback::SfxDef;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader, table_of};
-use engine::core::script::{OwnerRow, RoutineDef, Scripts};
+use engine::core::script::{OwnerRow, Scripts};
 use engine::systems::area::group::{Flattened, GroupId};
 use engine::systems::area::meant::SaysThing;
 use engine::systems::area::object::StoodOn;
@@ -16,7 +15,6 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::script::OBJECT_RUNNER;
 use engine::systems::area::{
     self, AreaDef, AreaId, AreaModule, AreaPlace, GroupDef, LifeKind, TerrainDef, TerrainId,
-    WeatherDef,
 };
 use engine::systems::build::{BuildingDef, BuildingId, FloorDef, FloorId, WallDef, WallId};
 use engine::systems::liquid::{LiquidDef, LiquidId};
@@ -29,6 +27,7 @@ use ui::egui::Color32;
 use ui::glyph::{Icon, phosphor};
 
 use super::draw::{Amount, AmountStep, DrawShape, loaded};
+use crate::icons::{KindFamily, KindIcon};
 use crate::names::title_of_file;
 
 /// The card a designer holds, as the hotbar keeps it.
@@ -181,15 +180,19 @@ impl ReadyCard {
         }
     }
 
-    /// The content type whose icon stands for it on its card.
-    pub fn icon_table(self) -> &'static str {
-        match self {
-            ReadyCard::Spot | ReadyCard::Trigger => RoutineDef::TABLE,
-            ReadyCard::PlaceName | ReadyCard::SafeGround | ReadyCard::Door => AreaDef::TABLE,
-            ReadyCard::Sound => SfxDef::TABLE,
-            ReadyCard::Fog => WeatherDef::TABLE,
-            ReadyCard::Scatter => PropDef::TABLE,
-        }
+    /// What stands for it on its card.
+    pub fn icon(self) -> KindIcon {
+        let (glyph, family) = match self {
+            ReadyCard::Spot => (phosphor::CURSOR_CLICK, KindFamily::Story),
+            ReadyCard::PlaceName => (phosphor::TAG, KindFamily::World),
+            ReadyCard::SafeGround => (phosphor::SHIELD, KindFamily::World),
+            ReadyCard::Sound => (phosphor::SPEAKER_HIGH, KindFamily::Sound),
+            ReadyCard::Fog => (phosphor::CLOUD, KindFamily::World),
+            ReadyCard::Trigger => (phosphor::LIGHTNING, KindFamily::Story),
+            ReadyCard::Door => (phosphor::DOOR, KindFamily::World),
+            ReadyCard::Scatter => (phosphor::PLANT, KindFamily::World),
+        };
+        KindIcon::plain(glyph).in_family(family)
     }
 
     pub fn shelf(self) -> Shelf {

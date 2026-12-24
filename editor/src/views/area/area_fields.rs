@@ -14,16 +14,16 @@ use engine::systems::interface::InterfaceSettings;
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
 use ui::input::NumberField;
-use ui::{controls, form, menu, theme};
+use ui::{controls, form, menu, sheet, theme, words};
 
 use super::area_start::{self, StartAs};
-use super::{area_parts, area_places, area_select, area_size, height_import};
+use super::{area_parts, area_places, area_select, area_size, height_import, inspect};
 use crate::app::Editor;
-use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
+use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::landing::PagePlace;
-use crate::moves::fixed_place;
-use crate::thing_menu::{self, ThingAction};
-use crate::{picker, row_form};
+use crate::tabs::EditorPage;
+use crate::thing_menu::{self, MenuOn, ThingMenu};
+use crate::{naming, picker, row_form, try_this};
 
 /// What the panel remembers of a view from one frame to the next.
 #[derive(Default)]
@@ -46,6 +46,7 @@ impl PanelState {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let bundle = editor.views.area.view(view_key).bundle.clone();
+    head(editor, ui, &bundle);
     if table_of(&bundle) != Some(AreaDef::TABLE) {
         form::nothing_selected(
             ui,
@@ -59,7 +60,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         ui.label(theme::muted("This area doesn't load; Problems says why.").size(12.5));
         return;
     };
-    head(editor, ui, &bundle);
     shown_as(editor, ui, &bundle);
     name(editor, ui, &bundle, &area);
     size(editor, ui, &bundle, &area);
@@ -142,40 +142,41 @@ fn in_the_file(action: FormAction) -> FormAction {
     }
 }
 
-/// The area's name over the panel, with what is done to the area whole.
-fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    let name = editor
-        .project
-        .as_ref()
-        .map(|project| name_of_thing(project, bundle))
-        .unwrap_or_default();
-    let fixed = fixed_place(bundle);
+/// Whether the name of the area or the saved group at `bundle` is being typed.
+pub(super) fn is_named(editor: &Editor, bundle: &str) -> bool {
+    let table = table_of(bundle).unwrap_or(AreaDef::TABLE);
+    naming::is_on(editor, &EditorPage::for_row(table, bundle))
+}
+
+/// The name of the area or the saved group over the panel, with what is done to it whole, what
+/// tries and uses it, and what it still needs.
+pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let done = ThingMenu::of(&project.files.index(), bundle);
+    let is_area = table_of(bundle) == Some(AreaDef::TABLE);
     let mut picked = None;
     let mut import = false;
-    ui.horizontal(|ui| {
-        ui.label(theme::strong(&name).size(18.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button(Mark::More.text(16.0), |ui| {
-                for (words, action) in [
-                    ("Rename", ThingAction::Rename),
-                    ("Duplicate", ThingAction::Duplicate),
-                    ("Delete", ThingAction::Delete),
-                ] {
-                    let refusal = fixed.filter(|_| action != ThingAction::Duplicate);
-                    let entry = menu::entry_if(ui, refusal.is_none(), words);
-                    if menu::refused(entry, refusal).clicked() {
-                        picked = Some(action);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if menu::entry(ui, "Start ground from a heightmap…").clicked() {
-                    import = true;
-                    ui.close();
-                }
-            });
+    if !is_named(editor, bundle) {
+        let name = words::clip(&editor.name_of(bundle), inspect::LONGEST_HEAD);
+        let more = sheet::section_with(ui, &name, |ui| {
+            controls::tool(ui, Mark::More, "What can be done to it", true)
         });
+        egui::Popup::menu(&more).show(|ui| {
+            picked = done.show(ui, MenuOn::Page { keyed: false });
+            if is_area {
+                ui.separator();
+                import = menu::entry(ui, "Start ground from a heightmap…").clicked();
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        try_this::button(editor, ui, bundle);
+        row_form::head::used_by(editor, ui, bundle);
+        try_this::why_not(editor, ui, bundle);
     });
+    row_form::head::needs(editor, ui, bundle);
     if let Some(action) = picked {
         thing_menu::act(editor, bundle, action);
     }

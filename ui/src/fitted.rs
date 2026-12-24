@@ -3,6 +3,7 @@
 
 use egui::{Align, InnerResponse, Layout, Response, RichText, TextStyle, Ui, Vec2};
 
+use crate::glyph::Mark;
 use crate::menu;
 
 /// The controls of a row whose words are cut short where the row has no room for them all.
@@ -74,7 +75,7 @@ impl FittedRow {
     pub fn menu<R>(
         &mut self,
         ui: &mut Ui,
-        said: &str,
+        (mark, said): (Option<Mark>, &str),
         stays: bool,
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
@@ -83,11 +84,18 @@ impl FittedRow {
         if let Some(width) = cut {
             button = button.width(width);
         }
+        // A button cut short gives its mark's room to its words.
+        let mut left_out = 0.0;
+        match (mark, cut) {
+            (Some(mark), None) => button = button.marked(mark),
+            (Some(mark), Some(_)) => left_out = menu::MenuButton::mark_room(ui, mark),
+            (None, _) => {}
+        }
         if stays {
             button = button.stays();
         }
         let mut shown = button.show(ui, contents);
-        shown.response = self.placed(shown.response, cut, said);
+        shown.response = self.placed(shown.response, cut, said, left_out);
         shown
     }
 
@@ -102,7 +110,7 @@ impl FittedRow {
             }
             None => ui.add(label.extend()),
         };
-        self.placed(response, cut, said)
+        self.placed(response, cut, said, 0.0)
     }
 
     /// How wide the control laid next is cut to: none where it shows whole.
@@ -113,10 +121,17 @@ impl FittedRow {
             .then_some(self.fit.widest)
     }
 
-    fn placed(&mut self, response: Response, cut: Option<f32>, said: &str) -> Response {
+    /// Counts what was laid, `left_out` of whose width it stands without.
+    fn placed(
+        &mut self,
+        response: Response,
+        cut: Option<f32>,
+        said: &str,
+        left_out: f32,
+    ) -> Response {
         let stands = response.rect.width();
         let whole = response.intrinsic_size().map_or(stands, |size| size.x);
-        self.whole.push(whole);
+        self.whole.push(whole + left_out);
         self.taken += stands;
         if cut.is_some() {
             response.on_hover_text(said)

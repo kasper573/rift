@@ -55,7 +55,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 /// *Select*: lit while no card is held, and puts the card down.
 fn select(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let draws = editor.views.area.view(view_key).draws();
-    let response = chip::mode_marked(ui, Mark::Pointer.icon(), "Select", !draws);
+    let response = controls::mode(ui, Mark::Pointer, "Select", !draws);
     told(ui, "Select", &response, !draws);
     let response = if draws {
         response.on_hover_text(format!("Puts the card down ({})", EditorKey::Cancel.name()))
@@ -156,7 +156,7 @@ fn seen_at(
         editor.views.area.view_mut(view_key).shown_spell = None;
     }
     let said = hour::seen_at_said(editor, view_key, &spells);
-    let opened = row.menu(ui, &said, true, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Sun), &said), true, |ui| {
         hour::seen_at_menu(editor, ui, view_key, &spells)
     });
     told(ui, "Seen at", &opened.response, false);
@@ -180,7 +180,7 @@ fn shown_over(
             .filter(|tick| view.show.contains(tick))
             .collect()
     };
-    let opened = row.menu(ui, &show::said(&ticks), false, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Eye), &show::said(&ticks)), false, |ui| {
         show::menu(editor, ui, view_key)
     });
     told(ui, "Show", &opened.response, !ticks.is_empty());
@@ -193,7 +193,7 @@ fn shown_over(
 fn from_above(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let view = editor.views.area.view_mut(view_key);
     let on = view.looked_from.is_some();
-    let response = controls::tool(ui, Mark::Grid, "From above", true).on_hover_text(if on {
+    let response = controls::tool(ui, Mark::Map, "From above", true).on_hover_text(if on {
         "Back to the view before"
     } else {
         "From above"

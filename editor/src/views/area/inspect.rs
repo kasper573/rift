@@ -54,7 +54,7 @@ use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, 
 use crate::row_form;
 use crate::tabs::file_title;
 use crate::widgets::{self, Badge};
-use crate::{rows, schema};
+use crate::{naming, rows, schema};
 
 const MIN_SLIDER: f32 = 60.0;
 
@@ -64,7 +64,14 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if !editor.views.area.views.contains(view_key) {
         return;
     }
+    let bundle = editor.views.area.view(view_key).bundle.clone();
+    if super::area_fields::is_named(editor, &bundle) {
+        ui.add_space(6.0);
+        naming::boxes(editor, ui);
+        naming::beneath(editor, ui);
+    }
     let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key) else {
+        super::area_fields::head(editor, ui, &bundle);
         return;
     };
     if let Some(pick) = &editor.pick {
@@ -983,7 +990,7 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
 }
 
 /// The most letters of a name a heading of the panel has room for.
-const LONGEST_HEAD: usize = 32;
+pub(super) const LONGEST_HEAD: usize = 32;
 
 /// The head of the panel of a module: its picture, or the badge of its `kind`, and what it and its
 /// kind are called.

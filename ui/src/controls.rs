@@ -97,6 +97,13 @@ pub fn marked_danger(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>) -> Re
     button_look(ui, text.into(), Marked::Before(mark), Look::Danger)
 }
 
+/// One of what a row can be in, its `mark` before its name: a full button while it is the one in
+/// use, and bare words beside it else, in the same room.
+pub fn mode(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>, on: bool) -> Response {
+    let look = if on { Look::Primary } else { Look::Bare };
+    button_look(ui, text.into(), Marked::Before(mark), look)
+}
+
 /// A button that is `mark` alone, as tall and wide as every control, called `label` by a screen
 /// reader and under the pointer.
 pub fn tool(ui: &mut Ui, mark: Mark, label: &str, enabled: bool) -> Response {
@@ -1196,8 +1203,10 @@ enum Marked {
     After(Mark),
 }
 
+#[derive(Clone, Copy)]
 enum Look {
     Outline,
+    Bare,
     Primary,
     Danger,
     Faded,
@@ -1264,13 +1273,16 @@ fn keyed_button_look(
     let (fill, line, text_color) = match (look, enabled) {
         (Look::Waiting, _) => (Color32::TRANSPARENT, ink::ink_wash(0.5), ink::INK2),
         (_, false) | (Look::Faded, true) => (Color32::TRANSPARENT, ink::ink_wash(0.3), ink::INK3),
-        (Look::Outline, true) => (
+        (Look::Outline | Look::Bare, true) => (
             match state {
                 Interaction::Idle => Color32::TRANSPARENT,
                 Interaction::Hovered => ink::ink_wash(0.05),
                 Interaction::Pressed => ink::ink_wash(0.1),
             },
-            ink::INK,
+            match look {
+                Look::Bare => Color32::TRANSPARENT,
+                _ => ink::INK,
+            },
             ink::INK,
         ),
         (Look::Primary, true) => (
