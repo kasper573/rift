@@ -7,7 +7,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy::world_serialization::WorldAssetRoot;
 
@@ -28,7 +27,7 @@ use crate::core::render::{Look, RenderOrigin, ShownStoreys};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
-use crate::core::work::Work;
+use crate::core::work::{Work, WorkTask};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
@@ -106,7 +105,7 @@ pub struct BuiltShown;
 /// A mesh of a shape for each material it is drawn in, being made or made.
 #[derive(Component)]
 pub(super) enum BuiltMeshes {
-    Making(Task<Vec<(MaterialId, Mesh)>>),
+    Making(WorkTask<Vec<(MaterialId, Mesh)>>),
     Made(Vec<(MaterialId, Handle<Mesh>)>),
 }
 

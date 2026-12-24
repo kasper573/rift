@@ -312,16 +312,13 @@ fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
         let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
         let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
             support::settled(editor);
-            let mut drawn = frames.run(events, |ui| {
-                inspect::sidebar(editor, ui, &view_key(&area()));
-            });
-            while editor.views.area.view(&view_key(&area())).making_doc() {
-                std::thread::yield_now();
-                drawn = frames.run(Vec::new(), |ui| {
+            let mut events = events;
+            support::come(&editor.work.clone(), "the scene's document", || {
+                let drawn = frames.run(std::mem::take(&mut events), |ui| {
                     inspect::sidebar(editor, ui, &view_key(&area()));
                 });
-            }
-            drawn
+                (!editor.views.area.view(&view_key(&area())).making_doc()).then_some(drawn)
+            })
         };
         editor.views.area.ensure_view(&area());
         show(&mut editor, Vec::new());

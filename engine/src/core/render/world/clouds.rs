@@ -14,7 +14,6 @@ use bevy::light::DirectionalLightTexture;
 use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::Task;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,7 @@ use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, smoothstep};
 use crate::core::par;
 use crate::core::units::{Meters, MetersPerSec};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// The shadows the clouds cast worked out for where they stand.
 pub static SHADOWING: WorkKind = WorkKind::new("Casting cloud shadows", WorkStep::Refining);
@@ -128,7 +127,7 @@ pub struct CloudSheet {
     /// The texels of the shadows last laid, as the light reads them.
     shown: Arc<[u8]>,
     stale: bool,
-    painting: Option<(Task<Vec<u8>>, Laid)>,
+    painting: Option<(WorkTask<Vec<u8>>, Laid)>,
 }
 
 /// The field of cloud as it is read: its two noises, the cover it is thickened to over the

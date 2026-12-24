@@ -19,7 +19,6 @@ use bevy::math::DVec2;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
 use super::covers::CopyPiece;
@@ -57,7 +56,7 @@ use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::StoreyPos;
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::vfx::shader::CompiledVfxShaders;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area::carve::CutModel;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
@@ -105,7 +104,7 @@ pub(super) struct Instances {
     built: Arc<BuiltRows>,
     /// The models of the built shapes wanted, by their rows.
     built_models: HashMap<u32, MadeModel>,
-    expanding: HashMap<u64, (Lot, Task<Expanded>)>,
+    expanding: HashMap<u64, (Lot, WorkTask<Expanded>)>,
     expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
     dressing: Dressing,
@@ -123,7 +122,7 @@ pub(super) struct Instances {
     props_revision: u64,
     wanted: Option<Wanted>,
     /// The lots of the latest plan being picked off the frame, for what they are picked for.
-    picking: Option<(PickedFor, Task<Picked>)>,
+    picking: Option<(PickedFor, WorkTask<Picked>)>,
 }
 
 /// What a plan's lots are picked for: the plan, the sizes of the area's props (the tree reaches
@@ -717,7 +716,7 @@ type CanopyWorked = (Arc<Canopy>, Option<Vec<Rect<Meters>>>);
 /// known to it, or it leaves out those still on their way.
 #[derive(Default)]
 struct CanopyLaying {
-    making: Option<(CanopyFor, Task<CanopyWorked>)>,
+    making: Option<(CanopyFor, WorkTask<CanopyWorked>)>,
     laid: Option<(CanopyFor, Arc<Canopy>)>,
     /// Counts each time the area's prop sources change.
     sources_revision: u64,

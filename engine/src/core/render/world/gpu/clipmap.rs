@@ -24,7 +24,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::{RenderEntity, SyncToRenderWorld};
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
-use bevy::tasks::Task;
 
 use super::canopy::{CANOPY_BANDS, CANOPY_TEXEL_SAMPLES, Canopy};
 use super::surface::{self, standing, surface_levels, surface_shapes, wet};
@@ -39,7 +38,7 @@ use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::sample::UploadedBytes;
 use crate::core::units::{GROUND_ORIGIN, Meters};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// The ground's heights and paint read into the layers its draw reads.
 pub static READING_GROUND: WorkKind = WorkKind::new("Reading the ground", WorkStep::Standing);
@@ -1145,7 +1144,10 @@ enum ClipmapWrite {
 /// Work on a worker, and what it came to once taken back: never in the frame it was handed out
 /// in, so the work handed out in one frame runs side by side whatever the handoff.
 enum Job<T> {
-    Working { task: Task<T>, handed: FrameCount },
+    Working {
+        task: WorkTask<T>,
+        handed: FrameCount,
+    },
     Done(T),
     Taken,
 }

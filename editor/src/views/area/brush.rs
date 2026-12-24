@@ -8,7 +8,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::geometry::inside_outline;
@@ -18,7 +17,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, GROUND_ORIGIN, MeterPos, Meters};
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::{
     Area, AreaDef, Numbered, Picture, PlayedGround, ReliefLimits, TerrainId,
 };
@@ -172,13 +171,13 @@ pub struct Stroke {
     waiting: VecDeque<Dab>,
     /// The run of dabs being laid on the view's task threads, over the ground as it stood, with
     /// the ground it plays as then.
-    laying: Option<Task<(Laid, Option<PlayedGround>)>>,
+    laying: Option<WorkTask<(Laid, Option<PlayedGround>)>>,
     /// The tiles of ground read off the frame for the dabs.
     reads: GroundReads,
     ended: bool,
     /// Why the ground takes nothing of what the stroke lays.
     refused: Option<Refused>,
-    pub(super) work: Work,
+    pub work: Work,
 }
 
 /// A stroke of the brush before it is laid on the ground: what it lays, as the kind armed and

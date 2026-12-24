@@ -565,14 +565,18 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     editor.redo();
     editor.views.area.ensure_view(&cellar);
     let mut beyond = Frames::new(egui::vec2(1400.0, 900.0));
-    while editor.project.as_mut().expect("a project").loading() {
+    support::come(&editor.work.clone(), "the game with the area", || {
+        if !editor.project.as_ref().expect("a project").loading() {
+            return Some(());
+        }
         let drawn = support::area_frames(&mut beyond, &mut editor, &cellar, Vec::new());
         assert!(
             !drawn.any(|text| text.contains("doesn't load")),
             "an area just made is on its way until the game has loaded with it: {drawn:?}"
         );
         editor.project.as_mut().expect("a project").poll();
-    }
+        None
+    });
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(
         differing(&on_disk(&mut editor, &scratch), &files_with_the_door),

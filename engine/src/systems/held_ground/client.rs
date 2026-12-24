@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use bevy::tasks::Task;
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_ecs::prelude::*;
 
@@ -16,7 +15,7 @@ use crate::core::content::Content;
 use crate::core::jobs::Handoff;
 use crate::core::math::Pos;
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area;
 use crate::systems::area::Area;
 use crate::systems::movement::Position;
@@ -58,7 +57,7 @@ struct Holding {
     /// The chunks held, each with its ground, and the area they are of as it was loaded then.
     held: Option<HeldAround>,
     /// The hold being made, and the chunks it carries over from the one before, held all along.
-    making: Option<(CarriedOver, Task<HeldAround>)>,
+    making: Option<(CarriedOver, WorkTask<HeldAround>)>,
 }
 
 type HeldAround = (Weak<Area>, BTreeMap<Chunk, AgedHold>);

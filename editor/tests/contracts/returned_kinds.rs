@@ -163,7 +163,7 @@ fn with_kept(scratch: &TempDir) -> Editor {
     let mut editor = started(scratch);
     let kept = kept(&mut editor);
     for kind in kinds() {
-        support::until(|| kept.of(&kind.file).is_some());
+        support::come(&editor.work, kind.called, || kept.of(&kind.file));
     }
     editor
 }
@@ -234,7 +234,9 @@ fn a_file_a_colleague_finished_is_taken_as_it_is_and_kept() {
         drop(editor);
         let mut again = started(&scratch);
         support::settled(&mut again);
-        support::until(|| kept.of(&kind.file).as_ref() == Some(&theirs));
+        support::come(&again.work, kind.called, || {
+            kept.of(&kind.file).filter(|kept| *kept == theirs)
+        });
 
         support::written(&mut again);
         saved_elsewhere(&mut again, &scratch, &kind.file, &kind.finished);
@@ -539,14 +541,18 @@ fn a_version_is_kept_of_each_model_until_it_left_the_game_for_good() {
     support::written(&mut editor);
     drop(editor);
     let mut editor = started(&scratch);
-    support::until(|| kept.of(&piece_file("cap")).is_some());
+    support::come(&editor.work, "a version kept of the cap", || {
+        kept.of(&piece_file("cap"))
+    });
     editor.finish_busy();
     assert!(kept.of(&lantern.file).is_some(), "a step can bring it back");
     drop(editor);
 
     forget_steps(&scratch);
     let editor = started(&scratch);
-    support::until(|| kept.of(&lantern.file).is_none());
+    support::come(&editor.work, "the lantern forgotten", || {
+        kept.of(&lantern.file).is_none().then_some(())
+    });
     assert!(kept.of(&piece_file("cap")).is_some());
 
     editor.user.forget_models().expect("cleared");

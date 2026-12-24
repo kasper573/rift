@@ -22,7 +22,6 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy::world_serialization::WorldInstanceReady;
 
@@ -37,7 +36,7 @@ use crate::core::render::Look;
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::shader::PARAMS_BYTES;
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// A material's pictures scaled to the size they are drawn at.
 pub static SCALING: WorkKind = WorkKind::new("Scaling textures", WorkStep::Preparing);
@@ -504,7 +503,7 @@ struct Pictured {
 
 enum PictureState {
     Reading(Handle<Image>),
-    Scaling(Task<Option<Image>>),
+    Scaling(WorkTask<Option<Image>>),
     Ready(Handle<Image>),
     Unreadable,
 }

@@ -42,9 +42,7 @@ impl Played {
     /// Draws a frame of `events`, then those it takes for what they began to show.
     fn after(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
         self.run(editor, events);
-        for _ in 0..4 {
-            self.run(editor, Vec::new());
-        }
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
     }
 
     fn press(&mut self, editor: &mut Editor, key: Key, held: Modifiers) {

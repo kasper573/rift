@@ -16,12 +16,11 @@ use bevy::animation::animation_curves::{
 use bevy::animation::gltf_curves::SteppedKeyframeCurve;
 use bevy::prelude::*;
 use bevy::reflect::{FromReflect, GetTypeRegistration, Typed};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
 use crate::core::content::gltf::{self, ClipKeys, Keys, NodeTree};
 use crate::core::content::retarget;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// Animation clips made for a rig from the keys a file holds.
 pub static PREPARING_CLIPS: WorkKind = WorkKind::new("Preparing animations", WorkStep::Preparing);
@@ -92,7 +91,7 @@ pub fn maker(rig: Arc<NodeTree>, pairs: Option<Vec<(String, String)>>) -> ClipMa
 #[derive(Resource, Default)]
 pub struct PendingClips {
     waiting: Vec<Pending>,
-    making: Vec<(Handle<AnimationClip>, Task<AnimationClip>)>,
+    making: Vec<(Handle<AnimationClip>, WorkTask<AnimationClip>)>,
 }
 
 impl PendingClips {

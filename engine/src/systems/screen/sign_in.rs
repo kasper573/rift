@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 use ui::input::InputField;
@@ -12,7 +11,7 @@ use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::net::auth::Credentials;
 use crate::core::os::{SignIn, StartParams, sign_in_in_browser};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::GameSettings;
 use crate::systems::input::map::{InputAction, InputMap};
 use crate::systems::interface::InterfaceMessages;
@@ -49,7 +48,7 @@ struct AccountName(String);
 
 #[derive(Resource)]
 struct Waiting {
-    task: Task<Result<String, String>>,
+    task: WorkTask<Result<String, String>>,
     page: AuthorizationPage,
 }
 

@@ -70,7 +70,6 @@ use ui::theme;
 
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
@@ -80,7 +79,7 @@ use engine::core::render::camera::View;
 use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey, StoreyPos};
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::actor::Pose;
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
@@ -263,7 +262,7 @@ pub struct AreaViewState {
 /// The document of a scene being worked out off the frame, and the bundle it is of.
 struct DocMaking {
     bundle: nodes::SceneBundle,
-    task: Task<SceneDoc>,
+    task: WorkTask<SceneDoc>,
 }
 
 /// How a camera looks at `at` on what it shows, its middle where none is given: from `distance`
@@ -415,7 +414,7 @@ struct PreviewPlaces {
     /// Counts each time the places change.
     revision: u64,
     /// The places being worked out for what it is kept for now.
-    working: Option<Task<Vec<PreviewPlace>>>,
+    working: Option<WorkTask<Vec<PreviewPlace>>>,
 }
 
 /// Where a press on the stage was and what it found there. A drag starts only once the pointer has
@@ -1777,6 +1776,12 @@ impl AreaSnapshot {
         let revision = project.files.revision();
         let view = editor.views.area.views.get(view_key)?;
         let bundle = view.bundle.clone();
+        if pictured(&content, &bundle).is_none() {
+            // The content doesn't hold it yet, as one just made or renamed: nothing of it is worked
+            // out until the load that does.
+            editor.views.area.view_mut(view_key).cache = None;
+            return None;
+        }
         if view.cache.is_none() && !nodes::read_yet(project, &bundle) {
             return None;
         }
@@ -2327,6 +2332,15 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
     (enter <= exit).then_some((enter, exit))
 }
 
+/// The area or the saved group at `bundle`, where `content` holds it.
+fn pictured(content: &Content, bundle: &str) -> Option<Pictured> {
+    match table_of(bundle)? {
+        AreaDef::TABLE => content.by_path::<AreaDef>(bundle).map(Pictured::Area),
+        GroupDef::TABLE => content.by_path::<GroupDef>(bundle).map(Pictured::Group),
+        _ => None,
+    }
+}
+
 impl SnapshotParts {
     /// The snapshot of `bundle` as its files read now, its scene's document `doc`. Of `drawn` it
     /// keeps what the scene's rows show, and, made from the same content, the picture when the
@@ -2341,11 +2355,7 @@ impl SnapshotParts {
     ) -> Option<SnapshotParts> {
         let same_content = drawn.is_some_and(|drawn| drawn.same_content);
         let drawn = drawn.map(|drawn| &drawn.parts);
-        let pictured = match table_of(bundle)? {
-            AreaDef::TABLE => Pictured::Area(content.by_path::<AreaDef>(bundle)?),
-            GroupDef::TABLE => Pictured::Group(content.by_path::<GroupDef>(bundle)?),
-            _ => return None,
-        };
+        let pictured = pictured(content, bundle)?;
         let reader = editor.reader()?;
         let flagged = flagged_rows(editor, bundle);
         let flags = match drawn.filter(|drawn| drawn.doc.reads_as(&doc) && drawn.flagged == flagged)

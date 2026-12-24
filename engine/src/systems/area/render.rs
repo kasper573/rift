@@ -6,7 +6,6 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
 use super::scenery::{self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight};
@@ -26,7 +25,7 @@ use crate::core::timeline;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::area::rain::FallHeard;
@@ -211,7 +210,7 @@ fn tops_read(world: &mut World, area: AreaId) -> bool {
 
 /// The area whose grounds' top tiles are being read before it is shown.
 #[derive(Resource, Default)]
-struct ReadingTops(Option<(AreaId, Task<()>)>);
+struct ReadingTops(Option<(AreaId, WorkTask<()>)>);
 
 /// Tells the shown scenery what the camera looks at, from wherever its framing lets it stand,
 /// once the player's character is there for it to follow: so what stands around them follows

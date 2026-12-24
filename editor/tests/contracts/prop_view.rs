@@ -124,10 +124,7 @@ fn an_outline_drawn_and_what_is_dragged_land_in_the_prop_and_undo() {
     };
     let by = egui::vec2(30.0, -20.0);
     for moves in ["Corner 3", "Spark"] {
-        let mut from = stands(&mut editor, moves, Vec::new());
-        for _ in 0..3 {
-            from = stands(&mut editor, moves, Vec::new());
-        }
+        let from = support::settle(&mut editor, |editor| stands(editor, moves, Vec::new()));
         for events in drag(from, from + by) {
             stands(&mut editor, moves, events);
         }

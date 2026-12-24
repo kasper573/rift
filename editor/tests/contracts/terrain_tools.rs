@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::views::area::brush::{
@@ -223,10 +222,10 @@ fn strokes_made_one_right_after_another_each_land_as_a_step() {
             editor::views::area::show(&mut editor, ui, &area())
         });
     }
-    while editor.views.area.view(&key).laying() {
-        std::thread::yield_now();
+    support::come(&editor.work.clone(), "the strokes laid", || {
         support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    }
+        (!editor.views.area.view(&key).laying()).then_some(())
+    });
     support::settled(&mut editor);
     assert_eq!(
         steps(&editor),
@@ -311,10 +310,10 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         let mut stroke = held
             .begin(&Work::default(), &terrain(editor), played_on(editor))
             .expect("room for a terrain");
-        while !stroke.is_whole() {
+        support::come(&stroke.work.clone(), "the stroke whole", || {
             stroke.lay();
-            std::thread::yield_now();
-        }
+            stroke.is_whole().then_some(())
+        });
         commit(editor, &area(), stroke);
         support::settled(editor);
         terrain(editor)
@@ -480,9 +479,9 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
     )
     .expect("room for a terrain");
     laid(&mut stroke, &wide, middle, 0.1);
-    while !stroke.lay() {
-        std::thread::yield_now();
-    }
+    support::come(&stroke.work.clone(), "the dab laid", || {
+        stroke.lay().then_some(())
+    });
     let shown = stroke.terrain();
     let snapshot = support::shown(&mut editor, &area());
     let stood: Vec<&str> = (snapshot.picture.area.terrains.iter())
@@ -543,23 +542,10 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         }),
         "ground that stands above the level has nothing to flood"
     );
-    let mut flood = Flood::begin(
-        &Work::default(),
-        &basin,
-        played_on(&mut editor),
-        middle,
-        pond,
-        level,
-    )
-    .expect("a basin to flood");
-    let began = Instant::now();
-    while !flood.spread() {
-        assert!(
-            began.elapsed() < Duration::from_secs(10),
-            "a flood left to spread stands whole"
-        );
-        std::thread::yield_now();
-    }
+    let work = Work::default();
+    let mut flood = Flood::begin(&work, &basin, played_on(&mut editor), middle, pond, level)
+        .expect("a basin to flood");
+    support::come(&work, "the flood whole", || flood.spread().then_some(()));
     assert!(
         flood.flooded() > 1.0 && flood.open == OpenSides::default(),
         "the shore shown fills the basin and stops at its rim, short of the area's edges"
@@ -951,10 +937,10 @@ fn pour(editor: &mut Editor, armed: &Armed, gesture: &Gesture, notches: i32) {
         let mut stroke = held
             .begin(&Work::default(), &terrain(editor), played_on(editor))
             .expect("room for a liquid");
-        while !stroke.is_whole() {
+        support::come(&stroke.work.clone(), "the stroke whole", || {
             stroke.lay();
-            std::thread::yield_now();
-        }
+            stroke.is_whole().then_some(())
+        });
         if stroke.refused().is_none() {
             commit(editor, &area(), stroke);
         }
@@ -972,7 +958,7 @@ fn played_on(editor: &mut Editor) -> Arc<PlayedOn> {
 /// and the dab laid.
 fn laid(stroke: &mut Stroke, brush: &Brush, at: Pos<Meters>, seconds: f32) {
     stroke.dab(brush, at, seconds);
-    while !stroke.lay() {
-        std::thread::yield_now();
-    }
+    support::come(&stroke.work.clone(), "the dab laid", || {
+        stroke.lay().then_some(())
+    });
 }

@@ -4,7 +4,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +15,7 @@ use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::GameSettings;
 use crate::systems::area::group::SceneOf;
 use crate::systems::area::sky::SkyCondition;
@@ -88,7 +87,7 @@ impl PartialEq for LaidFog {
 enum Floor {
     #[default]
     Unasked,
-    Working(Task<Meters>),
+    Working(WorkTask<Meters>),
     Found(Meters),
 }
 

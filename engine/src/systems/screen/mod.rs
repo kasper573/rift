@@ -11,7 +11,6 @@ use ui::float;
 
 use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy::winit::{UpdateMode, WinitSettings};
 use connection::PendingSession;
@@ -26,6 +25,7 @@ use crate::core::net::transport::Connection;
 use crate::core::time::Backoff;
 use crate::core::timeline;
 use crate::core::units::Seconds;
+use crate::core::work::WorkTask;
 use crate::systems::messages::messages;
 use ui::dialog;
 
@@ -308,7 +308,7 @@ fn notice_height(ui: &Ui) -> f32 {
 /// or without an `R`, nothing, and `R` stays.
 fn finished<R: Resource<Mutability = Mutable>, T>(
     world: &mut World,
-    task: impl FnOnce(&mut R) -> &mut Task<T>,
+    task: impl FnOnce(&mut R) -> &mut WorkTask<T>,
 ) -> Option<(R, T)> {
     let mut held = world.get_resource_mut::<R>()?;
     let outcome = check_ready(task(&mut held))?;

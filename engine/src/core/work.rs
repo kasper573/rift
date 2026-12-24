@@ -13,8 +13,10 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll, ready};
 
 use bevy::asset::{AssetPath, AssetServer, LoadBuilder};
 use bevy::prelude::*;
@@ -96,6 +98,7 @@ pub struct Work(Arc<Mutex<Vec<Tally>>>);
 struct Tally {
     kind: &'static WorkKind,
     running: Arc<AtomicU32>,
+    begun: u64,
     reported: u32,
     awaited: bool,
 }
@@ -116,8 +119,18 @@ impl Work {
         });
     }
 
+    /// Where the work stands once none is under way: none while any is. What came of it all is at
+    /// hand by then, and two alike say that none has begun between them.
+    pub fn at_rest(&self) -> Option<WorkAtRest> {
+        let tallies = lock(&self.0);
+        let rests = |tally: &Tally| tally.running.load(Ordering::Acquire) + tally.reported == 0;
+        (tallies.iter().all(rests)).then(|| WorkAtRest {
+            begun: tallies.iter().map(|tally| tally.begun).sum(),
+        })
+    }
+
     fn under_way(&self) -> WorkUnderWay {
-        let tallies = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let tallies = lock(&self.0);
         let mut working: Vec<Working> = tallies
             .iter()
             .filter_map(|tally| {
@@ -135,9 +148,11 @@ impl Work {
 
     /// Counts one more thing of `kind` under way for as long as the guard lives.
     pub fn begin(&self, kind: &'static WorkKind) -> WorkGuard {
-        let running = self.tallies(kind, |tally| Arc::clone(&tally.running));
-        running.fetch_add(1, Ordering::Relaxed);
-        WorkGuard(running)
+        self.tallies(kind, |tally| {
+            tally.begun += 1;
+            tally.running.fetch_add(1, Ordering::Relaxed);
+            WorkGuard(Arc::clone(&tally.running))
+        })
     }
 
     /// Hands `work` of `kind` to the threads for work the frames wait on, which a view's scenery
@@ -147,7 +162,7 @@ impl Work {
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
-    ) -> Task<T> {
+    ) -> WorkTask<T> {
         self.counted(waited_on(), kind, work)
     }
 
@@ -158,7 +173,7 @@ impl Work {
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
-    ) -> Task<T> {
+    ) -> WorkTask<T> {
         self.spawn(kind, async move {
             let _turn = refining_turns().acquire().await;
             work.await
@@ -171,7 +186,7 @@ impl Work {
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
-    ) -> Task<T> {
+    ) -> WorkTask<T> {
         self.counted(IoTaskPool::get(), kind, work)
     }
 
@@ -183,7 +198,7 @@ impl Work {
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
-    ) -> Task<T> {
+    ) -> WorkTask<T> {
         let pool = BEHIND.get_or_init(|| {
             TaskPoolBuilder::new()
                 .num_threads(THREADS_BEHIND)
@@ -254,16 +269,20 @@ impl Work {
         pool: &TaskPool,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
-    ) -> Task<T> {
+    ) -> WorkTask<T> {
         let guard = self.begin(kind);
-        pool.spawn(async move {
+        let made = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&made);
+        let task = pool.spawn(async move {
             let _guard = guard;
-            work.await
-        })
+            let came_to = work.await;
+            *lock(&kept) = Some(came_to);
+        });
+        WorkTask { task, made }
     }
 
     fn tallies<R>(&self, kind: &'static WorkKind, on: impl FnOnce(&mut Tally) -> R) -> R {
-        let mut tallies = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tallies = lock(&self.0);
         let at = match tallies
             .iter()
             .position(|tally| std::ptr::eq(tally.kind, kind))
@@ -273,6 +292,7 @@ impl Work {
                 tallies.push(Tally {
                     kind,
                     running: Arc::default(),
+                    begun: 0,
                     reported: 0,
                     awaited: false,
                 });
@@ -283,12 +303,51 @@ impl Work {
     }
 }
 
+/// An app's work with none under way, by how much of it has ever begun.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkAtRest {
+    begun: u64,
+}
+
+/// Work handed to a pool and what it comes to, which is at hand before the work stops being told
+/// as under way: a pool's own task may be told as unfinished a while after its work is done.
+/// Dropped, the work is given up unless it is detached.
+#[derive(Debug)]
+pub struct WorkTask<T> {
+    task: Task<()>,
+    made: Arc<Mutex<Option<T>>>,
+}
+
+impl<T> WorkTask<T> {
+    pub fn is_finished(&self) -> bool {
+        lock(&self.made).is_some() || self.task.is_finished()
+    }
+
+    /// Lets the work go on with nobody to take what it comes to.
+    pub fn detach(self) {
+        self.task.detach();
+    }
+}
+
+impl<T> Future for WorkTask<T> {
+    type Output = T;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        if let Some(made) = lock(&self.made).take() {
+            return Poll::Ready(made);
+        }
+        ready!(Pin::new(&mut self.task).poll(cx));
+        let made = lock(&self.made).take();
+        Poll::Ready(made.expect("a task is taken once"))
+    }
+}
+
 /// One thing under way, counted against its kind until it is dropped.
 pub struct WorkGuard(Arc<AtomicU32>);
 
 impl Drop for WorkGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -398,9 +457,13 @@ fn work_pool(threads: usize) -> TaskPool {
         .build()
 }
 
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
     *under_way = work.under_way();
-    let mut tallies = work.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut tallies = lock(&work.0);
     for tally in tallies.iter_mut() {
         tally.reported = 0;
         tally.awaited = false;

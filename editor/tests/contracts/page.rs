@@ -122,11 +122,9 @@ impl Page {
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
-        for _ in 0..3 {
-            self.run(editor, Vec::new());
-        }
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
         support::files(editor);
-        self.run(editor, Vec::new());
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
     }
 
     pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
@@ -291,12 +289,10 @@ impl Sheet {
         self.asked = pass.paste_asked.unwrap_or_default();
     }
 
-    fn settle(&mut self, editor: &mut Editor) {
-        for _ in 0..3 {
-            self.run(editor, Vec::new());
-        }
+    pub fn settle(&mut self, editor: &mut Editor) {
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
         support::files(editor);
-        self.run(editor, Vec::new());
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
     }
 
     /// What the cell of the row at `row` in the column headed `column` says, and where it is.
@@ -409,11 +405,9 @@ impl TallPage {
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
-        for _ in 0..3 {
-            self.run(editor, Vec::new());
-        }
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
         support::files(editor);
-        self.run(editor, Vec::new());
+        support::settle(editor, |editor| self.run(editor, Vec::new()));
     }
 
     pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {

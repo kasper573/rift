@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui::RichText;
 use ui::glyph::{Icon, phosphor};
@@ -27,7 +26,7 @@ use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
 use crate::core::vfx::CompiledVfxShaders;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::characters::ChosenCharacter;
@@ -65,7 +64,7 @@ impl Plugin for LoadingPlugin {
 /// server serves.
 #[derive(Resource)]
 struct Syncing {
-    task: Task<Result<Option<Brought>, SyncError>>,
+    task: WorkTask<Result<Option<Brought>, SyncError>>,
     status: SyncStatus,
     retry: Retry,
 }
@@ -79,7 +78,7 @@ struct Brought {
 /// The server's build being installed in place of this client's.
 #[derive(Resource)]
 struct Updating {
-    task: Task<Result<PathBuf, UpdateFailure>>,
+    task: WorkTask<Result<PathBuf, UpdateFailure>>,
     step: Arc<Mutex<UpdateStep>>,
     to: String,
     retry: Retry,

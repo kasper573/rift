@@ -14,7 +14,6 @@ use std::time::SystemTime;
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy::window::{PrimaryWindow, Window};
 use bevy_egui::EguiPrimaryContextPass;
 use schemars::JsonSchema;
@@ -32,7 +31,7 @@ use crate::core::render::CameraRigSystems;
 use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPhase};
 use crate::core::time::{self, DayClock, DayTold, ServerClock, UnixMillis};
 use crate::core::units::{Radians, WindowPx};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::actor::look::LookFraming;
 use crate::systems::area::character_select::{self, CharacterPlaceIndex};
 use crate::systems::input::map::{self, InputAction};
@@ -86,7 +85,7 @@ pub struct SessionRefused(pub SessionRefusal);
 #[derive(Resource)]
 pub(crate) struct Choosing {
     roster: Roster,
-    asking: Option<Task<Result<String, FetchFailure>>>,
+    asking: Option<WorkTask<Result<String, FetchFailure>>>,
     retry: Retry,
     chosen: Option<CharacterPlaceIndex>,
     close: bool,

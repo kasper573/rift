@@ -15,12 +15,11 @@ use ui::ink;
 use ui::theme;
 
 use bevy::math::DVec3;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, Thing};
@@ -463,7 +462,7 @@ impl Outlines {
 #[derive(Default)]
 struct LaidSet {
     shown: Option<(u64, OutlineSet)>,
-    laying: Option<(u64, Task<OutlineSet>)>,
+    laying: Option<(u64, WorkTask<OutlineSet>)>,
 }
 
 impl LaidSet {
@@ -497,7 +496,7 @@ struct PickedOutlines {
 }
 
 impl PickedOutlines {
-    fn lay(self, work: &Work) -> Task<OutlineSet> {
+    fn lay(self, work: &Work) -> WorkTask<OutlineSet> {
         static REVISION: AtomicU64 = AtomicU64::new(0);
         work.spawn(&OUTLINING, async move {
             let runs: Vec<GroundLine> = self

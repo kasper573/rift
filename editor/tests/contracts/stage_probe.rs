@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use editor::app::Editor;
 use editor::shown::{self, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
@@ -200,20 +198,12 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         egui::Event::ModifiersChanged(egui::Modifiers::NONE),
         egui::Event::PointerMoved(on_screen),
     ];
-    let mut stage = probed(&mut frames, &mut editor, over_the_hollow);
-    let began = Instant::now();
-    let spread =
-        |stage: &ShownStage| (stage.drawing.water).filter(|(_, deepest)| *deepest > Meters(0.0));
-    while spread(&stage).is_none() {
-        assert!(
-            began.elapsed() < Duration::from_secs(30),
-            "a liquid held over a hollow says the water it would lay once it has spread: {:?}, {:?}",
-            stage.drawing.water,
-            stage.drawing.tip
-        );
-        stage = probed(&mut frames, &mut editor, Vec::new());
-    }
-    let (level, deepest) = spread(&stage).expect("the water of the ghost");
+    let mut events = over_the_hollow;
+    let awaited = "the water a liquid held over a hollow would lay";
+    let (level, deepest) = support::come(&editor.work.clone(), awaited, || {
+        let stage = probed(&mut frames, &mut editor, std::mem::take(&mut events));
+        (stage.drawing.water).filter(|(_, deepest)| *deepest > Meters(0.0))
+    });
     assert!(
         (level.0 - deepest.0 - HOLLOW_FLOOR.0).abs() < 0.01,
         "the level it would stand at, and how deep over the hollow's floor: {level:?}, {deepest:?}"
@@ -250,19 +240,12 @@ fn creatures_laid_in_an_area_stand_on_its_stage_near_and_far() {
         let camera = &mut editor.views.area.ensure_view(&area()).camera;
         camera.target = Pos::new(16.0, 16.0);
         camera.distance = away;
-        let began = Instant::now();
-        let cast = loop {
+        let awaited = format!("all four on the stage from {away:?} off");
+        let cast = support::come(&editor.work.clone(), &awaited, || {
             probed(&mut frames, &mut editor, Vec::new());
             let asked = editor.views.area.viewports.asked().last().expect("asked");
-            if asked.cast.len() == 4 {
-                break asked.cast.clone();
-            }
-            assert!(
-                began.elapsed() < Duration::from_secs(30),
-                "all four stand on the stage from {away:?} off: {}",
-                asked.cast.len()
-            );
-        };
+            (asked.cast.len() == 4).then(|| asked.cast.clone())
+        });
         let (one, many): (Vec<_>, Vec<_>) =
             (cast.iter().map(|stands| stands.place)).partition(|place| place.at == spot);
         assert_eq!(one.len(), 1, "one stands at its spot from {away:?} off");
@@ -362,13 +345,13 @@ fn the_strip_over_a_stage_stands_whole_however_narrow_the_stage_is() {
     for width in [1400.0, 900.0, 800.0, 720.0] {
         let mut frames = Frames::new(egui::vec2(width, 700.0));
         let mut told = Default::default();
-        for _ in 0..3 {
+        support::settle(&mut editor, |editor| {
             frames.run(Vec::new(), |ui| {
                 shown::begin(ui.ctx(), true, Vec::new());
-                editor::views::area::show(&mut editor, ui, &bundle);
+                editor::views::area::show(editor, ui, &bundle);
                 told = shown::pass(ui.ctx());
             });
-        }
+        });
         let room = told.stage.expect("the stage is told of").rect.x_range();
         let strip = told.stage_strip.expect("the strip is told of").controls;
         let mut end = room.min;
@@ -412,14 +395,11 @@ fn a_vast_area_tells_of_the_ground_about_its_stage() {
     let view = editor.views.area.ensure_view(&area());
     view.camera.look_at(Pos::new(10.0, 10.0));
     view.set_shown(ShowTick::Walk, true);
-    let said = loop {
+    let said = support::come(&editor.work.clone(), "how the ground is joined", || {
         let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
         let mut texts = drawn.0.into_iter().map(|(text, _)| text);
-        if let Some(said) = texts.find(|text| text.contains("not joined")) {
-            break said;
-        }
-        std::thread::yield_now();
-    };
+        texts.find(|text| text.contains("not joined"))
+    });
     assert_eq!(said, "2 parts not joined", "the walled ground and the rest");
 }
 
@@ -466,13 +446,11 @@ fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
     nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
     let to = Pos::new(4.0, 6.0);
     let spots = vec![Pos::new(10.0, 10.0), to];
-    let stage = loop {
+    let stage = support::come(&editor.work.clone(), "a pin on the stage", || {
         let spots = spots.clone();
         let stage = support::stage_told(&mut frames, &mut editor, &area(), spots, Vec::new());
-        if !stage.pins.is_empty() {
-            break stage;
-        }
-    };
+        (!stage.pins.is_empty()).then_some(stage)
+    });
     let [on_the_pin, there] = [0, 1].map(|spot| stage.spots[spot].expect("the field shows"));
     assert!(
         (stage.handles.iter()).any(|handle| handle.at.distance(on_the_pin) < 8.0),

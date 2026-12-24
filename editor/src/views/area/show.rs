@@ -4,11 +4,10 @@
 
 use std::sync::Arc;
 
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, StoreyPos};
-use engine::core::work::{WorkKind, WorkStep};
+use engine::core::work::{WorkKind, WorkStep, WorkTask};
 use engine::systems::GameSettings;
 use engine::systems::area::group::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
@@ -173,7 +172,7 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
 pub struct Surveyed {
     asked: Option<(u64, Option<Rect<Meters>>)>,
     survey: Option<Arc<WalkSurvey>>,
-    asking: Option<Task<WalkSurvey>>,
+    asking: Option<WorkTask<WalkSurvey>>,
 }
 
 static SURVEYING: WorkKind = WorkKind::new("Asking where the ground is walked", WorkStep::Refining);

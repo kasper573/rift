@@ -442,18 +442,15 @@ fn an_empty_area_stands_as_wide_as_the_picture_before_it_is() {
     assert_eq!(files(&mut editor, &scratch), before, "nothing is written");
 }
 
-/// Draws the window until the ground on its stage is `height` high at `at`, and once more, since
-/// what stands over the stage shows a frame after the ground it tells of.
+/// Draws the window until the ground on its stage is `height` high at `at`.
 fn stands_at(editor: &mut Editor, window: &mut Window, at: Pos<Meters>, height: f64) -> Drawn {
-    loop {
-        window.frame(editor, Vec::new());
-        let asked = editor.views.area.viewports.asked().last();
-        let found = asked.map(|asked| asked.picture.area.heights.height_at(at).0);
-        if found.is_some_and(|found| (found - height).abs() < 0.05) {
-            return window.frame(editor, Vec::new());
-        }
-        std::thread::yield_now();
-    }
+    let awaited = format!("ground {height} m high at {at:?}");
+    support::come(&editor.work.clone(), &awaited, || {
+        let drawn = window.frame(editor, Vec::new());
+        let asked = editor.views.area.viewports.asked().last()?;
+        let found = asked.picture.area.heights.height_at(at).0;
+        ((found - height).abs() < 0.05).then_some(drawn)
+    })
 }
 
 /// Every file of the game as it lies on disk.

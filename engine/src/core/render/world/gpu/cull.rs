@@ -46,7 +46,6 @@ use bevy::render::texture::TextureCache;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shape::HalfSpace;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
 use super::arena::{
@@ -67,7 +66,7 @@ use crate::core::render::world::lod::{
     CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, horizon_band,
 };
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 pub struct PropCullPlugin;
 
@@ -1456,7 +1455,7 @@ impl Shapes {
 /// The kernel compiling off the frame: the render world's first frame is long enough with all
 /// else it makes.
 #[derive(Resource)]
-struct CompilingKernel(Task<CullKernel>);
+struct CompilingKernel(WorkTask<CullKernel>);
 
 static COMPILING_KERNEL: WorkKind = WorkKind::new("Compiling the culling", WorkStep::Preparing);
 

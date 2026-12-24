@@ -523,12 +523,10 @@ fn what_a_thing_and_a_place_do_stands_once_on_their_cards() {
 
 /// Draws the page of the area until it stands on what its files hold now.
 fn stand(window: &mut support::Window, editor: &mut Editor) -> support::Drawn {
-    let mut drawn = window.frame(editor, Vec::new());
-    while editor.views.area.view(&view_key(&area())).making_doc() {
-        std::thread::yield_now();
-        drawn = window.frame(editor, Vec::new());
-    }
-    drawn
+    support::come(&editor.work.clone(), "the scene's document", || {
+        let drawn = window.frame(editor, Vec::new());
+        (!editor.views.area.view(&view_key(&area())).making_doc()).then_some(drawn)
+    })
 }
 
 /// Presses the box of the panel that waits for a thing.

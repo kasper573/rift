@@ -868,9 +868,9 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
     }
     let project = editor.project.as_mut().expect("a project");
     assert!(project.loading(), "the game isn't read with them yet");
-    while !project.poll() {
-        std::thread::yield_now();
-    }
+    support::come(&project.work.clone(), "the load", || {
+        project.poll().then_some(())
+    });
     assert!(project.loading(), "what was read is from before them");
     for (table, thing) in &made {
         let drawn = beside(&mut editor, table, thing);

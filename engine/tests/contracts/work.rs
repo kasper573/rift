@@ -6,6 +6,7 @@ use std::time::Duration;
 use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
+use bevy::tasks::futures::check_ready;
 use engine::core::jobs;
 use engine::core::work::{ProbeWork, Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
 
@@ -51,6 +52,27 @@ fn work_is_told_as_under_way_while_it_lasts() {
     app.update();
     assert!(told(&app).is_empty());
     assert!(app.world().resource::<WorkUnderWay>().foremost().is_none());
+}
+
+/// Whoever waits on what work brings knows when nothing may bring it any more: what came of work
+/// is at hand as soon as none is under way, and work that has begun and ended since tells.
+#[test]
+fn work_at_rest_has_brought_all_it_brings() {
+    let work = Work::default();
+    let mut rested = work.at_rest().expect("none has begun");
+    for piece in 0..1000 {
+        let mut task = work.spawn(&READING, async move { piece });
+        let now = loop {
+            if let Some(now) = work.at_rest() {
+                break now;
+            }
+            thread::yield_now();
+        };
+        assert_eq!(check_ready(&mut task), Some(piece));
+        assert_ne!(now, rested, "a piece of work came between");
+        rested = now;
+    }
+    assert_eq!(work.at_rest(), Some(rested));
 }
 
 /// A program ends only once the work off the frame it began is done, though the app that asked for

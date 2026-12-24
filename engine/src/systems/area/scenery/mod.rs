@@ -43,7 +43,6 @@ use bevy::light::{FogVolume, SunDisk};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy::transform::TransformSystems;
 use similar::DiffOp;
@@ -100,7 +99,7 @@ use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::shader::ShaderUse;
 use crate::core::vfx::uniform::SiteUniform;
-use crate::core::work::{self, Work, WorkKind, WorkStep};
+use crate::core::work::{self, Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::build::Indoors;
@@ -509,7 +508,7 @@ pub fn restand(
 /// What a scenery keeps of the area it stands while it comes to stand another, being worked out.
 struct Restanding {
     area: Arc<Area>,
-    task: Task<Option<Restand>>,
+    task: WorkTask<Option<Restand>>,
 }
 
 impl Restanding {
@@ -1156,7 +1155,7 @@ struct Streaming {
     /// what it can, but its shortfall is no one's wait.
     seen: bool,
     /// The plan being made, for the widened sight it is made for.
-    planning: Option<(Sight, Task<Plan>)>,
+    planning: Option<(Sight, WorkTask<Plan>)>,
     plan: Option<Arc<Plan>>,
     /// Whether all the plan takes in stands, so a sight that stays within it costs nothing to
     /// stream.
@@ -1174,7 +1173,7 @@ struct Streaming {
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
     /// The chunks of ground being worked out for what stands on them.
-    loading: HashMap<Chunk, Task<()>>,
+    loading: HashMap<Chunk, WorkTask<()>>,
     /// The chunks of ground worked out since, the latest of them.
     worked_out: HashSet<Chunk>,
     /// The area it is coming to stand in place of the one it stands, being worked out.
@@ -1382,7 +1381,7 @@ pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Mete
 
 /// What a task makes for the scenery, kept once it is made until a frame has room to stand it.
 enum Making<T> {
-    Task(Task<T>),
+    Task(WorkTask<T>),
     Made(T),
 }
 

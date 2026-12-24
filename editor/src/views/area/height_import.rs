@@ -5,15 +5,14 @@
 use std::sync::Arc;
 
 use bevy::math::DVec3;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::WorldPlace;
 use engine::core::units::{MeterSize, Meters};
-use engine::core::work::{WorkKind, WorkStep};
+use engine::core::work::{WorkKind, WorkStep, WorkTask};
 use engine::systems::actor::ActorModel;
-use engine::systems::area::{self, AreaDef, Picture, Pictured};
+use engine::systems::area::{self, Area, AreaDef, Picture, Pictured};
 use engine::systems::player;
 use ui::egui::{self, Align, Color32, Layout, TextureHandle, TextureOptions, Ui, Vec2};
 use ui::glyph::Mark;
@@ -54,7 +53,7 @@ pub struct HeightImport {
     lies: bool,
     /// The ground as last worked out, which stands until the next one is.
     preview: Option<Preview>,
-    working: Option<Task<Preview>>,
+    working: Option<WorkTask<Preview>>,
     grabbed: Option<Grabbed>,
     person: Option<StoodPerson>,
     before: Before,
@@ -95,6 +94,9 @@ struct Preview {
 /// The piece held by the pointer: the height it was taken hold of at, and how far its first
 /// pixel lies from there.
 struct Grabbed {
+    /// The area as it stood then. The camera rides on the ground it looks at, so over the ground
+    /// the piece makes as it is dragged the piece would move the camera and the camera the piece.
+    area: Arc<Area>,
     height: f64,
     offset: Offset<Meters>,
 }
@@ -556,6 +558,7 @@ pub(super) fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
         && let Some(at) = (frame.canvas.to_ground(pressed)).filter(|at| ground.contains(*at))
     {
         import.grabbed = Some(Grabbed {
+            area: frame.canvas.area().clone(),
             height: frame.area().heights.height_at(at).0,
             offset: import.settings.at - at,
         });
@@ -564,7 +567,9 @@ pub(super) fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
         return;
     };
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    if let Some(at) = level_under(&frame.canvas, pointer, grabbed.height) {
+    let canvas = &frame.canvas;
+    let stood = AreaCanvas::new(canvas.screen, canvas.camera, grabbed.area.clone());
+    if let Some(at) = level_under(&stood, pointer, grabbed.height) {
         let unsnapped = ui.input(|input| EditorKey::Unsnapped.held(input));
         let corner = crate::views::snap(at + grabbed.offset, unsnapped);
         import.settings.at = kept_on(frame.size(), ground.size, corner);

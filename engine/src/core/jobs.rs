@@ -9,8 +9,9 @@ use std::sync::Barrier;
 use bevy::app::{AppExit, TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
 use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
+use bevy::tasks::{AsyncComputeTaskPool, block_on};
 
+use crate::core::work::WorkTask;
 use crate::core::{par, work};
 
 /// How a program that draws a view shares the machine's threads out. What the view waits on
@@ -111,7 +112,7 @@ impl Handoff {
     }
 
     /// What `task` came to, if it is to be taken now; else the task, still at work.
-    pub fn take<T>(self, task: Task<T>) -> Result<T, Task<T>> {
+    pub fn take<T>(self, task: WorkTask<T>) -> Result<T, WorkTask<T>> {
         match self {
             Handoff::AsDone if !task.is_finished() => Err(task),
             Handoff::AsDone | Handoff::NextFrame => Ok(block_on(task)),

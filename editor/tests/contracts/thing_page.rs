@@ -478,11 +478,11 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
         };
         opened += 1;
         let mut frames = Frames::new(egui::vec2(1000.0, 1400.0));
-        for _ in 0..3 {
+        support::settle(&mut editor, |editor| {
             frames.run(Vec::new(), |ui| {
-                row_form::show_row(&mut editor, ui, table, &first)
+                row_form::show_row(editor, ui, table, &first)
             });
-        }
+        });
         support::files(&mut editor);
         let project = editor.project.as_ref().expect("a project");
         assert!(

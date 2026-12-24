@@ -25,7 +25,6 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::settings::WgpuLimits;
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use offset_allocator::{Allocation, Allocator};
 use schemars::JsonSchema;
@@ -41,7 +40,7 @@ use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
 use crate::core::units::{Degrees, Meters};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// Models read into the arenas' buffers, whole or cut.
 pub static PREPARING: WorkKind = WorkKind::new("Preparing models", WorkStep::Preparing);
@@ -1208,7 +1207,7 @@ enum ModelState {
     },
     /// Taken from the model of the asset once that is prepared.
     Taking(Handle<Gltf>),
-    Preparing(Option<Handle<Gltf>>, Task<Option<PreparedModel>>),
+    Preparing(Option<Handle<Gltf>>, WorkTask<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
         _asset: Option<Handle<Gltf>>,

@@ -12,7 +12,6 @@ use std::sync::{Arc, OnceLock};
 use bevy::math::{DVec2, DVec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::tasks::Task;
 
 use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
@@ -33,7 +32,7 @@ use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
 use crate::core::time::{TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{MeterSize, Meters};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::{GameSettings, WorldArea};
 
 /// What shelters the ground from the rain worked out, and laid round where it falls.
@@ -450,15 +449,15 @@ struct FallingRain {
     field: Arc<HashMap<IVec2, RainCell>>,
     corner: IVec2,
     laid: Option<f32>,
-    laying: Option<Task<LaidRain>>,
+    laying: Option<WorkTask<LaidRain>>,
     sheltered_round: Option<Pos<Meters>>,
     /// The area's sheltering props, found off the main thread: an area holds hundreds of
     /// thousands of props, and the rain may not hold a frame up to file them.
     shelters: Option<Arc<Shelters>>,
-    finding: Option<Task<Shelters>>,
+    finding: Option<WorkTask<Shelters>>,
     /// The shelter being laid off the main thread, by its north-west corner and its cells'
     /// tops: laying it grows the stands of every chunk of ground it newly covers.
-    sheltering: Option<Task<(Pos<Meters>, Vec<f32>)>>,
+    sheltering: Option<WorkTask<(Pos<Meters>, Vec<f32>)>>,
     strokes: Vec<Stroke>,
     thunder: Vec<Rolling>,
     rng: Rng,

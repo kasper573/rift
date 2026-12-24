@@ -10,7 +10,6 @@ use std::sync::Arc;
 use bevy::gltf::Gltf;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
 use super::{instances, props};
@@ -21,7 +20,7 @@ use crate::core::derived::DerivedKey;
 use crate::core::render::world::gpu::arena::PropModels;
 use crate::core::render::world::gpu::impostor::{ImpostorStore, PlanAsked};
 use crate::core::render::world::gpu::kind::KindSeenFromAbove;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area::prop::PropId;
 use crate::systems::build;
 
@@ -36,7 +35,7 @@ pub static KEEPING: WorkKind = WorkKind::new("Keeping prop kinds", WorkStep::Ref
 pub struct PropKinds {
     known: HashMap<DerivedKey, Known>,
     coming: HashSet<DerivedKey>,
-    reading: Vec<(Asked, Task<Option<KindSeenFromAbove>>)>,
+    reading: Vec<(Asked, WorkTask<Option<KindSeenFromAbove>>)>,
     waiting: VecDeque<Asked>,
     working: Vec<(Asked, Handle<Gltf>)>,
     /// Counts the asks, which tells what was asked about longest ago.

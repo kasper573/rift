@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::ground::{
     GroundHeight, Heightfield, Hollow, LiquidMap, LiquidSurface, SAMPLES_PER_METER, TILE_PIXELS,
@@ -15,7 +14,7 @@ use engine::core::ground::{
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::area::{AreaDef, PlayedGround};
 use engine::systems::liquid::LiquidId;
 
@@ -130,7 +129,7 @@ struct HollowSought {
 }
 
 enum Sought {
-    Finding(Task<Arc<Hollow>>),
+    Finding(WorkTask<Arc<Hollow>>),
     Found(Arc<Hollow>),
 }
 
@@ -196,7 +195,7 @@ pub struct Flood {
     whole: bool,
     /// Where it goes on spreading from, while no run has it.
     front: Option<Box<Front>>,
-    running: Option<Task<(Box<Front>, Option<PlayedGround>)>>,
+    running: Option<WorkTask<(Box<Front>, Option<PlayedGround>)>>,
 }
 
 impl Flood {

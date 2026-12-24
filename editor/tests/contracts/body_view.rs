@@ -273,10 +273,9 @@ fn a_body_based_on_another_shows_the_plays_it_takes_from_it_under_its_own_names(
     let mut editor = support::open(game, &scratch);
     let key = path("body", "female");
     let mut frames = Frames::new(egui::vec2(1600.0, 2400.0));
-    let mut drawn = frames.run(Vec::new(), |ui| body::show(&mut editor, ui, &key));
-    for _ in 0..2 {
-        drawn = frames.run(Vec::new(), |ui| body::show(&mut editor, ui, &key));
-    }
+    let drawn = support::settle(&mut editor, |editor| {
+        frames.run(Vec::new(), |ui| body::show(editor, ui, &key))
+    });
     assert!(
         drawn.any(|text| text == "female_walk") && drawn.any(|text| text == "male_attack"),
         "what its base plays under the swapped name, and what it says itself: {drawn:?}"

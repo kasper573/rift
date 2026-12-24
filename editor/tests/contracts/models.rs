@@ -90,9 +90,9 @@ fn with_lantern(scratch: &tempfile::TempDir) -> Editor {
         let project = support::settled(&mut editor);
         project.kept_models.clone().expect("kept models")
     };
-    while kept.of(LANTERN_MODEL).is_none() {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    support::come(&editor.work, "a version kept of the lantern", || {
+        kept.of(LANTERN_MODEL)
+    });
     editor
 }
 

@@ -26,7 +26,6 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +41,7 @@ use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
 use crate::core::vfx::shader::PARAMS_BYTES;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// Impostors kept from an earlier run read back: props draw as their models meanwhile.
 pub static READING: WorkKind = WorkKind::new("Reading impostors", WorkStep::Refining);
@@ -106,7 +105,7 @@ pub struct ImpostorStore {
     /// The baked atlases come back whose texels are being spread past their models' edges and
     /// written to their files, off the main thread: a spread walks every texel of an atlas a few
     /// times over.
-    spreading: Vec<(AtlasKey, Task<SpreadAtlas>)>,
+    spreading: Vec<(AtlasKey, WorkTask<SpreadAtlas>)>,
 }
 
 /// A baked atlas with its texels spread and put in blocks, and what it shows from above.
@@ -222,7 +221,7 @@ enum AtlasStage {
     /// Kept by the derived store, its file to be read once fewer than [`READS_AHEAD`] atlases
     /// are read and not yet sent.
     ToRead,
-    Reading(Task<Option<(ImpostorBlocks, SeenFromAbove)>>),
+    Reading(WorkTask<Option<(ImpostorBlocks, SeenFromAbove)>>),
     Read(Arc<ImpostorBlocks>),
     ToBake,
     /// Ordered baked, until its texels have come back, been spread and put in blocks.

@@ -1,6 +1,5 @@
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use bevy_replication::ServerLink;
 use ui::egui;
@@ -20,7 +19,7 @@ use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
 use crate::core::timeline;
 use crate::core::units::Seconds;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::messages;
 use crate::systems::player::characters::{ChosenCharacter, SessionRefusal, SessionRequest};
 use crate::systems::player::{JoinRequest, session};
@@ -92,7 +91,7 @@ pub(super) fn join_once_welcomed(world: &mut World) {
 
 #[derive(Resource)]
 pub struct PendingSession {
-    task: Task<Result<String, FetchFailure>>,
+    task: WorkTask<Result<String, FetchFailure>>,
 }
 
 /// Set while the server last refused a session because it could not read what it has saved of

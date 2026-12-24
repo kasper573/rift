@@ -3,7 +3,6 @@
 //! when it couldn't.
 
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::egui::{self, Id};
@@ -15,7 +14,7 @@ use super::{Choice, NAME_SLACK, read, written};
 use crate::core::content::Content;
 use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, StartParams};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::messages;
 use crate::systems::player::characters::{
     CharacterCard, CharacterId, DeleteCharacter, DeleteRefusal, character_route,
@@ -32,7 +31,7 @@ pub(crate) struct Deleting {
     name: String,
     level: Option<u32>,
     typed: String,
-    sent: Option<Task<Result<String, FetchFailure>>>,
+    sent: Option<WorkTask<Result<String, FetchFailure>>>,
     trouble: Option<Trouble>,
     focused: bool,
 }

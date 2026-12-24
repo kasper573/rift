@@ -339,9 +339,7 @@ fn a_paste_asks_once_what_stands_for_a_name_it_cannot_find_before_it_writes_any(
         sheet.mark(&mut editor, &rows[0], "Held in");
         sheet.run(&mut editor, paste);
         support::files(&mut editor);
-        for _ in 0..2 {
-            sheet.run(&mut editor, Vec::new());
-        }
+        sheet.settle(&mut editor);
         if let Some(leave) = sheet.drawn.rect("Leave it out") {
             assert!(sheet.drawn.rect("sometimes").is_some());
             assert!(sheet.asked[0].answer.is_none());

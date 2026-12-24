@@ -22,7 +22,7 @@ use engine::core::content::over::Over;
 use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
-use engine::core::work::Work;
+use engine::core::work::{Work, WorkAtRest};
 use engine::systems::GameSettings;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::steps::{Destination, SendToStep, Where};
@@ -130,12 +130,13 @@ pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
 
 /// An editor with the game `scratch` holds open.
 pub fn reopen(scratch: &tempfile::TempDir) -> Editor {
-    let mut project = open_project(&scratch.path().join("game"));
+    let work = Work::default();
+    let mut project = open_project_beside(&scratch.path().join("game"), work.clone());
     project.settle();
     let mut editor = Editor::new(
         UserFolder::at(scratch.path().join("user")),
         EditorSettings::default(),
-        Work::default(),
+        work,
     );
     editor.project = Some(project);
     editor
@@ -143,12 +144,12 @@ pub fn reopen(scratch: &tempfile::TempDir) -> Editor {
 
 /// The project in `folder`, opened without settling.
 pub fn open_project(folder: &Path) -> Project {
-    Project::open(
-        folder,
-        (SchemaShapes::load(), Work::default()),
-        &Progress::default(),
-    )
-    .expect("opens")
+    open_project_beside(folder, Work::default())
+}
+
+fn open_project_beside(folder: &Path, work: Work) -> Project {
+    let shapes = SchemaShapes::load();
+    Project::open(folder, (shapes, work), &Progress::default()).expect("opens")
 }
 
 /// Deletes what is at `paths`, waiting for the editor: what its line tells of it.
@@ -205,6 +206,50 @@ pub fn start(scratch: &tempfile::TempDir) -> Editor {
     editor
 }
 
+/// What `step` gives once it gives anything, `step` taken again until it does. What it waits for
+/// comes of `work`: once that is at rest and further steps begin none, `awaited` never comes and
+/// the test fails saying so. A step may show only what the one before it took in, so work at rest
+/// is given a step to be taken in and another to show.
+pub fn come<T>(work: &Work, awaited: &str, mut step: impl FnMut() -> Option<T>) -> T {
+    let mut before = [None; 2];
+    loop {
+        if let Some(came) = step() {
+            return came;
+        }
+        let now = work.at_rest();
+        assert!(
+            now.is_none() || before != [now; 2],
+            "{awaited}: it never came, and nothing under way may bring it"
+        );
+        before = [before[1], now];
+        std::thread::yield_now();
+    }
+}
+
+/// Draws frames with `draw` until the editor waits on nothing they show, giving what the last of
+/// them gave. What the frames begin beside them is on a frame after it is done, and may have the
+/// next begin more; a layout takes a few frames of its own to come to rest.
+pub fn settle<T>(editor: &mut Editor, mut draw: impl FnMut(&mut Editor) -> T) -> T {
+    let work = editor.work.clone();
+    loop {
+        let rested = rested(&work);
+        let [_, _, drawn] = [(); 3].map(|()| draw(editor));
+        if work.at_rest() == Some(rested) {
+            return drawn;
+        }
+    }
+}
+
+/// Where `work` stands once all of it that is under way has ended.
+fn rested(work: &Work) -> WorkAtRest {
+    loop {
+        if let Some(rested) = work.at_rest() {
+            return rested;
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// Waits until `done`, given ample time to be.
 pub fn until(mut done: impl FnMut() -> bool) {
     let given_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -251,13 +296,13 @@ pub fn area_frames(
     bundle: &str,
     events: Vec<egui::Event>,
 ) -> Drawn {
-    let mut drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
-    let key = editor::views::area::view_key(bundle);
-    while editor.views.area.view(&key).making_doc() {
-        std::thread::yield_now();
-        drawn = frames.run(Vec::new(), |ui| scene_and_stage(editor, ui, bundle));
-    }
-    drawn
+    let key = view_key(bundle);
+    let mut events = events;
+    come(&editor.work.clone(), "the scene's document", || {
+        let events = std::mem::take(&mut events);
+        let drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
+        (!editor.views.area.view(&key).making_doc()).then_some(drawn)
+    })
 }
 
 /// Draws the view of `bundle` with `events` as a probe asks about it and has it place `spots` of
@@ -279,11 +324,11 @@ pub fn stage_told(
             told = shown::pass(ui.ctx()).stage;
         });
     };
-    draw(frames, editor, events);
-    while editor.views.area.view(&key).making_doc() {
-        std::thread::yield_now();
-        draw(frames, editor, Vec::new());
-    }
+    let mut events = events;
+    come(&editor.work.clone(), "the scene's document", || {
+        draw(frames, editor, std::mem::take(&mut events));
+        (!editor.views.area.view(&key).making_doc()).then_some(())
+    });
     draw(frames, editor, Vec::new());
     told.expect("the stage tells a probe what it shows")
 }
@@ -328,12 +373,11 @@ pub fn lay_held(editor: &mut Editor, bundle: &str, gesture: &Gesture) -> bool {
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
 /// frames after a change show it.
 pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
-    loop {
-        if let Some(snapshot) = AreaSnapshot::for_bundle(editor, bundle).filter(|s| !s.behind) {
-            return snapshot;
-        }
-        std::thread::yield_now();
-    }
+    come(
+        &editor.work.clone(),
+        "the scene as its files hold it",
+        || AreaSnapshot::for_bundle(editor, bundle).filter(|snapshot| !snapshot.behind),
+    )
 }
 
 /// A thing named `name` at a point of the map, seen by nobody.
@@ -699,12 +743,9 @@ impl Window {
 
     /// Draws a frame with `events`, then as many more as things take to settle.
     pub fn frame(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
-        let mut drawn = self.pass(editor, events);
+        self.pass(editor, events);
         editor.finish_busy();
-        for _ in 0..3 {
-            drawn = self.pass(editor, Vec::new());
-        }
-        drawn
+        settle(editor, |editor| self.pass(editor, Vec::new()))
     }
 
     fn pass(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {

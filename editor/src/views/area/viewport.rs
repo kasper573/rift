@@ -13,7 +13,6 @@ use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::tasks::Task;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
@@ -35,7 +34,7 @@ use engine::core::units::{HourOfDay, Meters, Seconds, Storey, StoreyPos};
 use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
 use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
-use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use engine::systems::actor::layering::{self, HandHold, Layering};
 use engine::systems::actor::render;
 use engine::systems::actor::rigging::BodyRig;
@@ -308,7 +307,7 @@ struct RenderedView {
     /// The stroke whose terrain is laid.
     shaped: Option<u64>,
     /// The stroke whose terrain's top tiles are being read before it is laid.
-    reading_tops: Option<(StrokeTerrain, Task<()>)>,
+    reading_tops: Option<(StrokeTerrain, WorkTask<()>)>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,

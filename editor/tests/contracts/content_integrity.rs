@@ -372,14 +372,17 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
     let as_it_was = on_disk();
     editor.try_apply(edit).expect("the yard alone reads");
     let project = editor.project.as_mut().expect("a project");
-    while !project.poll() {
+    support::come(&project.work.clone(), "the load", || {
+        if project.poll() {
+            return Some(());
+        }
         assert_eq!(
             on_disk(),
             as_it_was,
             "nothing is written before it is checked"
         );
-        std::thread::yield_now();
-    }
+        None
+    });
     support::written(&mut editor);
     assert_eq!(on_disk(), as_it_was);
     let project = editor.project.as_mut().expect("a project");

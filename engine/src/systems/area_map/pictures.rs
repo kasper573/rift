@@ -12,7 +12,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use image::{RgbaImage, imageops};
@@ -28,7 +27,7 @@ use crate::core::math::{Pos, Rect};
 use crate::core::render::transition::ActiveTransition;
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
-use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep};
+use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::area::{self, Area, AreaId};
 
 /// The surveys the maps of an area are drawn from made.
@@ -469,7 +468,7 @@ fn come(map: &MapPictures, place: &Place, wanted: Wanted) -> bool {
 /// survey stands in, drawing the kinds still coming by their footprints.
 struct AreaSurvey {
     planning: Option<Planning>,
-    making: Option<Task<Survey>>,
+    making: Option<WorkTask<Survey>>,
     made: Option<Arc<Survey>>,
 }
 
@@ -575,7 +574,7 @@ type Place = (AreaId, MapTile);
 
 /// A square on its way, and the lane of work it is drawn in.
 struct Reading {
-    task: Task<Option<Drawn>>,
+    task: WorkTask<Option<Drawn>>,
     lane: Lane,
 }
 

@@ -10,7 +10,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use rayon::prelude::*;
 
@@ -19,7 +18,7 @@ use super::material::{SurfaceFinish, WorldMaterial};
 use crate::core::assets::loader::decode_png;
 use crate::core::math::Rgb;
 use crate::core::render::Look;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// Paints baked into the textures a mesh is drawn in.
 pub static BAKING_PAINTS: WorkKind = WorkKind::new("Baking paints", WorkStep::Preparing);
@@ -55,7 +54,7 @@ pub struct Paints {
 }
 
 enum PaintState {
-    Baking(Task<Result<Baked, String>>),
+    Baking(WorkTask<Result<Baked, String>>),
     Baked(Box<Baked>),
     Done(Painted),
     Failed,

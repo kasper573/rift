@@ -10,7 +10,6 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
-use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
@@ -24,7 +23,7 @@ use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
 use crate::core::units::Meters;
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// The ground's pictures stacked into the one its draw reads.
 pub static STACKING: WorkKind = WorkKind::new("Stacking ground pictures", WorkStep::Preparing);
@@ -82,7 +81,7 @@ pub struct WetLook {
 pub struct GroundPictures {
     layers: Vec<GroundLayer>,
     loading: Vec<Handle<Image>>,
-    stacking: Option<Task<(Image, Image)>>,
+    stacking: Option<WorkTask<(Image, Image)>>,
 }
 
 /// What the ground is painted with in `layers`, the pictures white until they load, and what waits

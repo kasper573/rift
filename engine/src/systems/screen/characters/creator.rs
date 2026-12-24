@@ -8,7 +8,6 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
-use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +17,7 @@ use crate::core::net::auth::{Credentials, TokenClaims};
 use crate::core::os::{FetchFailure, Http, Profile, StartParams};
 use crate::core::time;
 use crate::core::units::{Radians, Seconds};
-use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 use crate::systems::GameSettings;
 use crate::systems::actor::model_editor::ModelEditor;
 use crate::systems::actor::{Appearance, look};
@@ -51,11 +50,11 @@ pub(crate) struct Creator {
     /// When the name last changed, and the server's word on a name, once it has said it.
     typed: Seconds,
     heard: Option<(String, CharacterNameVerdict)>,
-    checking: Option<(String, Task<Result<String, FetchFailure>>)>,
+    checking: Option<(String, WorkTask<Result<String, FetchFailure>>)>,
     /// The key of this attempt at making the character: sent again after a failure to reach the
     /// server, drawn anew after any answer.
     request: AttemptKey,
-    making: Option<Task<Result<String, FetchFailure>>>,
+    making: Option<WorkTask<Result<String, FetchFailure>>>,
     pub trouble: Option<Trouble>,
     /// Whether the player is asked before what they made is thrown away.
     pub discarding: bool,

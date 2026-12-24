@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::time::Instant;
 
 use bevy::math::Vec3;
 use engine::core::units::MeterSize;
@@ -485,18 +484,10 @@ fn the_ground_lists_what_paints_it_and_its_rows_only_pick_up_and_frame() {
     editor.views.area.ensure_view(&area());
     let tree = &mut editor.views.area.view_mut(&key).scene.tree;
     tree.set_open(["#ground".to_owned()], true);
-    let began = Instant::now();
-    let drawn = loop {
+    let drawn = support::come(&editor.work.clone(), "the ground measured", || {
         let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-        if drawn.seen("100 %").is_some() {
-            break drawn;
-        }
-        assert!(
-            began.elapsed().as_secs() < 30,
-            "the ground was measured: {drawn:?}"
-        );
-        std::thread::yield_now();
-    };
+        drawn.seen("100 %").is_some().then_some(drawn)
+    });
     let share = drawn.at("100 %");
     let row = egui::pos2(share.x - 100.0, share.y);
     let click = |pressed| egui::Event::PointerButton {
