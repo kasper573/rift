@@ -17,7 +17,7 @@ use engine::core::content::sync::{
     SyncedAssets, SyncedContent, is_content_of, sync,
 };
 use engine::core::content::version;
-use engine::core::content::{FileHash, FileHashes};
+use engine::core::content::{FileHash, FileHashes, LoadPurpose, load};
 use engine::core::os::FetchFailure;
 use engine::core::time::Backoff;
 use engine::core::units::Seconds;
@@ -306,6 +306,65 @@ fn another_build_is_refused_before_anything_downloads() {
     );
     assert!(server.requested_hashes().is_empty());
     assert!(store.hashes().is_empty());
+}
+
+/// A file of a game may state media of its own in place of what its type's default file names, and
+/// a game may hold no file of a type that has a default file: what a visit fetches loads whole all
+/// the same, as the very game the server runs.
+#[test]
+fn what_a_visit_fetches_loads_whole_when_only_a_default_file_names_some_media() {
+    let own_picture = game()
+        .asset("interface/cursors/attack.png", png(1, 1))
+        .asset("art/pickaxe.png", png(2, 2))
+        .edit_settings(|settings| {
+            settings["interface"]["cursors"]["attack"]["picture"] = json!("art/pickaxe.png");
+        });
+    let own_sound = game()
+        .pond()
+        .asset("water/calm.wav", wav())
+        .asset("water/lapping.wav", longer_slash())
+        .edit_default("liquid", |liquid| {
+            liquid["sounds"] = json!({ "still": "water/calm.wav" });
+        })
+        .edit("liquid", testkit::POND, |pond| {
+            pond["sounds"] = json!({ "still": "water/lapping.wav", "reach": 5.0 });
+        });
+    let no_effect = game()
+        .asset("shapes/ring.glb", glb_naming_image("glow.png"))
+        .asset("shapes/glow.png", png(4, 4))
+        .default_file(
+            "effect",
+            json!({ "lasts": 1.0, "layers": [{ "type": "model", "model": "shapes/ring.glb" }] }),
+        );
+    let mut refused: Vec<String> = Vec::new();
+    for (what, game) in [
+        ("a picture", own_picture),
+        ("a sound", own_sound),
+        ("a model and the picture it draws with", no_effect),
+    ] {
+        let registry = game.registry();
+        let server = FakeServer::new(served(game));
+        let synced = run(&server, &TestStore::default()).expect("the visit syncs");
+        let folder = Arc::new(synced.folder());
+
+        let loaded = load(
+            registry,
+            folder.clone(),
+            version::build(),
+            "the synced game did not load",
+            LoadPurpose::Play,
+        );
+
+        match loaded {
+            Ok(content) => assert!(
+                is_content_of(&synced.manifest, registry, &content, folder.as_ref())
+                    .expect("the folder reads"),
+                "{what}: a visitor holds the game the server runs"
+            ),
+            Err(report) => refused.push(format!("{what}: {report}")),
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
 /// The rows arrive ahead of the media, so a first visit already has the game's words to tell how

@@ -1397,7 +1397,9 @@ pub struct Loading {
     /// The content files the game's settings name, and whether the settings loaded whole.
     settings_names: Vec<FileKey>,
     settings_broken: bool,
-    /// Every media file outside the bundles that content names, sorted.
+    /// Every media file outside the bundles that a content file, a default file, the rules or the
+    /// settings name, sorted. A load refuses each of them it doesn't find, whether or not a thing
+    /// of the game takes it, so whoever is sent the game is sent them all.
     media: Vec<String>,
     /// The files the folder didn't vouch for, hashed by this load.
     hashed: Vec<(String, FileHash)>,
@@ -1631,8 +1633,8 @@ impl Loading {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8"))
     }
 
-    /// Every media file outside the bundles that content names, by its path from the game folder:
-    /// the only ones the game reads.
+    /// Every media file outside the bundles that the game's files name, its default files among
+    /// them, by its path from the game folder: the only ones the game reads.
     pub fn media(&self) -> &[String] {
         &self.media
     }
@@ -1863,7 +1865,7 @@ impl Loading {
             loader.finish(files, rows, &mut self.builder);
         }
         self.check_identities(registry, only, scope);
-        self.check_defaults(registry, only, scope);
+        media.extend(self.check_defaults(registry, only, scope));
         if only.is_none() {
             self.builder.built(RowsRead {
                 listing: self.listing.clone(),
@@ -1942,13 +1944,14 @@ impl Loading {
     }
 
     /// Every default file states what every thing of its type starts from, and nothing only a thing
-    /// can say.
+    /// can say. Gives every media file they name.
     fn check_defaults(
         &mut self,
         registry: &ContentRegistry,
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
-    ) {
+    ) -> BTreeSet<String> {
+        let mut media = BTreeSet::new();
         for table in registry.defaulted() {
             let file = default_file(table);
             let there = self.listing.defaults.contains(table);
@@ -1963,6 +1966,7 @@ impl Loading {
                 continue;
             };
             let read = check_default(laying, self.folder.as_ref(), scope);
+            media.extend(read.media);
             if let Some(index) = read.index {
                 self.indexes.insert(file, index);
             }
@@ -1970,6 +1974,7 @@ impl Loading {
                 self.error(error);
             }
         }
+        media
     }
 
     fn check_rows(&mut self, registry: &ContentRegistry) {
@@ -2893,6 +2898,7 @@ fn check_default(
     let mut read = LayerFile::read(root, &file, Heads::default());
     let mut errors = std::mem::take(&mut read.errors);
     let index = read.index.clone();
+    let mut media = Vec::new();
     if let Some(fields) = read.own.as_mut().and_then(serde_json::Value::as_object_mut) {
         for (key, _) in [(ID, laying.heads().id), (BASED_ON, laying.heads().based_on)]
             .into_iter()
@@ -2912,10 +2918,18 @@ fn check_default(
         let layers = Layers::of(laying, None, None, Arc::new(read));
         let (result, _) = with_content(scope.clone(), || laying.parse_own(&layers.value));
         errors.extend(result.err().map(|error| laid_error(&layers, &error)));
-        return DefaultRead { index, errors };
+        return DefaultRead {
+            index,
+            errors,
+            media,
+        };
     }
     if there && read.fields().is_none() {
-        return DefaultRead { index, errors };
+        return DefaultRead {
+            index,
+            errors,
+            media,
+        };
     }
     let fields = read.fields().cloned().unwrap_or_default();
     let faults = laying.lays().faults(&fields);
@@ -2943,8 +2957,13 @@ fn check_default(
         let parse = |value: &serde_json::Value| laying.parse_own(value);
         let incomplete = read_incomplete(&layers, &pieces, scope, &parse);
         errors.extend(incomplete.errors);
+        media = incomplete.media;
     }
-    DefaultRead { index, errors }
+    DefaultRead {
+        index,
+        errors,
+        media,
+    }
 }
 
 /// The lines of a default file's lists that lack what only a thing's own line can state, which one
@@ -2961,6 +2980,8 @@ fn default_lines(laying: &dyn Laying, fields: &serde_json::Value) -> Vec<Lack> {
 struct DefaultRead {
     index: Option<Arc<JsonIndex>>,
     errors: Vec<LoadError>,
+    /// Every media file it names, as far as it names files there are.
+    media: Vec<String>,
 }
 
 fn index_place(index: Option<&JsonIndex>, pointer: &str) -> ErrorPlace {
