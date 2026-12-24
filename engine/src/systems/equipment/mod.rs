@@ -243,28 +243,31 @@ pub fn body_slots(world: &World, actor: Entity) -> Vec<EquipmentSlot> {
 }
 
 /// Where items put on one after another are worn on `body`, each as equipping puts it: what it
-/// displaced is not put back on, and what is worn in a slot the body lacks is not put on.
+/// displaced is not put back on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PutOn {
     pub slots: BTreeMap<EquipmentPlace, ItemId>,
-    /// What a later item displaced, with the item that displaced it.
-    pub displaced: Vec<(ItemId, ItemId)>,
+    /// What a later item displaced, with the place among the items of the one that displaced it.
+    pub displaced: Vec<(ItemId, usize)>,
+    /// The places among the items of those worn in a slot the body lacks, which are not put on.
+    pub unfit: Vec<usize>,
 }
 
 pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
     let hand_slots = body.hands().len().max(1);
     let body_slots = &body.def().slots;
     let mut put = PutOn::default();
-    for &item in items {
+    for (index, &item) in items.iter().enumerate() {
         match item.get(content).wear(content) {
-            Some(Wear::Worn { slot, .. }) if body_slots.contains(slot) => {
+            Some(Wear::Worn { slot, .. }) if !body_slots.contains(slot) => put.unfit.push(index),
+            Some(Wear::Worn { slot, .. }) => {
                 if let Some(there) = put.slots.insert(EquipmentPlace::Slot(slot.clone()), item) {
-                    put.displaced.push((there, item));
+                    put.displaced.push((there, index));
                 }
             }
             Some(Wear::Tool { .. }) => {
                 if let Some(there) = put.slots.insert(EquipmentPlace::Tool, item) {
-                    put.displaced.push((there, item));
+                    put.displaced.push((there, index));
                 }
             }
             Some(Wear::Held { .. }) => {
@@ -281,9 +284,9 @@ pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
                         .map(|(hand, item)| (EquipmentPlace::Hand(hand), item)),
                 );
                 put.displaced
-                    .extend(placement.returned.into_iter().map(|there| (there, item)));
+                    .extend(placement.returned.into_iter().map(|there| (there, index)));
             }
-            Some(Wear::Worn { .. }) | None => {}
+            None => {}
         }
     }
     put

@@ -31,6 +31,7 @@ use crate::systems::actor::look::LookOptionOf;
 use crate::systems::actor::{ActorModel, BodyId, LookDef, appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_interface;
+use crate::systems::equipment;
 use crate::systems::interface::InterfaceEffect;
 use crate::systems::item::{ItemId, Wear};
 use crate::systems::messages::{self, messages};
@@ -457,7 +458,8 @@ fn check_look(content: &Content, def: &ClassDef, check: &mut RowCheck) {
 }
 
 /// Each of `items`, which `pointer` lists, is worn or held where no other is, and a worn one shows on
-/// `body`, so whoever has them on is seen in all of it.
+/// `body`, so whoever has them on is seen in all of it: `body` has every one of them on once they
+/// are put on in order. Of a body that isn't loaded nothing is known of its slots and hands.
 pub fn check_worn(
     content: &Content,
     pointer: &str,
@@ -465,41 +467,57 @@ pub fn check_worn(
     body: Option<BodyId>,
     check: &mut RowCheck,
 ) {
-    let body = body.filter(|&body| ActorModel::loaded(content, body).is_some());
-    let mut slots = Vec::new();
-    let (mut held, mut tools) = (0, 0);
+    let put = body.and_then(|body| {
+        let model = ActorModel::loaded(content, body)?;
+        Some((body, equipment::put_on(content, model, items)))
+    });
     for (index, &item) in items.iter().enumerate() {
         let at = format!("{pointer}/{index}");
         let path = item.path(content);
-        match item.get(content).wear(content) {
-            None => check.error(at, "not equipment", path, "an item worn or held"),
-            Some(Wear::Tool { .. }) => {
-                tools += 1;
-                if tools > 1 {
-                    check.error(at, "slot twice", path, "one tool");
-                }
-            }
-            Some(Wear::Held { .. }) => {
-                held += 1;
-                if held > 2 {
-                    check.error(at, "hands full", path, "at most two held items");
-                }
-            }
-            Some(Wear::Worn { slot, .. }) => {
-                if slots.contains(&slot) {
-                    check.error(
-                        at.clone(),
-                        "slot twice",
-                        path,
-                        format!("one item in {slot}"),
-                    );
-                }
-                slots.push(slot);
-                if body.is_some_and(|body| appearance::worn_pieces(content, item, body).is_empty())
-                {
-                    check.error(at, "no worn look", path, "an item with a look for the body");
-                }
+        let Some(wear) = item.get(content).wear(content) else {
+            check.error(at, "not equipment", path, "an item worn or held");
+            continue;
+        };
+        let displaces = match &put {
+            Some((_, put)) => put.displaced.iter().any(|&(_, by)| by == index),
+            None => (items[..index].iter())
+                .filter_map(|before| before.get(content).wear(content))
+                .any(|before| same_slot(&before, &wear)),
+        };
+        if displaces {
+            let (rule, expected) = match &wear {
+                Wear::Tool { .. } => ("slot twice", "one tool".to_owned()),
+                Wear::Worn { slot, .. } => ("slot twice", format!("one item in {slot}")),
+                Wear::Held { .. } => (
+                    "hands full",
+                    "held items the body has the hands for together".to_owned(),
+                ),
+            };
+            check.error(at.clone(), rule, path, expected);
+        }
+        let Some((body, put)) = &put else {
+            continue;
+        };
+        if let Wear::Worn { slot, .. } = &wear {
+            if appearance::worn_pieces(content, item, *body).is_empty() {
+                check.error(at, "no worn look", path, "an item with a look for the body");
+            } else if put.unfit.contains(&index) {
+                check.error(
+                    at,
+                    "no such slot",
+                    path,
+                    format!("an item for a slot of the body, which has no {slot}"),
+                );
             }
         }
+    }
+}
+
+/// Whether two items are worn in the one slot, or kept in the one for tools, whatever the body.
+fn same_slot(one: &Wear, other: &Wear) -> bool {
+    match (one, other) {
+        (Wear::Tool { .. }, Wear::Tool { .. }) => true,
+        (Wear::Worn { slot: one, .. }, Wear::Worn { slot: other, .. }) => one == other,
+        _ => false,
     }
 }
