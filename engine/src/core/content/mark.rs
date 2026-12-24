@@ -64,6 +64,9 @@ pub enum SchemaMark {
     Joint,
     /// Words said as a line, which may stand between tags and name values.
     Line,
+    /// What a thing that lacks the field is said to need, where the field's name isn't the name of
+    /// something: *a thickness* for how *thick* it is.
+    Lacked,
     /// How an object is laid over the one below it, as [`super::How`] words it.
     Lays,
     /// A field a file may say otherwise than what it is laid over and never take away, as whatever
@@ -173,6 +176,7 @@ impl SchemaMark {
             SchemaMark::Above
                 | SchemaMark::Blank
                 | SchemaMark::Called
+                | SchemaMark::Lacked
                 | SchemaMark::Least
                 | SchemaMark::Part
                 | SchemaMark::Ready

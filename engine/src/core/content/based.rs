@@ -112,6 +112,8 @@ pub(super) struct Field {
     /// Whether it only says how what the thing is based on is taken.
     pub(super) of_base: bool,
     pub holds: Holds,
+    /// What a thing that lacks it is said to need, where its name doesn't say.
+    pub lacked: Option<String>,
 }
 
 /// What a field holds, as far as leaving it empty and naming it in words ask.
@@ -325,6 +327,7 @@ impl Lays {
             .iter()
             .find_map(|schema| SchemaMark::Lays.text_on(schema.as_value()))
             .and_then(|word| word.parse::<How>().ok());
+        let lacked = seen.lacked();
         let object = seen.schema.get("properties").is_some() || map_values(seen.schema).is_some();
         if how.is_none() && object {
             let named = seen.name.unwrap_or_else(|| "an unnamed object".to_owned());
@@ -354,6 +357,7 @@ impl Lays {
                 .find_map(|schema| SchemaMark::DefaultFor.on(schema.as_value()))
                 .and_then(|mark| serde_json::from_value(mark.clone()).ok()),
             holds: Holds::of(seen.schema),
+            lacked,
         }
     }
 }
@@ -381,6 +385,14 @@ impl<'s> Seen<'s> {
         }
         seen.nullable |= is_type(seen.schema, "null");
         seen
+    }
+
+    /// What the field is marked as being said to need.
+    pub fn lacked(&self) -> Option<String> {
+        self.marks
+            .iter()
+            .find_map(|schema| SchemaMark::Lacked.text_on(schema.as_value()))
+            .map(str::to_owned)
     }
 
     fn within(&mut self, root: &'s Schema) -> Option<&'s Schema> {

@@ -38,6 +38,7 @@ pub struct Thing {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a place"))]
     pub at: Pos<Meters>,
     /// How far it is turned.
     #[schemars(extend("default" = 0.0))]

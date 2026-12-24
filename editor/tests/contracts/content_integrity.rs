@@ -1,3 +1,4 @@
+use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::moves::{self, PathMove};
 use editor::project::{ContentEdit, FileBytes, ProjectFiles};
@@ -48,7 +49,7 @@ fn camp() -> Game {
         .prop("plank", box_footprint(1.0, 1.0))
         .prop_of(
             "hatch",
-            testkit::glb(&[]),
+            testkit::box_glb(Vec3::new(1.0, 2.0, 0.1), "wood", [0.5, 0.5, 0.5, 1.0]),
             json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
         .item("cap", json!({ "category": "material" }))

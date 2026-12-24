@@ -31,6 +31,8 @@ pub(super) struct Lack {
     /// Whether only the thing itself can state it.
     pub essential: bool,
     holds: Holds,
+    /// What it is said to need, where the field's name doesn't say.
+    lacked: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +83,9 @@ impl Lack {
     }
 
     fn wanted(&self, field: &str) -> String {
+        if let Some(lacked) = &self.lacked {
+            return lacked.clone();
+        }
         match self.holds {
             Holds::One => format!("{} {field}", article(field)),
             Holds::List | Holds::Map => field.to_owned(),
@@ -121,6 +126,7 @@ impl Lays {
                 kind: LackKind::Needed,
                 within: within.map(str::to_owned),
                 holds: self.field(name).map_or(Holds::One, |field| field.holds),
+                lacked: self.field(name).and_then(|field| field.lacked.clone()),
                 line: None,
                 essential: true,
             });
@@ -158,6 +164,7 @@ impl Lays {
                 line: None,
                 essential: field.essential,
                 holds: field.holds,
+                lacked: field.lacked.clone(),
             });
         }
     }
@@ -331,6 +338,8 @@ impl<'s> LineTypes<'s> {
                     holds: property(name).map_or(Holds::One, |property| {
                         Holds::of(Seen::of(property, self.root).schema)
                     }),
+                    lacked: property(name)
+                        .and_then(|property| Seen::of(property, self.root).lacked()),
                 });
             }
         }

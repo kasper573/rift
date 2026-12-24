@@ -95,9 +95,11 @@ pub struct Ridden {
     /// What the rider plays over and over while they sit.
     #[schemars(title = "Rider plays")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a clip for its rider"))]
     pub rides: PlayName,
     /// Over ground, through the air, or on liquid.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a way to travel"))]
     pub travels: Travels,
     /// How far from it a rider may step off.
     #[schemars(title = "Steps off within")]

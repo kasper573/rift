@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use engine::core::content::gltf::placeholder_body;
 use engine::core::content::{Content, ErrorPlace, LoadReport, RULES_FILE, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
@@ -10,7 +10,7 @@ use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use serde_json::{Value, json};
 use testkit::{
-    BoxedNode, Game, Map, ROCK, TURF, body_clips, glb_of, named_boxes_glb, path, png, rig,
+    BoxedNode, Game, Map, ROCK, TURF, body_clips, glb_of, named_boxes_glb, path, png, rig, roof_glb,
 };
 
 use crate::support::game;
@@ -340,8 +340,8 @@ fn grey(width: u32, height: u32, depth: png::BitDepth) -> Vec<u8> {
     bytes
 }
 
-/// A model is refused at its row when it draws over the style's budget, or lacks a node its prop
-/// names: a door's leaf.
+/// A model is refused at its row when it draws over the style's budget, lacks a node its prop
+/// names, a door's leaf, or lies flat where a wall is to be cut to it.
 #[test]
 fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_its_row() {
     let rock = format!("{}.glb", path("prop", "rock"));
@@ -364,6 +364,11 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
                 "opening": { "leaf": "slab" },
             }),
         )
+        .prop_of(
+            "hatch",
+            roof_glb(Vec2::ONE, 0.1, "wood", [1.0; 4]),
+            json!({ "footprint": [], "opening": {} }),
+        )
         .try_load()
         .err()
         .expect("refused");
@@ -376,6 +381,10 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
     assert_eq!(
         refused,
         [
+            (
+                "an opening that cuts nothing",
+                format!("{}.json", path("prop", "hatch")),
+            ),
             ("no such node", format!("{}.json", path("prop", "door"))),
             ("out of range", "hero.body.json".to_owned()),
             ("out of range", format!("{}.json", path("prop", "rock"))),

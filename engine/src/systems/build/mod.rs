@@ -105,11 +105,13 @@ pub struct WallDef {
     /// What it is made of: a material the engine builds its faces in, or a prop stood over and
     /// over.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("something to be made of"))]
     pub made_of: MadeOf,
     /// How high it stands, and how high it blocks where it is made of a prop.
     pub height: Meters,
     /// How thick it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a thickness"))]
     pub thick: Meters,
     /// Whom and what it stops.
     pub stops: WallStops,
@@ -193,6 +195,7 @@ pub struct WallCap {
     pub thick: Meters,
     /// How far it stands out from the wall's faces.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a depth"))]
     pub proud: Meters,
 }
 
@@ -211,6 +214,7 @@ pub struct WallFrame {
     pub proud: Meters,
     /// How far apart two upright posts stand at the most.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a distance between posts"))]
     #[schemars(transform = SchemaMark::Start.with(2.0))]
     pub posts: Meters,
     /// Whether a beam runs along the wall's foot and head.
@@ -343,10 +347,12 @@ pub struct Posts {
     pub material: MaterialId,
     /// How thick each post is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a thickness"))]
     #[schemars(transform = SchemaMark::Start.with(0.2))]
     pub thick: Meters,
     /// How far apart two posts stand at the most.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a distance between posts"))]
     #[schemars(transform = SchemaMark::Start.with(3.0))]
     pub apart: Meters,
 }
@@ -472,6 +478,7 @@ pub struct StepsOf {
     /// What they are made of: a material the engine builds steps in, or a prop stood one length
     /// over the other.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("something to be made of"))]
     pub made_of: MadeOf,
     /// How high each step is, of steps made of a material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -718,10 +725,12 @@ pub enum RoofShape {
 pub struct RoofFlare {
     /// How much of the foot of each slope lies flatter, measured level.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a width"))]
     #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub over: Meters,
     /// How much flatter than the roof the slope is at its very edge.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("an angle"))]
     #[schemars(transform = SchemaMark::Start.with(20.0))]
     pub flatter: Degrees,
 }

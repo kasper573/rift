@@ -60,6 +60,7 @@ pub struct Overlook {
     pub target_height: Meters,
     /// The camera's field of view, top to bottom.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a field of view"))]
     pub fov: Degrees,
     /// Where an account's characters wait: as many as an account may hold. A saved character
     /// holds the number of its slot, so their order is kept.

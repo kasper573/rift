@@ -399,6 +399,7 @@ pub type SkillId = ContentId<SkillDef>;
 pub struct CastTime {
     /// How long the cast takes.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a time"))]
     #[schemars(transform = SchemaMark::Above.with(0))]
     #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub seconds: Seconds,

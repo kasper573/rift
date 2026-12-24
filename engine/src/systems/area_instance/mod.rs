@@ -236,6 +236,7 @@ pub fn register(app: &mut App) {
 pub struct AreaInstanceRules {
     /// How many players an instance opens with.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a number of players"))]
     pub players: PlayerCount,
     /// What starting an instance takes: each item once, with how many of it, inserted at the
     /// entrance by the player who starts it and taken from their bag only as the instance opens.
@@ -251,9 +252,11 @@ pub struct AreaInstanceRules {
     pub goals: Vec<AreaInstanceGoal>,
     /// How long one with nobody inside waits before it is gone.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a time it waits empty"))]
     pub empties_after: Seconds,
     /// How long one stays open once it is cleared.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a time it stays open once cleared"))]
     pub closes_after: Seconds,
     /// How long one may live uncleared. Without it, for as long as someone comes back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,14 +285,17 @@ pub struct EntranceWords {
     /// What it says while nothing is inserted, as an ICU message that takes no argument. It may
     /// hint at the price.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("words for when nothing is inserted"))]
     pub empty: Phrase,
     /// What it says while what is inserted is not the price, as an ICU message: `{items}` is what
     /// is inserted.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("words for a wrong price"))]
     pub wrong: Phrase,
     /// What it says once the price is inserted, and starting is open, as an ICU message that takes
     /// no argument.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("words for the right price"))]
     pub right: Phrase,
 }
 

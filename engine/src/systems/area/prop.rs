@@ -284,7 +284,8 @@ pub struct PropOpening {
 pub struct OpeningCut {
     /// The axis of the model one passes along to go through it.
     pub through: CarveAxis,
-    /// Its model's outline seen along that axis, across and up the model.
+    /// Its model's outline seen along that axis, across and up the model: three corners or more in
+    /// every prop that loads.
     pub outline: Vec<DVec2>,
     /// How far its model runs along that axis, either way.
     pub deep: f64,
@@ -506,6 +507,15 @@ impl Bundle for PropDef {
                     )
                     .gap(),
                 );
+            } else if self.opening.is_some() {
+                let mut cx = RowCheck::default();
+                cx.error(
+                    "/opening",
+                    CUTS_NOTHING,
+                    "no model to cut a wall to",
+                    "a prop with a model",
+                );
+                parts.config_errors(cx);
             }
             return;
         };
@@ -522,6 +532,16 @@ impl Bundle for PropDef {
                 None => triangles.clone(),
             };
             opening.cut = opening.cut_by(info.bounds, &triangles, &leaf);
+            if opening.cut.outline.is_empty() {
+                let mut cx = RowCheck::default();
+                cx.error(
+                    "/opening",
+                    CUTS_NOTHING,
+                    "a model with no width or no height, seen the way one goes through it",
+                    "a model that stands up and is wide that way, or another way through",
+                );
+                parts.config_errors(cx);
+            }
         }
         let Some(info) = info else {
             return;
@@ -1293,6 +1313,9 @@ pub fn check_pictured(loading: &mut Loading) {
         loading.row_errors(id, check);
     }
 }
+
+/// The rule an opening breaks whose model leaves no hole in the wall that takes it.
+const CUTS_NOTHING: &str = "an opening that cuts nothing";
 
 fn check_mesh(info: &GltfInfo, weight: Option<FileSize>, cx: &mut RowCheck) {
     if let Some(weight) = weight

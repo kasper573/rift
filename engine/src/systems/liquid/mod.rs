@@ -202,6 +202,7 @@ pub struct Freezes {
     pub below: Celsius,
     /// The liquid it lies as when frozen.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Lacked.with("a liquid to freeze into"))]
     pub into: LiquidId,
 }
 

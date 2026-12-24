@@ -857,6 +857,9 @@ fn called_on_page(project: &Project, thing: &str, key: &str) -> Option<String> {
     if field.is_null() {
         return None;
     }
+    if let Some(lacked) = SchemaMark::Lacked.text_on(field) {
+        return Some(lacked.to_owned());
+    }
     let title = schema::label(key, field).to_lowercase();
     let several = matches!(
         schema::kind(root, schema::non_null(root, field)),

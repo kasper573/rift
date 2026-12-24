@@ -889,10 +889,11 @@ fn town() -> Game {
         .npc("wolf", 20.0, json!({}))
         .shader_on("stone", engine::systems::area::stages::PROP)
         .prop("barrel", box_footprint(1.0, 1.0))
-        .prop("door", json!([]))
-        .edit("prop", "door", |door| {
-            door["opening"] = json!({ "passes": "shut" })
-        })
+        .prop_of(
+            "door",
+            testkit::box_glb(Vec3::new(1.0, 2.0, 0.1), "wood", [0.5, 0.5, 0.5, 1.0]),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
+        )
         .row("material", "stone", stone)
         .row(
             "wall",

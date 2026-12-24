@@ -80,10 +80,7 @@ fn street() -> Game {
         .shader_on("stone", engine::systems::area::stages::PROP)
         .prop("plank", testkit::box_footprint(1.0, 0.2))
         .edit("prop", "plank", |plank| plank["lasts"] = json!(30.0))
-        .prop("door", json!([]))
-        .edit("prop", "door", |door| {
-            door["opening"] = json!({ "passes": "shut" })
-        })
+        .prop_of("door", leaf(2.0), opening("shut"))
         .row("material", "stone", stone.clone())
         .row("material", "brick", stone);
     for (name, height) in [("plain", 3.0), ("rough", 2.5)] {
@@ -414,12 +411,20 @@ fn street_with_openings() -> Game {
             "fence",
             json!({ "thick": 0.3, "made_of": path("prop", "plank") }),
         );
-    for (name, passes) in [("arch", "open"), ("pane", "sight")] {
-        game = game.prop(name, json!([])).edit("prop", name, |prop| {
-            prop["opening"] = json!({ "passes": passes })
-        });
+    for (name, tall, passes) in [("arch", 2.0, "open"), ("pane", 1.0, "sight")] {
+        game = game.prop_of(name, leaf(tall), opening(passes));
     }
     game
+}
+
+/// The model of what is set in a wall, `tall` metres high.
+fn leaf(tall: f32) -> Vec<u8> {
+    testkit::box_glb(Vec3::new(1.0, tall, 0.1), "wood", [0.5, 0.5, 0.5, 1.0])
+}
+
+/// A prop set in a wall that lets through what `passes`.
+fn opening(passes: &str) -> Value {
+    json!({ "footprint": [], "opening": { "passes": passes } })
 }
 
 /// Why the open list doesn't take what lies at `path`.
@@ -758,21 +763,8 @@ fn a_new_building_is_a_whole_house() {
 #[test]
 fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_why() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut game = street_with_openings();
-    for (name, tall, passes) in [
-        ("arch", 2.0, "open"),
-        ("door", 2.0, "shut"),
-        ("pane", 1.0, "sight"),
-    ] {
-        let model = testkit::box_glb(Vec3::new(1.0, tall, 0.1), "wood", [0.5, 0.5, 0.5, 1.0]);
-        game = game.prop_of(
-            name,
-            model,
-            json!({ "footprint": [], "opening": { "passes": passes } }),
-        );
-    }
     let blessed = json!({ "name": "Blessed", "icon": "icons/halo.png", "kind": "buff" });
-    let game = game
+    let game = street_with_openings()
         .asset("icons/halo.png", testkit::png(8, 8))
         .status("blessed", blessed);
     let mut editor = support::open(game, &scratch);
@@ -809,13 +801,19 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
     }
 
     let guard = rows::new_file(&mut editor, "npc", "Guard", None).expect("made");
+    let wall = rows::new_file(&mut editor, "wall", "Trial", None).expect("made");
     let haste = path("status_effect", "haste");
     let mut edit = ContentEdit::new("New haste");
     let fields = json!({ "name": "Haste", "icon": "icons/halo.png", "kind": "buff" });
     edit.write(fields_file(&haste), fields.to_string().into_bytes().into());
     assert!(editor.apply(edit));
     for (table, thing, said) in [
-        ("npc", &guard, "Needs a"),
+        ("npc", &guard, "Needs a look."),
+        (
+            "wall",
+            &wall,
+            "Needs something to be made of and a thickness.",
+        ),
         ("status_effect", &haste, "Still reading it"),
     ] {
         let drawn = beside(&mut editor, table, thing);
