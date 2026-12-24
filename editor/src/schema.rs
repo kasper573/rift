@@ -229,6 +229,15 @@ pub fn non_null<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
     }
 }
 
+/// Whether the field `schema` describes may hold nothing at all.
+pub fn takes_null(root: &Value, schema: &Value) -> bool {
+    let schema = resolve(root, schema);
+    let alternatives = schema.get("anyOf").or_else(|| schema.get("oneOf"));
+    type_names(schema).contains(&"null")
+        || (alternatives.and_then(Value::as_array).into_iter().flatten())
+            .any(|alternative| type_names(resolve(root, alternative)) == ["null"])
+}
+
 /// The table and the few words a value is one of, where it is a thing of the table or a word: each
 /// word with what it is called.
 pub(crate) fn row_or_word<'a>(

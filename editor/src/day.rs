@@ -271,7 +271,7 @@ pub(crate) fn uses(project: &Project) -> Vec<TimeUse> {
                 uses.extend(named_in(&reader, &file, "", &shape.shape, &json));
             }
             let area = (table == AreaDef::TABLE)
-                .then(|| project.read::<AreaDef>(&path).ok())
+                .then(|| project.read_so_far::<AreaDef>(&path))
                 .flatten();
             let group = (table == GroupDef::TABLE)
                 .then(|| project.read::<GroupDef>(&path).ok())

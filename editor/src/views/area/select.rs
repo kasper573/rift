@@ -86,6 +86,13 @@ pub(super) fn select_input(
     }
     if response.clicked() {
         let table = table_of(&frame.bundle).unwrap_or_default();
+        let named = (frame.pointer).and_then(|at| handles::named_at(editor, view_key, at));
+        if let Some(node) = named {
+            let parts = toggled(editor, table, &frame.bundle, node, modifiers);
+            editor.selection = RowSelection::parts(table, &frame.bundle, parts);
+            editor.views.area.view_mut(view_key).picked_point = None;
+            return;
+        }
         if let Some(pin) = pins::pin_at(editor, frame, frame.pointer.unwrap_or_default()) {
             nodes::select(editor, &frame.bundle, Vec::new());
             let view = editor.views.area.view_mut(view_key);
@@ -242,6 +249,18 @@ pub(super) fn go_inside(
 
 fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, press: StagePress) {
     let StagePress { at, ground, hit } = press;
+    if handles::named_at(editor, view_key, at).is_some() {
+        editor.selection = std::mem::take(&mut editor.selection).with_piece(None);
+        set_drag(
+            editor,
+            view_key,
+            AreaDrag::Move {
+                from: ground,
+                moved: false,
+            },
+        );
+        return;
+    }
     if let Some(pin) = pins::pin_at(editor, frame, at) {
         set_drag(
             editor,

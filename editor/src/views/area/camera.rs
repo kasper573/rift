@@ -477,6 +477,18 @@ impl AreaCanvas {
         })
     }
 
+    /// Where the surface of liquid `depth` deep lies under the pointer that points through it at
+    /// `bed`, the ground under it.
+    pub(super) fn on_liquid(&self, bed: Pos<Meters>, depth: Meters) -> Pos<Meters> {
+        let heights = &self.area.heights;
+        let (eye, over) = self.camera.eye(heights);
+        let above = heights.height_at(eye).0 + over.0 - heights.height_at(bed).0;
+        if above <= depth.0 {
+            return bed;
+        }
+        bed + (eye - bed) * (depth.0 / above)
+    }
+
     /// Screen pixels a metre of ground takes at the camera's target.
     pub fn scale(&self) -> f32 {
         (1.0 / self.camera.metres_per_pixel(self.screen.height())) as f32

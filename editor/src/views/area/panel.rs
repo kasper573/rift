@@ -11,7 +11,9 @@ use ui::glyph::Mark;
 use super::kinds::Armed;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::scene_tree::{self, SceneAction, SceneKept, SceneSource};
-use super::{AreaSnapshot, TakesKeys, catalogue, nodes, placement, select, shown_hours};
+use super::{
+    AreaSnapshot, AreaViewState, TakesKeys, catalogue, nodes, placement, select, shown_hours,
+};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -386,13 +388,35 @@ pub(super) fn act(
         SceneAction::ShowEverything => scene_tree::show_everything(editor, &snapshot.bundle),
         SceneAction::PickUp(path) => catalogue::arm(editor, view_key, Armed::File(path)),
         SceneAction::FrameGround(path) => {
-            let view = editor.views.area.view_mut(view_key);
-            let shares = view.scene.kept.shares.last();
-            if let Some(share) = shares.iter().find(|share| share.path == path) {
-                view.camera.frame(share.most);
-            }
+            frame_ground(editor.views.area.view_mut(view_key), &path);
         }
     }
+}
+
+/// Shows where most of the terrain or the liquid of the file `path` lies: whether the ground has
+/// any.
+fn frame_ground(view: &mut AreaViewState, path: &str) -> bool {
+    let shares = view.scene.kept.shares.last();
+    let Some(most) = (shares.iter())
+        .find(|share| share.path == path)
+        .map(|share| share.most)
+    else {
+        return false;
+    };
+    view.camera.frame(most);
+    true
+}
+
+/// Shows the ground whose row alone is picked in the scene's list: whether one is.
+pub(super) fn frame_picked_ground(view: &mut AreaViewState) -> bool {
+    let picked = match view.scene.tree.selected() {
+        [one] => match RowId::of(one) {
+            RowId::Patch(path) => path.to_owned(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    frame_ground(view, &picked)
 }
 
 /// Opens the row `id`: a building is gone inside of, on the storey of a storey row, a terrain or

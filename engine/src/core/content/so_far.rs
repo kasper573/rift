@@ -82,32 +82,48 @@ impl<Row: ContentFile> ReadSoFar<Row> {
     /// [`FolderReader::write`] gives them: what was left out stands in them where it stood, but
     /// for what lay in a part that `row` no longer has.
     pub fn write(&self, row: &Row) -> io::Result<WrittenFiles> {
-        let before = self.own_of(&self.without.write(&self.path, &*self.row)?);
-        let mut written = self.without.write(&self.path, row)?;
-        let mut own = self.own_of(&written);
-        let put_back = PutBack {
-            left_out: &self.left_out,
-        };
-        put_back.fill(&self.stated, &before, &mut own, "");
         let file = fields_file(&self.path);
-        let base = self.folder.scope().header_at(&self.path);
-        let base = base.and_then(|header| header.based_on);
-        written.files.remove(&file);
+        let before = self.without.write(&self.path, &*self.row)?;
+        let mut written = self.without.write(&self.path, row)?;
+        let after = written.files.remove(&file);
         written.removed.retain(|removed| *removed != file);
-        match self.folder.fields_file(&self.path, base, own) {
-            Some(FieldsFile::Holds(bytes)) => {
+        match self.put_back(before.files.get(&file).map(Vec::as_slice), after.as_deref())? {
+            FieldsFile::Holds(bytes) => {
                 written.files.insert(file, bytes);
             }
-            Some(FieldsFile::Gone) => written.removed.push(file),
-            None => return Err(io::Error::other(format!("{file} was not written"))),
+            FieldsFile::Gone => written.removed.push(file),
         }
         Ok(written)
     }
 
-    /// The type's own fields as `written` holds them.
-    fn own_of(&self, written: &WrittenFiles) -> Value {
+    /// The file of the thing's fields once it is `row`, as [`FolderReader::write_fields`] gives
+    /// it, with what was left out as [`Self::write`] has it.
+    pub fn write_fields(&self, row: &Row) -> io::Result<(String, Vec<u8>)> {
+        let (file, before) = self.without.write_fields(&self.path, &*self.row)?;
+        let (_, after) = self.without.write_fields(&self.path, row)?;
+        match self.put_back(Some(&before), Some(&after))? {
+            FieldsFile::Holds(bytes) => Ok((file, bytes)),
+            FieldsFile::Gone => Err(io::Error::other(format!("{file} was not written"))),
+        }
+    }
+
+    /// The file of the thing's fields that `after` makes of what it was `before`, with what was
+    /// left out put back.
+    fn put_back(&self, before: Option<&[u8]>, after: Option<&[u8]>) -> io::Result<FieldsFile> {
+        let mut own = self.own_of(after);
+        let put_back = PutBack {
+            left_out: &self.left_out,
+        };
+        put_back.fill(&self.stated, &self.own_of(before), &mut own, "");
+        let base = self.folder.scope().header_at(&self.path);
+        let base = base.and_then(|header| header.based_on);
+        (self.folder.fields_file(&self.path, base, own))
+            .ok_or_else(|| io::Error::other(format!("{} was not written", fields_file(&self.path))))
+    }
+
+    /// The type's own fields as `bytes`, the file of them, holds them.
+    fn own_of(&self, bytes: Option<&[u8]>) -> Value {
         let file = fields_file(&self.path);
-        let bytes = written.files.get(&file);
         let text = bytes.map_or_default(|bytes| String::from_utf8_lossy(bytes).into_owned());
         let fields = if text.is_empty() {
             Value::Object(Default::default())

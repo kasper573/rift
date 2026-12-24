@@ -79,7 +79,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 
 /// The area at `bundle` as its files read now.
 pub(super) fn read(editor: &Editor, bundle: &str) -> Option<Arc<AreaDef>> {
-    editor.read::<AreaDef>(bundle).and_then(Result::ok)
+    editor.read_so_far::<AreaDef>(bundle)
 }
 
 /// Writes the fields of the area at `bundle` as `change` leaves them, as a step labelled `label`.

@@ -536,7 +536,9 @@ pub(super) fn basic_attack(ui: &mut Ui, cx: &mut FormCx, path: &str) -> Option<L
         // The only skill that can be it stays it: something has to be attacked with.
         let stays = on && others.is_empty();
         let ticked = ui
-            .add_enabled_ui(can_be && !stays, |ui| controls::tick(ui, &mut on))
+            .add_enabled_ui(can_be && !stays, |ui| {
+                controls::tick(ui, "Basic attack", &mut on)
+            })
             .inner;
         if ticked.changed() {
             let to = match (

@@ -35,6 +35,9 @@ pub struct FloodGhost {
     /// The revision of the files the flood shown was begun on: one begun on an earlier one is
     /// begun again, on the ground as it stands now.
     pub flood_on: Option<u64>,
+    /// Where the pointer last took liquid away: nothing is shown filled again under it until it
+    /// moves on, or what was just dried would look as wet as before.
+    pub dried: Option<Pos<Meters>>,
     /// The hollow round where a body would be laid.
     hollow: Option<HollowSought>,
     /// Where the pointer was a frame ago: a hollow is looked for once it rests.
@@ -100,10 +103,10 @@ impl FloodGhost {
         }
     }
 
-    /// Lets go of the flood: whether there was one.
-    pub fn cancel(&mut self) -> bool {
+    /// Lets go of the flood.
+    pub fn cancel(&mut self) {
         self.flood_on = None;
-        self.flood.take().is_some()
+        self.flood = None;
     }
 }
 

@@ -785,7 +785,7 @@ fn memory_box(
     match (kind, value) {
         (ValueType::Boolean, value) => {
             let mut on = value.truthy();
-            let ticked = controls::tick(ui, &mut on).changed();
+            let ticked = controls::tick(ui, key, &mut on).changed();
             ticked.then_some(ScriptValue::Bool(on))
         }
         (ValueType::Text, value) => {

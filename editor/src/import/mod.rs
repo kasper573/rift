@@ -627,7 +627,7 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 let file = &mut dialog.files[index];
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(file.refused.is_none(), |ui| {
-                        controls::tick(ui, &mut file.take);
+                        controls::tick(ui, &file.path, &mut file.take);
                     });
                     let shown = file
                         .path

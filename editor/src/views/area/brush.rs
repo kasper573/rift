@@ -1168,6 +1168,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         view.committing = Some(stroke);
     }
     let target = bundle.clone();
+    let unfinished = project.unfinished::<AreaDef>(&target);
     editor.run_busy(
         label.clone(),
         move |_| -> std::io::Result<_> {
@@ -1176,7 +1177,10 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
             let fields = (area.terrains != before.terrains
                 || area.liquids != before.liquids
                 || area.relief != before.relief)
-                .then(|| reader.write_fields(&target, &area))
+                .then(|| match &unfinished {
+                    Some(read) => read.write_fields(&area),
+                    None => reader.write_fields(&target, &area),
+                })
                 .transpose()?;
             Ok((area, written, fields))
         },

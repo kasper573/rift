@@ -941,11 +941,11 @@ impl Editor {
         path: &str,
         area: Arc<AreaDef>,
     ) -> bool {
-        let Some(reader) = self.reader() else {
+        let Some(project) = &self.project else {
             return false;
         };
         let mut edit = ContentEdit::new(label);
-        if let Err(reason) = edit.write_area_fields(&reader, path, area) {
+        if let Err(reason) = edit.write_area_fields(project, path, area) {
             self.warn(format!("{label}: {reason}"));
             return false;
         }

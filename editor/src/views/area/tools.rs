@@ -183,9 +183,19 @@ pub(super) fn flood_ghost(
         ghost.flood = None;
     }
     let Some(at) = frame.pointer_ground else {
+        ghost.cancel();
         return;
     };
-    let at = crate::views::snap(at, ui.input(|i| EditorKey::Unsnapped.held(i)));
+    let held = ui.input(draw::Held::of);
+    let at = crate::views::snap(at, held.unsnapped);
+    if held.take_away {
+        ghost.dried = Some(at);
+    }
+    if ghost.dried == Some(at) {
+        ghost.cancel();
+        return;
+    }
+    ghost.dried = None;
     let Some(hollow) = ghost.hollow(&work, frame.made, &frame.area().heights, at) else {
         ui.ctx().request_repaint();
         return;
@@ -701,7 +711,12 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         && !super::copy_card::leave_picked_out(editor, view_key, frame)
         && !super::handles::remove_piece(editor, frame)
     {
-        delete_selection(editor, frame);
+        match super::area_select::open_slot_of(editor, &frame.bundle) {
+            Some(slot) if editor.selection.parts.is_empty() => {
+                super::area_select::remove_slot(editor, &frame.bundle, slot);
+            }
+            _ => delete_selection(editor, frame),
+        }
     }
     if pressed(EditorKey::NextHandle) {
         super::handles::step(editor, view_key, frame, !input.modifiers.shift);
@@ -895,6 +910,11 @@ fn storey(editor: &mut Editor, view_key: &str, frame: &AreaFrame, up: bool) {
 /// Brings the selection into frame, or the whole area when nothing is selected.
 pub(super) fn frame_selection(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let selected = selected_nodes(editor, frame);
+    if selected.is_empty()
+        && super::panel::frame_picked_ground(editor.views.area.view_mut(view_key))
+    {
+        return;
+    }
     let bounds = selected
         .iter()
         .filter_map(|node| frame.module_bounds(node))

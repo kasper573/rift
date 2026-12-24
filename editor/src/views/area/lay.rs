@@ -443,8 +443,9 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
         GroupCard::Of { area, name } => {
             let def = cx
                 .reader
-                .read::<AreaDef>(area)
-                .map_err(|_| Refused::because("The area this group lies in doesn't load"))?;
+                .read_so_far::<AreaDef>(area)
+                .ok_or_else(|| Refused::because("The area this group lies in doesn't load"))?
+                .row;
             let group = named_group(&def.scene, name)
                 .ok_or_else(|| Refused::because(format!("{name} is gone from its area")))?;
             (group.children().to_vec(), Some(name.clone()))
@@ -689,7 +690,7 @@ pub fn body_level(hollow: &Hollow, over: f64) -> Meters {
 
 /// A liquid: a click fills the hollow under the pointer up to the card's level, a drag lays a
 /// river. With Ctrl a click empties the liquid under the pointer with all it is joined to, and a
-/// drag dries a strip as wide as a river.
+/// drag dries a strip as wide as a river with its banks.
 fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     let name = cx.name(kind);
@@ -713,14 +714,17 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
                 None => Err(Refused::because("No liquid lies here to take away")),
             };
         }
-        let strip = enclose::swept(&gesture.points, width / 2.0);
+        let strip = enclose::swept(&gesture.points, width / 2.0 + RIVER_BANK.0);
         if strip.len() < 3 {
             return Err(Refused::because("Drag farther to dry a strip"));
         }
         return pour(
             Pour::Dry,
             strip,
-            format!("dries a strip {} m wide", crate::forms::metres(width)),
+            format!(
+                "dries a strip {} m wide and its banks",
+                crate::forms::metres(width)
+            ),
         );
     }
     if gesture.is_click() {
@@ -755,7 +759,7 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
     let bed = RiverBed {
         width: Meters(width),
         depth: Meters(deep),
-        bank: Meters(2.0),
+        bank: RIVER_BANK,
         deepest: Meters(deep.max(4.0)),
     };
     pour(
@@ -768,6 +772,10 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
         ),
     )
 }
+
+/// How far the banks of a river reach out from its bed on each side: its liquid stands over them
+/// too, so what dries a river reaches as far.
+const RIVER_BANK: Meters = Meters(2.0);
 
 /// How far apart the points of a drawn river or way are kept, in metres.
 const PATH_STEP: f64 = 4.0;

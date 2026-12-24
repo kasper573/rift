@@ -30,8 +30,7 @@ fn files(editor: &mut Editor, scratch: &tempfile::TempDir) -> BTreeMap<PathBuf, 
 fn read(editor: &mut Editor) -> std::sync::Arc<AreaDef> {
     support::settled(editor);
     editor
-        .read::<AreaDef>(&area())
-        .and_then(Result::ok)
+        .read_so_far::<AreaDef>(&area())
         .expect("the area reads")
 }
 
@@ -285,6 +284,127 @@ fn start_as_shapes_untouched_ground_in_one_undo_and_is_refused_once_touched() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open_with_things(&scratch);
     assert!(area_start::start_as(&mut editor, &area(), StartAs::Hills).is_err());
+}
+
+/// A private copy is in the area's file from the moment it is added, what it still lacks named
+/// among what stops the game, and the rest of the area is worked on all the while.
+#[test]
+fn a_private_copy_is_written_as_it_is_added_and_names_what_it_lacks() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let before = files(&mut editor, &scratch);
+    let lacks = |editor: &mut Editor| -> Vec<String> {
+        let gaps = support::settled(editor).gaps.iter();
+        gaps.map(|gap| gap.at.pointer().to_owned())
+            .filter(|at| at.starts_with("/private"))
+            .collect()
+    };
+    let has = |editor: &mut Editor| area_parts::parts(editor, &area()).contains(&Part::Private);
+    let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
+    let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::settled(editor);
+        let mut drawn = frames.run(events, |ui| {
+            inspect::sidebar(editor, ui, &view_key(&area()));
+        });
+        while editor.views.area.view(&view_key(&area())).making_doc() {
+            std::thread::yield_now();
+            drawn = frames.run(Vec::new(), |ui| {
+                inspect::sidebar(editor, ui, &view_key(&area()));
+            });
+        }
+        drawn
+    };
+    editor.views.area.ensure_view(&area());
+    show(&mut editor, Vec::new());
+    show(&mut editor, Vec::new());
+    let add = show(&mut editor, Vec::new()).at("Add");
+    for events in support::click(add) {
+        show(&mut editor, events);
+    }
+    let typed = vec![egui::Event::Text("Private copy".to_owned())];
+    show(&mut editor, typed);
+    let offered = show(&mut editor, Vec::new()).choice("Private copy");
+    for events in support::click(offered) {
+        show(&mut editor, events);
+    }
+    assert_eq!(support::refused(&mut editor), None);
+    let whole = [
+        "/private/goals",
+        "/private/price",
+        "/private/says/empty",
+        "/private/says/right",
+        "/private/says/wrong",
+    ];
+    let mut lacking = lacks(&mut editor);
+    lacking.sort();
+    assert!(
+        lacking
+            .iter()
+            .all(|at| whole.iter().any(|lacked| lacked.starts_with(at.as_str())))
+            && lacking.contains(&"/private/price".to_owned()),
+        "what it lacks is named: {lacking:?}"
+    );
+
+    let shown = show(&mut editor, Vec::new());
+    assert!(
+        shown.any(|text| text.starts_with("The private copy still needs a price,")),
+        "and beside its card: {shown:?}"
+    );
+
+    let label = shown.at("Nothing put in");
+    for events in support::click(label + egui::vec2(180.0, 0.0)) {
+        show(&mut editor, events);
+    }
+    show(&mut editor, vec![egui::Event::Text("Shut".to_owned())]);
+    show(
+        &mut editor,
+        support::key(egui::Key::Enter, egui::Modifiers::NONE),
+    );
+    show(&mut editor, Vec::new());
+    assert_eq!(support::refused(&mut editor), None);
+    let left = lacks(&mut editor);
+    assert!(
+        left.contains(&"/private/price".to_owned())
+            && left.contains(&"/private/says/wrong".to_owned())
+            && !left.contains(&"/private/says/empty".to_owned()),
+        "what was typed is no longer lacked: {left:?}"
+    );
+
+    let grown = size(40, 40);
+    area_size::resize(&mut editor, &area(), grown);
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(read(&mut editor).size, grown);
+    assert_eq!(
+        lacks(&mut editor),
+        left,
+        "another change leaves it as it is"
+    );
+    let applied = |editor: &Editor| {
+        let project = editor.project.as_ref();
+        project.map_or(0, |project| project.history.applied())
+    };
+    let steps = applied(&editor);
+    while applied(&editor) > 0 {
+        editor.undo();
+        support::settled(&mut editor);
+    }
+    let after = files(&mut editor, &scratch);
+    let changed: Vec<_> = (before.keys().chain(after.keys()))
+        .filter(|file| before.get(*file) != after.get(*file))
+        .collect();
+    assert!(changed.is_empty(), "undoing leaves nothing: {changed:?}");
+    for _ in 0..steps {
+        editor.redo();
+        support::settled(&mut editor);
+    }
+    support::written(&mut editor);
+    drop(editor);
+    let mut editor = support::reopen(&scratch);
+    assert!(
+        has(&mut editor),
+        "it is there when the game is opened again"
+    );
+    assert_eq!(lacks(&mut editor), left);
 }
 
 const PARTS: [(&str, Part); 10] = [

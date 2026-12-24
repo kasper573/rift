@@ -205,8 +205,9 @@ impl DoorPlan {
         };
         let after = project.reader_after(edit);
         let there_def = after
-            .read::<AreaDef>(&there_path)
-            .map_err(|_| format!("{} doesn't read", file_title(&there_path)))?;
+            .read_so_far::<AreaDef>(&there_path)
+            .ok_or_else(|| format!("{} doesn't read", file_title(&there_path)))?
+            .row;
         let private = there_def.private.is_some();
         let reader = project.reader();
         let id = |path: &str| {
@@ -540,7 +541,8 @@ fn door_back(
         .next()
         .ok_or(nowhere)?;
     let doesnt_read = |path: &str| format!("{} doesn't read", file_title(path));
-    let there_def = (project.read::<AreaDef>(&there_path)).map_err(|_| doesnt_read(&there_path))?;
+    let there_def =
+        (project.read_so_far::<AreaDef>(&there_path)).ok_or_else(|| doesnt_read(&there_path))?;
     let private = there_def.private.is_some();
     let here = (content.by_path::<AreaDef>(&frame.bundle))
         .and_then(|here| area::loaded(&content, here))

@@ -367,7 +367,8 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
         );
     });
     form::kv(ui, "Soft edge", |ui| {
-        controls::tick(ui, &mut view.brush.soft_edge).on_hover_text("Off gives a sheer side");
+        controls::tick(ui, "Soft edge", &mut view.brush.soft_edge)
+            .on_hover_text("Off gives a sheer side");
     });
 }
 
@@ -553,21 +554,23 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
     let door = &mut view.drawing.set.door;
     if private {
         form::kv(ui, "Back to", |ui| {
-            match door.back_to {
-                Some(at) => {
-                    ui.label(format!("{}, {}", forms::metres(at.x), forms::metres(at.y)));
-                    if controls::button(ui, "Just outside this door").clicked() {
-                        door.back_to = None;
+            ui.horizontal_wrapped(|ui| {
+                match door.back_to {
+                    Some(at) => {
+                        ui.label(format!("{}, {}", forms::metres(at.x), forms::metres(at.y)));
+                        if controls::button(ui, "Just outside this door").clicked() {
+                            door.back_to = None;
+                        }
+                    }
+                    None => {
+                        ui.label("just outside this door");
                     }
                 }
-                None => {
-                    ui.label("just outside this door");
+                let picking = view.picks_back_to;
+                if chip::mode(ui, "Pick on the stage", picking).clicked() {
+                    view.picks_back_to = !picking;
                 }
-            }
-            let picking = view.picks_back_to;
-            if chip::mode(ui, "Pick on the stage", picking).clicked() {
-                view.picks_back_to = !picking;
-            }
+            });
         });
     }
 }
@@ -1139,7 +1142,7 @@ fn module_inspector(
     }
     let mut fields = |ui: &mut Ui| {
         ui.add_space(4.0);
-        let area = cx.project.read::<AreaDef>(bundle).ok();
+        let area = cx.project.read_so_far::<AreaDef>(bundle);
         let ground = area.as_ref().map(|area| area.size.bounds());
         let before = module.clone();
         if let AreaModule::Building(building) = &mut *module {
@@ -1776,7 +1779,7 @@ fn settle(cx: &FormCx, module: &mut AreaModule, before: &AreaModule, bundle: &st
             if before.name.is_none() && place.name.as_deref() == Some("") =>
         {
             let mut names = HashSet::new();
-            if let Ok(area) = cx.project.read::<AreaDef>(bundle) {
+            if let Some(area) = cx.project.read_so_far::<AreaDef>(bundle) {
                 nodes::walk(&area.scene, &mut |_, node| {
                     names.extend(node.name().map(str::to_owned));
                 });

@@ -98,6 +98,19 @@ fn of_shape(
         };
     }
     if value.is_null() && begins_with_a_press(cx.root, schema) {
+        // Its type states nothing where it holds what it usually does, so a press that began it
+        // there would leave nothing behind.
+        if let Some(usual) = schema::usual(field)
+            && !schema::takes_null(cx.root, field)
+            && cx.begins.is_none()
+        {
+            let mut held = usual.clone();
+            let changed = plain(ui, cx, field, &mut held, path);
+            if changed.is_some() {
+                *value = held;
+            }
+            return changed;
+        }
         let words = cx.empty_words();
         let said = format!("Set {}", cx.name_at(path));
         if control::blank(ui, &words, &said).clicked() {

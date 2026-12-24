@@ -210,7 +210,10 @@ pub(crate) fn read_bundle(
 /// neither.
 fn read_bundle_in(project: &Project, bundle: &str) -> Option<Result<SceneBundle, Arc<Unreadable>>> {
     Some(match table_of(bundle)? {
-        AreaDef::TABLE => project.read::<AreaDef>(bundle).map(SceneBundle::Area),
+        AreaDef::TABLE => project
+            .read::<AreaDef>(bundle)
+            .or_else(|errors| project.read_so_far::<AreaDef>(bundle).ok_or(errors))
+            .map(SceneBundle::Area),
         GroupDef::TABLE => (project.read::<GroupDef>(bundle))
             .map(|group| SceneBundle::Group(StagedGroup::of(group))),
         _ => return None,

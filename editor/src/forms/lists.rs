@@ -907,7 +907,7 @@ fn in_a_cell(
     if matches!(schema::kind(cx.root, schema), SchemaKind::Boolean) {
         let usual = schema::usual(field).and_then(Value::as_bool);
         let mut on = value.as_bool().or(usual).unwrap_or_default();
-        if controls::tick(ui, &mut on).changed() {
+        if controls::tick(ui, &cx.name_at(path), &mut on).changed() {
             *value = Value::Bool(on);
             return FormChange::at(path);
         }

@@ -468,7 +468,7 @@ pub(super) fn also_written(editor: &mut Editor, ui: &mut Ui, table: &str) {
                             ui::form::divider(ui, "as part of a word");
                         }
                         let line = ui.horizontal(|ui| {
-                            let tick = controls::tick(ui, on);
+                            let tick = controls::tick(ui, &text.text, on);
                             ui.add(egui::Label::new(marked_in(&text.text, &old)).truncate());
                             ui.label(face::small_faint(&text.of));
                             tick.rect

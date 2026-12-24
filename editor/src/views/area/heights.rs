@@ -17,6 +17,7 @@ use rayon::prelude::*;
 
 use super::{nodes, placement, shapes};
 use crate::app::Editor;
+use crate::project::ContentEdit;
 use crate::tabs::file_title;
 
 /// The most heights a picture holds before its slopes show as steps.
@@ -488,7 +489,10 @@ pub(super) fn write_ground(
     bundle: &str,
     area: &AreaDef,
 ) -> Result<(), String> {
-    if editor.write_content(label, bundle, area) {
+    let mut edit = ContentEdit::new(label);
+    let project = editor.project.as_ref().ok_or("No game is open.")?;
+    edit.write_changed(project, bundle, area)?;
+    if editor.apply(edit) {
         Ok(())
     } else {
         Err(editor
@@ -686,8 +690,7 @@ fn things_within(
 
 fn read_area(editor: &Editor, bundle: &str) -> Result<Arc<AreaDef>, String> {
     editor
-        .read::<AreaDef>(bundle)
-        .and_then(Result::ok)
+        .read_so_far::<AreaDef>(bundle)
         .ok_or_else(|| format!("{} is no area that reads", file_title(bundle)))
 }
 

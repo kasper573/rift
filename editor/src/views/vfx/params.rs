@@ -340,7 +340,7 @@ pub(crate) fn param_control(
     match spec.kind {
         ParamKind::Bool => {
             let mut flag = matches!(value, ParamValue::Bool(true));
-            if controls::tick(ui, &mut flag).changed() {
+            if controls::tick(ui, &spec.name, &mut flag).changed() {
                 *value = ParamValue::Bool(flag);
                 return true;
             }
@@ -596,7 +596,7 @@ fn params(
                         }
                     }
                     ParamValue::Bool(flag) => {
-                        if controls::tick(ui, flag).changed() {
+                        if controls::tick(ui, "Default", flag).changed() {
                             changed |= FormChange::at(&default_path);
                         }
                     }

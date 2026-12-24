@@ -270,9 +270,12 @@ pub fn switch(ui: &mut Ui, name: &str, on: &mut bool, may_turn: bool) -> Respons
 
 const SWITCH: Vec2 = Vec2::new(34.0, 18.0);
 
-/// A checkbox with no words beside it.
-pub fn tick(ui: &mut Ui, on: &mut bool) -> Response {
-    ui.add(egui::Checkbox::without_text(on))
+/// A checkbox with no words beside it, told to assistive tech as `name`.
+pub fn tick(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
+    let tick = ui.add(egui::Checkbox::without_text(on));
+    ui.ctx()
+        .accesskit_node_builder(tick.id, |node| node.set_label(name));
+    tick
 }
 
 /// A checkbox with no words beside it that shows, by a dash, that what it stands for is only

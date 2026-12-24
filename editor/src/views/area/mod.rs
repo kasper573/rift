@@ -221,6 +221,8 @@ pub struct AreaViewState {
     /// ground never falls back to what the load before it read.
     pub written: Option<StrokeTerrain>,
     pub liquid: liquid::FloodGhost,
+    /// Where the names of what is selected stood on the stage the last time it was drawn.
+    pub(super) tags: Vec<overlays::NameTag>,
     pub menu: Option<menu::AreaMenuAnchor>,
     /// Whether the next click on the stage picks where leaving a private copy comes back to,
     /// for the door's card in hand.
@@ -244,7 +246,7 @@ pub struct AreaViewState {
     /// A point of the ground the stage is held hovered over while the pointer is off it, as if
     /// the pointer rested there.
     pub held_ground: Option<Pos<Meters>>,
-    outlines: overlays::Outlines,
+    pub outlines: overlays::Outlines,
     walk_outlines: walkable::WalkOutlines,
     cache: Option<SnapshotCache>,
     /// The document of the view's scene, worked out off the frame for the bundle it is of: a
@@ -396,12 +398,14 @@ impl AreaViewState {
     }
 
     pub(crate) fn cancel_gesture(&mut self) -> bool {
+        // What the card in hand would fill is no gesture: it shows by itself wherever the pointer
+        // rests.
+        self.liquid.cancel();
         std::mem::take(&mut self.picks_back_to)
             | self.drag.take().is_some()
             | self.drawing.drop_gesture()
             | self.stroke.take().is_some()
             | !std::mem::take(&mut self.held_strokes).is_empty()
-            | self.liquid.cancel()
     }
 }
 
@@ -659,7 +663,8 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
         }
         tools::overlay(editor, &painter, view_key, &frame);
     }
-    frame.labels.draw(&painter);
+    let tags = frame.labels.draw(&painter);
+    editor.views.area.view_mut(view_key).tags = tags;
     shown::overlays(ui.ctx(), overlays_began.elapsed());
     status::tell(editor, view_key, &frame);
     if frame.keys && !importing {

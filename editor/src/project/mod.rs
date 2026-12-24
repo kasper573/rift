@@ -307,11 +307,9 @@ impl ContentEdit {
         path: &str,
         row: &Row,
     ) -> Result<&mut ContentEdit, String> {
-        if project.read::<Row>(path).is_ok() {
+        let Some(read) = project.unfinished::<Row>(path) else {
             return self.write_content(project, path, row);
-        }
-        let read = (project.lacking::<Row>(path))
-            .ok_or_else(|| format!("{} does not read", crate::tabs::shown_path(path)))?;
+        };
         let files = read.write(row).map_err(|error| {
             format!("{} does not write: {error}", crate::tabs::shown_path(path))
         })?;
@@ -331,20 +329,26 @@ impl ContentEdit {
         Ok(self.take_written(files))
     }
 
-    /// Writes the fields of `area`, the one at `path`, its ids among `reader`'s paths: its parts
-    /// stay as they stand, and its row is kept as read.
+    /// Writes the fields of `area`, the one at `path` as [`Project::read_so_far`] read it: what
+    /// that left out of it stands in the file still, its parts stay as they stand, and its row is
+    /// kept as read.
     pub fn write_area_fields(
         &mut self,
-        reader: &FolderReader,
+        project: &Project,
         path: &str,
         area: Arc<AreaDef>,
     ) -> Result<&mut ContentEdit, String> {
-        let (file, bytes) = reader.write_fields(path, &*area).map_err(|error| {
+        let reader = project.reader();
+        let written = match project.unfinished::<AreaDef>(path) {
+            Some(read) => read.write_fields(&area),
+            None => reader.write_fields(path, &*area),
+        };
+        let (file, bytes) = written.map_err(|error| {
             format!("{} does not write: {error}", crate::tabs::shown_path(path))
         })?;
         self.write_as_is(file, FileBytes::from(bytes));
         self.change_scene(
-            reader,
+            &reader,
             path,
             SceneBundle::Area(area),
             SceneChanges::default(),
@@ -752,12 +756,21 @@ impl Project {
     pub fn read_so_far<Row: ContentFile>(&self, path: &str) -> Option<Arc<Row>> {
         match self.read(path) {
             Ok(row) => Some(row),
-            Err(_) => Some(self.lacking::<Row>(path)?.row.clone()),
+            Err(_) => {
+                let read = self.typed.read_so_far::<Row>(&self.files, path)?;
+                Some(read.row.clone())
+            }
         }
     }
 
-    /// The content file at `path`, which lacks a value, read as far as it stands.
-    pub(crate) fn lacking<Row: ContentFile>(&self, path: &str) -> Option<Arc<ReadSoFar<Row>>> {
+    /// The content file at `path` read as far as it stands, where it lacks a value: what writes a
+    /// change of it with what it lacks left as it is.
+    pub(crate) fn unfinished<Row: ContentFile>(&self, path: &str) -> Option<Arc<ReadSoFar<Row>>> {
+        // Asked of the file rather than of a read: the row an edit kept is one without the gaps.
+        let laid = self.reader().laid(path)?;
+        if laid.gaps.is_empty() {
+            return None;
+        }
         self.typed.read_so_far(&self.files, path)
     }
 

@@ -353,8 +353,10 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
 pub struct Footing {
     bounds: Rect<Meters>,
     glanced: Rect<Meters>,
-    /// The way round the rectangle on the ground, bent over the terrain, once it is outlined.
-    bent: OnceLock<Arc<[DVec3]>>,
+    /// The ways round it on the ground: those it was drawn with, else that round its rectangle.
+    outlines: Vec<Vec<Pos<Meters>>>,
+    /// The outlines bent over the terrain, once they are drawn.
+    bent: OnceLock<Arc<[Arc<[DVec3]>]>>,
 }
 
 impl Footing {
@@ -372,9 +374,22 @@ impl Footing {
                 .unwrap_or(bounds),
             _ => bounds,
         };
+        let drawn: &[Vec<Pos<Meters>>] = match module {
+            AreaModule::Life(life) => std::slice::from_ref(&life.outline),
+            AreaModule::Place(place) => &place.outlines,
+            _ => &[],
+        };
+        let mut outlines: Vec<_> = (drawn.iter())
+            .filter(|outline| !outline.is_empty())
+            .cloned()
+            .collect();
+        if outlines.is_empty() {
+            outlines.push(engine::core::geometry::corners(bounds).to_vec());
+        }
         Footing {
             bounds,
             glanced,
+            outlines,
             bent: OnceLock::new(),
         }
     }
@@ -391,25 +406,31 @@ impl Footing {
             .map(|at| DVec3::new(at.x, canvas.height_at(at).0, at.y))
     }
 
-    /// The way round the rectangle on the ground, closed back to its start, each side bent over
-    /// the terrain in pieces no longer than `BENT_STEP`.
-    fn bent(&self, area: &Area) -> Arc<[DVec3]> {
+    /// The ways round it on the ground, each closed back to its start and its sides bent over the
+    /// terrain in pieces no longer than `BENT_STEP`.
+    fn bent(&self, area: &Area) -> Arc<[Arc<[DVec3]>]> {
         self.bent
             .get_or_init(|| {
-                let corners = engine::core::geometry::corners(self.bounds);
                 let mut ground = area.heights.reader();
-                let mut round: Vec<DVec3> = (0..4)
-                    .flat_map(|side| {
-                        let (from, to) = (corners[side], corners[(side + 1) % 4]);
-                        let pieces = (from.distance(to).0 / BENT_STEP.0)
-                            .ceil()
-                            .clamp(1.0, MOST_PIECES) as usize;
-                        (0..pieces).map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
+                (self.outlines.iter())
+                    .map(|corners| {
+                        let mut round: Vec<DVec3> = (0..corners.len())
+                            .flat_map(|side| {
+                                let (from, to) =
+                                    (corners[side], corners[(side + 1) % corners.len()]);
+                                let pieces = (from.distance(to).0 / BENT_STEP.0)
+                                    .ceil()
+                                    .clamp(1.0, MOST_PIECES)
+                                    as usize;
+                                (0..pieces)
+                                    .map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
+                            })
+                            .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
+                            .collect();
+                        round.extend(round.first().copied());
+                        round.into()
                     })
-                    .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
-                    .collect();
-                round.push(round[0]);
-                round.into()
+                    .collect()
             })
             .clone()
     }
@@ -504,24 +525,17 @@ impl PickedOutlines {
                 .iter()
                 .filter_map(|&(id, color, bold)| {
                     let footing = self.mapped.footings.get(id, || None)?.as_ref()?;
-                    let mut points = footing.bent(&self.area);
-                    if let Some((floor, building)) = &self.floor {
-                        let whole = *building == Some(id);
-                        points = (points.iter())
-                            .map(|&at| {
-                                if whole || floor.holds(Pos::new(at.x, at.z)) {
-                                    at.with_y(floor.height.0)
-                                } else {
-                                    at
-                                }
-                            })
-                            .collect();
-                    }
-                    Some(GroundLine {
-                        points,
-                        color,
-                        bold,
-                    })
+                    Some((id, color, bold, footing.bent(&self.area)))
+                })
+                .flat_map(|(id, color, bold, outlines)| {
+                    let lines: Vec<GroundLine> = (outlines.iter())
+                        .map(|points| GroundLine {
+                            points: self.on_floor(id, points),
+                            color,
+                            bold,
+                        })
+                        .collect();
+                    lines
                 })
                 .collect();
             OutlineSet {
@@ -531,6 +545,23 @@ impl PickedOutlines {
                 runs: runs.into(),
             }
         })
+    }
+
+    /// `points` of the module `id`, those over the floor worked on lifted onto it.
+    fn on_floor(&self, id: NodeId, points: &Arc<[DVec3]>) -> Arc<[DVec3]> {
+        let Some((floor, building)) = &self.floor else {
+            return points.clone();
+        };
+        let whole = *building == Some(id);
+        (points.iter())
+            .map(|&at| {
+                if whole || floor.holds(Pos::new(at.x, at.z)) {
+                    at.with_y(floor.height.0)
+                } else {
+                    at
+                }
+            })
+            .collect()
     }
 }
 
@@ -790,8 +821,8 @@ fn shown_unasked(module: &AreaModule) -> bool {
     !scatters(module) && !matches!(module, AreaModule::Group(_))
 }
 
-/// Whether a module is outlined on the ground by the rectangle it takes, as a line the viewport
-/// draws: every module shaped as its rectangle, rather than as a point, a circle or a footprint.
+/// Whether a module is outlined on the ground, as lines the viewport draws: every module with an
+/// outline of its own or shaped as the rectangle it takes, rather than as a point, a circle or a footprint.
 fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
         AreaModule::Group(_) => loads(snapshot, module),
@@ -1004,11 +1035,25 @@ struct AreaLabel {
     color: Color32,
     /// Whether the label must show, else only where it finds room.
     needed: bool,
+    /// The thing it is the name of, where it is one's tag.
+    names: Option<String>,
+}
+
+/// Where the name tag of the thing `node` stands on the screen.
+#[derive(Clone, Debug)]
+pub struct NameTag {
+    pub node: String,
+    pub rect: ERect,
 }
 
 impl AreaLabels {
     pub fn chip(&self, bottom_left: Pos2, text: impl Into<String>, color: Color32) {
-        self.push(bottom_left, text.into(), color, true);
+        self.push(bottom_left, text.into(), color, true, None);
+    }
+
+    /// The name of the thing `node`, which is taken hold of by it.
+    pub fn tag(&self, bottom_left: Pos2, name: String, color: Color32, node: String) {
+        self.push(bottom_left, name, color, true, Some(node));
     }
 
     /// A label shown only where it finds room among the others, its text asked for only when no
@@ -1019,11 +1064,13 @@ impl AreaLabels {
             (bottom_left.y / LABEL_SPOT.y).floor() as i32,
         );
         if self.spots.borrow_mut().insert(spot) {
-            self.push(bottom_left, text(), color, false);
+            self.push(bottom_left, text(), color, false, None);
         }
     }
 
-    pub fn draw(&self, painter: &egui::Painter) {
+    /// Draws the labels, and tells where the name of each thing tagged stands.
+    pub fn draw(&self, painter: &egui::Painter) -> Vec<NameTag> {
+        let mut tags = Vec::new();
         let mut placed = Placed::default();
         let clip = painter.clip_rect();
         let (needed, aside): (Vec<AreaLabel>, Vec<AreaLabel>) = self
@@ -1060,15 +1107,25 @@ impl AreaLabels {
                 label.color,
             );
             painter.galley(back.min + Vec2::new(9.0, 3.0), galley, theme::TEXT);
+            tags.extend(label.names.map(|node| NameTag { node, rect: back }));
         }
+        tags
     }
 
-    fn push(&self, bottom_left: Pos2, text: String, color: Color32, needed: bool) {
+    fn push(
+        &self,
+        bottom_left: Pos2,
+        text: String,
+        color: Color32,
+        needed: bool,
+        names: Option<String>,
+    ) {
         self.labels.borrow_mut().push(AreaLabel {
             bottom_left,
             text,
             color,
             needed,
+            names,
         });
     }
 }

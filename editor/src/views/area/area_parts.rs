@@ -24,9 +24,12 @@ use serde::{Deserialize, Serialize};
 use ui::egui::{self, Ui};
 use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
+use ui::theme;
 
+use super::nodes::SceneBundle;
 use super::{area_fields, area_places, area_select};
 use crate::app::Editor;
+use crate::doc::SceneChanges;
 use crate::forms::{self, FormChange};
 use crate::project::ContentEdit;
 
@@ -96,11 +99,10 @@ impl Part {
 }
 
 /// What the cards of the parts just added hold until the area's file states them: a part the
-/// game doesn't load with by halves stands on the panel with all that was filled in, and goes
-/// into the file with the change that completes it.
+/// game refuses as it was filled in stands on the panel with all of that, and goes into the file
+/// with the change that mends it.
 #[derive(Default)]
 pub struct WaitingParts {
-    private: Option<PrivateCopy>,
     inside: Option<AreaInside>,
     air: Option<Air>,
 }
@@ -108,12 +110,11 @@ pub struct WaitingParts {
 impl WaitingParts {
     /// Whether the part is one of those an area has whole or not at all.
     fn takes(part: Part) -> bool {
-        matches!(part, Part::Private | Part::LiesIn | Part::ColderWithHeight)
+        matches!(part, Part::LiesIn | Part::ColderWithHeight)
     }
 
     fn holds(&self, part: Part) -> bool {
         match part {
-            Part::Private => self.private.is_some(),
             Part::LiesIn => self.inside.is_some(),
             Part::ColderWithHeight => self.air.is_some(),
             _ => false,
@@ -125,7 +126,6 @@ impl WaitingParts {
     fn keep(&mut self, part: Part, extras: &Extras, stated: bool) {
         let waits = !stated;
         match part {
-            Part::Private => self.private = extras.private.clone().filter(|_| waits),
             Part::LiesIn => self.inside = extras.inside.clone().filter(|_| waits),
             Part::ColderWithHeight => self.air = extras.air().filter(|_| waits),
             _ => {}
@@ -134,7 +134,6 @@ impl WaitingParts {
 
     fn let_go(&mut self, part: Part) {
         match part {
-            Part::Private => self.private = None,
             Part::LiesIn => self.inside = None,
             Part::ColderWithHeight => self.air = None,
             _ => {}
@@ -151,6 +150,7 @@ pub fn parts(editor: &mut Editor, bundle: &str) -> Vec<Part> {
         return Vec::new();
     };
     let sounds = area_places::sound_count(editor, bundle);
+    let private = private_so_far(editor, bundle).is_some();
     let Editor {
         project,
         form,
@@ -173,7 +173,7 @@ pub fn parts(editor: &mut Editor, bundle: &str) -> Vec<Part> {
             let added = added.contains(part.name());
             let said = stated(part) || added;
             match part {
-                Part::Private => said && area.private.is_some() || waiting.holds(part),
+                Part::Private => said && private,
                 Part::LiesIn => said && area.inside.is_some() || waiting.holds(part),
                 Part::ColderWithHeight => said && area.air.is_some() || waiting.holds(part),
                 Part::CharacterSelect => area.overlook.is_some(),
@@ -264,8 +264,18 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         return;
     };
     let view_key = super::view_key(bundle);
+    let private = private_so_far(editor, bundle);
+    let lacks = private.as_ref().map_or_default(RulesSoFar::lacks);
+    if !lacks.is_empty() {
+        let needs = ui::words::join_and(&lacks);
+        ui.colored_label(
+            theme::DANGER,
+            format!("The private copy still needs {needs}."),
+        );
+    }
     let mut extras = Extras::of(
         &area,
+        private.as_ref(),
         &had,
         &editor.views.area.view(&view_key).panel.waiting,
     );
@@ -303,47 +313,181 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if !had {
         add_part(editor, bundle, part);
     }
-    if had || WaitingParts::takes(part) {
-        let label = changed.and_then(|changed| changed.label(&editor.name_of(bundle)));
-        let stated = match state(editor, bundle, part, &extras, &label.unwrap_or_default()) {
-            Ok(stated) => stated,
-            Err(lacks) => {
-                // On the change that adds a card, nobody has had the chance to type what it lacks.
-                if had {
-                    editor.form.errors.insert(lacks.at.to_owned(), lacks.why);
-                }
-                false
-            }
-        };
+    let label = changed.and_then(|changed| changed.label(&editor.name_of(bundle)));
+    let label = label.unwrap_or_default();
+    if let (Part::Private, Some(private)) = (part, &extras.private) {
+        state_private(editor, bundle, private, &label);
+    } else if had || WaitingParts::takes(part) {
+        let stated = state(editor, bundle, part, &extras, &label);
         let view = editor.views.area.view_mut(&view_key);
         view.panel.waiting.keep(part, &extras, stated);
     }
 }
 
-/// Has the area's file state the part as `extras` holds it: whether it does now, or what still
-/// keeps the part from being.
-fn state(
-    editor: &mut Editor,
-    bundle: &str,
-    part: Part,
-    extras: &Extras,
-    label: &str,
-) -> Result<bool, Lacks> {
+/// Has the area's file state the part as `extras` holds it: whether it does now.
+fn state(editor: &mut Editor, bundle: &str, part: Part, extras: &Extras, label: &str) -> bool {
     let Some(area) = area_fields::read(editor, bundle) else {
-        return Ok(false);
+        return false;
     };
+    let mut stated = (*area).clone();
+    extras.set(part, &mut stated);
+    editor.write_area_fields(label, bundle, Arc::new(stated))
+}
+
+/// What the area at `bundle` says of being private, whole or not.
+fn private_so_far(editor: &Editor, bundle: &str) -> Option<RulesSoFar> {
+    let project = editor.project.as_ref()?;
+    let laid = project.laid_json(bundle)?;
+    let area: AreaSoFar = project.reader().from_json(&laid).ok()?;
+    area.private
+}
+
+/// Has the area's file state what `private` holds, what it still lacks left for its maker to give
+/// later. Words the game can't read are refused where they were typed.
+fn state_private(editor: &mut Editor, bundle: &str, private: &PrivateCopy, label: &str) {
     for at in PrivateCopy::WORDS {
         editor.form.errors.remove(at);
     }
-    let mut stated = (*area).clone();
-    extras.set(part, &mut stated)?;
-    Ok(editor.write_area_fields(label, bundle, Arc::new(stated)))
+    let rules = match private.so_far() {
+        Ok(rules) => rules,
+        Err(Misworded { at, why }) => {
+            editor.form.errors.insert(at.to_owned(), why);
+            return;
+        }
+    };
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let mut area = (*area).clone();
+    area.private = rules.clone().whole();
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
+    let reader = project.reader();
+    let Some(laid) = project.laid_json(bundle) else {
+        return;
+    };
+    let after = reader.from_json::<AreaSoFar>(&laid).and_then(|so_far| {
+        reader.to_json(&AreaSoFar {
+            private: Some(rules),
+            ..so_far
+        })
+    });
+    let mut edit = ContentEdit::new(label);
+    let written = after.and_then(|after| {
+        edit.write_laid(project, bundle, &after);
+        let scene = SceneBundle::Area(Arc::new(area));
+        edit.change_scene(&reader, bundle, scene, SceneChanges::default())
+            .map(|_| ())
+    });
+    match written {
+        Ok(()) => {
+            editor.apply(edit);
+        }
+        Err(reason) => editor.warn(format!("{label}: {reason}")),
+    }
 }
 
-/// What a part still lacks before it can be: where on its card, and why.
-struct Lacks {
+/// Words of a private copy's entrance that are no message the game reads: where on its card, and
+/// why.
+struct Misworded {
     at: &'static str,
     why: String,
+}
+
+/// The fields of an area's file, among them what makes it private with what that still lacks.
+#[derive(Serialize, Deserialize)]
+struct AreaSoFar {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<RulesSoFar>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// [`AreaInstanceRules`] as an area's file states them, whole or not.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct RulesSoFar {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    players: Option<PlayerCount>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    price: Vec<ItemStack>,
+    #[serde(skip_serializing_if = "WordsSoFar::is_empty")]
+    says: WordsSoFar,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cooldown: Option<Seconds>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    goals: Vec<AreaInstanceGoal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empties_after: Option<Seconds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closes_after: Option<Seconds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lasts: Option<Seconds>,
+}
+
+/// [`EntranceWords`] as an area's file states them, whole or not.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct WordsSoFar {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty: Option<Phrase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrong: Option<Phrase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right: Option<Phrase>,
+}
+
+impl WordsSoFar {
+    fn is_empty(&self) -> bool {
+        *self == WordsSoFar::default()
+    }
+}
+
+impl RulesSoFar {
+    /// What the game doesn't start without, in the order its card holds it.
+    fn lacks(&self) -> Vec<String> {
+        let says = &self.says;
+        [
+            (self.players.is_some(), "a number of players"),
+            (self.cooldown.is_some(), "how long its starter waits"),
+            (!self.price.is_empty(), "a price"),
+            (says.empty.is_some(), "words for nothing put in"),
+            (says.wrong.is_some(), "words for a wrong price"),
+            (says.right.is_some(), "words for the right price"),
+            (!self.goals.is_empty(), "what clears it"),
+            (self.empties_after.is_some(), "how long it stays empty"),
+            (
+                self.closes_after.is_some(),
+                "how long it stays once cleared",
+            ),
+        ]
+        .into_iter()
+        .filter(|(stated, _)| !stated)
+        .map(|(_, what)| what.to_owned())
+        .collect()
+    }
+
+    /// The rules, once they lack nothing.
+    fn whole(self) -> Option<AreaInstanceRules> {
+        if self.price.is_empty() || self.goals.is_empty() {
+            return None;
+        }
+        Some(AreaInstanceRules {
+            players: self.players?,
+            price: self.price,
+            says: EntranceWords {
+                empty: self.says.empty?,
+                wrong: self.says.wrong?,
+                right: self.says.right?,
+            },
+            cooldown: self.cooldown?,
+            goals: self.goals,
+            empties_after: self.empties_after?,
+            closes_after: self.closes_after?,
+            lasts: self.lasts,
+        })
+    }
 }
 
 fn mark(editor: &mut Editor, bundle: &str, part: Part) {
@@ -504,8 +648,7 @@ struct Extras {
     sound: Option<OwnCard>,
 }
 
-/// What makes an area private, as its card holds it: what the entrance says may still lack its
-/// words, which the area's file can't.
+/// What makes an area private, as its card holds it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 struct PrivateCopy {
     #[schemars(title = "Players", extend("default" = [1, 1]))]
@@ -537,11 +680,11 @@ struct Closes {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 struct AtTheEntrance {
-    #[schemars(title = "Nothing put in")]
+    #[schemars(title = "Nothing put in", transform = SchemaMark::Essential.with(true))]
     empty: String,
-    #[schemars(title = "Not the price")]
+    #[schemars(title = "Not the price", transform = SchemaMark::Essential.with(true))]
     wrong: String,
-    #[schemars(title = "The price is in")]
+    #[schemars(title = "The price is in", transform = SchemaMark::Essential.with(true))]
     right: String,
 }
 
@@ -553,44 +696,47 @@ impl PrivateCopy {
         "/private/says/right",
     ];
 
-    fn of(rules: &AreaInstanceRules) -> PrivateCopy {
-        let says = rules.says.clone();
+    fn of(rules: &RulesSoFar) -> PrivateCopy {
+        let words = |said: &Option<Phrase>| said.clone().map_or_default(String::from);
         PrivateCopy {
-            players: rules.players,
+            players: rules.players.unwrap_or(PlayerCount { least: 1, most: 1 }),
             price: rules.price.clone(),
             says: AtTheEntrance {
-                empty: says.empty.into(),
-                wrong: says.wrong.into(),
-                right: says.right.into(),
+                empty: words(&rules.says.empty),
+                wrong: words(&rules.says.wrong),
+                right: words(&rules.says.right),
             },
             goals: rules.goals.clone(),
-            cooldown: rules.cooldown,
+            cooldown: rules.cooldown.unwrap_or_default(),
             closes: Closes {
-                empty_for: rules.empties_after,
-                cleared_for: rules.closes_after,
+                empty_for: rules.empties_after.unwrap_or_default(),
+                cleared_for: rules.closes_after.unwrap_or_default(),
                 open_for: rules.lasts,
             },
         }
     }
 
-    /// The rules it makes, once the entrance has its words.
-    fn rules(&self) -> Result<AreaInstanceRules, Lacks> {
+    /// What the area's file states of it, or which words of the entrance aren't any.
+    fn so_far(&self) -> Result<RulesSoFar, Misworded> {
         let [empty, wrong, right] = PrivateCopy::WORDS;
         let said = |words: &str, at: &'static str| {
-            Phrase::try_from(words.to_owned()).map_err(|why| Lacks { at, why })
+            (!words.is_empty())
+                .then(|| Phrase::try_from(words.to_owned()))
+                .transpose()
+                .map_err(|why| Misworded { at, why })
         };
-        Ok(AreaInstanceRules {
-            players: self.players,
+        Ok(RulesSoFar {
+            players: Some(self.players),
             price: self.price.clone(),
-            says: EntranceWords {
+            says: WordsSoFar {
                 empty: said(&self.says.empty, empty)?,
                 wrong: said(&self.says.wrong, wrong)?,
                 right: said(&self.says.right, right)?,
             },
-            cooldown: self.cooldown,
+            cooldown: Some(self.cooldown),
             goals: self.goals.clone(),
-            empties_after: self.closes.empty_for,
-            closes_after: self.closes.cleared_for,
+            empties_after: Some(self.closes.empty_for),
+            closes_after: Some(self.closes.cleared_for),
             lasts: self.closes.open_for,
         })
     }
@@ -651,13 +797,16 @@ struct Warmth {
 struct OwnCard {}
 
 impl Extras {
-    fn of(area: &AreaDef, had: &[Part], waiting: &WaitingParts) -> Extras {
+    fn of(
+        area: &AreaDef,
+        private: Option<&RulesSoFar>,
+        had: &[Part],
+        waiting: &WaitingParts,
+    ) -> Extras {
         let has = |part: Part| had.contains(&part);
-        let private = area.private.as_ref().map(PrivateCopy::of);
-        let private = private.or_else(|| waiting.private.clone());
         let inside = area.inside.clone().or_else(|| waiting.inside.clone());
         Extras {
-            private: private.filter(|_| has(Part::Private)),
+            private: (private.filter(|_| has(Part::Private))).map(PrivateCopy::of),
             mounts: has(Part::Mounts).then(|| Mounts {
                 allowed: area.mounts.clone(),
             }),
@@ -710,12 +859,10 @@ impl Extras {
         }
     }
 
-    /// Gives `area` the part as the card holds it, or says what the part still lacks.
-    fn set(&self, part: Part, area: &mut AreaDef) -> Result<(), Lacks> {
+    /// Gives `area` the part as the card holds it, but for one that has a card or a writer of its
+    /// own.
+    fn set(&self, part: Part, area: &mut AreaDef) {
         match part {
-            Part::Private => {
-                area.private = self.private.as_ref().map(PrivateCopy::rules).transpose()?;
-            }
             Part::Mounts => {
                 if let Some(mounts) = &self.mounts {
                     area.mounts = mounts.allowed.clone();
@@ -749,8 +896,7 @@ impl Extras {
                 }
             }
             Part::ColderWithHeight => area.air = self.air(),
-            Part::CharacterSelect | Part::Sound => {}
+            Part::Private | Part::CharacterSelect | Part::Sound => {}
         }
-        Ok(())
     }
 }

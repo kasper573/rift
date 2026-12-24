@@ -434,7 +434,7 @@ pub(crate) fn move_pin(
 
 /// Moves the slot `slot` of the character select screen pictured to `at`, as one step.
 pub(crate) fn move_slot(editor: &mut Editor, frame: &AreaFrame, slot: usize, at: Pos<Meters>) {
-    let Some(Ok(area)) = editor.read::<AreaDef>(&frame.bundle) else {
+    let Some(area) = editor.read_so_far::<AreaDef>(&frame.bundle) else {
         return;
     };
     let mut moved = (*area).clone();

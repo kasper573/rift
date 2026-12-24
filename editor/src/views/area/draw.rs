@@ -550,19 +550,21 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         return;
     };
     let down = down.map(|(_, storey)| storey);
-    let gesture = made_on(editor, view_key, frame, gesture, (down, held));
+    let gesture = made_on(editor, view_key, frame, &kind, gesture, (down, held));
     lay(editor, view_key, frame, &armed, &kind, &gesture);
     ui.ctx().request_repaint();
 }
 
 /// `gesture` as it is made on the frame's stage with `held` down: on the storey of what is under
 /// its first point, begun on the storey the button went down on where it is `down`, the screen
-/// running the way the camera looks at the ground.
+/// running the way the camera looks at the ground. A drag that takes liquid away goes over the
+/// liquid as it is seen, not over the bed beneath it.
 fn made_on(
     editor: &Editor,
     view_key: &str,
     frame: &AreaFrame,
-    gesture: Gesture,
+    kind: &Kind,
+    mut gesture: Gesture,
     (down, held): (Option<Storey>, Held),
 ) -> Gesture {
     let view = editor.views.area.view(view_key);
@@ -570,9 +572,17 @@ fn made_on(
         (None, Some(at)) => storey_under(frame, *at).max(worked_on),
         _ => worked_on,
     };
+    let (storey, from_storey) = (on(view.storey()), on(down.unwrap_or(view.storey())));
+    if held.take_away && matches!(kind, Kind::Liquid(_)) && !gesture.is_click() {
+        for at in &mut gesture.points {
+            if let Some(lying) = frame.area().lying_at(*at) {
+                *at = frame.canvas.on_liquid(*at, lying.depth);
+            }
+        }
+    }
     Gesture {
-        storey: on(view.storey()),
-        from_storey: on(down.unwrap_or(view.storey())),
+        storey,
+        from_storey,
         adds: held.adds,
         take_away: held.take_away,
         unsnapped: held.unsnapped,
@@ -762,10 +772,13 @@ pub fn apply(
         let Some(nodes::SceneBundle::Area(area)) = nodes::bundle_of(editor, bundle) else {
             return false;
         };
+        let Some(project) = editor.project.as_ref() else {
+            return false;
+        };
         let mut area = (*area).clone();
         area.left_out.extend(left_out);
         if edit
-            .write_area_fields(&reader, bundle, Arc::new(area))
+            .write_area_fields(project, bundle, Arc::new(area))
             .is_err()
         {
             return false;
@@ -841,7 +854,7 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
         (None, _) => Gesture::click(kind.click(), pointer),
     };
     let down = drawing.down.map(|(_, storey)| storey);
-    let gesture = made_on(editor, view_key, frame, gesture, (down, held));
+    let gesture = made_on(editor, view_key, frame, &kind, gesture, (down, held));
     Some((kind, Some(gesture)))
 }
 

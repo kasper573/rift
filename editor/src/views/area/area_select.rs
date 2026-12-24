@@ -113,16 +113,18 @@ pub fn add_slot(editor: &mut Editor, bundle: &str) {
     }
 }
 
-/// Removes the last slot, the only one that can go: the others' numbers are held by saved
-/// characters.
+/// Removes the last slot.
 pub fn remove_last_slot(editor: &mut Editor, bundle: &str) {
-    let count = area_fields::read(editor, bundle)
-        .and_then(|area| area.overlook.as_ref().map(|overlook| overlook.slots.len()))
-        .unwrap_or_default();
-    if let Some(why) = count
-        .checked_sub(1)
-        .and_then(|last| slot_stays(editor, bundle, last, count))
-    {
+    if let Some(last) = slot_count(editor, bundle).checked_sub(1) {
+        remove_slot(editor, bundle, last);
+    }
+}
+
+/// Removes `slot` where it is the last, the only one that can go, since the others' numbers are
+/// held by saved characters; else says why it stays.
+pub fn remove_slot(editor: &mut Editor, bundle: &str, slot: usize) {
+    let count = slot_count(editor, bundle);
+    if let Some(why) = slot_stays(editor, bundle, slot, count) {
         editor.warn(why);
         return;
     }
@@ -132,6 +134,12 @@ pub fn remove_last_slot(editor: &mut Editor, bundle: &str) {
             overlook.slots.pop();
         }
     });
+}
+
+fn slot_count(editor: &Editor, bundle: &str) -> usize {
+    area_fields::read(editor, bundle)
+        .and_then(|area| area.overlook.as_ref().map(|overlook| overlook.slots.len()))
+        .unwrap_or_default()
 }
 
 /// Opens `slot`, which lights its pin on the stage.
@@ -343,6 +351,9 @@ fn open_slot_row(
                 });
             }
         });
+        if let Some(why) = stays {
+            ui.add(egui::Label::new(face::small_faint(why)).wrap());
+        }
     });
     (changed, asked)
 }

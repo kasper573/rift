@@ -293,8 +293,15 @@ pub(super) fn shown(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<S
         picked: false,
         at,
     };
+    let tags = &editor.views.area.view(view_key).tags;
     let mut shown: Vec<ShownHandle> = (name_tags(editor, frame).into_iter())
-        .map(|(name, at)| unpicked(format!("name {name}"), at))
+        .map(|(node, name, at)| {
+            let drawn = tags.iter().find(|tag| tag.node == node);
+            unpicked(
+                format!("name {name}"),
+                drawn.map_or(at, |tag| tag.rect.center()),
+            )
+        })
         .collect();
     if let Some(ground) = frame.pointer_ground
         && let Some((_, _, _, outline)) = room_under(editor, view_key, frame, ground)
@@ -340,19 +347,27 @@ pub(super) fn tags(selected: usize) -> bool {
     selected <= MOST_TAGGED
 }
 
-/// The name tag of each thing selected, where it stands over its box on the screen.
-fn name_tags(editor: &Editor, frame: &AreaFrame) -> Vec<(String, Pos2)> {
+/// The thing whose name stands at `screen` on the stage.
+pub(super) fn named_at(editor: &Editor, view_key: &str, screen: Pos2) -> Option<String> {
+    (editor.views.area.view(view_key).tags.iter())
+        .find(|tag| tag.rect.contains(screen))
+        .map(|tag| tag.node.clone())
+}
+
+/// The name tag of each thing selected, the thing first, where it stands over its box on the
+/// screen.
+fn name_tags(editor: &Editor, frame: &AreaFrame) -> Vec<(String, String, Pos2)> {
     let selected = selected_nodes(editor, frame);
     if !tags(selected.len()) {
         return Vec::new();
     }
-    (selected.iter())
+    (selected.into_iter())
         .filter_map(|node| {
-            let name = frame.node_label(frame.scene_node(node)?);
-            let bounds = frame.module_bounds(node)?;
+            let name = frame.node_label(frame.scene_node(&node)?);
+            let bounds = frame.module_bounds(&node)?;
             let top =
                 (frame.canvas.outline(bounds).into_iter()).min_by(|a, b| a.y.total_cmp(&b.y))?;
-            Some((name, top + egui::vec2(0.0, -14.0)))
+            Some((node, name, top + egui::vec2(0.0, -14.0)))
         })
         .collect()
 }
@@ -649,8 +664,8 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
         }
         return;
     }
-    for (name, at) in name_tags(editor, frame) {
-        frame.labels.chip(at, name, ink);
+    for (node, name, at) in name_tags(editor, frame) {
+        frame.labels.tag(at, name, ink, node);
     }
     let Some((_, module)) = alone(editor, frame) else {
         return;

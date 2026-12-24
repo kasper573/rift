@@ -518,6 +518,222 @@ fn delete_takes_the_piece_whose_edge_was_clicked_and_the_whole_place_by_its_name
     }
 }
 
+/// The outline something lives in is drawn as it is, a corner taken out of it gone from the line
+/// too, and its name on the stage takes hold of the whole of it.
+#[test]
+fn an_outline_is_drawn_through_its_own_corners_and_moves_by_its_name() {
+    let corners = [(6.0, 8.0), (14.0, 8.0), (14.0, 14.0), (6.0, 14.0)];
+    let outline = json!(corners.map(|(x, y)| json!({ "x": x, "y": y })));
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = field().edit_scene(support::AREA, |scene| {
+        *scene = json!([{
+            "type": "life", "who": [{ "what": path("npc", "wolf") }], "count": 1,
+            "outline": outline,
+        }]);
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let lives_in = |editor: &Editor| match support::scene(editor, &area())[0].as_module() {
+        Some(AreaModule::Life(life)) => life.outline.clone(),
+        _ => panic!("the scene holds the one life"),
+    };
+    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    let first = vec![Pos::new(6.0, 8.0)];
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), first, Vec::new());
+    for events in support::click(stage.spots[0].expect("the corner shows")) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
+    support::area_frames(&mut frames, &mut editor, &area(), delete);
+    assert_eq!(support::refused(&mut editor), None);
+    let left = lives_in(&editor);
+    assert_eq!(left.len(), 3, "a corner went: {left:?}");
+
+    let apart = |line: &[bevy::math::DVec3]| {
+        let on_it = |at: &bevy::math::DVec3| {
+            let at = Pos::<Meters>::new(at.x, at.z);
+            (0..left.len()).any(|side| {
+                let (from, to) = (left[side], left[(side + 1) % left.len()]);
+                (from.distance_to(at) + at.distance_to(to) - from.distance_to(to)).abs() < 1e-6
+            })
+        };
+        line.iter().filter(|at| !on_it(at)).count()
+    };
+    let awaited = "a line drawn through the three corners alone";
+    support::come(&editor.work.clone(), awaited, || {
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let [scene, _] = editor.views.area.view(&view_key(&area())).outlines.sets();
+        matches!(&*scene.runs, [line] if apart(&line.points) == 0).then_some(())
+    });
+
+    let stage = probed(&mut frames, &mut editor, Vec::new());
+    let name = (stage.handles.iter())
+        .find(|handle| handle.moves.starts_with("name "))
+        .expect("what is selected bears its name");
+    let to = name.at + egui::vec2(60.0, 40.0);
+    for events in support::drag(name.at, to) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    assert_eq!(support::refused(&mut editor), None);
+    let moved = lives_in(&editor);
+    let by = moved[0] - left[0];
+    assert!(by.length() > 0.5, "the outline moved: {moved:?}");
+    for (was, is) in left.iter().zip(&moved) {
+        assert!((*was + by).distance_to(*is) < 1e-6, "as one: {moved:?}");
+    }
+    assert_eq!(editor.selection.parts, ["/0"], "and stays selected");
+}
+
+/// What a liquid in hand would fill shows under the pointer, never over a stretch just dried or
+/// once the pointer has left the stage, and it doesn't keep the card from being put down.
+#[test]
+fn dried_ground_shows_dry_and_the_card_of_a_liquid_is_put_down_while_it_shows_what_it_would_fill() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let (middle, beside) = (IN_THE_HOLLOW, Pos::new(19.0, 8.0));
+    fill_the_hollow(&mut frames, &mut editor);
+    let stage = support::stage_told(
+        &mut frames,
+        &mut editor,
+        &area(),
+        vec![middle, beside],
+        Vec::new(),
+    );
+    let [middle, beside] = [0, 1].map(|spot| stage.spots[spot].expect("the hollow shows"));
+    let fills = |editor: &Editor| {
+        let view = editor.views.area.view(&view_key(&area()));
+        view.liquid.flood.is_some()
+    };
+    let held = |editor: &Editor| {
+        let view = editor.views.area.view(&view_key(&area()));
+        view.drawing.armed().is_some()
+    };
+    let ctrl = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
+    let press = |pressed| egui::Event::PointerButton {
+        pos: middle,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: ctrl,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(middle)],
+        vec![egui::Event::ModifiersChanged(ctrl), press(true)],
+        vec![egui::Event::ModifiersChanged(ctrl), press(false)],
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    ] {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    support::come(&editor.work.clone(), "the hollow dry", || {
+        let dry = !hollow_is_wet(&mut editor);
+        if !dry {
+            support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        }
+        dry.then_some(())
+    });
+    support::settle(&mut editor, |editor| {
+        support::area_frames(&mut frames, editor, &area(), Vec::new());
+        assert!(!fills(editor), "and shows dry while the pointer rests");
+    });
+
+    let show = |frames: &mut Frames, editor: &mut Editor, at: egui::Pos2| {
+        let moved = vec![egui::Event::PointerMoved(at)];
+        support::area_frames(frames, editor, &area(), moved);
+        support::come(&editor.work.clone(), "the fill shown", || {
+            let shows = fills(editor);
+            if !shows {
+                support::area_frames(frames, editor, &area(), Vec::new());
+            }
+            shows.then_some(())
+        });
+    };
+    show(&mut frames, &mut editor, beside);
+    let away = vec![egui::Event::PointerGone];
+    support::area_frames(&mut frames, &mut editor, &area(), away);
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(
+        !fills(&editor),
+        "nothing shows filled with no pointer over it"
+    );
+
+    show(&mut frames, &mut editor, middle);
+    assert!(held(&editor));
+    let escape = support::key(egui::Key::Escape, egui::Modifiers::NONE);
+    support::area_frames(&mut frames, &mut editor, &area(), escape);
+    assert!(!held(&editor), "one press puts the card down");
+}
+
+/// The key that frames a row of the ground goes by the row picked, wherever the pointer rests.
+#[test]
+fn a_picked_row_of_the_ground_is_framed_from_the_list_and_from_the_stage() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    fill_the_hollow(&mut frames, &mut editor);
+    let key = view_key(&area());
+    let view = editor.views.area.view_mut(&key);
+    view.drawing.disarm();
+    view.scene.tree.set_open(["#ground".to_owned()], true);
+    let name = editor.name_of(&path("liquid", POND));
+    let row = support::come(&editor.work.clone(), "the ground measured", || {
+        let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        // The card kept on the hotbar goes by the same name, right of the list.
+        let shares = (drawn.0.iter()).filter(|(text, _)| text.ends_with(" %"));
+        (shares.count() > 1).then(|| drawn.leftmost(&name))
+    });
+    let stage = support::stage_told(
+        &mut frames,
+        &mut editor,
+        &area(),
+        vec![Pos::new(4.0, 24.0)],
+        Vec::new(),
+    );
+    let on_the_stage = stage.spots[0].expect("the field shows");
+    let start = editor.views.area.view(&key).camera;
+    let framed = |frames: &mut Frames, editor: &mut Editor, at: egui::Pos2| {
+        editor.views.area.view_mut(&key).camera = start;
+        let over = vec![egui::Event::PointerMoved(at)];
+        support::area_frames(frames, editor, &area(), over);
+        let frame = support::key(egui::Key::F, egui::Modifiers::NONE);
+        support::area_frames(frames, editor, &area(), frame);
+        editor.views.area.view(&key).camera.target
+    };
+    let whole = framed(&mut frames, &mut editor, on_the_stage);
+    for events in support::click(row) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let from_the_list = framed(&mut frames, &mut editor, row);
+    assert_ne!(
+        from_the_list, whole,
+        "the camera goes to where the pond lies"
+    );
+    let from_the_stage = framed(&mut frames, &mut editor, on_the_stage);
+    assert_eq!(from_the_stage, from_the_list);
+}
+
+const IN_THE_HOLLOW: Pos<Meters> = Pos::new(22.0, 8.0);
+
+/// Lays the pond in the hollow of the field, its card left in hand.
+fn fill_the_hollow(frames: &mut Frames, editor: &mut Editor) {
+    let pond = Armed::File(path("liquid", POND));
+    let click = Gesture::click(DrawShape::Patch, IN_THE_HOLLOW);
+    assert!(support::lay(editor, &area(), &pond, |_| {}, &click));
+    support::come(&editor.work.clone(), "the pond laid", || {
+        let wet = hollow_is_wet(editor);
+        if !wet {
+            support::area_frames(frames, editor, &area(), Vec::new());
+        }
+        wet.then_some(())
+    });
+}
+
+fn hollow_is_wet(editor: &mut Editor) -> bool {
+    support::settled(editor);
+    let read = editor.read::<engine::systems::area::AreaDef>(&area());
+    let ground = read.expect("a project").expect("the field reads");
+    ground.liquid.depth_at(&ground.heights, IN_THE_HOLLOW) > Meters(0.0)
+}
+
 /// How low the ground lies in the hollow the things of the field stand in.
 const HOLLOW_FLOOR: Meters = Meters(-2.0);
 
