@@ -24,6 +24,11 @@ use crate::core::units::Meters;
 /// it holds to the millimetre or two.
 pub const ORIGIN_REACH: Meters = Meters(16384.0);
 
+/// The step a view tells positions in at its coarsest, with its eye as far from the origin as it
+/// roams. Of two surfaces lying nearer one another than this, a view can't tell which lies over
+/// the other, and draws them through one another.
+pub const COARSEST_STEP: Meters = Meters(ORIGIN_REACH.0 * f32::EPSILON as f64);
+
 /// Where a world's views tell positions from: the ground's corner until the eye first roams past
 /// [`ORIGIN_REACH`] of it. Each world keeps its own, and the render world draws each frame from
 /// the one it was extracted with.

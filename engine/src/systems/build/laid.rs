@@ -16,6 +16,7 @@ use crate::core::carve::Opening;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::ground::{Deck, Heightfield, LiquidSurface, StoodOn, TileKey};
 use crate::core::math::{Offset, Pos};
+use crate::core::render::origin::COARSEST_STEP;
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::automatic::LaidAutomatic;
@@ -250,7 +251,7 @@ impl LaidBuilder {
         for corner in &outline {
             let top = plane[0] + plane[1] * corner[0] + plane[2] * corner[1];
             self.grow(Vec3::new(corner[0], top - thick.0 as f32, corner[1]));
-            self.grow(Vec3::new(corner[0], top, corner[1]));
+            self.grow(Vec3::new(corner[0], top + OVER_LEVEL, corner[1]));
         }
         self.parts.push(LaidPart::Slab {
             material,
@@ -347,6 +348,10 @@ impl LaidBuilder {
 
 /// Less than any length of what is built.
 const NO_LENGTH: f32 = 1.0e-3;
+
+/// How far over the height it is stood on at the top of a floor is drawn. The ground may lie at
+/// that very height, and of the two it is the floor that lies on the other.
+pub(super) const OVER_LEVEL: f32 = COARSEST_STEP.0 as f32;
 
 /// How many times its distance from the line a wall's corner lies from the line's own corner at
 /// the most, where the line turns sharply.
@@ -666,7 +671,7 @@ fn slab(
     let lay = Lay::tiled(tile);
     let [base, east, south] = plane;
     let top = Face {
-        origin: Vec3::new(0.0, base, 0.0),
+        origin: Vec3::new(0.0, base + OVER_LEVEL, 0.0),
         right: Vec3::new(1.0, east, 0.0),
         up: Vec3::new(0.0, -south, -1.0),
     };
@@ -710,8 +715,8 @@ fn slab(
             &[
                 Vec2::new(0.0, height(to) - thick),
                 Vec2::new(run, height(from) - thick),
-                Vec2::new(run, height(from)),
-                Vec2::new(0.0, height(to)),
+                Vec2::new(run, height(from) + OVER_LEVEL),
+                Vec2::new(0.0, height(to) + OVER_LEVEL),
             ],
             &[],
             &lay,
