@@ -20,7 +20,7 @@ use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
 use ui::egui::{self, Rect, Ui, UiBuilder, Vec2};
 use ui::input::NumberField;
-use ui::{chip, face, menu};
+use ui::{chip, face, form, menu};
 
 use super::grips::{self, Handle, HandleOf};
 use super::hitbox;
@@ -128,6 +128,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
     let stepped = crossed.iter().any(|cue| cue.step);
     let look = appearance::look(&content, &tried.look, &tried.worn);
     let mut standing = view_stage::standing(
+        model,
         model.dressed(&look),
         clip,
         playing.as_ref().map(|_| playhead.seconds()),
@@ -212,6 +213,7 @@ fn rider(
     let (_, rotation, at) = sits.to_scale_rotation_translation();
     let ground = staged.canvas.origin().ground_pos(at);
     let stands = view_stage::standing(
+        model,
         model.dressed(&appearance::look(content, &look, &BTreeMap::new())),
         Some(StageClip::played(model.rig(), clip)),
         None,
@@ -276,6 +278,11 @@ fn touch(
         HandleOf::Hand(index) => row.hands.get(index).map_or("Hand", |hand| &hand.name),
         HandleOf::Seat => "Seat",
     };
+    let hitbox_handles = (sized.handles.iter()).map(|&(of, at)| ShownHandle {
+        moves: of.moves().to_owned(),
+        picked: chosen == Some(Chosen::Hitbox),
+        at,
+    });
     shown::preview(
         ui.ctx(),
         ShownPreview {
@@ -287,6 +294,7 @@ fn touch(
                     picked: handle == Some(of),
                     at,
                 })
+                .chain(hitbox_handles)
                 .collect(),
             pieces: Vec::new(),
             run: None,
@@ -355,6 +363,24 @@ fn over(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, rect: Rect) 
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     numbers(editor, &mut foot, key, row);
+    let stands = editor
+        .project
+        .as_ref()
+        .map(|project| project.files.revision());
+    if let Some((told_at, refused)) = &editor.views.body.views.view(key).hitbox_refused
+        && Some(*told_at) == stands
+    {
+        let room = Rect::from_min_max(inner.min, egui::pos2(inner.max.x, inner.max.y - 38.0));
+        let mut over = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("hitbox refused", key))
+                .max_rect(room)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        );
+        ui::sheet::note(&mut over, egui::Margin::symmetric(8, 4), |ui| {
+            form::error_line(ui, Some(refused));
+        });
+    }
 }
 
 fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {

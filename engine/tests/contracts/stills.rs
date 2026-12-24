@@ -22,8 +22,9 @@ use engine::core::stage::StagePlugin;
 use engine::core::stage::still::{self, StillFrame, TakenStill};
 use engine::core::time::{ServerClock, UnixMillis};
 use engine::core::units::{Meters, Radians, Seconds, Storey};
-use engine::core::vfx::render::{DrawnOver, VfxInstancesPlugin};
-use engine::core::vfx::{Stage, VfxDef, VfxInstance, VfxParams, VfxPart, VfxSite};
+use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxRenderPlugin};
+use engine::core::vfx::standing::StandingVfx;
+use engine::core::vfx::{Stage, VfxDef, VfxId, VfxInstance, VfxParams, VfxPart, VfxPlay, VfxSite};
 use engine::systems::area::stages;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, path};
@@ -123,7 +124,8 @@ fn stills_asked_together_show_their_subjects_in_their_own_colours_on_clear_groun
 }
 
 /// An effect's layer that lies on the ground is drawn on the ground of the view that shows it: of
-/// two views in one world, each over a ground of its own, both show the layer on theirs.
+/// two views in one world, each over a ground of its own, both show the layer on theirs, whether
+/// the effect plays there by itself or a thing that stands in the view always shows it.
 #[test]
 fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
     let gpu = gpu::exclusive();
@@ -131,20 +133,27 @@ fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
     let mut app = studio(&gpu, profile.path());
     play_on(&mut app, laid_on_the_ground(&["red"]));
 
-    let stills: Vec<Entity> = [0.0, 6.0]
-        .map(|height| {
-            let world = app.world_mut();
-            aimed_at(world, height)
-        })
-        .to_vec();
-
-    for (_, picture) in take_all(&mut app, &stills) {
-        let shown = middle_of(&read(&mut app, &picture));
-        assert!(
-            shown[0] > 100 && shown[1] < 40 && shown[2] < 40,
-            "the red layer lies on the view's own ground: {shown:?}"
-        );
+    let world = app.world_mut();
+    let stills = [
+        aimed_at(world, 0.0),
+        aimed_at(world, 6.0),
+        shown_by_a_thing(world, 3.0),
+        shown_by_a_thing(world, 9.0),
+    ];
+    for _ in 0..10 {
+        app.update();
     }
+
+    let shown: Vec<[u8; 4]> = take_all(&mut app, &stills)
+        .iter()
+        .map(|(_, picture)| middle_of(&read(&mut app, picture)))
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .all(|shown| shown[0] > 100 && shown[1] < 40 && shown[2] < 40),
+        "the red layer lies on each view's own ground: {shown:?}"
+    );
 }
 
 /// An effect that is edited while it plays goes on as it now is: with the layers it now has, each
@@ -176,8 +185,7 @@ fn laid_on_the_ground(shaders: &[&str]) -> Content {
         json!({
             "type": "shader",
             "shader": path("shader", shader),
-            "on": { "type": "ground", "size": 1.0 },
-            "fit": "area",
+            "on": { "type": "ground", "size": 4.0 },
             "blend": "alpha",
         })
     };
@@ -202,19 +210,47 @@ fn play_on(app: &mut App, content: Content) {
     app.insert_resource(content).insert_resource(clock);
 }
 
-/// A still of the effect `aimed` playing over a slope of its own, `height` high in the middle.
-fn aimed_at(world: &mut World, height: f32) -> Entity {
-    let aimed = world
-        .resource::<Content>()
+fn aimed(world: &World) -> VfxId {
+    (world.resource::<Content>())
         .by_path::<VfxDef>(&path("effect", "aimed"))
-        .expect("the effect");
-    let still = still::stand(
+        .expect("the effect")
+}
+
+/// A still of what is `height` high in the middle.
+fn still_of(world: &mut World, height: f32) -> Entity {
+    still::stand(
         world,
         StillFrame {
             center: Vec3::new(8.0, height, 8.0),
             side: 2.0,
         },
-    );
+    )
+}
+
+/// A still of a thing that always shows the effect `aimed`, on a slope of its own, `height` high
+/// in the middle.
+fn shown_by_a_thing(world: &mut World, height: f32) -> Entity {
+    let play = VfxPlay::of(aimed(world));
+    let still = still_of(world, height);
+    let ground = rising_from_the_eye(f64::from(height));
+    world.entity_mut(still).insert(DrawnOver(Arc::new(ground)));
+    world.spawn((
+        StandingVfx::playing(vec![play]),
+        SiteExtent {
+            footprint: Vec2::splat(4.0),
+            height: 1.0,
+        },
+        Transform::from_xyz(8.0, height, 8.0),
+        Visibility::default(),
+        ChildOf(still),
+    ));
+    still
+}
+
+/// A still of the effect `aimed` playing over a slope of its own, `height` high in the middle.
+fn aimed_at(world: &mut World, height: f32) -> Entity {
+    let aimed = aimed(world);
+    let still = still_of(world, height);
     let Propagate(seen_by) = world
         .get::<Propagate<RenderLayers>>(still)
         .expect("a still has a layer")
@@ -298,7 +334,7 @@ fn studio(gpu: &Gpu, profile: &std::path::Path) -> App {
     .add_plugins((
         FrameSamplingPlugin,
         WorldScenePlugin,
-        VfxInstancesPlugin,
+        VfxRenderPlugin,
         StagePlugin,
     ))
     .init_resource::<EguiUserTextures>()

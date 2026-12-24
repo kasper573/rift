@@ -1,19 +1,22 @@
 //! *Paints*: the colours a body is painted in, the last of them on top, and the fields of the one
 //! that is open.
 
+use engine::core::content::ContentFile;
 use engine::core::content::locate::escape;
 use engine::core::math::Rgb;
 use engine::systems::actor::body::{BodyDef, BodyPaint, ChosenByPlayers};
 use engine::systems::actor::skeleton::TintName;
 use ui::egui::{self, Color32, Sense, Ui, Vec2};
-use ui::list_row::{ListRow, RowAct};
+use ui::list_row::{self, ListRow, RowAct};
 use ui::{controls, face};
 
 use super::clothes::{edited, named};
 use super::page::{heading, standing, told, with_page};
 use crate::app::Editor;
+use crate::forms::lists::{ListEdit, row_keys};
 use crate::names::in_words;
 use crate::project::ContentEdit;
+use crate::shown::{self, ShownList, ShownListRow};
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) {
     if body.paints.is_empty() {
@@ -29,6 +32,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     let list = ui.id().with(("paints of", key));
     let mut rows = Vec::new();
     let mut removed = None;
+    let mut moved = None;
+    let mut told_rows = Vec::new();
+    let count = body.paints.len();
+    let under = paints_under(editor, key);
     for (index, (paint, of)) in body.paints.iter().enumerate() {
         let called = if of.label.is_empty() {
             in_words(paint.as_str())
@@ -39,7 +46,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
             list,
             index,
             name: &called,
-            ordered: true,
+            ordered: index >= under && count - under > 1,
             copies: false,
             kept: None,
         };
@@ -61,10 +68,26 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
                 }
             });
         });
-        let deleted = shown.keys && ui.input(|input| input.key_pressed(egui::Key::Delete));
-        if shown.act == Some(RowAct::Remove) || deleted {
+        let keyed = shown.keys.then(|| row_keys(ui, list, index, count));
+        match keyed.flatten() {
+            Some(ListEdit::Move(from, to)) => moved = Some((from, to)),
+            Some(ListEdit::Remove(_)) => removed = Some(paint.clone()),
+            Some(ListEdit::Below(_)) => {
+                editor.views.body.views.view_mut(key).paint = Some(paint.clone());
+            }
+            Some(ListEdit::Copy(_)) | None => {}
+        }
+        if shown.act == Some(RowAct::Remove) {
             removed = Some(paint.clone());
         }
+        told_rows.push(ShownListRow {
+            pointer: format!("/paints/{}", escape(paint.as_str())),
+            said: called.clone(),
+            rect: shown.rect.intersect(ui.clip_rect()),
+            open: Some(open.as_ref() == Some(paint)),
+            marked: list_row::marked(ui, list) == Some(index),
+            marks: shown.marks,
+        });
         rows.push((index, shown.rect));
         if open.as_ref() == Some(paint) {
             fields(editor, ui, key, paint, of);
@@ -79,8 +102,19 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
             told(ui, cx, (paint.as_str(), &pointer), &stands, said, *rect);
         }
     });
-    if let Some((from, to)) = controls::dropped_row(ui, list, &rows) {
-        move_paint(editor, key, from, to);
+    shown::list(
+        ui.ctx(),
+        ShownList {
+            pointer: "/paints".to_owned(),
+            heading: "Paints".to_owned(),
+            rows: told_rows,
+            add: None,
+        },
+    );
+    if let Some((from, to)) = moved.or_else(|| controls::dropped_row(ui, list, &rows))
+        && move_paint(editor, key, from, to)
+    {
+        list_row::focus(ui, list, to);
     }
     if let Some(paint) = removed {
         remove_paint(editor, key, &paint);
@@ -95,8 +129,25 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     ui.add_space(8.0);
 }
 
+/// How many of the paints of the body at `key` are those of the body it is based on, which lie
+/// under its own in the order they have there.
+fn paints_under(editor: &Editor, key: &str) -> usize {
+    let base = editor.reader().and_then(|reader| {
+        let bodies = reader.scope().files_named(BodyDef::TABLE)?;
+        Some(bodies.base_of(key)?.to_owned())
+    });
+    let base = base.and_then(|base| editor.read_so_far::<BodyDef>(&base));
+    base.map_or(0, |base| base.paints.len())
+}
+
 /// Has the paint at `from` of the body at `key` laid as the one at `to` is.
 pub fn move_paint(editor: &mut Editor, key: &str, from: usize, to: usize) -> bool {
+    let under = paints_under(editor, key);
+    if from.min(to) < under {
+        editor
+            .warn("The paints of the body it is based on lie under its own, in their order there");
+        return false;
+    }
     let edit = ContentEdit::new(format!("Order {}'s paints", editor.name_of(key)));
     editor.change(edit, key, |body: &mut BodyDef| {
         if from.max(to) < body.paints.len() {

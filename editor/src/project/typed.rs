@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use engine::core::content::files::without_extension;
 use engine::core::content::{
     AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, RULES_FILE, ReadRow,
-    SETTINGS, SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
+    ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
@@ -85,6 +85,18 @@ impl TypedFiles {
         path: &str,
     ) -> Result<Arc<Row>, Arc<Unreadable>> {
         self.read_as(files, path, |reader| reader.read::<Row>(path))
+    }
+
+    /// The file at `path`, which lacks a value, without the least in it that holds what lacks.
+    pub(super) fn read_so_far<Row: ContentFile>(
+        &self,
+        files: &ProjectFiles,
+        path: &str,
+    ) -> Option<Arc<ReadSoFar<Row>>> {
+        self.read_as(files, path, |reader| {
+            reader.read_so_far::<Row>(path).ok_or_else(Vec::new)
+        })
+        .ok()
     }
 
     /// The file at `path` as the game reads it once it has been read: the first ask reads it in

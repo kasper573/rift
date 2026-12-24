@@ -18,7 +18,7 @@ use engine::core::render::world::WorldScenePlugin;
 use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
 use engine::core::timeline;
-use engine::core::vfx::render::VfxInstancesPlugin;
+use engine::core::vfx::render::VfxRenderPlugin;
 use engine::core::work::Work;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
@@ -116,7 +116,7 @@ fn main() -> AppExit {
     )
     .add_plugins(engine::core::render::HardwareAdapterPlugin)
     .add_plugins((SfxPlugin, SoundscapePlugin, StyledTextPlugin, BabblePlugin))
-    .add_plugins((WorldScenePlugin, VfxInstancesPlugin, SceneryPlugin))
+    .add_plugins((WorldScenePlugin, VfxRenderPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })

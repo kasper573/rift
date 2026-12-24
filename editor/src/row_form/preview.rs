@@ -299,7 +299,7 @@ fn draw_preview(
         .preview
         .stages
         .remove(&view_key)
-        .unwrap_or_else(|| StageState::framing(model.hitbox().height.0 * 1.1));
+        .unwrap_or_else(|| StageState::framing_body(model.hitbox()));
     let width = ui.available_width();
     let turntable = view_stage::turntable(
         editor,
@@ -321,7 +321,7 @@ fn draw_preview(
         );
     }
     let held = (!pose.playing).then_some(Seconds(0.0));
-    let standing = view_stage::standing(body, clip, held, Vec::new(), props);
+    let standing = view_stage::standing(model, body, clip, held, Vec::new(), props);
     turntable.stand(
         editor,
         ui,

@@ -29,7 +29,7 @@ use ui::theme;
 use self::live::LiveWorld;
 use crate::app::Editor;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
-use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
+use crate::views::area::viewport::{AlwaysShows, Ghost, PlayedEffect, PlayedOn, StandingActor};
 use crate::views::stage::{self as view_stage, StagePicture, StageShot};
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
@@ -276,5 +276,6 @@ fn standing(content: &Content, heights: &Heightfield, actor: &PosedActor) -> Sta
         crossed: Vec::new(),
         props: Vec::new(),
         layers: None,
+        shows: AlwaysShows::of(model),
     }
 }

@@ -104,7 +104,9 @@ use self::overlays::{
 };
 use self::render_sync::StagePick;
 use self::show::ShowTick;
-use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
+use self::viewport::{
+    AlwaysShows, Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports,
+};
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::names::Naming;
@@ -1102,7 +1104,7 @@ fn cast(
                 .entry(who)
                 .or_insert_with(|| stand_spot(&cast.spots[who.0], who.1, previews, frame, &by_sky));
             match made {
-                CastMade::Rig(standing) => everyone.push(standing.clone()),
+                CastMade::Rig(standing) => everyone.push((**standing).clone()),
                 CastMade::Model(ghost) => stood.push(ghost.clone()),
                 CastMade::Nothing => {}
             }
@@ -1169,7 +1171,7 @@ enum CastWho {
 
 /// What one of the cast stands as: a rig, a model, or nothing where what it names doesn't load.
 enum CastMade {
-    Rig(Standing),
+    Rig(Box<Standing>),
     Model(Ghost),
     Nothing,
 }
@@ -1330,6 +1332,7 @@ fn stand_spot(
                 crossed: Vec::new(),
                 props: super::stage::props(content, model, model.hands(), &hands),
                 layers: None,
+                shows: AlwaysShows::of(model),
             },
         }
     };
@@ -1346,7 +1349,11 @@ fn stand_spot(
             },
         ),
     };
-    let rig = |standing: Option<Standing>| standing.map_or(CastMade::Nothing, CastMade::Rig);
+    let rig = |standing: Option<Standing>| {
+        standing.map_or(CastMade::Nothing, |standing| {
+            CastMade::Rig(Box::new(standing))
+        })
+    };
     let model = |ghost: Option<Ghost>| ghost.map_or(CastMade::Nothing, CastMade::Model);
     match &spot.who {
         CastWho::Placed(index) => {

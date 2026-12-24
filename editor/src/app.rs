@@ -61,7 +61,7 @@ use crate::schema::SchemaShapes;
 use crate::search::{self, SearchBox};
 use crate::shell;
 use crate::shown;
-use crate::tabs::{self, EditorPage, PageTabs};
+use crate::tabs::{EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
 use crate::typed_keys::TypedKeysPlugin;
 use crate::user::{EditorSettings, UserFolder, set_aside};
@@ -150,6 +150,7 @@ impl Plugin for EditorPlugin {
             .insert_after(Update, Background);
         app.add_plugins((EguiPlugin::default(), TypedKeysPlugin, FrameCountPlugin))
             .init_resource::<crate::thumbs::ReadThumbnails>()
+            .insert_resource(views::area::viewport::clock())
             .add_observer(crate::thumbs::took)
             .add_systems(Startup, setup_camera)
             .add_systems(
@@ -900,6 +901,12 @@ impl Editor {
         Some(self.project.as_ref()?.read::<Row>(path))
     }
 
+    /// The content file at `path` as far as it stands, for what shows it while it lacks a value:
+    /// `None` where it doesn't read at all.
+    pub fn read_so_far<Row: ContentFile>(&self, path: &str) -> Option<Arc<Row>> {
+        self.project.as_ref()?.read_so_far::<Row>(path)
+    }
+
     /// What reads the project's files as they stand now; `None` without a project.
     pub fn reader(&self) -> Option<Arc<FolderReader>> {
         Some(self.project.as_ref()?.reader())
@@ -955,22 +962,41 @@ impl Editor {
         path: &str,
         change: impl FnOnce(&mut Row) -> Result<(), String>,
     ) -> bool {
-        let Some(Ok(row)) = self.read::<Row>(path) else {
-            return false;
+        let label = edit.label.clone();
+        self.try_change(edit, path, change)
+            .unwrap_or_else(|reason| {
+                self.warn(format!("{label}: refused · {reason}"));
+                false
+            })
+    }
+
+    /// [`Editor::change`], or why it was refused, for its caller to tell.
+    pub(crate) fn try_change<Row: ContentFile + Clone>(
+        &mut self,
+        mut edit: ContentEdit,
+        path: &str,
+        change: impl FnOnce(&mut Row) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let Some(row) = self.read_so_far::<Row>(path) else {
+            return Ok(false);
         };
         let mut changed = (*row).clone();
-        if let Err(refusal) = change(&mut changed) {
-            self.warn(format!("{}: {refusal}", tabs::shown_path(path)));
-            return false;
-        }
+        change(&mut changed)?;
         let reader = self.reader();
+        // As text, since JSON objects compare equal in any order and an order is a change too.
         let unchanged = reader.is_some_and(|reader| {
-            matches!((reader.to_json(&changed), reader.to_json(&*row)), (Ok(now), Ok(before)) if now == before)
+            let text = |row: &Row| Some(reader.to_json(row).ok()?.to_string());
+            matches!((text(&changed), text(&row)), (Some(now), Some(before)) if now == before)
         });
         if unchanged {
-            return false;
+            return Ok(false);
         }
-        self.write_content_as(edit, path, &changed)
+        let Some(project) = &self.project else {
+            return Ok(false);
+        };
+        edit.write_changed(project, path, &changed)?;
+        self.try_apply(edit)?;
+        Ok(true)
     }
 
     /// The fields of the content file at `path`, laid over what is under them, as raw JSON: for
@@ -1062,7 +1088,7 @@ impl Editor {
         if self.form.refuse_made(&refused.label, &reason) {
             // What the line told of the step tells of nothing now.
             self.drop_answered_messages();
-        } else {
+        } else if !crate::views::body::refused(self, &refused.label, &reason) {
             self.warn(format!("{}: refused · {reason}", refused.label));
         }
     }

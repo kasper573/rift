@@ -468,9 +468,8 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
         );
 
         let renamed = files.replace(assets_of(woods(&png(6, 6))));
-        let assets = app.world().resource::<AssetServer>();
         for model in &renamed {
-            assets::reload(assets, model);
+            assets::reload(app.world_mut(), model);
         }
         testkit::until(&mut app, |app| {
             let textures = textures_of(app.world(), &models);

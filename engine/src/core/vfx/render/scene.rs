@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 
+use super::super::standing::StandsOn;
 use super::super::{
     LayerPlace, ParamValue, PartNode, PathStop, VfxAnchor, VfxDef, VfxInstance, VfxPart, VfxSite,
 };
@@ -23,8 +24,9 @@ use crate::core::units::{Meters, Radians, Storey};
 #[derive(Component, Clone, Copy, Debug)]
 pub struct DrawnElsewhere;
 
-/// The ground a vfx instance is drawn over, of a view that shows another than the world's: several
-/// views may stand in one world, each on a ground of its own.
+/// The ground the vfx of an entity, and of all that stands under it, are drawn over, of a view that
+/// shows another than the world's: several views may stand in one world, each on a ground of its
+/// own.
 #[derive(Component, Clone)]
 pub struct DrawnOver(pub Arc<GroundHeights>);
 
@@ -398,7 +400,12 @@ impl Placing<'_> {
 
 /// The ground the instance at `entity` is drawn over: its view's own, or else the world's.
 pub(super) fn ground_under(world: &World, entity: Entity) -> Option<&GroundHeights> {
-    let of_its_view = world.get::<DrawnOver>(entity).map(|over| over.0.as_ref());
+    let from = StandsOn::seen_as(world, entity);
+    let of_its_view = std::iter::successors(Some(from), |under| {
+        world.get::<ChildOf>(*under).map(ChildOf::parent)
+    })
+    .find_map(|above| world.get::<DrawnOver>(above))
+    .map(|over| over.0.as_ref());
     of_its_view.or_else(|| world.get_resource::<GroundHeights>())
 }
 

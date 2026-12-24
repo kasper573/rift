@@ -194,7 +194,7 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
 /// The model files of the body at `key`, where it is one.
 fn models_of(editor: &Editor, key: &str) -> Vec<ThingModel> {
     let body = table_of(key).filter(|table| *table == BodyDef::TABLE);
-    let body = body.and_then(|_| editor.read::<BodyDef>(key)?.ok());
+    let body = body.and_then(|_| editor.read_so_far::<BodyDef>(key));
     body.map_or_default(|body| files::models_of(&body))
 }
 

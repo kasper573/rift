@@ -14,7 +14,7 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
 };
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
@@ -387,7 +387,7 @@ impl MaterialCache {
     }
 }
 
-/// Forgets the world materials made for standard materials that are gone, or drawn in pictures
+/// Forgets the world materials made for standard materials that are gone or changed, or drawn in pictures
 /// read again since, so the pictures they draw with go with them rather than piling up each time
 /// an area's scenes load anew or a picture is read at another size.
 pub(super) fn forget_dropped(
@@ -409,9 +409,15 @@ pub(super) fn forget_dropped(
             })
         });
     }
-    let gone = super::dropped(&mut events);
-    if !gone.is_empty() {
-        cache.forget(|(standard, ..)| !gone.contains(standard));
+    let outdated: HashSet<AssetId<StandardMaterial>> = events
+        .read()
+        .filter_map(|event| match *event {
+            AssetEvent::Removed { id } | AssetEvent::Modified { id } => Some(id),
+            _ => None,
+        })
+        .collect();
+    if !outdated.is_empty() {
+        cache.forget(|(standard, ..)| !outdated.contains(standard));
     }
 }
 

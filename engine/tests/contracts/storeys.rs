@@ -1106,11 +1106,31 @@ fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
     );
     assert_eq!(
         rules(laid(&|scene| {
-            scene[0]["storeys"][0]["stairs"][0]["at"] = json!([2, 2]);
+            scene[0]["storeys"][0]["stairs"][0]["at"] = json!([1, 2]);
         })),
         ["stairs with no room for them"],
         "a flight whose foot leaves no room to stand clear of the wall behind it"
     );
+}
+
+/// Every body walks as the body of a new character does, so a game that makes it wider can have
+/// stairs too narrow for it: worth a look, and no reason to refuse the body.
+#[test]
+fn stairs_only_too_narrow_for_the_games_own_body_are_to_look_at() {
+    let narrow = |game: Game| {
+        let told = "stairs the game's bodies are too wide for";
+        game.flaws().contains(&told)
+    };
+    let laid = || town(house(true, "open", false));
+    assert!(!narrow(laid()));
+    let wider = laid().edit("body", "hero", |hero| {
+        hero["hitbox"]["radius"] = json!(0.5);
+    });
+    assert!(narrow(wider), "a wider body");
+    let nearer = laid().edit_scene("town", |scene| {
+        scene[0]["storeys"][0]["stairs"][0]["at"] = json!([2, 2]);
+    });
+    assert!(narrow(nearer), "a flight nearer the wall behind its foot");
 }
 
 /// The stairs of a house may be lengths of a prop climbed as a ladder is, and a thing set on a

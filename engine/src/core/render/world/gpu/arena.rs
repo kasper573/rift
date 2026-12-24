@@ -966,6 +966,13 @@ pub struct PropModels {
     /// The models to read from their files anew: each was sent, and so let go from memory,
     /// before anything said it may be cut.
     anew: Vec<Handle<Gltf>>,
+    /// What each model taken from another is taken as, so it is taken again when that one is read
+    /// from its file again.
+    taken: HashMap<ModelKey, Taken>,
+    /// The models read again whose old selves are still drawn, and how many have been sent since
+    /// the start: what is drawn of one was dressed for its old self.
+    replacing: HashSet<ModelKey>,
+    replaced: u64,
     /// What the render world takes in this frame: models sent, and models let go.
     outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
@@ -1002,20 +1009,51 @@ impl PropModels {
     pub fn want_cut(&mut self, gltf: &Handle<Gltf>, openings: Arc<[Opening]>) -> ModelKey {
         self.want(gltf, true, None);
         let key = ModelKey::Cut(gltf.id(), openings_hash(&openings));
-        self.models
-            .entry(key)
-            .or_insert_with(|| ModelState::Taking(gltf.clone(), Taken::Cut(openings)));
-        key
+        self.take(key, gltf, Taken::Cut(openings))
     }
 
     /// Wants the door's `part` of `gltf`'s model on the GPU, for as long as a handle to `gltf` is
     /// held: the model must have been wanted naming its leaf.
     pub fn want_part(&mut self, gltf: &Handle<Gltf>, part: DoorPart) -> ModelKey {
-        let key = ModelKey::Part(gltf.id(), part);
-        self.models
-            .entry(key)
-            .or_insert_with(|| ModelState::Taking(gltf.clone(), Taken::Part(part)));
+        self.take(ModelKey::Part(gltf.id(), part), gltf, Taken::Part(part))
+    }
+
+    fn take(&mut self, key: ModelKey, gltf: &Handle<Gltf>, taken: Taken) -> ModelKey {
+        self.models.entry(key).or_insert_with(|| {
+            self.taken.insert(key, taken);
+            ModelState::Taking(gltf.clone())
+        });
         key
+    }
+
+    /// Holds back the model of `gltf`, whose file has changed and is being read again, and every
+    /// model taken from it, until they are made of what the file holds now: the GPU draws them as
+    /// they were until then, and nothing new is dressed for what they no longer are.
+    pub fn read_again(&mut self, gltf: &Handle<Gltf>) {
+        self.renew(gltf, |asset| ModelState::Rereading { _asset: asset });
+    }
+
+    /// Starts the model of `gltf` over as `whole`, and has every model taken from it taken again.
+    fn renew(&mut self, gltf: &Handle<Gltf>, whole: fn(Handle<Gltf>) -> ModelState) {
+        self.kept.remove(&gltf.id());
+        for (&key, state) in &mut self.models {
+            if key.base() != Some(gltf.id()) {
+                continue;
+            }
+            if matches!(state, ModelState::Sent(..)) {
+                self.replacing.insert(key);
+            }
+            *state = if key == ModelKey::Whole(gltf.id()) {
+                whole(gltf.clone())
+            } else {
+                ModelState::Taking(gltf.clone())
+            };
+        }
+    }
+
+    /// How many models have been sent in place of what their files held before.
+    pub fn replaced(&self) -> u64 {
+        self.replaced
     }
 
     /// Wants the model `make` makes on the GPU, for as long as what this gives is held: `hash`
@@ -1142,8 +1180,12 @@ impl Default for ModelArena {
 // sent.
 enum ModelState {
     Loading(Handle<Gltf>),
+    /// Loaded before its file changed, and being read from it again.
+    Rereading {
+        _asset: Handle<Gltf>,
+    },
     /// Taken from the model of the asset once that is prepared.
-    Taking(Handle<Gltf>, Taken),
+    Taking(Handle<Gltf>),
     Preparing(Option<Handle<Gltf>>, Task<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
@@ -1172,14 +1214,29 @@ impl Taken {
 }
 
 /// Lets go of the models whose asset is gone, those taken from them, and those made in code that
-/// nothing holds any more, on the GPU as well.
-fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
+/// nothing holds any more, on the GPU as well. A model whose asset has been read again is made
+/// anew.
+fn forget_models(
+    mut events: MessageReader<AssetEvent<Gltf>>,
+    mut models: ResMut<PropModels>,
+    assets: Res<AssetServer>,
+) {
+    let events: Vec<AssetEvent<Gltf>> = events.read().copied().collect();
+    for event in &events {
+        if let AssetEvent::Modified { id } = *event
+            && let Some(gltf) = assets.get_id_handle(id)
+        {
+            models.renew(&gltf, ModelState::Loading);
+        }
+    }
     let PropModels {
         models,
         taken_from,
         kept,
         leaves,
         made,
+        taken,
+        replacing,
         outgoing,
         ..
     } = &mut *models;
@@ -1190,13 +1247,14 @@ fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut
             if !gone(*key) {
                 return true;
             }
-            if matches!(state, ModelState::Sent(..)) {
+            if replacing.remove(key) || matches!(state, ModelState::Sent(..)) {
                 outgoing.push((*key, None));
             }
+            taken.remove(key);
             false
         });
     };
-    for event in events.read() {
+    for event in &events {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
             taken_from.remove(&id);
             kept.remove(&id);
@@ -1233,6 +1291,10 @@ fn prepare_models(
         kept,
         leaves,
         anew,
+        taken,
+        replacing,
+        replaced,
+        outgoing,
         ..
     } = &mut *models;
     for gltf in anew.drain(..) {
@@ -1243,7 +1305,7 @@ fn prepare_models(
     let takeable: Vec<(ModelKey, Arc<PreparedModel>)> = models
         .iter()
         .filter_map(|(key, state)| {
-            let ModelState::Taking(gltf, _) = state else {
+            let ModelState::Taking(gltf) = state else {
                 return None;
             };
             let base = kept.get(&gltf.id()).cloned().or_else(|| {
@@ -1256,7 +1318,9 @@ fn prepare_models(
         })
         .collect();
     for (key, base) in takeable {
-        if let Some(ModelState::Taking(gltf, taken)) = models.get(&key) {
+        if let Some(ModelState::Taking(gltf)) = models.get(&key)
+            && let Some(taken) = taken.get(&key)
+        {
             let (gltf, taken) = (gltf.clone(), taken.clone());
             kept.insert(gltf.id(), base.clone());
             let task = work.spawn(&PREPARING, async move { taken.from(&base) });
@@ -1291,7 +1355,13 @@ fn prepare_models(
                                 _asset: gltf.clone(),
                             }
                         }
-                        None => ModelState::Sent(Arc::new([]), Aabb::default()),
+                        None => {
+                            if replacing.remove(key) {
+                                *replaced += 1;
+                                outgoing.push((*key, None));
+                            }
+                            ModelState::Sent(Arc::new([]), Aabb::default())
+                        }
                     };
                 }
             }
@@ -1303,7 +1373,11 @@ fn prepare_models(
 /// Sends the prepared models to the GPU, as many as what is left of the frame's budget holds.
 pub(super) fn send_models(mut models: ResMut<PropModels>, mut budget: UploadBudget) {
     let PropModels {
-        models, outgoing, ..
+        models,
+        outgoing,
+        replacing,
+        replaced,
+        ..
     } = &mut *models;
     for (&id, state) in models.iter_mut() {
         let ModelState::Prepared {
@@ -1316,6 +1390,9 @@ pub(super) fn send_models(mut models: ResMut<PropModels>, mut budget: UploadBudg
             break;
         }
         outgoing.push((id, Some(prepared.clone())));
+        if replacing.remove(&id) {
+            *replaced += 1;
+        }
         *state = ModelState::Sent(
             prepared
                 .parts

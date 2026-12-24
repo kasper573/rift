@@ -21,6 +21,7 @@ pub mod retarget;
 pub mod rows;
 pub mod saved;
 pub mod serial;
+pub mod so_far;
 pub mod sound;
 pub mod store;
 pub mod sync;
@@ -56,6 +57,7 @@ pub use reader::{DefaultUse, FieldsFile, FolderReader, LaidThing, Unreadable, Wr
 pub use report::{ContentProblem, ErrorPlace, LoadError, LoadReport, MISSING_FILE, Weight};
 pub use rows::{Worded, row_pointer, word_for};
 pub use saved::{MissingFile, SavedList, SetAside};
+pub use so_far::ReadSoFar;
 pub use table::{
     AnyTable, Content, ContentBuilder, ContentFile, ContentNames, MODULES, ModuleRule, ModuleSet,
     NamedContent, ReadRow, Table,

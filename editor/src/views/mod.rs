@@ -243,9 +243,8 @@ fn share_assets(editor: &mut Editor, world: &mut World) {
         .as_ref()
         .map(|(_, before)| files.changed_since(before))
         .unwrap_or_default();
-    let server = world.resource::<AssetServer>();
     for path in changed.iter().chain(&renamed) {
-        assets::reload(server, path);
+        assets::reload(world, path);
     }
     *shared = Some((project.generation, files.clone()));
 }

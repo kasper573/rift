@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use engine::core::content::Content;
+use engine::core::geometry::Capsule;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
@@ -30,13 +31,16 @@ use ui::egui::{Response, Sense, Vec2};
 
 use super::area::camera::{self, AreaCanvas, LENS, OrbitCamera, PITCH};
 use super::area::viewport::{
-    Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
+    AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
 use crate::app::Editor;
 
 /// How fast a stage turns on its own.
 const TURN: Degrees = Degrees(24.0);
 const YAW: Degrees = Degrees(30.0);
+/// How much more than the body the stage of one shows: what stands over the picture has its room
+/// above and below it.
+const ROUND_A_BODY: f64 = 1.3;
 
 /// A picture of the stage, made again when the project's content moves or the stage shows
 /// something else, and kept as it was while it shows the same thing and the files its scenery is
@@ -184,6 +188,15 @@ impl StageState {
         }
     }
 
+    /// A stage framing a body of `hitbox` whole, from its feet to its head.
+    pub fn framing_body(hitbox: Capsule) -> StageState {
+        let half = hitbox.height.0 / 2.0;
+        StageState::looking(OrbitCamera {
+            lift: Meters(half),
+            ..framing(half.hypot(hitbox.radius.0) * ROUND_A_BODY)
+        })
+    }
+
     /// The picture of what the stage shows, `pictured`, drawn anew when the content changes.
     pub fn picture(
         &mut self,
@@ -306,9 +319,10 @@ pub struct StageLight {
     pub rained: Option<f32>,
 }
 
-/// A rig standing in the middle of the stage, in `clip` held at `held`, sounding the cues it
-/// `crossed` this frame, holding `props`.
+/// A rig of `model` drawn as `body`, standing in the middle of the stage, in `clip` held at `held`,
+/// sounding the cues it `crossed` this frame, holding `props`.
 pub fn standing(
+    model: &ActorModel,
     body: engine::core::render::world::body::Figure,
     clip: Option<StageClip>,
     held: Option<engine::core::units::Seconds>,
@@ -323,6 +337,7 @@ pub fn standing(
         crossed,
         props,
         layers: None,
+        shows: AlwaysShows::of(model),
     }
 }
 
@@ -336,7 +351,7 @@ pub fn person(content: &Content, aside: Meters) -> StandingActor {
     let idle = Some(model_idle_clip(model));
     StandingActor {
         place: WorldPlace::at(center() + Offset::new(aside.0, 0.0), Meters(0.0)),
-        ..standing(body, idle, None, Vec::new(), Vec::new())
+        ..standing(model, body, idle, None, Vec::new(), Vec::new())
     }
 }
 

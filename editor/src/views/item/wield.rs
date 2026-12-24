@@ -191,7 +191,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
     let size = Vec2::new(ui.available_width(), ui.available_height() - 24.0);
     let view_key = format!("wield:{key}");
     let kept = editor.views.item.view_mut(key).wield.stage.take();
-    let mut state = kept.unwrap_or_else(|| StageState::framing(model.hitbox().height.0 * 1.1));
+    let mut state = kept.unwrap_or_else(|| StageState::framing_body(model.hitbox()));
     let turntable = stage::turntable(editor, ui, &view_key, size, &mut state, Pictured::Stage);
     editor.views.item.view_mut(key).wield.stage = Some(state);
     let mut gripped = None;
@@ -223,6 +223,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         let holds = !props.is_empty();
         let look = appearance::look(&content, &Appearance::of(model.id()), &BTreeMap::new());
         let mut standing = stage::standing(
+            model,
             model.dressed(&look),
             clip.map(|(clip, _)| clip),
             held,

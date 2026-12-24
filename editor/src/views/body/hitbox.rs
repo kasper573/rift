@@ -38,9 +38,19 @@ impl HitboxHandles {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Handle {
+pub enum Handle {
     Radius,
     Height,
+}
+
+impl Handle {
+    /// What it moves, in words.
+    pub fn moves(self) -> &'static str {
+        match self {
+            Handle::Radius => "Hitbox radius",
+            Handle::Height => "Hitbox height",
+        }
+    }
 }
 
 /// A handle being dragged, and the capsule as the drag has sized it.
@@ -54,6 +64,8 @@ struct Drag {
 pub struct Touched {
     pub picked: bool,
     pub sized: Option<Capsule>,
+    /// Where each of its handles stands.
+    pub handles: Vec<(Handle, Pos2)>,
 }
 
 /// Draws `hitbox` round a body standing on the ground at `at` over `canvas`, as `chosen` or not,
@@ -124,7 +136,13 @@ pub fn overlay(
             ink,
         );
     }
-    let mut touched = Touched::default();
+    let mut touched = Touched {
+        handles: vec![
+            (Handle::Radius, radius_handle),
+            (Handle::Height, height_handle),
+        ],
+        ..Touched::default()
+    };
     if response.clicked()
         && let Some(pointer) = response.interact_pointer_pos()
     {
@@ -176,7 +194,11 @@ pub fn overlay(
     if response.drag_stopped()
         && let Some(drag) = handles.drag.take()
     {
-        touched.sized = Some(drag.hitbox);
+        let whole = |size: Meters| Meters((size.0 * 100.0).round() / 100.0);
+        touched.sized = Some(Capsule {
+            radius: whole(drag.hitbox.radius),
+            height: whole(drag.hitbox.height),
+        });
     }
     touched
 }

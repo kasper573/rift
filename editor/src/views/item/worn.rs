@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use engine::core::content::Content;
+use engine::core::geometry::Capsule;
 use engine::core::math::Offset;
 use engine::core::render::WorldPlace;
 use engine::core::units::Meters;
@@ -108,7 +109,12 @@ fn stand(
         .worn
         .stage
         .take()
-        .unwrap_or_else(|| StageState::framing(tall.max(across) * 0.7));
+        .unwrap_or_else(|| {
+            StageState::framing_body(Capsule {
+                radius: Meters(across / 2.0),
+                height: Meters(tall),
+            })
+        });
     let turntable = stage::turntable(
         editor,
         ui,
@@ -131,6 +137,7 @@ fn stand(
         let look = appearance::look(content, &Appearance::of(*body), &worn);
         let aside = Offset::<Meters>::new((index as f64 - middle) * apart, 0.0);
         let stands = stage::standing(
+            model,
             model.dressed(&look),
             Some(stage::model_idle_clip(model)),
             None,

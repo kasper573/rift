@@ -10,7 +10,6 @@ use super::{clothes, files, paints, plays, swap};
 use crate::app::Editor;
 use crate::forms::{FormAction, FormCx, PageHeading, Standing, tell_shown};
 use crate::row_form;
-use crate::views::sheet as import_sheet;
 
 /// The fields of `body` the parts here draw, and the views beside the page. Clothes and paints are
 /// parts to add until it has some.
@@ -25,17 +24,16 @@ pub(crate) fn apart(body: &BodyDef) -> Vec<&'static str> {
     apart
 }
 
-/// Draws the parts of the page of the body at `key`: nothing where it can't be read whole, so its
-/// form says what it lacks.
+/// Draws the parts of the page of the body at `key`, as far as it stands: nothing where nothing of
+/// it reads, so its form says what it lacks.
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     if engine::systems::registry().default_of(key).is_some() {
         return;
     }
-    let Some(Ok(body)) = editor.read::<BodyDef>(key) else {
+    let Some(body) = editor.read_so_far::<BodyDef>(key) else {
         return;
     };
     super::ensure_view(editor, key);
-    import_sheet::show(editor, ui, key);
     files::cards(editor, ui, &body);
     swap::show(editor, ui, key, &body);
     plays::show(editor, ui, key, &body);

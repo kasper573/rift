@@ -926,9 +926,8 @@ pub fn install_content(world: &mut World, synced: SyncedContent, content: Conten
     let renamed = world
         .resource::<SyncedAssetReader>()
         .replace(synced.assets.clone());
-    let assets = world.resource::<bevy::asset::AssetServer>();
     for path in changed.iter().chain(&renamed) {
-        crate::core::assets::reload(assets, path);
+        crate::core::assets::reload(world, path);
     }
     insert_content(world, &content);
     world.insert_resource(input::map::InputMap::new(&content));

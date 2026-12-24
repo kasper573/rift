@@ -41,8 +41,8 @@ use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
     FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings,
-    MISSING_FILE, NEEDED, NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight,
-    WrittenFiles, fields_file, identified, parent_of, table_of,
+    MISSING_FILE, NEEDED, NamedContent, ReadRow, ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable,
+    Weight, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -307,6 +307,25 @@ impl ContentEdit {
         self.write_content_in(&project.reader(), path, row)
     }
 
+    /// Writes `row`, a change of the content file at `path` as [`Project::read_so_far`] read it:
+    /// what that left out of it stands in the file still.
+    pub(crate) fn write_changed<Row: ContentFile>(
+        &mut self,
+        project: &Project,
+        path: &str,
+        row: &Row,
+    ) -> Result<&mut ContentEdit, String> {
+        if project.read::<Row>(path).is_ok() {
+            return self.write_content(project, path, row);
+        }
+        let read = (project.lacking::<Row>(path))
+            .ok_or_else(|| format!("{} does not read", crate::tabs::shown_path(path)))?;
+        let files = read.write(row).map_err(|error| {
+            format!("{} does not write: {error}", crate::tabs::shown_path(path))
+        })?;
+        Ok(self.take_written(files))
+    }
+
     /// Writes `row` as the content file at `path`, its ids those of `reader`'s paths.
     pub(crate) fn write_content_in<Row: ContentFile>(
         &mut self,
@@ -375,19 +394,24 @@ impl EditRefusal {
     }
 
     fn of_errors(errors: &[LoadError]) -> EditRefusal {
-        let refuses = errors
-            .iter()
-            .find(|error| error.problem.weight == Weight::Refused);
-        let first = refuses.or(errors.first()).cloned().unwrap_or(LoadError {
-            file: String::new(),
-            at: WholeFile,
-            problem: ContentProblem::new("not loaded", "", "a folder that loads"),
-        });
+        let refusing = || {
+            let refused = |error: &&LoadError| error.problem.weight == Weight::Refused;
+            errors.iter().filter(refused)
+        };
+        let first = refusing()
+            .next()
+            .or(errors.first())
+            .cloned()
+            .unwrap_or(LoadError {
+                file: String::new(),
+                at: WholeFile,
+                problem: ContentProblem::new("not loaded", "", "a folder that loads"),
+            });
         EditRefusal {
             pointer: first.at.pointer().to_owned(),
             file: first.file,
             problem: first.problem,
-            errors: errors.len(),
+            errors: refusing().count(),
         }
     }
 
@@ -736,6 +760,20 @@ impl Project {
     /// keep it from reading.
     pub fn read<Row: ContentFile>(&self, path: &str) -> Result<Arc<Row>, Arc<Unreadable>> {
         self.typed.read(&self.files, path)
+    }
+
+    /// The content file at `path` as far as it stands: as [`Project::read`] reads it, or where it
+    /// lacks a value, without the least in it that holds what lacks.
+    pub fn read_so_far<Row: ContentFile>(&self, path: &str) -> Option<Arc<Row>> {
+        match self.read(path) {
+            Ok(row) => Some(row),
+            Err(_) => Some(self.lacking::<Row>(path)?.row.clone()),
+        }
+    }
+
+    /// The content file at `path`, which lacks a value, read as far as it stands.
+    pub(crate) fn lacking<Row: ContentFile>(&self, path: &str) -> Option<Arc<ReadSoFar<Row>>> {
+        self.typed.read_so_far(&self.files, path)
     }
 
     /// The content file at `path` as [`Project::read`] reads it, once a read in the background has

@@ -3,7 +3,7 @@
 
 mod choices;
 mod holes;
-mod lists;
+pub(crate) mod lists;
 mod numbered;
 mod several;
 mod stacks;

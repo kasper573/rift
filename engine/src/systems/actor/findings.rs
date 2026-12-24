@@ -24,7 +24,20 @@ pub fn look_over(loading: &mut Loading) {
             loading.row_warning(id, "", problem);
         }
         // What a body takes from its base is told where the base says it.
-        let base = table.based_on(id).map(|base| unmarked(base.get(&content)));
+        let base = table.based_on(id).map(|base| base.get(&content));
+        for (index, borrowed) in body.retarget.iter().enumerate() {
+            let told = base.is_some_and(|base| base.retarget.contains(borrowed));
+            if borrowed.joints.is_empty() && !told {
+                let problem = ContentProblem::new(
+                    "no joint paired",
+                    "None of the joints these clips were made on is paired with one of its own. \
+                     They move nothing",
+                    "which joint of this body each of theirs moves",
+                );
+                loading.row_warning(id, &format!("/retarget/{index}/joints"), problem);
+            }
+        }
+        let base = base.map(unmarked);
         let base = base.unwrap_or_default();
         for found in unmarked(body) {
             if (base.iter()).any(|known| (&known.at, known.lacks) == (&found.at, found.lacks)) {

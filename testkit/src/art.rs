@@ -163,7 +163,8 @@ fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Ve
 }
 
 /// A node of a model: its name, if it has one, and its quads, each its normal and its corners
-/// wound about it, in one material named `material` of the plain colour `color`.
+/// wound about it, in one material named `material` of the plain colour `color`, whose alpha its
+/// vertices carry: under a half, it glows.
 struct Part<'a> {
     node: Option<&'a str>,
     quads: Vec<(Vec3, [Vec3; 4])>,
@@ -207,7 +208,7 @@ fn push_part(root: &mut json::Root, bin: &mut Vec<u8>, part: &Part) -> json::Ind
             positions.extend_from_slice(&quad[index].to_array());
             normals.extend_from_slice(&normal.to_array());
             uvs.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]][index]);
-            colors.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+            colors.extend_from_slice(&[1.0, 1.0, 1.0, part.color[3]]);
         }
     }
     let low = part
@@ -259,10 +260,11 @@ fn push_part(root: &mut json::Root, bin: &mut Vec<u8>, part: &Part) -> json::Ind
         json::accessor::Type::Vec4,
         None,
     );
+    let [red, green, blue, _] = part.color;
     let material = root.push(json::Material {
         name: Some(part.material.to_owned()),
         pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_factor: json::material::PbrBaseColorFactor(part.color),
+            base_color_factor: json::material::PbrBaseColorFactor([red, green, blue, 1.0]),
             metallic_factor: json::material::StrengthFactor(0.0),
             roughness_factor: json::material::StrengthFactor(1.0),
             ..Default::default()

@@ -89,6 +89,8 @@ pub struct ImportSheet {
     pub hitbox_said: bool,
     pub hit: Option<Millis>,
     pub hit_said: bool,
+    /// The joints of the clips made on another rig.
+    pub theirs: BTreeSet<String>,
     /// Which joint of the body each joint of the clips moves, where they were made on another rig.
     pub pairs: BTreeMap<JointName, JointName>,
     pub hands: bool,
@@ -243,6 +245,7 @@ impl ImportSheet {
             plays: BTreeMap::new(),
             hit: None,
             hit_said: false,
+            theirs: BTreeSet::new(),
             pairs: BTreeMap::new(),
             hands: false,
             seat: false,
@@ -263,6 +266,7 @@ impl ImportSheet {
             return;
         };
         self.plays.clear();
+        self.theirs.clear();
         self.pairs.clear();
         self.hit = None;
         self.hit_said = false;
@@ -326,11 +330,11 @@ impl ImportSheet {
     }
 
     fn propose_pairs(&mut self, ours: &BTreeSet<String>) {
-        let theirs: BTreeSet<String> = (self.models.iter())
+        self.theirs = (self.models.iter())
             .filter(|held| self.is_foreign(&held.model, ours))
             .flat_map(|held| held.model.joints())
             .collect();
-        self.pairs = rig::joint_pairs(&theirs, ours);
+        self.pairs = rig::joint_pairs(&self.theirs, ours);
     }
 
     /// Whether `model` is a file of clips made on other joints than `ours`.
@@ -340,10 +344,12 @@ impl ImportSheet {
 
     /// The joints of the clips that move none of the body's.
     pub fn unpaired(&self) -> Vec<String> {
-        let files = self.models.iter().filter(|held| held.model.shows_nothing());
-        let theirs: BTreeSet<String> = files.flat_map(|held| held.model.joints()).collect();
-        let paired = |his: &String| self.pairs.contains_key(&JointName::new(his.as_str()));
-        theirs.into_iter().filter(|his| !paired(his)).collect()
+        let paired = |his: &&String| self.pairs.contains_key(&JointName::new(his.as_str()));
+        self.theirs
+            .iter()
+            .filter(|his| !paired(his))
+            .cloned()
+            .collect()
     }
 
     /// The joints of the body something of the files can go on.

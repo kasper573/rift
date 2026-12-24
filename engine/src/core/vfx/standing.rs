@@ -33,7 +33,15 @@ struct StandingPlayed(StandingVfx);
 
 /// A vfx playing of the client's own accord on the thing it stands on.
 #[derive(Component)]
-struct StandsOn(Entity);
+pub(super) struct StandsOn(Entity);
+
+impl StandsOn {
+    /// What says who sees the vfx at `instance`, and over which ground: the thing it stands on,
+    /// or else itself.
+    pub(super) fn seen_as(world: &World, instance: Entity) -> Entity {
+        world.get::<StandsOn>(instance).map_or(instance, |on| on.0)
+    }
+}
 
 /// Starts the vfx of every thing that newly stands or plays others than it did, each playing
 /// over and over, and ends those of a thing that is gone.

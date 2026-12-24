@@ -69,13 +69,14 @@ use crate::core::render::camera::{ShownStoreys, WorldPicture};
 use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
+use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet};
-use crate::core::render::world::gpu::arena::{Housed, PropArena};
+use crate::core::render::world::gpu::arena::{Housed, PropArena, PropModels};
 use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
 use crate::core::render::world::gpu::draw::{GroundDraw, SheetOver};
@@ -163,6 +164,7 @@ impl Plugin for SceneryPlugin {
                 Update,
                 (
                     regrow_grass.run_if(resource_changed::<VideoPreferences>),
+                    take_in_replaced_models,
                     take_down,
                     resite,
                     stream,
@@ -175,6 +177,12 @@ impl Plugin for SceneryPlugin {
             // A tally tells the frame as it ends, so it counts a scenery any system of the frame
             // put up or turned an eye on.
             .add_systems(PostUpdate, report_standing)
+            .add_systems(
+                PostUpdate,
+                renew_acting
+                    .before(WorldViewSystems)
+                    .run_if(resource_exists_and_changed::<Content>),
+            )
             .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
             .add_systems(Update, props::lift_housed.after(stream))
             .add_systems(
@@ -783,7 +791,7 @@ impl Sources {
                     .range::<str, _>((Bound::Included(file), Bound::Excluded(end.as_str())))
                     .filter(move |(path, _)| {
                         path.strip_prefix(file)
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.']))
                     })
             })
             .map(|(path, hash)| (path.clone(), hash.clone()))
@@ -807,8 +815,8 @@ impl Sources {
     }
 }
 
-/// The path just past every part of `file`'s bundle in path order: after `file` itself and
-/// `file/…` comes the next character above the separator.
+/// The path just past every part of `file` in path order: after `file` itself, `file.…` beside it
+/// and `file/…` inside it comes the next character above the separator.
 fn file_bound(file: &str) -> String {
     format!("{file}0")
 }
@@ -1303,7 +1311,7 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     streaming.shortfalls = shortfalls;
     stream_lights(world, streaming, &plan, root);
     stream_acting(world, streaming, &plan, root);
-    streaming.whole = !shortfalls.total().any();
+    streaming.whole = !shortfalls.total().any() && !streaming.instances.outdated();
     if streaming.whole {
         streaming.stood_at = frames_drawn(world);
     }
@@ -1461,6 +1469,28 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
     }
 }
 
+/// Takes down what stands for each prop that acts otherwise in the content now loaded than in
+/// the one before it, to be stood anew.
+fn renew_acting(world: &mut World) {
+    let content = world.resource::<Content>().clone();
+    world.resource_scope(|world, mut streams: Mut<Streams>| {
+        for streaming in streams.bypass_change_detection().0.values_mut() {
+            let gone: Vec<(usize, Entity)> = (streaming.stood.acting.iter())
+                .filter(|(_, entity)| {
+                    let acts = world.get::<props::Acts>(**entity);
+                    acts.is_some_and(|acts| !acts.stands_in(&content))
+                })
+                .map(|(index, entity)| (*index, *entity))
+                .collect();
+            for (index, entity) in gone {
+                streaming.stood.acting.remove(&index);
+                world.despawn(entity);
+                streaming.unsettle();
+            }
+        }
+    });
+}
+
 /// Takes `scenery` out of the view at once, and out of the world a few parts a frame, so a
 /// whole area going doesn't hold up a frame. What its streaming held, which may be the last of
 /// a whole area, is let go of off the frame.
@@ -1486,6 +1516,23 @@ fn take_away(world: &mut World, entity: Entity) {
 /// Grows every scenery's grass again as the player's settings ask, once they change.
 fn regrow_grass(mut streams: ResMut<Streams>) {
     for streaming in streams.0.values_mut() {
+        streaming.unsettle();
+    }
+}
+
+/// Has every scenery gone over again once the GPU holds a model as its file has changed to: its
+/// parts and what they are drawn in may be others than the scenery dressed.
+fn take_in_replaced_models(
+    models: Option<Res<PropModels>>,
+    mut streams: ResMut<Streams>,
+    mut taken_in: Local<u64>,
+) {
+    let replaced = models.map_or(0, |models| models.replaced());
+    if *taken_in == replaced {
+        return;
+    }
+    *taken_in = replaced;
+    for streaming in streams.bypass_change_detection().0.values_mut() {
         streaming.unsettle();
     }
 }

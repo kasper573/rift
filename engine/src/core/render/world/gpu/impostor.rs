@@ -230,6 +230,13 @@ impl AtlasStage {
             AtlasStage::ToBake
         }
     }
+
+    fn before_its_bake(&self) -> bool {
+        matches!(
+            self,
+            AtlasStage::ToRead | AtlasStage::Reading(_) | AtlasStage::ToBake
+        )
+    }
 }
 
 /// The atlases the render world has baked and read back, for the main world to take.
@@ -317,11 +324,11 @@ fn keep_impostors(
 ) {
     let handoff = handoff.as_deref().copied().unwrap_or_default();
     store.outgoing.clear();
-    let forget = |store: &mut ImpostorStore, gone: &dyn Fn(ModelKey) -> bool| {
+    let forget = |store: &mut ImpostorStore, gone: &dyn Fn(&WantedAtlas) -> bool| {
         let gone: Vec<AtlasKey> = store
             .atlases
             .iter()
-            .filter(|(_, wanted)| gone(wanted.model))
+            .filter(|(_, wanted)| gone(wanted))
             .map(|(key, _)| *key)
             .collect();
         for key in gone {
@@ -332,11 +339,18 @@ fn keep_impostors(
     };
     for event in events.read() {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
-            forget(&mut store, &|model| model.base() == Some(id));
+            forget(&mut store, &|wanted| wanted.model.base() == Some(id));
+        }
+        // One not yet baked would be baked of what the model's file holds now, and kept as made of
+        // what it held before.
+        if let AssetEvent::Modified { id } = *event {
+            forget(&mut store, &|wanted| {
+                wanted.model.base() == Some(id) && wanted.stage.before_its_bake()
+            });
         }
     }
-    forget(&mut store, &|model| {
-        matches!(model, ModelKey::Made(_)) && !models.holds(model)
+    forget(&mut store, &|wanted| {
+        matches!(wanted.model, ModelKey::Made(_)) && !models.holds(wanted.model)
     });
     let ImpostorStore {
         atlases,

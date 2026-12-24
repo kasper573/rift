@@ -58,6 +58,15 @@ fn lit(in: VertexOutput, is_front: bool) -> Lit {
     return lit_varied(in, is_front, vec2<f32>(0.0));
 }
 
+// Whether the vertices of a pixel mark it as glowing. Asked of them rather than of the material's
+// colour, whose alpha `alpha_discard` makes whole once the pixel is kept.
+fn glows(in: VertexOutput) -> bool {
+    @if(VERTEX_COLORS) {
+        return in.color.a < GLOWING;
+    }
+    return false;
+}
+
 // `lit`, the material's colour strayed as an instance's `variety` says.
 fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -69,7 +78,7 @@ fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     pbr_input.material.base_color = vec4<f32>(varied(worn_base.rgb, variety), worn_base.a);
     let base = pbr_input.material.base_color;
     var color: vec4<f32>;
-    if base.a < GLOWING {
+    if glows(in) {
         pbr_input.material.base_color.a = 1.0;
         color = vec4<f32>(base.rgb * GLOW_NITS * view.exposure, 1.0);
     } else {

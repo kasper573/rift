@@ -105,6 +105,29 @@ fn a_piece_dragged_onto_another_group_hangs_there_as_it_was() {
 }
 
 #[test]
+fn delete_on_a_piece_takes_the_piece_and_leaves_the_body() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game(), &scratch);
+    let human = path("body", "human");
+    editor.open_row("body", &human);
+    let mut window = Window::tall();
+    let crown = window.frame(&mut editor, Vec::new()).at("crown");
+    window.click_at(&mut editor, crown, egui::PointerButton::Primary);
+    window.press(&mut editor, egui::Key::Delete, egui::Modifiers::NONE);
+    support::settled(&mut editor);
+    let body = editor
+        .read::<BodyDef>(&human)
+        .expect("there")
+        .expect("reads");
+    let pieces: Vec<&str> = body.pieces().map(|(_, piece, _)| piece.as_str()).collect();
+    assert_eq!(pieces, ["cap", "shirt"]);
+    let project = editor.project.as_ref().expect("a project");
+    assert_eq!(project.history.applied(), 1, "one step");
+    let told = support::told(&editor);
+    assert!(!told.contains("delete"), "nothing else was tried: {told}");
+}
+
+#[test]
 fn a_pasted_look_asks_once_for_each_piece_the_other_body_lacks() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game(), &scratch);

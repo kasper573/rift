@@ -3,9 +3,10 @@
 //! which files are the pieces of its clothes. Starting points, every one of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
-use engine::core::content::parent_of;
+use engine::core::content::files::name_char;
 use engine::core::units::{Meters, Millis};
 use engine::systems::actor::body::{
     ATTACK, BodyHitbox, DEATH, HITBOX_HEIGHTS, HITBOX_RADII, IDLE, RUN, Swapped, TALK, WALK,
@@ -13,7 +14,8 @@ use engine::systems::actor::body::{
 use engine::systems::actor::skeleton::{ClipName, JointName, PieceKey, PlayName};
 
 use super::model::Model;
-use crate::rows::name_from;
+use crate::rows::{name_from, part_of_name};
+use crate::tabs::file_title;
 
 /// What every body is asked what it plays for, in the order it is asked.
 pub const MATCHED: [&str; 6] = [IDLE, WALK, RUN, ATTACK, DEATH, TALK];
@@ -132,7 +134,10 @@ pub fn pieces(
     folder: &str,
     swaps: &[BTreeMap<String, String>],
 ) -> Vec<ProposedPiece> {
-    let file_of = |name: &String| format!("{}.glb", name_from(name));
+    let words: BTreeSet<&str> = (swaps.iter().flat_map(BTreeMap::keys))
+        .map(String::as_str)
+        .collect();
+    let file_of = |name: &String| format!("{}.glb", spelled(name, &words));
     let laid = |name: &String| match folder {
         "" => file_of(name),
         folder => format!("{folder}/{}", file_of(name)),
@@ -141,9 +146,8 @@ pub fn pieces(
     for (at, name) in names.iter().enumerate() {
         for words in swaps {
             let twin = Swapped::of(words).word(&laid(name));
-            let file = &twin[parent_of(&twin).len()..];
-            let file = file.trim_start_matches('/');
-            let found = names.iter().position(|other| file_of(other) == file);
+            let called = words_of(file_title(&twin).trim_end_matches(".glb"));
+            let found = names.iter().position(|other| words_of(other) == called);
             if let Some(found) = found.filter(|found| *found != at) {
                 twins.insert(found, (at, twin));
             }
@@ -187,6 +191,31 @@ pub fn pieces(
     pieces
 }
 
+/// The name of the file called `name`, those of `words` it holds spelled as they are: a body swaps
+/// a word in the names of its files only where it is written so.
+fn spelled(name: &str, words: &BTreeSet<&str>) -> String {
+    let parts = parts_of(name);
+    let mut file = String::new();
+    let (mut at, mut written) = (0, 0);
+    while let Some(first) = parts.get(at) {
+        let longest = (at..parts.len()).rev().find_map(|last| {
+            let said = name[first.start..parts[last].end].to_lowercase();
+            let word = words.iter().find(|word| word.to_lowercase() == said)?;
+            let named = |c: char| c.is_ascii_alphanumeric() || name_char(c);
+            word.chars().all(named).then_some((last, word))
+        });
+        if let Some((last, word)) = longest {
+            file.push_str(&part_of_name(&name[written..first.start]));
+            file.push_str(word);
+            written = parts[last].end;
+            at = last;
+        }
+        at += 1;
+    }
+    file.push_str(&part_of_name(&name[written..]));
+    file.trim_matches('_').to_owned()
+}
+
 /// A name taken apart: its words but for the one that says a side, and that side.
 #[derive(PartialEq, Eq)]
 struct SidedName {
@@ -220,26 +249,32 @@ fn side_of(word: &str) -> Option<Side> {
     }
 }
 
-/// The words of a name in lower case, parted by whatever is no letter or digit, by a capital after
-/// a small letter, and between letters and digits.
+/// The words of a name in lower case.
 fn words_of(name: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
+    let parts = parts_of(name).into_iter();
+    parts.map(|part| name[part].to_lowercase()).collect()
+}
+
+/// Where the words of a name are, parted by whatever is no letter or digit, by a capital after a
+/// small letter, and between letters and digits.
+fn parts_of(name: &str) -> Vec<Range<usize>> {
+    let mut parts: Vec<Range<usize>> = Vec::new();
     let mut before = None;
-    for c in name.chars() {
+    for (at, c) in name.char_indices() {
         if c.is_alphanumeric() {
-            let parts = before.is_none_or(|before: char| {
+            let starts = before.is_none_or(|before: char| {
                 !before.is_alphanumeric()
                     || before.is_lowercase() && c.is_uppercase()
                     || before.is_numeric() != c.is_numeric()
             });
-            if parts {
-                words.push(String::new());
+            if starts {
+                parts.push(at..at);
             }
-            if let Some(word) = words.last_mut() {
-                word.extend(c.to_lowercase());
+            if let Some(part) = parts.last_mut() {
+                part.end = at + c.len_utf8();
             }
         }
         before = Some(c);
     }
-    words
+    parts
 }

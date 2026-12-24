@@ -309,8 +309,7 @@ fn tiles(
                 }
                 view.piece = Some(piece.clone());
             }
-            let pressed = |key| response.has_focus() && ui.input(|input| input.key_pressed(key));
-            if pressed(egui::Key::Delete) {
+            if response.has_focus() && ui.input_mut(|input| EditorKey::Delete.consume(input)) {
                 removed = Some(piece.clone());
             }
             if ui.is_rect_visible(rect) {

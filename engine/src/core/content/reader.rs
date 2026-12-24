@@ -30,8 +30,8 @@ use super::table::ContentFile;
 /// every path the folder holds: how a tool that edits a file reads it, and writes it back as the
 /// loader would read it again.
 pub struct FolderReader {
-    registry: &'static ContentRegistry,
-    folder: Arc<dyn ContentFolder>,
+    pub(super) registry: &'static ContentRegistry,
+    pub(super) folder: Arc<dyn ContentFolder>,
     listed: Arc<Listed>,
     unvouched: OnceLock<Unvouched>,
 }
@@ -879,7 +879,12 @@ impl FolderReader {
         )
     }
 
-    fn parse_in(&self, loader: &dyn TableLoader, path: &str, scope: &ContentScope) -> ParsedFile {
+    pub(super) fn parse_in(
+        &self,
+        loader: &dyn TableLoader,
+        path: &str,
+        scope: &ContentScope,
+    ) -> ParsedFile {
         let reads = Reads {
             registry: self.registry,
             root: &self.folder,
@@ -914,7 +919,12 @@ impl FolderReader {
 
     /// The file `own`, the type's own fields of the thing at `path`, is kept in, once it states
     /// them.
-    fn fields_file(&self, path: &str, base: Option<String>, own: Value) -> Option<FieldsFile> {
+    pub(super) fn fields_file(
+        &self,
+        path: &str,
+        base: Option<String>,
+        own: Value,
+    ) -> Option<FieldsFile> {
         let fields = self.headed(path, base, own)?;
         let file = fields_file(path);
         let text = self.folder.read(&file).ok().map(String::from_utf8);

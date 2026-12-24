@@ -1,5 +1,5 @@
-//! The sheet at the head of the page of a body just brought in: what the files became, line by
-//! line as they proposed it, each to be answered otherwise.
+//! The sheet over the page of a body just brought in: what the files became, line by line as they
+//! proposed it, each to be answered otherwise.
 
 use engine::core::units::Millis;
 use engine::systems::actor::body::{ATTACK, BodyDef, HITBOX_HEIGHTS, HITBOX_RADII};
@@ -9,7 +9,6 @@ use ui::egui::{self, Rect, Response, Ui};
 use ui::input::NumberField;
 use ui::{controls, dialog, face, form, panel, theme, words};
 
-use super::returned::card;
 use crate::app::Editor;
 use crate::import::rig::MATCHED;
 use crate::import::sheet::{self, Becomes, ImportSheet};
@@ -19,7 +18,9 @@ use crate::shown::{self, ShownImportSheet};
 /// What changes a line of the sheet.
 type Answer = Box<dyn FnOnce(&mut ImportSheet)>;
 
-/// Draws the sheet where the page of the body at `key` is the one it is about.
+/// Draws the sheet where the page of the body at `key` is the one it is about. It stands still over
+/// the page, however far that is scrolled, and its lines scroll in it where they are many, so what
+/// answers it is always in reach.
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     if editor.views.sheet.is_none() {
         return;
@@ -37,13 +38,20 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     };
     let mut pressed = None;
     let mut buttons = [Rect::NOTHING; 2];
-    let rect = card(editor, ui, "Brought in", |editor, ui| {
+    let room = ui.available_height() * SHARE_OF_PAGE;
+    let shown = panel::tile_across(ui, false, |ui| {
         panel::title(ui, "Brought in");
         ui.label(face::small_faint(
             "Proposed from the file, as starting points: look at each.",
         ));
         ui.add_space(4.0);
-        controls::form(ui, "import sheet", |ui| lines.show(editor, ui, &open));
+        let area = egui::ScrollArea::vertical()
+            .id_salt(("import sheet of", key))
+            .max_height(room)
+            .auto_shrink([false, true]);
+        ui::sheet::scroll(ui, area, |ui| {
+            controls::form(ui, "import sheet", |ui| lines.show(editor, ui, &open));
+        });
         if let Some(refused) = &open.refused {
             form::error_line(ui, Some(refused));
         }
@@ -60,9 +68,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             }
         });
     });
+    ui.add_space(8.0);
     editor.views.sheet = Some(open);
     let told = ShownImportSheet {
-        rect,
+        rect: shown.response.rect,
         lines: lines.told,
         create: buttons[0],
         cancel: buttons[1],
@@ -78,6 +87,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         }
     }
 }
+
+/// How much of the height of the page the lines of the sheet take at most.
+const SHARE_OF_PAGE: f32 = 0.5;
 
 /// How wide a number of a line is.
 const NUMBER: f32 = 84.0;
@@ -330,14 +342,18 @@ impl Lines {
 
     /// Which joints of another rig move which of the body's, and those nothing is paired with.
     fn pairs(&mut self, editor: &mut Editor, ui: &mut Ui, open: &ImportSheet) {
-        if open.pairs.is_empty() {
+        if open.theirs.is_empty() {
             return;
         }
         let unpaired = open.unpaired();
         let of = open.pairs.len() + unpaired.len();
         let said = format!("{} of {of} joints paired", open.pairs.len());
         self.line(ui, "Made on another rig", said.clone(), |_, ui| {
-            ui.label(&said)
+            let shown = ui.label(&said);
+            if open.pairs.is_empty() {
+                ui.label(face::small(MOVE_NOTHING).color(theme::DANGER));
+            }
+            shown
         });
         let ours = open.joints(editor);
         for his in unpaired.into_iter().take(PAIRS_ASKED) {
@@ -485,6 +501,9 @@ impl Lines {
         }
     }
 }
+
+/// What is said of clips none of whose joints is paired.
+const MOVE_NOTHING: &str = "The clips move nothing until one is";
 
 /// How many joints nothing is paired with are asked about at once: past that, *Rig* on the page
 /// has them all.

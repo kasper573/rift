@@ -34,6 +34,7 @@ use super::area::viewport::StageClip;
 use super::cues::Scrub;
 use super::stage::StageState;
 use crate::app::Editor;
+use crate::project::files::content_holding;
 use crate::project::{ContentEdit, GltfCache, ProjectFiles};
 use crate::row_form;
 use crate::shell;
@@ -43,6 +44,8 @@ use crate::views::ViewMap;
 pub struct BodyViews {
     pub views: ViewMap<BodyView>,
     posed: HashMap<(usize, StageKey), PosedClip>,
+    /// The step that sized a hitbox last, by its label, and the body it sized.
+    sized: Option<(String, String)>,
 }
 
 /// The keys a clip plays on a rig, with the rig, which the entry holds so no other stands where it
@@ -79,6 +82,8 @@ pub struct BodyView {
     pub strip: strip::StripState,
     pub stage: StageState,
     pub hitbox: hitbox::HitboxHandles,
+    /// Why the hitbox can't be what it was last asked to be, told until the game changes.
+    pub hitbox_refused: Option<(u64, String)>,
     pub grips: grips::Grips,
     /// What is picked on the stage, to set by number.
     pub chosen: Option<Chosen>,
@@ -150,7 +155,7 @@ impl BodyClip {
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     ensure_view(editor, key);
     row_form::page_beside(editor, ui, BodyDef::TABLE, key);
-    let Some(row) = super::read_beside::<BodyDef>(editor, ui, key) else {
+    let Some(row) = editor.read_so_far::<BodyDef>(key) else {
         return;
     };
     egui::Frame::new()
@@ -172,8 +177,8 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
     if editor.views.body.views.contains(key) {
         return;
     }
-    let body = editor.read::<BodyDef>(key).and_then(Result::ok);
-    let height = body.as_ref().map_or(1.8, |body| body.hitbox.height.0);
+    let body = editor.read_so_far::<BodyDef>(key);
+    let stage = body.map(|body| StageState::framing_body(body.hitbox.into()));
     editor.views.body.views.insert(
         key,
         BodyView {
@@ -190,8 +195,9 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
             wears: HashMap::new(),
             scrub: Scrub::default(),
             strip: strip::StripState::default(),
-            stage: StageState::framing(height.max(1.0) * 0.7),
+            stage: stage.unwrap_or_else(|| StageState::framing(1.0)),
             hitbox: hitbox::HitboxHandles::default(),
+            hitbox_refused: None,
             grips: grips::Grips::default(),
             chosen: None,
             walked: 0.0,
@@ -200,16 +206,59 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
 }
 
 /// Sizes the hitbox of the body at `key`, merging with the size set just before it as one drag of
-/// a number field does.
+/// a number field does. What the game refuses is told at the hitbox's numbers.
 pub fn set_hitbox(editor: &mut Editor, key: &str, hitbox: Capsule) -> bool {
-    let edit = ContentEdit::new(format!("Size {}'s hitbox", editor.name_of(key))).merging();
-    editor.change(edit, key, |body: &mut BodyDef| {
+    let label = format!("Size {}'s hitbox", editor.name_of(key));
+    let edit = ContentEdit::new(label.clone()).merging();
+    let sized = editor.try_change(edit, key, |body: &mut BodyDef| {
         body.hitbox = BodyHitbox {
             radius: hitbox.radius,
             height: hitbox.height,
         };
         Ok(())
-    })
+    });
+    editor.views.body.sized = Some((label.clone(), key.to_owned()));
+    if let Err(reason) = &sized
+        && !refuse(editor, key, reason)
+    {
+        editor.warn(format!("{label}: refused · {reason}"));
+    }
+    sized.unwrap_or(false)
+}
+
+/// Tells `reason`, why the game took the step called `label` back, at the hitbox it sized: whether
+/// it sized one that is in view.
+pub(crate) fn refused(editor: &mut Editor, label: &str, reason: &str) -> bool {
+    let sized = editor.views.body.sized.take();
+    let Some((_, key)) = sized.filter(|(sized, _)| sized == label) else {
+        return false;
+    };
+    refuse(editor, &key, reason)
+}
+
+/// Tells `reason` at the hitbox of the body at `key`: whether that is in view.
+fn refuse(editor: &mut Editor, key: &str, reason: &str) -> bool {
+    let stands = editor
+        .project
+        .as_ref()
+        .map(|project| project.files.revision());
+    let Some(revision) = stands.filter(|_| editor.views.body.views.contains(key)) else {
+        return false;
+    };
+    let refused = placed(editor, key, reason);
+    editor.views.body.views.view_mut(key).hitbox_refused = Some((revision, refused));
+    true
+}
+
+/// `reason`, why the last step was refused, with the thing it is found in where that isn't the
+/// body at `key` itself.
+fn placed(editor: &mut Editor, key: &str, reason: &str) -> String {
+    let refusal = editor.last_refusal.as_ref();
+    let thing = refusal.and_then(|refusal| content_holding(&refusal.file));
+    match thing.filter(|thing| *thing != key).map(str::to_owned) {
+        Some(thing) => format!("{}: {reason}", editor.name_of(&thing)),
+        None => reason.to_owned(),
+    }
 }
 
 /// The body at `key` as the game built it from the files as they last loaded, when it loaded.

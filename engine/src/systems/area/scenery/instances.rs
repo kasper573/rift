@@ -111,6 +111,9 @@ pub(super) struct Instances {
     dressing: Dressing,
     /// The detail what is dressed was dressed for: a change of it dresses everything again.
     dressed_for: Option<PropDetail>,
+    /// How many models had been replaced by what their files hold since, when what is dressed was
+    /// dressed.
+    dressed_since: u64,
     standing: HashMap<u64, Standing>,
     stale: HashSet<u64>,
     /// The lots set working out over ground that has changed since: they stand stale.
@@ -180,6 +183,11 @@ struct Wanted {
 }
 
 impl Instances {
+    /// Whether anything is still drawn in the dress it had before a change.
+    pub(super) fn outdated(&self) -> bool {
+        !self.dressing.to_redress.is_empty()
+    }
+
     /// What the arena of an area holding the content's props and strewing `copies` holds, with
     /// the room `world` gives it.
     pub(super) fn new(
@@ -224,6 +232,7 @@ impl Instances {
             models: HashMap::default(),
             dressing: Dressing::default(),
             dressed_for: None,
+            dressed_since: 0,
             standing: HashMap::default(),
             stale: HashSet::default(),
             retouched: HashSet::default(),
@@ -2520,6 +2529,13 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
             instances.dressing.redress();
         }
         instances.dressed_for = Some(detail);
+    }
+    let replaced = world
+        .get_resource::<PropModels>()
+        .map_or(0, PropModels::replaced);
+    if instances.dressed_since != replaced {
+        instances.dressing.redress();
+        instances.dressed_since = replaced;
     }
     for drawn in streaming.instances.dressing.undressed() {
         let Some(dressed) = dress_of(world, streaming, drawn) else {

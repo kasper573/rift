@@ -2083,22 +2083,35 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
     let sources = |game: Game| {
         let content = game.load();
         let id = content
-            .by_path::<AreaDef>(&path("area", "start"))
+            .by_path::<AreaDef>(&path("area", "yard"))
             .expect("the area loads");
         let picture =
             area::picture(&content, area::Pictured::Area(id), area::Kept::All).expect("pictured");
         Sources::of(&content, &picture.area)
     };
-    let as_it_was = sources(game());
+    let yard = || {
+        game()
+            .prop("lamp", json!([]))
+            .vfx("flame")
+            .area("yard", &Map::open(4, 4), json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 2.0, "y": 2.0 } }]))
+    };
+    let as_it_was = sources(yard());
     let cases = [
         (
             "an item no area shows",
-            game().item("cap", json!({ "category": "material" })),
+            yard().item("cap", json!({ "category": "material" })),
             false,
         ),
         (
+            "what a prop it stands plays",
+            yard().edit("prop", "lamp", |lamp| {
+                lamp["effects"] = json!([{ "play": { "effect": path("effect", "flame") } }]);
+            }),
+            true,
+        ),
+        (
             "the colour of a terrain the area lays",
-            game().row(
+            yard().row(
                 "terrain",
                 testkit::TURF,
                 json!({

@@ -166,7 +166,7 @@ impl LaidBuilding {
                 }
             }
         }
-        let lead = climb::lead(content).0;
+        let body = climb::radius_of(content);
         for (storey, held) in self.storeys.iter().enumerate() {
             let planned = plan.flights(storey);
             for index in 0..held.flights.len() {
@@ -179,33 +179,45 @@ impl LaidBuilding {
                         .get(storey)
                         .map_or(&[], |storey| storey.rooms.as_slice())
                 };
-                let stands = |storey: usize, room: &LaidRoom, at: DVec2| {
-                    room.stood_clear(at, climb::clear_of_wall(content, plan.wall(storey).thick).0)
+                let fits = |radius: Meters| {
+                    let lead = climb::lead_of(radius).0;
+                    let stands = |storey: usize, room: &LaidRoom, at: DVec2| {
+                        room.stood_clear(at, plan.wall(storey).thick.0 + radius.0)
+                    };
+                    let foot = laid.foot - laid.way * lead;
+                    // A corner of the flight on a wall's line lies in its room all the same.
+                    let within = |room: &LaidRoom| {
+                        stands(storey, room, foot)
+                            && laid.footprint().iter().all(|corner| {
+                                let corner = *corner + (laid.middle() - *corner) * PROBE;
+                                outline::holds(&room.corners(), corner)
+                            })
+                    };
+                    let top = laid.foot + laid.way * (laid.run + lead);
+                    rooms(storey).iter().any(within)
+                        && rooms(storey + 1)
+                            .iter()
+                            .any(|room| stands(storey + 1, room, top))
                 };
-                let foot = laid.foot - laid.way * lead;
-                // A corner of the flight on a wall's line lies in its room all the same.
-                let within = |room: &LaidRoom| {
-                    stands(storey, room, foot)
-                        && laid.footprint().iter().all(|corner| {
-                            let corner = *corner + (laid.middle() - *corner) * PROBE;
-                            outline::holds(&room.corners(), corner)
-                        })
-                };
-                let top = laid.foot + laid.way * (laid.run + lead);
-                let fits = rooms(storey).iter().any(within)
-                    && rooms(storey + 1)
-                        .iter()
-                        .any(|room| stands(storey + 1, room, top));
-                if !fits {
+                let took = format!("{:.2} m long and {:.2} m wide", laid.run, laid.width);
+                if !fits(Meters(0.0)) {
                     cx.error(
                         at,
                         "stairs with no room for them",
                         format!(
-                            "{:.2} m long and {:.2} m wide, with {lead:.2} m to stand at each end",
-                            laid.run, laid.width
+                            "{took}, with {:.2} m to stand at each end",
+                            climb::lead_of(Meters(0.0)).0
                         ),
                         "stairs inside the rooms of their storey that come up inside a room \
                          above, with room at their foot and their top to stand clear of the walls",
+                    );
+                } else if !fits(body) {
+                    cx.flaw(
+                        at,
+                        "stairs the game's bodies are too wide for",
+                        format!("{took}, for a body {:.2} m across", 2.0 * body.0),
+                        "room at their foot and their top for the body of a new character to \
+                         stand clear of the walls",
                     );
                 }
             }

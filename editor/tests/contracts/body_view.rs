@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use editor::app::Editor;
+use editor::shown;
 use editor::views::body::{self, plays, strip};
 use engine::core::content::{ModelRef, fields_file};
 use engine::core::geometry::Capsule;
@@ -15,6 +17,7 @@ use serde_json::json;
 use testkit::{path, piece_file};
 use ui::egui;
 
+use crate::page::Page;
 use crate::support::{self, Frames, click, key};
 
 const BODY: &str = "dummy";
@@ -81,6 +84,18 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
     assert!(body::set_hitbox(&mut editor, &key, hitbox));
     let kept: BodyHitbox = body_of(&mut editor, &key).hitbox;
     assert_eq!(Capsule::from(kept), hitbox);
+    body::ensure_view(&mut editor, &key);
+    let none = Capsule {
+        radius: Meters(0.0),
+        ..hitbox
+    };
+    assert!(!body::set_hitbox(&mut editor, &key, none));
+    let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
+    let drawn = frames.run(Vec::new(), |ui| body::show(&mut editor, ui, &key));
+    assert!(
+        drawn.any(|text| text.contains("out of range")),
+        "why it can't be stands at the hitbox: {drawn:?}"
+    );
 
     let third = BodyHand {
         name: "tail".to_owned(),
@@ -239,8 +254,13 @@ fn a_clip_is_picked_for_a_play_from_the_pointer_and_from_the_keyboard() {
     assert!(plays::add_stance(&mut editor, &body_key, SWORD));
     support::settled(&mut editor);
     let mut frames = Frames::new(egui::vec2(1800.0, 2400.0));
+    let told = RefCell::new(shown::ShownPass::default());
     let mut draw = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| body::show(editor, ui, &body_key))
+        frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
+            body::show(editor, ui, &body_key);
+            told.replace(shown::pass(ui.ctx()));
+        })
     };
     draw(&mut editor, Vec::new());
     let page = draw(&mut editor, Vec::new());
@@ -272,6 +292,136 @@ fn a_clip_is_picked_for_a_play_from_the_pointer_and_from_the_keyboard() {
         Some(Play::Clip(ClipName::new("squat"))),
         "the clip found by typing lands under the marked cell"
     );
+
+    for events in click(walk) {
+        draw(&mut editor, events);
+    }
+    draw(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
+    draw(&mut editor, Vec::new());
+    let shown = told.take();
+    let picker = shown.picker.as_ref().expect("a probe is told of the list");
+    let attack = picker.rows.iter().find(|row| row.name == "attack");
+    let attack = attack.expect("a clip in it").rect.center();
+    let preview = shown.preview.as_ref().expect("and of the stage");
+    let handles = preview.handles.iter().map(|handle| handle.moves.as_str());
+    let handles: Vec<&str> = handles.collect();
+    assert!(
+        handles.contains(&"Hitbox radius") && handles.contains(&"Hitbox height"),
+        "{handles:?}"
+    );
+    for events in click(attack) {
+        draw(&mut editor, events);
+    }
+    draw(&mut editor, Vec::new());
+    let walk = in_stance(&mut editor, &body_key, "walk").expect("still plays");
+    assert_eq!(walk.clips().len(), 2, "a row pressed is a clip added");
+}
+
+/// The paint laid last lies on top, so their order in the file is the order they are laid in. A body
+/// based on another lays its own over those of its base.
+#[test]
+fn a_paint_is_laid_over_another_by_its_grip_and_by_the_keys() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let paint = |label: &str| json!({ "label": label, "colour": [90, 60, 40] });
+    let game = game()
+        .edit("body", BODY, |body| {
+            body["paints"] = json!({
+                "skin": paint("Skin"), "hair": paint("Hair"), "scar": paint("Scar"),
+            });
+        })
+        .row(
+            "body",
+            "twin",
+            json!({
+                "based_on": path("body", BODY),
+                "paints": { "ash": paint("Ash"), "soot": paint("Soot") },
+            }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let order = |editor: &mut Editor, name: &str| -> Vec<String> {
+        let body = body_of(editor, &path("body", name));
+        body.paints.keys().map(ToString::to_string).collect()
+    };
+    let row = |page: &Page, name: &str| {
+        let mut lists = page.thing.lists.iter();
+        let paints = lists.find(|list| list.pointer == "/paints");
+        let mut rows = paints.expect("the paints are told").rows.iter();
+        let row = rows.find(|row| row.said == name).expect("a row of it");
+        let grip = row.marks.grip.expect("what carries it").center();
+        (grip, row.rect.right_center() - egui::vec2(60.0, 0.0))
+    };
+
+    let mut page = Page::of(&mut editor, "body", BODY);
+    let ((from, _), (to, _)) = (row(&page, "Skin"), row(&page, "Scar"));
+    let onto = to + egui::vec2(0.0, 6.0);
+    page.drag(&mut editor, from, onto, egui::Modifiers::NONE);
+    assert_eq!(order(&mut editor, BODY), ["hair", "scar", "skin"]);
+    page.click(&mut editor, row(&page, "Hair").1);
+    page.press(&mut editor, egui::Key::ArrowDown, egui::Modifiers::ALT);
+    assert_eq!(order(&mut editor, BODY), ["scar", "hair", "skin"]);
+    let steps = |editor: &Editor| editor.project.as_ref().map(|p| p.history.applied());
+    assert_eq!(steps(&editor), Some(2), "a step each");
+
+    let mut page = Page::of(&mut editor, "body", "twin");
+    page.click(&mut editor, row(&page, "Ash").1);
+    page.press(&mut editor, egui::Key::ArrowDown, egui::Modifiers::ALT);
+    let laid = ["scar", "hair", "skin", "soot", "ash"];
+    assert_eq!(order(&mut editor, "twin"), laid);
+    page.press(&mut editor, egui::Key::ArrowUp, egui::Modifiers::ALT);
+    page.press(&mut editor, egui::Key::ArrowUp, egui::Modifiers::ALT);
+    assert_eq!(
+        order(&mut editor, "twin"),
+        ["scar", "hair", "skin", "ash", "soot"],
+        "none of its own lies under what its base is painted in"
+    );
+}
+
+/// An effect not chosen yet is a gap in the body, not the end of it: all else of the body shows and
+/// is worked on, and what lacks stays as it stands in the file.
+#[test]
+fn a_body_with_a_line_not_filled_in_is_worked_on_all_the_same() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = game()
+        .vfx("embers")
+        .clothes(BODY, "head", &["hood"])
+        .edit("body", BODY, |body| {
+            body["effects"] = json!([{ "effect": path("effect", "embers") }]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let key = path("body", BODY);
+    let before = Page::of(&mut editor, "body", BODY).thing.fields.len();
+    let mut page = Page::of(&mut editor, "body", BODY);
+    page.add_to(&mut editor, "/effects");
+    let lacking = page.file(&mut editor)["effects"].clone();
+    let lines = lacking.as_array().map(Vec::len);
+    assert_eq!(lines, Some(2), "the new line lacks its effect: {lacking}");
+    assert!(editor.read::<BodyDef>(&key).expect("there").is_err());
+    assert!(
+        page.drawn.any(|text| text == "hood") && page.drawn.any(|text| text == "What it plays"),
+        "its clothes and what it plays show still: {:?}",
+        page.drawn
+    );
+    let now = page.thing.fields.len();
+    assert!(
+        now < before + 8,
+        "no more of it than before: {before}, {now}"
+    );
+
+    let slash = ClipName::new("slash");
+    let marks = ClipMarks {
+        hit: Some(Millis(120.0)),
+        ..ClipMarks::default()
+    };
+    assert!(strip::set_marks(&mut editor, &key, &slash, marks));
+    let edit = editor::project::ContentEdit::new("Take the first off");
+    assert!(editor.change(edit, &key, |body: &mut BodyDef| {
+        body.effects.clear();
+        Ok(())
+    }));
+    support::files(&mut editor);
+    let file = page.file(&mut editor);
+    assert_eq!(file["marks"]["slash"]["hit"], json!(120.0));
+    assert_eq!(file["effects"], json!([lacking[1]]), "what lacks stays");
 }
 
 #[test]

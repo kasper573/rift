@@ -97,15 +97,20 @@ pub(crate) fn free_name(name: &str, taken: &HashSet<String>) -> String {
 /// A file name made from what someone typed: lower case, and each run of anything else a name can't
 /// hold as one underscore.
 pub(crate) fn name_from(text: &str) -> String {
+    part_of_name(text).trim_matches('_').to_owned()
+}
+
+/// What `text` is within a name made of it and more.
+pub(crate) fn part_of_name(text: &str) -> String {
     let mut name = String::new();
-    for c in text.trim().to_lowercase().chars() {
+    for c in text.to_lowercase().chars() {
         if files::name_char(c) {
             name.push(c);
         } else if !name.ends_with('_') {
             name.push('_');
         }
     }
-    name.trim_matches('_').to_owned()
+    name
 }
 
 /// The path a new content file of `table` named `name` gets in `folder`, numbered when the name is

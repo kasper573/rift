@@ -23,10 +23,12 @@ use super::page::{back_to_inherited, heading, standing, told, with_page};
 use super::{BodyClip, clips_of};
 use crate::app::Editor;
 use crate::forms;
+use crate::forms::lists::{ListEdit, row_keys};
 use crate::keymap::EditorKey;
 use crate::project::ContentEdit;
 use crate::schema::{self, SchemaKind};
-use crate::tabs::file_title;
+use crate::shown::{self, ShownPicker, ShownPickerRow};
+use crate::tabs::{file_title, shown_path};
 
 /// The rows that always stand in the table.
 const ALWAYS_SHOWN: [&str; 6] = [IDLE, WALK, RUN, ATTACK, DEATH, TALK];
@@ -580,6 +582,7 @@ fn open_cell(
         let list = ui.id().with(("clips of", cell.pointer()));
         let mut rows = Vec::new();
         let mut left = held.clone();
+        let mut moved = None;
         for (index, clip) in held.iter().enumerate() {
             let name = format!("{clip}");
             let row = ListRow {
@@ -604,15 +607,22 @@ fn open_cell(
                     }
                 });
             });
-            let deleted = shown.keys && ui.input(|input| input.key_pressed(egui::Key::Delete));
-            if shown.act == Some(RowAct::Remove) || deleted {
+            let keyed = shown.keys.then(|| row_keys(ui, list, index, held.len()));
+            match keyed.flatten() {
+                Some(ListEdit::Move(from, to)) => moved = Some((from, to)),
+                Some(ListEdit::Remove(_)) => left.retain(|kept| kept != clip),
+                Some(ListEdit::Below(_)) => picking = true,
+                Some(ListEdit::Copy(_)) | None => {}
+            }
+            if shown.act == Some(RowAct::Remove) {
                 left.retain(|kept| kept != clip);
             }
             rows.push((index, shown.rect));
         }
-        if let Some((from, to)) = controls::dropped_row(ui, list, &rows) {
+        if let Some((from, to)) = moved.or_else(|| controls::dropped_row(ui, list, &rows)) {
             let clip = left.remove(from);
             left.insert(to, clip);
+            list_row::focus(ui, list, to);
         }
         let adder = list_row::adder(ui, true, "Clip");
         if adder.clicked() {
@@ -622,7 +632,7 @@ fn open_cell(
             .open(picking)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(PICKER)
-            .show(|ui| clip_picker(ui, table.body, clips, &held));
+            .show(|ui| clip_picker(ui, table.body, clips, (&held, &cell.pointer())));
         if let Some(popup) = picked {
             if let Some(clip) = popup.inner {
                 left.push(clip.clone());
@@ -725,13 +735,13 @@ fn turns_schema(root: &Value) -> Option<&Value> {
 
 const PICKER: f32 = 340.0;
 
-/// The clips of the body's files to choose from, found by typing: those nothing plays first, under
+/// The clips of the body's files to choose from for the play at `pointer`, found by typing: those nothing plays first, under
 /// the file that holds them, then the others the same.
 fn clip_picker(
     ui: &mut Ui,
     body: &BodyDef,
     clips: &[BodyClip],
-    held: &[ClipName],
+    (held, pointer): (&[ClipName], &str),
 ) -> Option<ClipName> {
     let id = ui.id().with("clip picker");
     if menu::opened_afresh(ui, id) {
@@ -743,6 +753,15 @@ fn clip_picker(
         set_draft(ui, id, &typed);
     }
     input::default_focus(ui, &search);
+    let mut told = ShownPicker {
+        pointer: pointer.to_owned(),
+        rect: ui.max_rect(),
+        search: search.rect,
+        typed: typed.clone(),
+        new: None,
+        groups: Vec::new(),
+        rows: Vec::new(),
+    };
     let typed = typed.trim().to_lowercase();
     let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
     let played: BTreeSet<&ClipName> = body.clips().into_iter().map(|(_, clip)| clip).collect();
@@ -762,16 +781,33 @@ fn clip_picker(
                     continue;
                 }
                 ui.label(egui::RichText::new(heading).strong());
+                told.groups.push((heading.to_owned(), found.len()));
                 let mut file = None;
                 for clip in found {
                     if file != Some(&clip.file) {
                         file = Some(&clip.file);
-                        ui.label(face::small_faint(file_title(clip.file.as_str())));
+                        ui.label(face::small_faint(file_apart(clips, clip)));
                     }
                     let lit = first.is_none() && !typed.is_empty();
                     first.get_or_insert_with(|| clip.name.clone());
-                    if ui.selectable_label(lit, clip.name.as_str()).clicked() {
+                    let row = ui.selectable_label(lit, clip.name.as_str());
+                    if row.clicked() {
                         picked = Some(clip.name.clone());
+                    }
+                    let in_sight = row.rect.intersect(ui.clip_rect());
+                    if in_sight.is_positive() {
+                        let name = clip.name.as_str().to_lowercase();
+                        let alike = (clips.iter())
+                            .filter(|other| other.name.as_str().to_lowercase() == name);
+                        told.rows.push(ShownPickerRow {
+                            group: Some(heading.to_owned()),
+                            name: clip.name.to_string(),
+                            apart: (alike.count() > 1).then(|| file_apart(clips, clip).to_owned()),
+                            file: Some(clip.file.as_str().to_owned()),
+                            lit,
+                            refused: None,
+                            rect: in_sight,
+                        });
                     }
                 }
             }
@@ -779,6 +815,8 @@ fn clip_picker(
                 form::hint(ui, "None of its files holds a clip of that name.");
             }
         });
+    told.rect = ui.min_rect();
+    shown::picker(ui.ctx(), told);
     if confirmed {
         picked = picked.or(first);
     }
@@ -786,6 +824,16 @@ fn clip_picker(
         clear_draft(ui, id);
     }
     picked
+}
+
+/// What the file of `clip` is called over its clips: its name, or its whole path where another file
+/// of `clips` goes by that name too.
+fn file_apart<'a>(clips: &[BodyClip], clip: &'a BodyClip) -> &'a str {
+    let path = clip.file.as_str();
+    let title = file_title(path);
+    let shared = (clips.iter())
+        .any(|other| other.file != clip.file && file_title(other.file.as_str()) == title);
+    if shared { shown_path(path) } else { title }
 }
 
 /// The button that gives the body a move or a gesture: the names something asks a body for, or one

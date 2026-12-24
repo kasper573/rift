@@ -113,6 +113,40 @@ pub(super) fn clear_in_the_way(
     }
 }
 
+/// What a prop acts through where it stands, as the content the world holds now tells it: a
+/// scenery may stand an area of the content before it until it has worked out what the new one
+/// changed.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub(super) struct Acts {
+    file: String,
+    prop: Option<PropId>,
+    effects: Vec<PropEffect>,
+    /// The points of its model its vfx are made for.
+    sockets: Vec<String>,
+    /// Whether any of its vfx wraps its model.
+    coats: bool,
+}
+
+impl Acts {
+    fn of(content: &Content, file: &str) -> Acts {
+        let prop = content.by_path::<PropDef>(file);
+        let effects = prop.map_or_else(Vec::new, |prop| prop.get(content).effects.clone());
+        let vfx = || effects.iter().map(|effect| effect.play.effect.get(content));
+        Acts {
+            file: file.to_owned(),
+            prop,
+            sockets: vfx().filter_map(|vfx| vfx.socket.clone()).collect(),
+            coats: vfx().any(|vfx| vfx.coats()),
+            effects,
+        }
+    }
+
+    /// Whether `content` tells of it as it stands.
+    pub(super) fn stands_in(&self, content: &Content) -> bool {
+        *self == Acts::of(content, &self.file)
+    }
+}
+
 /// Stands, under `root`, what a placed prop acts through of its own accord: the prop's place
 /// and size and each point of its model its vfx name, where the model has it, for its vfx to
 /// play on, and where it sends ripples over the liquid, the spot they spread from. It stands in
@@ -148,28 +182,22 @@ pub(super) fn stand_acting(
             ChildOf(root),
         ))
         .id();
-    play_effects(world, &def.effects, stood);
+    let acts = Acts::of(
+        &world.resource::<Content>().clone(),
+        placed.prop.path(content),
+    );
+    play_effects(world, &acts.effects, stood);
     if let Some(ripples) = def.ripples {
         world.entity_mut(stood).insert(RippleSpot(ripples));
     }
     // The arena draws the prop itself, so the model it shows here stands hidden, only for its
     // coats to wrap.
-    if def
-        .effects
-        .iter()
-        .any(|effect| effect.play.effect.get(content).coats())
-    {
-        world.entity_mut(stood).insert((
-            ShowsProp(placed.prop),
-            Visibility::Hidden,
-            DrawnElsewhere,
-        ));
+    if let Some(prop) = acts.prop.filter(|_| acts.coats) {
+        world
+            .entity_mut(stood)
+            .insert((ShowsProp(prop), Visibility::Hidden, DrawnElsewhere));
     }
-    let sockets = def
-        .effects
-        .iter()
-        .filter_map(|effect| effect.play.effect.get(content).socket.as_deref());
-    for socket in sockets {
+    for socket in &acts.sockets {
         let rests = info.and_then(|info| {
             let node = info.tree.named(socket)?;
             info.tree.worlds().get(node).copied()
@@ -177,13 +205,14 @@ pub(super) fn stand_acting(
         if let Some(rests) = rests {
             let within = Transform::from_matrix(rests);
             world.spawn((
-                Name::new(socket.to_owned()),
+                Name::new(socket.clone()),
                 within,
                 GlobalTransform::from(stands * within),
                 ChildOf(stood),
             ));
         }
     }
+    world.entity_mut(stood).insert(acts);
     stood
 }
 
@@ -281,8 +310,9 @@ pub fn compiled_look(
     })
 }
 
-/// Has what `prop` shows play `effects`: each at the point of the prop it names, and those that
-/// name none on the prop itself, which finds the points of its model they are made for.
+/// Has what `prop` shows play `effects`: each at the point of the prop it names, which stands for
+/// the point of a model it is made for, and those that name none on the prop itself, which finds
+/// the points of its model they are made for.
 pub fn play_effects(world: &mut World, effects: &[PropEffect], prop: Entity) {
     let (at_points, on_prop): (Vec<_>, Vec<_>) = effects
         .iter()
@@ -295,6 +325,8 @@ pub fn play_effects(world: &mut World, effects: &[PropEffect], prop: Entity) {
             continue;
         };
         let point = super::model_point(Pos::new(at.x.0, at.y.0), at.height);
+        let vfx = effect.play.effect.get(world.resource::<Content>());
+        let socket = vfx.socket.clone();
         let mut plays = world.spawn((
             Transform::from_translation(point),
             Visibility::default(),
@@ -307,6 +339,9 @@ pub fn play_effects(world: &mut World, effects: &[PropEffect], prop: Entity) {
         }
         if let Some(housed) = housed {
             plays.insert(housed);
+        }
+        if let Some(socket) = socket {
+            plays.with_child((Name::new(socket), Transform::default()));
         }
     }
     if !on_prop.is_empty() {

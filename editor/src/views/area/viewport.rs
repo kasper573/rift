@@ -33,6 +33,7 @@ use engine::core::render::{CameraFocus, GroundHeights, Look, RenderOrigin, World
 use engine::core::time::{ServerClock, UnixMillis, server_now};
 use engine::core::units::{HourOfDay, Meters, Seconds, Storey, StoreyPos};
 use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
+use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
@@ -41,7 +42,7 @@ use engine::systems::actor::rigging::BodyRig;
 use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, ActorModel, BodyId, Pose};
-use engine::systems::area::prop::PropId;
+use engine::systems::area::prop::{PropDef, PropEffect, PropId};
 use engine::systems::area::rain::RainField;
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::ShapedGround;
@@ -173,6 +174,27 @@ pub struct StandingActor {
     pub props: Vec<StandingProp>,
     /// The layers of its body the rig runs over its clip, when a stage asks for them.
     pub layers: Option<StageLayers>,
+    pub shows: AlwaysShows,
+}
+
+/// The vfx a body has on it all the time, and how big the body they play on is.
+#[derive(Bundle, Clone, PartialEq)]
+pub struct AlwaysShows {
+    effects: StandingVfx,
+    extent: SiteExtent,
+}
+
+impl AlwaysShows {
+    pub fn of(model: &ActorModel) -> AlwaysShows {
+        let hitbox = model.hitbox();
+        AlwaysShows {
+            effects: StandingVfx::playing(model.def().effects.clone()),
+            extent: SiteExtent {
+                footprint: Vec2::splat(hitbox.radius.0 as f32 * 2.0),
+                height: hitbox.height.0 as f32,
+            },
+        }
+    }
 }
 
 /// A clip a stage plays on a rig: the animation at `animation` of the glTF file at `file`, played
@@ -257,6 +279,8 @@ pub struct Viewports {
     layers: Vec<usize>,
     /// The area whose liquids the world ripples.
     rippled: Option<Arc<Area>>,
+    /// The load of the project what stands was last looked over for.
+    generation: Option<u64>,
 }
 
 impl Viewports {
@@ -353,6 +377,13 @@ impl Viewports {
     }
 }
 
+/// The clock the views play their effects by, where no server tells one.
+pub fn clock() -> ServerClock {
+    let mut clock = ServerClock::default();
+    clock.record(LONG_AGO, Seconds(0.0));
+    clock
+}
+
 /// Draws every viewport asked for this frame, keeps standing but undrawn those whose bundle's tab
 /// stays open behind another, so coming back to the tab shows the scene as it stood, and lets go
 /// of the rest.
@@ -392,6 +423,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         if !requested.contains(key.as_str()) {
             viewport.set_active(world, false);
             viewport.scene.unsee(world);
+        }
+    }
+    let generation = loaded.map(|(_, generation)| generation);
+    if viewports.generation != generation {
+        viewports.generation = generation;
+        for (key, viewport) in &mut viewports.shown {
+            viewport.renew(world, requested.contains(key.as_str()));
         }
     }
     // The rain, the snow and the ripples are the world's own, one field of each: they fall and
@@ -573,6 +611,7 @@ impl RenderedView {
             .is_none_or(|stood| !Arc::ptr_eq(stood, &area));
         if self.scene.stand(world, &area, &request.content) && anew {
             self.shaped = None;
+            world.entity_mut(self.root).insert(ground_of(&area));
         }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
         self.scene
@@ -765,13 +804,8 @@ impl RenderedView {
                 if let Some((_, entity)) = self.ghost.take() {
                     world.despawn(entity);
                 }
-                let entity = world
-                    .spawn((
-                        ShowsProp(ghost.prop),
-                        Transform::default(),
-                        ChildOf(self.root),
-                    ))
-                    .id();
+                let placed = ghost.place.transform(world.resource::<RenderOrigin>());
+                let entity = stand_model(world, ghost.prop, placed, self.root);
                 self.ghost = Some((ghost.prop, entity));
                 entity
             }
@@ -779,6 +813,43 @@ impl RenderedView {
         let placed = ghost.place.transform(world.resource::<RenderOrigin>());
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             *transform = placed;
+        }
+    }
+
+    /// Takes down what stands for things the content now loaded tells otherwise: of a view that
+    /// isn't drawn, whose rigs and models nobody asks for again until it is, all of them.
+    fn renew(&mut self, world: &mut World, drawn: bool) {
+        let outdated = |world: &World, models: &[Entity]| {
+            !drawn || (models.iter()).any(|model| StoodModel::outdated(world, *model))
+        };
+        let ghost = self.ghost.map(|(_, model)| [model]);
+        if ghost.is_some_and(|ghost| outdated(world, &ghost)) {
+            self.haunt(world, None);
+        }
+        if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
+            for model in models {
+                world.despawn(model);
+            }
+        }
+        if !drawn {
+            self.stop(world);
+            for rig in self.cast.take().into_iter().flat_map(|(_, rigs)| rigs) {
+                world.despawn(rig);
+            }
+        }
+        for rig in self.cast.iter().flat_map(|(_, rigs)| rigs) {
+            let Some(held) = world.get::<StageProps>(*rig) else {
+                continue;
+            };
+            if !outdated(world, &held.hung) {
+                continue;
+            }
+            let hung = world
+                .get_mut::<StageProps>(*rig)
+                .map(|mut held| std::mem::take(&mut held.hung));
+            for model in hung.into_iter().flatten() {
+                world.despawn(model);
+            }
         }
     }
 
@@ -800,13 +871,8 @@ impl RenderedView {
         let entities = stood
             .iter()
             .map(|ghost| {
-                world
-                    .spawn((
-                        ShowsProp(ghost.prop),
-                        ghost.place.transform(&origin),
-                        ChildOf(self.root),
-                    ))
-                    .id()
+                let placed = ghost.place.transform(&origin);
+                stand_model(world, ghost.prop, placed, self.root)
             })
             .collect();
         self.stood = Some((stood, entities));
@@ -819,11 +885,6 @@ impl RenderedView {
             self.stop(world);
             return;
         };
-        if !world.contains_resource::<ServerClock>() {
-            let mut clock = ServerClock::default();
-            clock.record(LONG_AGO, Seconds(0.0));
-            world.insert_resource(clock);
-        }
         let Some(now) = server_now(world) else {
             return;
         };
@@ -876,12 +937,7 @@ impl RenderedView {
                 played.extend(each);
             }
             let layers = RenderLayers::from_layers(&[self.layer]);
-            let ground = DrawnOver(Arc::new(GroundHeights {
-                heights: area.heights.clone(),
-                liquid: area.liquid.clone(),
-                stood: area.stood_on.clone(),
-                bounds: area.heights.size().bounds(),
-            }));
+            let ground = ground_of(area);
             let instances = played.into_iter().map(|(vfx, site, preview)| {
                 let instance = VfxInstance {
                     vfx,
@@ -964,6 +1020,7 @@ impl RenderedView {
                     }
                     rehang(world, entity, &standing.props);
                     ask_layers(world, entity, standing.layers);
+                    world.entity_mut(entity).insert(standing.shows.clone());
                     entity
                 }
                 None => {
@@ -972,6 +1029,7 @@ impl RenderedView {
                         .spawn((
                             placed,
                             Visibility::default(),
+                            standing.shows.clone(),
                             StageProps {
                                 props: standing.props.clone(),
                                 hung: Vec::new(),
@@ -1014,6 +1072,53 @@ impl RenderedView {
             .resource_mut::<EguiUserTextures>()
             .remove_image(&self.image);
     }
+}
+
+/// The ground of `area`, for what is drawn over it.
+fn ground_of(area: &Area) -> DrawnOver {
+    DrawnOver(Arc::new(GroundHeights {
+        heights: area.heights.clone(),
+        liquid: area.liquid.clone(),
+        stood: area.stood_on.clone(),
+        bounds: area.heights.size().bounds(),
+    }))
+}
+
+/// The prop a model stood for a view is of, and what it always shows.
+#[derive(Component)]
+struct StoodModel {
+    file: String,
+    effects: Vec<PropEffect>,
+}
+
+impl StoodModel {
+    /// Whether the prop of the model `entity` shows something else in the content now loaded.
+    fn outdated(world: &World, entity: Entity) -> bool {
+        let content = world.resource::<Content>();
+        world.get::<StoodModel>(entity).is_some_and(|stood| {
+            let prop = content.by_path::<PropDef>(&stood.file);
+            prop.is_none_or(|prop| prop.get(content).effects != stood.effects)
+        })
+    }
+}
+
+/// Stands the model of `prop` at `placed` under `parent`, playing what the prop always shows.
+fn stand_model(world: &mut World, prop: PropId, placed: Transform, parent: Entity) -> Entity {
+    let content = world.resource::<Content>().clone();
+    let def = prop.get(&content);
+    let stood = StoodModel {
+        file: prop.path(&content).to_owned(),
+        effects: def.effects.clone(),
+    };
+    let model = world
+        .spawn((ShowsProp(prop), stood, placed, ChildOf(parent)))
+        .id();
+    if let Some(info) = def.info(&content) {
+        let extent = scenery::extent_of(info, placed.scale.x);
+        world.entity_mut(model).insert(extent);
+    }
+    scenery::play_effects(world, &def.effects, model);
+    model
 }
 
 /// Sounds the cues each of `cast` crossed, on the ground of `area` under it, as the game sounds a
@@ -1102,11 +1207,11 @@ fn hang_props(world: &mut World) {
             .iter()
             .zip(joints.into_iter().flatten())
             .map(|(prop, joint)| {
-                let mut hung = world.spawn((ShowsProp(prop.prop), prop.transform, ChildOf(joint)));
+                let hung = stand_model(world, prop.prop, prop.transform, joint);
                 if let Some(plumb) = prop.plumb {
-                    hung.insert(plumb);
+                    world.entity_mut(hung).insert(plumb);
                 }
-                hung.id()
+                hung
             })
             .collect();
         if let Some(mut held) = world.get_mut::<StageProps>(rig) {

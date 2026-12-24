@@ -689,7 +689,7 @@ impl StandingIn {
 }
 
 /// The pointer to the least `value` holds round what `pointer` leads to.
-fn least_there<'p>(value: &Value, pointer: &'p str) -> &'p str {
+pub(super) fn least_there<'p>(value: &Value, pointer: &'p str) -> &'p str {
     let mut at = pointer;
     while value.pointer(at).is_none() {
         at = at.rsplit_once('/').map_or("", |(holder, _)| holder);

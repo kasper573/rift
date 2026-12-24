@@ -13,7 +13,9 @@ use engine::core::content::gltf::{self, NodeTree, Rest, TreeNode};
 use engine::core::units::{Millis, Seconds};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::body::Play;
-use engine::systems::actor::skeleton::{ClipName, ClothesGroup, PieceKey, PlayName, TintName};
+use engine::systems::actor::skeleton::{
+    ClipName, ClothesGroup, JointName, PieceKey, PlayName, TintName,
+};
 use engine::systems::npc::NpcDef;
 use serde_json::json;
 use tempfile::TempDir;
@@ -303,8 +305,29 @@ fn clips_let_go_of_over_a_body_are_clips_it_can_play() {
             Becomes::ClipsOf(path("body", BODY)),
             "{called}"
         );
+        let strange = borrowed > 0;
+        let (theirs, own) = (open.theirs.clone(), open.joints(&editor));
+        let drawn = Window::tall().frame(&mut editor, Vec::new());
+        let warned = drawn.any(|text| text.contains("move nothing"));
+        assert_eq!(warned, strange, "{called}: {drawn:?}");
+        if strange {
+            assert!(
+                drawn.any(|text| theirs.contains(text)),
+                "what each of its joints moves is asked: {drawn:?}"
+            );
+            sheet::answer(&mut editor, |sheet| {
+                let pairs = sheet.theirs.iter().zip(&own);
+                sheet.pairs = pairs
+                    .map(|(his, own)| (JointName::new(his.clone()), JointName::new(own.clone())))
+                    .collect();
+            });
+        }
         let made = body(&mut editor, &path("body", BODY));
         assert_eq!(made.retarget.len(), borrowed, "{called}");
+        assert!(
+            made.retarget.iter().all(|from| !from.joints.is_empty()),
+            "{called}: every file of clips moves something"
+        );
         let shrug = Play::Clip(ClipName::new("shrug"));
         let edit = editor::project::ContentEdit::new("Play it");
         let key = path("body", BODY);
@@ -353,6 +376,43 @@ fn clothes_let_go_of_over_a_group_hang_in_it_and_the_same_model_can_be_the_bodys
         returned.is_some(),
         "its model is compared with the one it had"
     );
+}
+
+/// The left and the right of a piece for a body and for one based on it: one piece of two models,
+/// and a model by the swapped name in place of each.
+#[test]
+fn the_models_of_a_piece_for_two_bodies_are_one_piece_and_its_twins() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = game().row(
+        "body",
+        "pale",
+        json!({ "based_on": path("body", BODY), "swap": { "Male": "Female" } }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let skin = testkit::skin_glb(&testkit::rig(), &[]);
+    let files = [
+        "Bracer_Left_Female.glb",
+        "Bracer_Left_Male.glb",
+        "bracer_right_male.glb",
+        "BracerRightFemale.glb",
+    ]
+    .map(|name| (name, skin.clone()));
+    let_go(&mut editor, &scratch, on_body(Some("head")), &files);
+    let mut worn = |of: &str| -> Vec<String> {
+        let made = body(&mut editor, &path("body", of));
+        let head = &made.wardrobe[&ClothesGroup::new("head")];
+        let bracer = &head.pieces[&PieceKey::new("bracer")];
+        let files = bracer.files.iter();
+        files.map(|file| file.as_str().to_owned()).collect()
+    };
+    let (own, twins) = (worn(BODY), worn("pale"));
+    assert_eq!(own.len(), 2, "{own:?}");
+    assert!(own.iter().all(|file| file.contains("Male")), "{own:?}");
+    let swapped: Vec<String> = own
+        .iter()
+        .map(|file| file.replace("Male", "Female"))
+        .collect();
+    assert_eq!(twins, swapped);
 }
 
 #[test]

@@ -11,11 +11,12 @@ use bevy::asset::io::{
 };
 use bevy::asset::{AssetApp, AssetPath, AssetServer, RenderAssetUsages};
 use bevy::gltf::{Gltf, GltfAssetLabel, GltfLoaderSettings};
-use bevy::prelude::{App, Handle, Resource};
+use bevy::prelude::{App, Handle, Resource, World};
 use bevy::world_serialization::WorldAsset;
 
 use crate::core::content::gltf;
 use crate::core::content::sync::SyncedAssets;
+use crate::core::render::world::gpu::arena::PropModels;
 use crate::core::work::{Work, WorkKind, WorkStep};
 
 /// Models loading: what a view shows is drawn from them, so it waits on them.
@@ -63,13 +64,20 @@ pub fn serve_folder(app: &mut App, folder: &Path) {
     }
 }
 
-/// Has `assets` read the file at `path` again, wherever it was loaded from.
-pub fn reload(assets: &AssetServer, path: &str) {
+/// Has `world` read the file at `path` again, wherever it was loaded from.
+pub fn reload(world: &mut World, path: &str) {
+    let assets = world.resource::<AssetServer>().clone();
     for source in sources() {
         let path = AssetPath::from(path.to_owned()).with_source(source);
-        if assets.get_path_id(path.clone()).is_some() {
-            assets.reload(path);
+        if assets.get_path_id(path.clone()).is_none() {
+            continue;
         }
+        if let Some(model) = assets.get_handle::<Gltf>(path.clone())
+            && let Some(mut models) = world.get_resource_mut::<PropModels>()
+        {
+            models.read_again(&model);
+        }
+        assets.reload(path);
     }
 }
 

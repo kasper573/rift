@@ -60,6 +60,7 @@ use crate::shown;
 use crate::tabs::{EditorPage, shown_path};
 use crate::views::EditorViews;
 use crate::views::body::page;
+use crate::views::sheet as import_sheet;
 use crate::views::sound;
 use crate::views::vfx::page::EFFECT_FIELDS;
 use crate::views::{
@@ -174,6 +175,9 @@ fn show_fields_after(
     first: impl FnOnce(&mut Editor, &mut Ui),
 ) {
     let name = editor.name_of(key);
+    if table == BodyDef::TABLE {
+        import_sheet::show(editor, ui, key);
+    }
     with_legend(editor, ui, (key, &name), |editor, ui| {
         first(editor, ui);
         if table == BodyDef::TABLE {
@@ -650,8 +654,8 @@ type TypedWrite = Box<dyn FnOnce(&mut Editor)>;
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     if table == BodyDef::TABLE && registry().default_of(key).is_none() {
         return project
-            .read::<BodyDef>(key)
-            .map_or_else(|_| Vec::new(), |body| page::apart(&body));
+            .read_so_far::<BodyDef>(key)
+            .map_or_default(|body| page::apart(&body));
     }
     let reads = match table {
         ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),

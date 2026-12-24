@@ -46,15 +46,23 @@ pub struct LaidClimb {
 /// How far from the end of a climb's rise a body stands to take it: clear of what the climb
 /// takes up, with room to turn onto it.
 pub fn lead(content: &Content) -> Meters {
-    let radius = Bodies::of(content).map_or(0.0, |bodies| bodies.radius.0);
-    Meters(radius + 2.0 * CELL.0)
+    lead_of(radius_of(content))
+}
+
+/// [`lead`] for a body of `radius`.
+pub(super) fn lead_of(radius: Meters) -> Meters {
+    Meters(radius.0 + 2.0 * CELL.0)
+}
+
+/// How wide the bodies of `content`'s game are, nothing where it tells none.
+pub(super) fn radius_of(content: &Content) -> Meters {
+    Bodies::of(content).map_or(Meters(0.0), |bodies| bodies.radius)
 }
 
 /// How far inside a room's line a body keeps its middle from a building's wall `thick` thick,
 /// which stands within that line: clear of the wall's inner face by its radius.
 pub fn clear_of_wall(content: &Content, thick: Meters) -> Meters {
-    let radius = Bodies::of(content).map_or(0.0, |bodies| bodies.radius.0);
-    Meters(thick.0 + radius)
+    Meters(thick.0 + radius_of(content).0)
 }
 
 /// Each length of a prop stood one over the other every `every` up a rise of `rise`: how far up

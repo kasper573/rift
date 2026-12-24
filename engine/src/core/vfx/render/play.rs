@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use bevy_hanabi::prelude::{EffectAsset, EffectMesh, EffectProperties, ParticleEffect};
 
-use super::super::standing::HeldStill;
+use super::super::standing::{HeldStill, StandsOn};
 use super::super::uniform::{EffectFrame, ParamsUniform, ShaderValue};
 use super::super::{
     LayerMotion, LayerPlace, LayerRun, LightLayer, ModelLayer, ParamFill, PartNode, ParticleLayer,
@@ -264,9 +264,11 @@ pub(super) fn play(world: &mut World) {
         .set_if_neq(CameraShake(shake));
 }
 
-/// Has the pieces of `instance` seen by the cameras that see it alone, where only some do.
+/// Has the pieces of `instance` seen by the cameras that see it alone, where only some do: it, or
+/// the thing it stands on.
 fn seen_where_its_instance_is(world: &mut World, instance: Entity) {
-    let Some(layers) = world.get::<RenderLayers>(instance).cloned() else {
+    let seen_as = StandsOn::seen_as(world, instance);
+    let Some(layers) = world.get::<RenderLayers>(seen_as).cloned() else {
         return;
     };
     let Some(view) = world.get::<VfxView>(instance) else {

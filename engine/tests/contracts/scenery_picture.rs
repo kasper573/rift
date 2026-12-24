@@ -747,7 +747,7 @@ struct Staged {
     camera: Entity,
     image: Handle<Image>,
     stood: scenery::Scenery,
-    _folder: TempDir,
+    folder: TempDir,
     _profile: TempDir,
 }
 
@@ -1261,6 +1261,57 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
     );
 }
 
+/// What a model marks as glowing shines with its own colour whatever light falls on it: its side
+/// in the shade is far brighter than the same side of a twin that doesn't glow, until the twin's
+/// file marks it as glowing too while the scenery stands.
+#[test]
+fn what_a_model_marks_as_glowing_shines_in_the_shade() {
+    let gpu = crate::gpu::exclusive();
+    let size = Vec3::new(3.0, PROP_TALL, 3.0);
+    let [plain, glowing] = [Pos::new(12.0, 16.0), Pos::new(20.0, 16.0)];
+    let grey = |alpha: f32| box_glb(size, "paint", [0.2, 0.2, 0.2, alpha]);
+    let placed = |prop: &str, at: Pos<Meters>| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": at.x, "y": at.y } });
+    let game = |twin: f32| {
+        open(json!([placed("plain", plain), placed("glowing", glowing)]))
+            .prop_of("plain", grey(twin), json!({ "footprint": [] }))
+            .prop_of("glowing", grey(0.0), json!({ "footprint": [] }))
+            .edit("area", "field", |row| {
+                row["light"]["sun"]["azimuth"] = json!(0.0);
+            })
+    };
+    let middle = Vec3::new(16.0, PROP_TALL / 2.0, 16.0);
+    let mut staged = stage(
+        &gpu,
+        game(1.0),
+        middle + Vec3::Z * 16.0,
+        middle,
+        plain_video(),
+    );
+    let side = |picture: &Picture<'_>, at: Pos<Meters>| {
+        let shown = ORIGIN.world_point(at, Meters(f64::from(PROP_TALL) / 2.0));
+        luminance(picture.around(shown + Vec3::Z * size.z / 2.0, 2))
+    };
+    let picture = staged.shoot();
+    let (dull, bright) = (side(&picture, plain), side(&picture, glowing));
+    assert!(
+        bright > dull * 1.5,
+        "the glowing side outshines its twin: {bright} against {dull}"
+    );
+
+    game(0.0).write_to(staged.folder.path());
+    let model = format!("{}.glb", path("prop", "plain"));
+    engine::core::assets::reload(staged.app.world_mut(), &model);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut shown = dull;
+    while shown < dull * 1.5 && Instant::now() < deadline {
+        shown = side(&staged.shoot(), plain);
+    }
+    assert!(
+        shown > dull * 1.5,
+        "the twin glows once its file says so: {shown} against {dull}"
+    );
+}
+
 /// The world is flat, and all its ground lies under one sun: seen from far above, ground
 /// thousands of kilometres across lies in the same daylight from one edge of the view to the
 /// other under a low sun, never darkening toward a round world's night side.
@@ -1469,7 +1520,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         camera,
         image,
         stood,
-        _folder: folder,
+        folder,
         _profile: profile,
     }
 }
