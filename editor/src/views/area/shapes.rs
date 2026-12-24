@@ -36,7 +36,6 @@ pub fn bounds(module: &AreaModule, copy_bounds: Option<Rect<Meters>>) -> Option<
             (!life.outline.is_empty()).then(|| Rect::from_points(life.outline.iter().copied()))
         }
         AreaModule::Place(place) => place.bounds(),
-        AreaModule::Script(_) => None,
         AreaModule::Building(building) => Some(building.bounds()),
         AreaModule::Floor(Floor {
             outline: points, ..
@@ -58,7 +57,7 @@ pub fn laid_bounds(module: &LaidModule) -> Option<Rect<Meters>> {
         LaidModule::Spawner(spawner) => spawner.within.bounds(),
         LaidModule::Population(lives) => lives.within.bounds(),
         LaidModule::Resident(resident) => Some(cell_rect(resident.at)),
-        LaidModule::Script(_) => None,
+        LaidModule::Does(_) | LaidModule::Rounds(_) => None,
         LaidModule::Region(region) => {
             Some(Rect::from_points(region.borders.iter().flatten().copied()))
         }
@@ -135,7 +134,6 @@ pub fn label(module: &AreaModule, paths: &impl IdPaths, names: &impl Naming) -> 
     let name = module.name().map(str::to_owned);
     match module {
         AreaModule::Life(life) => format!("{} living", life_names(life, paths, names)),
-        AreaModule::Script(script) => format!("Script {}", named(paths.path_of(script.script))),
         AreaModule::Place(_) => match name {
             Some(name) => format!("Place {name}"),
             None => kind_label(module, paths, names),
@@ -173,7 +171,6 @@ pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths, names: &impl
         AreaModule::Place(_) if warps::is_door(module, paths) => "Door".to_owned(),
         AreaModule::Place(place) if place.scatter.is_some() => "Scatter".to_owned(),
         AreaModule::Place(_) => "Place".to_owned(),
-        AreaModule::Script(script) => named(paths.path_of(script.script)),
         AreaModule::Group(copy) => named(paths.path_of(copy.based_on)),
         AreaModule::Wall(run) => named(paths.path_of(run.wall)),
         AreaModule::Floor(floor) => named(paths.path_of(floor.floor)),

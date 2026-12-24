@@ -1,5 +1,6 @@
 pub mod panel;
 pub mod query;
+pub mod steps;
 
 use crate::core::script::EventDef;
 use crate::core::script::Reach;
@@ -20,12 +21,12 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, RowCheck, SchemaMark, id, serial,
 };
 use crate::core::math::Rng;
+use crate::core::script::steps::behaving;
 use crate::core::script::{
     Arrow, CLOSED, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, Value, ValueType,
 };
 use crate::core::script::{
-    EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow,
-    listed_scripts,
+    BehavingRow, Behaviour, EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind,
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
@@ -118,7 +119,8 @@ pub fn register(app: &mut App) {
         .add_client_message::<CraftingRequest>();
 }
 
-/// Recipes kept together, for scripts to open crafting prompts from.
+behaving! {
+/// Recipes kept together, for a thing's steps to open crafting prompts from.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecipeBookDef {
@@ -130,9 +132,7 @@ pub struct RecipeBookDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Ready.with(true))]
     pub recipes: Vec<Recipe>,
-    /// Scripts that run on the recipe book.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,11 +341,11 @@ fn check_stacks(
     }
 }
 
-impl ScriptedRow for RecipeBookDef {
+impl BehavingRow for RecipeBookDef {
     const OWNER: RunnerKind = RECIPE_BOOK_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        listed_scripts(&self.scripts)
+    fn behaviour(&self) -> Behaviour {
+        RecipeBookDef::behaviour(self)
     }
 }
 
@@ -1211,7 +1211,7 @@ impl EventDef for ItemCrafted {
     }
 }
 
-/// The rule a recipe book breaks that no script opens.
+/// The rule a recipe book breaks that nothing opens.
 pub const NEVER_OPENED: &str = "never opened";
 
 /// What a whole game must do with its recipe books: open every one. Each is still to be made in
@@ -1235,7 +1235,7 @@ pub fn check_reached(loading: &mut Loading) {
                 ContentProblem::new(
                     NEVER_OPENED,
                     format!("recipe_book/{}", id.path(&content)),
-                    "a script that may reach open_crafting for it",
+                    "an open_crafting step for it that may be reached",
                 )
                 .gap(),
             );
@@ -1244,15 +1244,14 @@ pub fn check_reached(loading: &mut Loading) {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             RECIPE_BOOK_RUNNER,
-            RunnerSpec::unnamed_row::<RecipeBookDef>()
-                .stateless()
-                .starting_with_world(),
+            RunnerSpec::unnamed_row::<RecipeBookDef>().starting_with_world(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<RecipeBookDef>(loading, content))
+        .binder(|loading, content, bind| bind.behave_table::<RecipeBookDef>(loading, content))
         .event::<ItemCrafted>("crafted")
         .effect::<MasterRecipe>("master_recipe")
         .effect::<OpenCrafting>("open_crafting");

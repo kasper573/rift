@@ -1,5 +1,5 @@
-//! The NPC view: the NPC as it stands in the world and its look in the model editor, beside the rest
-//! of the NPC in its form.
+//! The NPC view: its page, which begins with its look, and beside it the NPC as it stands in the
+//! world.
 
 use engine::core::babble::Voice;
 use engine::core::content::ContentFile;
@@ -17,7 +17,7 @@ use crate::tabs::EditorPage;
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, NpcDef::TABLE, key);
-    look::beside::<NpcDef>(editor, ui, key, |editor, ui, npc| {
+    look::shown_beside::<NpcDef>(editor, ui, key, |editor, ui, npc| {
         spoken(editor, ui, key, npc.voice.as_ref());
     });
 }

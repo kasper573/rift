@@ -1,6 +1,7 @@
 pub mod channel;
 pub mod embed;
 pub mod log;
+pub mod steps;
 
 use crate::core::script::EventDef;
 use crate::core::script::Reach;
@@ -527,5 +528,6 @@ impl EventDef for Heard {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary.event::<Heard>("heard").effect::<Say>("say");
 }

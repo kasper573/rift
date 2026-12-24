@@ -33,6 +33,13 @@ pub fn several(noun: &str) -> String {
     }
 }
 
+/// `number` in figures as its file writes it: every digit it has, none rounded away, and a whole
+/// one without decimals. A number written as JSON says itself otherwise (*20.0*), so it is read
+/// as a number first.
+pub fn figure<N: Display + Into<f64>>(number: N) -> String {
+    number.to_string()
+}
+
 /// `count` as a word of a sentence: *five*, and numerals past ten.
 pub fn number(count: usize) -> String {
     let small = [

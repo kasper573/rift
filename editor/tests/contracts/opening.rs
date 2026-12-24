@@ -52,10 +52,10 @@ fn a_game_opens_by_any_path_to_its_folder_whatever_the_folder_is_called() {
 #[test]
 fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let broken = json!({ "runs_on": "npc", "nodes": { "on": { "type": "no_such_node" } } });
-    let runs = json!([{ "type": "script", "script": path("script", "broken") }]);
+    let broken = json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] });
+    let runs = json!({ "routines": [{ "routine": path("routine", "broken") }] });
     support::game()
-        .row("script", "broken", broken)
+        .routine("broken", broken)
         .npc("guard", 10.0, runs)
         .write_to(&scratch.path().join("game"));
 
@@ -65,10 +65,10 @@ fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it()
     project.settle();
     let content = project.content.as_ref().expect("what reads of it");
     let guard = content.by_path::<NpcDef>(&path("npc", "guard"));
-    assert!(guard.is_some(), "who runs the script stands without it");
+    assert!(guard.is_some(), "who runs the routine stands without it");
     let stopping = findings::stopping(&mut editor);
     let things: Vec<&str> = stopping.iter().map(|found| found.thing.as_str()).collect();
-    assert_eq!(things, [path("script", "broken")], "{stopping:?}");
+    assert_eq!(things, [path("routine", "broken")], "{stopping:?}");
 
     let scratch = tempfile::tempdir().expect("scratch");
     let sign = json!({ "prop": path("prop", "gone"), "reach": 3.0 });

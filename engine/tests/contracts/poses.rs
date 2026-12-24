@@ -225,20 +225,14 @@ fn game(placed: &str, pose: &str) -> Game {
         .npc(
             "guard",
             30.0,
-            json!([{ "type": "script", "script": path("script", "guard_start") }]),
+            json!({ "does": [{ "when_started": { "do": [
+                { "pose": { "pose": pose, "wait": true } },
+                { "change_look": { "holds": [path("item", "sword")] } },
+            ] } }] }),
         )
         .body_of("guard", &clips, json!({}))
         .plays("guard", sits.clone())
         .plays("hero", sits)
         .body("dozer", 2.0)
         .plays("dozer", json!({ "sleep": "idle" }))
-        .script(
-            "guard_start",
-            "npc",
-            json!({
-                "started": { "type": "on", "event": "started", "next": "pose" },
-                "pose": { "type": "set_pose", "pose": pose, "wait": true, "next": "arm" },
-                "arm": { "type": "set_held", "items": [path("item", "sword")] },
-            }),
-        )
 }

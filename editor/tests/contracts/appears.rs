@@ -12,7 +12,7 @@ use engine::core::content::{RULES_FILE, default_file};
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::units::Meters;
 use serde_json::{Value, json};
-use testkit::{Game, Map, POND, TURF, path, said};
+use testkit::{Game, Map, POND, TURF, path};
 use ui::egui::Pos2;
 
 use crate::page::{TallPage, file_of};
@@ -28,19 +28,27 @@ pub fn valley() -> Game {
         let name = name.to_owned();
         move |row: &mut Value| row["name"] = json!(name)
     };
-    let loot = |rows: Value| json!([{ "type": "loot", "xp": 0, "items": rows }]);
     let based = |name: &str| json!({ "based_on": path("npc", "wolf"), "name": name });
     let mut barrow = based("Barrow Wolf");
-    barrow["modules"] = loot(json!([{ "item": path("item", "fang") }]));
+    barrow["drops"] = json!([{ "item": path("item", "fang") }]);
     let skill = |name: &str| json!({ "name": name, "icon": "icons/skill.png", "points": [1] });
     let mut scorch = skill("Scorch");
     scorch["target"] = json!("enemy");
-    scorch["scripts"] = json!([{ "script": path("script", "scorches") }]);
+    scorch["does"] = json!([{ "when_used": { "do": [
+        { "apply": { "status": path("status_effect", "burning"), "for": 5 } },
+    ] } }]);
     let status =
         |name: &str, kind: &str| json!({ "name": name, "icon": "icons/skill.png", "kind": kind });
     let mut blessed = status("Blessed", "buff");
-    blessed["scripts"] = json!([{ "script": path("script", "blesses") }]);
-    let talks = json!([{ "type": "script", "script": path("script", "smith_talk") }]);
+    blessed["while_active"] = json!([{ "ward": { "statuses": { "harmful": true } } }]);
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": [
+        { "say": { "text": "Bring me pelts." } },
+        { "offer_quest": { "quest": path("quest", "hunt") } },
+        { "hand_in": { "quest": path("quest", "hunt") } },
+        { "open_shop": { "shop": path("shop", "furs") } },
+        { "open_shop": { "shop": path("shop", "stall") } },
+        { "open_crafting": { "title": "Furs", "books": [{ "book": path("recipe_book", "furs") }] } },
+    ] } }]);
     let shop = |name: &str, sells: Value| json!({ "mark": testkit::mark("sign"), "buys_back": 12, "name": name, "sells": sells });
     let recipe = json!({
         "key": "cap", "makes": [{ "item": path("item", "cap") }],
@@ -69,7 +77,9 @@ pub fn valley() -> Game {
             "salve",
             json!({
                 "name": "Salve", "category": "material", "stack": 5,
-                "scripts": [{ "script": path("script", "soothes") }],
+                "does": [{ "when_used": { "do": [
+                    { "remove": { "statuses": { "harmful": true } } },
+                ] } }],
             }),
         )
         .item(
@@ -81,7 +91,7 @@ pub fn valley() -> Game {
         .npc(
             "wolf",
             8.0,
-            loot(json!([{ "item": path("item", "pelt"), "chance": 3.0 }])),
+            json!({ "drops": [{ "item": path("item", "pelt"), "chance": 3.0 }] }),
         )
         .edit("npc", "wolf", named("Wolf"))
         .edit("npc", "wolf", |wolf| {
@@ -89,24 +99,8 @@ pub fn valley() -> Game {
         })
         .row("npc", "dire_wolf", based("Dire Wolf"))
         .row("npc", "barrow_wolf", barrow)
-        .npc("smith", 8.0, talks)
+        .npc("smith", 8.0, json!({ "does": talks }))
         .edit("npc", "smith", named("Smith"))
-        .script(
-            "smith_talk",
-            "npc",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-                "hello": said("Bring me pelts.", "offer"),
-                "offer": { "type": "offer_quest", "quest": path("quest", "hunt"), "accepted": "hand" },
-                "hand": { "type": "turn_in", "quest": path("quest", "hunt"), "done": "shop" },
-                "shop": { "type": "open_shop", "shop": path("shop", "furs"), "closed": "stall" },
-                "stall": { "type": "open_shop", "shop": path("shop", "stall"), "closed": "craft" },
-                "craft": {
-                    "type": "open_crafting", "title": "Furs",
-                    "from": [{ "type": "book", "book": path("recipe_book", "furs") }],
-                },
-            }),
-        )
         .row(
             "shop",
             "furs",
@@ -120,40 +114,18 @@ pub fn valley() -> Game {
         )
         .quest(
             "hunt",
-            json!({ "title": "The Hunt", "blurb": "Thin them out.", "modules": [
-                { "type": "defeat", "npc": path("npc", "wolf"), "count": 2 },
-                { "type": "hand_over", "text": "Well done." },
-                { "type": "reward", "items": [{ "item": path("item", "cap") }] },
-            ] }),
+            json!({
+                "name": "The Hunt", "blurb": "Thin them out.",
+                "goals": [{ "defeat": { "npc": path("npc", "wolf"), "count": 2 } }],
+                "hand_over": "Well done.",
+                "reward": { "items": [{ "item": path("item", "cap") }] },
+            }),
         )
         .row("skill", "guard", skill("Guard"))
         .row("skill", "brace", skill("Brace"))
         .row("skill", "scorch", scorch)
-        .script(
-            "scorches",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "burn" },
-                "burn": {
-                    "type": "apply_status", "who": { "type": "skill_targets" },
-                    "effect": path("status_effect", "burning"),
-                },
-            }),
-        )
         .status("burning", status("Burning", "debuff"))
         .status("blessed", blessed)
-        .script(
-            "blesses",
-            "status_effect",
-            json!({ "begins": { "type": "on", "event": "activated", "next": "keeps" },
-                    "keeps": { "type": "ward", "category": "debuff" } }),
-        )
-        .script(
-            "soothes",
-            "item",
-            json!({ "used": { "type": "on", "event": "used", "next": "cools" },
-                    "cools": { "type": "remove_status", "category": "debuff" } }),
-        )
         .edit("class", "hero", |hero| {
             hero["xp"] = json!([0, SECOND_LEVEL]);
             hero["skill_points"] = json!([1, 1]);
@@ -208,7 +180,7 @@ fn moor() -> Game {
     });
     planked
         .terrains()
-        .npc("bat", 8.0, json!([]))
+        .npc("bat", 8.0, json!({}))
         .prop_of(
             "reeds",
             testkit::glb(&[]),
@@ -268,9 +240,10 @@ fn moor() -> Game {
         .edit("body", "hero", |hero| {
             hero["effects"] = json!([{ "effect": path("effect", "sparks") }]);
         })
-        .edit("script", "soothes", |script| {
-            script["nodes"]["cools"]["next"] = json!("show");
-            script["nodes"]["show"] = json!({ "type": "vfx", "effect": path("effect", "sparks") });
+        .edit("item", "salve", |salve| {
+            let steps = salve["does"][0]["when_used"]["do"].as_array_mut();
+            let show = json!({ "show": { "play": { "effect": path("effect", "sparks") } } });
+            steps.expect("the steps").push(show);
         })
         .vfx("unseen")
 }
@@ -440,10 +413,7 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
         (
             "effect",
             "sparks",
-            vec![
-                ("Items", vec!["Salve: by its script"]),
-                ("Bodies", vec!["Hero: "]),
-            ],
+            vec![("Items", vec!["Salve: "]), ("Bodies", vec!["Hero: "])],
         ),
         (
             "effect",
@@ -512,8 +482,8 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
             "from a creature…",
             vec!["Smith"],
             path("npc", "smith"),
-            "/modules/1",
-            json!({ "type": "loot", "items": [{ "item": path("item", "pelt") }] }),
+            "/drops",
+            json!([{ "item": path("item", "pelt") }]),
         ),
         (
             "item",
@@ -539,7 +509,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
             "in a quest…",
             vec!["The Hunt"],
             path("quest", "hunt"),
-            "/modules/2/items/1",
+            "/reward/items/1",
             json!({ "item": path("item", "pelt") }),
         ),
         (
@@ -656,7 +626,7 @@ fn a_row_put_in_another_thing_stays_open_to_be_changed_and_taken_out() {
         .expect("a chance");
     assert_eq!(whole, 100.0);
     page.type_at(&mut editor, at.center(), "3");
-    let loot = |editor: &mut Editor| file_of(editor, &wolf)["modules"][0]["items"].clone();
+    let loot = |editor: &mut Editor| file_of(editor, &wolf)["drops"].clone();
     let pelt = json!({ "item": path("item", "pelt"), "chance": 3.0 });
     assert_eq!(
         loot(&mut editor),
@@ -695,7 +665,7 @@ fn told(group: &ShownAppears) -> (String, Vec<String>) {
     )
 }
 
-fn group<'p>(page: &'p TallPage, title: &str) -> &'p ShownAppears {
+pub fn group<'p>(page: &'p TallPage, title: &str) -> &'p ShownAppears {
     let mut groups = page.thing.appears.iter();
     let group = groups.find(|group| group.title == title);
     group.unwrap_or_else(|| panic!("{title} in {:?}", page.drawn))
@@ -707,7 +677,7 @@ fn row_of<'p>(page: &'p TallPage, other: &str) -> &'p ShownAppearance {
     row.unwrap_or_else(|| panic!("{other} in {:?}", page.drawn))
 }
 
-fn adds(page: &TallPage, says: &str) -> Pos2 {
+pub fn adds(page: &TallPage, says: &str) -> Pos2 {
     let mut adds = page.thing.appears.iter().flat_map(|group| &group.adds);
     let add = adds.find(|(add, _)| *add == says);
     let (_, rect) = add.unwrap_or_else(|| panic!("{says} in {:?}", page.drawn));
@@ -715,7 +685,7 @@ fn adds(page: &TallPage, says: &str) -> Pos2 {
 }
 
 /// Presses the thing called `name` in the list the page has open.
-fn pick(page: &mut TallPage, editor: &mut Editor, name: &str) {
+pub fn pick(page: &mut TallPage, editor: &mut Editor, name: &str) {
     let picker = page.picker.as_ref().expect("a list to pick from");
     let row = picker.rows.iter().find(|row| row.name == name);
     let row = row.unwrap_or_else(|| panic!("{name} in {:?}", page.drawn));

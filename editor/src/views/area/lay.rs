@@ -137,7 +137,11 @@ pub fn plain(kind: &Kind, content: &Content) -> Option<AreaModule> {
                 fog: Some(LIGHT_FOG),
                 ..AreaPlace::default()
             },
-            PlaceCard::Sound | PlaceCard::Trigger => AreaPlace::default(),
+            PlaceCard::Trigger => AreaPlace {
+                does: vec![Heading::Enters.trigger()],
+                ..AreaPlace::default()
+            },
+            PlaceCard::Sound => AreaPlace::default(),
         }),
         Kind::Scatter => AreaModule::Place(AreaPlace {
             scatter: Some(Scatter {
@@ -213,20 +217,11 @@ fn takes(pointer: String, name: &str) -> Lays {
 /// A spot to click at `at`: a thing with nothing to see, used with an empty title.
 fn spot(content: &Content, at: Pos<Meters>) -> Thing {
     Thing {
-        name: None,
-        prop: None,
-        at,
-        turn: Degrees(0.0),
-        scale: 1.0,
-        storey: Storey::GROUND,
-        lift: Meters(0.0),
-        light: None,
-        when: None,
         used: Some(Over::whole(
             &ContentScope::of(content),
             &ThingUse::default(),
         )),
-        scripts: Vec::new(),
+        ..Thing::at(at)
     }
 }
 
@@ -1202,7 +1197,7 @@ impl Laying {
             Laying::Place(PlaceCard::Fog) => place.fog.is_some(),
             Laying::Place(PlaceCard::Sound) => !place.sounds.is_empty(),
             Laying::Place(PlaceCard::Safe) => place.safe,
-            Laying::Place(PlaceCard::Trigger) => !place.scripts.is_empty(),
+            Laying::Place(PlaceCard::Trigger) => !place.behaviour().is_empty(),
             Laying::Place(PlaceCard::Name) => place.name.is_some(),
         }
     }
@@ -1323,11 +1318,7 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         outlines: vec![piece],
         ..set
     };
-    let laid = match laying {
-        Laying::Place(PlaceCard::Trigger) => DrawnChange::Answering(place, Heading::Enters),
-        _ => DrawnChange::Add(AreaModule::Place(place)),
-    };
-    let mut lays = Lays::one(laid, says);
+    let mut lays = Lays::one(DrawnChange::Add(AreaModule::Place(place)), says);
     if laying == Laying::Place(PlaceCard::Name) && cx.modules().any(|(_, module)| {
         matches!(module, AreaModule::Place(place) if place.name == lays_name(&lays))
     }) {

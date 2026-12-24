@@ -1822,7 +1822,7 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         lived([1.0, 1.0, 10.0, 3.0]),
     ]);
     let report = Game::new()
-        .npc("hermit", 10.0, json!([]))
+        .npc("hermit", 10.0, json!({}))
         .area("field", &split, stranded)
         .hero("field", 2.0, 4.0)
         .try_load()
@@ -1870,7 +1870,7 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         { "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 639.5, "y": 5.5 } },
     ]);
     let wide = Game::new()
-        .npc("hermit", 10.0, json!([]))
+        .npc("hermit", 10.0, json!({}))
         .area("plain", &Map::open(1200, 12), far_out)
         .hero("plain", 2.0, 6.0)
         .try_load();
@@ -1888,7 +1888,7 @@ fn a_lifes_box_may_end_at_the_grounds_edge_and_not_past_it() {
             "outline": testkit::box_border(region),
         }]);
         Game::new()
-            .npc("hermit", 10.0, json!([]))
+            .npc("hermit", 10.0, json!({}))
             .area("field", &Map::open(12, 8), lived)
             .hero("field", 2.0, 4.0)
     };
@@ -2201,24 +2201,18 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
                 "type": "place",
                 "name": "gate",
                 "outlines": [testkit::box_border([1.0, 3.0, 1.0, 1.0])],
-                "scripts": [{ "script": path("script", "gate") }],
+                "does": [{ "when_entered": { "do": [
+                    { "send_to": { "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 } } },
+                ] } }],
             }),
         ];
         if shed {
             scene.push(json!({ "type": "thing", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
         }
         Game::new()
-            .npc("hermit", 10.0, json!([]))
+            .npc("hermit", 10.0, json!({}))
             .prop("shed", box_footprint(3.0, 2.0))
             .area("field", map, json!(scene))
-            .script(
-                "gate",
-                "object",
-                json!({
-                    "entered": { "type": "on", "event": "entered", "by": "characters", "next": "away" },
-                    "away": { "type": "warp", "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 } },
-                }),
-            )
             .hero("field", 2.0, 2.0)
     };
     let check = |game: Game, earlier: Option<&Game>| {
@@ -2338,7 +2332,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
             "shoulder": 1.0,
         });
         Game::new()
-            .npc("hermit", 10.0, json!([]))
+            .npc("hermit", 10.0, json!({}))
             .prop("wagon", box_footprint(4.0, 4.0))
             .row("way", "lane", lane)
             .area("yard", &Map::open(16, 16), scene)
@@ -2385,7 +2379,7 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
         { "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 9.0, "y": 2.0 } },
     ]);
     let game = Game::new()
-        .npc("hermit", 10.0, json!([]))
+        .npc("hermit", 10.0, json!({}))
         .area("field", &split, stranded)
         .area("meadow", &open, json!([]))
         .hero("field", 2.0, 2.0);

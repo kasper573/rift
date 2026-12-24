@@ -3555,6 +3555,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "walkdir",
+ "winnow 1.0.4",
  "zip",
 ]
 
@@ -3790,6 +3791,7 @@ dependencies = [
  "serde_ignored",
  "serde_json",
  "serde_path_to_error",
+ "serde_with",
  "service",
  "similar",
  "slotmap",

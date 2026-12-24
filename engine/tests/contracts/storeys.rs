@@ -291,9 +291,8 @@ fn what_a_creature_drops_lies_on_the_floor_it_fell_on() {
         town(house(true, "open", false))
             .resource("bone", 10)
             .edit("npc", "dummy", |dummy| {
-                dummy["modules"] = json!([{
-                    "type": "loot", "xp": 0, "items": [{ "item": path("item", "bone") }],
-                }]);
+                dummy["xp"] = json!(0);
+                dummy["drops"] = json!([{ "item": path("item", "bone") }]);
             });
     let (mut sim, player) = play(game);
     sim.add(reward::kills);
@@ -1389,7 +1388,6 @@ fn town(house: Value) -> Game {
     ]);
     let mut clips = body_clips();
     clips.extend(["sit", "climb"].map(|made| (made, Seconds(0.4))));
-    let hunts = |kind: &str| json!([{ "type": "script", "script": path("script", &format!("{kind}_hunts")) }]);
     let game = Game::new()
         .body_of("hero", &clips, json!({}))
         .plays("hero", json!({ "perch": "sit", "climb": "climb" }))
@@ -1474,13 +1472,16 @@ fn town(house: Value) -> Game {
                 "range": 3.0,
                 "area": { "circle": { "radius": 6.0 } },
                 "points": [1],
-                "scripts": [{ "script": path("script", "strike") }],
+                "does": [{ "when_used": { "do": [
+                    { "animate": { "move": "attack" } },
+                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+                ] } }],
             }),
         )
-        .npc("dummy", 100.0, json!([]))
-        .npc("wolf", 30.0, hunts("wolf"))
-        .npc("climber", 30.0, hunts("climber"))
-        .npc("slinger", 30.0, hunts("slinger"))
+        .npc("dummy", 100.0, json!({}))
+        .npc("wolf", 30.0, hunting(8.0))
+        .npc("climber", 30.0, hunting(8.0))
+        .npc("slinger", 30.0, hunting(8.0))
         .edit("npc", "climber", |climber| climber["climbs"] = json!(true))
         .edit("npc", "slinger", |slinger| {
             slinger["stats"]["range"] = json!(10.0)
@@ -1490,15 +1491,7 @@ fn town(house: Value) -> Game {
                 "name": "Rooted",
                 "icon": "icons/strike.png",
                 "kind": "debuff",
-                "scripts": [{ "script": path("script", "rooted_held") }],
-            }),
-        )
-        .script(
-            "rooted_held",
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hold" },
-                "hold": { "type": "ban", "acts": ["move"] },
+                "while_active": [{ "ban": { "acts": ["move"] } }],
             }),
         )
         .body("mare", 2.0)
@@ -1528,23 +1521,20 @@ fn town(house: Value) -> Game {
         .shader("damage_pop")
         .vfx("defeated");
     let game = [
-        ("blink", json!({ "travel": { "type": "vanish" } })),
+        ("blink", json!({ "by": { "vanish": { "seconds": 0.0 } } })),
         (
             "hop",
-            json!({ "travel": { "type": "vanish", "clear": false }, "down": 1.0 }),
+            json!({ "by": { "vanish": { "seconds": 0.0, "clear": false } }, "down": 1.0 }),
         ),
-        (
-            "dash",
-            json!({ "travel": { "type": "ground", "speed": 10.0 } }),
-        ),
+        ("dash", json!({ "by": { "ground": { "speed": 10.0 } } })),
         (
             "leap",
-            json!({ "travel": { "type": "air", "seconds": 0.6, "arc": 2.2 }, "up": 4.5 }),
+            json!({ "by": { "air": { "seconds": 0.6, "arc": 2.2 } }, "up": 4.5 }),
         ),
     ]
     .into_iter()
-    .fold(game, |game, (skill, by)| {
-        let script = format!("{skill}_used");
+    .fold(game, |game, (skill, mut moves)| {
+        moves["to"] = json!({ "type": "aim" });
         game.row(
             "skill",
             skill,
@@ -1554,24 +1544,15 @@ fn town(house: Value) -> Game {
                 "target": "spot",
                 "range": 20.0,
                 "points": [1],
-                "scripts": [{ "script": path("script", &script) }],
-            }),
-        )
-        .script(
-            &script,
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "go" },
-                "go": { "type": "displace", "by": by, "to": { "type": "aimed_point" } },
+                "does": [{ "when_used": { "do": [{ "move": moves }] } }],
             }),
         )
     });
     ["wolf", "climber", "slinger"]
         .into_iter()
         .fold(game, |game, kind| {
-            game.row("script", &format!("{kind}_hunts"), hunting(8.0))
-                .edit("npc", kind, |npc| {
-                    npc["basic_attack"] = json!(path("skill", "strike"));
-                })
+            game.edit("npc", kind, |npc| {
+                npc["skills"] = json!([{ "skill": path("skill", "strike") }]);
+            })
         })
 }

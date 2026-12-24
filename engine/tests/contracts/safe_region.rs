@@ -137,27 +137,16 @@ fn border(modules: Value) -> Sim {
         .npc(
             "wanderer",
             25.0,
-            json!([{ "type": "script", "script": "wanderer_roam.script.json" }]),
+            json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
+                { "wander": { "priority": 1 } },
+                { "wait": { "seconds": 0 } },
+            ] } }] } }] }),
         )
-        .script(
-            "wanderer_roam",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "roam" },
-            }),
-        )
-        .npc(
-            "hunter",
-            1_000.0,
-            json!([{ "type": "script", "script": "hunter_hunt.script.json" }]),
-        )
-        .row("script", "hunter_hunt", hunting(8.0))
+        .npc("hunter", 1_000.0, hunting(8.0))
         .edit("npc", "hunter", |hunter| {
-            hunter["basic_attack"] = json!(path("skill", "strike"))
+            hunter["skills"] = json!([{ "skill": path("skill", "strike") }])
         })
-        .npc("bat", 8.0, json!([]))
+        .npc("bat", 8.0, json!({}))
         .edit("body", "bat", |bat| bat["flies"] = json!(true))
         .shader("damage_pop")
         .vfx("defeated")

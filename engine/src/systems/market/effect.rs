@@ -48,5 +48,6 @@ pub struct OpensMarket;
 impl ReachDef for OpensMarket {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    super::steps::scripting(vocabulary);
     vocabulary.effect::<OpenMarket>("open_market");
 }

@@ -28,7 +28,7 @@ fn camp() -> Game {
         { "type": "thing", "prop": path("prop", "plank"), "at": { "x": 0.0, "y": 0.0 } }
     ]);
     support::game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .prop("plank", box_footprint(1.0, 1.0))
         .group("pew", pew)
         .asset("icons/cap.png", png(32, 32))
@@ -144,7 +144,7 @@ fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists()
 #[test]
 fn a_list_names_things_as_players_read_them_in_a_group_a_folder_once_they_lie_in_several() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = camp().npc("goblin", 8.0, json!([]));
+    let game = camp().npc("goblin", 8.0, json!({}));
     let mut editor = support::open(game, &scratch);
     show_kind(&mut editor, "npc");
 
@@ -180,7 +180,7 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(
         camp()
-            .npc("goblin", 8.0, json!([]))
+            .npc("goblin", 8.0, json!({}))
             .edit("npc", "goblin", |npc| {
                 npc["name"] = json!("Snarl");
             }),
@@ -213,7 +213,7 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
 fn a_group_counts_what_the_filter_leaves_in_it_and_a_moved_thing_is_shown_in_its_new_one() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = (0..60).fold(camp(), |game, n| {
-        game.npc(&format!("m{n:02}"), 5.0, json!([]))
+        game.npc(&format!("m{n:02}"), 5.0, json!({}))
     });
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
@@ -433,7 +433,7 @@ fn a_folder_moved_on_disk_is_followed_file_by_file_and_said_to_be_a_folder() {
 #[test]
 fn a_click_on_a_group_folds_it_and_another_unfolds_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp().npc("goblin", 8.0, json!([])), &scratch);
+    let mut editor = support::open(camp().npc("goblin", 8.0, json!({})), &scratch);
     let mut window = Window::new(1600.0);
     show_kind(&mut editor, "npc");
     let orc = path("npc", "orc");
@@ -465,14 +465,16 @@ fn a_click_on_a_group_folds_it_and_another_unfolds_it() {
 fn renaming_a_group_or_a_copy_of_a_thing_leaves_the_list_open_and_its_filter_as_it_was() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = camp()
-        .npc("wilds/hog", 5.0, json!([]))
-        .npc("camp/hog", 5.0, json!([]))
+        .npc("wilds/hog", 5.0, json!({}))
+        .npc("camp/hog", 5.0, json!({}))
         .quest(
             "hunt",
-            json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
-                { "type": "defeat", "npc": path("npc", "wilds/hog"), "count": 2 },
-                { "type": "hand_over", "text": "Well done." },
-            ] }),
+            json!({
+                "name": "Hunt",
+                "blurb": "Thin them out.",
+                "goals": [{ "defeat": { "npc": path("npc", "wilds/hog"), "count": 2 } }],
+                "hand_over": "Well done.",
+            }),
         );
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
@@ -642,7 +644,7 @@ fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
 fn a_new_things_row_is_scrolled_into_view_where_its_name_sorts_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = (0..60).fold(camp(), |game, n| {
-        game.npc(&format!("m{n:02}"), 5.0, json!([]))
+        game.npc(&format!("m{n:02}"), 5.0, json!({}))
     });
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
@@ -670,7 +672,7 @@ fn a_new_things_row_is_scrolled_into_view_where_its_name_sorts_it() {
 fn a_list_narrowed_shows_its_first_rows_however_far_down_it_was_scrolled() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = (0..60).fold(camp(), |game, n| {
-        game.npc(&format!("m{n:02}"), 5.0, json!([]))
+        game.npc(&format!("m{n:02}"), 5.0, json!({}))
     });
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);

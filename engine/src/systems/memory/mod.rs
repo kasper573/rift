@@ -1,4 +1,5 @@
 pub mod query;
+pub mod steps;
 
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
@@ -328,6 +329,7 @@ pub struct Remembers(pub MemoryId);
 impl ReachDef for Remembers {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .effect::<Remember>("remember")

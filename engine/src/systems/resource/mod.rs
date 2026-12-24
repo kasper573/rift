@@ -1,4 +1,5 @@
 pub mod render;
+pub mod steps;
 pub mod work;
 
 use crate::core::script::EventDef;
@@ -26,7 +27,7 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::{self, Hitbox, Hurt};
-use crate::systems::area::prop::scripts_site;
+use crate::systems::area::prop::does_site;
 use crate::systems::area::{AreaId, AreaTag, LaidModule, PropDef, PropId};
 use crate::systems::equipment::category::EquipmentCategoryDef;
 use crate::systems::equipment::{self, EquipmentPlace};
@@ -850,13 +851,13 @@ impl EventDef for RanOut {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary
         .runner(
             RESOURCE_RUNNER,
-            RunnerSpec::at(scripts_site, |content, row| {
+            RunnerSpec::at(does_site, |content, row| {
                 Some(harvest(content, row.id::<PropDef>())?.name.clone())
             })
-            .stateless()
             .starting_with_world(),
         )
         .event::<Extracted>("extracted")

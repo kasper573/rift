@@ -25,6 +25,8 @@ pub(crate) struct NumberedRow {
     pub stands: Standing,
     /// Told beside the row, where that says more than what it is for.
     pub beside: Option<String>,
+    /// Whether its numbers follow from something else on the page, so that none is typed here.
+    pub worked_out: bool,
 }
 
 /// What a number is at each step: one for all of them, or one each.
@@ -265,6 +267,9 @@ impl NumberedTable<'_> {
                 if let Some(about) = row.about.as_deref().filter(|_| !told) {
                     label.on_hover_text(about);
                 }
+                if row.worked_out {
+                    return;
+                }
                 let state = match row.stands.state() {
                     FieldState::Set { .. } | FieldState::Empty => FieldState::Set {
                         off: row.may_go && !row.held.is_empty(),
@@ -331,6 +336,26 @@ impl NumberedTable<'_> {
             let mut number = row.held.at(step).cloned().unwrap_or(Value::Null);
             let repeats = row.held.repeats(step);
             let mut cell = ui.new_child(UiBuilder::new().max_rect(place).id_salt((&row.at, step)));
+            if row.worked_out {
+                let said = number.as_f64().map(crate::does::formula::result_typed);
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                cell.with_layout(layout, |ui| {
+                    ui.add_space(6.0);
+                    ui.label(face::body(said.as_deref().unwrap_or("–")).color(theme::MUTED));
+                });
+                if ui.clip_rect().intersects(place) {
+                    let stands = Standing::Inherited {
+                        from: "worked out".to_owned(),
+                        off: false,
+                    };
+                    let shown = FieldShown {
+                        rect: place,
+                        beside: Beside::default(),
+                    };
+                    report(ui, cx, (&row.label, &stands, &at), said, &shown);
+                }
+                continue;
+            }
             let inherited = matches!(row.stands, Standing::Inherited { .. });
             if repeats || inherited {
                 cell.multiply_opacity(INHERITED);
@@ -365,7 +390,7 @@ impl NumberedTable<'_> {
                 };
                 let said = shown::probed(ui.ctx()).then(|| {
                     let shown = row.held.at(step).and_then(Value::as_f64);
-                    shown.map_or_else(|| "0".to_owned(), |number| number.to_string())
+                    shown.map_or_else(|| "0".to_owned(), ui::words::figure)
                 });
                 let shown = FieldShown {
                     rect: place,

@@ -1,0 +1,1854 @@
+//! A list of steps as an outline: rows read from top to bottom, the lists of a step set in under
+//! it. Rows are added at the end of their list, carried by their grip or the keys into another
+//! place or another list, copied and taken away; a routine a thing shares is one row.
+
+use engine::core::content::{ContentFile, fields_file, locate};
+use engine::core::script::{RoutineDef, Scripts, Takes, VariableType};
+use engine::systems::shop::OpensShop;
+use engine::systems::status::effects::Applies;
+use serde_json::{Map, Value};
+use ui::egui::{self, Id, Margin, Rect, Sense, Stroke, Ui};
+use ui::glyph::{self, Icon, Mark};
+use ui::list_row::{self, ListRow, RowAct, RowMarks};
+use ui::{controls, ends, face, field, ink, words};
+
+use super::menu::Opens;
+use super::row::{self, Look, Piece};
+use super::{Held, Owner, goes_on, held, keyed, menu, ranks, shape_of, talk};
+use crate::forms::{self, FormChange, FormCx};
+use crate::keymap::EditorKey;
+use crate::landing::PagePlace;
+use crate::picker;
+use crate::reaches::{ItemVerb, QuestVerb, item_reach, quest_reach};
+use crate::schema::{self, SchemaKind};
+use crate::shown::{self, ShownList, ShownListRow, ShownStep};
+
+/// A change to the lists a page shows, made once they are drawn. Every place is a pointer into
+/// the thing that does it.
+pub(super) enum Act {
+    Insert {
+        list: String,
+        at: usize,
+        row: Value,
+    },
+    /// Writes a row that waited on the page, leaving the keys where they are.
+    Land {
+        list: String,
+        at: usize,
+        row: Value,
+    },
+    Remove {
+        list: String,
+        at: usize,
+    },
+    Copy {
+        list: String,
+        at: usize,
+    },
+    /// Carries the row at `from` to stand before what stands at `to` now.
+    Move {
+        from: (String, usize),
+        to: (String, usize),
+    },
+    Put {
+        at: String,
+        value: Value,
+    },
+    Take {
+        at: String,
+    },
+    /// Calls what the map at `within` holds as `from` by the name `to`, in its place.
+    Rename {
+        within: String,
+        from: String,
+        to: String,
+    },
+}
+
+/// What an act is to a row.
+enum OfRow {
+    /// It takes the row away.
+    Itself,
+    /// It is about what the row holds.
+    Within(Act),
+    Elsewhere(Act),
+    /// It is about the row and something else, and so about nothing a row can do alone.
+    Neither,
+}
+
+impl Act {
+    /// What the act is to the row drawn at `row`.
+    fn of_row(self, row: &str) -> OfRow {
+        let under = |at: &str| {
+            at.strip_prefix(row)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        let is = |list: &str, at: usize| format!("{list}/{at}") == row;
+        match self {
+            Act::Remove { list, at } if is(&list, at) => OfRow::Itself,
+            Act::Copy { list, at } if is(&list, at) => OfRow::Neither,
+            Act::Move { from, to } if under(&from.0) && under(&to.0) => {
+                OfRow::Within(Act::Move { from, to })
+            }
+            Act::Move { from, to }
+                if under(&from.0) || under(&to.0) || is(&from.0, from.1) || is(&to.0, to.1) =>
+            {
+                OfRow::Neither
+            }
+            Act::Remove { ref list, .. }
+            | Act::Copy { ref list, .. }
+            | Act::Insert { ref list, .. }
+            | Act::Land { ref list, .. }
+                if under(list) =>
+            {
+                OfRow::Within(self)
+            }
+            Act::Put { ref at, .. } | Act::Take { ref at } if under(at) => OfRow::Within(self),
+            act => OfRow::Elsewhere(act),
+        }
+    }
+}
+
+/// A row added that its file doesn't hold: one the game refused as it stands, or that waits for
+/// something else to be written. It is drawn at the end of its list until the file takes it.
+#[derive(Clone)]
+pub(super) struct Draft {
+    list: String,
+    pub row: Value,
+    /// Where in its list it goes, the end when nowhere else.
+    at: Option<usize>,
+    /// The row as the game last refused it: it is sent again once it differs.
+    refused: Option<Value>,
+    /// How many rows its list held as the row was sent to the file, when the pass before sent it.
+    sent: Option<usize>,
+}
+
+impl Draft {
+    pub fn new(list: &str, row: Value) -> Draft {
+        Draft {
+            list: list.to_owned(),
+            row,
+            at: None,
+            refused: None,
+            sent: None,
+        }
+    }
+
+    /// Whether the file took the row the pass before sent, its list holding `count` rows now: one
+    /// it didn't take was refused, and stays as it is until it is changed.
+    pub fn landed(&mut self, count: usize) -> bool {
+        let Some(before) = self.sent.take() else {
+            return false;
+        };
+        if count > before {
+            return true;
+        }
+        self.refused = Some(self.row.clone());
+        false
+    }
+
+    /// The row to write into its list of `count` rows, where it isn't the one the game refused
+    /// last.
+    pub fn send(&mut self, count: usize) -> Option<Value> {
+        if self.refused.as_ref() == Some(&self.row) {
+            return None;
+        }
+        self.sent = Some(count);
+        Some(self.row.clone())
+    }
+}
+
+fn drafts_id(key: &str, path: &str) -> Id {
+    Id::new(("does drafts", key, path))
+}
+
+/// What the rows of a list are, and so how they are drawn and added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RowsLook {
+    /// Steps: typed as a talk where `talk`.
+    Steps { talk: bool },
+    /// Rows that last.
+    Lasting,
+    /// The rows a step holds a list of, each with steps of its own: the answers of the step
+    /// written with this word.
+    Branches(String),
+}
+
+pub(super) struct ListLook {
+    pub rows: RowsLook,
+    /// Whether the heading the list stands under is about someone.
+    pub them: bool,
+    /// Whether it is a list of a step, which ends in its add row only while at hand.
+    pub inside: bool,
+}
+
+impl ListLook {
+    pub fn steps(talk: bool, them: bool) -> ListLook {
+        ListLook {
+            rows: RowsLook::Steps { talk },
+            them,
+            inside: false,
+        }
+    }
+
+    pub fn lasting() -> ListLook {
+        ListLook {
+            rows: RowsLook::Lasting,
+            them: false,
+            inside: false,
+        }
+    }
+
+    fn within(&self, rows: RowsLook) -> ListLook {
+        ListLook {
+            rows,
+            them: self.them,
+            inside: true,
+        }
+    }
+}
+
+/// A row as it was drawn.
+struct Drawn {
+    list: String,
+    index: usize,
+    rect: Rect,
+    rows: RowsLook,
+    /// The first list it holds, where a row set in under it goes.
+    holds: Option<String>,
+}
+
+/// What the keys asked of the row at hand, done once every row is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keyed {
+    Step(i32),
+    Carry(i32),
+    In,
+    Out,
+}
+
+pub(super) struct Outline<'a> {
+    /// The thing whose page the lists are on, which what is at hand is kept by.
+    pub key: &'a str,
+    /// Where in the file the thing that does this stands.
+    pub path: &'a str,
+    pub owner: &'a Owner,
+    pub acts: Vec<Act>,
+    /// The field of the thing that holds its topics, and the names of those its page shows.
+    pub topics: Option<String>,
+    pub topic_names: Vec<String>,
+    /// The topics among them that the file doesn't hold yet: the game takes none without a step.
+    pub waiting_topics: Vec<String>,
+    /// The row at hand as the pass began: its list and its place in it.
+    at_hand: Option<(String, usize)>,
+    came_to_hand: Option<(String, usize)>,
+    drawn: Vec<Drawn>,
+    /// Every list drawn: how many rows it holds, where it ends, and what its rows are.
+    ends: Vec<(String, usize, Option<Rect>, RowsLook)>,
+    keyed: Option<Keyed>,
+    /// The row a play of the page is at.
+    running: Option<String>,
+    told: Vec<ShownList>,
+    drafts: Vec<Draft>,
+    /// The row to have at hand once the acts are made, where a row written took it along.
+    lands: Option<(String, usize)>,
+    /// The list whose box a line was typed in this pass: the box keeps the keyboard for the next
+    /// line, whichever row this one became.
+    pub typing: Option<String>,
+}
+
+fn at_hand_id(key: &str, path: &str) -> Id {
+    Id::new(("does at hand", key, path))
+}
+
+/// The value of a row a press asked for, kept until its field is drawn.
+fn asked_id(key: &str) -> Id {
+    Id::new(("does asked", key))
+}
+
+/// That a row was just added on the page of the thing at `key`: what it holds comes in sight as
+/// it opens, there being something in it to fill in.
+fn added_id(key: &str) -> Id {
+    Id::new(("does added", key))
+}
+
+/// Whether the field at `path` of the thing at `key` was asked for by a press on its value in a
+/// row: told once, to the field that takes the keyboard for it.
+pub(super) fn asked_for(ui: &Ui, key: &str, path: &str) -> bool {
+    let id = asked_id(key);
+    let asked: Option<String> = ui.data(|data| data.get_temp(id));
+    if asked.as_deref() != Some(path) {
+        return false;
+    }
+    ui.data_mut(|data| data.remove_temp::<String>(id));
+    true
+}
+
+impl<'a> Outline<'a> {
+    pub fn begin(ui: &Ui, key: &'a str, path: &'a str, owner: &'a Owner) -> Outline<'a> {
+        Outline {
+            key,
+            path,
+            owner,
+            acts: Vec::new(),
+            topics: None,
+            topic_names: Vec::new(),
+            waiting_topics: Vec::new(),
+            at_hand: ui.data(|data| data.get_temp(at_hand_id(key, path))),
+            came_to_hand: None,
+            drawn: Vec::new(),
+            ends: Vec::new(),
+            keyed: None,
+            running: super::run::running_row(ui, key),
+            told: Vec::new(),
+            drafts: ui
+                .data(|data| data.get_temp(drafts_id(key, path)))
+                .unwrap_or_default(),
+            lands: None,
+            typing: None,
+        }
+    }
+
+    /// How many rows the list at `list` holds, once it was drawn.
+    pub fn rows_in(&self, list: &str) -> Option<usize> {
+        self.ends
+            .iter()
+            .find(|(of, ..)| of == list)
+            .map(|(_, count, ..)| *count)
+    }
+
+    pub(super) fn list_id(&self, list: &str) -> Id {
+        Id::new(("does list", self.key, self.path, list))
+    }
+
+    /// Whether `row` goes to a topic the file doesn't hold yet: the game takes no step that names
+    /// one, so the row waits for the topic's first step.
+    fn awaits_topic(&self, row: &Value) -> bool {
+        let goes_to = keyed(row).filter(|(word, _)| word.as_str() == row::GOES_TO);
+        let held = goes_to.and_then(|(_, body)| body.as_object());
+        let mut named = held.into_iter().flat_map(|held| held.values());
+        named.any(|name| {
+            let waits = |topic: &String| Some(topic.as_str()) == name.as_str();
+            self.waiting_topics.iter().any(waits)
+        })
+    }
+
+    /// Makes the acts asked for since `since` that are about what the row drawn at `at` holds in
+    /// `row` itself, a row no file holds yet: whether one of them takes the row away.
+    pub fn make_within(&mut self, ui: &Ui, at: &str, row: &mut Value, since: usize) -> bool {
+        let mut gone = false;
+        for act in self.acts.drain(since..).collect::<Vec<_>>() {
+            match act.of_row(at) {
+                OfRow::Itself => gone = true,
+                OfRow::Within(act) => {
+                    self.make(ui, (row, at), act);
+                }
+                OfRow::Elsewhere(act) => self.acts.push(act),
+                OfRow::Neither => {}
+            }
+        }
+        gone
+    }
+
+    /// The rows of the list at `at` that the file doesn't hold, each drawn after those it holds:
+    /// one that has what it needs is written, and one taken away is forgotten. Returns how many
+    /// stand.
+    fn drafted(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        rows: &Value,
+        (at, count): (&str, usize),
+        look: &ListLook,
+        told: &mut Vec<ShownListRow>,
+    ) -> usize {
+        let (mine, others): (Vec<Draft>, Vec<Draft>) = std::mem::take(&mut self.drafts)
+            .into_iter()
+            .partition(|draft| draft.list == at);
+        self.drafts = others;
+        let mut stand: Vec<Draft> = Vec::new();
+        for mut draft in mine {
+            let sent = draft.sent.is_some();
+            if draft.landed(count) {
+                continue;
+            }
+            let index = count + stand.len();
+            if sent {
+                self.hand_to(ui, at, index);
+            }
+            let before = self.acts.len();
+            let _ = self.row(ui, cx, rows, &mut draft.row, (at, index, false), look, told);
+            if self.make_within(ui, &format!("{at}/{index}"), &mut draft.row, before) {
+                continue;
+            }
+            let awaits = self.awaits_topic(&draft.row);
+            if awaits {
+                ui.label(face::small_faint("Written once its topic holds a line"));
+            }
+            if !awaits && let Some(row) = draft.send(count) {
+                let lands = draft.at.unwrap_or(count).min(count);
+                let drawn_at = format!("{at}/{index}/");
+                self.lands = self.at_hand.as_ref().and_then(|(list, held)| {
+                    let within = list.strip_prefix(&drawn_at)?;
+                    Some((format!("{at}/{lands}/{within}"), *held))
+                });
+                let held = self.at_hand.as_ref();
+                let held = held.is_some_and(|(list, held)| list == at && *held == index);
+                let (list, at) = (at.to_owned(), lands);
+                self.acts.push(if held || self.lands.is_some() {
+                    Act::Insert { list, at, row }
+                } else {
+                    Act::Land { list, at, row }
+                });
+            }
+            stand.push(draft);
+        }
+        let standing = stand.len();
+        self.drafts.extend(stand);
+        standing
+    }
+
+    /// The rows of the list at `at`, each of a kind `rows` describes, and the row that adds one.
+    pub fn list(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        rows: &Value,
+        list: Option<&mut Value>,
+        at: &str,
+        look: &ListLook,
+    ) -> FormChange {
+        let mut changed = FormChange::default();
+        let mut told = Vec::new();
+        let mut count = 0;
+        if let Some(Value::Array(held)) = list {
+            count = held.len();
+            let mut before: Option<String> = None;
+            for (index, row) in held.iter_mut().enumerate() {
+                let word = keyed(row).map(|(word, _)| word.clone());
+                let follows = word.is_some() && word == before;
+                changed |= self.row(ui, cx, rows, row, (at, index, follows), look, &mut told);
+                before = word;
+            }
+        }
+        let waiting = self.drafted(ui, cx, rows, (at, count), look, &mut told);
+        let at_hand = self
+            .at_hand
+            .as_ref()
+            .is_some_and(|(of, index)| of == at || at.starts_with(&format!("{of}/{index}/")));
+        let adds = !look.inside || count + waiting == 0 || at_hand;
+        let end = adds.then(|| self.adder(ui, cx, rows, (at, count), look));
+        forms::error_line(ui, cx, &format!("{}{at}", self.path));
+        self.ends
+            .push((at.to_owned(), count, end, look.rows.clone()));
+        if shown::probed(ui.ctx()) {
+            self.told.push(ShownList {
+                pointer: format!("{}{at}", self.path),
+                heading: String::new(),
+                rows: told,
+                add: end.filter(|rect| ui.clip_rect().intersects(*rect)),
+            });
+        }
+        changed
+    }
+
+    /// The row that ends a list: what it adds, and the menu it adds from.
+    fn adder(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        rows: &Value,
+        (list, count): (&str, usize),
+        look: &ListLook,
+    ) -> Rect {
+        let after = insert_at(ui, self.list_id(list))
+            .unwrap_or(count)
+            .min(count);
+        let told = format!("{}{list}", self.path);
+        let (rect, picked) = match &look.rows {
+            RowsLook::Steps { talk: true } => talk::adder(ui, cx, self, rows, (list, after)),
+            RowsLook::Steps { talk: false } => {
+                let button = list_row::adder(ui, true, "Add step");
+                let id = self.list_id(list).with("menu");
+                let picked = menu::steps(
+                    cx,
+                    (&button, id, Opens::Press),
+                    self.owner,
+                    rows,
+                    (&told, after),
+                );
+                (button.rect, picked)
+            }
+            RowsLook::Lasting => {
+                let button = list_row::adder(ui, true, "Add row");
+                let id = self.list_id(list).with("menu");
+                (
+                    button.rect,
+                    menu::lasting(cx, (&button, id), self.owner, rows, &told),
+                )
+            }
+            RowsLook::Branches(of) => {
+                let said = menu::branch_adds(of);
+                let button = list_row::adder(ui, true, said);
+                let asked_id = self.list_id(list).with("one more");
+                let asked = ui.data_mut(|data| data.remove_temp::<bool>(asked_id).is_some());
+                let adds = button.clicked() || asked;
+                (button.rect, adds.then(|| menu::fresh_branch(of)).flatten())
+            }
+        };
+        let made = menu::take_made(cx, self.key, &told);
+        let picked = picked.map(|row| (after, row)).or(made);
+        if let Some((after, row)) = picked {
+            let after = after.min(count);
+            set_insert_at(ui, self.list_id(list), None);
+            if self.typing.is_none() {
+                ui.data_mut(|data| data.insert_temp(added_id(self.key), true));
+            }
+            let mut draft = Draft::new(list, row);
+            draft.at = Some(after);
+            let sent = (!self.awaits_topic(&draft.row))
+                .then(|| draft.send(count))
+                .flatten();
+            match sent {
+                Some(row) => self.acts.push(Act::Insert {
+                    list: list.to_owned(),
+                    at: after,
+                    row,
+                }),
+                None => {
+                    let waiting = self.drafts.iter().filter(|draft| draft.list == list);
+                    let at = count + waiting.count();
+                    self.hand_to(ui, list, at);
+                }
+            }
+            self.drafts.push(draft);
+        }
+        rect
+    }
+
+    /// A row: its sentence, what it holds under it while it is at hand, and the lists set in
+    /// under it.
+    #[expect(clippy::too_many_arguments)]
+    fn row(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        rows: &Value,
+        row: &mut Value,
+        (list, index, follows): (&str, usize, bool),
+        look: &ListLook,
+        told: &mut Vec<ShownListRow>,
+    ) -> FormChange {
+        let root = cx.root;
+        let pointer = format!("{list}/{index}");
+        let branch = match &look.rows {
+            RowsLook::Branches(of) => Some(of.clone()),
+            _ => None,
+        };
+        let word = match &branch {
+            Some(of) => of.clone(),
+            None => match keyed(row) {
+                Some((word, _)) => word.clone(),
+                None => return self.unread(ui, (list, index), "This row is not one step"),
+            },
+        };
+        let (shape, body_at) = match &branch {
+            Some(_) => (schema::resolve(root, rows), pointer.clone()),
+            None => match shape_of(root, rows, &word) {
+                Some(shape) => (shape, format!("{pointer}/{}", locate::escape(&word))),
+                None => {
+                    let said = format!("There is no step {word}");
+                    return self.unread(ui, (list, index), &said);
+                }
+            },
+        };
+        let Some(body) = (match &branch {
+            Some(_) => Some(&mut *row),
+            None => row.get_mut(word.as_str()),
+        }) else {
+            return FormChange::default();
+        };
+        let said = match (&branch, &look.rows) {
+            (Some(of), _) => menu::branch_said(of),
+            (None, RowsLook::Lasting) => row::row_said(&word),
+            (None, _) => row::step_said(&word),
+        };
+        let Some(said) = said else {
+            let said = format!("{word} has no words yet");
+            return self.unread(ui, (list, index), &said);
+        };
+        let held_shape = schema::non_null(root, shape);
+        let branches = match schema::kind(root, held_shape) {
+            SchemaKind::Array(items) if branch.is_none() && body.is_array() => {
+                Some(schema::resolve(root, items))
+            }
+            _ => None,
+        };
+        let body_path = format!("{}{body_at}", self.path);
+        if let Some(items) = branches
+            && !menu::has_row_of_its_own(&word)
+        {
+            let within = look.within(RowsLook::Branches(word.clone()));
+            return ui
+                .indent(self.list_id(&body_at), |ui| {
+                    self.list(ui, cx, items, Some(body), &body_at, &within)
+                })
+                .inner;
+        }
+        let laid = row::lay(cx, said, shape, body, look.them);
+        let id = self.list_id(list);
+        let here = (list.to_owned(), index);
+        let marked = list_row::marked(ui, id) == Some(index);
+        if marked && self.at_hand.as_ref() != Some(&here) {
+            self.came_to_hand = Some(here.clone());
+        }
+        let open = marked && self.at_hand.as_ref() == Some(&here);
+        let lists: Vec<(String, bool)> = schema::properties(held_shape)
+            .into_iter()
+            .filter_map(|(name, field)| match held(root, field) {
+                Held::Steps(_) => Some((name.clone(), false)),
+                Held::Else(_) => Some((name.clone(), true)),
+                _ => None,
+            })
+            .collect();
+        let holds_lists = branches.is_some()
+            || lists
+                .iter()
+                .any(|(name, _)| body.get(name.as_str()).is_some_and(Value::is_array));
+        let folds = format!("{}{}{pointer}", self.key, self.path);
+        let folded = holds_lists && cx.state.folded.contains(&folds);
+        let within = steps_within(body);
+        let rows_under = branches.is_some();
+        let refused = cx.wrong_under(&body_path, |part| {
+            lists.iter().any(|(name, _)| locate::escape(name) == part)
+                || rows_under && part.parse::<usize>().is_ok()
+        });
+        let fails = fails_of(root, held_shape, body);
+        let name = laid.words();
+        let (comes_to, amount) = row::COMES_TO;
+        let result = (word == comes_to)
+            .then(|| body.get(amount))
+            .flatten()
+            .and_then(|asked| ranks::said_at_ranks(cx, &format!("{body_path}/{amount}"), asked));
+        let beside = match (laid.beside_words(), result) {
+            (beside, None) => beside,
+            (beside, Some(result)) if beside.is_empty() => format!("= {result}"),
+            (beside, Some(result)) => format!("{beside} = {result}"),
+        };
+        let keeps_for_all = self.owner.keeps_for_all() && keeps_for_good(&word, body);
+        let running = self.running.as_deref() == Some(body_path.as_str())
+            || self.running.as_deref() == Some(&format!("{}{pointer}", self.path));
+        let mut done = RowDone::default();
+        let shown = ListRow {
+            list: id,
+            index,
+            name: &name,
+            ordered: true,
+            copies: true,
+            kept: None,
+        }
+        .show(ui, |ui| {
+            ends::show(
+                ui,
+                &mut done,
+                |done, ui| {
+                    icon(ui, said.icon);
+                    if holds_lists {
+                        let mark = if folded {
+                            Mark::CaretRight
+                        } else {
+                            Mark::CaretDown
+                        };
+                        let said = if folded { "Open" } else { "Fold" };
+                        done.turned = glyph::button(ui, mark, 12.0, ink::INK3, said).clicked();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        done.asked = sentence(ui, &laid.pieces);
+                    });
+                },
+                |done, ui| {
+                    if !beside.is_empty() {
+                        ui.label(face::small_faint(&beside));
+                    }
+                    if keeps_for_all {
+                        ui.label(face::small_faint("one value for everyone in the area"));
+                    }
+                    if let Some(needs) = &laid.needs {
+                        ui.label(face::small(format!("needs {needs}")).color(ink::RUBRIC));
+                    }
+                    if folded {
+                        ui.label(face::small_faint(words::counted(within, "step")));
+                    }
+                    if let Some(fails) = &fails {
+                        done.fails = fails_menu(ui, id.with(index).with("fails"), fails);
+                    }
+                },
+            );
+        });
+        if running {
+            let frame = Stroke::new(2.0, ink::RUBRIC);
+            ui.painter().rect_stroke(
+                shown.rect.expand(1.0),
+                controls::RADIUS,
+                frame,
+                egui::StrokeKind::Outside,
+            );
+        }
+        if let Some(refused) = refused.as_ref().filter(|_| !open) {
+            field::refusal(ui, refused);
+        }
+        cx.drawn(ui, &body_path, shown.rect);
+        let mut changed = FormChange::default();
+        match shown.act {
+            Some(RowAct::Copy) => self.acts.push(Act::Copy {
+                list: list.to_owned(),
+                at: index,
+            }),
+            Some(RowAct::Remove) => self.acts.push(Act::Remove {
+                list: list.to_owned(),
+                at: index,
+            }),
+            None => {}
+        }
+        if shown.keys {
+            self.keys(ui, id, (list, index), &look.rows);
+        }
+        if done.turned {
+            if folded {
+                cx.state.folded.remove(&folds);
+            } else {
+                cx.state.folded.insert(folds.clone());
+            }
+        }
+        if let Some(asked) = done.asked {
+            list_row::focus(ui, id, index);
+            let asked = format!("{body_path}{asked}");
+            cx.state.landing.at(PagePlace {
+                file: fields_file(self.key),
+                pointer: asked.clone(),
+            });
+            ui.data_mut(|data| data.insert_temp(asked_id(self.key), asked));
+        }
+        match (done.fails, &fails) {
+            (Some(Failing::Stops), Some(fails)) => self.acts.push(Act::Take {
+                at: format!("{body_at}/{}", locate::escape(fails.field)),
+            }),
+            (Some(Failing::DoesFirst), Some(fails)) => self.acts.push(Act::Put {
+                at: format!("{body_at}/{}", locate::escape(fails.field)),
+                value: Value::Array(Vec::new()),
+            }),
+            (Some(Failing::GoesOn), Some(fails)) => self.acts.push(Act::Put {
+                at: format!("{body_at}/{}", locate::escape(fails.field)),
+                value: fails.go_on.clone(),
+            }),
+            _ => {}
+        }
+        let first_list = match (&branches, lists.first()) {
+            (Some(_), _) => Some(body_at.clone()),
+            (None, Some((name, _))) => Some(format!("{body_at}/{}", locate::escape(name))),
+            (None, None) => None,
+        };
+        self.drawn.push(Drawn {
+            list: list.to_owned(),
+            index,
+            rect: shown.rect,
+            rows: look.rows.clone(),
+            holds: first_list.filter(|_| !folded),
+        });
+        if shown::probed(ui.ctx()) {
+            told.push(ShownListRow {
+                pointer: format!("{}{pointer}", self.path),
+                said: name.clone(),
+                rect: shown.rect.intersect(ui.clip_rect()),
+                open: holds_lists.then_some(!folded),
+                marked,
+                marks: shown.marks,
+                step: Some(ShownStep {
+                    depth: depth_of(list),
+                    kind: branch.is_none().then(|| word.clone()),
+                    beside: beside.clone(),
+                    lacks: laid.needs.clone(),
+                    refused: refused.clone(),
+                    running,
+                }),
+            });
+        }
+        if open {
+            let talk = matches!(look.rows, RowsLook::Steps { talk: true });
+            let line = (talk && word == row::SAYS).then_some((list, index));
+            let of = (word.as_str(), said, follows, line);
+            changed |= self.at_hand_fields(ui, cx, of, shape, body, &body_at, &lists);
+        }
+        if folded {
+            return changed;
+        }
+        if let Some(items) = branches {
+            let within = look.within(RowsLook::Branches(word.clone()));
+            let inner = ui.indent(self.list_id(&body_at), |ui| {
+                self.list(ui, cx, items, Some(body), &body_at, &within)
+            });
+            changed |= inner.inner;
+            return changed;
+        }
+        for (name, fails) in &lists {
+            let field = schema::property(held_shape, name);
+            let (Held::Steps(steps) | Held::Else(steps)) = held(root, field) else {
+                continue;
+            };
+            let heading = match (fails, row::list_heading(&word, name)) {
+                (true, _) => Some("if not"),
+                (false, heading) => heading,
+            };
+            let held_list = body.get_mut(name.as_str()).filter(|held| held.is_array());
+            if heading.is_some() && held_list.is_none() {
+                continue;
+            }
+            let list_at = format!("{body_at}/{}", locate::escape(name));
+            let talk = matches!(look.rows, RowsLook::Steps { talk: true })
+                || matches!(look.rows, RowsLook::Branches(_)) && talk::is_typed(&word);
+            let within = look.within(RowsLook::Steps { talk });
+            let inner = ui.indent(self.list_id(&list_at), |ui| {
+                let mut changed = FormChange::default();
+                if let Some(heading) = heading {
+                    let gone = list_heading(ui, heading, *fails);
+                    if gone {
+                        self.acts.push(Act::Take {
+                            at: list_at.clone(),
+                        });
+                    }
+                }
+                changed |= self.list(ui, cx, steps, held_list, &list_at, &within);
+                changed
+            });
+            changed |= inner.inner;
+        }
+        changed
+    }
+
+    /// What stands under the row at hand: its values, and what it could hold besides. Where it
+    /// is a `line` of a talk, an answer to it too.
+    #[expect(clippy::too_many_arguments)]
+    fn at_hand_fields(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        (word, said, follows, line): (&str, &row::Said, bool, Option<(&str, usize)>),
+        shape: &Value,
+        body: &mut Value,
+        body_at: &str,
+        lists: &[(String, bool)],
+    ) -> FormChange {
+        let root = cx.root;
+        let body_path = format!("{}{body_at}", self.path);
+        let mut changed = FormChange::default();
+        let frame = egui::Frame::new()
+            .stroke(Stroke::new(1.0, ink::RUBRIC))
+            .corner_radius(controls::RADIUS)
+            .inner_margin(Margin::symmetric(12, 8));
+        let shown = frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !body.is_object() {
+                return;
+            }
+            let own = talk::fields(ui, cx, self, (word, said), shape, body, body_at);
+            let mut hidden: Vec<&str> = lists.iter().map(|(name, _)| name.as_str()).collect();
+            hidden.extend(own.drawn.iter().map(String::as_str));
+            changed |= own.changed;
+            let fields = schema::non_null(root, shape);
+            if schema::properties(fields).len() > hidden.len() {
+                changed |= forms::step_without(ui, cx, fields, body, &body_path, &hidden);
+            }
+            let absent: Vec<&(String, bool)> = lists
+                .iter()
+                .filter(|(name, fails)| {
+                    !fails
+                        && !(follows && (word, name.as_str()) == row::IF_THEY_LEAVE)
+                        && row::list_heading(word, name).is_some()
+                        && !body.get(name.as_str()).is_some_and(Value::is_array)
+                })
+                .collect();
+            if !absent.is_empty() || line.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some((list, index)) = line
+                        && list_row::adder(ui, true, "Answer").clicked()
+                    {
+                        talk::begin_answer(ui, self, list, index);
+                    }
+                    for (name, _) in absent {
+                        let heading = row::list_heading(word, name).unwrap_or_default();
+                        if list_row::adder(ui, true, heading).clicked() {
+                            self.acts.push(Act::Put {
+                                at: format!("{body_at}/{}", locate::escape(name)),
+                                value: Value::Array(Vec::new()),
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        let added = ui.data_mut(|data| data.remove_temp::<bool>(added_id(self.key)));
+        if added.is_some() {
+            ui.scroll_to_rect(shown.response.rect, None);
+        }
+        ui.add_space(2.0);
+        changed
+    }
+
+    /// A row that doesn't read as one the page knows: what is wrong with it, and its remove.
+    fn unread(&mut self, ui: &mut Ui, (list, index): (&str, usize), said: &str) -> FormChange {
+        let shown = ListRow {
+            list: self.list_id(list),
+            index,
+            name: said,
+            ordered: false,
+            copies: false,
+            kept: None,
+        }
+        .show(ui, |ui| field::refusal(ui, said));
+        if shown.act == Some(RowAct::Remove) {
+            self.acts.push(Act::Remove {
+                list: list.to_owned(),
+                at: index,
+            });
+        }
+        FormChange::default()
+    }
+
+    /// What the keys do to the row at hand, which has them.
+    fn keys(&mut self, ui: &Ui, id: Id, (list, index): (&str, usize), rows: &RowsLook) {
+        let filter = egui::EventFilter {
+            tab: true,
+            vertical_arrows: true,
+            ..egui::EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id.with(index), filter));
+        if let Some([_, down]) = ui.input_mut(|input| EditorKey::Reorder.take_arrow(input)) {
+            self.keyed = Some(Keyed::Carry(down));
+            return;
+        }
+        if let Some([_, down]) = ui.input_mut(|input| EditorKey::Move.take_arrow(input)) {
+            self.keyed = Some(Keyed::Step(down));
+            return;
+        }
+        let pressed = |key: EditorKey| ui.input_mut(|input| key.consume(input));
+        let tabbed = |shift: bool| {
+            let held = if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
+            ui.input_mut(|input| input.consume_key(held, egui::Key::Tab))
+        };
+        if pressed(EditorKey::Duplicate) {
+            self.acts.push(Act::Copy {
+                list: list.to_owned(),
+                at: index,
+            });
+        } else if pressed(EditorKey::Delete) {
+            self.acts.push(Act::Remove {
+                list: list.to_owned(),
+                at: index,
+            });
+        } else if pressed(EditorKey::Confirm) {
+            set_insert_at(ui, id, Some(index + 1));
+            match rows {
+                RowsLook::Steps { talk: true } => talk::begin_typing(ui, id),
+                RowsLook::Branches(_) => {
+                    ui.data_mut(|data| data.insert_temp(id.with("one more"), true));
+                }
+                _ => egui::Popup::open_id(ui.ctx(), id.with("menu")),
+            }
+        } else if tabbed(true) {
+            self.keyed = Some(Keyed::Out);
+        } else if tabbed(false) {
+            self.keyed = Some(Keyed::In);
+        }
+    }
+
+    /// Ends the pass: does what the keys and the grip asked now that every row is drawn, makes
+    /// the changes in `value`, the thing that does all this, and tells which row is at hand.
+    pub fn end(mut self, ui: &mut Ui, cx: &mut FormCx, value: &mut Value) -> FormChange {
+        if let (Some(keyed), Some(at_hand)) = (self.keyed.take(), self.at_hand.clone()) {
+            self.do_keyed(ui, keyed, &at_hand);
+        }
+        self.carried(ui);
+        for list in std::mem::take(&mut self.told) {
+            shown::list(ui.ctx(), list);
+        }
+        if let Some(came) = self.came_to_hand.take() {
+            if let Some((list, _)) = &self.at_hand
+                && *list != came.0
+            {
+                list_row::mark(ui, self.list_id(list), None);
+            }
+            self.at_hand = Some(came);
+            ui.ctx().request_repaint();
+        }
+        let mut changed = FormChange::default();
+        for act in std::mem::take(&mut self.acts) {
+            if let Some(at) = self.make(ui, (value, ""), act) {
+                changed |= FormChange::at(&format!("{}{at}", self.path));
+            }
+        }
+        if changed.is_some() {
+            cx.state.went_through();
+        }
+        if let Some((list, index)) = self.lands.take() {
+            self.hand_to(ui, &list, index);
+        }
+        if let Some(list) = self.typing.take() {
+            if let Some((at_hand, _)) = self.at_hand.take() {
+                list_row::mark(ui, self.list_id(&at_hand), None);
+            }
+            talk::begin_typing(ui, self.list_id(&list));
+        }
+        let drafts = std::mem::take(&mut self.drafts);
+        ui.data_mut(|data| data.insert_temp(drafts_id(self.key, self.path), drafts));
+        let id = at_hand_id(self.key, self.path);
+        ui.data_mut(|data| match &self.at_hand {
+            Some(at_hand) => {
+                data.insert_temp(id, at_hand.clone());
+            }
+            None => {
+                data.remove_temp::<(String, usize)>(id);
+            }
+        });
+        changed
+    }
+
+    fn hand_to(&mut self, ui: &Ui, list: &str, index: usize) {
+        if let Some((old, _)) = &self.at_hand
+            && old != list
+        {
+            list_row::mark(ui, self.list_id(old), None);
+        }
+        list_row::focus(ui, self.list_id(list), index);
+        self.at_hand = Some((list.to_owned(), index));
+        self.came_to_hand = None;
+    }
+
+    fn do_keyed(&mut self, ui: &Ui, keyed: Keyed, (list, index): &(String, usize)) {
+        let Some(place) = self
+            .drawn
+            .iter()
+            .position(|row| row.list == *list && row.index == *index)
+        else {
+            return;
+        };
+        let rows = self.drawn[place].rows.clone();
+        let count = self
+            .ends
+            .iter()
+            .find(|(of, ..)| of == list)
+            .map_or(0, |(_, count, ..)| *count);
+        let around = self
+            .around(list)
+            .filter(|_| matches!(rows, RowsLook::Steps { .. }));
+        let from = (list.clone(), *index);
+        match keyed {
+            Keyed::Step(by) => {
+                let to = place
+                    .checked_add_signed(by as isize)
+                    .and_then(|to| self.drawn.get(to));
+                if let Some((list, index)) = to.map(|row| (row.list.clone(), row.index)) {
+                    self.hand_to(ui, &list, index);
+                }
+            }
+            Keyed::Carry(by) => {
+                let to = index
+                    .checked_add_signed(by as isize)
+                    .filter(|to| *to < count);
+                match (to, around) {
+                    (Some(to), _) => {
+                        let before = if by > 0 { to + 1 } else { to };
+                        self.acts.push(Act::Move {
+                            from,
+                            to: (list.clone(), before),
+                        });
+                    }
+                    (None, Some((outer, at))) => {
+                        let before = if by > 0 { at + 1 } else { at };
+                        self.acts.push(Act::Move {
+                            from,
+                            to: (outer, before),
+                        });
+                    }
+                    (None, None) => {}
+                }
+            }
+            Keyed::In => {
+                let above = index.checked_sub(1).and_then(|above| {
+                    self.drawn
+                        .iter()
+                        .find(|row| row.list == *list && row.index == above)
+                });
+                let into = above
+                    .filter(|_| matches!(rows, RowsLook::Steps { .. }))
+                    .and_then(|row| row.holds.clone())
+                    .filter(|holds| self.holds_steps(holds));
+                if let Some(into) = into {
+                    let end = self
+                        .ends
+                        .iter()
+                        .find(|(of, ..)| *of == into)
+                        .map_or(0, |(_, count, ..)| *count);
+                    self.acts.push(Act::Move {
+                        from,
+                        to: (into, end),
+                    });
+                }
+            }
+            Keyed::Out => {
+                if let Some((outer, at)) = around {
+                    self.acts.push(Act::Move {
+                        from,
+                        to: (outer, at + 1),
+                    });
+                }
+            }
+        }
+    }
+
+    fn holds_steps(&self, list: &str) -> bool {
+        self.ends
+            .iter()
+            .any(|(of, _, _, rows)| of == list && matches!(rows, RowsLook::Steps { .. }))
+    }
+
+    /// The step the list `list` is set in under, by the list it stands in and its place there.
+    fn around(&self, list: &str) -> Option<(String, usize)> {
+        self.drawn
+            .iter()
+            .filter(|row| matches!(row.rows, RowsLook::Steps { .. }))
+            .filter(|row| list.starts_with(&format!("{}/{}/", row.list, row.index)))
+            .max_by_key(|row| row.list.len())
+            .map(|row| (row.list.clone(), row.index))
+    }
+
+    /// Where the row carried by its grip would land, shown by a line, and the move once it is
+    /// let go.
+    fn carried(&mut self, ui: &Ui) {
+        let Some((carried_list, index)) = controls::carried_row(ui.ctx()) else {
+            return;
+        };
+        let Some(from) = self
+            .drawn
+            .iter()
+            .find(|row| self.list_id(&row.list) == carried_list && row.index == index)
+        else {
+            return;
+        };
+        let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+            return;
+        };
+        let own = format!("{}/{}/", from.list, from.index);
+        let fits = |list: &str, rows: &RowsLook| match (&from.rows, rows) {
+            (RowsLook::Steps { .. }, RowsLook::Steps { .. }) => !list.starts_with(&own),
+            _ => list == from.list,
+        };
+        let over_row = self
+            .drawn
+            .iter()
+            .find(|row| row.rect.y_range().contains(pointer.y) && fits(&row.list, &row.rows))
+            .map(|row| {
+                let lower = pointer.y > row.rect.center().y;
+                let into = row.holds.as_ref().filter(|holds| {
+                    lower
+                        && self.holds_steps(holds)
+                        && fits(holds, &RowsLook::Steps { talk: false })
+                });
+                match into {
+                    Some(into) => ((into.clone(), 0), row.rect.bottom(), row.rect.x_range()),
+                    None if lower => (
+                        (row.list.clone(), row.index + 1),
+                        row.rect.bottom(),
+                        row.rect.x_range(),
+                    ),
+                    None => (
+                        (row.list.clone(), row.index),
+                        row.rect.top(),
+                        row.rect.x_range(),
+                    ),
+                }
+            });
+        let over_end = self
+            .ends
+            .iter()
+            .filter_map(|(list, count, end, rows)| Some((list, count, (*end)?, rows)))
+            .find(|(list, _, end, rows)| end.y_range().contains(pointer.y) && fits(list, rows))
+            .map(|(list, count, end, _)| ((list.clone(), *count), end.top(), end.x_range()));
+        let Some((to, line, across)) = over_row.or(over_end) else {
+            return;
+        };
+        let from = (from.list.clone(), from.index);
+        let stays = to.0 == from.0 && (to.1 == from.1 || to.1 == from.1 + 1);
+        if stays {
+            return;
+        }
+        ui.painter()
+            .hline(across, line, Stroke::new(2.0, ink::RUBRIC));
+        if ui.input(|input| input.pointer.any_released()) {
+            self.acts.push(Act::Move { from, to });
+        }
+    }
+
+    /// Makes `act` in `value`, which stands at `base`: the list it changed, when it did.
+    fn make(&mut self, ui: &Ui, (value, base): (&mut Value, &str), act: Act) -> Option<String> {
+        let within = |at: &str| at.strip_prefix(base).map(str::to_owned);
+        let takes_keys = matches!(act, Act::Insert { .. });
+        match act {
+            Act::Insert { list, at, row } | Act::Land { list, at, row } => {
+                let held = list_at(value, &within(&list)?)?;
+                let at = at.min(held.len());
+                held.insert(at, row);
+                if takes_keys {
+                    self.hand_to(ui, &list, at);
+                }
+                Some(list)
+            }
+            Act::Remove { list, at } => {
+                let inside = within(&list)?;
+                let held = list_at(value, &inside)?;
+                if at >= held.len() {
+                    return None;
+                }
+                held.remove(at);
+                let left = held.len();
+                list_row::mark(ui, self.list_id(&list), None);
+                self.at_hand = None;
+                if left == 0 {
+                    emptied(value, &inside);
+                }
+                Some(list)
+            }
+            Act::Copy { list, at } => {
+                let held = list_at(value, &within(&list)?)?;
+                let copy = held.get(at)?.clone();
+                held.insert(at + 1, copy);
+                self.hand_to(ui, &list, at + 1);
+                Some(list)
+            }
+            Act::Move { mut from, to } => {
+                let into_at = within(&to.0)?;
+                let carried = list_at(value, &within(&from.0)?)?.get(from.1)?.clone();
+                let into = list_at(value, &into_at)?;
+                let at = to.1.min(into.len());
+                into.insert(at, carried);
+                shift(&mut from, &to.0, at);
+                let from_at = within(&from.0)?;
+                let left = list_at(value, &from_at)?;
+                left.remove(from.1);
+                let mut lands = (to.0.clone(), at);
+                unshift(&mut lands, &from.0, from.1);
+                if left_empty(value, &from_at) {
+                    emptied(value, &from_at);
+                }
+                self.hand_to(ui, &lands.0, lands.1);
+                Some(to.0)
+            }
+            Act::Put { at, value: put } => {
+                let inside = within(&at)?;
+                let (holder, name) = inside.rsplit_once('/')?;
+                let held = value.pointer_mut(holder)?.as_object_mut()?;
+                held.insert(locate::unescape(name), put);
+                Some(at)
+            }
+            Act::Take { at } => {
+                let inside = within(&at)?;
+                let (holder, name) = inside.rsplit_once('/')?;
+                let held = value.pointer_mut(holder)?.as_object_mut()?;
+                held.shift_remove(&locate::unescape(name))?;
+                self.at_hand = None;
+                Some(at)
+            }
+            Act::Rename {
+                within: map,
+                from,
+                to,
+            } => {
+                let held = value.pointer_mut(&within(&map)?)?.as_object_mut()?;
+                if !held.contains_key(&from) {
+                    return None;
+                }
+                for (name, lines) in std::mem::take(held) {
+                    held.insert(if name == from { to.clone() } else { name }, lines);
+                }
+                retopic(value, &from, &to);
+                Some(map)
+            }
+        }
+    }
+}
+
+/// Takes away what holds the list at `list` of `value` once its last row went, where it is nothing
+/// without one: the step that holds answers.
+fn emptied(value: &mut Value, list: &str) {
+    let Some((row, word)) = list.rsplit_once('/') else {
+        return;
+    };
+    if menu::has_row_of_its_own(&locate::unescape(word)) || menu::branch_said(word).is_none() {
+        return;
+    }
+    let Some((outer, index)) = row.rsplit_once('/') else {
+        return;
+    };
+    if let (Ok(index), Some(held)) = (index.parse::<usize>(), list_at(value, outer))
+        && index < held.len()
+    {
+        held.remove(index);
+    }
+}
+
+/// How many lists of steps the list at `list` stands within: none for one right under a heading.
+fn depth_of(list: &str) -> usize {
+    let places = list.split('/').filter(|part| part.parse::<usize>().is_ok());
+    places.count().saturating_sub(1)
+}
+
+/// Has every step that goes to the topic `from` go to `to`.
+fn retopic(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::Array(each) => each.iter_mut().for_each(|one| retopic(one, from, to)),
+        Value::Object(fields) => {
+            let goes = fields.len() == 1;
+            for (name, held) in fields.iter_mut() {
+                match held {
+                    Value::Object(body) if goes && name == row::GOES_TO => {
+                        for named in body.values_mut() {
+                            if named.as_str() == Some(from) {
+                                *named = Value::String(to.to_owned());
+                            }
+                        }
+                    }
+                    held => retopic(held, from, to),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn left_empty(value: &mut Value, list: &str) -> bool {
+    list_at(value, list).is_some_and(|held| held.is_empty())
+}
+
+/// The list at `at` of `value`, made empty where the thing or the step that holds it has none
+/// yet.
+fn list_at<'v>(value: &'v mut Value, at: &str) -> Option<&'v mut Vec<Value>> {
+    if value.pointer(at).is_none() {
+        let (within, name) = at.rsplit_once('/')?;
+        let held = fields_at(value, within)?;
+        held.insert(locate::unescape(name), Value::Array(Vec::new()));
+    }
+    value.pointer_mut(at)?.as_array_mut()
+}
+
+/// The fields at `at` of `value`, made empty where what holds them has none yet: the topics of a
+/// thing that had none.
+fn fields_at<'v>(value: &'v mut Value, at: &str) -> Option<&'v mut Map<String, Value>> {
+    if value.pointer(at).is_none() {
+        let (within, name) = at.rsplit_once('/')?;
+        let held = value.pointer_mut(within)?.as_object_mut()?;
+        held.insert(locate::unescape(name), Value::Object(Map::new()));
+    }
+    value.pointer_mut(at)?.as_object_mut()
+}
+
+/// Moves the place `row` names one on where a row put into `list` at `at` pushed it.
+fn shift(row: &mut (String, usize), list: &str, at: usize) {
+    if row.0 == list {
+        if row.1 >= at {
+            row.1 += 1;
+        }
+        return;
+    }
+    let Some(rest) = row
+        .0
+        .strip_prefix(list)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return;
+    };
+    let (index, after) = rest.split_once('/').unwrap_or((rest, ""));
+    if let Ok(index) = index.parse::<usize>()
+        && index >= at
+    {
+        row.0 = format!("{list}/{}/{after}", index + 1);
+    }
+}
+
+/// Moves the place `row` names one back where a row taken out of `list` at `at` stood before it.
+fn unshift(row: &mut (String, usize), list: &str, at: usize) {
+    if row.0 == list {
+        if row.1 > at {
+            row.1 -= 1;
+        }
+        return;
+    }
+    let Some(rest) = row
+        .0
+        .strip_prefix(list)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return;
+    };
+    let (index, after) = rest.split_once('/').unwrap_or((rest, ""));
+    if let Ok(index) = index.parse::<usize>()
+        && index > at
+    {
+        row.0 = format!("{list}/{}/{after}", index - 1);
+    }
+}
+
+/// Where the row a list's menu adds goes, when a row asked for one right after itself.
+fn insert_at(ui: &Ui, list: Id) -> Option<usize> {
+    ui.data(|data| data.get_temp(list.with("insert at")))
+}
+
+pub(super) fn set_insert_at(ui: &Ui, list: Id, at: Option<usize>) {
+    let id = list.with("insert at");
+    ui.data_mut(|data| match at {
+        Some(at) => {
+            data.insert_temp(id, at);
+        }
+        None => {
+            data.remove_temp::<usize>(id);
+        }
+    });
+}
+
+/// What a row told while it was drawn.
+#[derive(Default)]
+struct RowDone {
+    /// The value pressed, by where it stands under the row.
+    asked: Option<String>,
+    turned: bool,
+    fails: Option<Failing>,
+}
+
+fn icon(ui: &mut Ui, glyph: &'static str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, 4.0, ink::wash(ink::HONEY2, 0.55));
+        Icon::regular(glyph).paint(ui.painter(), rect.shrink(4.0), ink::INK2);
+    }
+}
+
+/// The words of a row, each value of it pressed to change it: the value pressed, by where it
+/// stands under the row.
+fn sentence(ui: &mut Ui, pieces: &[Piece]) -> Option<String> {
+    let mut asked = None;
+    for piece in pieces {
+        match piece {
+            Piece::Words { text, strong } => {
+                if !text.is_empty() {
+                    let words = if *strong {
+                        face::bold(text.as_str())
+                    } else {
+                        face::body(text.as_str())
+                    };
+                    ui.add(egui::Label::new(words).selectable(false));
+                }
+            }
+            Piece::Value {
+                at,
+                said,
+                look,
+                strong,
+            } => {
+                let words = match look {
+                    Look::Formula => face::mono(said.as_str()).color(ink::OCHRE),
+                    Look::Thing => face::body(said.as_str()).color(ink::AZURE),
+                    Look::Unset if *strong => face::bold(said.as_str()),
+                    Look::Unset => face::body(said.as_str()).color(ink::INK3),
+                    Look::Needed => face::mono(said.as_str()).color(ink::RUBRIC),
+                    Look::Plain if *strong => face::bold(said.as_str()),
+                    Look::Plain => face::body(said.as_str()),
+                };
+                let value = egui::Label::new(words)
+                    .selectable(false)
+                    .sense(Sense::click());
+                let pressed = ui.add(value);
+                if pressed
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    asked = Some(at.clone());
+                }
+            }
+        }
+    }
+    asked
+}
+
+fn keeps_for_good(word: &str, body: &Value) -> bool {
+    let (step, field) = row::KEPT_FOR_GOOD;
+    word == step && body.get(field).and_then(Value::as_bool) == Some(true)
+}
+
+/// How many steps a row holds in the lists under it.
+fn steps_within(body: &Value) -> usize {
+    match body {
+        Value::Array(rows) => rows
+            .iter()
+            .map(|row| match keyed(row) {
+                Some((_, held)) if !row.as_object().is_some_and(|row| row.len() != 1) => {
+                    1 + steps_within(held)
+                }
+                _ => steps_within(row),
+            })
+            .sum(),
+        Value::Object(fields) => fields
+            .values()
+            .filter(|held| held.is_array())
+            .map(steps_within)
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// What a step does when it fails, as its row says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failing {
+    Stops,
+    DoesFirst,
+    GoesOn,
+}
+
+/// The field of a step that says what it does when it fails, with the word that has the list go
+/// on, and what it says now.
+struct Fails<'a> {
+    field: &'a str,
+    go_on: Value,
+    now: Failing,
+}
+
+fn fails_of<'a>(root: &'a Value, shape: &'a Value, body: &Value) -> Option<Fails<'a>> {
+    schema::properties(shape)
+        .into_iter()
+        .find_map(|(name, field)| {
+            let Held::Else(_) = held(root, field) else {
+                return None;
+            };
+            let go_on = goes_on(root, field)?;
+            let now = match body.get(name.as_str()) {
+                Some(Value::Array(_)) => Failing::DoesFirst,
+                Some(held) if *held == go_on => Failing::GoesOn,
+                _ => Failing::Stops,
+            };
+            Some(Fails {
+                field: name.as_str(),
+                go_on,
+                now,
+            })
+        })
+}
+
+const FAILINGS: [(Failing, &str, &str); 3] = [
+    (
+        Failing::Stops,
+        "stop",
+        "The list ends here. New rows start with this.",
+    ),
+    (
+        Failing::DoesFirst,
+        "do this first…",
+        "A list of its own runs, then the list ends.",
+    ),
+    (
+        Failing::GoesOn,
+        "go on anyway",
+        "The next step runs, whether this one came off or not.",
+    ),
+];
+
+/// The words *if not* of a row with what it does then, pressed for the menu that changes it.
+fn fails_menu(ui: &mut Ui, id: Id, fails: &Fails) -> Option<Failing> {
+    let now = FAILINGS
+        .iter()
+        .find(|(failing, ..)| *failing == fails.now)
+        .map_or("stop", |(_, said, _)| said.trim_end_matches('…'));
+    let said = face::small(format!("if not: {now}")).color(ink::INK2);
+    let button = ui.add(egui::Button::new(said).frame(false));
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&button)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(forms::ADDS_WIDTH)
+        .show(|ui| {
+            for (failing, title, about) in FAILINGS {
+                if forms::add_line(ui, title, about, false, failing == fails.now) {
+                    picked = Some(failing).filter(|picked| *picked != fails.now);
+                    ui.close();
+                }
+            }
+        });
+    picked
+}
+
+/// What a list set in under a step is headed by, with the mark that takes it away where it has
+/// one: whether that was pressed.
+fn list_heading(ui: &mut Ui, heading: &str, fails: bool) -> bool {
+    let mut gone = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(face::bold(heading));
+        if fails {
+            ui.label(face::small_faint("then the list stops"));
+        } else {
+            let said = format!("Remove {heading} with its steps");
+            gone = glyph::button(ui, Mark::Cross, 12.0, ink::INK3, &said)
+                .on_hover_text(said)
+                .clicked();
+        }
+    });
+    gone
+}
+
+/// How wide the box that names a routine is at most, so that what it asks for stands beside it.
+const ROUTINE_WIDTH: f32 = 240.0;
+/// How wide the box of a value a routine asks for is at most.
+const INPUT_WIDTH: f32 = 160.0;
+
+/// The fields of a row of the routines a thing shares, `field` being the shape of their list:
+/// the one that names the routine, and the one this thing fills the routine's inputs in with
+/// the shape of what fills one.
+pub(super) fn routine_fields<'a>(
+    root: &'a Value,
+    field: &'a Value,
+) -> Option<(&'a String, Option<(&'a str, &'a Value)>)> {
+    let SchemaKind::Array(items) = schema::kind(root, schema::non_null(root, field)) else {
+        return None;
+    };
+    let fields = schema::properties(schema::resolve(root, items));
+    let (names, _) = fields
+        .iter()
+        .find(|(_, held)| schema::table_of(held) == Some(RoutineDef::TABLE))?;
+    let with = fields.iter().find_map(|(with, held)| {
+        match schema::kind(root, schema::non_null(root, held)) {
+            SchemaKind::Map(filled) => Some((with.as_str(), filled)),
+            _ => None,
+        }
+    });
+    Some((names, with))
+}
+
+/// What the `routine` a thing shares at `at` asks for, each under its label with the box this
+/// thing fills it in, in the row `used` holds.
+pub(super) fn asked(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (used, at): (&mut Value, &str),
+    routine: &str,
+    (with, filled): (&str, &Value),
+) -> FormChange {
+    let mut changed = FormChange::default();
+    let Ok(asks) = cx.project.read::<RoutineDef>(routine) else {
+        return changed;
+    };
+    for (input, ask) in &asks.asks {
+        ui.label(face::secondary(ask.label.as_str()));
+        let input_at = format!("{at}/{}/{}", locate::escape(with), locate::escape(input));
+        let mut held = used
+            .get(with)
+            .and_then(|with| with.get(input.as_str()))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let edited = handed(ui, cx, &ask.takes, filled, &mut held, &input_at);
+        if edited.is_some()
+            && let Some(used) = used.as_object_mut()
+        {
+            let filled = used
+                .entry(with.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(filled) = filled.as_object_mut() {
+                if held.is_null() {
+                    filled.shift_remove(input.as_str());
+                } else {
+                    filled.insert(input.clone(), held);
+                }
+            }
+            changed |= FormChange::at(&input_at);
+        }
+    }
+    changed
+}
+
+/// The box of what an input that `takes` something is filled with, `filled` being the shape of
+/// whatever may fill one.
+pub(crate) fn handed(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    takes: &Takes,
+    filled: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    if let Some(table) = takes.table() {
+        let mut key = value.as_str().unwrap_or_default().to_owned();
+        if !picker::row(ui, cx, table, &mut key, path) {
+            return FormChange::default();
+        }
+        *value = Some(key).filter(|key| !key.is_empty()).into();
+        return FormChange::at(path);
+    }
+    ui.scope(|ui| {
+        ui.set_max_width(INPUT_WIDTH.min(ui.available_width()));
+        match takes.ty() {
+            VariableType::Place => super::field::any(ui, cx, filled, value, path),
+            _ => super::field::line(ui, cx, value, path),
+        }
+    })
+    .inner
+}
+
+/// The routines a thing shares, each one row: which, with what this thing fills its inputs
+/// with, the way to its page and how many use it. The row `apart` stands elsewhere on the page.
+pub(super) fn routines(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    outline: &mut Outline,
+    (name, field): (&str, &Value),
+    value: &mut Value,
+    apart: Option<usize>,
+) -> FormChange {
+    let Some((names, with)) = routine_fields(cx.root, field) else {
+        return FormChange::default();
+    };
+    let list_at = format!("/{}", locate::escape(name));
+    let mut changed = FormChange::default();
+    let count = value
+        .get(name)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let mut told = Vec::new();
+    for index in (0..count).filter(|index| apart != Some(*index)) {
+        let Some(used) = value.get_mut(name).and_then(|list| list.get_mut(index)) else {
+            continue;
+        };
+        let at = format!("{}{list_at}/{index}", outline.path);
+        let mut routine = used
+            .get(names.as_str())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let users = cx.usages.of_content(&routine).len();
+        let mut gone = false;
+        let mut marks = RowMarks::default();
+        let drawn = ui.horizontal_wrapped(|ui| {
+            let names_at = format!("{at}/{}", locate::escape(names));
+            let picked = ui
+                .scope(|ui| {
+                    ui.set_max_width(ROUTINE_WIDTH.min(ui.available_width()));
+                    picker::row(ui, cx, RoutineDef::TABLE, &mut routine, &names_at)
+                })
+                .inner;
+            if picked {
+                if let Some(held) = used.as_object_mut() {
+                    held.insert((*names).clone(), Value::String(routine.clone()));
+                }
+                changed |= FormChange::at(&names_at);
+            }
+            if let Some(with) = with {
+                changed |= asked(ui, cx, (&mut *used, &at), &routine, with);
+            }
+            ui.label(face::small_faint(format!("Used by {users}")));
+            let remove = controls::remove(ui, "Take the routine off");
+            marks.remove = Some(remove.rect);
+            gone = remove.clicked();
+        });
+        cx.drawn(ui, &at, drawn.response.rect);
+        told.push(ShownListRow {
+            pointer: at.clone(),
+            said: forms::name_of_thing(cx.project, &routine),
+            rect: drawn.response.rect.intersect(ui.clip_rect()),
+            open: None,
+            marked: false,
+            marks,
+            step: None,
+        });
+        if gone {
+            outline.acts.push(Act::Remove {
+                list: list_at.clone(),
+                at: index,
+            });
+        }
+    }
+    let mut added = String::new();
+    let add_at = format!(
+        "{}{list_at}/{count}/{}",
+        outline.path,
+        locate::escape(names)
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(face::secondary("Shares a routine"));
+        let naming = ui.scope(|ui| {
+            ui.set_max_width(ROUTINE_WIDTH.min(ui.available_width()));
+            picker::row(ui, cx, RoutineDef::TABLE, &mut added, &add_at)
+        });
+        let picked = naming.inner;
+        if shown::probed(ui.ctx()) {
+            outline.told.push(ShownList {
+                pointer: format!("{}{list_at}", outline.path),
+                heading: "Shares a routine".to_owned(),
+                rows: std::mem::take(&mut told),
+                add: Some(naming.response.rect.intersect(ui.clip_rect())),
+            });
+        }
+        if picked && !added.is_empty() {
+            let mut used = Map::new();
+            used.insert((*names).clone(), Value::String(added.clone()));
+            outline.acts.push(Act::Insert {
+                list: list_at.clone(),
+                at: count,
+                row: Value::Object(used),
+            });
+        }
+    });
+    changed
+}
+
+/// One grey line of what the thing's steps may lead to, as the game worked it out.
+pub(super) fn may_do(ui: &mut Ui, cx: &FormCx) {
+    let (Some(content), Some(table), Some(key)) = (&cx.content, &cx.row_table, &cx.row_key) else {
+        return;
+    };
+    let Some(owner) = crate::views::script::run::owner_row(content, table, key, "") else {
+        return;
+    };
+    let may = content.built::<Scripts>().may_do(owner.row);
+    let named = |path: &str| forms::name_of_thing(cx.project, path);
+    let mut said: Vec<String> = Vec::new();
+    for reach in &may.reaches {
+        let does = if let Some((verb, item)) = item_reach(reach) {
+            let verb = match verb {
+                ItemVerb::Takes => "takes",
+                ItemVerb::Gives => "gives",
+                ItemVerb::Drops => "drops",
+            };
+            format!("{verb} {}", named(item.path(content)))
+        } else if let Some((verb, quest)) = quest_reach(reach) {
+            let verb = match verb {
+                QuestVerb::Offers | QuestVerb::Accepts => "gives",
+                QuestVerb::TurnsIn => "takes back",
+                QuestVerb::Fails => "fails",
+                QuestVerb::Completes => "counts a task of",
+                QuestVerb::Decides => "decides",
+            };
+            format!("{verb} {}", named(quest.path(content)))
+        } else if let Some(OpensShop(shop)) = reach.downcast_ref() {
+            format!("opens {}", named(shop.path(content)))
+        } else if let Some(Applies(status)) = reach.downcast_ref() {
+            format!("gives {}", named(status.path(content)))
+        } else {
+            continue;
+        };
+        if !said.contains(&does) {
+            said.push(does);
+        }
+    }
+    if !said.is_empty() {
+        ui.label(face::small_faint(words::capitalised(&said.join(", "))));
+    }
+}

@@ -87,6 +87,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
             open: Some(open.as_ref() == Some(paint)),
             marked: list_row::marked(ui, list) == Some(index),
             marks: shown.marks,
+            step: None,
         });
         rows.push((index, shown.rect));
         if open.as_ref() == Some(paint) {

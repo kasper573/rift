@@ -566,6 +566,36 @@ fn copies_of_a_file_that_became_one_are_equal_to_it_where_they_were_all_the_same
     }
 }
 
+/// A condition a definition states by itself is the tree it is lowered to, which a dump tells
+/// beside it: two dumps that state it in other words hold the same while those trees are the
+/// same, and differ where the trees do.
+#[test]
+fn a_condition_stated_in_other_words_is_the_same_while_its_tree_is() {
+    const HELM: &str = "definitions/items/helm.item.json";
+    const TREES: &str = "built/conditions/items/helm.item.json";
+    let tree = json!({"type": "at_least", "a": {"type": "level"}, "b": 3});
+    let before = files([(HELM, json!({"name": "Helm", "requires": tree}))]);
+    let stated = json!({"type": ">=", "a": {"type": "level"}, "b": 3.0});
+    let after = files([
+        (HELM, json!({"name": "Helm", "requires": stated})),
+        (TREES, json!({"/requires": tree})),
+    ]);
+
+    let same = compare(&before, &after, Files::default());
+    assert!(same.passed, "{}", same.printed);
+    assert_eq!(same.printed, "");
+    let both = compare(&after, &after, Files::default());
+    assert!(both.passed, "{}", both.printed);
+
+    let harder = with(&after, TREES, "/~1requires/b", json!(4));
+    let found = compare(&before, &harder, Files::default());
+    assert!(!found.passed);
+    assert_eq!(
+        found.differences(),
+        ["items/helm.item.json /requires/b: 3 → 4"]
+    );
+}
+
 /// A dump's files by their path in it.
 type Dump = Vec<(String, Value)>;
 

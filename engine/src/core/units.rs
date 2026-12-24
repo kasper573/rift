@@ -656,6 +656,10 @@ impl Percent {
         *self == Percent::WHOLE
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.0 == 0.0
+    }
+
     pub fn plus(self, other: Percent) -> Percent {
         Percent(self.0 + other.0)
     }

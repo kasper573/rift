@@ -24,13 +24,13 @@ use crate::support::{self, Window, area};
 fn camp() -> Game {
     let named = |name: &'static str| move |fields: &mut Value| fields["name"] = json!(name);
     support::game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .edit("npc", "orc", named("Orc"))
-        .npc("wilds/wolf", 8.0, json!([]))
+        .npc("wilds/wolf", 8.0, json!({}))
         .edit("npc", "wilds/wolf", named("Wolf"))
-        .npc("wilds/boar", 8.0, json!([]))
+        .npc("wilds/boar", 8.0, json!({}))
         .edit("npc", "wilds/boar", named("Boar"))
-        .npc("wilds/stag", 8.0, json!([]))
+        .npc("wilds/stag", 8.0, json!({}))
         .row(
             "npc",
             "chief",
@@ -284,23 +284,22 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
     let (crier, orc) = (path("npc", "crier"), path("npc", "orc"));
     let game = camp()
         .letters("low")
-        .npc("crier", 8.0, json!([]))
-        .edit("npc", "crier", |npc| {
-            npc["voice"] = json!({ "letters": testkit::letters("low") });
-        })
-        .script(
-            "call",
-            "area",
-            json!({
-                "begin": { "type": "on", "event": "discovered", "next": "call" },
-                "call": {
-                    "type": "notify",
-                    "notice": { "text": "Hear ye!", "as": { "speech": { "by": crier } } },
-                },
-            }),
+        .npc(
+            "crier",
+            8.0,
+            json!({ "voice": { "letters": testkit::letters("low") } }),
         )
         .edit_scene(support::AREA, |scene| {
-            let calls = json!({ "type": "script", "script": path("script", "call") });
+            let calls = json!({
+                "type": "place",
+                "name": "call",
+                "does": [{ "when_entered": { "first": true, "do": [
+                    { "notify": { "notice": {
+                        "text": "Hear ye!",
+                        "as": { "speech": { "by": crier } },
+                    } } },
+                ] } }],
+            });
             scene.as_array_mut().expect("a scene").push(calls);
         });
     let mut editor = support::open(game, &scratch);
@@ -390,11 +389,16 @@ fn deleting_leaves_a_file_changed_on_disk_since_it_was_read_alone() {
 #[test]
 fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let goal = |name: &str, count: u32| json!({ "type": "defeat", "npc": path("npc", name), "count": count });
-    let over = json!({ "type": "hand_over", "text": "Well done." });
+    let goal =
+        |name: &str, count: u32| json!({ "defeat": { "npc": path("npc", name), "count": count } });
     let game = camp().quest(
         "hunt",
-        json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [goal("wilds/wolf", 2), goal("wilds/boar", 1), over] }),
+        json!({
+            "name": "Hunt",
+            "blurb": "Thin them out.",
+            "goals": [goal("wilds/wolf", 2), goal("wilds/boar", 1)],
+            "hand_over": "Well done.",
+        }),
     );
     let both =
         ["wolf", "boar"].map(|name| json!({ "what": path("npc", &format!("wilds/{name}")) }));
@@ -411,7 +415,7 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
 
     assert!(!told.alarming, "{}", told.text);
     let left = support::files(&mut editor).json(&hunt).expect("the quest");
-    assert_eq!(left["modules"][1], json!({ "type": "defeat", "count": 1 }));
+    assert_eq!(left["goals"][1], json!({ "defeat": { "count": 1 } }));
     let nodes = scene(&mut editor);
     let pack = nodes.as_array().and_then(|nodes| nodes.last());
     let alone = json!([{ "what": path("npc", "wilds/wolf") }]);
@@ -428,26 +432,26 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
         .thing
         .lists
         .iter()
-        .find(|list| list.pointer == "/modules");
+        .find(|list| list.pointer == "/goals");
     assert_eq!(
         does.map(|list| list.rows.len()),
-        Some(3),
+        Some(2),
         "{:?}",
         page.drawn
     );
     let needed = |page: &Page, at: usize| {
-        let creature = page.field(&format!("/modules/{at}/npc"));
+        let creature = page.field(&format!("/goals/{at}/defeat/npc"));
         creature.stands.state() == FieldState::Needed
     };
     assert!(needed(&page, 1), "{:?}", page.drawn);
     assert!(!needed(&page, 0), "the others stand");
 
-    page.type_in(&mut editor, "/title", "The hunt");
+    page.type_in(&mut editor, "/blurb", "Cull them.");
     let left = page.file(&mut editor);
-    assert_eq!(left["title"], "The hunt");
+    assert_eq!(left["blurb"], "Cull them.");
     assert_eq!(
-        left["modules"][1],
-        json!({ "type": "defeat", "count": 1 }),
+        left["goals"][1],
+        json!({ "defeat": { "count": 1 } }),
         "the gap stays"
     );
 }

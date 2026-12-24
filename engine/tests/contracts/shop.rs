@@ -243,18 +243,12 @@ fn market() -> Sim {
                     "name": "box",
                     "at": { "x": 7.0, "y": 10.0 }, "use": { "title": "Honesty box", "reach": 1.5 },
                     "prop": path("prop", "box"),
-                    "scripts": [{ "script": "box_use.script.json" }],
+                    "does": [{ "when_used": { "do": [
+                        { "say": { "text": "Pay what's written.", "by": "narrator" } },
+                        { "open_shop": { "shop": "box.shop.json" } },
+                    ] } }],
                 },
             ]),
-        )
-        .script(
-            "box_use",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "note" },
-                "note": said("Pay what's written.", "shop"),
-                "shop": { "type": "open_shop", "shop": "box.shop.json" },
-            }),
         )
         .prop("box", json!([]))
         .hero("market", 7.0, 7.0)
@@ -266,18 +260,8 @@ fn market() -> Sim {
         .resource("token", 1000)
         .resource("tusk", 1000)
         .resource("steak", 1000)
-        .npc("merchant", 40.0, json!([{ "type": "script", "script": "merchant_talk.script.json" }]))
-        .script(
-            "merchant_talk",
-            "npc",
-            keeper("Show me your wares.", "wares", "wares"),
-        )
-        .npc("collector", 40.0, json!([{ "type": "script", "script": "collector_talk.script.json" }]))
-        .script(
-            "collector_talk",
-            "npc",
-            keeper("I've brought bones.", "counter", "exchange"),
-        )
+        .npc("merchant", 40.0, keeper("Show me your wares.", "wares"))
+        .npc("collector", 40.0, keeper("I've brought bones.", "exchange"))
         .row(
             "shop",
             "wares",
@@ -300,14 +284,14 @@ fn market() -> Sim {
                         "restock": 600.0,
                     },
                 ],
-                "reactions": {
-                    "bought": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": "A fine choice." }],
-                    "sold": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": "It'll do." }],
-                    "cant_afford": [{
-                        "by": { "type": "npc", "npc": "merchant.npc.json" },
-                        "text": "Come back when your purse is heavier.",
-                    }],
-                },
+                "does": [
+                    { "when_traded": { "do": [remark("A fine choice.")] } },
+                    { "when_traded": { "deal": "sells", "do": [remark("It'll do.")] } },
+                    { "when_traded": {
+                        "deal": "cant_afford",
+                        "do": [remark("Come back when your purse is heavier.")],
+                    } },
+                ],
             }),
         )
         .row(
@@ -375,18 +359,23 @@ fn market() -> Sim {
     sim
 }
 
-fn keeper(ask: &str, browsing: &str, shop: &str) -> Value {
-    let mut nodes = json!({
-        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-        "hello": {
-            "type": "dialogue",
-            "lines": [{ "by": { "type": "narrator" }, "text": "Welcome." }],
-            "choices": [{ "label": ask, "to": browsing }, { "label": "Goodbye." }],
-        },
-        "shop": { "type": "open_shop", "shop": path("shop", shop) },
-    });
-    nodes[browsing] = said("Take your time.", "shop");
-    nodes
+/// A keeper who, asked `ask`, opens `shop`.
+fn keeper(ask: &str, shop: &str) -> Value {
+    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+        said("Welcome."),
+        { "choose": [
+            { "label": ask, "do": [
+                said("Take your time."),
+                { "open_shop": { "shop": path("shop", shop) } },
+            ] },
+            { "label": "Goodbye." },
+        ] },
+    ] } }] })
+}
+
+/// A line the merchant says beside their open shop.
+fn remark(text: &str) -> Value {
+    json!({ "say": { "text": text, "by": "merchant.npc.json" } })
 }
 
 fn browse(sim: &mut Sim, client: u32, keeper: &str) -> ShopView {

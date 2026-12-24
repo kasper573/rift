@@ -6,6 +6,7 @@
 
 pub mod assets;
 pub(crate) mod base;
+mod headings;
 mod letters;
 pub mod rows;
 
@@ -115,6 +116,8 @@ pub struct PickerCandidate {
     pub name: String,
     /// The folder it lies in, whose group it stands in.
     pub folder: String,
+    /// What stands at the end of its line.
+    pub note: Option<String>,
     /// Why it doesn't fit here, when it doesn't.
     pub blocked: Option<String>,
 }
@@ -122,7 +125,9 @@ pub struct PickerCandidate {
 /// The first line of the list: what makes the thing picked there and then.
 pub(crate) struct PickerNew {
     pub label: String,
-    pub action: FormAction,
+    /// What choosing it answers: nothing while what it is called is still to be typed, which leaves
+    /// the list open.
+    pub gives: Option<Chosen>,
 }
 
 /// What a picker field lists, how it shows a pick, and what it takes by drop.
@@ -181,6 +186,24 @@ pub(crate) fn row_or_word(
     let changed = field(ui, cx, &source, &mut pick, path);
     if changed {
         *key = pick.key;
+    }
+    changed
+}
+
+/// A field picking the heading a thing of `table`, which holds it at `pointer`, is listed under:
+/// one others of its kind are under already, or a new one.
+pub(crate) fn heading(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, pointer): (&'static str, &'static str),
+    heading: &mut String,
+    path: &str,
+) -> bool {
+    let mut pick = PickedKey::new(table, heading.as_str());
+    let source = headings::HeadingSource::of(table, pointer);
+    let changed = field(ui, cx, &source, &mut pick, path);
+    if changed {
+        *heading = pick.key;
     }
     changed
 }
@@ -676,7 +699,7 @@ pub(crate) fn choose(
     );
     let chosen = pressed.or(lit.filter(|_| enter));
     let chosen = chosen.and_then(|line| match &list.lines[line] {
-        Line::New => new.map(|new| Chosen::New(new.action)),
+        Line::New => new.and_then(|new| new.gives),
         Line::Thing(candidate, _) if candidate.blocked.is_none() => {
             Some(Chosen::Pick(candidate.pick.clone()))
         }
@@ -916,6 +939,11 @@ impl Drawing<'_> {
         if let Some(reason) = &candidate.blocked {
             let reason = face::small(reason);
             ui.add(egui::Label::new(reason).truncate().selectable(false));
+        }
+        if let Some(note) = &candidate.note {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(egui::Label::new(face::small_faint(note)).selectable(false));
+            });
         }
     }
 }

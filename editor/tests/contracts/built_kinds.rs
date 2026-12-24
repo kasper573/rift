@@ -564,19 +564,7 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         .prop("rock", json!([]))
         .plays("hero", json!({ "forge": "attack" }))
         .row("work", "forge", json!({ "move": "forge" }))
-        .resource("ore", 20)
-        .row(
-            "script",
-            "warp",
-            json!({
-                "runs_on": "object",
-                "variables": { "to": { "type": "place" } },
-                "nodes": {
-                    "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-                    "warp": { "type": "warp", "to": { "var": "to" } },
-                },
-            }),
-        );
+        .resource("ore", 20);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "building", "shed");
     page.mark(&mut editor, "/windows");
@@ -663,10 +651,9 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
             "type": "place",
             "name": "Cellar door",
             "outlines": [testkit::box_border([20.0, 20.0, 1.0, 1.0])],
-            "scripts": [{
-                "script": path("script", "warp"),
-                "values": { "to": { "area": path("area", "close"), "x": 2.0, "y": 2.0 } },
-            }],
+            "does": [{ "when_entered": { "who": "characters", "do": [
+                { "send_to": { "to": { "area": path("area", "close"), "x": 2.0, "y": 2.0 } } },
+            ] } }],
         }));
     });
     assert_eq!(

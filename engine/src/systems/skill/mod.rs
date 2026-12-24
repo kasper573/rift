@@ -9,6 +9,7 @@ pub mod prompt;
 pub mod query;
 pub mod reset;
 pub mod skill_type;
+pub mod steps;
 pub mod window;
 
 pub use casting::{CastAim, CastWay, Casting, UseSkill, UseSkillRequest, cast, in_use};
@@ -17,6 +18,7 @@ pub use learn::LearnSkillsRequest;
 pub use reset::{AskSkillReset, ResetAnswerRequest, ResetPrompt, ResetSkills};
 pub use skill_type::{SkillSet, SkillTypeDef, SkillTypeId};
 
+use crate::core::script::Me;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
@@ -41,9 +43,10 @@ use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{ColorGradient, Pos};
 use crate::core::per_rank::PerRank;
 use crate::core::script::FlowCx;
+use crate::core::script::steps::behaving;
 use crate::core::script::{
-    EventKind, Expr, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts, all_read,
-    any_answers, listed_scripts,
+    BehavingRow, Behaviour, EventKind, Formula, OwnerRow, RunnerKind, Scripts, condition,
+    has_heading, routines_read,
 };
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
@@ -59,6 +62,7 @@ use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
 use crate::systems::equipment;
 use crate::systems::equipment::category::EquipmentCategoryId;
+use crate::systems::item::steps::WhenUsed;
 use crate::systems::item::{Inventory, ItemId, ItemStack};
 use crate::systems::item::{USED_POINT, USED_RANK, USED_TARGET, Used};
 use crate::systems::mention::Mention;
@@ -407,8 +411,9 @@ pub struct CastTime {
     pub effect: Option<VfxId>,
 }
 
-/// Something a character does, or something that holds while it is known. A skill no script of
-/// which answers its use is passive. Its numbers may each differ by rank.
+behaving! {
+/// Something a character does, or something that holds while it is known. A skill that does
+/// nothing when it is cast is passive. Its numbers may each differ by rank.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
@@ -450,11 +455,11 @@ pub struct SkillDef {
     pub max_targets: Option<u32>,
     /// The skill points each rank costs: as many as it has ranks.
     pub points: Vec<SkillPoints>,
-    /// How strong it is, as its scripts read it.
+    /// How strong it is. Steps read it as *power*.
     #[schemars(transform = SchemaMark::Blank.with("no power"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<PerRank<f32>>,
-    /// How long what it does lasts, as its scripts read it.
+    /// How long what it does lasts. Steps read it as *duration*.
     #[schemars(transform = SchemaMark::Blank.with("no duration"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
@@ -478,13 +483,14 @@ pub struct SkillDef {
     /// The caster turns to its aim and makes a move for this long before the skill is cast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_time: Option<CastTime>,
-    /// What must hold for it to be used.
+    /// What must hold for it to be used: *me* is whoever would use it.
     #[schemars(transform = SchemaMark::Blank.with("always usable"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Only for")]
-    pub requires: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub requires: Option<Formula>,
     /// The categories of equipment of which its user must hold or wear any one to use it.
     #[schemars(transform = SchemaMark::Blank.with("anything in hand"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -510,9 +516,7 @@ pub struct SkillDef {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(title = "Card")]
     pub finish: Option<CardFinish>,
-    /// The scripts that say what the skill does.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// Whom a player aims a skill at.
@@ -738,11 +742,11 @@ impl NamedContent for SkillDef {
     }
 }
 
-impl ScriptedRow for SkillDef {
+impl BehavingRow for SkillDef {
     const OWNER: RunnerKind = SKILL_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        listed_scripts(&self.scripts)
+    fn behaviour(&self) -> Behaviour {
+        SkillDef::behaviour(self)
     }
 }
 
@@ -761,7 +765,7 @@ pub enum Targeting {
     /// toward: however far off, it only says which way the caster turns.
     MeleeArea { affects: Affects },
     /// A spot within range of where the caster stands, which they are never walked toward:
-    /// nothing is hit there, and what comes of it is the skill's script's to say.
+    /// nothing is hit there, and what comes of it is for the skill's steps to say.
     Spot,
 }
 
@@ -1187,10 +1191,11 @@ impl SkillDef {
 }
 
 impl SkillId {
-    /// Whether it is never used, and holds for as long as it is known: no script of it answers its
-    /// use.
+    /// Whether it is never used, and holds for as long as it is known: nothing it does answers
+    /// its use.
     pub fn is_passive(self, content: &Content) -> bool {
-        !any_answers(content, &self.get(content).scripts, EventKind::of::<Used>())
+        let def = self.get(content);
+        !has_heading::<WhenUsed>(content, &def.does, &def.routines)
     }
 
     pub fn targeting(self, content: &Content) -> Targeting {
@@ -1241,8 +1246,8 @@ pub fn check_rank(
 }
 
 /// Every skill an actor may use now, at the rank it has it: an npc's listed skills, the ranks
-/// learned in its class tree, and what its worn equipment, the usable items it carries or an
-/// npc's basic attack grant at rank one.
+/// learned in its class tree, and what its worn equipment or the usable items it carries grant at
+/// rank one.
 pub fn known(world: &World, actor: Entity) -> BTreeMap<SkillId, Rank> {
     let content = world.resource::<Content>();
     let tree = class::of(world, actor).map(|class| &class.get(content).tree);
@@ -1283,9 +1288,6 @@ pub fn known_from(
     }
     if let Some(npc) = npc {
         known.extend(npc.skills.iter().map(|listed| (listed.skill, listed.rank)));
-        if let Some(skill) = npc.basic_attack {
-            known.entry(skill).or_insert(Rank::FIRST);
-        }
     }
     known
 }
@@ -1528,7 +1530,12 @@ pub fn check_all(loading: &mut Loading) {
                 loading.row_error(id, &format!("/masters/{index}"), problem);
             }
         }
-        if !all_read(&content, &def.scripts) {
+        if let Some(requires) = &def.requires
+            && let Err(fault) = condition::check_stated(&content, requires)
+        {
+            check.error("/requires", fault.rule, "the condition", fault.expected);
+        }
+        if !routines_read(&content, &def.routines) {
             loading.row_errors(id, check);
             continue;
         }
@@ -1544,6 +1551,10 @@ pub fn check_all(loading: &mut Loading) {
             EventKind::of::<Cast>(),
         ];
         let holds = holds.into_iter().any(|kind| may_do.answers(kind));
+        let lasts = scripts
+            .of(OwnerRow::of_row(id))
+            .iter()
+            .any(|procedure| procedure.holds_rows());
         if !used {
             let passive = "nothing: a passive skill is never used, it holds while known";
             for (pointer, rule, stated) in [
@@ -1614,20 +1625,28 @@ pub fn check_all(loading: &mut Loading) {
                 );
             }
         }
+        if used && !def.while_active.is_empty() {
+            check.error(
+                "/while_active",
+                "active with rows that last",
+                id.path(&content),
+                "nothing: an active skill has nothing to last, give a status that holds it",
+            );
+        }
         if used && holds {
             check.error(
-                "/scripts",
+                "/does",
                 "active answers an aspect event",
                 id.path(&content),
                 "used alone: what holds while known belongs on a skill of its own",
             );
         }
         loading.row_errors(id, check);
-        if !used && !holds && def.masters.is_empty() {
+        if !used && !holds && !lasts && def.masters.is_empty() {
             let problem = ContentProblem::new(
                 "does nothing",
                 id.path(&content),
-                "a script answering its use, or one that holds while it is known",
+                "steps for when it is used, or something it holds while it is known",
             );
             loading.row_warning(id, "", problem);
         }
@@ -1652,15 +1671,17 @@ pub struct ReadsStat {
 impl ReachDef for ReadsStat {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             SKILL_RUNNER,
             RunnerSpec::named_row::<SkillDef>()
-                .stateless()
-                .starting_with_world(),
+                .starting_with_world()
+                .acting_as(Me::Subject)
+                .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<SkillDef>(loading, content));
+        .binder(|loading, content, bind| bind.behave_table::<SkillDef>(loading, content));
     casting::scripting(vocabulary);
     reset::scripting(vocabulary);
 }

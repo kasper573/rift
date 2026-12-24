@@ -286,106 +286,90 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "cleave",
-            area_skill(json!({ "cone": { "angle": 90.0, "length": 2.0 } }), "cleave_sweep"),
-        )
-        .script(
-            "cleave_sweep",
-            "skill",
-            area_nodes(json!({
-                "sweep": { "type": "vfx", "effect": "swoosh.effect.json", "on": { "type": "skill_area" }, "next": "hit" },
-                "hit": damage("show"),
-                "show": { "type": "vfx", "effect": "slash_hit.effect.json", "on": { "type": "skill_targets" } },
-            }), "sweep"),
+            area_skill(
+                json!({ "cone": { "angle": 90.0, "length": 2.0 } }),
+                json!([
+                    { "show": { "play": { "effect": "swoosh.effect.json" }, "at": { "type": "area" } } },
+                    damage(),
+                    { "show": { "play": { "effect": "slash_hit.effect.json" } } },
+                ]),
+            ),
         )
         .row(
             "skill",
             "fireball",
-            area_skill(json!({ "circle": { "radius": 2.0 } }), "fireball_blast"),
-        )
-        .script(
-            "fireball_blast",
-            "skill",
-            area_nodes(json!({
-                "blast": { "type": "vfx", "effect": "blast.effect.json", "on": { "type": "skill_area" }, "next": "hit" },
-                "hit": damage_last(),
-            }), "blast"),
+            area_skill(
+                json!({ "circle": { "radius": 2.0 } }),
+                json!([
+                    { "show": { "play": { "effect": "blast.effect.json" }, "at": { "type": "area" } } },
+                    damage(),
+                ]),
+            ),
         )
         .row(
             "skill",
             "chain",
-            area_skill(json!({ "circle": { "radius": 3.0 } }), "chain_arc"),
-        )
-        .script(
-            "chain_arc",
-            "skill",
-            area_nodes(json!({
-                "arc": {
-                    "type": "vfx",
-                    "effect": "arc.effect.json",
-                    "on": { "type": "skill_targets" },
-                    "site": { "type": "path" },
-                    "params": { "tint": [255, 0, 128, 255], "width": 1.5 },
-                    "next": "hit",
-                },
-                "hit": damage_last(),
-            }), "arc"),
+            area_skill(
+                json!({ "circle": { "radius": 3.0 } }),
+                json!([
+                    { "show": {
+                        "play": {
+                            "effect": "arc.effect.json",
+                            "params": { "tint": [255, 0, 128, 255], "width": 1.5 },
+                        },
+                        "from": { "type": "me" },
+                    } },
+                    damage(),
+                ]),
+            ),
         )
         .row(
             "skill",
             "bolt",
-            area_skill(json!({ "circle": { "radius": 1.0 } }), "bolt_flight"),
-        )
-        .script(
-            "bolt_flight",
-            "skill",
-            area_nodes(json!({
-                "fly": {
-                    "type": "vfx",
-                    "effect": "flight.effect.json",
-                    "on": { "type": "skill_area" },
-                    "site": { "type": "path" },
-                    "wait": true,
-                    "next": "hit",
-                },
-                "hit": damage_last(),
-            }), "fly"),
+            area_skill(
+                json!({ "circle": { "radius": 1.0 } }),
+                json!([
+                    { "show": {
+                        "play": { "effect": "flight.effect.json" },
+                        "at": { "type": "area" },
+                        "from": { "type": "me" },
+                        "wait": true,
+                    } },
+                    damage(),
+                ]),
+            ),
         )
         .row(
             "skill",
             "trace",
-            area_skill(json!({ "circle": { "radius": 1.0 } }), "trace_left"),
-        )
-        .script(
-            "trace_left",
-            "skill",
-            area_nodes(json!({
-                "streak": {
-                    "type": "vfx",
-                    "effect": "streak.effect.json",
-                    "on": { "type": "position" },
-                    "site": { "type": "path", "from": { "type": "aimed_point" } },
-                },
-            }), "streak"),
+            area_skill(
+                json!({ "circle": { "radius": 1.0 } }),
+                json!([
+                    { "show": {
+                        "play": { "effect": "streak.effect.json" },
+                        "at": { "type": "spot", "of": { "type": "me" } },
+                        "from": { "type": "aim" },
+                    } },
+                ]),
+            ),
         )
         .vfx("streak")
         .row(
             "skill",
             "paced",
-            area_skill(json!({ "circle": { "radius": 1.0 } }), "paced_beats"),
-        )
-        .script(
-            "paced_beats",
-            "skill",
-            area_nodes(json!({
-                "early": { "type": "vfx", "effect": "early.effect.json", "on": { "type": "position" }, "next": "pause" },
-                "pause": { "type": "wait", "seconds": 0.35, "at_most": 0.35, "next": "late" },
-                "late": { "type": "vfx", "effect": "late.effect.json", "on": { "type": "position" } },
-            }), "early"),
+            area_skill(
+                json!({ "circle": { "radius": 1.0 } }),
+                json!([
+                    { "show": { "play": { "effect": "early.effect.json" }, "at": { "type": "spot", "of": { "type": "me" } } } },
+                    { "wait": { "seconds": 0.35 } },
+                    { "show": { "play": { "effect": "late.effect.json" }, "at": { "type": "spot", "of": { "type": "me" } } } },
+                ]),
+            ),
         )
         .vfx("early")
         .vfx("late")
         .asset("icons/skill.png", testkit::png(1, 1))
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .vfx("slash_hit")
         .vfx("swoosh")
         .vfx("blast")
@@ -427,7 +411,10 @@ fn arena() -> (Sim, Entity) {
     (sim, player)
 }
 
-fn area_skill(area: Value, script: &str) -> Value {
+/// A skill on enemies in `area` that does `steps` as its attack lands.
+fn area_skill(area: Value, steps: Value) -> Value {
+    let mut does = vec![json!({ "animate": { "move": "attack" } })];
+    does.extend(steps.as_array().expect("steps").iter().cloned());
     json!({
         "name": "Area skill",
         "icon": "icons/skill.png",
@@ -437,29 +424,12 @@ fn area_skill(area: Value, script: &str) -> Value {
         "points": [1],
         "power": 1.0,
         "cooldown": 6.0,
-        "scripts": [{ "script": path("script", script) }],
+        "does": [{ "when_used": { "do": does } }],
     })
 }
 
-fn area_nodes(mut nodes: Value, first: &str) -> Value {
-    nodes["used"] = json!({ "type": "on", "event": "used", "next": "swing" });
-    nodes["swing"] =
-        json!({ "type": "animate", "action": "attack", "wait": "apex", "next": first });
-    nodes
-}
-
-fn damage(next: &str) -> Value {
-    let mut hit = damage_last();
-    hit["next"] = json!(next);
-    hit
-}
-
-fn damage_last() -> Value {
-    json!({
-        "type": "damage",
-        "who": { "type": "skill_targets" },
-        "by": { "type": "stat", "stat": "damage" },
-    })
+fn damage() -> Value {
+    json!({ "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } })
 }
 
 fn learn(sim: &mut Sim, player: Entity, node: &str) {

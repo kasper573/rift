@@ -339,7 +339,7 @@ fn a_look_based_on_a_shared_one_is_that_look_but_for_what_it_says_itself() {
                 "villager",
                 json!({ "name": "Villager", "look": look }),
             )
-            .npc("ann", 10.0, json!([]))
+            .npc("ann", 10.0, json!({}))
     };
     let looking = |look: Value| shared().edit("npc", "ann", |ann| ann["look"] = look);
     type Drawn<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, Rgb)], f32);

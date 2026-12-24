@@ -69,7 +69,7 @@ fn edits_to_one_file_each_land_on_the_last_and_one_finding_no_place_writes_nothi
 /// A game holding an orc in its area, a chief based on the orc, and what the area's scene says.
 fn camp() -> testkit::Game {
     support::game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .row(
             "npc",
             "chief",

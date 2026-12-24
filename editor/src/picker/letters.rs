@@ -2,7 +2,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::{ContentFile, SchemaMark, parent_of};
 
 use super::rows::{named_in_a_file, new_label};
-use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
+use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
 use crate::forms::{FormAction, FormCx};
 use crate::icons::{self, KindIcon};
 use crate::names::title_of_file;
@@ -36,6 +36,7 @@ impl PickSource for LettersSource {
         sets.map(|folder| PickerCandidate {
             name: title_of_file(&folder),
             folder: parent_of(&folder).to_owned(),
+            note: None,
             blocked: None,
             pick: PickedKey::new(self.kind(), folder),
         })
@@ -46,10 +47,10 @@ impl PickSource for LettersSource {
         let takes = |shape: &_, at: &_| SchemaMark::AssetFolder.is_on(schema::non_null(shape, at));
         named_in_a_file(cx, &self.path, takes).then(|| PickerNew {
             label: new_label("letters", typed),
-            action: FormAction::NewLetters {
+            gives: Some(Chosen::New(FormAction::NewLetters {
                 path: self.path.clone(),
                 name: typed.to_owned(),
-            },
+            })),
         })
     }
 

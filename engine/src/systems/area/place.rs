@@ -1,5 +1,5 @@
 //! An outline that does only what is added to it: a name players read, safe ground, sounds, fog, a
-//! scatter, scripts.
+//! scatter, steps.
 
 use std::sync::Arc;
 
@@ -16,7 +16,8 @@ use super::{LaidModule, SafeGround};
 use crate::core::content::{RowCheck, SchemaMark, serial};
 use crate::core::geometry::{boxed, corners};
 use crate::core::math::{Pos, Rect, Rgb};
-use crate::core::script::ScriptModule;
+use crate::core::script::Behaviour;
+use crate::core::script::steps::behaving;
 use crate::core::units::Meters;
 use crate::systems::interact::ThingUse;
 use crate::systems::region::{self, MapIndicator, RegionDef, RegionInside};
@@ -25,11 +26,12 @@ use crate::systems::region::{self, MapIndicator, RegionDef, RegionInside};
 pub const NEAREST_HEARD: Meters = Meters(0.5);
 pub const FARTHEST_HEARD: Meters = Meters(64.0);
 
+behaving! {
 /// Ground of an area, in one or more outlines or all of it, that does only what is added to it.
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaPlace {
-    /// What the area's scripts, and what lies in it, name it by. Players read it only as
+    /// What steps, and what lies in the area, name it by. Players read it only as
     /// `shows_name` has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Name.with(true))]
@@ -79,9 +81,7 @@ pub struct AreaPlace {
     /// The fog that lies in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fog: Option<PlaceFog>,
-    /// The scripts that run on whoever comes, goes and acts here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// How players read a place's name.
@@ -270,20 +270,31 @@ impl AreaPlace {
             .shown()
             .filter(|(_, shows)| *shows == ShowsName::Sign)
             .map(|(name, _)| name.to_owned());
-        if sign.is_some() || !self.scripts.is_empty() {
-            let whole = match outlines.as_slice() {
+        let does = self.behaviour();
+        if sign.is_some() || !(whole || does.is_empty()) {
+            let one_box = match outlines.as_slice() {
                 [only] => boxed(only),
                 _ => None,
             };
-            let shape = whole.map_or_else(
+            let shape = one_box.map_or_else(
                 || ObjectShape::Outlines(outlines.clone().into()),
                 ObjectShape::Rect,
             );
             laid.push(LaidModule::Object(ObjectDef {
                 name: self.name.clone(),
                 used: sign.map(ThingUse::titled),
-                ..ObjectDef::over(shape, self.scripts.clone())
+                ..ObjectDef::over(
+                    shape,
+                    if whole {
+                        Behaviour::default()
+                    } else {
+                        does.clone()
+                    },
+                )
             }));
+        }
+        if whole && !does.is_empty() {
+            laid.push(LaidModule::Does(does));
         }
         laid
     }
@@ -298,13 +309,21 @@ impl AreaPlace {
             || self.scatter.is_some()
             || !self.sounds.is_empty()
             || self.fog.is_some()
-            || !self.scripts.is_empty();
+            || !self.behaviour().is_empty();
         if !carries {
             cx.error(
                 pointer,
                 "a place of nothing",
                 "nothing but where it is",
                 "A place does only what you add to it.",
+            );
+        }
+        if !self.while_active.is_empty() {
+            cx.error(
+                format!("{pointer}/while_active"),
+                "a place that holds a boost",
+                "rows that last on a place",
+                "A place can't hold a boost. Use When someone enters and a status.",
             );
         }
         if self.shows_name.is_some() && self.name.is_none() {

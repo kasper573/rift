@@ -52,11 +52,14 @@ impl ListRow<'_> {
         let mut act = None;
         let mut marks = RowMarks::default();
         let known: Option<Rect> = ui.data(|data| data.get_temp(id.with("rect")));
+        // A row drawn for the first time stands in one line's height until its own is known: a
+        // row that isn't there at all in a pass loses the keyboard it was just given.
+        let size = known.map_or_else(
+            || Vec2::new(whole.width().min(ui.clip_rect().width()), CONTROL_HEIGHT),
+            |known| known.size(),
+        );
         // Laid under what the row holds, so a press on a box within it is the box's.
-        let itself = known.map(|known| {
-            let place = Rect::from_min_size(whole.min, known.size());
-            ui.interact(place, id, Sense::click())
-        });
+        let itself = ui.interact(Rect::from_min_size(whole.min, size), id, Sense::click());
         let shown = egui::Frame::new()
             .fill(if marked { ink::LIGHT } else { theme::INPUT })
             .stroke(Stroke::new(1.0, edge))
@@ -88,7 +91,7 @@ impl ListRow<'_> {
             });
         let rect = shown.response.rect;
         ui.data_mut(|data| data.insert_temp(id.with("rect"), rect));
-        let keys = itself.is_some_and(|itself| self.takes_keys(ui, &itself, rect));
+        let keys = self.takes_keys(ui, &itself, rect);
         RowShown {
             rect,
             act,

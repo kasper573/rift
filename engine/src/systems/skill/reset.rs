@@ -71,6 +71,9 @@ impl EffectDef for AskSkillReset {
         self.who.is_none()
     }
     crate::outputs!(ACCEPTED => accepted, DECLINED => declined);
+    fn fails(&self) -> &'static [&'static str] {
+        &[DECLINED]
+    }
     fn pauses(&self) -> bool {
         true
     }

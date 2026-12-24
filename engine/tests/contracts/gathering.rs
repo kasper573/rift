@@ -406,7 +406,7 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         ["no liquid to spawn on"]
     );
     let wolves = lake(game(far), shoals(path("npc", "wolf"), meadow, on_water))
-        .npc("wolf", 20.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
         .shader("damage_pop")
         .vfx("defeated");
     assert_eq!(refused(wolves), ["walks on liquid"]);
@@ -516,34 +516,24 @@ fn deposits() -> Sim {
     let content = game(json!({ "holds": 5 }))
         .area("cave", &Map::open(20, 10), json!([]))
         .row(
-            "script",
-            "deplete",
-            json!({
-                "runs_on": "command",
-                "variables": {
-                    "resource": { "type": "row", "table": "prop" },
-                    "left": { "type": "integer" },
-                    "at": { "type": "place" },
-                },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "deplete" },
-                    "deplete": {
-                        "type": "set_left",
-                        "who": {
-                            "type": "resources",
-                            "resource": { "var": "resource" },
-                            "within": 1.0,
-                            "from": { "var": "at" },
-                        },
-                        "left": { "var": "left" },
-                    },
-                },
-            }),
-        )
-        .row(
             "command",
             "deplete",
-            json!({ "script": path("script", "deplete"), "inputs": [{ "name": "resource" }, { "name": "left" }, { "name": "at" }] }),
+            json!({
+                "inputs": [
+                    { "name": "resource", "takes": "prop" },
+                    { "name": "left", "takes": "whole_number" },
+                    { "name": "at", "takes": "place" },
+                ],
+                "does": [{ "when_sent": { "do": [{ "set_left": {
+                    "who": {
+                        "type": "resources",
+                        "kind": { "type": "input", "input": "resource" },
+                        "within": 1.0,
+                        "from": { "type": "input", "input": "at" },
+                    },
+                    "left": { "type": "input", "input": "left" },
+                } }] } }],
+            }),
         )
         .load();
     let mut sim = Sim::new(content);

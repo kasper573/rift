@@ -13,7 +13,7 @@ fn camp() -> Game {
     ["orc", "goblin", "troll"]
         .into_iter()
         .fold(support::game(), |game, name| {
-            game.npc(name, 10.0, json!([]))
+            game.npc(name, 10.0, json!({}))
         })
 }
 
@@ -70,7 +70,7 @@ fn back_and_forward_walk_the_pages_of_a_tab_with_what_was_selected_on_each() {
     let mut window = Window::new(1600.0);
     let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
     editor.open_path(&orc);
-    let part = RowSelection::parts("npc", &orc, vec!["modules/0".to_owned()]);
+    let part = RowSelection::parts("npc", &orc, vec!["drops/0".to_owned()]);
     editor.select(part.clone());
     editor.open_path(&goblin);
     assert_ne!(editor.selection, part);

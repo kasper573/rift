@@ -326,12 +326,7 @@ fn shown(after: &FolderReader, value: &Value) -> Option<String> {
         Value::Null => Some("nothing".to_owned()),
         Value::Bool(true) => Some("yes".to_owned()),
         Value::Bool(false) => Some("no".to_owned()),
-        Value::Number(number) => Some(match number.as_f64() {
-            Some(float) if !number.is_i64() && !number.is_u64() => {
-                ((float * 1000.0).round() / 1000.0).to_string()
-            }
-            _ => number.to_string(),
-        }),
+        Value::Number(number) => number.as_f64().map(words::figure),
         Value::String(text) => {
             let named = thing_named(after, text);
             Some(named.unwrap_or_else(|| words::clip(text, LONGEST)))

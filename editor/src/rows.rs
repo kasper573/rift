@@ -3,15 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, ContentFile, FolderReader, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR,
-    fields_file, name_of, parent_of, table_of, valid_name,
+    AssetKind, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file, name_of, parent_of,
+    table_of, valid_name,
 };
-use engine::core::script::ListedScriptModule;
-use engine::core::script::Node;
-use engine::core::script::ScriptDef;
-use engine::core::script::ScriptId;
-use engine::core::script::ScriptModule;
-use engine::core::script::{RunnerKind, Vocabulary};
 use engine::systems::registry;
 use serde_json::Value;
 
@@ -23,12 +17,9 @@ use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_
 use crate::names;
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
-use crate::row_form::DoingList;
 use crate::rules;
-use crate::schema;
 use crate::tabs::{EditorPage, file_title, shown_path};
 use crate::usages::is_model;
-use crate::views::script::nodes as script_nodes;
 
 /// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
 /// `own` that is being renamed. `kind` is what follows a name in the file's name, its type and
@@ -70,11 +61,6 @@ fn name_problem(
 fn name_kind(path: &str) -> &str {
     let file = moves::file_name(path);
     file.find('.').map_or("", |dot| &file[dot..])
-}
-
-/// A name for a variable filling the hole at `pointer`, after the field it fills, none of `taken`.
-pub(crate) fn hole_name(pointer: &str, taken: &HashSet<String>) -> String {
-    free_name(pointer.rsplit('/').next().unwrap_or("value"), taken)
 }
 
 /// `name` as a name within a file, such as a node's or a variable's: `name` itself when none of
@@ -232,36 +218,21 @@ pub(crate) fn new_thing_into(
     places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let runs = places.first().and_then(|(thing, _)| {
-        Some(ScriptOwner {
-            thing,
-            runs_on: runner_of(thing)?,
-            answered: answered_in(project, thing),
-        })
-    });
     let mut edit = ContentEdit::new(format!("New {name}"));
-    let made = make_thing(&mut edit, project, table, name, runs)?;
+    let made = make_thing(&mut edit, project, table, name)?;
     link(&mut edit, project, places, &made)?;
     editor.try_apply(edit)?;
     show_made(editor, table, &made);
     Ok(made)
 }
 
-/// Who runs a script that is made, and the events its other scripts answer.
-pub(crate) struct ScriptOwner<'a> {
-    pub thing: &'a str,
-    pub runs_on: RunnerKind,
-    pub answered: HashSet<&'a str>,
-}
-
-/// Writes into `edit` a new thing of `table` called `name`, a content file or a row of the rules, a
-/// script as one `owner` runs. Gives what references name it by.
+/// Writes into `edit` a new thing of `table` called `name`, a content file or a row of the
+/// rules. Gives what references name it by.
 pub(crate) fn make_thing(
     edit: &mut ContentEdit,
     project: &Project,
     table: &str,
     name: &str,
-    owner: Option<ScriptOwner>,
 ) -> Result<String, String> {
     if rules::lists(table) {
         return rules::new_row(edit, project, table, name)
@@ -269,17 +240,7 @@ pub(crate) fn make_thing(
     }
     let path = place_for(project, table, name)
         .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
-    match owner.filter(|_| table == ScriptDef::TABLE) {
-        Some(owner) => {
-            let nodes = answering_first(project, owner.thing, owner.runs_on, &owner.answered)?;
-            let script = ScriptDef {
-                nodes,
-                ..ScriptDef::running_on(owner.runs_on)
-            };
-            edit.write_content(project, &path, &script)?;
-        }
-        None => make::content_file(edit, project, table, &path, name)?,
-    }
+    make::content_file(edit, project, table, &path, name)?;
     Ok(path)
 }
 
@@ -382,97 +343,6 @@ pub(crate) fn name_at(fields: &mut Value, pointer: &str, path: &str) {
         Some(Value::Array(list)) => list.push(named),
         _ => put_at(fields, pointer, Some(named)),
     }
-}
-
-/// Gives the row `key` of `table` a script module naming a new script beside it, run by rows of
-/// its kind, as one step: what adding a script module takes when no script runs on its kind yet.
-pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<String, String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let runs_on = Vocabulary::get()
-        .runner_named(table)
-        .ok_or_else(|| format!("a {table} runs no scripts"))?;
-    let row = project
-        .laid_json(key)
-        .ok_or_else(|| format!("{} doesn't read", names::title_of_file(key)))?;
-    let reader = project.reader();
-    let does = DoingList::of(project.shapes, table)
-        .ok_or_else(|| format!("a {table} lists no scripts"))?;
-    let mut listed = does.held(&reader, table, &row)?;
-    let answered = answered_by(project, &listed);
-    let mut edit = ContentEdit::new(String::new());
-    let answering = answering_first(project, key, runs_on, &answered)?;
-    let (path, reader, script) =
-        new_script(&mut edit, project, key, name_of(key), runs_on, answering)?;
-    edit.label = format!(
-        "New {} run by {}",
-        names::title_of_file(&path),
-        names::title_of_file(key)
-    );
-    let module = ListedScriptModule::Script(ScriptModule {
-        script,
-        values: BTreeMap::new(),
-    });
-    listed.push(reader.to_json(&module)?);
-    let row = does.with(&reader, table, &row, &listed)?;
-    edit.write_laid(project, key, &row);
-    editor.try_apply(edit)?;
-    Ok(path)
-}
-
-/// The nodes of a new script run by owners of `runs_on`, made for the file `key`: one starting a
-/// flow at the first event they answer that none in `answered` is, as every script a row runs
-/// needs one and an owner answers each event once.
-pub(crate) fn answering_first(
-    project: &Project,
-    key: &str,
-    runs_on: RunnerKind,
-    answered: &HashSet<&str>,
-) -> Result<BTreeMap<String, Node>, String> {
-    let nearby = schema::Nearby::of(project, Some(key));
-    let event = script_nodes::free_event(
-        &project.reader(),
-        &project.catalogue,
-        runs_on,
-        answered,
-        nearby,
-    )
-    .ok_or_else(|| {
-        format!(
-            "every event a {} answers already starts a script of {}",
-            runs_on.name(),
-            shown_path(key)
-        )
-    })?;
-    let name = script_nodes::event_name(&event).unwrap_or("on").to_owned();
-    Ok(BTreeMap::from([(name, event)]))
-}
-
-/// Writes into `edit` a script of `nodes`, run by owners of `runs_on`, named `name` beside the file
-/// `beside`. Gives its path, what reads the files with it, and its id there.
-pub(crate) fn new_script(
-    edit: &mut ContentEdit,
-    project: &Project,
-    beside: &str,
-    name: &str,
-    runs_on: RunnerKind,
-    nodes: BTreeMap<String, Node>,
-) -> Result<(String, FolderReader, ScriptId), String> {
-    let path = new_path(
-        &project.files.with(&edit.changes),
-        parent_of(beside),
-        ScriptDef::TABLE,
-        name,
-    );
-    let script = ScriptDef {
-        nodes,
-        ..ScriptDef::running_on(runs_on)
-    };
-    edit.write_content(project, &path, &script)?;
-    let reader = project.reader_after(edit);
-    let script = reader
-        .id_of(&path)
-        .ok_or_else(|| format!("{} doesn't read", names::title_of_file(&path)))?;
-    Ok((path, reader, script))
 }
 
 /// Makes a folder named "folder", numbered when that is taken, in `parent`. Gives its path.
@@ -980,35 +850,4 @@ pub(crate) fn is_scene(file: &str) -> bool {
 /// Whether `file` is a part of a thing that names content in a format of its own, not JSON.
 pub(crate) fn is_beside(file: &str) -> bool {
     !file.ends_with(".json") && !holds_fields(file)
-}
-
-/// What runs the scripts of the thing at `path`, for a kind that runs any.
-fn runner_of(path: &str) -> Option<RunnerKind> {
-    Vocabulary::get().runner_named(table_of(path)?)
-}
-
-/// The events the scripts the thing at `path` runs answer.
-fn answered_in(project: &Project, path: &str) -> HashSet<&'static str> {
-    let modules = table_of(path)
-        .zip(project.laid_json(path))
-        .map(|(table, row)| project.reader().modules_in(table, &row));
-    answered_by(project, &modules.unwrap_or_default())
-}
-
-/// The events the scripts among `modules`, a row's modules as its file lists them, answer.
-fn answered_by(project: &Project, modules: &[Value]) -> HashSet<&'static str> {
-    let reader = project.reader();
-    modules
-        .iter()
-        .filter_map(|module| reader.from_json::<ListedScriptModule>(module).ok())
-        .filter_map(|ListedScriptModule::Script(module)| reader.path_of(module.script))
-        .filter_map(|path| project.read::<ScriptDef>(path).ok())
-        .flat_map(|script| {
-            script
-                .nodes
-                .values()
-                .filter_map(script_nodes::event_name)
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }

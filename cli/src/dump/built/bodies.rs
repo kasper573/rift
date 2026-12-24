@@ -11,7 +11,7 @@ use engine::core::content::ModelRef;
 use engine::core::content::gltf::{ClipKeys, ClipLibrary, Keys, NodeTree};
 use engine::core::content::serial::json_of;
 use engine::core::render::world::body::Skin;
-use engine::core::script::{Node, ScriptDef};
+use engine::core::script::{LoweredOwners, Node};
 use engine::core::units::{Degrees, Meters, MetersPerSec, Millis, Seconds};
 use engine::systems::actor::appearance::{self, Appearance};
 use engine::systems::actor::body::{BodyDef, BodyId, ENGINE_PLAYS, SizeRange};
@@ -343,9 +343,8 @@ struct Plays {
 fn gestures_asked(content: &Content) -> BTreeSet<PlayName> {
     let emotes = content.table::<EmoteRow>().rows();
     let emotes = emotes.map(|emote| emote.plays.clone());
-    let nodes = content.table::<ScriptDef>().rows();
-    let nodes = nodes.flat_map(|script| script.nodes.values());
-    let lines = nodes.flat_map(|node| match node {
+    let nodes = content.built::<LoweredOwners>().nodes();
+    let lines = nodes.iter().flat_map(|lowered| match lowered.node {
         Node::Dialogue(talk) => talk.lines.as_slice(),
         _ => &[],
     });

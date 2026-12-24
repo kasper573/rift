@@ -18,9 +18,8 @@ use crate::core::geometry::{Capsule, corners, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
-use crate::core::script::{
-    Bind, OwnerRow, ScriptModule, ScriptSite, Vocabulary, listed_scripts, owner_label,
-};
+use crate::core::script::steps::behaving;
+use crate::core::script::{Behaving, Bind, Facts, OwnerRow, ScriptSite, Vocabulary, owner_label};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::vfx::VfxPlay;
@@ -67,6 +66,7 @@ pub const PROP_GLB: PartSpec = PartSpec::File {
     exts: AssetKind::Model.extensions(),
 };
 
+behaving! {
 /// A thing that can stand in the world: a glTF model, the ground it takes up, the game's own
 /// materials drawing those of its model's materials it names, and what it does for those round it.
 /// One with no model of its own is seen as what it is based on, or is only a light or a sound.
@@ -140,14 +140,12 @@ pub struct PropDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub harvest: Option<Harvest>,
-    /// How long one a script stands in the world stays there. One laid in an area stays for good.
+    /// How long one a step stands in the world stays there. One laid in an area stays for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("until a script removes it"))]
+    #[schemars(transform = SchemaMark::Blank.with("until a step removes it"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub lasts: Option<Seconds>,
-    /// The scripts that run on it wherever it stands as a thing of its own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// The light a prop carries: a point at `at` of its footprint, in its own metres about its
@@ -1417,8 +1415,8 @@ impl PropDef {
         self.used.as_ref()?.title.as_deref()
     }
 
-    /// What owns the scripts of `prop`, this prop, where one stands that an area doesn't place: a
-    /// resource, where it is gathered from.
+    /// What `prop`, this prop, does as where one stands that an area doesn't place: as a resource,
+    /// where it is gathered from.
     pub fn owner_row(&self, prop: PropId) -> OwnerRow {
         OwnerRow {
             kind: match self.harvest {
@@ -1431,11 +1429,11 @@ impl PropDef {
     }
 }
 
-/// Where the scripts of a prop are written.
-pub fn scripts_site(content: &Content, row: OwnerRow) -> ScriptSite {
+/// Where a prop says what it does.
+pub fn does_site(content: &Content, row: OwnerRow) -> ScriptSite {
     ScriptSite {
         file: fields_file(row.id::<PropDef>().path(content)),
-        pointer: "/scripts".to_owned(),
+        pointer: String::new(),
     }
 }
 
@@ -1445,15 +1443,17 @@ pub(super) fn scripting(vocabulary: &mut Vocabulary) {
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
     for (id, def) in loading.rows::<PropDef>(content) {
-        let path = id.path(content);
-        let scripts = listed_scripts(&def.scripts)
-            .into_iter()
-            .map(|(pointer, script)| {
-                let file = fields_file(path);
-                (ScriptSite { file, pointer }, script)
-            });
-        let modules = scripts.collect();
-        if !bind.bind(content, def.owner_row(id), owner_label(path, None), modules) {
+        let row = def.owner_row(id);
+        let behaving = Behaving {
+            content,
+            row,
+            site: does_site(content, row),
+            label: owner_label(id.path(content), None),
+            identity: id.identity(content).to_owned(),
+            inputs: BTreeMap::new(),
+            facts: Facts::default(),
+        };
+        if !bind.behave(&behaving, &def.behaviour()) {
             loading.fail(id);
         }
     }

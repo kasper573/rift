@@ -141,12 +141,12 @@ fn when_makes_the_place_that_is_the_whole_area_with_its_heading_in_one_undo() {
         area_places::add_when(&mut editor, &area(), &heading).expect("adds");
         support::settled(&mut editor);
         let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
-        assert_eq!(place.scripts.len(), 1, "{heading:?}");
+        assert_eq!(place.does.len(), 1, "{heading:?}");
 
         area_places::add_when(&mut editor, &area(), &heading).expect("adds");
         support::settled(&mut editor);
         let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
-        assert_eq!(place.scripts.len(), 1, "a heading is answered once");
+        assert_eq!(place.does.len(), 1, "a heading is answered once");
 
         editor.undo();
         assert_eq!(

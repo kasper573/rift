@@ -81,19 +81,13 @@ fn yard() -> Sim {
                     [{ "x": 11.0, "y": 2.0 }, { "x": 14.0, "y": 2.0 }, { "x": 14.0, "y": 4.0 }, { "x": 11.0, "y": 4.0 }],
                     [{ "x": 1.0, "y": 6.0 }, { "x": 5.0, "y": 9.5 }, { "x": 1.0, "y": 9.5 }],
                 ],
-                "scripts": [{ "script": path("script", "shrine_found") }],
+                "does": [{ "when_entered": { "who": "characters", "do": [
+                    { "remember": { "memory": path("memories", "found") } },
+                ] } }],
             }]),
         )
         .hero("yard", 7.0, 2.0)
         .memory("found", "never")
-        .script(
-            "shrine_found",
-            "object",
-            json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "found" },
-                "found": { "type": "remember", "memory": path("memories", "found") },
-            }),
-        )
         .load();
     let mut sim = Sim::new(content);
     sim.serve("yard")

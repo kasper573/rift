@@ -33,7 +33,7 @@ fn a_player_is_shown_what_stands_in_sight_and_is_there_for_them() {
         "type": "life",
         "who": [{ "what": path("npc", "hermit") }],
         "at": { "x": 6.0, "y": 9.0 },
-        "when": { "type": "memory", "memory": path("memories", "met") },
+        "when": { "type": "remembers", "memory": path("memories", "met") },
     });
     let mut sim = field_with(Some(hermit));
     let hero = sim.join(1);
@@ -293,27 +293,17 @@ fn has(world: &World, who: Entity, status: &str) -> bool {
 /// A server whose village plays statuses, casts and a wolf that marks the nearest character it
 /// finds within six metres as spotted.
 fn hiding() -> Server {
-    let held = |name: &str, node: serde_json::Value| {
-        (
-            json!({
-                "name": name,
-                "icon": "icons/status.png",
-                "kind": "buff",
-                "scripts": [{ "script": path("script", &format!("{name}_held")) }],
-            }),
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hold" },
-                "hold": node,
-            }),
-        )
+    let apply = |status: &str, who: Option<serde_json::Value>| {
+        let mut step = json!({
+            "status": path("status_effect", status),
+            "for": "until_removed",
+        });
+        if let Some(who) = who {
+            step["who"] = who;
+        }
+        json!({ "apply": step })
     };
-    let marks = |mark: &str, who: &str| {
-        json!({
-            "type": "apply_status",
-            "who": { "type": who },
-            "effect": path("status_effect", mark),
-        })
-    };
+    let nearest = json!({ "type": "nearest", "among": "characters", "within": 6.0 });
     let mut game = Game::new()
         .area("village", &Map::open(40, 12), json!([]))
         .area("forest", &Map::open(9, 9), json!([]))
@@ -328,22 +318,13 @@ fn hiding() -> Server {
         .npc(
             "wolf",
             100.0,
-            json!([{ "type": "script", "script": path("script", "wolf_hunts") }]),
-        )
-        .edit("npc", "wolf", |wolf| wolf["attitude"] = json!("hostile"))
-        .script(
-            "wolf_hunts",
-            "npc",
-            json!({
-                "started": { "type": "on", "event": "started", "next": "look" },
-                "look": { "type": "wait", "seconds": 0.1, "at_most": 0.1, "next": "find" },
-                "find": {
-                    "type": "apply_status",
-                    "who": { "type": "nearest", "among": "characters", "within": 6.0 },
-                    "effect": path("status_effect", "spotted"),
-                    "next": "look",
-                },
-            }),
+            json!({ "does": [{ "when_started": { "do": [
+                { "set_attitude": { "attitude": "hostile" } },
+                { "repeat": { "do": [
+                    { "wait": { "seconds": 0.1 } },
+                    apply("spotted", Some(nearest)),
+                ] } },
+            ] } }] }),
         )
         .row(
             "skill",
@@ -355,27 +336,13 @@ fn hiding() -> Server {
                 "range": 1.5,
                 "points": [1],
                 "power": 1.0,
-                "scripts": [{ "script": path("script", "bite_used") }],
-            }),
-        )
-        .script(
-            "bite_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "unseen" },
-                "unseen": {
-                    "type": "if",
-                    "test": { "type": "event", "event": "concealed" },
-                    "yes": "ambush",
-                    "no": "bite",
-                },
-                "ambush": {
-                    "type": "apply_status",
-                    "who": { "type": "skill_targets" },
-                    "effect": path("status_effect", "ambushed"),
-                    "next": "bite",
-                },
-                "bite": marks("bitten", "skill_targets"),
+                "does": [{ "when_used": { "do": [
+                    { "if": {
+                        "holds": { "type": "unseen" },
+                        "then": [apply("ambushed", None)],
+                    } },
+                    apply("bitten", None),
+                ] } }],
             }),
         )
         .row(
@@ -389,15 +356,7 @@ fn hiding() -> Server {
                 "area": { "circle": { "radius": 2.0 } },
                 "points": [1],
                 "power": 1.0,
-                "scripts": [{ "script": path("script", "burst_used") }],
-            }),
-        )
-        .script(
-            "burst_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "singe" },
-                "singe": marks("singed", "skill_targets"),
+                "does": [{ "when_used": { "do": [apply("singed", None)] } }],
             }),
         )
         .sfx("ui_refuse")
@@ -411,31 +370,25 @@ fn hiding() -> Server {
                 "experience": { "split": "even", "bonus": 20.0 },
             });
         });
+    let armored = json!({ "boost": { "stat": "armor", "by": 1.0 } });
     let statuses = [
-        ("hidden", json!({ "type": "conceal" })),
-        ("keen", json!({ "type": "perceive", "within": 4.0 })),
-        (
-            "spotted",
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
-        ),
-        (
-            "bitten",
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
-        ),
-        (
-            "ambushed",
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
-        ),
-        (
-            "singed",
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
-        ),
+        ("hidden", json!({ "conceal": {} })),
+        ("keen", json!({ "perceive": { "within": 4.0 } })),
+        ("spotted", armored.clone()),
+        ("bitten", armored.clone()),
+        ("ambushed", armored.clone()),
+        ("singed", armored),
     ];
-    for (name, node) in statuses {
-        let (row, script) = held(name, node);
-        game = game
-            .status(name, row)
-            .script(&format!("{name}_held"), "status_effect", script);
+    for (name, row) in statuses {
+        game = game.status(
+            name,
+            json!({
+                "name": name,
+                "icon": "icons/status.png",
+                "kind": "buff",
+                "while_active": [row],
+            }),
+        );
     }
     let mut server = Server::of(game, request_sources());
     let sim = &mut server.village;
@@ -478,45 +431,40 @@ fn field_with(life: Option<serde_json::Value>) -> Sim {
                     "type": "place",
                     "name": "gate",
                     "outlines": [testkit::box_border([8.0, 5.0, 2.0, 2.0])],
-                    "scripts": [{ "script": path("script", "gate") }],
+                    "does": [{ "when_entered": { "do": [
+                        { "send_to": { "to": { "area": path("area", "field"), "x": 60.0, "y": 6.0 } } },
+                    ] } }],
                 },
                 {
                     "type": "place",
                     "name": "watch",
                     "outlines": [testkit::box_border([12.0, 5.0, 2.0, 2.0])],
-                    "scripts": [{ "script": path("script", "watch") }],
+                    "does": [{ "when_entered": { "do": [
+                        { "if": {
+                            "holds": { "type": ">=", "b": 3, "a": {
+                                "type": "about", "who": { "type": "them" }, "value": { "type": "level" },
+                            } },
+                            "else": [
+                                { "send_to": { "to": { "area": path("area", "field"), "x": 4.0, "y": 6.0 } } },
+                            ],
+                        } },
+                    ] } }],
                 },
             ]),
         )
         .edit_scene("field", |scene| {
             scene.as_array_mut().expect("a scene").extend(life);
         })
-        .script(
-            "gate",
-            "object",
-            json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-                "warp": { "type": "warp", "to": { "area": path("area", "field"), "x": 60.0, "y": 6.0 } },
-            }),
-        )
-        .script(
-            "watch",
-            "object",
-            json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "seasoned" },
-                "seasoned": {
-                    "type": "if",
-                    "test": { "type": "at_least", "a": { "type": "level" }, "b": 3 },
-                    "no": "turn_back",
-                },
-                "turn_back": { "type": "warp", "to": { "area": path("area", "field"), "x": 4.0, "y": 6.0 } },
-            }),
-        )
         .hero("field", 4.0, 6.0)
-        .npc("crow", 5.0, json!([]))
-        .npc("wolf", 5.0, json!([]))
-        .edit("npc", "wolf", |wolf| wolf["attitude"] = json!("hostile"))
-        .npc("hermit", 5.0, json!([]))
+        .npc("crow", 5.0, json!({}))
+        .npc(
+            "wolf",
+            5.0,
+            json!({ "does": [{ "when_started": { "do": [
+                { "set_attitude": { "attitude": "hostile" } },
+            ] } }] }),
+        )
+        .npc("hermit", 5.0, json!({}))
         .memory("met", "never")
         .load();
     let mut sim = Sim::new(content);

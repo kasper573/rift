@@ -16,6 +16,7 @@ use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::area::scenery::expand::SceneryChunk;
+use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::{
     self, Area, AreaDef, AreaId, AreaWalk, Flattened, LaidModule, ObjectDef, ObjectShape,
@@ -401,7 +402,7 @@ impl Laid {
             lights: area
                 .lights
                 .iter()
-                .map(Light::of)
+                .map(|light| Light::of(content, light))
                 .collect::<io::Result<_>>()?,
             objects: objects
                 .into_iter()
@@ -428,7 +429,7 @@ impl Laid {
             fogs: area
                 .fogs
                 .iter()
-                .map(|fog| Fog::of(&fog.bank))
+                .map(|fog| Fog::of(content, &fog.bank))
                 .collect::<io::Result<_>>()?,
             character_places: overlook
                 .iter()
@@ -482,7 +483,7 @@ impl Laid {
                                         SoundLayer::Music => AudioCategory::Music,
                                         _ => AudioCategory::Ambience,
                                     })?,
-                                    when: read(&sound.when)?,
+                                    when: sky(content, &sound.when)?,
                                 })
                             })
                             .collect::<io::Result<_>>()?,
@@ -610,6 +611,15 @@ fn read<T: Serialize>(value: &Option<T>) -> io::Result<Option<Value>> {
     Ok(value.as_ref().map(json_of).transpose()?)
 }
 
+/// The tree the condition of the sky `when` is lowered to.
+fn sky(content: &Content, when: &Option<SkyCondition>) -> io::Result<Option<Value>> {
+    let tree = when.as_ref().map(|when| when.lowered(content));
+    let tree = tree
+        .transpose()
+        .map_err(|fault| io::Error::other(format!("{}: wants {}", fault.rule, fault.expected)))?;
+    read(&tree)
+}
+
 impl Prop {
     fn of(content: &Content, area: &Area, placed: &PropPlacement) -> Prop {
         let stands = area
@@ -630,7 +640,7 @@ impl Prop {
 }
 
 impl Light {
-    fn of(light: &PointLightDef) -> io::Result<Light> {
+    fn of(content: &Content, light: &PointLightDef) -> io::Result<Light> {
         Ok(Light {
             at: light.at.into(),
             height: light.height.into(),
@@ -638,7 +648,7 @@ impl Light {
             intensity: light.intensity.into(),
             radius: light.radius.into(),
             flicker: light.flicker.into(),
-            when: read(&light.when)?,
+            when: sky(content, &light.when)?,
         })
     }
 }
@@ -716,7 +726,7 @@ impl From<&LivedGround> for Lived {
 }
 
 impl Fog {
-    fn of(bank: &area::FogBank) -> io::Result<Fog> {
+    fn of(content: &Content, bank: &area::FogBank) -> io::Result<Fog> {
         Ok(Fog {
             over: bank.rect.into(),
             sight: bank.sight.into(),
@@ -727,7 +737,7 @@ impl Fog {
             dry_shafts: bank.shafts.dry.into(),
             moist_shafts: bank.shafts.moist.into(),
             glow: bank.glow.map(|glow| glow.0),
-            when: read(&bank.when)?,
+            when: sky(content, &bank.when)?,
         })
     }
 }

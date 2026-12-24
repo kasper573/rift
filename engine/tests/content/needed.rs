@@ -4,7 +4,7 @@ use engine::core::content::{
     Content, FolderReader, LoadError, LoadPurpose, LoadReport, load, load_around, load_making,
     version,
 };
-use engine::core::script::ScriptDef;
+use engine::core::script::RoutineDef;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
@@ -97,15 +97,19 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
 
     let hunt = refused(
         game()
-            .npc("wolf", 5.0, json!([]))
+            .npc("wolf", 5.0, json!({}))
             .resource("coin", 20)
             .quest(
                 "hunt",
-                json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
-            { "type": "defeat", "npc": path("npc", "wolf"), "count": 2 },
-            { "type": "defeat", "count": 1 },
-            { "type": "drop", "item": path("item", "coin"), "chance": 10.0, "grows": 0.0 },
-        ] }),
+                json!({
+                    "name": "Hunt",
+                    "blurb": "Thin them out.",
+                    "goals": [
+                        { "defeat": { "npc": path("npc", "wolf"), "count": 2 } },
+                        { "defeat": { "count": 1 } },
+                    ],
+                    "drops": [{ "item": path("item", "coin"), "chance": 10.0, "grows": 0.0 }],
+                }),
             ),
     );
     let lines: Vec<(&str, &str, &str)> = hunt
@@ -116,8 +120,8 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
     assert_eq!(
         lines,
         [
-            ("hunt.quest.json", "/modules/1/npc", "needed"),
-            ("hunt.quest.json", "/modules/2/from", "needed"),
+            ("hunt.quest.json", "/goals/1/defeat/npc", "needed"),
+            ("hunt.quest.json", "/drops/0/from", "needed"),
         ],
         "a line of a list lacks a value as a thing does: {hunt}"
     );
@@ -127,11 +131,9 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
 /// without the thing, and what names the thing without the line that does.
 #[test]
 fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
-    let broken = json!({ "runs_on": "npc", "nodes": { "on": { "type": "no_such_node" } } });
-    let runs = json!([{ "type": "script", "script": path("script", "broken") }]);
-    let guarded = game()
-        .row("script", "broken", broken)
-        .npc("guard", 10.0, runs);
+    let broken = json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] });
+    let runs = json!({ "routines": [{ "routine": path("routine", "broken") }] });
+    let guarded = game().routine("broken", broken).npc("guard", 10.0, runs);
     let refused = load_making(
         guarded.registry(),
         Arc::new(guarded.folder()),
@@ -152,12 +154,15 @@ fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
         |_| None,
     )
     .unwrap_or_else(|report| panic!("{report}"));
-    let script = around.by_path::<ScriptDef>(&path("script", "broken"));
-    assert!(script.is_none(), "the script something is wrong with");
+    let routine = around.by_path::<RoutineDef>(&path("routine", "broken"));
+    assert!(routine.is_none(), "the routine something is wrong with");
     let guard = around
         .by_path::<NpcDef>(&path("npc", "guard"))
         .expect("who runs it");
-    assert!(guard.get(&around).modules.is_empty(), "less the line");
+    assert!(
+        guard.get(&around).behaviour().routines.is_empty(),
+        "less the line"
+    );
 
     let sign = json!({ "prop": path("prop", "gone"), "reach": 3.0 });
     let signed = game().edit_settings(|settings| settings["absence_sign"] = sign);
@@ -188,10 +193,12 @@ fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
         .whole()
         .quest(
             "errand",
-            json!({ "title": "Errand", "blurb": "Run it.", "modules": [
-                { "type": "task", "task": "run", "label": "Run it" },
-                { "type": "hand_over", "text": "Done." },
-            ] }),
+            json!({
+                "name": "Errand",
+                "blurb": "Run it.",
+                "goals": [{ "task": { "task": "run", "label": "Run it" } }],
+                "hand_over": "Done.",
+            }),
         );
     let rules = |told: &[LoadError]| -> Vec<&'static str> {
         told.iter().map(|error| error.problem.rule).collect()
@@ -207,56 +214,43 @@ fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
     let held = held.err().expect("nothing plays it");
     assert_eq!(rules(&held.errors), unreached, "{held}");
 
-    let made = |game: &Game| {
-        load_making(
-            game.registry(),
-            Arc::new(game.folder()),
-            version::build(),
-            "the game did not load",
-            LoadPurpose::Check,
-            None,
-            |_| None,
-        )
-        .unwrap_or_else(|report| panic!("{report}"))
-    };
-    let read = made(&game);
+    let read = made(&game, None);
     assert_eq!(rules(read.gaps()), unreached);
     assert!(!read.stands_in(), "it is read as its files state it");
 
-    let lacking = game.npc("orc", 10.0, json!([])).edit("npc", "orc", |orc| {
+    let lacking = game.npc("orc", 10.0, json!({})).edit("npc", "orc", |orc| {
         orc.as_object_mut().expect("fields").remove("look");
     });
-    let read = made(&lacking);
+    let read = made(&lacking, None);
     assert_eq!(rules(read.gaps()), ["needed"]);
     assert!(read.stands_in(), "something stands in for the orc");
 }
 
 /// Neither a server nor anything else that plays a game starts on one that lacks a value, whatever
 /// it is started for, and it is told of the value alone, not of the area the thing stands in, of
-/// what the area's script hears there nor of the settings that start there.
+/// what the area does as its rounds are cleared nor of the settings that start there.
 #[test]
 fn a_game_that_lacks_a_value_is_not_played() {
     for purpose in [LoadPurpose::Play, LoadPurpose::Check] {
+        let round = json!({
+            "who": [{ "what": path("npc", "hermit") }],
+            "count": 1,
+            "when_cleared": [{ "wake": { "life": "waves" } }],
+        });
         let stands = json!([
             { "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } },
-            { "type": "life", "name": "waves", "waves": { "rounds": [{ "who": [{ "what": path("npc", "hermit") }], "count": 1 }] } },
-            { "type": "script", "script": "ends.script.json" },
+            { "type": "life", "name": "waves", "waves": { "rounds": [round] } },
         ]);
-        let ends = json!({
-            "over": { "type": "on", "event": "rounds_over", "life": "waves", "next": "again" },
-            "again": { "type": "wake_life", "life": "waves" },
-        });
         let game = Game::new()
             .area("start", &Map::of(&["........"; 8]), stands)
-            .script("ends", "area", ends)
             .hero("start", 1.0, 1.0)
             .engine_rows()
             .whole()
-            .npc("orc", 10.0, json!([]))
+            .npc("orc", 10.0, json!({}))
             .npc(
                 "hermit",
                 10.0,
-                json!([{ "type": "absence", "spans": [{ "time": "Night" }] }]),
+                json!({ "away": [{ "time": "Night" }] }),
             )
             .asset("icons/time.png", png(1, 1))
             .edit_settings(|settings| {
@@ -308,29 +302,30 @@ fn made(game: &Game, earlier: Option<Content>) -> Content {
 #[test]
 fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_made() {
     let hunted = |bear: Option<Value>| {
-        let asks = json!({
-            "met": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "ask" },
-            "ask": { "type": "accept_quest", "quest": path("quest", "hunt") },
-        });
-        let runs = json!([{ "type": "script", "script": path("script", "asks") }]);
-        let mut second = json!({ "type": "defeat", "count": 1 });
+        let asks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            { "offer_quest": { "quest": path("quest", "hunt"), "asks": false } },
+        ] } }] });
+        let mut second = json!({ "count": 1 });
         let game = match bear {
             Some(bear) => {
                 second["npc"] = bear;
-                game().npc("bear", 5.0, json!([]))
+                game().npc("bear", 5.0, json!({}))
             }
             None => game(),
         };
-        game.npc("wolf", 5.0, json!([]))
-            .script("asks", "npc", asks)
-            .npc("warden", 5.0, runs)
+        game.npc("wolf", 5.0, json!({}))
+            .npc("warden", 5.0, asks)
             .quest(
                 "hunt",
-                json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
-                    { "type": "defeat", "npc": path("npc", "wolf"), "count": 2 },
-                    second,
-                    { "type": "hand_over", "text": "Done." },
-                ] }),
+                json!({
+                    "name": "Hunt",
+                    "blurb": "Thin them out.",
+                    "goals": [
+                        { "defeat": { "npc": path("npc", "wolf"), "count": 2 } },
+                        { "defeat": second },
+                    ],
+                    "hand_over": "Done.",
+                }),
             )
     };
     let whole = made(&hunted(Some(json!(path("npc", "bear")))), None);
@@ -344,17 +339,125 @@ fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_m
             .iter()
             .map(|gap| (gap.file.as_str(), gap.at.pointer()))
             .collect();
-        assert_eq!(lacking, [("hunt.quest.json", "/modules/1/npc")], "{case}");
+        assert_eq!(
+            lacking,
+            [("hunt.quest.json", "/goals/1/defeat/npc")],
+            "{case}"
+        );
         let hunt = made
             .by_path::<QuestDef>(&path("quest", "hunt"))
             .expect("the quest is read");
-        assert_eq!(hunt.get(&made).modules.len(), 2, "{case}: less the line");
-        let asks = made.by_path::<ScriptDef>(&path("script", "asks"));
-        assert!(asks.is_some(), "{case}: the script that names the quest");
+        assert_eq!(hunt.get(&made).goals.len(), 1, "{case}: less the line");
         let warden = made
             .by_path::<NpcDef>(&path("npc", "warden"))
             .expect("the warden");
-        assert_eq!(warden.get(&made).modules.len(), 1, "{case}: who runs it");
+        let offers = warden.get(&made).behaviour().does.len();
+        assert_eq!(offers, 1, "{case}: who offers it");
+    }
+}
+
+/// A step half written is a gap of its file as a goal half written is: the game is made without
+/// the least that holds it, the file names what it still needs, and nobody plays the game until
+/// it is written.
+#[test]
+fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
+    let talks = |steps: Value| json!({ "when_talked_to": { "reach": 2.0, "do": steps } });
+    let whole = json!({ "wait": { "seconds": 1 } });
+    let step = |lacking: Value| json!({ "does": [talks(json!([whole, lacking]))] });
+    let at = |rest: &str| format!("/does/0/when_talked_to/do/1{rest}");
+    let cases = [
+        (
+            "a step without a value its kind can't be without",
+            step(json!({ "heal": {} })),
+            at("/heal/amount"),
+            1,
+        ),
+        (
+            "an if without what it asks",
+            step(json!({ "if": { "then": [{ "wait": { "seconds": 1 } }] } })),
+            at("/if/holds"),
+            1,
+        ),
+        (
+            "a line without its words",
+            step(json!({ "say": { "text": "" } })),
+            at("/say"),
+            1,
+        ),
+        (
+            "an answer without its words",
+            json!({ "does": [talks(json!([
+                { "say": { "text": "Well?" } },
+                { "choose": [{ "label": "" }] },
+            ]))] }),
+            at("/choose"),
+            1,
+        ),
+        (
+            "a repeat without a step",
+            step(json!({ "repeat": { "do": [] } })),
+            at("/repeat"),
+            1,
+        ),
+        (
+            "damage without its type",
+            step(json!({ "damage": { "amount": 1.0 } })),
+            at("/damage"),
+            1,
+        ),
+        (
+            "a heading without what it can't be without",
+            json!({ "does": [
+                talks(json!([whole])),
+                { "when_told": { "within": 4.0, "do": [whole] } },
+            ] }),
+            "/does/1/when_told/words".to_owned(),
+            1,
+        ),
+        (
+            "a heading without what its kind of thing needs of it",
+            json!({ "does": [
+                talks(json!([whole])),
+                { "when_entered": { "do": [whole] } },
+            ] }),
+            "/does/1/when_entered".to_owned(),
+            1,
+        ),
+    ];
+    for (case, does, pointer, left) in cases {
+        let game = game().npc("warden", 5.0, does);
+        let made = load_making(
+            game.registry(),
+            Arc::new(game.folder()),
+            version::build(),
+            "the game did not load",
+            LoadPurpose::Check,
+            None,
+            |_| None,
+        )
+        .unwrap_or_else(|report| panic!("{case}: {report}"));
+        let gaps: Vec<(&str, &str, &str)> = made
+            .gaps()
+            .iter()
+            .map(|gap| (gap.file.as_str(), gap.at.pointer(), gap.problem.rule))
+            .collect();
+        assert_eq!(
+            gaps,
+            [("warden.npc.json", pointer.as_str(), "needed")],
+            "{case}"
+        );
+        let warden = made
+            .by_path::<NpcDef>(&path("npc", "warden"))
+            .unwrap_or_else(|| panic!("{case}: the warden is read"));
+        let does = warden.get(&made).behaviour().does;
+        let steps: usize = does.iter().map(|heading| heading.steps().len()).sum();
+        assert_eq!((does.len(), steps), (1, left), "{case}: less what lacks");
+
+        let refused = refused(game);
+        let rules: Vec<&str> = (refused.errors.iter())
+            .map(|error| error.problem.rule)
+            .collect();
+        assert_eq!(rules, ["needed"], "{case}: nobody plays it");
     }
 }
 
@@ -415,11 +518,11 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
     let file = "starter/default.npc.json";
     let set = |field: &'static str, value: Value| {
         game()
-            .npc("orc", 10.0, json!([]))
+            .npc("orc", 10.0, json!({}))
             .edit_default("npc", move |npc| npc[field] = value)
     };
     let without = game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .edit_default("npc", |npc| {
             let npc = npc.as_object_mut().expect("fields");
             npc.remove("leash");
@@ -502,11 +605,11 @@ fn a_wrong_value_no_thing_takes_from_a_default_file_is_refused_there() {
 #[test]
 fn a_default_file_takes_what_it_lacks_from_another_and_keeps_what_it_says() {
     let game = game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .default_file("npc", json!({ "leash": 3.0, "stats": { "health": 5.0 } }));
     let reader = FolderReader::new(game.registry(), Arc::new(game.folder()));
     let other = json!({
-        "leash": 9.0, "attitude": "hostile", "stats": { "health": 1.0, "damage": 2.0 },
+        "leash": 9.0, "xp": 4, "stats": { "health": 1.0, "damage": 2.0 },
     });
     let completed = reader
         .completed_default("npc", other.to_string().as_bytes())
@@ -514,7 +617,7 @@ fn a_default_file_takes_what_it_lacks_from_another_and_keeps_what_it_says() {
     assert_eq!(
         serde_json::from_slice::<Value>(&completed).expect("json"),
         json!({
-            "leash": 3.0, "stats": { "health": 5.0, "damage": 2.0 }, "attitude": "hostile",
+            "leash": 3.0, "stats": { "health": 5.0, "damage": 2.0 }, "xp": 4,
         })
     );
 }
@@ -523,7 +626,7 @@ fn a_default_file_takes_what_it_lacks_from_another_and_keeps_what_it_says() {
 fn an_npc_speaks_once_it_has_letters_and_needs_a_clip_for_each() {
     let wolf = |change: fn(&mut Value)| {
         game()
-            .npc("wolf", 5.0, json!([]))
+            .npc("wolf", 5.0, json!({}))
             .letters("low")
             .edit("npc", "wolf", change)
     };

@@ -11,14 +11,28 @@ use engine::systems::npc::CameNear;
 use engine::systems::npc::body::{self, Act, Priority};
 use engine::systems::stat::{self, StatKind};
 use serde_json::{Value, json};
-use testkit::{Sim, dialogue, path};
+use testkit::{Sim, path};
 
-use crate::game::{field, gulls, health, module, sails, scripted_npc, spawn};
+use crate::behaving::doer;
+use crate::game::{field, gulls, health, sails, spawn};
 
 #[test]
 fn a_wait_pauses_the_flow_and_an_effect_takes_the_output_it_earns() {
     let (mut sim, player) = field();
-    let (_, owner) = scripted_npc(&mut sim, player, &[&module("flow_pay_later")]);
+    let pay = [
+        vec![json!({ "take": {
+            "items": [{ "item": path("item", "gold"), "count": 5 }],
+            "else": said("No coin?"),
+        } })],
+        said("Thanks."),
+    ]
+    .concat();
+    let pay_later = talked_to(json!([
+        { "wait": { "seconds": 1 } },
+        { "say": { "text": "Pay up.", "by": "narrator" } },
+        { "choose": [{ "label": "Pay.", "do": pay }] },
+    ]));
+    let (_, owner) = doer(&mut sim, player, pay_later);
 
     raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
     assert!(!sim.run_until(0.5, |world| world.get::<Conversation>(player).is_some()));
@@ -43,8 +57,14 @@ fn a_wait_pauses_the_flow_and_an_effect_takes_the_output_it_earns() {
 #[test]
 fn flows_run_in_the_order_their_events_were_raised() {
     let (mut sim, player) = field();
+    let notices = json!({ "does": [
+        { "when_talked_to": { "reach": 2.0, "do": [{ "notify": { "notice": gulls() } }] } },
+        { "when_near": { "within": 3.0, "who": "characters", "do": [
+            { "notify": { "notice": sails() } },
+        ] } },
+    ] });
     let (gulls, sails) = (sim.spoken(gulls()), sim.spoken(sails()));
-    let (_, owner) = scripted_npc(&mut sim, player, &[&module("flow_notices")]);
+    let (_, owner) = doer(&mut sim, player, notices);
     sim.forget_notified();
 
     raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
@@ -63,7 +83,12 @@ fn flows_run_in_the_order_their_events_were_raised() {
 #[test]
 fn a_lower_priority_act_waits_while_an_equal_one_interrupts() {
     let (mut sim, player) = field();
-    let (npc, owner) = scripted_npc(&mut sim, player, &[&module("flow_interruptible")]);
+    let interruptible = fights(json!([{ "if": {
+        "holds": { "type": "why", "is": "lost" },
+        "then": [remember("sided")],
+        "else": [remember("bribed")],
+    } }]));
+    let (npc, owner) = doer(&mut sim, player, interruptible);
     let full = health(&sim, player);
 
     raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
@@ -86,7 +111,13 @@ fn a_lower_priority_act_waits_while_an_equal_one_interrupts() {
     assert_eq!(body::target(&sim.world, npc), Some(player));
     assert!(!sim.remembers(player, "bribed"));
 
-    body::order(&mut sim.world, npc, Act::Stop, Priority(5), None);
+    body::order(
+        &mut sim.world,
+        npc,
+        Act::Wander { leash: None },
+        Priority(5),
+        None,
+    );
     sim.tick();
     assert!(sim.remembers(player, "bribed"));
     assert_eq!(body::target(&sim.world, npc), None);
@@ -96,7 +127,11 @@ fn a_lower_priority_act_waits_while_an_equal_one_interrupts() {
 #[test]
 fn an_attack_loses_a_target_that_leaves_its_range() {
     let (mut sim, player) = field();
-    let (npc, owner) = scripted_npc(&mut sim, player, &[&module("flow_leash")]);
+    let leashed = fights(json!([{ "if": {
+        "holds": { "type": "why", "is": "lost" },
+        "then": [remember("sided")],
+    } }]));
+    let (npc, owner) = doer(&mut sim, player, leashed);
 
     raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
     assert!(sim.run_until(5.0, |world| body::target(world, npc) == Some(player)));
@@ -108,9 +143,19 @@ fn an_attack_loses_a_target_that_leaves_its_range() {
 }
 
 #[test]
-fn a_capability_aimed_at_nobody_takes_refused_or_tells_the_subject_why() {
+fn a_step_aimed_at_nobody_takes_its_else_or_tells_them_why() {
     let (mut sim, player) = field();
-    let (_, owner) = scripted_npc(&mut sim, player, &[&module("flow_nobody")]);
+    let nobody = json!({ "type": "my_target" });
+    let aimed_at_nobody = talked_to(json!([
+        { "give": { "item": path("item", "gold"), "who": nobody, "else": [
+            remember("bribed"),
+            { "heal": { "amount": "full", "who": nobody } },
+            { "despawn": { "who": nobody } },
+            remember("looted"),
+        ] } },
+        remember("sided"),
+    ]));
+    let (_, owner) = doer(&mut sim, player, aimed_at_nobody);
     stat::apply_damage(&mut sim.world, player, 1.0);
 
     raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
@@ -128,7 +173,10 @@ fn a_capability_aimed_at_nobody_takes_refused_or_tells_the_subject_why() {
 #[test]
 fn an_npc_can_be_the_subject_of_a_flow() {
     let (mut sim, player) = field();
-    let (_, healer) = scripted_npc(&mut sim, player, &[&module("flow_healer")]);
+    let heals = json!({ "does": [{ "when_near": { "within": 3.0, "who": "npcs", "do": [
+        { "heal": { "amount": "full" } },
+    ] } }] });
+    let (_, healer) = doer(&mut sim, player, heals);
     let patient = spawn(&mut sim, "fighter", player, Offset::new(0.0, 2.0), u32::MAX);
     sim.tick();
     let full = health(&sim, patient);
@@ -144,24 +192,45 @@ fn an_npc_can_be_the_subject_of_a_flow() {
 #[test]
 fn a_choice_label_fills_its_values_like_a_line_does() {
     let (mut sim, player) = field();
-    let (_, healer) = scripted_npc(&mut sim, player, &[&module("flow_label")]);
+    let priced = talked_to(json!([
+        { "keep": { "name": "coin", "value": "Gold" } },
+        { "say": { "text": "Pay {coin} or go.", "by": "narrator" } },
+        { "choose": [{ "label": "Pay {coin}" }] },
+    ]));
+    let (_, owner) = doer(&mut sim, player, priced);
 
-    raise(&mut sim, healer, EventKind::of::<Interacted>(), player);
+    raise(&mut sim, owner, EventKind::of::<Interacted>(), player);
     sim.tick();
 
     let conversation = sim.conversation(1).expect("in conversation");
+    assert_eq!(sim.lines(&conversation), vec!["Pay Gold or go.".to_owned()]);
     assert_eq!(sim.labels(&conversation), vec!["Pay Gold".to_owned()]);
 }
 
-fn interacted(next: &str) -> Value {
-    json!({ "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": next })
+/// What a creature does with `steps` when it is talked to.
+fn talked_to(steps: Value) -> Value {
+    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
 }
 
-fn remember(key: &str, next: Option<&str>) -> Value {
-    match next {
-        Some(next) => json!({ "type": "remember", "memory": path("memories", key), "next": next }),
-        None => json!({ "type": "remember", "memory": path("memories", key) }),
-    }
+/// A creature that, talked to, turns on whoever did and fights them, and does `otherwise` once
+/// they get away.
+fn fights(otherwise: Value) -> Value {
+    talked_to(json!([
+        { "set_attitude": { "attitude": "hostile" } },
+        { "attack": { "target": { "type": "them" }, "within": 10.0, "priority": 5, "else": otherwise } },
+    ]))
+}
+
+/// The narrator says `text` and waits to be left.
+fn said(text: &str) -> Vec<Value> {
+    vec![
+        json!({ "say": { "text": text, "by": "narrator" } }),
+        json!({ "choose": [{ "label": "Bye." }] }),
+    ]
+}
+
+fn remember(key: &str) -> Value {
+    json!({ "remember": { "memory": path("memories", key) } })
 }
 
 fn raise(sim: &mut Sim, owner: Owner, kind: EventKind, subject: Entity) {
@@ -176,109 +245,4 @@ fn told<'a>(sim: &mut Sim, lines: &[&'a Notification]) -> Vec<&'a Notification> 
         .into_iter()
         .filter_map(|told| lines.iter().copied().find(|line| line.text == told.text))
         .collect()
-}
-
-pub fn scripts() -> Vec<(&'static str, Value)> {
-    let npc = |nodes: Value| json!({ "runs_on": "npc", "nodes": nodes });
-    vec![
-        (
-            "flow_pay_later",
-            npc(json!({
-                "interacted": interacted("wait"),
-                "wait": { "type": "wait", "seconds": 1, "at_most": 5.0, "next": "hello" },
-                "hello": dialogue("Pay up.", json!([{ "label": "Pay.", "to": "pay" }])),
-                "pay": {
-                    "type": "items",
-                    "take": [{ "item": "gold.item.json", "count": 5 }],
-                    "done": "paid",
-                    "refused": "broke"
-                },
-                "paid": dialogue("Thanks.", json!([{ "label": "Bye." }])),
-                "broke": dialogue("No coin?", json!([{ "label": "Bye." }])),
-            })),
-        ),
-        (
-            "flow_notices",
-            npc(json!({
-                "interacted": interacted("first"),
-                "first": { "type": "notify", "notice": gulls() },
-                "came_near": {
-                    "type": "on", "event": "came_near", "within": 3.0, "by": "characters", "fliers": false, "next": "second"
-                },
-                "second": { "type": "notify", "notice": sails() },
-            })),
-        ),
-        (
-            "flow_interruptible",
-            npc(json!({
-                "interacted": interacted("hostile"),
-                "hostile": { "type": "set_attitude", "attitude": "hostile", "next": "attack" },
-                "attack": {
-                    "type": "attack",
-                    "target": { "type": "subject" },
-                    "within": 10.0,
-                    "priority": 5,
-                    "lost": "lost",
-                    "interrupted": "stopped"
-                },
-                "stopped": remember("bribed", None),
-                "lost": remember("sided", None),
-            })),
-        ),
-        (
-            "flow_leash",
-            npc(json!({
-                "interacted": interacted("hostile"),
-                "hostile": { "type": "set_attitude", "attitude": "hostile", "next": "attack" },
-                "attack": {
-                    "type": "attack",
-                    "target": { "type": "subject" },
-                    "within": 10.0,
-                    "priority": 5,
-                    "lost": "lost"
-                },
-                "lost": remember("sided", None),
-            })),
-        ),
-        (
-            "flow_nobody",
-            json!({
-                "runs_on": "npc",
-                "locals": { "nobody": "actor" },
-                "nodes": {
-                    "interacted": interacted("give"),
-                    "give": {
-                        "type": "items",
-                        "who": { "type": "local", "local": "nobody" },
-                        "give": [{ "item": "gold.item.json" }],
-                        "done": "gave",
-                        "refused": "refused"
-                    },
-                    "gave": remember("sided", None),
-                    "refused": remember("bribed", Some("heal")),
-                    "heal": { "type": "heal", "who": { "type": "local", "local": "nobody" }, "by": "full", "next": "despawn" },
-                    "despawn": { "type": "despawn", "who": { "type": "local", "local": "nobody" }, "done": "gone" },
-                    "gone": remember("looted", None),
-                },
-            }),
-        ),
-        (
-            "flow_healer",
-            npc(json!({
-                "came_near": { "type": "on", "event": "came_near", "within": 3.0, "by": "npcs", "fliers": false, "next": "heal" },
-                "heal": { "type": "heal", "by": "full" },
-            })),
-        ),
-        (
-            "flow_label",
-            npc(json!({
-                "talk": interacted("hello"),
-                "hello": {
-                    "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": { "text": "Pay {coin} or go.", "values": { "coin": "Gold" } } }],
-                    "choices": [{ "label": { "text": "Pay {coin}", "values": { "coin": "Gold" } } }]
-                },
-            })),
-        ),
-    ]
 }

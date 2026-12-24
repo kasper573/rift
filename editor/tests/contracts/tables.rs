@@ -122,7 +122,7 @@ fn a_look_copied_off_one_goes_into_every_marked_cell_and_on_all_of_a_page_of_sev
     let scratch = tempfile::tempdir().expect("scratch");
     let game = ["guard", "smith", "miller"]
         .into_iter()
-        .fold(worn(), |game, name| game.npc(name, 10.0, json!([])))
+        .fold(worn(), |game, name| game.npc(name, 10.0, json!({})))
         .edit("npc", "guard", |npc| {
             npc["look"] = json!({ "body": path("body", "human"), "wears": ["cap"] });
         });

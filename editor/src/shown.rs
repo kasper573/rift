@@ -58,6 +58,10 @@ pub struct ShownPass {
     pub paste_asked: Option<Vec<ShownPastedName>>,
     /// The groups of clothes a dragged piece can be let go on, by name.
     pub drop_groups: Vec<(String, Rect)>,
+    pub menu: Option<ShownMenu>,
+    pub formulas: Vec<ShownFormula>,
+    pub talk_lines: Vec<ShownTalkLine>,
+    pub player: Option<ShownPlayer>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
 }
@@ -237,6 +241,96 @@ pub struct ShownListRow {
     /// Whether it is the row at hand, which the keys act on.
     pub marked: bool,
     pub marks: RowMarks,
+    /// What it is as a step, for a row of an outline of steps.
+    pub step: Option<ShownStep>,
+}
+
+/// A row of an outline of steps, beyond what every row of a list tells.
+#[derive(Clone)]
+pub struct ShownStep {
+    /// How many lists it stands within.
+    pub depth: usize,
+    /// The word files write the step with: none for a row of a step's own list, such as an answer.
+    pub kind: Option<String>,
+    /// What stands at the right of the row.
+    pub beside: String,
+    /// What it can't do without and hasn't.
+    pub lacks: Option<String>,
+    pub refused: Option<String>,
+    /// Whether a play of the page is at it.
+    pub running: bool,
+}
+
+/// The open menu that adds a row to an outline of steps.
+#[derive(Clone)]
+pub struct ShownMenu {
+    /// The list it adds to.
+    pub list: String,
+    pub groups: Vec<ShownMenuGroup>,
+}
+
+#[derive(Clone)]
+pub struct ShownMenuGroup {
+    pub title: String,
+    pub rows: Vec<ShownMenuRow>,
+}
+
+#[derive(Clone)]
+pub struct ShownMenuRow {
+    pub title: String,
+    pub about: String,
+    pub rect: Rect,
+    /// Why it can't be added here.
+    pub grey: Option<String>,
+}
+
+/// A line a formula is typed on.
+#[derive(Clone)]
+pub struct ShownFormula {
+    pub pointer: String,
+    pub text: String,
+    pub rect: Rect,
+    /// What it offers to go on with, while it is typed in.
+    pub offers: Vec<String>,
+    /// What it comes to: at each rank on a skill's page, and elsewhere where it names nothing of
+    /// the game.
+    pub result: Option<String>,
+    /// The stretch that doesn't read, by its bytes, and why.
+    pub wrong: Option<(usize, usize, String)>,
+    pub typing: bool,
+}
+
+/// A line of a talk as its box shows it, tags and all.
+#[derive(Clone)]
+pub struct ShownTalkLine {
+    pub pointer: String,
+    pub text: String,
+}
+
+/// The play of what the thing on the page does.
+#[derive(Clone, Default)]
+pub struct ShownPlayer {
+    pub buttons: Vec<ShownPlayerButton>,
+    /// The row it is at.
+    pub at: Option<String>,
+    pub conversation: Option<ShownConversation>,
+}
+
+/// A button of the play, where it stands whether it shows or not.
+#[derive(Clone)]
+pub struct ShownPlayerButton {
+    pub label: &'static str,
+    pub rect: Rect,
+    pub shows: bool,
+}
+
+/// The conversation a play of the page is in.
+#[derive(Clone)]
+pub struct ShownConversation {
+    pub speaker: String,
+    pub line: String,
+    pub answers: Vec<String>,
+    pub has_keys: bool,
 }
 
 /// The page of several things: what stands at its head.
@@ -702,6 +796,25 @@ pub fn field(ctx: &Context, field: ShownField) {
 
 pub fn list(ctx: &Context, list: ShownList) {
     thing(ctx, |thing| thing.lists.push(list));
+}
+
+pub fn menu(ctx: &Context, menu: ShownMenu) {
+    with_pass(ctx, |pass| pass.menu = Some(menu));
+}
+
+pub fn formula(ctx: &Context, formula: ShownFormula) {
+    with_pass(ctx, |pass| pass.formulas.push(formula));
+}
+
+pub fn talk_line(ctx: &Context, line: ShownTalkLine) {
+    with_pass(ctx, |pass| pass.talk_lines.push(line));
+}
+
+/// Tells the pass of the play of the page it draws, where a probe asked for it.
+pub fn player(ctx: &Context, change: impl FnOnce(&mut ShownPlayer)) {
+    if probed(ctx) {
+        with_pass(ctx, |pass| change(pass.player.get_or_insert_default()));
+    }
 }
 
 pub fn line(ctx: &Context, line: ShownLine) {

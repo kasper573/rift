@@ -1,4 +1,5 @@
 pub mod counter;
+pub mod steps;
 
 use crate::core::script::EventDef;
 use crate::core::script::Reach;
@@ -22,12 +23,14 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, serial,
 };
 use crate::core::script::DialogueCamera;
+use crate::core::script::Formula;
+use crate::core::script::steps::behaving;
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectDef, EffectStep, ScriptFault, Value,
 };
 use crate::core::script::{
-    EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow,
-    condition, listed_scripts,
+    BehavingRow, Behaviour, EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind,
+    condition,
 };
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
@@ -35,7 +38,6 @@ use crate::core::units::Seconds;
 use crate::systems::aim as effects;
 use crate::systems::area::TimeOfDayName;
 use crate::systems::attention::{AttentionId, MarkPicture, Marks};
-use crate::systems::dialogue::ScriptLine;
 use crate::systems::item::{
     self, Bound, ExchangeRefusal, Inventory, ItemCategory, ItemId, ItemStack, SlotStack,
 };
@@ -55,6 +57,7 @@ pub fn register(app: &mut App) {
         .add_client_message::<ShopRequest>();
 }
 
+behaving! {
 /// What a trader sells and buys.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,12 +77,7 @@ pub struct ShopDef {
     pub buys_back: u32,
     /// The marker shown over whoever or whatever runs the shop.
     pub mark: MarkPicture,
-    /// Lines said as players trade.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reactions: Option<ShopReactions>,
-    /// Scripts that run on the shop.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 impl NamedContent for ShopDef {
@@ -144,11 +142,11 @@ fn check_counts(check: &mut RowCheck, at: &str, stacks: &[ItemStack]) {
     }
 }
 
-impl ScriptedRow for ShopDef {
+impl BehavingRow for ShopDef {
     const OWNER: RunnerKind = SHOP_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        listed_scripts(&self.scripts)
+    fn behaviour(&self) -> Behaviour {
+        ShopDef::behaviour(self)
     }
 }
 
@@ -231,12 +229,13 @@ pub struct ShopWare {
     #[schemars(title = "Back after")]
     #[schemars(transform = SchemaMark::Above.with(0))]
     pub restock: Option<Seconds>,
-    /// Who may buy it.
+    /// Who may buy it: *me* is the buyer.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Only for")]
-    pub requires: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub requires: Option<Formula>,
 }
 
 impl ShopWare {
@@ -262,12 +261,13 @@ pub struct ShopBuys {
     pub sort: Option<BoughtSort>,
     /// What the shop pays for each one.
     pub pays: Vec<ItemStack>,
-    /// Who may sell it.
+    /// Who may sell it: *me* is the seller.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Only for")]
-    pub requires: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub requires: Option<Formula>,
 }
 
 /// A sort of items a shop buys any of, as players see items sorted.
@@ -299,17 +299,6 @@ impl BoughtSort {
             BoughtSort::Material => ItemCategory::Material,
         }
     }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct ShopReactions {
-    /// Said when a player buys something, the lines taken in turn.
-    pub bought: Vec<ScriptLine>,
-    /// Said when a player sells something, the lines taken in turn.
-    pub sold: Vec<ScriptLine>,
-    /// Said when a player cannot pay, the lines taken in turn.
-    pub cant_afford: Vec<ScriptLine>,
 }
 
 /// Opens the shop until it closes.
@@ -522,7 +511,6 @@ pub enum ShopRequest {
 pub struct ShopVisit {
     shop: ShopId,
     flow: FlowKey,
-    reactions: u32,
     answered: AnswerCount,
 }
 
@@ -547,7 +535,6 @@ fn open(
     world.entity_mut(player).insert(ShopVisit {
         shop,
         flow,
-        reactions: 0,
         answered: AnswerCount::default(),
     });
     refresh_view(world, player);
@@ -620,7 +607,7 @@ pub fn check_all(loading: &mut Loading) {
             );
         for (at, requires) in conditions {
             if let Some(requires) = requires
-                && let Err(fault) = condition::check(&content, requires)
+                && let Err(fault) = condition::check_stated(&content, requires)
             {
                 let problem = ContentProblem::new(fault.rule, "the condition", fault.expected);
                 loading.row_error(id, &at, problem);
@@ -634,23 +621,6 @@ pub fn check_all(loading: &mut Loading) {
                     "an item that can change hands: a bound or quest item is never bought",
                 );
                 loading.row_error(id, &format!("/buys/{index}/item"), problem);
-            }
-        }
-        if let Some(reactions) = &shop.reactions {
-            for (to, lines) in [
-                ("bought", &reactions.bought),
-                ("sold", &reactions.sold),
-                ("cant_afford", &reactions.cant_afford),
-            ] {
-                for (line, said) in lines.iter().enumerate() {
-                    if let Some(fault) = said.fault(&content) {
-                        loading.row_error(
-                            id,
-                            &format!("/reactions/{to}/{line}/by/gesture"),
-                            ContentProblem::new(fault.rule, "the line", fault.expected),
-                        );
-                    }
-                }
             }
         }
         for (index, ware) in shop.sells.iter().enumerate() {
@@ -762,6 +732,7 @@ fn announce(world: &mut World, player: Entity, shop: ShopId, kind: EventKind, st
                 .downcast_ref::<Bought>()
                 .map(|trade| trade.item)
                 .or_else(|| event.downcast_ref::<Sold>().map(|trade| trade.item))
+                .or_else(|| event.downcast_ref::<Turned>().map(|trade| trade.item))
                 .is_some_and(|item| item.is_none_or(|item| item == stack.item))
         },
     );
@@ -787,7 +758,8 @@ fn buy(world: &mut World, player: Entity, index: u32) {
     };
     if let Err(refusal) = bought {
         notification::error(world, player, refusal);
-        react(world, player, |reactions| &reactions.cant_afford);
+        let wanted = ItemStack::new(ware.item, ware.count);
+        announce(world, player, shop, EventKind::of::<Turned>(), wanted);
         return;
     }
     if let Some((count, restock)) = ware.limit() {
@@ -805,7 +777,6 @@ fn buy(world: &mut World, player: Entity, index: u32) {
         }
         entry.left = entry.left.saturating_sub(1);
     }
-    react(world, player, |reactions| &reactions.bought);
     announce(
         world,
         player,
@@ -859,7 +830,6 @@ fn sell(world: &mut World, player: Entity, stacks: &[SlotStack]) {
     for sale in &sales {
         ledger.record_sale(shop, sale.clone(), kept);
     }
-    react(world, player, |reactions| &reactions.sold);
     for sale in sales {
         let sold = ItemStack::new(sale.item, sale.count);
         announce(world, player, shop, EventKind::of::<Sold>(), sold);
@@ -924,7 +894,7 @@ fn ware_refusal(
 ) -> Option<WareRefusal> {
     let content = world.resource::<Content>();
     let ware = shop.get(content).sells.get(index as usize)?;
-    if let Some(unmet) = requirement::first_unmet(world, player, &ware.requires) {
+    if let Some(unmet) = requirement::first_unmet_stated(world, player, &ware.requires) {
         return Some(WareRefusal::Unavailable(unmet));
     }
     if stock(world, player, shop, index, now).is_some_and(|(left, _)| left == 0) {
@@ -981,10 +951,9 @@ fn refresh_view(world: &mut World, player: Entity) {
                 restocks_in: stock.and_then(|(_, restocks_in)| restocks_in),
                 refusal: ware_refusal(world, player, shop, index, now),
                 held: held(&inventory, &ware.price),
-                times: ware
-                    .requires
-                    .as_ref()
-                    .map_or_else(Vec::new, crate::systems::area::sky::times),
+                times: ware.requires.as_ref().map_or_else(Vec::new, |requires| {
+                    crate::systems::area::sky::times(&condition::lowered(&content, requires))
+                }),
             }
         })
         .collect();
@@ -1049,31 +1018,12 @@ fn declined(world: &World, player: Entity, shop: ShopId) -> Vec<u32> {
     (0..)
         .zip(&shop.get(content).buys)
         .filter(|(_, rule)| {
-            rule.requires
-                .as_ref()
-                .is_some_and(|requires| !condition::holds(world, player, requires))
+            rule.requires.as_ref().is_some_and(|requires| {
+                !condition::holds(world, player, &condition::lowered(content, requires))
+            })
         })
         .map(|(index, _)| index)
         .collect()
-}
-
-fn react(world: &mut World, player: Entity, pick: fn(&ShopReactions) -> &[ScriptLine]) {
-    let content = world.resource::<Content>().clone();
-    let Some((shop, nth)) = world.get_mut::<ShopVisit>(player).map(|mut visit| {
-        visit.reactions += 1;
-        (visit.shop, visit.reactions)
-    }) else {
-        return;
-    };
-    let (Some(lines), Some(keeper)) = (
-        shop.get(&content).reactions.as_ref().map(pick),
-        dialogue::counterpart_of(world, player),
-    ) else {
-        return;
-    };
-    if let Some(line) = lines.get(nth as usize % lines.len().max(1)) {
-        dialogue::remark(world, player, keeper, line);
-    }
 }
 
 messages! {
@@ -1161,6 +1111,14 @@ pub struct Sold {
     pub item: Option<ItemId>,
 }
 
+/// A player was turned away from a ware, optionally only the item `item`: they could not pay for
+/// it, or may not have it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+pub struct Turned {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
+}
+
 macro_rules! trade_events {
     ($($event:ident),*) => {$(
         impl EventDef for $event {
@@ -1175,9 +1133,9 @@ macro_rules! trade_events {
     )*};
 }
 
-trade_events!(Bought, Sold);
+trade_events!(Bought, Sold, Turned);
 
-/// The rule a shop breaks that no script opens.
+/// The rule a shop breaks that nothing opens.
 pub const NEVER_OPENED: &str = "never opened";
 
 /// What a whole game must do with its shops: open every one. Each is still to be made in a game
@@ -1201,7 +1159,7 @@ pub fn check_reached(loading: &mut Loading) {
                 ContentProblem::new(
                     NEVER_OPENED,
                     format!("shop/{}", id.path(&content)),
-                    "a script that may reach open_shop for it",
+                    "an open_shop step for it that may be reached",
                 )
                 .gap(),
             );
@@ -1210,16 +1168,18 @@ pub fn check_reached(loading: &mut Loading) {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary
         .runner(
             SHOP_RUNNER,
             RunnerSpec::named_row::<ShopDef>()
-                .stateless()
-                .starting_with_world(),
+                .starting_with_world()
+                .remarking(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<ShopDef>(loading, content))
+        .binder(|loading, content, bind| bind.behave_table::<ShopDef>(loading, content))
         .event::<Bought>("bought")
         .event::<Sold>("sold")
+        .event::<Turned>("turned_away")
         .effect::<OpenShop>("open_shop");
 }
 

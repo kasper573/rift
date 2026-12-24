@@ -74,58 +74,44 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
             everywhere("townsfolk", TOWNSFOLK),
         ]),
     )
-        .hero(CROWD_AREA, middle, middle)
-        .sword()
-        .npc(
-            "raider",
-            60.0,
-            json!([
-                { "type": "script", "script": path("script", "raider_hunt") },
-            ]),
-        )
-        .edit("npc", "raider", |raider| {
-            raider["basic_attack"] = json!(path("skill", "strike"))
-        })
-        .row("script", "raider_hunt", hunting(10.0))
-        .edit("script", "raider_hunt", |hunt| {
-            hunt["nodes"]["spawned"]["next"] = json!("drill");
-            hunt["nodes"]["drill"] = json!({
-                "type": "apply_status",
-                "who": { "type": "owner" },
-                "effect": path("status_effect", DRILLED),
-                "next": "hostile",
-            });
-        })
-        .npc(
-            "townsfolk",
-            30.0,
-            json!([
-                { "type": "script", "script": path("script", "townsfolk_roam") },
-                { "type": "script", "script": path("script", "townsfolk_talk") },
-            ]),
-        )
-        .script(
-            "townsfolk_talk",
-            "npc",
-            json!({
-                "talked": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "greet" },
-                "greet": dialogue(
-                    "Fine weather for it.",
-                    json!([{ "label": "What news?", "to": "news" }, { "label": "Goodbye." }]),
-                ),
-                "news": said("Raiders on the north road again.", "parting"),
-                "parting": dialogue("Mind how you go.", json!([{ "label": "Goodbye." }])),
-            }),
-        )
-        .script(
-            "townsfolk_roam",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 1, "at_most": 3.0, "next": "roam" },
-            }),
+    .hero(CROWD_AREA, middle, middle)
+    .sword()
+    .npc("raider", 60.0, hunting(10.0))
+    .edit("npc", "raider", |raider| {
+        raider["skills"] = json!([{ "skill": path("skill", "strike") }]);
+        let begins = raider["does"][0]["when_started"]["do"]
+            .as_array_mut()
+            .expect("the steps a hunter begins with");
+        begins.insert(
+            0,
+            json!({ "apply": {
+                    "status": path("status_effect", DRILLED),
+                    "for": "until_removed",
+                    "who": { "type": "me" },
+                } }),
         );
+    })
+    .npc(
+        "townsfolk",
+        30.0,
+        json!({ "does": [
+                { "when_started": { "do": [{ "repeat": { "do": [
+                    { "wander": { "priority": 1 } },
+                    { "wait": { "seconds": 1 } },
+                ] } }] } },
+                { "when_talked_to": { "reach": 2.0, "do": dialogue(
+                    "Fine weather for it.",
+                    json!([
+                        { "label": "What news?", "do": [
+                            said("Raiders on the north road again."),
+                            said("Mind how you go."),
+                            { "choose": [{ "label": "Goodbye." }] },
+                        ] },
+                        { "label": "Goodbye." },
+                    ]),
+                ) } },
+            ] }),
+    );
     game = game
         .edit("item", "sword", |sword| {
             sword["skills"] =
@@ -137,22 +123,16 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "name": "Drilled",
                 "icon": "icons/drill.png",
                 "kind": "buff",
-                "scripts": [{ "script": path("script", "drilled_held") }],
-            }),
-        )
-        .script(
-            "drilled_held",
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hardy" },
-                "hardy": { "type": "boost", "stat": "max_health", "by": 5.0, "next": "tough" },
-                "tough": { "type": "resist", "by": 0.1, "next": "sure" },
-                "sure": { "type": "ward", "category": "debuff", "next": "idle_hands" },
-                "idle_hands": { "type": "ban", "acts": ["gather"], "next": "planted" },
-                "planted": { "type": "exempt", "from": ["displacement"], "next": "veiled" },
-                "veiled": { "type": "conceal", "next": "keen" },
-                "keen": { "type": "perceive", "next": "fierce" },
-                "fierce": { "type": "empower", "by": 0.1 },
+                "while_active": [
+                    { "boost": { "stat": "max_health", "by": 5.0 } },
+                    { "resist": { "by": 0.1 } },
+                    { "ward": { "statuses": { "harmful": true } } },
+                    { "ban": { "acts": ["gather"] } },
+                    { "exempt": { "from": ["displacement"] } },
+                    { "conceal": {} },
+                    { "perceive": {} },
+                    { "empower": { "by": 0.1 } },
+                ],
             }),
         )
         .row(
@@ -164,15 +144,9 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 20.0,
-                "scripts": [{ "script": path("script", "drill_used") }],
-            }),
-        )
-        .script(
-            "drill_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drill" },
-                "drill": { "type": "apply_status", "effect": path("status_effect", DRILLED), "seconds": 60.0 },
+                "does": [{ "when_used": { "do": [
+                    { "apply": { "status": path("status_effect", DRILLED), "for": 60.0 } },
+                ] } }],
             }),
         )
         .row(
@@ -185,15 +159,9 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "range": 6.0,
                 "points": [1],
                 "cooldown": 4.0,
-                "scripts": [{ "script": path("script", "lunge_used") }],
-            }),
-        )
-        .script(
-            "lunge_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "go" },
-                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "travel": { "type": "ground", "speed": 12.0 } } },
+                "does": [{ "when_used": { "do": [
+                    { "move": { "to": { "type": "aim" }, "by": { "ground": { "speed": 12.0 } } } },
+                ] } }],
             }),
         )
         .item(
@@ -202,15 +170,7 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "name": "Potion",
                 "category": "material",
                 "stack": 50,
-                "scripts": [{ "script": path("script", "potion_used") }],
-            }),
-        )
-        .script(
-            "potion_used",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "heal" },
-                "heal": { "type": "heal", "by": 25.0 },
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 25.0 } }] } }],
             }),
         )
         .item(

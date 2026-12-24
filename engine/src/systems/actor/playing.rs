@@ -170,6 +170,9 @@ impl EffectDef for Animate {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, INTERRUPTED => interrupted);
+    fn fails(&self) -> &'static [&'static str] {
+        &[INTERRUPTED]
+    }
     fn pauses(&self) -> bool {
         self.wait.is_some()
     }

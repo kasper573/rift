@@ -8,6 +8,7 @@ use bevy_terminal::{
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::net::auth::TokenClaims;
+use engine::core::text::SpanText;
 use engine::core::units::{MeterPos, Storey, StoreyPos};
 use engine::systems::account::{AccountIdentity, RoleWord};
 use engine::systems::chat::{ChatChannel, ChatEmbed, ChatEmbedKind, ChatLocation, ChatSpeaker};
@@ -19,7 +20,7 @@ use engine::systems::player::{self, AreaDrawn};
 use engine::systems::terminal::draft::ChatDraft;
 use engine::systems::terminal::history::{InField, SentLines};
 use engine::systems::visibility::Concealed;
-use engine::systems::{chat, command, held_ground, movement};
+use engine::systems::{chat, command, dialogue, held_ground, movement};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -161,7 +162,7 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
 fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whether_it_is_given() {
     let refused = game()
         .edit("command", "join", |command| {
-            command["inputs"] = json!([{ "name": "player", "optional": true }]);
+            command["inputs"] = json!([{ "name": "player", "takes": "player", "optional": true }]);
         })
         .try_load()
         .err()
@@ -181,12 +182,10 @@ fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whethe
 #[test]
 fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
     let refused = game()
-        .edit("script", "join", |script| {
-            script["nodes"]["go"] = json!({
-                "type": "move_items",
-                "from": { "var": "player" },
-                "to": { "type": "subject" },
-            });
+        .edit("command", "join", |command| {
+            command["does"] = json!([{ "when_sent": { "do": [
+                { "reset_skills": { "who": { "type": "input", "input": "player" } } },
+            ] } }]);
         })
         .try_load()
         .err()
@@ -255,15 +254,9 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
         .npc(
             "crier",
             40.0,
-            json!([{ "type": "script", "script": "crier_answers.script.json" }]),
-        )
-        .script(
-            "crier_answers",
-            "npc",
-            json!({
-                "heard": { "type": "on", "event": "heard", "words": ["ahoy"], "within": 4.0, "next": "answer" },
-                "answer": { "type": "say", "text": "Ahoy yourself.", "within": 2.0 },
-            }),
+            json!({ "does": [{ "when_told": { "words": ["ahoy"], "within": 4.0, "do": [
+                { "call_out": { "text": "Ahoy yourself.", "within": 2.0 } },
+            ] } }] }),
         )
         .load();
     let inputs = InputMap::new(&content);
@@ -347,18 +340,19 @@ fn a_command_based_on_one_for_a_role_opens_to_nobody_its_own_file_does_not_name(
         })
     };
     assert_eq!(sent_by(json!({})), [true, false], "its base's role");
-    assert_eq!(sent_by(json!({ "roles": [] })), [false, false], "nobody");
 
-    let report = kept(json!({ "roles": null }))
-        .try_load()
-        .err()
-        .expect("refused");
-    let rules: Vec<_> = report
-        .errors
-        .iter()
-        .map(|error| (error.file.as_str(), error.problem.rule))
-        .collect();
-    assert_eq!(rules, [("leap.command.json", "taken off")], "{report}");
+    for (own, rule) in [
+        (json!({ "roles": [] }), "no role"),
+        (json!({ "roles": null }), "taken off"),
+    ] {
+        let report = kept(own).try_load().err().expect("refused");
+        let rules: Vec<_> = report
+            .errors
+            .iter()
+            .map(|error| (error.file.as_str(), error.problem.rule))
+            .collect();
+        assert_eq!(rules, [("leap.command.json", rule)], "{report}");
+    }
 }
 
 #[test]
@@ -449,6 +443,39 @@ fn a_command_for_a_role_the_game_lacks_is_refused() {
         .map(|error| (error.file.as_str(), error.problem.rule))
         .collect();
     assert_eq!(told, [("warp.command.json", "unknown role")], "{refused}");
+}
+
+/// What a player types for a command's text is said as it was typed: a tag in it styles nothing,
+/// a name in braces is filled with nothing, and a separator starts no input.
+#[test]
+fn a_commands_text_is_said_as_it_was_typed() {
+    let typed = "<danger>boo</danger> {words} {gold}, it's {0} and more";
+    let content = game()
+        .row(
+            "command",
+            "echo",
+            json!({
+                "inputs": [{ "name": "words", "takes": "text" }],
+                "does": [{ "when_sent": { "do": [
+                    { "say": { "text": "You said: {words}", "by": "narrator" } },
+                ] } }],
+            }),
+        )
+        .load();
+    let mut sim = serving(content, "camp");
+    sim.add((dialogue::hold, dialogue::refresh));
+    sim.join(1);
+
+    send(&mut sim, 1, &format!("/echo {typed}"));
+    sim.run(0.5);
+
+    let said = sim.conversation(1).expect("the line");
+    assert_eq!(sim.lines(&said), vec![format!("You said: {typed}")]);
+    assert!(
+        said.lines.iter().all(|line| unstyled(&line.text.0)),
+        "{:?}",
+        said.lines
+    );
 }
 
 #[test]
@@ -582,120 +609,55 @@ fn game() -> Game {
         .hero("camp", 2.0, 2.0)
         .sfx("ui_refuse")
         .item("potion", json!({ "category": "material" }))
-        .row(
-            "script",
-            "give",
-            json!({
-                "runs_on": "command",
-                "variables": {
-                    "item": { "type": "row", "table": "item" },
-                    "amount": { "type": "integer", "default": 1 },
-                    "player": { "type": "global_player", "default": { "type": "subject" } },
-                },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "hand" },
-                    "hand": {
-                        "type": "items",
-                        "who": { "var": "player" },
-                        "give": [{ "item": { "var": "item" }, "count": { "var": "amount" } }],
-                    },
-                },
-            }),
-        )
-        .row(
-            "command",
-            "give",
-            json!({ "script": path("script", "give"), "inputs": [{ "name": "item" }, { "name": "amount", "optional": true }, { "name": "player", "optional": true }] }),
-        )
-        .row(
-            "script",
-            "take",
-            json!({
-                "runs_on": "command",
-                "variables": {
-                    "item": { "type": "row", "table": "item" },
-                    "amount": { "type": "integer", "default": 1 },
-                    "player": { "type": "global_player", "default": { "type": "subject" } },
-                },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "hand" },
-                    "hand": {
-                        "type": "items",
-                        "who": { "var": "player" },
-                        "take": [{ "item": { "var": "item" }, "count": { "var": "amount" } }],
-                    },
-                },
-            }),
-        )
-        .row(
-            "command",
-            "take",
-            json!({ "script": path("script", "take"), "inputs": [{ "name": "item" }, { "name": "amount", "optional": true }, { "name": "player", "optional": true }] }),
-        )
-        .row(
-            "script",
-            "warp",
-            json!({
-                "runs_on": "command",
-                "variables": { "to": { "type": "place" } },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "go" },
-                    "go": { "type": "warp", "to": { "var": "to" } },
-                },
-            }),
-        )
+        .row("command", "give", handing("give"))
+        .row("command", "take", handing("take"))
         .row(
             "command",
             "warp",
-            json!({ "script": path("script", "warp"), "inputs": [{ "name": "to" }] }),
-        )
-        .row(
-            "script",
-            "join",
             json!({
-                "runs_on": "command",
-                "variables": { "player": { "type": "global_player" } },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "go" },
-                    "go": { "type": "warp_to_actor", "to": { "var": "player" } },
-                },
+                "inputs": [{ "name": "to", "takes": "place" }],
+                "does": [{ "when_sent": { "do": [
+                    { "send_to": { "to": { "type": "input", "input": "to" } } },
+                ] } }],
             }),
         )
-        .row(
-            "command",
-            "join",
-            json!({ "script": path("script", "join"), "inputs": [{ "name": "player" }] }),
-        )
-        .row(
-            "script",
-            "visit",
-            json!({
-                "runs_on": "command",
-                "variables": { "player": { "type": "local_player" } },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "go" },
-                    "go": { "type": "warp_to_actor", "to": { "var": "player" } },
-                },
-            }),
-        )
-        .row(
-            "command",
-            "visit",
-            json!({ "script": path("script", "visit"), "inputs": [{ "name": "player" }] }),
-        )
-        .script(
-            "commands",
-            "command",
-            json!({
-                "sent": { "type": "on", "event": "invoked", "next": "list" },
-                "list": { "type": "list_commands" },
-            }),
-        )
+        .row("command", "join", warping_to("player"))
+        .row("command", "visit", warping_to("player_here"))
         .row(
             "command",
             "commands",
-            json!({ "script": path("script", "commands") }),
+            json!({ "does": [{ "when_sent": { "do": [{ "list_commands": {} }] } }] }),
         )
+}
+
+/// A command that gives whoever it names, or its sender, an item, or takes it from them as `step`
+/// says.
+fn handing(step: &str) -> Value {
+    let input = |name: &str| json!({ "type": "input", "input": name });
+    let (item, count, who) = (input("item"), input("amount"), input("player"));
+    let handed = if step == "give" {
+        json!({ "give": { "item": item, "count": count, "who": who } })
+    } else {
+        json!({ "take": { "items": [{ "item": item, "count": count }], "who": who } })
+    };
+    json!({
+        "inputs": [
+            { "name": "item", "takes": "item" },
+            { "name": "amount", "takes": "whole_number", "optional": true, "default": 1 },
+            { "name": "player", "takes": "player", "optional": true, "default": { "type": "me" } },
+        ],
+        "does": [{ "when_sent": { "do": [handed] } }],
+    })
+}
+
+/// A command that warps its sender to the player it names, one that takes `takes`.
+fn warping_to(takes: &str) -> Value {
+    json!({
+        "inputs": [{ "name": "player", "takes": takes }],
+        "does": [{ "when_sent": { "do": [
+            { "send_to": { "to": { "type": "input", "input": "player" } } },
+        ] } }],
+    })
 }
 
 #[test]
@@ -1034,6 +996,14 @@ fn offered(sim: &mut Sim, client: u32, draft: &str) -> Vec<String> {
         .into_iter()
         .map(|option| option.text)
         .collect()
+}
+
+fn unstyled(spans: &[SpanText]) -> bool {
+    spans.iter().all(|span| match span {
+        SpanText::Text { fx, .. } => fx.is_empty(),
+        SpanText::Typed(spans) => unstyled(spans),
+        SpanText::Part(_) => false,
+    })
 }
 
 fn account(content: &Content, claims: &Value) -> AccountIdentity {

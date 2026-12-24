@@ -28,8 +28,6 @@ pub enum SchemaMark {
     Asset,
     /// A folder of media files of the kind it holds.
     AssetFolder,
-    /// A script's assignment to a variable.
-    Assignment,
     /// The word of one of the marks put over heads, as the game's settings hold them.
     Attention,
     /// The file of its own type a file holds only what differs from, kept beside its type's own
@@ -43,7 +41,7 @@ pub enum SchemaMark {
     Clip,
     /// A colour.
     Color,
-    /// A script's condition.
+    /// A condition a file states by itself: a formula asked of one character, who is its *me*.
     Condition,
     /// A whole number counting something.
     Count,
@@ -112,7 +110,8 @@ pub enum SchemaMark {
     Region,
     /// The name of one of the roles an account may hold, as the game's settings list them.
     Role,
-    /// A script's condition that reads the sky alone.
+    /// A condition of the sky: a formula that asks only about the hour, the times of day and the
+    /// weather.
     SkyCondition,
     /// A place on a body something is worn.
     Slot,

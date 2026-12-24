@@ -1,16 +1,15 @@
 //! What one file of the game holds that a search finds: the words players read of it, and the rows
-//! and steps that name something.
+//! that name something.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use engine::core::content::id::LeafKind;
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, Worded,
-    fields_file, row_pointer, table_of, with_content,
+    FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, Worded, fields_file,
+    row_pointer, table_of, with_content,
 };
-use engine::core::script::{Node, ScriptDef};
 use engine::systems::area::group::CHILDREN;
 use engine::systems::area::scene::{SceneNode, read_nodes, walk};
 use engine::systems::dialogue::text::ScriptText;
@@ -23,8 +22,6 @@ use crate::project::files::FolderIndex;
 use crate::project::{FileStamp, ProjectFiles, scene_file};
 use crate::rules;
 use crate::schema::{self, SchemaKind, SchemaShapes};
-use crate::spans;
-use crate::views::script::nodes::event_name;
 
 /// A file whose words and rows are found, and the thing it is or is a part of.
 #[derive(Clone, Debug)]
@@ -78,12 +75,12 @@ pub(super) struct HeldText {
     pub folded: String,
 }
 
-/// A row of a list, a field or a step of a script that names something.
+/// A row of a list or a field that names something.
 pub(super) struct HeldRow {
     pub pointer: String,
     /// What the row does or is.
     pub verb: String,
-    /// What it does it under, such as the event a step of a script answers.
+    /// What it does it under: the row whose list it stands in.
     pub under: Option<String>,
     pub holds: Vec<Held>,
     /// How many rows of the file say the same, this one the first of them.
@@ -139,11 +136,6 @@ impl FileEntries {
         let mut reading = Reading::new(reader, shape, &references);
         if let Value::Object(fields) = &*json {
             reading.fields("", fields);
-        }
-        if table == Some(ScriptDef::TABLE)
-            && let Ok(script) = reader.read::<ScriptDef>(thing)
-        {
-            reading.under_events(&script);
         }
         entries.name = table
             .and_then(|table| registry().shown_name(table, &json))
@@ -267,6 +259,14 @@ struct Row {
     does: bool,
 }
 
+impl Row {
+    /// What a list within the row stands under: what the row itself stands under, or the row.
+    fn heading(&self) -> String {
+        let under = self.held.under.as_ref();
+        under.unwrap_or(&self.held.verb).clone()
+    }
+}
+
 impl<'a> Reading<'a> {
     fn new(reader: &'a FolderReader, root: &'a Value, named: &'a [Reference]) -> Reading<'a> {
         let mut references: HashMap<(&str, bool), Vec<&Reference>> = HashMap::new();
@@ -327,24 +327,6 @@ impl<'a> Reading<'a> {
         }
     }
 
-    /// Has what each step of `script` holds stand under the first event that leads to it.
-    fn under_events(&mut self, script: &ScriptDef) {
-        let events = first_events(script);
-        let nodes = engine::field!(ScriptDef, nodes);
-        let under = |pointer: &str| {
-            let step = pointer.strip_prefix(nodes)?;
-            let name = step.strip_prefix('/')?.split('/').next()?;
-            let event = events.get(name)?;
-            Some(format!("When {}", event.replace('_', " ")))
-        };
-        for text in &mut self.texts {
-            text.under = under(&text.pointer).or(text.under.take());
-        }
-        for row in &mut self.rows {
-            row.under = under(&row.pointer).or(row.under.take());
-        }
-    }
-
     /// The field `name` of what is at `pointer`.
     fn within(&self, schema: &'a Value, pointer: &str, name: &str, read: bool) -> At<'a> {
         At {
@@ -356,8 +338,7 @@ impl<'a> Reading<'a> {
     }
 
     fn is_read(&self, schema: &Value) -> bool {
-        SchemaMark::Words.is_on(schema)
-            || SchemaMark::Words.is_on(schema::non_null(self.root, schema))
+        SchemaMark::Words.is_on(schema) || schema::is_words(schema::non_null(self.root, schema))
     }
 
     /// Reads `value` as a row of its own, or as the rows it lists. A row `does` what the kind of
@@ -466,12 +447,6 @@ impl<'a> Reading<'a> {
     }
 
     fn value(&mut self, at: At<'a>, value: &Value, row: &mut Row) {
-        let line = schema::non_null(self.root, at.schema);
-        if schema::marker(line) == Some(SchemaMark::Line) {
-            let under = row.held.under.clone();
-            self.line(&at, value, under.as_deref());
-            return;
-        }
         match value {
             Value::Null | Value::Bool(_) => {}
             Value::Number(number) => {
@@ -479,17 +454,27 @@ impl<'a> Reading<'a> {
                 let number = number.as_f64().unwrap_or_default();
                 let told = schema::number_shorthand(self.root, at.schema, number).or_else(|| {
                     let unit = SchemaMark::Unit.text_on(field)?;
-                    Some(format!("{number} {unit}"))
+                    Some(format!("{} {unit}", words::figure(number)))
                 });
                 row.held.holds.extend(told.map(Held::Number));
             }
             Value::String(text) => self.text(at, text, row),
-            Value::Array(_) => self.list(at, value, Some(&row.held.verb)),
+            Value::Array(_) => self.list(at, value, Some(&row.heading())),
             Value::Object(_) if self.is_list(at.schema, value) => {
-                self.list(at, value, Some(&row.held.verb));
+                self.list(at, value, Some(&row.heading()));
             }
             Value::Object(fields) => {
                 let settled = self.settled(at.schema, value);
+                if let Some((word, body)) = schema::keyed_row(self.root, at.schema, value) {
+                    if row.does && row.held.pointer == at.pointer {
+                        row.held.verb = schema::title(word);
+                    }
+                    let body_at = self.within(body, &at.pointer, word, at.read);
+                    if let Some(said) = fields.get(word) {
+                        self.value(body_at, said, row);
+                    }
+                    return;
+                }
                 let flattened = schema::flattened_variants(self.root, settled);
                 let taken = schema::variant_of(&flattened, value).map(|taken| taken.tag.clone());
                 let variant = flattened
@@ -499,7 +484,11 @@ impl<'a> Reading<'a> {
                     .as_ref()
                     .map(|variant| (variant.field.clone(), variant.tag.clone()))
                     .or_else(|| tag_of(settled, value))
-                    .or_else(|| Some((TAG.to_owned(), TypeTag::of_json(value)?)));
+                    .or_else(|| {
+                        // A field called as tags are is a field where its shape states it.
+                        let stated = !schema::property(settled, TAG).is_null();
+                        Some((TAG.to_owned(), TypeTag::of_json(value).filter(|_| !stated)?))
+                    });
                 if let Some((_, tag)) = &tag {
                     if row.does && row.held.pointer == at.pointer {
                         row.held.verb = schema::title(tag);
@@ -532,7 +521,10 @@ impl<'a> Reading<'a> {
         }
         if at.read {
             let under = row.held.under.clone();
-            self.words(&at, text.to_owned(), under);
+            // A text written with tags is found by its words alone, as its player reads it.
+            let words = ScriptText::try_from(text);
+            let words = words.map_or_else(|_| text.to_owned(), |said| said.words());
+            self.words(&at, words, under);
             return;
         }
         let schema = schema::non_null(self.root, at.schema);
@@ -546,13 +538,6 @@ impl<'a> Reading<'a> {
             return;
         }
         row.held.holds.push(Held::named(&schema::title(text)));
-    }
-
-    /// Words with styles, read without them.
-    fn line(&mut self, at: &At, value: &Value, under: Option<&str>) {
-        if let Ok(line) = self.reader.from_json::<ScriptText>(value) {
-            self.words(at, spans::plain(&line), under.map(str::to_owned));
-        }
     }
 
     fn words(&mut self, at: &At, text: String, under: Option<String>) {
@@ -617,24 +602,4 @@ const TAG: &str = "type";
 fn tag_of(schema: &Value, value: &Value) -> Option<(String, String)> {
     let (field, tag) = schema::tag_of(schema)?;
     value.get(&field).is_some().then_some((field, tag))
-}
-
-/// The event that leads to each step of `script` first, by the step's name.
-fn first_events(script: &ScriptDef) -> HashMap<&str, &'static str> {
-    let mut events: HashMap<&str, &'static str> = HashMap::new();
-    let mut ahead: VecDeque<(&str, &'static str)> = script
-        .nodes
-        .iter()
-        .filter_map(|(name, node)| Some((name.as_str(), event_name(node)?)))
-        .collect();
-    while let Some((name, event)) = ahead.pop_front() {
-        if events.contains_key(name) {
-            continue;
-        }
-        events.insert(name, event);
-        let exits = script.nodes.get(name).map(Node::exits);
-        let next = exits.into_iter().flatten().filter_map(|(_, to)| to.to());
-        ahead.extend(next.map(|next| (next, event)));
-    }
-    events
 }

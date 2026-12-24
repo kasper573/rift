@@ -2,8 +2,8 @@
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile, SchemaMark};
-use engine::core::script::{Assignment, Target};
 use engine::field;
+use engine::systems::actor::skeleton::MoveName;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{AreaDef, Place};
 use engine::systems::attention::AttentionMark;
@@ -15,20 +15,42 @@ use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
 use ui::input::InputField;
-use ui::{colour, controls, face, menu, theme};
+use ui::{colour, controls, face, menu, theme, words};
 
 use super::{
     FormAction, FormChange, FormCx, as_type, choices, error_line, lists, name_in, object, several,
     stacks,
 };
-use crate::body_names::{self, NameKind};
+use crate::body_names::{self, MoveCoverage, NameKind};
 use crate::keymap::EditorKey;
+use crate::project::Project;
 use crate::relative::{is_relative, long_time, number_typed, time_typed};
 use crate::schema::{self, SchemaKind};
-use crate::{condition, day, picker, spans};
+use crate::{day, picker};
 
-/// The control of `value` as its schema has it, with nothing a variable may fill in its place.
+/// The control of `value` as its schema has it, with nothing a variable may fill in its place. A
+/// condition of the sky stands over a strip of how much it holds through a day.
 pub(super) fn plain(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    if !SchemaMark::SkyCondition.is_on(schema::non_null(cx.root, schema)) {
+        return of_shape(ui, cx, schema, value, path);
+    }
+    ui.vertical(|ui| {
+        let changed = of_shape(ui, cx, schema, value, path);
+        if let Ok(when) = cx.project.reader().from_json::<SkyCondition>(value) {
+            day::strip(ui, cx, &when);
+        }
+        changed
+    })
+    .inner
+}
+
+fn of_shape(
     ui: &mut Ui,
     cx: &mut FormCx,
     schema: &Value,
@@ -55,26 +77,21 @@ pub(super) fn plain(
         }
         return FormChange::default();
     }
-    if value.is_null() && waits_for_a_first_block(cx.root, field) {
-        let sky = SchemaMark::SkyCondition.is_on(schema);
-        let Some(first) = condition::first(ui, cx, sky, path) else {
-            return FormChange::default();
-        };
-        let reader = cx.project.reader();
-        let written = if sky {
-            reader.to_json(&SkyCondition::from(first))
-        } else {
-            reader.to_json(&first)
-        };
-        return match written {
-            Ok(written) => {
-                *value = written;
+    if let Some(takes) = crate::does::taken_at(cx, path) {
+        return crate::does::handed(ui, cx, &takes, schema, value, path);
+    }
+    if crate::does::field::takes(cx.root, schema) {
+        return crate::does::field::any(ui, cx, schema, value, path);
+    }
+    if SchemaMark::Line.is_on(schema) && (value.is_null() || value.is_string()) {
+        let source = value.as_str().unwrap_or_default().to_owned();
+        let key = cx.row_key.clone().unwrap_or_default();
+        return match crate::does::talk::line(ui, cx, &key, path, &source) {
+            Some(typed) => {
+                *value = Some(typed).filter(|typed| !typed.is_empty()).into();
                 FormChange::at(path)
             }
-            Err(why) => {
-                cx.state.errors.insert(path.to_owned(), why);
-                FormChange::default()
-            }
+            None => FormChange::default(),
         };
     }
     if value.is_null() && begins_with_a_press(cx.root, schema) {
@@ -93,11 +110,6 @@ pub(super) fn plain(
     if let Some(kind) = geometry_of(schema) {
         return geometry(ui, cx, kind, value, path);
     }
-    if SchemaMark::SkyCondition.is_on(schema) {
-        return as_type(ui, cx, value, path, |ui, cx, when| {
-            condition::edit_sky(ui, cx, when, path)
-        });
-    }
     if SchemaMark::TimeOfDay.is_on(schema) {
         return as_type(ui, cx, value, path, |ui, cx, time| {
             day::pick_time(ui, cx, time, path)
@@ -107,6 +119,9 @@ pub(super) fn plain(
         return as_type(ui, cx, value, path, |ui, cx, times| {
             day::times(ui, cx, times, path)
         });
+    }
+    if let Some(headings) = crate::does::heading_at(cx, path) {
+        return heading(ui, cx, headings, value, path);
     }
     if let Some(marker) = schema::marker(schema) {
         if let Some(kind) = NameKind::of_mark(marker) {
@@ -120,21 +135,6 @@ pub(super) fn plain(
             SchemaMark::Color => return color(ui, cx, schema, value, path),
             SchemaMark::Role | SchemaMark::Attention => {
                 return settings_word(ui, cx, marker, value, path);
-            }
-            SchemaMark::Line => {
-                return as_type(ui, cx, value, path, |ui, cx, text| {
-                    spans::line_field(ui, cx, text, path)
-                });
-            }
-            SchemaMark::Condition => {
-                return as_type(ui, cx, value, path, |ui, cx, typed| {
-                    condition::edit(ui, cx, typed, path)
-                });
-            }
-            SchemaMark::Assignment => {
-                return as_type(ui, cx, value, path, |ui, cx, typed| {
-                    assignment(ui, cx, typed, path)
-                });
             }
             _ => {}
         }
@@ -181,14 +181,12 @@ pub(super) fn one_control(schema: &Value) -> bool {
     sky || times || steps || geometry_of(schema).is_some() || schema::marker(schema).is_some()
 }
 
-/// Whether the value of `field` is a condition there is none of until its first block is picked:
-/// one that means something while it is absent and doesn't state what it starts as, so whatever it
-/// began as by itself could change what the thing does.
-pub(super) fn waits_for_a_first_block(root: &Value, field: &Value) -> bool {
-    let held = schema::non_null(root, field);
-    let blank = SchemaMark::Blank.is_on(field) && !SchemaMark::Start.is_on(field);
-    SchemaMark::SkyCondition.is_on(held)
-        || blank && schema::marker(held) == Some(SchemaMark::Condition)
+/// Whether the value of `field` is a formula there is none of until it is typed on its line: one
+/// that may be absent and states neither what it starts as nor what it is otherwise, so whatever
+/// it began as by itself could change what the thing does.
+pub(super) fn waits_to_be_typed(root: &Value, field: &Value) -> bool {
+    let said = SchemaMark::Start.is_on(field) || schema::usual(field).is_some();
+    schema::is_optional(field) && !said && crate::does::holds_a_formula(root, field)
 }
 
 /// Whether the value `schema` describes is made by a press, there being nothing to type or pick
@@ -358,14 +356,10 @@ pub(super) fn sides(root: &Value, field: &Value) -> bool {
     }
 }
 
-/// The room beside a field: a condition is a tree of its own, and takes all of its row, as do three
-/// numbers side by side.
+/// The room beside a field: three numbers side by side take all of its row.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
-    let spreads = match schema::marker(schema) {
-        Some(marker) => marker == SchemaMark::Condition,
-        None => schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2),
-    };
+    let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
     if spreads && cx.room == FieldRoom::Page {
         FieldRoom::Spread
     } else {
@@ -427,7 +421,7 @@ pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut String, path: &st
 
 /// A box typed into, which goes on showing what was refused until it is typed over or left with
 /// the key that cancels: what was typed, once it was.
-pub(super) fn boxed(
+pub(crate) fn boxed(
     ui: &mut Ui,
     cx: &mut FormCx,
     id: egui::Id,
@@ -479,7 +473,7 @@ pub(super) fn number(
     // A long time says its own unit.
     let unit = SchemaMark::Unit.text_on(schema).filter(|_| long.is_none());
     let unit = unit.map(str::to_owned);
-    let held = long.or_else(|| before.map(|number| number.to_string()));
+    let held = long.or_else(|| before.map(words::figure));
     let held = held.unwrap_or_default();
     let hint = if held.is_empty() {
         cx.empty_words()
@@ -556,7 +550,8 @@ pub(super) fn number(
     FormChange::default()
 }
 
-/// The box of the number `schema` describes, for what draws the rest of its field itself.
+/// The box of the number `schema` describes, as wide as a number's box in a row, for what draws
+/// the rest of its field itself.
 pub(crate) fn number_box(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -565,7 +560,11 @@ pub(crate) fn number_box(
     path: &str,
 ) -> FormChange {
     let whole = matches!(schema::kind(cx.root, schema), SchemaKind::Integer);
-    number(ui, cx, schema, value, path, whole)
+    let boxed = ui.scope(|ui| {
+        ui.set_max_width(NUMBER.min(ui.available_width()));
+        number(ui, cx, schema, value, path, whole)
+    });
+    boxed.inner
 }
 
 /// A number told at every step: one box for all of them, or each in its order where they differ.
@@ -580,7 +579,8 @@ fn at_each_step(
     let Some(each) = value.as_array() else {
         return number(ui, cx, one, value, path, whole);
     };
-    let each: Vec<String> = each.iter().map(Value::to_string).collect();
+    let each = each.iter().filter_map(Value::as_f64);
+    let each: Vec<String> = each.map(words::figure).collect();
     let held = each.join(", ");
     let unit = SchemaMark::Unit.text_on(one).map(str::to_owned);
     let id = ui.id().with(path).with("each step");
@@ -798,6 +798,9 @@ fn reference(
     let mut key = value.as_str().unwrap_or_default().to_owned();
     let sound = sound_of(cx, &table, &key);
     let mut changed = false;
+    if cx.takes_wait(path) {
+        cx.autofocus = true;
+    }
     if let Some(sound) = sound {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let said = format!("Play {}", name_in(cx.project, &table, &key));
@@ -811,6 +814,26 @@ fn reference(
     }
     if changed {
         *value = Value::String(key);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+/// The heading a thing is listed under, where `headings` says things of its kind hold theirs.
+fn heading(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    headings: (&'static str, &'static str),
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let mut held = value.as_str().unwrap_or_default().to_owned();
+    let picked = ui.scope(|ui| {
+        ui.set_max_width(REFERENCE.min(ui.available_width()));
+        picker::heading(ui, cx, headings, &mut held, path)
+    });
+    if picked.inner {
+        *value = Value::String(held);
         return FormChange::at(path);
     }
     FormChange::default()
@@ -880,10 +903,19 @@ fn named(
     };
     let current = value.as_str().unwrap_or_default().to_owned();
     let chosen = choices.iter().find(|choice| choice.name == current);
+    let playing = cx
+        .content
+        .as_ref()
+        .filter(|_| kind == NameKind::Move && !current.is_empty())
+        .map(|content| body_names::coverage(content, &MoveName::new(&current)));
+    let played = playing.as_deref().is_some_and(|bodies| {
+        let mut cells = bodies.iter().flat_map(|body| &body.cells);
+        cells.any(|(_, _, own)| *own)
+    });
     let mut picked = current.clone();
     let shown = if current.is_empty() {
         theme::muted(cx.empty_words())
-    } else if chosen.is_some() {
+    } else if chosen.is_some() || played {
         egui::RichText::new(&current)
     } else {
         egui::RichText::new(&current).color(theme::DANGER)
@@ -910,20 +942,15 @@ fn named(
     if std::mem::take(&mut cx.autofocus) {
         combo.response.request_focus();
     }
-    match chosen {
-        Some(choice) if kind == NameKind::Move => {
-            ui.label(face::small_faint(format!(
-                "Played by {}. Other bodies play their attack.",
-                choice.note
-            )));
-        }
-        Some(choice) if kind == NameKind::Gesture => {
+    match (chosen, &playing) {
+        (_, Some(playing)) if played => bodies_playing(ui, cx, &current, playing, path),
+        (Some(choice), _) if kind == NameKind::Gesture => {
             ui.label(face::small_faint(format!(
                 "Played by {}. Other bodies stand still.",
                 choice.note
             )));
         }
-        None if !current.is_empty() => {
+        (chosen, _) if !current.is_empty() && (chosen.is_none() || kind == NameKind::Move) => {
             let why = match kind {
                 NameKind::Move | NameKind::Gesture | NameKind::Play => "No body plays this.",
                 NameKind::Clip => "None of the body's files holds this clip.",
@@ -946,10 +973,68 @@ fn named(
     FormChange::default()
 }
 
+/// How many bodies play something of their own for the move `asked`, named in the field at
+/// `path`, and unfolded what each of them plays for it, always and in each of its stances:
+/// `coverage`.
+fn bodies_playing(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    asked: &str,
+    coverage: &[MoveCoverage],
+    path: &str,
+) {
+    let own = |body: &&MoveCoverage| body.cells.iter().any(|(_, _, own)| *own);
+    let playing = coverage.iter().filter(own).count();
+    ui.label(face::small_faint(format!(
+        "{playing} of {} bodies play {asked}. The others play their attack.",
+        coverage.len()
+    )));
+    let folds = format!("{}/each body", cx.folds_at(path));
+    let open = cx.state.unfolded.contains(&folds);
+    let said = "What each body plays";
+    let line = controls::pressable(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mark = if open {
+                Mark::CaretDown
+            } else {
+                Mark::CaretRight
+            };
+            glyph::show(ui, mark, 11.0, theme::FAINT);
+            ui.add(egui::Label::new(face::small_faint(said)).selectable(false));
+        });
+    });
+    let line = line
+        .response
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    line.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, said)
+    });
+    if line.clicked() {
+        cx.state.turn(&folds, open);
+    }
+    if !open {
+        return;
+    }
+    for body in coverage {
+        ui.label(face::small(&body.body).strong());
+        for (stance, clips, own) in &body.cells {
+            let plays = format!("{stance} → {clips}");
+            ui.label(if *own {
+                face::small(&plays)
+            } else {
+                face::small_faint(&plays).italics()
+            });
+        }
+    }
+}
+
 /// The words the settings name things by that a field of `marker` picks among, each with what it is
 /// called: the roles an account may hold, or the marks put over heads.
-pub(super) fn settings_words(cx: &FormCx, marker: SchemaMark) -> Option<Vec<(String, String)>> {
-    let settings = cx.project.settings().ok()?;
+pub(super) fn settings_words(
+    project: &Project,
+    marker: SchemaMark,
+) -> Option<Vec<(String, String)>> {
+    let settings = project.settings().ok()?;
     match marker {
         SchemaMark::Role => {
             let roles = settings.roles.iter();
@@ -980,7 +1065,7 @@ fn settings_word(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let words = settings_words(cx, marker).unwrap_or_default();
+    let words = settings_words(cx.project, marker).unwrap_or_default();
     let choices: Vec<Choice> = words
         .iter()
         .map(|(_, title)| Choice { title, about: None })
@@ -1074,7 +1159,7 @@ pub(super) fn geometry(
     };
     let number = |name: &&str| value.get(*name).and_then(Value::as_f64).unwrap_or_default();
     let before: Vec<f64> = names.iter().map(number).collect();
-    let shown: Vec<String> = before.iter().map(|number| number.to_string()).collect();
+    let shown: Vec<String> = before.iter().copied().map(words::figure).collect();
     let held = match shown.as_slice() {
         [x, y, w, h] => format!("{x}, {y} · {w} × {h}"),
         shown => shown.join(", "),
@@ -1108,42 +1193,4 @@ pub(super) fn geometry(
         }
     }
     FormChange::at(path)
-}
-
-/// An assignment of a set node: which value the script keeps it writes, picked among those the
-/// script declares, and what it writes there.
-fn assignment(ui: &mut Ui, cx: &mut FormCx, assignment: &mut Assignment, path: &str) -> FormChange {
-    let kept = cx.kept.clone().unwrap_or_default();
-    let declared = kept
-        .locals
-        .iter()
-        .map(|(name, _)| Target::Local(name.clone()))
-        .chain(
-            kept.state
-                .iter()
-                .map(|(name, _)| Target::State(name.clone())),
-        );
-    let mut picked = assignment.target.clone();
-    controls::combo(ui.id().with(path).with("target"))
-        .selected_text(kept_name(&assignment.target))
-        .show_ui(ui, |ui| {
-            for target in declared {
-                let name = kept_name(&target);
-                ui.selectable_value(&mut picked, target, name);
-            }
-        });
-    let mut changed = FormChange::default();
-    if picked != assignment.target {
-        assignment.target = picked;
-        changed = FormChange::at(path);
-    }
-    changed |= condition::edit(ui, cx, &mut assignment.to, &format!("{path}/to"));
-    changed
-}
-
-fn kept_name(target: &Target) -> String {
-    match target {
-        Target::Local(name) => format!("local {name}"),
-        Target::State(name) => format!("state {name}"),
-    }
 }

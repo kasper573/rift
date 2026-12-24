@@ -116,7 +116,7 @@ fn a_counted_life_keeps_its_count_inside_its_outline_off_safe_ground() {
         Pos::new(38.0, 18.0),
     ];
     let game = Game::new()
-        .npc("wolf", 20.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
         .area(
             "glade",
             &Map::open(40, 20),
@@ -155,8 +155,8 @@ fn a_population_laid_by_its_thickness_turns_with_the_sky() {
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let during = |time: &str| json!({ "type": "during", "time": time });
     let game = Game::new()
-        .npc("wolf", 20.0, json!([]))
-        .npc("boar", 30.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
+        .npc("boar", 30.0, json!({}))
         .shader("damage_pop")
         .vfx("defeated")
         .area(
@@ -267,7 +267,7 @@ fn wolves_on_moss() -> Value {
 
 /// The wolf, and the moss: a terrain as walkable as turf, that only the areas that list it paint.
 fn wolves_and_moss(game: Game) -> Game {
-    game.npc("wolf", 20.0, json!([])).terrains().row(
+    game.npc("wolf", 20.0, json!({})).terrains().row(
         "terrain",
         "moss",
         json!({

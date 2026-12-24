@@ -28,11 +28,10 @@ use crate::modal::CloseThen;
 use crate::play;
 use crate::project::Project;
 use crate::shown::{self, ShownLine, ShownPlaceLeft, ShownTab};
-use crate::tabs::{EditorPage, TabsClosed, page_in_front};
+use crate::tabs::{EditorPage, TabsClosed};
 use crate::try_this;
 use crate::user::PanelWidth;
 use crate::views::area::problems::select_node;
-use crate::views::script::keys::ScriptKeys;
 
 /// Tells of the region `ui` is about to draw in, which walking the regions reaches: what is drawn
 /// next is what the keys go on to from there.
@@ -126,17 +125,9 @@ fn apply_preferences(editor: &Editor, ctx: &Context) {
 }
 
 /// Acts on the editor's own keys pressed this frame. A field being typed into keeps the keys it
-/// edits with: its own undo and redo, and the script view's keys.
+/// edits with: its own undo and redo.
 pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
-    let script_shown = editor.views.script.shown_rect.take();
     if !ctx.text_edit_focused() {
-        let script_tab = matches!(page_in_front(editor), Some(EditorPage::Script(_)));
-        let script_hovered = script_shown
-            .zip(ctx.pointer_hover_pos())
-            .is_some_and(|(rect, pos)| rect.contains(pos));
-        if (script_tab || script_hovered) && editor.dialogs.is_empty() {
-            editor.views.script.keys = ScriptKeys::take(ctx);
-        }
         let (undo, redo) =
             ctx.input_mut(|i| (EditorKey::Undo.consume(i), EditorKey::Redo.consume(i)));
         if redo {

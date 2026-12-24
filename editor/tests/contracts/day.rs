@@ -119,10 +119,7 @@ fn named(editor: &Editor) -> [String; 2] {
     let baker = project
         .read::<NpcDef>(&path("npc", "baker"))
         .expect("the baker reads");
-    let away = baker.absence().expect("the baker is away at times").spans[0]
-        .time
-        .0
-        .clone();
+    let away = baker.away[0].time.0.clone();
     let scene = support::scene(editor, &support::area());
     let wolves = editor::views::area::nodes::modules(&scene);
     let AreaModule::Life(wolves) = &wolves[0].module else {
@@ -132,7 +129,9 @@ fn named(editor: &Editor) -> [String; 2] {
         .when
         .as_ref()
         .expect("the wolves follow the sky");
-    let out = sky::times(when.condition())[0].0.clone();
+    let content = project.content.as_ref().expect("the game is loaded");
+    let when = when.lowered(content).expect("a condition of the sky");
+    let out = sky::times(&when)[0].0.clone();
     [away, out]
 }
 
@@ -168,11 +167,11 @@ fn game_with_a_day() -> Game {
                 "times": [time("Day", 6.0), time("Dusk", 18.0), time("Night", 21.0)],
             });
         })
-        .npc("wolf", 20.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
         .npc(
             "baker",
             40.0,
-            json!([{ "type": "absence", "spans": [{ "time": "Night" }] }]),
+            json!({ "away": [{ "time": "Night" }] }),
         )
         .engine_rows()
         .whole()

@@ -369,7 +369,7 @@ fn no_one_else_singles_out_an_actor_exempt_from_targeting() {
 /// A yard with a player who knows a spell that chants, a reflex and a plain skill that lands
 /// after a wait, a dummy standing off, and the statuses that hold each ban.
 fn yard() -> (Sim, Entity, Entity) {
-    let caster = |name: &str, types: Value, script: &str| {
+    let caster = |name: &str, types: Value, steps: Value| {
         json!({
             "name": name,
             "icon": "icons/status.png",
@@ -377,11 +377,16 @@ fn yard() -> (Sim, Entity, Entity) {
             "target": "self",
             "points": [1],
             "power": 1.0,
-            "scripts": [{ "script": path("script", script) }],
+            "does": [{ "when_used": { "do": steps } }],
         })
     };
-    let marks =
-        |mark: &str| json!({ "type": "apply_status", "effect": path("status_effect", mark) });
+    let marks = |mark: &str| {
+        json!({ "apply": {
+            "status": path("status_effect", mark),
+            "for": "until_removed",
+            "who": { "type": "me" },
+        } })
+    };
     let mut clips = body_clips();
     clips.push(("chant", Seconds(2.0)));
     let mut game = Game::new()
@@ -412,57 +417,36 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({ "name": "Reflex", "icon": "icons/status.png" }),
         )
         .row("skill", "bolt", {
-            let mut bolt = caster("Bolt", json!([path("skill_types", "spell")]), "bolt_used");
+            let mut bolt = caster(
+                "Bolt",
+                json!([path("skill_types", "spell")]),
+                json!([
+                    { "animate": { "move": "chant", "else": [marks("fizzled")] } },
+                    marks("landed"),
+                ]),
+            );
             bolt["cooldown"] = json!(1.0);
             bolt
         })
-        .script(
-            "bolt_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "chant" },
-                "chant": {
-                    "type": "animate",
-                    "move": "chant",
-                    "wait": "apex",
-                    "next": "land",
-                    "interrupted": "fizzle",
-                },
-                "land": marks("landed"),
-                "fizzle": marks("fizzled"),
-            }),
-        )
         .row(
             "skill",
             "roll",
-            caster("Roll", json!([path("skill_types", "reflex")]), "roll_used"),
-        )
-        .script(
-            "roll_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "roll" },
-                "roll": marks("rolled"),
-            }),
+            caster(
+                "Roll",
+                json!([path("skill_types", "reflex")]),
+                json!([marks("rolled")]),
+            ),
         )
         .row("skill", "ritual", {
             let mut ritual = caster(
                 "Ritual",
                 json!([path("skill_types", "spell")]),
-                "ritual_used",
+                json!([marks("invoked")]),
             );
             ritual["cooldown"] = json!(1.0);
             ritual["cast_time"] = json!({ "seconds": 3.0, "move": "chant" });
             ritual
         })
-        .script(
-            "ritual_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "invoke" },
-                "invoke": marks("invoked"),
-            }),
-        )
         .row(
             "skill",
             "hush",
@@ -472,31 +456,19 @@ fn yard() -> (Sim, Entity, Entity) {
                 "target": "enemy",
                 "range": 50.0,
                 "points": [1],
-                "scripts": [{ "script": path("script", "hush_used") }],
+                "does": [{ "when_used": { "do": [
+                    { "apply": { "status": path("status_effect", "silenced"), "for": 2.0 } },
+                ] } }],
             }),
         )
-        .script(
-            "hush_used",
+        .row(
             "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "hush" },
-                "hush": {
-                    "type": "apply_status",
-                    "who": { "type": "skill_targets" },
-                    "effect": path("status_effect", "silenced"),
-                    "seconds": 2.0,
-                },
-            }),
-        )
-        .row("skill", "jab", caster("Jab", json!([]), "jab_used"))
-        .script(
-            "jab_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "draw" },
-                "draw": { "type": "wait", "seconds": 0.8, "at_most": 0.8, "next": "jab" },
-                "jab": marks("jabbed"),
-            }),
+            "jab",
+            caster(
+                "Jab",
+                json!([]),
+                json!([{ "wait": { "seconds": 0.8 } }, marks("jabbed")]),
+            ),
         )
         .row(
             "skill",
@@ -510,15 +482,7 @@ fn yard() -> (Sim, Entity, Entity) {
                 "points": [1],
                 "power": 1.0,
                 "cooldown": 5.0,
-                "scripts": [{ "script": path("script", "lance_used") }],
-            }),
-        )
-        .script(
-            "lance_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "land" },
-                "land": marks("landed"),
+                "does": [{ "when_used": { "do": [marks("landed")] } }],
             }),
         )
         .row(
@@ -532,112 +496,78 @@ fn yard() -> (Sim, Entity, Entity) {
                 "area_from": "self",
                 "points": [1],
                 "power": 1.0,
-                "scripts": [{ "script": path("script", "burst_used") }],
-            }),
-        )
-        .script(
-            "burst_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "singe" },
-                "singe": {
-                    "type": "apply_status",
-                    "who": { "type": "skill_targets" },
-                    "effect": path("status_effect", "singed"),
-                },
+                "does": [{ "when_used": { "do": [
+                    { "apply": {
+                        "status": path("status_effect", "singed"),
+                        "for": "until_removed",
+                    } },
+                ] } }],
             }),
         )
         .item(
             "tonic",
             json!({
                 "category": "material",
-                "scripts": [{ "script": path("script", "tonic_drunk") }],
+                "does": [{ "when_used": { "do": [
+                    { "take": { "items": [{ "item": "this" }] } },
+                ] } }],
             }),
         )
-        .script(
-            "tonic_drunk",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drink" },
-                "drink": { "type": "items", "take": [{ "item": path("item", "tonic") }] },
-            }),
-        )
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .npc(
             "wanderer",
             100.0,
-            json!([{ "type": "script", "script": path("script", "roam") }]),
+            json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
+                { "wander": { "priority": 1 } },
+                { "wait": { "seconds": 0 } },
+            ] } }] } }] }),
         )
         .edit("npc", "wanderer", |npc| npc["leash"] = json!(1.0))
-        .script(
-            "roam",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 0.5, "next": "roam" },
-            }),
-        )
         .sfx("ui_refuse");
     let spell = json!({ "skills": { "of": [path("skill_types", "spell")] } });
     let but_reflex = json!({ "skills": { "but": [path("skill_types", "reflex")] } });
     let held = [
-        (
-            "rooted",
-            "Rooted",
-            json!({ "type": "ban", "acts": ["move"] }),
-        ),
+        ("rooted", "Rooted", json!({ "ban": { "acts": ["move"] } })),
         (
             "silenced",
             "Silenced",
-            json!({ "type": "ban", "acts": [spell] }),
+            json!({ "ban": { "acts": [spell] } }),
         ),
         (
             "shackled",
             "Shackled",
-            json!({ "type": "ban", "acts": [{ "skills": "all" }] }),
+            json!({ "ban": { "acts": [{ "skills": {} }] } }),
         ),
         (
             "misted",
             "Misted",
-            json!({ "type": "exempt", "from": ["targeting"] }),
+            json!({ "exempt": { "from": ["targeting"] } }),
         ),
         (
             "stunned",
             "Stunned",
-            json!({
-                "type": "ban",
+            json!({ "ban": {
                 "acts": ["move", but_reflex, "items", "gather", "interact", "pick_up"],
-            }),
+            } }),
         ),
     ];
     let marked = ["landed", "fizzled", "rolled", "jabbed", "singed", "invoked"].map(|mark| {
         (
             mark,
             mark,
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
+            json!({ "boost": { "stat": "armor", "by": 1.0 } }),
         )
     });
-    for (key, name, node) in held.into_iter().chain(marked) {
-        let script = format!("{key}_held");
-        game = game
-            .status(
-                key,
-                json!({
-                    "name": name,
-                    "icon": "icons/status.png",
-                    "kind": "debuff",
-                    "scripts": [{ "script": path("script", &script) }],
-                }),
-            )
-            .script(
-                &script,
-                "status_effect",
-                json!({
-                    "activated": { "type": "on", "event": "activated", "next": "hold" },
-                    "hold": node,
-                }),
-            );
+    for (key, name, row) in held.into_iter().chain(marked) {
+        game = game.status(
+            key,
+            json!({
+                "name": name,
+                "icon": "icons/status.png",
+                "kind": "debuff",
+                "while_active": [row],
+            }),
+        );
     }
     let mut sim = Sim::new(game.load());
     sim.serve("yard")

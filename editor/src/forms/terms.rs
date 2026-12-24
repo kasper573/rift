@@ -27,6 +27,8 @@ pub(crate) struct EntryTerms {
 pub(crate) struct PageTerms {
     /// The fields the page starts with, in their order. The others follow as their type has them.
     pub first: &'static [&'static str],
+    /// The order what can be added is offered in, where it is another than the page's.
+    pub adds: &'static [&'static str],
     pub hidden: HashSet<&'static str>,
     /// The fields drawn by a part of the kind's own, which may show others of those hidden.
     pub drawn: Vec<(&'static str, DrawsField)>,
@@ -44,6 +46,9 @@ pub(crate) struct PageTerms {
     pub settles: Option<fn(&Project, &mut Value)>,
     /// What stands at the right of the title of a field's card, which may change the whole thing.
     pub tools: Vec<(&'static str, DrawsField)>,
+    /// What stands at the head of a field's card, over what it holds, which may change the whole
+    /// thing.
+    pub heads: Vec<(&'static str, DrawsField)>,
     pub entries: Vec<(&'static str, EntryTerms)>,
     /// What stands under the box of a field in place of what it is for.
     pub said: HashMap<&'static str, String>,
@@ -58,6 +63,9 @@ pub(crate) struct PageTerms {
     /// Fields brought onto the page as they stand, the thing stating none of its own until one is
     /// changed: what the game takes no empty one of, or what would be written as it already is.
     pub begin_empty: &'static [&'static str],
+    /// Parts that stand on the page with nothing in them, as what the page shows with them is
+    /// stated.
+    pub stand: Vec<&'static str>,
     /// What the line says once a row of a list is put before others.
     pub reordered: HashMap<&'static str, &'static str>,
     /// Fields offered though the thing has them from elsewhere.
@@ -104,6 +112,18 @@ impl PageTerms {
     pub(super) fn place(&self, field: &str) -> usize {
         let place = self.first.iter().position(|name| *name == field);
         place.unwrap_or(self.first.len())
+    }
+
+    /// Where what stands in the field `name` is offered among what can be added: last, in the
+    /// order the type has, where the page gives it no place.
+    pub fn offered_at(&self, name: &str) -> usize {
+        let order = if self.adds.is_empty() {
+            self.first
+        } else {
+            self.adds
+        };
+        let place = order.iter().position(|placed| *placed == name);
+        place.unwrap_or(usize::MAX)
     }
 
     /// How the field stands where another thing lends it a value.

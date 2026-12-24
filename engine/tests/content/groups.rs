@@ -76,7 +76,7 @@ fn a_copy_turns_all_it_brings_about_its_foot_and_one_that_brings_fog_by_quarter_
             ),
             json!([turned_copy("camp", 4.0, 4.0, turn)]),
         )
-        .npc("wren", 10.0, json!([]))
+        .npc("wren", 10.0, json!({}))
         .load();
         let placed = area::placed(&content, start(&content));
         let (at, yaw) = prop_at(&placed[0].module);

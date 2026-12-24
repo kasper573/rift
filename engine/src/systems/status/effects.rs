@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use super::aspect::BLOW_FIELDS;
-use super::traits::{BlowCondition, MightTo};
+use super::traits::{BlowCondition, HeldBoost, HeldWard, MightTo};
 use super::{
     Applied, AspectSource, Ban, ConditionId, Exemption, Share, StatusEffectDef, StatusEffectId,
     StatusFilter, Trait, traits,
@@ -85,6 +85,9 @@ pub struct RemoveStatus {
 pub struct Ward {
     #[serde(flatten)]
     pub statuses: StatusFilter,
+    /// A test judged as a status is put on, on which alone the ward stands.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -142,6 +145,9 @@ pub struct Boost {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub share: bool,
+    /// A test judged each tick, on which alone the boost counts.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -294,6 +300,15 @@ pub fn blow_condition<'c>(
     cx: &mut Compiler<'c>,
     when: &'c Expr,
 ) -> Result<ConditionId, ScriptFault> {
+    condition(cx, when, BLOW_FIELDS)
+}
+
+/// A test held with a trait, judged on what tells `fields`.
+fn condition<'c>(
+    cx: &mut Compiler<'c>,
+    when: &'c Expr,
+    fields: &'static [(&'static str, ValueType)],
+) -> Result<ConditionId, ScriptFault> {
     let mut of_the_flow = None;
     when.visit(&mut |expr| {
         if matches!(expr, Expr::Local { .. } | Expr::State { .. }) {
@@ -303,12 +318,10 @@ pub fn blow_condition<'c>(
     if let Some(read) = of_the_flow {
         return Err(ScriptFault::new(
             "test reads the flow",
-            format!(
-                "a test judged on each blow, long after this flow ended: it cannot read {read}"
-            ),
+            format!("a test judged long after this flow ended: it cannot read {read}"),
         ));
     }
-    let test = cx.reading_event(BLOW_FIELDS, |cx| cx.expr(when, ValueType::Boolean))?;
+    let test = cx.reading_event(fields, |cx| cx.expr(when, ValueType::Boolean))?;
     let mut stated = blake3::Hasher::new();
     stated.update(cx.identity().as_bytes());
     stated.update(&[0]);
@@ -441,7 +454,15 @@ impl EffectDef for Ward {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
-        let held = vec![Trait::Ward(self.statuses.clone())];
+        let when = self
+            .when
+            .as_ref()
+            .map(|when| condition(cx, when, &[]))
+            .transpose()?;
+        let held = vec![Trait::Ward(HeldWard {
+            statuses: self.statuses.clone(),
+            when,
+        })];
         Ok(lasting(cx, source, move |_, _, _| held.clone()))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
@@ -543,14 +564,12 @@ impl EffectDef for Boost {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
-        if self.stat == StatKind::Shield {
-            return Err(ScriptFault::new(
-                "boost of shield",
-                "another stat: the shield effect holds a shield, and shield_gain scales the ones \
-                 an actor gains",
-            ));
-        }
         let by = effects::number(cx, &self.by)?;
+        let when = self
+            .when
+            .as_ref()
+            .map(|when| condition(cx, when, &[]))
+            .transpose()?;
         let (stat, share) = (self.stat, self.share);
         Ok(lasting(cx, source, move |world, _, cx| {
             let amount = by(world, cx).as_num() as f32;
@@ -559,7 +578,10 @@ impl EffectDef for Boost {
             } else {
                 BoostBy::Points(amount)
             };
-            vec![Trait::Boost(StatBoost { stat, by })]
+            vec![Trait::Boost(HeldBoost {
+                boost: StatBoost { stat, by },
+                when,
+            })]
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {

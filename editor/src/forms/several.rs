@@ -7,8 +7,6 @@ use std::sync::{Mutex, PoisonError};
 use engine::core::content::SchemaMark;
 use engine::core::content::based::Layer;
 use engine::core::content::locate::{escape, unescape};
-use engine::core::content::serial::TypeTag;
-use engine::core::script::ScriptModule;
 use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
 use ui::field::{FieldAct, FieldRoom, FieldRow, FieldShown, FieldState};
@@ -20,7 +18,6 @@ use super::standing::{FieldOf, LaidFields, Standing, beneath_of, stands, worded}
 use super::{FormChange, FormCx, Holding, heading, report};
 use crate::project::Project;
 use crate::relative::number_typed;
-use crate::row_form::DoingList;
 use crate::schema::{self, SchemaKind};
 
 /// What several things of one kind hold, each as it is laid.
@@ -214,11 +211,10 @@ fn together(
         }
         return Value::Object(whole);
     }
-    let doing = DoingList::at(at);
-    let unordered = SchemaMark::Unordered.is_on(schema) || SchemaMark::Unordered.is_on(shape);
-    if first.is_array()
-        && (doing.is_some() || unordered && values.iter().any(|value| *value != Some(first)))
-    {
+    let unordered = SchemaMark::Unordered.is_on(schema)
+        || SchemaMark::Unordered.is_on(shape)
+        || crate::does::last(root, shape);
+    if first.is_array() && unordered && values.iter().any(|value| *value != Some(first)) {
         return matched(values, at, rows);
     }
     first.clone()
@@ -230,7 +226,6 @@ fn matched(
     at: &str,
     rows: &mut HashMap<String, Vec<Vec<Option<usize>>>>,
 ) -> Value {
-    let scripts = DoingList::at(at) == Some(DoingList::Scripts);
     let mut shown: Vec<Value> = Vec::new();
     let mut said: Vec<(Value, usize)> = Vec::new();
     let mut places: Vec<Vec<Option<usize>>> = Vec::new();
@@ -242,7 +237,7 @@ fn matched(
             .flatten()
             .enumerate()
         {
-            let says = says(row, scripts);
+            let says = but_for_numbers(row);
             let nth = seen.iter().filter(|seen| **seen == says).count();
             seen.push(says.clone());
             let key = (says, nth);
@@ -260,16 +255,6 @@ fn matched(
     }
     rows.insert(at.to_owned(), places);
     Value::Array(shown)
-}
-
-/// What tells the row `value` from the others of its list, one of `scripts` or any other. A script's
-/// values are no fields of its type, so nothing would say that two rows differ in them.
-fn says(value: &Value, scripts: bool) -> Value {
-    if scripts || TypeTag::of_json(value).as_deref() == Some(ScriptModule::TAG) {
-        value.clone()
-    } else {
-        but_for_numbers(value)
-    }
 }
 
 fn but_for_numbers(value: &Value) -> Value {
@@ -438,10 +423,11 @@ fn mixed_words(cx: &FormCx, field: FieldOf, having: &[(usize, &Value)], count: u
         Some(numbers) if !numbers.is_empty() => {
             let least = numbers.iter().copied().fold(f64::INFINITY, f64::min);
             let most = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let (low, high) = (words::figure(least), words::figure(most));
             if least == most {
-                format!("mixed · {least}")
+                format!("mixed · {low}")
             } else {
-                format!("mixed · {least}–{most}")
+                format!("mixed · {low}–{high}")
             }
         }
         _ if distinct.iter().all(|value| value.is_boolean()) => {
@@ -680,7 +666,7 @@ type RowBody<'b> = dyn FnMut(&mut Ui, &mut FormCx, &mut Value, &str) -> FormChan
 
 /// The rows of a list kept in no order that the several things hold apart: each once, with how
 /// many have it, and the row that adds one to all of them.
-pub(crate) fn shared_rows(
+pub(super) fn shared_rows(
     ui: &mut Ui,
     cx: &mut FormCx,
     item: &Value,
@@ -698,11 +684,16 @@ pub(crate) fn shared_rows(
         let having = reached(cx, &several, &at).len();
         let of = reached(cx, &several, path).len();
         let kind = schema::variant_of(&variants, row);
-        let title = kind.map_or_else(
-            || schema::title(&noun_at(path)),
-            |variant| schema::title(&variant.tag),
-        );
-        let about = kind.and_then(|variant| schema::description(variant.schema));
+        let keyed = schema::keyed_row(cx.root, item, row);
+        let title = match (kind, keyed) {
+            (Some(variant), _) => schema::title(&variant.tag),
+            (None, Some((word, _))) => schema::title(word),
+            (None, None) => schema::title(&noun_at(path)),
+        };
+        let said_by = kind.map(|variant| variant.schema);
+        let about = said_by
+            .or(keyed.map(|(_, held)| held))
+            .and_then(schema::description);
         let said = format!("{having} of {of} have this");
         let some = having < of;
         let stands = if some {

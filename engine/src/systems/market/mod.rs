@@ -4,6 +4,7 @@
 //! every way a listing ends pays out what it holds, in the same settle that ends it.
 
 pub mod effect;
+pub mod steps;
 pub mod window;
 
 use crate::core::time;
@@ -800,7 +801,7 @@ pub(crate) fn check(loading: &mut Loading, content: &Content, settings: &GameSet
         let site = script::owner_site(content, row);
         let problem = ContentProblem::new(
             "no market",
-            "a script that opens the market",
+            "a step that opens the market",
             "market in the game's settings",
         );
         loading.json_error(&site.file, &site.pointer, problem);

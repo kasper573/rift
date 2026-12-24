@@ -555,6 +555,15 @@ fn act(editor: &mut Editor, key: &str, asked: Asked) {
         Asked::Put(AppearsAdd::Recipe, book) => {
             editor.form.appears.recipe = Some((key.to_owned(), book));
         }
+        Asked::Put(add @ AppearsAdd::Talk(_), other) => {
+            let row = PutRow { add, other };
+            if changed(editor, key, &row, AppearsChange::Put(Holding::default())) {
+                let name = editor.name_of(&row.other);
+                editor.tell_undoable(format!(
+                    "Written into the talk of {name}: its lines are still to be written"
+                ));
+            }
+        }
         Asked::Put(add, other) => {
             let fresh = AppearsChange::Put(Holding::default());
             let row = PutRow { add, other };
@@ -698,6 +707,7 @@ impl PickSource for AddSource<'_> {
                 found.push(PickerCandidate {
                     name: name_in(cx.project, table, &key),
                     folder: parent_of(&key).to_owned(),
+                    note: None,
                     blocked: self.blocked(cx.project, &other),
                     pick: PickedKey::new(*table, key),
                 });

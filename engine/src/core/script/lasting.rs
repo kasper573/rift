@@ -7,7 +7,7 @@ use bevy_ecs::prelude::World;
 
 use super::Arrow;
 use super::expr::Expr;
-use super::node::Node;
+use super::node::{Node, RunTopic};
 use super::run::FlowCx;
 
 /// Puts on whoever the context is about something that is held for as long as a state lasts.
@@ -67,7 +67,9 @@ pub(super) fn ways(node: &Node, given: impl Fn(&str) -> Option<bool>) -> Vec<&Ar
 /// The way a flow goes on from `node` when all goes as planned there, where that is one way.
 fn way_on(node: &Node, given: impl Fn(&str) -> Option<bool>) -> Option<&Arrow> {
     match node {
-        Node::Wait { next, .. } | Node::Set { next, .. } | Node::Run { next, .. } => Some(next),
+        Node::Wait { next, .. }
+        | Node::Set { next, .. }
+        | Node::RunTopic(RunTopic { next, .. }) => Some(next),
         Node::Repeat { then, .. } => Some(then),
         Node::Dialogue(dialogue) => dialogue.choices.is_empty().then_some(&dialogue.next),
         Node::Effect(effect) => effect.outputs().first().map(|(_, to)| *to),
@@ -75,6 +77,6 @@ fn way_on(node: &Node, given: impl Fn(&str) -> Option<bool>) -> Option<&Arrow> {
             [only] => Some(only),
             _ => None,
         },
-        Node::On { .. } | Node::Random { .. } | Node::Return { .. } => None,
+        Node::On { .. } | Node::Random { .. } | Node::End { .. } => None,
     }
 }

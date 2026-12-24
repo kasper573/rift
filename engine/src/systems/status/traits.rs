@@ -34,7 +34,7 @@ pub struct HeldTrait {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Trait {
-    Boost(StatBoost),
+    Boost(HeldBoost),
     /// Blows of one damage type, or of every type, land on the actor for less by a share of
     /// them, for more by a negative one, or not at all.
     Resistance {
@@ -47,7 +47,7 @@ pub enum Trait {
         when: Option<ConditionId>,
     },
     /// Statuses that pass the filter cannot be put on the actor.
-    Ward(StatusFilter),
+    Ward(HeldWard),
     Ban(Ban),
     Exemption(Exemption),
     /// Seen only by itself, its party and those who perceive it, and spectral: with no footsteps,
@@ -86,6 +86,82 @@ pub enum Trait {
         by: f32,
     },
 }
+
+/// A boost of a stat, for as long as its test holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldBoost {
+    pub boost: StatBoost,
+    pub when: Option<ConditionId>,
+}
+
+/// The statuses kept off, for as long as its test holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldWard {
+    pub statuses: StatusFilter,
+    pub when: Option<ConditionId>,
+}
+
+/// Declares how a held trait is written: a file leaves out the test of one that always holds, and
+/// a binary format, which can't tell a field left out from a missing one, always carries it.
+macro_rules! held_under_a_test {
+    ($held:ident, $row:ident, $what:ident: $of:ty) => {
+        #[derive(Serialize, Deserialize)]
+        struct $row {
+            #[serde(flatten)]
+            $what: $of,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            when: Option<ConditionId>,
+        }
+
+        impl Serialize for $held {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                if serializer.is_human_readable() {
+                    return $row {
+                        $what: self.$what.clone(),
+                        when: self.when,
+                    }
+                    .serialize(serializer);
+                }
+                (&self.$what, self.when).serialize(serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $held {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<$held, D::Error> {
+                let ($what, when) = if deserializer.is_human_readable() {
+                    let row = $row::deserialize(deserializer)?;
+                    (row.$what, row.when)
+                } else {
+                    Deserialize::deserialize(deserializer)?
+                };
+                Ok($held { $what, when })
+            }
+        }
+
+        impl JsonSchema for $held {
+            fn inline_schema() -> bool {
+                <$of>::inline_schema()
+            }
+
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                <$of>::schema_name()
+            }
+
+            fn schema_id() -> std::borrow::Cow<'static, str> {
+                <$of>::schema_id()
+            }
+
+            fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                <$of>::json_schema(generator)
+            }
+        }
+    };
+}
+
+held_under_a_test!(HeldBoost, HeldBoostRow, boost: StatBoost);
+held_under_a_test!(HeldWard, HeldWardRow, statuses: StatusFilter);
 
 /// What might counts against: a blow as a whole, or only what shields take of it.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,7 +281,9 @@ impl Trait {
     fn replaces(&self, held: &Trait) -> bool {
         match (self, held) {
             (Trait::Boost(new), Trait::Boost(old)) => {
-                new.stat == old.stat && new.by.is_share() == old.by.is_share()
+                new.when == old.when
+                    && new.boost.stat == old.boost.stat
+                    && new.boost.by.is_share() == old.boost.by.is_share()
             }
             (Trait::Ward(new), Trait::Ward(old)) => new == old,
             (
@@ -322,8 +400,10 @@ pub fn drop(world: &mut World, actor: Entity, source: AspectSource) {
 pub fn boosts(world: &World, entity: Entity, into: &mut dyn FnMut(StatBoost)) {
     if let Some(traits) = world.get::<Traits>(entity) {
         for held in &traits.0 {
-            if let Trait::Boost(boost) = held.held {
-                into(boost);
+            if let Trait::Boost(held_boost) = held.held
+                && holds(world, entity, held.source, held_boost.when, &[])
+            {
+                into(held_boost.boost);
             }
         }
     }
@@ -526,10 +606,12 @@ fn stopping<'w>(world: &'w World, actor: Entity, attempt: Attempt) -> Vec<&'w He
 pub fn warding(world: &World, actor: Entity, effect: StatusEffectId) -> Option<AspectSource> {
     let content = world.resource::<Content>();
     world.get::<Traits>(actor)?.0.iter().find_map(|held| {
-        let Trait::Ward(filter) = &held.held else {
+        let Trait::Ward(ward) = &held.held else {
             return None;
         };
-        filter.passes(content, effect).then_some(held.source)
+        let warded = ward.statuses.passes(content, effect)
+            && holds(world, actor, held.source, ward.when, &[]);
+        warded.then_some(held.source)
     })
 }
 

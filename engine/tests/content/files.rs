@@ -127,7 +127,6 @@ fn npc_fields(name: &str, model: &str) -> Vec<u8> {
         "look": { "body": model },
         "stats": testkit::stats(10.0),
         "leash": 8.0,
-        "attitude": "friendly",
     }))
     .expect("json")
 }
@@ -194,7 +193,7 @@ fn a_folder_held_in_memory_lists_what_each_folder_holds_directly() {
 fn checking_any_files_of_a_game_that_loads_finds_nothing() {
     let orcs = || {
         game()
-            .npc("orc", 10.0, json!([]))
+            .npc("orc", 10.0, json!({}))
             .sfx("hit")
             .file("icons/cap.png", png(8, 8))
             .file("notes/orcs.md", "Orcs live here.")
@@ -217,7 +216,7 @@ fn checking_any_files_of_a_game_that_loads_finds_nothing() {
 fn a_folder_on_disk_vouches_for_a_file_it_loaded_whole_until_what_the_file_holds_changes() {
     let derived = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("derived");
     engine::core::derived::install(derived, engine::core::units::Bytes(1 << 30));
-    let game = game().npc("orc", 10.0, json!([]));
+    let game = game().npc("orc", 10.0, json!({}));
     let on_disk = tempfile::tempdir().expect("a scratch folder");
     game.write_to(on_disk.path());
     let folder = Arc::new(FilesystemFolder(on_disk.path().to_path_buf()));

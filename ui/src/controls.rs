@@ -73,6 +73,22 @@ pub fn marked(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>) -> Response 
     button_look(ui, text.into(), Marked::Before(mark), Look::Outline)
 }
 
+/// A button reading `text` after its `mark`, the `keys` that press it too on a cap at its end.
+pub fn marked_keyed(
+    ui: &mut Ui,
+    mark: Mark,
+    text: impl Into<WidgetText>,
+    keys: &KeyCap,
+) -> Response {
+    keyed_button_look(
+        ui,
+        text.into(),
+        Marked::Before(mark),
+        Look::Outline,
+        Some(keys),
+    )
+}
+
 pub fn marked_primary(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>) -> Response {
     button_look(ui, text.into(), Marked::Before(mark), Look::Primary)
 }
@@ -929,6 +945,12 @@ pub fn dropped_row(ui: &Ui, list: egui::Id, rows: &[(usize, Rect)]) -> Option<(u
     (let_go && to != carried.index).then_some((carried.index, to))
 }
 
+/// The row being carried by its handle, by its list and its place there: for lists whose rows
+/// can be let go in one another.
+pub fn carried_row(ctx: &egui::Context) -> Option<(egui::Id, usize)> {
+    drag::carried::<CarriedRow>(ctx).map(|carried| (carried.list, carried.index))
+}
+
 /// A small cross that removes what it sits beside, saying `what` it does on hover.
 pub fn remove(ui: &mut Ui, what: &str) -> Response {
     glyph::button(ui, Mark::Cross, 16.0, ink::INK3, what).on_hover_text(what)
@@ -1180,6 +1202,16 @@ enum Interaction {
 }
 
 fn button_look(ui: &mut Ui, text: WidgetText, marked: Marked, look: Look) -> Response {
+    keyed_button_look(ui, text, marked, look, None)
+}
+
+fn keyed_button_look(
+    ui: &mut Ui,
+    text: WidgetText,
+    marked: Marked,
+    look: Look,
+    keys: Option<&KeyCap>,
+) -> Response {
     let mut job = Arc::unwrap_or_clone(text.into_layout_job(
         ui.style(),
         TextRole::Button.font_id().into(),
@@ -1196,13 +1228,17 @@ fn button_look(ui: &mut Ui, text: WidgetText, marked: Marked, look: Look) -> Res
         Marked::Not => 0.0,
         Marked::Before(_) | Marked::After(_) => 20.0,
     };
+    let enabled = ui.is_enabled() && !matches!(look, Look::Waiting);
+    let cap_ink = if enabled { ink::INK2 } else { ink::INK3 };
+    let cap = keys.map(|keys| LaidCap::new(ui, keys, cap_ink));
+    let cap_size = cap.as_ref().map(LaidCap::size);
+    let cap_room = cap_size.map_or(0.0, |size| size.x + KEYED_GAP);
     let size = Vec2::new(
-        galley.size().x + mark_room + BUTTON_PADDING.x * 2.0,
+        galley.size().x + mark_room + cap_room + BUTTON_PADDING.x * 2.0,
         CONTROL_HEIGHT,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let label = galley.text().to_owned();
-    let enabled = ui.is_enabled() && !matches!(look, Look::Waiting);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -1259,11 +1295,14 @@ fn button_look(ui: &mut Ui, text: WidgetText, marked: Marked, look: Look) -> Res
         );
     }
     let mut text_at = rect.center() - galley.size() / 2.0;
+    text_at.x -= cap_room / 2.0;
+    let mut text_end = text_at.x + galley.size().x;
     let mark_at = |x: f32| Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::splat(13.0));
     match marked {
         Marked::Not => {}
         Marked::Before(mark) => {
             text_at.x += mark_room / 2.0;
+            text_end += mark_room / 2.0;
             mark.paint(
                 painter,
                 mark_at(text_at.x - mark_room / 2.0 - 4.0),
@@ -1273,8 +1312,13 @@ fn button_look(ui: &mut Ui, text: WidgetText, marked: Marked, look: Look) -> Res
         Marked::After(mark) => {
             text_at.x -= mark_room / 2.0;
             let x = text_at.x + galley.size().x + mark_room / 2.0 + 4.0;
+            text_end += mark_room / 2.0;
             mark.paint(painter, mark_at(x), text_color);
         }
+    }
+    if let (Some(cap), Some(size)) = (cap, cap_size) {
+        let at = Pos2::new(text_end + KEYED_GAP, rect.center().y - size.y / 2.0);
+        cap.paint(painter, Rect::from_min_size(at, size), cap_ink);
     }
     painter.galley(text_at, galley, text_color);
     if response.has_focus() {

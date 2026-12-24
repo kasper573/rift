@@ -470,8 +470,6 @@ pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(
 pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
     let moved = |path: &str| moves.iter().find_map(|step| step.moved(path));
     editor.rename_pages(|page| match page {
-        EditorPage::Script(owner) => moved(&owner.key)
-            .map(|to| EditorPage::Script(crate::views::script::ScriptRow::new(&to))),
         EditorPage::Asset { path } => moved(path).map(|path| EditorPage::Asset { path }),
         EditorPage::Letters { folder } => {
             moved(folder).map(|folder| EditorPage::Letters { folder })

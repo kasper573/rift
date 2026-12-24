@@ -1,8 +1,7 @@
 //! Doors: a place that sends whoever enters it to a place in another area, with its other end
-//! there. What a door does is written as the script its place runs; [`door_step`] is the one
-//! place that knows how.
+//! there. [`DoorStep::trigger`] is the one place that knows how a door says it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline};
 use super::{AreaSnapshot, nodes};
@@ -16,22 +15,15 @@ use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
 use engine::core::geometry::inside_outline;
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::script::{
-    Arrow, Fill, Node, PlaceValue, ScriptDef, ScriptEffect, ScriptEvent, ScriptId, ScriptModule,
-    VarValue, Variable, VariableType,
-};
-use engine::core::units::{Degrees, Meters, Storey};
+use engine::core::script::{Behaviour, Handed, Step, Steps, Trigger};
+use engine::core::units::{Degrees, Meters};
 use engine::field;
-use engine::systems::area::object::{Entered, Who};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scene::{SceneGroup, SceneNode};
-use engine::systems::area::warp::Warp;
-use engine::systems::area::{
-    self, AreaDef, AreaModule, AreaPlace, OBJECT_RUNNER, ObjectShape, Place, Thing,
-};
-use engine::systems::area_instance::effect::{EnterInstance, LeaveInstance};
+use engine::systems::area::steps::{Destination, SendToStep, WhenEntered, Where};
+use engine::systems::area::{self, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing};
+use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
-use engine::systems::reward::Reward;
 
 /// How wide and deep the place of a door is.
 pub const DOOR_PLACE: (Meters, Meters) = (Meters(2.0), Meters(1.0));
@@ -93,6 +85,31 @@ enum DoorStep {
     EnterCopy { to: Place, back: Place },
     /// Sends them out of the private copy they are in.
     WayOut,
+}
+
+impl DoorStep {
+    /// What the place of a door does.
+    fn trigger(self) -> Trigger {
+        let spot = |place| Destination::Where(Where::Spot(place));
+        let sends = |to| Step::new(SendToStep { to, who: None });
+        let step = match self {
+            DoorStep::SendTo(to) => sends(spot(to)),
+            DoorStep::WayOut => sends(Destination::WayOut),
+            DoorStep::EnterCopy { to, back } => Step::new(EnterInstanceStep {
+                to: Where::Spot(to),
+                return_to: Where::Spot(back),
+                reward: None,
+                who: None,
+                r#else: None,
+            }),
+        };
+        Trigger::new(WhenEntered {
+            who: None,
+            first: None,
+            place: None,
+            r#do: Steps(vec![step]),
+        })
+    }
 }
 
 /// The card of a door to another area: a click lays one with its other end, a drag the same
@@ -166,8 +183,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
 
 impl DoorPlan {
     /// Writes both ends into `edit`: this end into the group at `folder` of the area at
-    /// `bundle`, the other into the area it leads to, which is made first where it is new, and
-    /// the script either end runs where the game has none yet.
+    /// `bundle`, the other into the area it leads to, which is made first where it is new.
     pub fn write(
         &self,
         editor: &Editor,
@@ -187,40 +203,18 @@ impl DoorPlan {
                 path
             }
         };
-        let made = project.reader_after(edit);
-        let there_def = made
+        let after = project.reader_after(edit);
+        let there_def = after
             .read::<AreaDef>(&there_path)
             .map_err(|_| format!("{} doesn't read", file_title(&there_path)))?;
         let private = there_def.private.is_some();
-        let wanted: &[TakenBy] = if private {
-            &[enters_copy, leads_out]
-        } else {
-            &[sends_to]
-        };
-        let mut scripts = Vec::new();
-        for (wanted, name) in wanted.iter().zip(if private {
-            ["door_in", "way_out"]
-        } else {
-            ["door", "door"]
-        }) {
-            scripts.push(match door_script(&content, *wanted) {
-                Some(found) => found,
-                None => new_door_script(edit, project, bundle, name, private, scripts.len())?,
-            });
-        }
         let reader = project.reader();
-        let after = project.reader_after(edit);
         let id = |path: &str| {
             after
                 .id_of::<AreaDef>(path)
                 .ok_or_else(|| format!("{} doesn't read", file_title(path)))
         };
         let (here_id, there_id) = (id(bundle)?, id(&there_path)?);
-        let script = |(path, _): &(String, Vec<String>)| {
-            after
-                .id_of::<ScriptDef>(path)
-                .ok_or_else(|| format!("{} doesn't read", file_title(path)))
-        };
         let arrives = match &self.leads_to {
             LeadsTo::NewArea(_) => middle_of(&there_def),
             LeadsTo::Area(path) => {
@@ -266,9 +260,7 @@ impl DoorPlan {
         } else {
             (DoorStep::SendTo(to), DoorStep::SendTo(back))
         };
-        let here_does = door_step(script(&scripts[0])?, &scripts[0].1, here_step);
-        let other = scripts.last().ok_or("The door has no script")?;
-        let there_does = door_step(script(other)?, &other.1, there_step);
+        let here_does = vec![here_step.trigger()];
         let prop = match &self.mark {
             Some(path) => after.id_of::<PropDef>(path),
             None => None,
@@ -280,7 +272,7 @@ impl DoorPlan {
                     continue;
                 };
                 match module.as_mut() {
-                    AreaModule::Place(place) => place.scripts = here_does.clone(),
+                    AreaModule::Place(place) => place.does = here_does.clone(),
                     AreaModule::Thing(thing) => thing.prop = prop,
                     _ => {}
                 }
@@ -306,7 +298,7 @@ impl DoorPlan {
             Degrees(0.0),
             size,
             prop,
-            there_does,
+            vec![there_step.trigger()],
         );
         there_read.write_in(edit, &after, &there_path, |scene| {
             nodes::SceneTree::new(scene).append("", vec![there]);
@@ -355,7 +347,7 @@ fn end_group(
     turn: Degrees,
     size: Size<Meters>,
     mark: Option<PropId>,
-    does: Vec<ScriptModule>,
+    does: Vec<Trigger>,
 ) -> SceneNode {
     let half = Offset::new(size.width / 2.0, size.height / 2.0);
     let outline = box_outline(Rect::new(Pos::new(0.0, 0.0) - half, size))
@@ -364,25 +356,18 @@ fn end_group(
         .collect();
     let mut children = vec![SceneNode::module(AreaModule::Place(AreaPlace {
         outlines: vec![outline],
-        scripts: does,
+        does,
         ..AreaPlace::default()
     }))];
     if mark.is_some() {
         children.push(SceneNode::module(AreaModule::Thing(Thing {
-            name: None,
             prop: mark,
-            at,
             turn,
-            scale: 1.0,
-            storey: Storey::GROUND,
-            lift: Meters(0.0),
-            light: None,
-            when: None,
             used: Some(Over::whole(
                 &ContentScope::of(content),
                 &ThingUse::default(),
             )),
-            scripts: Vec::new(),
+            ..Thing::at(at)
         })));
     }
     SceneNode::Group(SceneGroup {
@@ -391,165 +376,10 @@ fn end_group(
     })
 }
 
-/// What the place of a door runs to do `step`: the script at `script`, told the places `step`
-/// names through the variables `takes`, in the order the script takes them.
-fn door_step(script: ScriptId, takes: &[String], step: DoorStep) -> Vec<ScriptModule> {
-    let places = match step {
-        DoorStep::SendTo(to) => vec![to],
-        DoorStep::EnterCopy { to, back } => vec![to, back],
-        DoorStep::WayOut => Vec::new(),
-    };
-    let values: BTreeMap<String, VarValue> = (takes.iter().cloned())
-        .zip(
-            places
-                .into_iter()
-                .map(|place| VarValue::Place(PlaceValue::new(place))),
-        )
-        .collect();
-    vec![ScriptModule { script, values }]
-}
-
-/// What tells a script that is one end of a door of some kind: the variables it takes, where it
-/// is one.
-type TakenBy = fn(&ScriptDef) -> Option<Vec<String>>;
-
-/// The script among the game's that is what `wanted` asks for, by its path, with the variables
-/// `wanted` says it takes: the first by path where there are several.
-fn door_script(content: &Content, wanted: TakenBy) -> Option<(String, Vec<String>)> {
-    content
-        .table::<ScriptDef>()
-        .iter()
-        .filter_map(|(id, def)| Some((id.path(content).to_owned(), wanted(def)?)))
-        .min_by(|a, b| a.0.cmp(&b.0))
-}
-
-/// The one thing `script` does when someone enters what runs it: none where it does anything
-/// else, or more.
-fn on_entering(script: &ScriptDef) -> Option<&ScriptEffect> {
-    if script.runs_on != OBJECT_RUNNER || script.nodes.len() != 2 {
-        return None;
-    }
-    let mut does = None;
-    let mut entered = false;
-    for node in script.nodes.values() {
-        match node {
-            Node::On { event, .. } if event.downcast_ref::<Entered>().is_some() => entered = true,
-            Node::Effect(effect) => does = Some(effect),
-            _ => return None,
-        }
-    }
-    does.filter(|_| entered)
-}
-
-/// The variable a place is filled from, where it is one.
-fn var_of(fill: &Fill<Place>) -> Option<String> {
-    match fill {
-        Fill::Var { var } => Some(var.clone()),
-        Fill::Const(_) => None,
-    }
-}
-
-/// Whether `script` sends whoever enters to a place it is told, and through which variable.
-fn sends_to(script: &ScriptDef) -> Option<Vec<String>> {
-    let warp = on_entering(script)?.downcast_ref::<Warp>()?;
-    Some(vec![var_of(&warp.to)?])
-}
-
-/// Whether `script` lets whoever enters into a private copy it is told, to come back to a place
-/// it is told, and through which variables.
-fn enters_copy(script: &ScriptDef) -> Option<Vec<String>> {
-    let enters = on_entering(script)?.downcast_ref::<EnterInstance>()?;
-    Some(vec![var_of(&enters.to)?, var_of(&enters.return_to)?])
-}
-
-/// Whether `script` sends whoever enters out of the private copy they are in.
-fn leads_out(script: &ScriptDef) -> Option<Vec<String>> {
-    on_entering(script)?
-        .downcast_ref::<LeaveInstance>()
-        .map(|_| Vec::new())
-}
-
-/// Writes into `edit` the script a door runs, beside the area at `beside`: into a private copy
-/// and out of one for the first and the second of a `private` door, else to a place. Gives its
-/// path and the variables it takes.
-fn new_door_script(
-    edit: &mut ContentEdit,
-    project: &Project,
-    beside: &str,
-    name: &str,
-    private: bool,
-    nth: usize,
-) -> Result<(String, Vec<String>), String> {
-    let place = Variable {
-        ty: VariableType::Place,
-        table: None,
-        default: None,
-    };
-    let var = |name: &str| Fill::Var {
-        var: name.to_owned(),
-    };
-    let (takes, does): (&[&str], ScriptEffect) = match (private, nth) {
-        (false, _) => (
-            &["to"],
-            ScriptEffect::new(Warp {
-                who: None,
-                to: var("to"),
-                next: Arrow::default(),
-            }),
-        ),
-        (true, 0) => (
-            &["to", "return_to"],
-            ScriptEffect::new(EnterInstance {
-                who: None,
-                to: var("to"),
-                rewards: Reward::default(),
-                return_to: var("return_to"),
-                next: Arrow::default(),
-                refused: Arrow::default(),
-            }),
-        ),
-        (true, _) => (
-            &[],
-            ScriptEffect::new(LeaveInstance {
-                who: None,
-                next: Arrow::default(),
-            }),
-        ),
-    };
-    let mut entered = Arrow::default();
-    entered.point(Some("does"));
-    let script = ScriptDef {
-        variables: (takes.iter())
-            .map(|name| ((*name).to_owned(), place.clone()))
-            .collect(),
-        nodes: BTreeMap::from([
-            (
-                "entered".to_owned(),
-                Node::On {
-                    event: ScriptEvent::new(Entered {
-                        by: Who::Characters,
-                    }),
-                    next: entered,
-                },
-            ),
-            ("does".to_owned(), Node::Effect(does)),
-        ]),
-        ..ScriptDef::running_on(OBJECT_RUNNER)
-    };
-    let path = rows::new_path(
-        &project.files.with(&edit.changes),
-        beside.rsplit_once('/').map_or("", |(folder, _)| folder),
-        ScriptDef::TABLE,
-        name,
-    );
-    edit.write_content(project, &path, &script)?;
-    Ok((path, takes.iter().map(|name| (*name).to_owned()).collect()))
-}
-
 /// Whether `module` is a door: a place that sends whoever enters it to a place.
 pub(crate) fn is_door(module: &AreaModule, paths: &impl IdPaths) -> bool {
     match module {
-        AreaModule::Place(place) => !warp_destinations(&place.scripts, paths).is_empty(),
+        AreaModule::Place(place) => !warp_destinations(&place.behaviour(), paths).is_empty(),
         _ => false,
     }
 }
@@ -628,21 +458,34 @@ pub(crate) fn usual_mark(content: &Content) -> Option<String> {
         .map(|(path, _)| path.to_owned())
 }
 
-/// Every place `scripts` lead to, by the path of its area and its ground.
+/// Every spot what is said in `does` sends someone to, by the path of its area and its ground: by
+/// a step, or by a spot handed to shared behaviour.
 pub(crate) fn warp_destinations(
-    scripts: &[ScriptModule],
+    does: &Behaviour,
     paths: &impl IdPaths,
 ) -> Vec<(String, Pos<Meters>)> {
-    scripts
-        .iter()
-        .flat_map(|script| script.values.values())
-        .filter_map(|value| match value {
-            VarValue::Place(place) => {
-                let place = crate::views::script::nodes::place_of(place);
-                Some((paths.path_of(place.area)?.to_owned(), place.at))
-            }
-            _ => None,
-        })
+    let mut spots: Vec<Place> = Vec::new();
+    does.visit(&mut |step| {
+        let to = match step.downcast_ref::<SendToStep>() {
+            Some(SendToStep {
+                to: Destination::Where(to),
+                ..
+            }) => Some(to),
+            Some(_) => None,
+            None => (step.downcast_ref::<EnterInstanceStep>()).map(|enters| &enters.to),
+        };
+        if let Some(Where::Spot(spot)) = to {
+            spots.push(*spot);
+        }
+    });
+    let handed = (does.routines.iter()).flat_map(|used| used.with.values());
+    spots.extend(handed.filter_map(|handed| match handed {
+        Handed::Place(place) => place.downcast_ref::<Place>().copied(),
+        Handed::Formula(_) => None,
+    }));
+    spots
+        .into_iter()
+        .filter_map(|spot| Some((paths.path_of(spot.area)?.to_owned(), spot.at)))
         .collect()
 }
 
@@ -654,8 +497,8 @@ pub(crate) fn has_way_back(project: &Project, here: &str, to: &str) -> bool {
     };
     let reader = project.reader();
     nodes::modules(there.nodes()).iter().any(|module| {
-        (module.module.scripts()).is_some_and(|scripts| {
-            warp_destinations(scripts, reader.as_ref())
+        (module.module.behaviour()).is_some_and(|does| {
+            warp_destinations(&does, reader.as_ref())
                 .iter()
                 .any(|(area, _)| area == here)
         })
@@ -686,7 +529,7 @@ fn door_back(
     let nowhere = "It leads nowhere to come back from";
     let (place, mark) = door_end(frame, node).ok_or(nowhere)?;
     let bounds = place.bounds().ok_or(nowhere)?;
-    let (there_path, arrives) = warp_destinations(&place.scripts, reader.as_ref())
+    let (there_path, arrives) = warp_destinations(&place.behaviour(), reader.as_ref())
         .into_iter()
         .next()
         .ok_or(nowhere)?;
@@ -705,17 +548,7 @@ fn door_back(
         .ok_or("No ground to walk on outside the door to come back to")?;
     let here_name = frame.called(&frame.bundle);
     let mut edit = ContentEdit::new(format!("Door back to {here_name}"));
-    let (wanted, name): (TakenBy, &str) = if private {
-        (leads_out, "way_out")
-    } else {
-        (sends_to, "door")
-    };
-    let (script, takes) = match door_script(&content, wanted) {
-        Some(found) => found,
-        None => new_door_script(&mut edit, project, &frame.bundle, name, private, 1)?,
-    };
     let after = project.reader_after(&edit);
-    let script = (after.id_of::<ScriptDef>(&script)).ok_or_else(|| doesnt_read(&script))?;
     let here_id =
         (after.id_of::<AreaDef>(&frame.bundle)).ok_or_else(|| doesnt_read(&frame.bundle))?;
     let step = if private {
@@ -733,7 +566,7 @@ fn door_back(
         Degrees(0.0),
         Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0),
         mark,
-        door_step(script, &takes, step),
+        vec![step.trigger()],
     );
     there_read.write_in(&mut edit, &after, &there_path, |scene| {
         nodes::SceneTree::new(scene).append("", vec![there]);

@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{DayCycle, PLACED_RUNNERS, TimeOfDay, TimeOfDayName, Weather};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, nearest};
-use crate::core::script::condition::unshared_read;
+use crate::core::script::condition::{self, unshared_read};
 use crate::core::script::{
-    Compiler, Eval, EventDef, EventKind, Expr, FlowCx, Instances, QueryDef, RunnerKind,
+    Compiler, Eval, EventDef, EventKind, Expr, FlowCx, Formula, Instances, QueryDef, RunnerKind,
     ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::core::script::{Scripts, owner_site};
@@ -26,20 +26,32 @@ use crate::systems::GameSettings;
 use crate::systems::movement;
 use crate::systems::requirement::Describers;
 
-/// A condition of the sky alone: the hour, the times of day and the weather, which a server and
-/// every one of its clients answer alike. A boolean counts as 0 or 1; a number is held to 0 to 1.
+/// A condition of the sky alone: a formula of the hour, the times of day and the weather, which a
+/// server and every one of its clients answer alike. A boolean counts as 0 or 1; a number is held
+/// to 0 to 1.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(from = "Expr", into = "Expr")]
+#[serde(from = "Formula", into = "Formula")]
 #[schemars(transform = SchemaMark::SkyCondition.with(true))]
 pub struct SkyCondition {
-    condition: Expr,
+    formula: Formula,
     /// The condition as it is written, which tells it from every other.
     text: Arc<str>,
 }
 
 impl SkyCondition {
-    pub fn condition(&self) -> &Expr {
-        &self.condition
+    /// The tree of the condition, or what keeps it from being one every world answers alike.
+    pub fn lowered(&self, content: &Content) -> Result<Expr, ScriptFault> {
+        let tree = condition::lower(content, &self.formula)?;
+        match unshared_read(&tree) {
+            None => Ok(tree),
+            Some(reads) => Err(ScriptFault::new(
+                READS_A_CHARACTER,
+                format!(
+                    "a condition of the sky alone (the hour, a time of day, the weather), \
+                     not {reads}"
+                ),
+            )),
+        }
     }
 
     /// What keeps the condition from being one every world answers alike, or from being answered
@@ -49,8 +61,8 @@ impl SkyCondition {
     }
 
     /// Whether it asks about whoever looks, which no two of them need answer alike.
-    pub fn asks_about_a_player(&self) -> bool {
-        unshared_read(&self.condition).is_some()
+    pub fn asks_about_a_player(&self, content: &Content) -> bool {
+        (self.lowered(content)).is_err_and(|fault| fault.rule == READS_A_CHARACTER)
     }
 
     /// How much of what follows the condition is there in `world`, 0 to 1, asked afresh: what a
@@ -80,33 +92,28 @@ impl SkyCondition {
     }
 
     fn answering(&self, content: &Content) -> Result<Eval, ScriptFault> {
-        if let Some(reads) = unshared_read(&self.condition) {
-            return Err(ScriptFault::new(
-                "reads a character",
-                format!(
-                    "a condition of the sky alone (the hour, a time of day, the weather), \
-                     not {reads}"
-                ),
-            ));
-        }
-        let as_a = |want| Compiler::standalone(content).expr(&self.condition, want);
+        let tree = self.lowered(content)?;
+        let as_a = |want| Compiler::standalone(content).expr(&tree, want);
         as_a(ValueType::Boolean).or_else(|_| as_a(ValueType::Number))
     }
 }
 
-impl From<Expr> for SkyCondition {
-    fn from(condition: Expr) -> SkyCondition {
-        let text = serde_json::to_string(&condition).expect("a condition is written as json");
+/// The rule a condition of the sky breaks that asks about whoever looks.
+const READS_A_CHARACTER: &str = "reads a character";
+
+impl From<Formula> for SkyCondition {
+    fn from(formula: Formula) -> SkyCondition {
+        let text = serde_json::to_string(&formula).expect("a condition is written as json");
         SkyCondition {
-            condition,
+            formula,
             text: text.into(),
         }
     }
 }
 
-impl From<SkyCondition> for Expr {
-    fn from(when: SkyCondition) -> Expr {
-        when.condition
+impl From<SkyCondition> for Formula {
+    fn from(when: SkyCondition) -> Formula {
+        when.formula
     }
 }
 
@@ -290,21 +297,15 @@ pub fn raise_turns(world: &mut World) {
     if course != earlier || began == ended {
         return;
     }
+    let kind = EventKind::of::<TimeBegan>();
     let mut instances = world.resource_mut::<Instances>();
-    for (kind, time) in [
-        (EventKind::of::<TimeEnded>(), ended),
-        (EventKind::of::<TimeBegan>(), began),
-    ] {
-        for owner in instances.owners_answering(kind).to_vec() {
-            let time = time.clone();
-            instances.raise(owner, kind, None, Vec::new(), move |event| {
-                event
-                    .downcast_ref::<TimeBegan>()
-                    .map(|turn| &turn.time)
-                    .or_else(|| event.downcast_ref::<TimeEnded>().map(|turn| &turn.time))
-                    .is_some_and(|named| *named == time)
-            });
-        }
+    for owner in instances.owners_answering(kind).to_vec() {
+        let began = began.clone();
+        instances.raise(owner, kind, None, Vec::new(), move |event| {
+            event
+                .downcast_ref::<TimeBegan>()
+                .is_some_and(|turn| turn.time == began)
+        });
     }
 }
 
@@ -377,23 +378,7 @@ pub struct TimeBegan {
     pub time: TimeOfDayName,
 }
 
-/// The game's day turned out of the time of day.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
-pub struct TimeEnded {
-    pub time: TimeOfDayName,
-}
-
 impl EventDef for TimeBegan {
-    fn owners(&self) -> &'static [RunnerKind] {
-        PLACED_RUNNERS
-    }
-
-    fn has_subject(&self) -> bool {
-        false
-    }
-}
-
-impl EventDef for TimeEnded {
     fn owners(&self) -> &'static [RunnerKind] {
         PLACED_RUNNERS
     }
@@ -587,7 +572,6 @@ pub fn times(condition: &Expr) -> Vec<TimeOfDayName> {
 pub fn script(vocabulary: &mut Vocabulary) {
     vocabulary
         .event::<TimeBegan>("time_began")
-        .event::<TimeEnded>("time_ended")
         .query::<Rain>("rain")
         .query::<Hour>("hour")
         .query::<During>("during")
@@ -608,18 +592,9 @@ pub fn script(vocabulary: &mut Vocabulary) {
 pub fn check_times(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
-    let turns = scripts
-        .hearing::<TimeBegan>()
-        .into_iter()
-        .map(|heard| (heard.row, heard.label, &heard.event.time))
-        .chain(
-            scripts
-                .hearing::<TimeEnded>()
-                .into_iter()
-                .map(|heard| (heard.row, heard.label, &heard.event.time)),
-        );
-    for (row, label, time) in turns {
-        if let Err(fault) = known_time(&content, time) {
+    for heard in scripts.hearing::<TimeBegan>() {
+        let (row, label) = (heard.row, heard.label);
+        if let Err(fault) = known_time(&content, &heard.event.time) {
             let site = owner_site(&content, row);
             loading.json_error(
                 &site.file,

@@ -36,16 +36,16 @@ fn a_change_to_a_game_shows_in_its_place_alone() {
         ),
         (
             "a removed file",
-            game().remove(&path("script", "doubt")),
-            names([definition("script", "doubt"), "dump.json".to_owned()]),
+            game().remove(&path("routine", "doubt")),
+            names([definition("routine", "doubt"), "dump.json".to_owned()]),
         ),
         (
             "two rows of a list swapped",
-            game().edit("script", "doubt", |doubt| {
-                let rows = &mut doubt["nodes"]["doubt"]["test"]["of"];
+            game().edit("routine", "doubt", |doubt| {
+                let rows = &mut doubt["topics"]["doubt"][0]["if"]["holds"]["of"];
                 rows.as_array_mut().expect("a list").swap(0, 1);
             }),
-            names([definition("script", "doubt")]),
+            names([definition("routine", "doubt")]),
         ),
         (
             "a changed colour of a picture",
@@ -143,12 +143,60 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
         "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom\",\n  \"name\": \"Venom\"\n}\n",
         "and what a moved one is known by"
     );
-    let leap: Value = serde_json::from_str(&dumped[&definition("script", "leap")]).expect("json");
-    let jump = &leap["nodes"]["jump"];
-    assert_eq!(jump["by"]["travel"]["seconds"], json!(0.55));
-    assert_eq!(jump["next"], Value::Null);
-    assert_eq!(jump["wait"], json!(true));
-    assert_eq!(jump["who"], json!({ "type": "subject" }));
+    let leap: Value = serde_json::from_str(&dumped[&definition("routine", "leap")]).expect("json");
+    assert_eq!(
+        leap,
+        json!({
+            "asks": {},
+            "while_active": [],
+            "does": [],
+            "topics": { "leap": [{ "move": {
+                "to": { "type": "aim" },
+                "by": { "air": { "seconds": 0.55, "arc": 2.4 } },
+                "up": null,
+                "down": null,
+                "face": null,
+                "trail": null,
+                "wait": null,
+                "then": null,
+                "who": null,
+                "else": null,
+            } }] },
+        })
+    );
+}
+
+/// A condition a definition states by itself is told beside it as the tree it is lowered to,
+/// which says what it asks whatever words state it; the definition keeps the words.
+#[test]
+fn a_condition_a_definition_states_is_told_as_its_tree() {
+    let asking = |requires: Value| {
+        let game = game().edit("item", "sword", |sword| sword["requires"] = requires);
+        let dumped = dump_of(&game);
+        let stated: Value =
+            serde_json::from_str(&dumped[&definition("item", "sword")]).expect("json");
+        let trees: Value =
+            serde_json::from_str(&dumped[&built("conditions", &path("item", "sword"))])
+                .expect("json");
+        (stated["requires"].clone(), trees)
+    };
+    let seasoned = json!({ "type": ">=", "a": { "type": "level" }, "b": 2.0 });
+    let (stated, trees) = asking(seasoned.clone());
+    let (_, other_words) = asking(json!({ "type": "not", "of": {
+        "type": "<", "a": { "type": "level" }, "b": 2,
+    } }));
+
+    let tree = json!({ "/requires": {
+        "type": "at_least",
+        "a": { "type": "level" },
+        "b": 2.0,
+    } });
+    assert_eq!((stated, &trees), (seasoned, &tree));
+    assert_ne!(other_words, trees, "another condition is another tree");
+    assert!(
+        !dump_of(&game()).contains_key(&built("conditions", &path("item", "sword"))),
+        "a definition that states none has none told"
+    );
 }
 
 #[test]
@@ -223,7 +271,7 @@ fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
             names([built("areas", &path("area", "start"))]),
         ),
         (
-            "a script node's value",
+            "a step's value",
             Yard { arc: 3.75, ..yard },
             names([built("owners", &strike)]),
         ),
@@ -411,8 +459,8 @@ fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
         }
     }
     assert!(
-        !dump.contains_key(&built("owners", &path("script", "leap"))),
-        "a script told as its owner's is not told apart from it"
+        !dump.contains_key(&built("owners", &path("routine", "leap"))),
+        "a routine told as its owner's is not told apart from it"
     );
 }
 
@@ -462,36 +510,22 @@ fn ground_taken_on_one_lattice_is_never_taken_for_that_of_another() {
 }
 
 #[test]
-fn what_an_owner_does_is_told_alike_whichever_files_hold_its_scripts() {
-    let calls = |script: &str| {
-        json!({
-            "used": { "type": "on", "event": "used", "next": "call" },
-            "call": { "type": "run", "script": path("script", script) },
-        })
-    };
-    let helper = json!({
-        "run": { "type": "on", "event": "run", "next": "done" },
-        "done": { "type": "return" },
-    });
+fn what_an_owner_does_is_told_alike_whichever_routines_hold_its_steps() {
+    let helper = json!({ "topics": { "help": [{ "wait": { "seconds": 1 } }] } });
     let two_skills = |strikes: &str, lunges: &str| {
-        let runs = |script: &str| json!([{ "script": path("script", script) }]);
         let mut lunge = json!(null);
         game()
             .edit("skill", "strike", |strike| {
-                strike["scripts"] = runs(strikes);
+                strike["does"] = running(strikes, "help");
                 lunge = strike.clone();
-                lunge["scripts"] = runs(lunges);
+                lunge["does"] = running(lunges, "help");
             })
             .row("skill", "lunge", lunge)
     };
-    let shared = two_skills("both", "both")
-        .script("both", "skill", calls("helper"))
-        .script("helper", "any", helper.clone());
-    let apart = two_skills("one", "other")
-        .script("one", "skill", calls("helps_one"))
-        .script("other", "skill", calls("helps_other"))
-        .script("helps_one", "any", helper.clone())
-        .script("helps_other", "any", helper);
+    let shared = two_skills("helps", "helps").routine("helps", helper.clone());
+    let apart = two_skills("helps_one", "helps_other")
+        .routine("helps_one", helper.clone())
+        .routine("helps_other", helper);
 
     let found = differing(&dump_of(&shared), &dump_of(&apart));
 
@@ -554,22 +588,24 @@ impl Yard {
             .whole()
             .sword()
             .edit("skill", "strike", |strike| {
-                strike["scripts"] = json!([{ "script": path("script", "leap") }]);
+                strike["does"] = running("leap", "leap");
             })
-            .script("leap", "skill", leap(self.arc))
+            .routine("leap", leap(self.arc))
     }
 }
 
 /// What a skill that leaps where it is aimed, `arc` metres high, runs.
 fn leap(arc: f64) -> Value {
-    json!({
-        "used": { "type": "on", "event": "used", "next": "jump" },
-        "jump": {
-            "type": "displace",
-            "to": { "type": "aimed_point" },
-            "by": { "travel": { "type": "air", "seconds": 0.55, "arc": arc } },
-        },
-    })
+    json!({ "topics": { "leap": [{ "move": {
+        "to": { "type": "aim" },
+        "by": { "air": { "seconds": 0.55, "arc": arc } },
+    } }] } })
+}
+
+/// What a skill's file says it does to run `topic` of the routine named `routine` when used.
+fn running(routine: &str, topic: &str) -> Value {
+    let run = json!({ "routine": path("routine", routine), "topic": topic });
+    json!([{ "when_used": { "do": [{ "run": run }] } }])
 }
 
 /// Where the dump of a game keeps what is built of the content at `path`.
@@ -586,20 +622,19 @@ fn game() -> Game {
         .whole()
         .sword()
         .asset(SPARE, plain_png(4, 4, [1, 2, 3, 255]))
-        .npc("brute", 30.0, json!([]))
+        .npc("brute", 30.0, json!({}))
         .row(
             "damage_types",
             "venom",
             json!({ "name": "Venom", "icon": "icons/hero.png" }),
         )
-        .script("leap", "skill", leap(2.4))
-        .script(
+        .routine("leap", leap(2.4))
+        .routine(
             "doubt",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "doubt" },
-                "doubt": { "type": "if", "test": { "type": "any", "of": [true, false] } },
-            }),
+            json!({ "topics": { "doubt": [{ "if": {
+                "holds": { "type": "or", "of": [true, false] },
+                "then": [{ "wait": { "seconds": 1 } }],
+            } }] } }),
         )
 }
 

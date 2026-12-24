@@ -16,7 +16,7 @@ fn what_no_player_is_near_stands_still_until_one_comes() {
     let content = Game::new()
         .area("field", &Map::open(240, 12), json!([]))
         .hero("field", 4.0, 6.0)
-        .npc("crow", 5.0, json!([]))
+        .npc("crow", 5.0, json!({}))
         .edit("npc", "crow", |crow| {
             crow["skills"] = json!([{ "skill": "plumage.skill.json" }]);
         })
@@ -29,15 +29,7 @@ fn what_no_player_is_near_stands_still_until_one_comes() {
                 "icon": "icons/status.png",
                 "target": "self",
                 "points": [0],
-                "scripts": [{ "script": "plumage_held.script.json" }],
-            }),
-        )
-        .script(
-            "plumage_held",
-            "skill",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "fluff" },
-                "fluff": { "type": "boost", "stat": "max_health", "by": 6.0 },
+                "while_active": [{ "boost": { "stat": "max_health", "by": 6.0 } }],
             }),
         )
         .load();

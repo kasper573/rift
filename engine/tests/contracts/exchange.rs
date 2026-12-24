@@ -1,6 +1,5 @@
 use engine::core::content::Content;
 use engine::systems::item::bag_view::{BagFilter, categories_used};
-use engine::systems::item::effects::move_between;
 use engine::systems::item::{
     self, BagSort, ExchangeRefusal, Inventory, ItemCategory, ItemDef, ItemId, ItemStack,
     MoveStackRequest, SortBagRequest, SplitStackRequest,
@@ -8,25 +7,6 @@ use engine::systems::item::{
 use engine::systems::messages;
 use serde_json::json;
 use testkit::{Declared, Game, Map, Sim, path};
-
-#[test]
-fn moving_items_onto_the_same_character_changes_nothing() {
-    let mut sim = Sim::new(
-        goods()
-            .area("market", &Map::open(5, 5), json!([]))
-            .hero("market", 2.0, 2.0)
-            .load(),
-    );
-    sim.serve("market");
-    let player = sim.join(1);
-    sim.give(player, "gold", 10);
-    let gold = sim.id::<ItemDef>("gold");
-
-    let result = move_between(&mut sim.world, player, player, &[ItemStack::new(gold, 4)]);
-
-    assert!(result.is_err());
-    assert_eq!(sim.count(player, "gold"), 10);
-}
 
 #[test]
 fn a_hand_in_frees_the_slot_its_reward_needs() {
@@ -260,13 +240,8 @@ fn a_sort_lays_the_whole_bag_out_once_in_the_order_picked() {
                 json!({
                     "name": "draught",
                     "category": "material",
-                    "scripts": [{ "script": "draught_drunk.script.json" }],
+                    "does": [{ "when_used": { "do": [{ "heal": { "amount": "full" } }] } }],
                 }),
-            )
-            .script(
-                "draught_drunk",
-                "item",
-                json!({ "used": { "type": "on", "event": "used", "next": "heal" }, "heal": { "type": "heal", "by": "full" } }),
             )
             .area("market", &Map::open(5, 5), json!([]))
             .hero("market", 2.0, 2.0)

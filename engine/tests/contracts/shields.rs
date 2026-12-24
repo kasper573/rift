@@ -386,20 +386,23 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
 /// another kind, and one that does more besides.
 fn yard() -> (Sim, Entity, Entity) {
     let held: Vec<(&str, Value)> = vec![
-        ("warded", shield(json!({ "type": "status_power" }), false)),
-        ("ironbark", shield(json!(30.0), false)),
-        ("stoneshell", shield(json!(60.0), false)),
+        (
+            "warded",
+            holds(&[shield(json!({ "type": "own", "own": "power" }), false)]),
+        ),
+        ("ironbark", holds(&[shield(json!(30.0), false)])),
+        ("stoneshell", holds(&[shield(json!(60.0), false)])),
         (
             "stripping_half",
-            json!({ "type": "strip_shield", "by": 0.5, "share": true }),
+            on_start(json!({ "strip_shield": { "share": 0.5 } })),
         ),
         (
             "stripping_thirty",
-            json!({ "type": "strip_shield", "by": 30.0 }),
+            on_start(json!({ "strip_shield": { "points": 30.0 } })),
         ),
         (
             "mighty",
-            json!({ "type": "boost", "stat": "max_health", "by": 0.5, "share": true }),
+            holds(&[json!({ "boost": { "stat": "max_health", "by": 0.5, "share": true } })]),
         ),
     ];
     let mut game = Game::new()
@@ -407,7 +410,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .area("field", &Map::open(13, 9), json!([]))
         .hero("yard", 4.0, 4.0)
         .asset("icons/status.png", testkit::png(1, 1))
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .shader("damage_pop")
         .shader("immune_pop")
         .vfx("defeated");
@@ -422,14 +425,14 @@ fn yard() -> (Sim, Entity, Entity) {
     for sound in ["shield_gained", "shield_lost"] {
         game = game.sfx(sound);
     }
-    for (name, node) in held {
-        game = holding(game, name, &[node]);
+    for (name, behaviour) in held {
+        game = holding(game, name, behaviour);
     }
     let guarded = [
-        shield(json!({ "type": "status_power" }), true),
-        json!({ "type": "boost", "stat": "armor", "by": 10.0 }),
+        shield(json!({ "type": "own", "own": "power" }), true),
+        json!({ "boost": { "stat": "armor", "by": 10.0 } }),
     ];
-    let content = holding(game, "guarded", &guarded).load();
+    let content = holding(game, "guarded", holds(&guarded)).load();
     let mut sim = served(&content, "yard");
     let player = sim.join(1);
     let at = position(&sim.world, player).expect("position") + Offset::new(3.0, 0.0);
@@ -465,35 +468,29 @@ fn served(content: &Content, key: &str) -> Sim {
     sim
 }
 
-/// A status effect whose script holds `held` as it is put on, one node after another.
-fn holding(game: Game, name: &str, held: &[Value]) -> Game {
-    let script = format!("{name}_held");
-    let mut nodes = serde_json::Map::new();
-    nodes.insert(
-        "activated".to_owned(),
-        json!({ "type": "on", "event": "activated", "next": "hold_0" }),
-    );
-    for (index, node) in held.iter().enumerate() {
-        let mut node = node.clone();
-        if index + 1 < held.len() {
-            node["next"] = json!(format!("hold_{}", index + 1));
-        }
-        nodes.insert(format!("hold_{index}"), node);
+/// A status effect that does what `behaviour` says.
+fn holding(game: Game, name: &str, behaviour: Value) -> Game {
+    let mut row = json!({
+        "name": name,
+        "icon": "icons/status.png",
+        "kind": "buff",
+    });
+    for (field, value) in behaviour.as_object().expect("behaviour fields") {
+        row[field] = value.clone();
     }
-    game.status(
-        name,
-        json!({
-            "name": name,
-            "icon": "icons/status.png",
-            "kind": "buff",
-            "scripts": [{ "script": path("script", &script) }],
-        }),
-    )
-    .script(&script, "status_effect", Value::Object(nodes))
+    game.status(name, row)
 }
 
-fn shield(by: Value, stays: bool) -> Value {
-    json!({ "type": "shield", "by": by, "stays": stays })
+fn holds(rows: &[Value]) -> Value {
+    json!({ "while_active": rows })
+}
+
+fn on_start(step: Value) -> Value {
+    json!({ "does": [{ "when_started": { "do": [step] } }] })
+}
+
+fn shield(points: Value, stays: bool) -> Value {
+    json!({ "shield": { "points": points, "stays": stays } })
 }
 
 /// Puts `status` on `who` and lets it settle.

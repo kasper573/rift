@@ -1,14 +1,12 @@
 use engine::systems::area::group::CHILDREN;
 
-/// The pointer of the module a pointer into a file is within: an entry of a `modules` or a
-/// `scripts` list, or a node of a scene graph.
+/// The pointer of the module a pointer into a file is within: an entry of a `modules`
+/// list, or a node of a scene graph.
 pub fn module_pointer(pointer: &str) -> Option<String> {
-    for list in ["/modules/", "/scripts/"] {
-        if let Some(rest) = pointer.strip_prefix(list) {
-            let index = rest.split('/').next()?;
-            index.parse::<usize>().ok()?;
-            return Some(format!("{list}{index}"));
-        }
+    if let Some(rest) = pointer.strip_prefix("/modules/") {
+        let index = rest.split('/').next()?;
+        index.parse::<usize>().ok()?;
+        return Some(format!("/modules/{index}"));
     }
     let node = node_pointer(pointer);
     (!node.is_empty()).then_some(node)

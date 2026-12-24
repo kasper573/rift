@@ -5,7 +5,6 @@ use engine::core::content::{
     FieldsFile, FolderReader, Layer, LoadReport, MemoryFolder, SchemaMark, content_path,
     fields_file,
 };
-use engine::systems::combat::Attitude;
 use engine::systems::item::ItemDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -16,7 +15,7 @@ use testkit::{GEAR, Game, path};
 use crate::support::game;
 
 /// A wolf, and whatever `follower` says of a dire wolf based on it, over a default npc that leashes
-/// at 8 m and is friendly.
+/// at 8 m.
 fn wolves(follower: Value) -> Game {
     let mut dire = json!({ "based_on": path("npc", "wolf") });
     for (field, value) in follower.as_object().expect("fields") {
@@ -35,7 +34,9 @@ fn wolves(follower: Value) -> Game {
                 "stats": { "damage": 4.0, "armor": 7.0 },
                 "held": [path("item", "sword")],
                 "climbs": true,
-                "attitude": "hostile",
+                "does": [{ "when_started": { "do": [
+                    { "set_attitude": { "attitude": "hostile" } },
+                ] } }],
             }),
         )
         .row("npc", "dire_wolf", dire)
@@ -53,7 +54,7 @@ fn dire_wolf(follower: Value) -> NpcDef {
 fn a_thing_starts_from_its_types_default_then_its_base_and_says_only_what_differs() {
     let dire = dire_wolf(json!({ "name": "Dire wolf", "stats": { "damage": 9.0 } }));
     assert_eq!(dire.name, "Dire wolf");
-    assert_eq!(dire.attitude, Attitude::Hostile, "from the wolf");
+    assert_eq!(dire.does.len(), 1, "from the wolf");
     assert!(dire.climbs, "from the wolf");
     assert_eq!(dire.held.len(), 1, "from the wolf");
     assert_eq!(dire.leash.0, 8.0, "from the default npc");
@@ -77,7 +78,7 @@ fn a_thing_starts_from_its_types_default_then_its_base_and_says_only_what_differ
         [0.0, 0.0, 4.0],
         "null takes away what any file under it says, and nothing beside it"
     );
-    let unarmed = dire_wolf(json!({ "held": [], "climbs": false, "basic_attack": null }));
+    let unarmed = dire_wolf(json!({ "held": [], "climbs": false, "skills": null }));
     assert!(unarmed.held.is_empty() && !unarmed.climbs);
 }
 
@@ -125,7 +126,7 @@ fn a_base_is_another_thing_of_the_type_that_stands_alone() {
         ),
         (
             "one that has a base",
-            based(&wolf, Some("cub.npc.json")).npc("cub", 5.0, json!([])),
+            based(&wolf, Some("cub.npc.json")).npc("cub", 5.0, json!({})),
             vec![(&dire, "based on")],
         ),
         (
@@ -419,7 +420,7 @@ fn a_things_values_each_tell_which_file_says_them() {
         [Layer::Own, Layer::Base, Layer::Default, Layer::Default]
     );
     assert_eq!(dire.from.taken_off("/climbs"), Some(Layer::Own));
-    let uses = reader.default_uses("npc", &["/leash".to_owned(), "/attitude".to_owned()]);
+    let uses = reader.default_uses("npc", &["/leash".to_owned(), "/held".to_owned()]);
     assert_eq!(
         uses.iter()
             .map(|uses| (uses.taken, uses.own))

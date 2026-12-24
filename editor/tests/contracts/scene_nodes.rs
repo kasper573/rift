@@ -18,6 +18,7 @@ use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
+use engine::systems::area::steps::WhenEntered;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::{Value, json};
 use strum::VariantArray;
@@ -443,27 +444,23 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
             "the game takes a trigger as it is laid"
         );
     }
-    let answered_by: Vec<_> = nodes::modules(&support::scene(&editor, &area()))
+    let answers = nodes::modules(&support::scene(&editor, &area()))
         .iter()
-        .filter_map(|module| match &module.module {
-            AreaModule::Place(place) => place.scripts.first().map(|runs| runs.script),
-            _ => None,
+        .filter(|module| match &module.module {
+            AreaModule::Place(place) => {
+                let mut does = place.does.iter();
+                does.any(|heading| heading.downcast_ref::<WhenEntered>().is_some())
+            }
+            _ => false,
         })
-        .collect();
-    assert!(
-        answered_by.len() >= 2,
-        "each trigger answers when someone enters"
-    );
-    assert!(
-        (answered_by.iter().enumerate()).all(|(at, script)| !answered_by[..at].contains(script)),
-        "each trigger answers with a script of its own"
-    );
+        .count();
+    assert!(answers >= 2, "each trigger answers when someone enters");
     editor.undo();
     editor.undo();
     assert_eq!(
         on_disk(&mut editor, &scratch),
         files_before,
-        "a trigger and the script made for it are one undo"
+        "each trigger is one undo"
     );
 
     let den = file("group", "den");
@@ -618,7 +615,7 @@ fn a_life_given_an_outline_in_the_panel_lives_in_a_box_that_ends_at_the_grounds_
     ]);
     let game =
         support::game()
-            .npc("wolf", 10.0, json!([]))
+            .npc("wolf", 10.0, json!({}))
             .area(support::AREA, &Map::open(8, 8), scene);
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
@@ -889,7 +886,7 @@ fn town() -> Game {
         })
         .engine_rows()
         .whole()
-        .npc("wolf", 20.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
         .shader_on("stone", engine::systems::area::stages::PROP)
         .prop("barrel", box_footprint(1.0, 1.0))
         .prop("door", json!([]))
@@ -1158,7 +1155,7 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
     });
     let game = support::game()
         .area(support::AREA, &Map::open(32, 32), stood)
-        .npc("wolf", 20.0, json!([]))
+        .npc("wolf", 20.0, json!({}))
         .prop("stall", box_footprint(4.0, 2.0))
         .row("way", "lane", lane);
     let mut editor = support::open(game, &scratch);

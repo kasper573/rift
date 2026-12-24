@@ -6,9 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::displace::clear_between;
-use super::{position, walk_of};
 use crate::core::content::Content;
-use crate::core::math::{Offset, Pos, Rect};
+use crate::core::math::{Offset, Pos};
 use crate::core::script::{
     Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
 };
@@ -16,7 +15,6 @@ use crate::core::text::LineText;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::actor::{Actor, Hitbox};
-use crate::systems::aim::actor;
 use crate::systems::area::{self, ReachEnd};
 use crate::systems::requirement::Describers;
 
@@ -53,17 +51,6 @@ pub struct PointAhead {
     pub turned: Degrees,
 }
 
-/// The nearest ground to `point` that an actor could stand on: on what it moves over, where it
-/// can walk to from where it stands.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WalkablePoint {
-    pub point: Box<Expr>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub of: Option<Box<Expr>>,
-}
-
 /// Whether the line of sight between two ends is clear: nothing as tall as the line stands under
 /// it. An actor's end is the top of its head, a point's the ground there.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -78,14 +65,12 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .query::<PositionOf>("position")
         .query::<OffsetPoint>("offset")
         .query::<PointAhead>("ahead_of")
-        .query::<WalkablePoint>("walkable")
         .query::<ClearLine>("clear_line");
     vocabulary
         .extension::<Describers>()
         .alone::<PositionOf>(|_, d| LineText::plain(d.words().position()))
         .alone::<OffsetPoint>(|_, d| LineText::plain(d.words().offset()))
         .alone::<PointAhead>(|_, d| LineText::plain(d.words().ahead_of()))
-        .alone::<WalkablePoint>(|_, d| LineText::plain(d.words().walkable()))
         .alone::<ClearLine>(|_, d| LineText::plain(d.words().clear_line()));
 }
 
@@ -200,37 +185,6 @@ impl QueryDef for PointAhead {
                 let ahead = Offset::new(facing.cos(), facing.sin()) * by;
                 let stands = super::standing(world, who)?;
                 Some(StoreyPos::new(stands.pos + ahead, stands.storey))
-            }))
-        }))
-    }
-}
-
-impl QueryDef for WalkablePoint {
-    fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Point)
-    }
-
-    fn reads_subject(&self) -> bool {
-        self.of.is_none()
-    }
-
-    fn is_shared(&self) -> bool {
-        false
-    }
-
-    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
-        let point = place(cx, "point", &self.point)?;
-        let of = cx.actor(self.of.as_deref())?;
-        Ok(Box::new(move |world, cx| {
-            let content = world.resource::<Content>();
-            Value::Point(actor(world, cx, &of).and_then(|who| {
-                let at = placed(world, &point(world, cx))?;
-                let walk = walk_of(content, world, who)?;
-                let stands = position(world, who).filter(|stands| walk.walkable(*stands))?;
-                let reached = walk.reach_around(stands, Rect::from_points([at]));
-                let step = Meters(area::of_in(content, world, who)?.bodies.radius.0 * 2.0);
-                walk.nearest_where(at, step, |spot| reached.holds(&walk, spot))
-                    .map(|spot| StoreyPos::new(spot, super::storey(world, who)))
             }))
         }))
     }

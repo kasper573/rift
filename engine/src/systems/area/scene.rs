@@ -74,10 +74,10 @@ impl SceneNode {
         }
     }
 
-    /// Its name, to change: none for a node that has none.
-    pub fn name_mut(&mut self) -> Option<&mut Option<String>> {
+    /// Its name, to change.
+    pub fn name_mut(&mut self) -> &mut Option<String> {
         match self {
-            SceneNode::Group(group) => Some(&mut group.name),
+            SceneNode::Group(group) => &mut group.name,
             SceneNode::Module(module) => module.name_mut(),
         }
     }

@@ -78,7 +78,7 @@ pub fn completions(
     else {
         return none;
     };
-    let inputs = input::inputs(content, command.get(content));
+    let inputs = input::inputs(command.get(content));
     let slots = input::slots(&inputs);
     let typing = typed.parts.last().copied().unwrap_or_default().trim_start();
     let usage = command.usage(content);

@@ -11,9 +11,10 @@ use rayon::prelude::*;
 use slotmap::{SlotMap, new_key_type};
 use smallvec::{SmallVec, smallvec};
 
-use super::compile::{EffectStep, Procedure, ProcedureId, Slot, Step, StepIndex};
+use super::compile::{EffectStep, Procedure, Slot, StateKey, Step, StepIndex};
 use super::dialogue::{ChoiceOffer, DialogueView};
 use super::may_do::MayDo;
+use super::node::EndOf;
 use super::value::Value;
 use super::vocabulary::Vocabulary;
 use super::{EventKind, RunnerKind, ScriptEvent};
@@ -273,8 +274,8 @@ impl Instance {
     }
 }
 
-/// The state of an owner's procedures, by procedure.
-type OwnerState = HashMap<ProcedureId, Vec<Value>>;
+/// What an owner remembers between the flows of its procedures.
+type OwnerState = HashMap<StateKey, Vec<Value>>;
 
 struct Flow {
     owner: Owner,
@@ -299,7 +300,8 @@ struct Frame {
     node: Option<StepIndex>,
     locals: Locals,
     loops: Vec<(StepIndex, u32)>,
-    into: Option<usize>,
+    /// The locals that become the caller's as the frame is left.
+    keeps: Vec<(usize, usize)>,
     return_to: Option<StepIndex>,
 }
 
@@ -473,11 +475,11 @@ impl Instances {
         self.flows.get_mut(slot)?.as_deref_mut()
     }
 
-    fn set_state(&mut self, owner: Owner, procedure: ProcedureId, state: Vec<Value>) {
+    fn set_state(&mut self, owner: Owner, kept_by: StateKey, state: Vec<Value>) {
         if let Some(instance) = self.instances.get_mut(&owner)
-            && instance.state.get(&procedure) != Some(&state)
+            && instance.state.get(&kept_by) != Some(&state)
         {
-            instance.state.insert(procedure, state);
+            instance.state.insert(kept_by, state);
         }
     }
 
@@ -489,7 +491,7 @@ impl Instances {
         self.next_flow = FlowId(id.0 + 1);
         let entry = cause.entry;
         let root = instance.procedures[cause.procedure].clone();
-        let locals = root.locals.iter().map(|(_, ty)| ty.zero()).collect();
+        let locals = fresh_locals(&root);
         let event = padded(event, &root, entry);
         let answers = root
             .entries
@@ -507,7 +509,7 @@ impl Instances {
                 node: Some(entry),
                 locals,
                 loops: Vec::new(),
-                into: None,
+                keeps: Vec::new(),
                 return_to: None,
             }],
             pause: None,
@@ -986,21 +988,29 @@ fn read_ahead(
                 }
                 Some(StepOutcome::Next(*next))
             }
-            Step::Run {
+            Step::RunTopic {
                 callee,
                 entry,
-                into,
+                hands,
+                keeps,
                 next,
-            } => Some(StepOutcome::Call {
-                callee: callee.clone(),
-                entry: *entry,
-                into: *into,
-                return_to: *next,
-            }),
-            Step::Return { value } => Some(StepOutcome::Return(
-                value.as_ref().map(|value| value(world, cx_now)),
-            )),
-            Step::Settled { .. } => Some(StepOutcome::Return(None)),
+            } => {
+                let mut locals = fresh_locals(callee);
+                for (slot, value) in hands {
+                    locals[*slot] = value(world, cx_now);
+                }
+                Some(StepOutcome::Run(Box::new(Frame {
+                    procedure: callee.clone(),
+                    node: Some(*entry),
+                    locals,
+                    loops: Vec::new(),
+                    keeps: keeps.clone(),
+                    return_to: *next,
+                })))
+            }
+            Step::End { of: EndOf::List } => Some(StepOutcome::Next(None)),
+            Step::End { of: EndOf::Flow } => Some(StepOutcome::Stop),
+            Step::Settled { .. } => Some(StepOutcome::Return),
         };
         let Some(outcome) = outcome else {
             if let Some(cx) = cx.take() {
@@ -1048,26 +1058,19 @@ fn read_ahead(
                 }
                 return pause_at(flow, pause);
             }
-            StepOutcome::Call {
-                callee,
-                entry,
-                into,
-                return_to,
-            } => {
+            StepOutcome::Run(topic) => {
                 if let Some(cx) = cx.take() {
                     cx_back(flow, cx);
                 }
-                let locals = callee.locals.iter().map(|(_, ty)| ty.zero()).collect();
-                flow.frames.push(Frame {
-                    procedure: callee,
-                    node: Some(entry),
-                    locals,
-                    loops: Vec::new(),
-                    into,
-                    return_to,
-                });
+                flow.frames.push(*topic);
             }
-            StepOutcome::Return(value) => {
+            StepOutcome::Stop => {
+                if let Some(cx) = cx.take() {
+                    cx_back(flow, cx);
+                }
+                return Stopped::Ended;
+            }
+            StepOutcome::Return => {
                 if let Some(cx) = cx.take() {
                     cx_back(flow, cx);
                 }
@@ -1075,9 +1078,6 @@ fn read_ahead(
                 let Some(caller) = flow.frames.last_mut() else {
                     return Stopped::Ended;
                 };
-                if let (Some(into), Some(value)) = (done.into, value) {
-                    caller.locals[into] = value;
-                }
                 caller.node = done.return_to;
             }
         }
@@ -1129,11 +1129,19 @@ fn leave_frame(flow: &mut Flow) -> bool {
     let done = flow.frames.pop().expect("the frame left");
     match flow.frames.last_mut() {
         Some(caller) => {
+            for (from, to) in done.keeps {
+                let (_, ty) = caller.procedure.locals[to];
+                caller.locals[to] = done.locals[from].clone().widened(ty);
+            }
             caller.node = done.return_to;
             true
         }
         None => false,
     }
+}
+
+fn fresh_locals(procedure: &Procedure) -> Locals {
+    procedure.locals.iter().map(|(_, ty)| ty.zero()).collect()
 }
 
 /// Pauses the flow at its node, telling what for, and closes its dialogue box unless the pause
@@ -1235,15 +1243,15 @@ fn write_step(
     clock: TickClock,
     steering: Steering,
 ) -> Option<Pause> {
-    let procedure_id = {
+    let kept_by = {
         let procedure = &flow
             .frames
             .last()
             .expect("a flow holds a frame while it runs")
             .procedure;
-        (!procedure.state.is_empty()).then_some(procedure.id)
+        (!procedure.state.is_empty()).then_some(procedure.kept_by)
     };
-    let held = procedure_id.and_then(|_| world.resource::<Instances>().state(key.owner));
+    let held = kept_by.and_then(|_| world.resource::<Instances>().state(key.owner));
     let mut cx = cx_of(key, flow, held);
     let top = flow.frames.last().expect("the frame the context came from");
     let node = top.node.expect("a step that writes is a node");
@@ -1334,7 +1342,7 @@ fn write_step(
                     DialogueView {
                         script: &procedure.identity,
                         camera: procedure.camera,
-                        node: procedure.name(node),
+                        node: procedure.saved_name(node),
                         lines,
                         choices: offers,
                     },
@@ -1370,10 +1378,10 @@ fn write_step(
     if box_opened {
         flow.box_open = true;
     }
-    if let Some(procedure) = procedure_id {
+    if let Some(kept_by) = kept_by {
         world
             .resource_mut::<Instances>()
-            .set_state(key.owner, procedure, state);
+            .set_state(key.owner, kept_by, state);
     }
     match outcome {
         StepOutcome::Next(next) => {
@@ -1383,8 +1391,8 @@ fn write_step(
             })
         }
         StepOutcome::Pause(pause) => Some(pause),
-        StepOutcome::Call { .. } | StepOutcome::Return(_) => {
-            unreachable!("a step that writes neither calls nor returns")
+        StepOutcome::Run(_) | StepOutcome::Return | StepOutcome::Stop => {
+            unreachable!("a step that writes neither runs a topic nor ends")
         }
     }
 }
@@ -1443,7 +1451,7 @@ fn state_of(procedure: &Procedure, state: Option<&OwnerState>) -> Vec<Value> {
         return Vec::new();
     }
     state
-        .and_then(|state| state.get(&procedure.id))
+        .and_then(|state| state.get(&procedure.kept_by))
         .filter(|held| held.len() == procedure.state.len())
         .cloned()
         .unwrap_or_else(|| procedure.state.iter().map(|(_, ty)| ty.zero()).collect())
@@ -1694,13 +1702,9 @@ fn padded(mut event: Vec<Value>, root: &Procedure, entry: StepIndex) -> Vec<Valu
 enum StepOutcome {
     Next(Option<StepIndex>),
     Pause(Pause),
-    Call {
-        callee: Arc<Procedure>,
-        entry: StepIndex,
-        into: Option<usize>,
-        return_to: Option<StepIndex>,
-    },
-    Return(Option<Value>),
+    Run(Box<Frame>),
+    Return,
+    Stop,
 }
 
 /// Ends what an event of `kind` set going, as [`Instances::end`] has it.
@@ -1797,10 +1801,10 @@ fn peek_dialogues(
             continue;
         }
         match procedure.step(node) {
-            Step::Dialogue { .. } => {
-                found.push((procedure.identity.clone(), procedure.name(node).to_owned()))
-            }
-            Step::Return { .. } => {}
+            Step::Dialogue { .. } => found.push((
+                procedure.identity.clone(),
+                procedure.saved_name(node).to_owned(),
+            )),
             Step::If { test, yes, no } => {
                 let next = if test(world, &cx).truthy() { *yes } else { *no };
                 todo.extend(next.map(|next| (next, cx)));
@@ -1815,7 +1819,7 @@ fn peek_dialogues(
                 }
                 todo.extend(next.map(|next| (next, cx)));
             }
-            Step::Run {
+            Step::RunTopic {
                 callee,
                 entry,
                 next,
@@ -1844,10 +1848,10 @@ fn fresh_cx(
     FlowCx {
         owner,
         subject,
-        locals: procedure.locals.iter().map(|(_, ty)| ty.zero()).collect(),
+        locals: fresh_locals(procedure),
         state: instance
             .state
-            .get(&procedure.id)
+            .get(&procedure.kept_by)
             .cloned()
             .unwrap_or_else(|| procedure.state.iter().map(|(_, ty)| ty.zero()).collect()),
         event: Vec::new(),

@@ -159,7 +159,7 @@ fn what_a_life_says_wrong_is_told_where_it_says_it() {
             "Who lives here is the same for everyone. Ask only about the hour and the weather.",
         ),
         (
-            json!({ "who": wolf, "outline": all, "count": 2, "when": { "type": "memory", "memory": path("memories", "met") } }),
+            json!({ "who": wolf, "outline": all, "count": 2, "when": { "type": "remembers", "memory": path("memories", "met") } }),
             "/when",
             "Only one who stands here can be shown to some players.",
         ),
@@ -356,8 +356,8 @@ fn yard(scene: Value) -> Game {
         .terrains()
         .area(YARD, &Map::open(8, 8), scene)
         .hero(YARD, 1.0, 1.0)
-        .npc("wolf", 5.0, json!([]))
-        .npc("bear", 5.0, json!([]))
+        .npc("wolf", 5.0, json!({}))
+        .npc("bear", 5.0, json!({}))
         .prop("pebble", json!([]))
         .memory("met", "never")
 }

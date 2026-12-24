@@ -128,7 +128,7 @@ fn a_step_is_offered_only_while_its_files_are_as_it_left_them_and_none_before_it
     let orc = game.join(fields_file(&path("npc", "orc")));
     let changed = std::fs::read_to_string(&orc)
         .expect("the orc")
-        .replace("friendly", "hostile");
+        .replace("\"orc\"", "\"Orc\"");
     std::fs::write(&orc, &changed).expect("changed by another program");
 
     let mut editor = support::start(&scratch);
@@ -309,15 +309,15 @@ type SceneChange = dyn Fn(&mut SceneEdit) -> Option<()>;
 /// A game of an orc and a goblin, and groups of things in its area.
 fn camp() -> testkit::Game {
     support::large_game()
-        .npc("orc", 10.0, json!([]))
-        .npc("goblin", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
+        .npc("goblin", 10.0, json!({}))
 }
 
 /// A game something was done to and closed, and the file its history is kept in.
 fn with_a_step() -> (tempfile::TempDir, PathBuf) {
     let scratch = tempfile::tempdir().expect("scratch");
     support::game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .write_to(&scratch.path().join("game"));
     let mut editor = support::start(&scratch);
     set(&mut editor, &path("npc", "orc"), |orc| {

@@ -6,7 +6,7 @@ use crate::support::{self, Window};
 #[test]
 fn the_line_shows_the_newest_message_counts_those_waiting_and_moves_nothing_as_it_comes_and_goes() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().npc("orc", 10.0, json!([]));
+    let game = support::game().npc("orc", 10.0, json!({}));
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
     let rail_at = |drawn: &support::Drawn| drawn.leftmost("World").y;

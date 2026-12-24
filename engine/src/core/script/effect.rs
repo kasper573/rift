@@ -16,6 +16,12 @@ pub trait EffectDef: dyn_clone::DynClone + Any + Send + Sync {
 
     fn outputs_mut(&mut self) -> Vec<(&'static str, &mut Arrow)>;
 
+    /// The outputs it takes when it could not do what it was asked, which end a list that says
+    /// nothing of them.
+    fn fails(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn pauses(&self) -> bool {
         false
     }

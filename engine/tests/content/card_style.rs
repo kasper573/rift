@@ -42,7 +42,12 @@ fn a_card_style_picks_looks_it_can_paint_within_what_a_card_has_room_for() {
         game()
             .quest(
                 "errand",
-                json!({ "title": "Errand", "category": "Errands", "blurb": "Go.", "modules": [] }),
+                json!({
+                    "name": "Errand",
+                    "category": "Errands",
+                    "blurb": "Go.",
+                    "goals": [{ "task": { "task": "go", "label": "Go" } }],
+                }),
             )
             .edit("quest", "errand", |quest| quest["finish"] = finish)
     };

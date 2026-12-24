@@ -1,4 +1,5 @@
 pub mod query;
+pub mod steps;
 pub mod tree;
 
 pub use tree::{
@@ -11,6 +12,7 @@ use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerKind;
 use crate::core::script::Vocabulary;
+use crate::core::script::condition;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::script::area_owner;
 use bevy_app::App;
@@ -25,6 +27,7 @@ use crate::core::content::{Content, ContentFile, ContentId, Loading, NamedConten
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::VfxSite;
+use crate::systems::actor::look::LookOptionOf;
 use crate::systems::actor::{ActorModel, BodyId, LookDef, appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_interface;
@@ -203,6 +206,29 @@ pub struct Class {
     pub def: ClassId,
 }
 
+/// The body of every class's look, each once, with its kin where players choose the body: the
+/// bodies a player's character may have.
+pub fn bodies(content: &Content) -> Vec<BodyId> {
+    let mut bodies: Vec<BodyId> = content
+        .table::<ClassDef>()
+        .iter()
+        .filter_map(|(_, class)| class.look.laid(content).map(|look| look.body))
+        .flat_map(|body| {
+            let chosen = look::offered(body.get(content))
+                .iter()
+                .any(|option| matches!(option.of, LookOptionOf::Body));
+            if chosen {
+                look::family(content, body)
+            } else {
+                vec![body]
+            }
+        })
+        .collect();
+    bodies.sort();
+    bodies.dedup();
+    bodies
+}
+
 pub fn of(world: &World, entity: Entity) -> Option<ClassId> {
     world.get::<Class>(entity).map(|class| class.def)
 }
@@ -281,6 +307,12 @@ pub fn check_all(loading: &mut Loading) {
                     first.skill,
                     first.rank,
                 );
+            }
+            if let Some(requires) = &node.requires
+                && let Err(fault) = condition::check_stated(&content, requires)
+            {
+                let at = format!("/tree/{place}/requires");
+                check.error(at, fault.rule, "the condition", fault.expected);
             }
         }
         let body = def.look.laid(&content).map(|look| look.body);
@@ -375,6 +407,7 @@ impl EventDef for LeveledUp {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .effect::<GrantXp>("grant_xp")

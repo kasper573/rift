@@ -53,7 +53,7 @@ fn costs(per_group: usize) -> Costs {
         .area(support::AREA, &Map::open(SIDE, SIDE), scene(per_group))
         .hero(support::AREA, 1.0, 1.0)
         .prop("plank", box_footprint(0.4, 0.4))
-        .npc("wren", 10.0, json!([]))
+        .npc("wren", 10.0, json!({}))
         .file("audio/wind.wav", testkit::wav())
         .engine_rows()
         .whole();

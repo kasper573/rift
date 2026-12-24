@@ -21,6 +21,7 @@ use crate::systems::actor::{self, Actor};
 use crate::systems::aim;
 use crate::systems::area::Place;
 use crate::systems::area::meant::SaysThing;
+use crate::systems::area::object::NamesPlace;
 use crate::systems::area::{self, AreaTag, WalkReach, object};
 use crate::systems::combat::{self, Attackers};
 use crate::systems::dialogue::ConversationSession;
@@ -58,7 +59,6 @@ pub enum Act {
     Wander { leash: Option<Meters> },
     WalkTo { to: Destination, within: Meters },
     Attack { target: Entity, within: Meters },
-    Stop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr)]
@@ -290,7 +290,7 @@ fn drive_of(world: &World, npc: Entity, talking: &[Entity]) -> Option<Drive> {
             destination(world, npc, to, within)
                 .map(|aim| ApproachPlan::of(world, npc, aim, within)),
         ),
-        Act::Attack { .. } | Act::Stop => Drive::Step(current),
+        Act::Attack { .. } => Drive::Step(current),
     })
 }
 
@@ -411,10 +411,6 @@ fn answer(world: &mut World, running: Running, outcome: Outcome) {
 
 fn step(world: &mut World, npc: Entity, running: Running) -> Option<Outcome> {
     match running.act {
-        Act::Stop => {
-            movement::halt(world, npc);
-            Some(Outcome::Next)
-        }
         Act::Wander { .. } | Act::WalkTo { .. } => {
             (!movement::moving(world, npc)).then_some(Outcome::Next)
         }
@@ -422,10 +418,10 @@ fn step(world: &mut World, npc: Entity, running: Running) -> Option<Outcome> {
             if world.get_entity(target).is_err() || stat::is_dead(world, target) {
                 return Some(Outcome::Defeated);
             }
-            let Some(skill) = world
-                .get::<Npc>(npc)
-                .and_then(|body| body.def.get(world.resource::<Content>()).basic_attack)
-            else {
+            let Some(skill) = world.get::<Npc>(npc).and_then(|body| {
+                let content = world.resource::<Content>();
+                body.def.get(content).basic_attack(content)
+            }) else {
                 return Some(Outcome::Lost);
             };
             let intent = reach::current(world, npc);
@@ -519,7 +515,10 @@ fn answers_another(world: &World, npc: Entity, target: Entity, within: Meters) -
     };
     let range = world
         .get::<Npc>(npc)
-        .and_then(|body| body.def.get(world.resource::<Content>()).basic_attack)
+        .and_then(|body| {
+            let content = world.resource::<Content>();
+            body.def.get(content).basic_attack(content)
+        })
         .and_then(|skill| skill::range_of(world, npc, skill, skill::rank_of(world, npc, skill)));
     attackers.ids.iter().any(|&other| {
         other != target
@@ -642,16 +641,6 @@ pub struct Attack {
     pub interrupted: Arrow,
 }
 
-/// Interrupts the body.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc body"))]
-pub struct Stop {
-    #[schemars(extend("minimum" = Priority::LOWEST, "maximum" = Priority::HIGHEST))]
-    pub priority: u8,
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub next: Arrow,
-}
-
 /// Turns an actor toward a place, an actor or a point: the owner when it is an actor such as an
 /// npc, else the subject, unless `who` names someone.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -721,6 +710,9 @@ impl EffectDef for WalkTo {
         false
     }
     crate::outputs!(Outcome::Arrived.name() => arrived, Outcome::Blocked.name() => blocked, Outcome::Interrupted.name() => interrupted);
+    fn fails(&self) -> &'static [&'static str] {
+        &["blocked", "interrupted"]
+    }
     fn pauses(&self) -> bool {
         true
     }
@@ -758,7 +750,11 @@ impl EffectDef for WalkTo {
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Walks)]
+        let names = match &self.to {
+            WalkTarget::Object(place) => Some(Reach::new(NamesPlace(place.clone()))),
+            _ => None,
+        };
+        std::iter::once(Reach::new(Walks)).chain(names).collect()
     }
 }
 
@@ -797,32 +793,6 @@ impl EffectDef for Attack {
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         vec![Reach::new(Targets)]
-    }
-}
-
-impl EffectDef for Stop {
-    fn owners(&self) -> &'static [RunnerKind] {
-        &[NPC_RUNNER]
-    }
-    fn needs_subject(&self) -> bool {
-        false
-    }
-    crate::outputs!(Outcome::Next.name() => next);
-    fn compile(&self, _cx: &mut Compiler) -> Result<EffectCall, ScriptFault> {
-        let priority = Priority::checked(self.priority)?;
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(npc) = cx.owner {
-                order(world, npc, Act::Stop, priority, None);
-            }
-            EffectStep::Done
-        }))
-    }
-    fn look(&self, _cx: &mut Compiler) -> Result<Option<EffectLook>, ScriptFault> {
-        let priority = Priority::checked(self.priority)?;
-        Ok(Some(Box::new(move |world, _, cx| {
-            let npc = cx.owner?;
-            doing(world, npc, Act::Stop, priority).then_some(EffectStep::Done)
-        })))
     }
 }
 
@@ -890,6 +860,5 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .effect::<Wander>("wander")
         .effect::<WalkTo>("walk_to")
         .effect::<Attack>("attack")
-        .effect::<Stop>("stop")
         .effect::<FaceToward>("face");
 }

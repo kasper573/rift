@@ -2,8 +2,7 @@
 //! step there, which stays marked until the designer goes on.
 
 use engine::core::content::locate::unescape;
-use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file, table_of};
-use engine::core::script::ScriptDef;
+use engine::core::content::{RULES_FILE, SETTINGS_FILE, fields_file, table_of};
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::registry;
@@ -11,7 +10,6 @@ use ui::egui::{self, Align, Pos2, Rect, StrokeKind, Ui, Vec2};
 use ui::ink;
 
 use crate::app::Editor;
-use crate::project::RowSelection;
 use crate::project::files::content_holding;
 use crate::project::scene_file;
 use crate::row_form;
@@ -19,7 +17,6 @@ use crate::rules;
 use crate::scene_graph;
 use crate::tabs::EditorPage;
 use crate::views::area::problems;
-use crate::views::script::ScriptRow;
 use crate::views::spreadsheet;
 
 /// A place in a file of the game: a pointer into its JSON, empty for the file as a whole.
@@ -230,11 +227,6 @@ impl Editor {
         }
         row_form::unfold_to(self, thing, &place.pointer);
         match &page {
-            EditorPage::Script(at) => {
-                if let Some(step) = step_of(&place.pointer) {
-                    select_step(self, at, step);
-                }
-            }
             EditorPage::Spreadsheet { table } => {
                 let of_row = self
                     .project
@@ -285,21 +277,4 @@ fn page_of(place: &PagePlace) -> Option<EditorPage> {
     }
     let thing = content_holding(&place.file)?;
     Some(EditorPage::for_row(table_of(thing)?, thing))
-}
-
-/// The step of a script what is at `pointer` belongs to.
-fn step_of(pointer: &str) -> Option<&str> {
-    let step = pointer.strip_prefix(field!(ScriptDef, nodes))?;
-    step.strip_prefix('/')?.split('/').next()
-}
-
-fn select_step(editor: &mut Editor, at: &ScriptRow, step: &str) {
-    editor.select(RowSelection::parts(
-        ScriptDef::TABLE,
-        &at.key,
-        vec![format!("node:{step}")],
-    ));
-    let view = editor.views.script.view_mut(at);
-    view.selected = vec![step.to_owned()];
-    view.sought = Some(step.to_owned());
 }

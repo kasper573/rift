@@ -386,7 +386,7 @@ fn build_world(
 fn take_quests(world: &mut World, content: &Content, roster: &[Entity]) {
     let mut quests: Vec<QuestId> = content.table::<QuestDef>().ids().collect();
     // Ids follow the names of files, which a game may change without playing any differently.
-    quests.sort_by_key(|quest| quest.get(content).title.clone());
+    quests.sort_by_key(|quest| quest.get(content).name.clone());
     for (index, &conn) in roster.iter().enumerate() {
         if Role::of(index) != Role::Fighter {
             continue;

@@ -6,6 +6,7 @@ pub mod frames;
 pub mod page;
 pub mod query;
 pub mod share;
+pub mod steps;
 
 use crate::core::script::Vocabulary;
 use crate::systems::player::session;
@@ -812,6 +813,7 @@ fn record_id(id: PartyId) -> RecordId {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
 }
 

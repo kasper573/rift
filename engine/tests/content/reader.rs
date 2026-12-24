@@ -204,7 +204,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let dire = path("npc", "dire_wolf");
         let said = json!({ "based_on": wolf, "name": "Dire wolf", "stats": { "damage": 9.0 } });
         let game = game()
-            .npc("wolf", 10.0, json!([]))
+            .npc("wolf", 10.0, json!({}))
             .row("npc", "dire_wolf", said.clone());
 
         let written = reader(&game)

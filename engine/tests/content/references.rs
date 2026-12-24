@@ -13,7 +13,7 @@ use crate::support::game;
 #[test]
 fn a_reference_is_placed_where_it_is_read_even_in_what_a_copy_says_of_its_own() {
     {
-        let game = game().npc("wren", 10.0, json!([]));
+        let game = game().npc("wren", 10.0, json!({}));
         let file = fields_file(&path("npc", "wren"));
         let (reader, text) = read_with_text(game, &file);
 
@@ -70,7 +70,7 @@ fn a_reference_is_told_once_at_the_file_that_says_it() {
     let default = "starter/default.area.json";
     let named = |file: &str, dire_wolf: serde_json::Value| -> Vec<(String, String)> {
         let game = game()
-            .npc("wolf", 10.0, json!([]))
+            .npc("wolf", 10.0, json!({}))
             .row("npc", "dire_wolf", dire_wolf)
             .edit("area", "start", |start| {
                 start.as_object_mut().expect("fields").remove("weather");

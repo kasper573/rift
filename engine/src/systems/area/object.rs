@@ -16,12 +16,12 @@ use crate::core::par;
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::owner_site;
 use crate::core::script::{
-    EventDef, EventKind, Expr, Instances, Owner, OwnerRow, RunnerKind, ScriptModule, Scripts,
-    Vocabulary,
+    Behaviour, EventDef, EventKind, Expr, Instances, Owner, OwnerRow, ReachDef, RunnerKind,
+    ScriptEvent, Scripts, Vocabulary,
 };
 use crate::core::spatial::SpatialIndex;
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, StoreyPos};
 use crate::systems::WorldArea;
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::AreaDef;
@@ -47,7 +47,8 @@ pub fn register(app: &mut App) {
     app.replicate_once::<AreaObject>();
 }
 
-/// A thing of an area with something of its own to it: a use, scripts, or hours it is there.
+/// A thing of an area with something of its own to it: a use, something it does, or hours it is
+/// there.
 #[derive(Clone, Serialize)]
 pub struct ObjectDef {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,16 +69,17 @@ pub struct ObjectDef {
     pub rise: Meters,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<Expr>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
-    /// Whether it states those scripts itself, rather than running its look's.
+    /// What it does: what it says itself, or what its look does.
+    #[serde(skip_serializing_if = "Behaviour::is_empty")]
+    pub behaviour: Behaviour,
+    /// Whether it says that itself, rather than doing what its look does.
     #[serde(skip)]
-    pub runs_its_own: bool,
+    pub does_its_own: bool,
 }
 
 impl ObjectDef {
-    /// One that only runs `scripts` over `shape`.
-    pub fn over(shape: ObjectShape, scripts: Vec<ScriptModule>) -> ObjectDef {
+    /// One that only does `behaviour` over `shape`.
+    pub fn over(shape: ObjectShape, behaviour: Behaviour) -> ObjectDef {
         ObjectDef {
             name: None,
             used: None,
@@ -87,8 +89,8 @@ impl ObjectDef {
             scale: 1.0,
             rise: Meters(0.0),
             shown: None,
-            scripts,
-            runs_its_own: true,
+            behaviour,
+            does_its_own: true,
         }
     }
 
@@ -127,7 +129,7 @@ impl ObjectDef {
 pub enum ObjectShape {
     Point(Pos<Meters>),
     Rect(Rect<Meters>),
-    /// Everywhere within any of its rings of points, as a place's scripts run.
+    /// Everywhere within any of its rings of points, as what a place does runs.
     Outlines(Arc<[Vec<Pos<Meters>>]>),
 }
 
@@ -606,11 +608,16 @@ impl Planner for TrackUnderfoot {
                 .get::<ObjectContact>(actor)
                 .cloned()
                 .unwrap_or_default();
-            for object in standing
-                .iter()
-                .filter(|object| !before.standing.contains(object))
-            {
-                raise_standing(world, &self.placed, &self.watchers, *object, actor, is_npc);
+            let (stood, stepped) = (EventKind::of::<StoodOn>(), EventKind::of::<SteppedOff>());
+            let turns = [
+                (&standing, &before.standing, stood),
+                (&before.standing, &standing, stepped),
+            ];
+            for (there, not_there, kind) in turns {
+                for object in there.iter().filter(|object| !not_there.contains(object)) {
+                    let (placed, watchers) = (&self.placed, &self.watchers);
+                    raise_standing(world, placed, watchers, kind, *object, actor, is_npc);
+                }
             }
             for object in now.iter().filter(|object| !before.inside.contains(object)) {
                 raise_crossing(world, *object, EventKind::of::<Entered>(), actor, is_npc);
@@ -668,38 +675,57 @@ struct Watcher {
     object: String,
     /// The copy of a saved group it watches the object of, where its own holds one so named.
     within: Option<CopyKey>,
+    /// Which of the two it watches for: someone coming to stand there, or stepping off.
+    kind: EventKind,
 }
 
 fn watchers(world: &World) -> Vec<Watcher> {
     let instances = world.resource::<Instances>();
     let mut watchers = Vec::new();
-    for owner in instances.owners_answering(EventKind::of::<StoodOn>()) {
-        let Owner::Entity(NPC_RUNNER, npc) = *owner else {
-            continue;
-        };
-        let Some(area) = world.get::<AreaTag>(npc).map(|tag| tag.area) else {
-            continue;
-        };
-        for event in instances.entries(*owner, EventKind::of::<StoodOn>()) {
-            if let Some(StoodOn { object, .. }) = event.downcast_ref::<StoodOn>() {
-                watchers.push(Watcher {
-                    npc,
-                    area,
-                    object: object.clone(),
-                    within: meant::own_copy(world, Some(npc), |module| {
-                        meant::is_thing(module, object)
-                    }),
-                });
+    for kind in [EventKind::of::<StoodOn>(), EventKind::of::<SteppedOff>()] {
+        for owner in instances.owners_answering(kind) {
+            let Owner::Entity(NPC_RUNNER, npc) = *owner else {
+                continue;
+            };
+            let Some(area) = world.get::<AreaTag>(npc).map(|tag| tag.area) else {
+                continue;
+            };
+            for event in instances.entries(*owner, kind) {
+                if let Some((_, object)) = watched(event) {
+                    watchers.push(Watcher {
+                        npc,
+                        area,
+                        object: object.to_owned(),
+                        within: meant::own_copy(world, Some(npc), |module| {
+                            meant::is_thing(module, object)
+                        }),
+                        kind,
+                    });
+                }
             }
         }
     }
     watchers
 }
 
+/// Whom an npc's event of a stand concerns, and the object it names.
+fn watched(event: &ScriptEvent) -> Option<(Who, &str)> {
+    let stood = event
+        .downcast_ref::<StoodOn>()
+        .map(|stood| (stood.by, stood.object.as_str()));
+    let stepped = || {
+        event
+            .downcast_ref::<SteppedOff>()
+            .map(|stepped| (stepped.by, stepped.object.as_str()))
+    };
+    stood.or_else(stepped)
+}
+
 fn raise_standing(
     world: &mut World,
     placed: &[Placed],
     watchers: &[Watcher],
+    kind: EventKind,
     object: Entity,
     actor: Entity,
     is_npc: bool,
@@ -714,19 +740,19 @@ fn raise_standing(
     let mut instances = world.resource_mut::<Instances>();
     for watcher in watchers
         .iter()
-        .filter(|watcher| watcher.area == stood.area && watcher.object == name)
+        .filter(|watcher| {
+            watcher.kind == kind && watcher.area == stood.area && watcher.object == name
+        })
         .filter(|watcher| watcher.within.is_none() || watcher.within == copy)
     {
         let name = name.clone();
         instances.raise(
             Owner::Entity(NPC_RUNNER, watcher.npc),
-            EventKind::of::<StoodOn>(),
+            kind,
             Some(actor),
             Vec::new(),
             move |event| {
-                event
-                    .downcast_ref::<StoodOn>()
-                    .is_some_and(|stood| stood.object == name && stood.by.admits(is_npc))
+                watched(event).is_some_and(|(by, object)| object == name && by.admits(is_npc))
             },
         );
     }
@@ -788,6 +814,13 @@ pub struct StoodOn {
     pub object: String,
 }
 
+/// Someone who stood on the object named `object` stepped off it: an npc watches it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+pub struct SteppedOff {
+    pub by: Who,
+    pub object: String,
+}
+
 impl EventDef for Entered {
     fn owners(&self) -> &'static [RunnerKind] {
         CROSSED
@@ -806,39 +839,77 @@ impl EventDef for StoodOn {
     }
 }
 
+impl EventDef for SteppedOff {
+    fn owners(&self) -> &'static [RunnerKind] {
+        &[NPC_RUNNER]
+    }
+}
+
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .event::<Entered>("entered")
         .event::<Left>("left")
-        .event::<StoodOn>("stood_on");
+        .event::<StoodOn>("stood_on")
+        .event::<SteppedOff>("stepped_off");
 }
 
-/// Every object an npc's script watches a stand on must be one in an area the npc is placed in.
-pub fn check_watched(loading: &mut Loading) {
+/// What may go to the place of a name, or put something there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamesPlace(pub String);
+
+impl ReachDef for NamesPlace {}
+
+/// Where the place `asker` means by `name` stands in the area this world runs.
+pub fn stands(world: &World, name: &str, asker: Option<Entity>) -> Option<(AreaId, StoreyPos)> {
+    let area = world.resource::<WorldArea>().0;
+    let place = named(world, area, name, asker)?;
+    let middle = shape_of(world, place)?.center();
+    let storey = crate::systems::movement::storey(world, place);
+    Some((area, StoreyPos::new(middle, storey)))
+}
+
+/// Every place a creature watches or names must stand in each area the creature lives in, and
+/// one an area or what stands in it names, in that area.
+pub fn check_named(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
-    for heard in scripts.hearing::<StoodOn>() {
-        if heard.row.kind != NPC_RUNNER {
-            continue;
-        }
-        let npc: NpcId = heard.row.id();
-        let object = heard.event.object.as_str();
-        let placed = content.ids::<AreaDef>().any(|area| {
+    let stood = scripts.hearing::<StoodOn>().into_iter();
+    let stood = stood.map(|heard| (heard.row, heard.label, heard.event.object.clone()));
+    let stepped = scripts.hearing::<SteppedOff>().into_iter();
+    let stepped = stepped.map(|heard| (heard.row, heard.label, heard.event.object.clone()));
+    let named = scripts.reaching::<NamesPlace>().into_iter();
+    let named = named.map(|reached| (reached.row, reached.label, reached.reach.0));
+    for (row, label, place) in stood.chain(stepped).chain(named) {
+        for area in lived_in(&content, row) {
             let modules = area::placed(&content, area);
-            area::npcs(modules).any(|placed| placed == npc)
-                && area::objects(modules).any(|(_, placed)| placed.name.as_deref() == Some(object))
-        });
-        if !placed {
-            let site = owner_site(&content, heard.row);
+            if area::objects(modules).any(|(_, placed)| placed.name.as_deref() == Some(&place)) {
+                continue;
+            }
+            let site = owner_site(&content, row);
+            let lacks = format!("{} has no place {place}", area.get(&content).name);
             loading.json_error(
                 &site.file,
                 &site.pointer,
                 ContentProblem::new(
-                    "watched object not here",
-                    format!("{} watches {object}", heard.label),
-                    "an object of that name in an area the npc is placed in",
+                    "no such place",
+                    format!("{lacks}, and {label} is there"),
+                    "a place of that name that does something or shows a sign, in every area it is in",
                 ),
             );
         }
+    }
+}
+
+/// The areas whatever `row` is does things in: those a creature lives in, or the one an area or
+/// what stands in it is.
+fn lived_in(content: &Content, row: OwnerRow) -> Vec<AreaId> {
+    if row.kind == NPC_RUNNER {
+        let npc: NpcId = row.id();
+        let lives = |area: &AreaId| area::npcs(area::placed(content, *area)).any(|one| one == npc);
+        content.ids::<AreaDef>().filter(lives).collect()
+    } else if row.kind == OBJECT_RUNNER || row.kind == area::AREA_RUNNER {
+        vec![row.id()]
+    } else {
+        Vec::new()
     }
 }

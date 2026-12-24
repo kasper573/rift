@@ -1,6 +1,5 @@
 use engine::core::content::Content;
 use engine::core::math::Pos;
-use engine::core::script::ScriptDef;
 use engine::core::time::{DayClock, TimeCourse, WallClock, WeatherClock};
 use engine::core::units::{HourOfDay, MeterPos, Meters, Storey};
 use engine::systems::area::AreaDef;
@@ -59,13 +58,12 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
     assert!(sim.run_until(10.0, |world| reach::attacking(world, player)
         == Some(raider)));
 
-    let script = sim.id::<ScriptDef>("told");
     stage(
         &mut sim.world,
         conn,
         Staging::Notify {
-            script,
-            step: "tell".to_owned(),
+            file: path("npc", "crier"),
+            step: "/does/0/when_talked_to/do/0/notify".to_owned(),
         },
     )
     .expect("a notice");
@@ -282,19 +280,13 @@ fn sim() -> Sim {
         .area("yard", &Map::open(20, 9), json!([]))
         .hero("yard", SPAWN.x, SPAWN.y)
         .sword()
+        .npc("raider", 1_000.0, hunting(1.0))
         .npc(
-            "raider",
-            1_000.0,
-            json!([{ "type": "script", "script": path("script", "raider_hunt") }]),
-        )
-        .row("script", "raider_hunt", hunting(1.0))
-        .script(
-            "told",
-            "area",
-            json!({
-                "begin": { "type": "on", "event": "started", "next": "tell" },
-                "tell": { "type": "notify", "notice": notice() },
-            }),
+            "crier",
+            10.0,
+            json!({ "does": [{ "when_talked_to": { "reach": 3.0, "do": [
+                { "notify": { "notice": notice() } },
+            ] } }] }),
         )
         .sfx("ui_refuse")
         .sfx("ui_close")

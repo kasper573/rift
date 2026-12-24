@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Learned, Rank};
 use crate::core::content::Content;
-use crate::core::script::{Expr, condition};
+use crate::core::script::{Formula, condition};
 use crate::core::text::LineText;
 use crate::systems::class::{self, AccessRequirement, ClassDef, NodeKey, SkillPoints};
 use crate::systems::history::HistoryTopic;
@@ -82,7 +82,7 @@ pub fn learn(
         &held,
         picks,
         class::level(world, player),
-        |c| condition::holds(world, player, c),
+        |c| condition::holds(world, player, &condition::lowered(&content, c)),
     )
     .map_err(|refusal| refusal.line(&content, def, picks))?;
     let available = class::points_to_spend(world, player);
@@ -101,7 +101,7 @@ pub fn plan<'c>(
     held: &Learned,
     picks: &[(NodeKey, Rank)],
     level: u32,
-    condition: impl Fn(&Expr) -> bool,
+    condition: impl Fn(&Formula) -> bool,
 ) -> Result<Planned, PlanRefusal<'c>> {
     let mut ranks = held.0.clone();
     let mut cost = SkillPoints(0);

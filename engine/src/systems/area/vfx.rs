@@ -12,7 +12,7 @@ use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Pos, Rgba};
 use crate::core::script::{
     self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Eval, Expr, FlowCx, FlowKey,
-    NEXT, Node, Reach, ReachDef, ScriptDef, ScriptFault, ValueType, Vocabulary,
+    LoweredOwners, NEXT, Node, Reach, ReachDef, ScriptFault, ValueType, Vocabulary,
 };
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::StoreyPos;
@@ -32,25 +32,22 @@ pub fn register(app: &mut App) {
     app.replicate::<VfxInstance>();
 }
 
-/// Refuses a layer that cannot play on the site a script's `vfx` node, a move's trail or a prop
-/// plays its vfx on, and a prop's play that fills what its vfx doesn't declare.
+/// Refuses a layer that cannot play on the site a step, a move's trail or a prop plays its vfx
+/// on, and a prop's play that fills what its vfx doesn't declare.
 pub fn check_sites(loading: &mut Loading) {
     let content = loading.content();
-    for (id, script) in loading.rows::<ScriptDef>(&content) {
-        for (key, node) in &script.nodes {
-            let Node::Effect(effect) = node else {
-                continue;
-            };
-            let by = format!("{}, node {key}", id.path(&content));
-            if let Some(play) = effect.downcast_ref::<PlayVfx>() {
-                check_played(loading, play.effect, play.sites(), &by);
-            }
-            if let Some(trail) = effect
-                .downcast_ref::<Displace>()
-                .and_then(|displace| displace.trail)
-            {
-                check_played(loading, trail.vfx, &[SiteKind::Area], &by);
-            }
+    for lowered in content.built::<LoweredOwners>().nodes() {
+        let Node::Effect(effect) = lowered.node else {
+            continue;
+        };
+        if let Some(play) = effect.downcast_ref::<PlayVfx>() {
+            check_played(loading, play.effect, play.sites(), lowered.label);
+        }
+        if let Some(trail) = effect
+            .downcast_ref::<Displace>()
+            .and_then(|displace| displace.trail)
+        {
+            check_played(loading, trail.vfx, &[SiteKind::Area], lowered.label);
         }
     }
     for (id, prop) in loading.rows::<PropDef>(&content) {

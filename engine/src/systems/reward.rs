@@ -24,14 +24,17 @@ use crate::systems::visibility::Presence;
 /// the times.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Reward {
     /// Experience given.
+    #[schemars(title = "Experience")]
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
     /// Items given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
     pub items: Vec<DropRow>,
 }
 
@@ -146,6 +149,6 @@ pub fn kills(world: &mut World, mut deaths: Local<MessageCursor<Died>>) {
             fallen: died.entity,
             reserved_by: combat::credit::claimant(world, died.entity),
         };
-        grant(world, &players, reward, to);
+        grant(world, &players, &reward, to);
     }
 }

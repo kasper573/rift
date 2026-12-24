@@ -1,7 +1,7 @@
 use engine::core::content::{AssetKind, SchemaMark, parent_of};
 
 use super::rows::named_in_a_file;
-use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
+use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
 use crate::forms::{FormAction, FormCx};
 use crate::icons::{self, KindIcon};
 use crate::names::title_of_file;
@@ -45,6 +45,7 @@ impl PickSource for AssetSource {
                 pick: PickedKey::new(self.kind(), path),
                 name: title_of_file(path),
                 folder: parent_of(path).to_owned(),
+                note: None,
                 blocked: None,
             })
             .collect()
@@ -57,10 +58,10 @@ impl PickSource for AssetSource {
         };
         named_in_a_file(cx, &self.path, takes).then(|| PickerNew {
             label: "Take one from a file…".to_owned(),
-            action: FormAction::TakeFile {
+            gives: Some(Chosen::New(FormAction::TakeFile {
                 kind: self.kind,
                 path: self.path.clone(),
-            },
+            })),
         })
     }
 

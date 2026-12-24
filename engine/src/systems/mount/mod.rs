@@ -6,11 +6,16 @@ pub mod plate;
 pub mod query;
 pub mod render;
 pub mod seat;
+pub mod steps;
 
+use crate::core::script::Me;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
+use crate::core::script::steps::behaving;
+use crate::core::script::{Behaving, Bind, Facts, ScriptSite};
 use crate::systems::player::session;
+use crate::systems::status::aspect::Activated;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -19,10 +24,11 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::{
-    Content, ContentProblem, Loading, RowCheck, SchemaMark, laid_as_group, laid_as_value,
+    Content, ContentProblem, Loading, RowCheck, SchemaMark, fields_file, laid_as_group,
+    laid_as_value,
 };
 use crate::core::math::Pos;
-use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, Scripts};
+use crate::core::script::{OwnerRow, RunnerKind, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
@@ -72,8 +78,9 @@ pub fn register(app: &mut App) {
         .add_client_message::<seat::MountRequest>();
 }
 
-/// What makes a body something players ride. Whatever it changes about its rider comes from its
-/// scripts, which run on the rider for as long as they ride it.
+behaving! {
+/// What makes a body something players ride. Whatever it changes about its rider comes from what
+/// it does, which holds on the rider for as long as they ride it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = laid_as_group)]
 #[serde(deny_unknown_fields)]
@@ -109,11 +116,7 @@ pub struct Ridden {
     /// What comes of doing something else.
     #[schemars(title = "Otherwise")]
     pub barred: BarredAct,
-    /// What it does for its rider while they ride.
-    #[schemars(title = "While riding")]
-    #[schemars(transform = SchemaMark::Blank.with("does nothing"))]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// How something ridden travels, and so where it may go.
@@ -768,19 +771,46 @@ pub struct Mounts(pub BodyId);
 impl ReachDef for Mounts {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             MOUNT_RUNNER,
-            RunnerSpec::row_named::<BodyDef>(|content, body| {
+            RunnerSpec::at(ridden_site, |content, body| {
                 let ridden = body.id::<BodyDef>().get(content).ridden.as_ref()?;
                 Some(ridden.name.clone())
             })
-            .stateless()
-            .starting_with_world(),
+            .starting_with_world()
+            .acting_as(Me::Subject)
+            .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<BodyDef>(loading, content));
+        .binder(bind);
     effect::scripting(vocabulary);
+}
+
+fn ridden_site(content: &Content, row: OwnerRow) -> ScriptSite {
+    ScriptSite {
+        file: fields_file(row.id::<BodyDef>().path(content)),
+        pointer: RIDDEN.to_owned(),
+    }
+}
+
+/// Where a body's file says what makes it ridden.
+const RIDDEN: &str = "/ridden";
+
+fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+    for (id, def) in loading.rows::<BodyDef>(content) {
+        let Some(ridden) = &def.ridden else {
+            continue;
+        };
+        let behaving = Behaving {
+            site: ridden_site(content, OwnerRow::of_row(id)),
+            ..Behaving::of_row(content, id, Facts::default())
+        };
+        if !bind.behave(&behaving, &ridden.behaviour()) {
+            loading.fail(id);
+        }
+    }
 }
 
 /// The mount the player's character rides, as the plate shows it.

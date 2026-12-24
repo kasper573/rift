@@ -24,13 +24,14 @@ use crate::core::content::over::{OverError, fields_of, laid_over, lays_of};
 use crate::core::content::{ContentScope, RowCheck, serial};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect};
-use crate::core::script::{Expr, ScriptModule};
+use crate::core::script::{Behaviour, Expr};
 use crate::core::units::{Degrees, Meters, Seconds, Storey, StoreyPos};
 use crate::systems::actor::Pose;
 use crate::systems::build::{Building, Climb, Floor, LaidBuilding, WallRun};
 use crate::systems::npc::NpcId;
 use crate::systems::population::Lives;
 use crate::systems::region::RegionDef;
+use crate::systems::spawner::RoundSteps;
 use crate::systems::spawner::Spawner;
 use crate::systems::way::Way;
 
@@ -102,7 +103,6 @@ scene_modules! {
     Group(GroupCopy),
     Life(Life),
     Place(AreaPlace),
-    Script(ScriptModule),
 }
 
 impl AreaModuleKind {
@@ -125,24 +125,6 @@ impl AreaModule {
             })
             | AreaModule::Wall(WallRun { points, .. })
             | AreaModule::Way(Way { points, .. }) => points.iter_mut().collect(),
-            AreaModule::Script(_) => Vec::new(),
-        }
-    }
-
-    /// The scripts that run on it, where it is a thing or a place: none for what runs none.
-    pub fn scripts(&self) -> Option<&Vec<ScriptModule>> {
-        match self {
-            AreaModule::Thing(thing) => Some(&thing.scripts),
-            AreaModule::Place(place) => Some(&place.scripts),
-            _ => None,
-        }
-    }
-
-    pub fn scripts_mut(&mut self) -> Option<&mut Vec<ScriptModule>> {
-        match self {
-            AreaModule::Thing(thing) => Some(&mut thing.scripts),
-            AreaModule::Place(place) => Some(&mut place.scripts),
-            _ => None,
         }
     }
 
@@ -182,7 +164,6 @@ impl AreaModule {
             AreaModule::Group(copy) => Some(copy.at),
             AreaModule::Life(life) => life.anchor(),
             AreaModule::Place(place) => place.bounds().map(|bounds| bounds.center()),
-            AreaModule::Script(_) => None,
             AreaModule::Building(building) => Some(building.at),
             AreaModule::Floor(floor) => Some(floor.middle()),
             AreaModule::Wall(run) => Some(run.middle()),
@@ -201,12 +182,20 @@ impl AreaModule {
             | AreaModule::Group(GroupCopy { name, .. })
             | AreaModule::Life(Life { name, .. })
             | AreaModule::Place(AreaPlace { name, .. }) => name.as_deref(),
-            AreaModule::Script(_) => None,
         }
     }
 
-    /// What it is called in its scene, to change: none for a script, which has no name.
-    pub fn name_mut(&mut self) -> Option<&mut Option<String>> {
+    /// What it says of its own that it does: none for a kind that does nothing.
+    pub fn behaviour(&self) -> Option<Behaviour> {
+        match self {
+            AreaModule::Thing(thing) => Some(thing.behaviour()),
+            AreaModule::Place(place) => Some(place.behaviour()),
+            _ => None,
+        }
+    }
+
+    /// What it is called in its scene, to change.
+    pub fn name_mut(&mut self) -> &mut Option<String> {
         match self {
             AreaModule::Thing(Thing { name, .. })
             | AreaModule::Wall(WallRun { name, .. })
@@ -215,8 +204,7 @@ impl AreaModule {
             | AreaModule::Building(Building { name, .. })
             | AreaModule::Group(GroupCopy { name, .. })
             | AreaModule::Life(Life { name, .. })
-            | AreaModule::Place(AreaPlace { name, .. }) => Some(name),
-            AreaModule::Script(_) => None,
+            | AreaModule::Place(AreaPlace { name, .. }) => name,
         }
     }
 
@@ -243,7 +231,7 @@ impl AreaModule {
             AreaModule::Floor(floor) => floor.check(pointer, cx),
             AreaModule::Wall(run) => run.check(pointer, cx),
             AreaModule::Way(way) => way.check(pointer, cx),
-            AreaModule::Group(_) | AreaModule::Script(_) => {}
+            AreaModule::Group(_) => {}
         }
     }
 }
@@ -259,7 +247,10 @@ pub enum LaidModule {
     Spawner(Spawner),
     Population(Lives),
     Resident(Resident),
-    Script(ScriptModule),
+    /// What the area does, said on a place that is all of it.
+    Does(Behaviour),
+    /// What the area does as each round of the life laid right before this turns.
+    Rounds(Vec<RoundSteps>),
     Region(RegionDef),
     Safe(SafeGround),
     Heard(LaidSoundscape),
@@ -284,7 +275,10 @@ impl LaidModule {
             LaidModule::Population(lives) => lives.within.bounds().map(|within| within.center()),
             LaidModule::Resident(resident) => Some(resident.at),
             LaidModule::Safe(ground) => Some(ground.bounds.center()),
-            LaidModule::Script(_) | LaidModule::Region(_) | LaidModule::Heard(_) => None,
+            LaidModule::Does(_)
+            | LaidModule::Rounds(_)
+            | LaidModule::Region(_)
+            | LaidModule::Heard(_) => None,
             LaidModule::Building(building) => Some(building.at),
             LaidModule::Floor(floor) => Some(floor.middle()),
             LaidModule::Wall(run) => Some(run.middle()),

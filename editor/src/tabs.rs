@@ -5,7 +5,6 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::{
     ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS, SETTINGS_FILE, table_of,
 };
-use engine::core::script::ScriptDef;
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::GroupDef;
@@ -26,7 +25,6 @@ use crate::names::title_of_file;
 use crate::project::{ProjectFiles, RowSelection};
 use crate::rules;
 use crate::user::RememberedGame;
-use crate::views::script::ScriptRow;
 
 /// What a tab shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,7 +50,6 @@ pub enum EditorPage {
     Group {
         key: String,
     },
-    Script(ScriptRow),
     Body {
         key: String,
     },
@@ -87,10 +84,7 @@ impl EditorPage {
     /// has parts of its own to mark, which they act on.
     pub(crate) fn takes_keys(&self) -> bool {
         match self {
-            EditorPage::Area { .. }
-            | EditorPage::Group { .. }
-            | EditorPage::Script(_)
-            | EditorPage::New { .. } => false,
+            EditorPage::Area { .. } | EditorPage::Group { .. } | EditorPage::New { .. } => false,
             EditorPage::Row { table, .. } => table != ClassDef::TABLE && !self.is_default(),
             page => page.file().is_some(),
         }
@@ -113,7 +107,6 @@ impl EditorPage {
                 lists::list_of_kind(table).map_or(table.as_str(), |list| list.one)
             ),
             EditorPage::Rows { table, keys } => EditorPage::title_of_several(table, keys.len()),
-            EditorPage::Script(owner) => owner.title(),
             EditorPage::Spreadsheet { table } if rules::lists(table) => rules::title(table),
             EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
                 .map_or_else(|| table.clone(), |list| format!("{} · table", list.title)),
@@ -166,7 +159,6 @@ impl EditorPage {
             EditorPage::Row { table, key } => Some((table.clone(), key.clone())),
             EditorPage::Area { key } => Some((AreaDef::TABLE.to_owned(), key.clone())),
             EditorPage::Group { key } => Some((GroupDef::TABLE.to_owned(), key.clone())),
-            EditorPage::Script(owner) => Some(owner.row()),
             EditorPage::Body { key } => Some((BodyDef::TABLE.to_owned(), key.clone())),
             EditorPage::Prop { key } => Some((PropDef::TABLE.to_owned(), key.clone())),
             EditorPage::New { .. }
@@ -269,7 +261,6 @@ impl EditorPage {
             PropDef::TABLE => EditorPage::Prop {
                 key: key.to_owned(),
             },
-            ScriptDef::TABLE => EditorPage::Script(ScriptRow::new(key)),
             _ => EditorPage::Row {
                 table: table.to_owned(),
                 key: key.to_owned(),

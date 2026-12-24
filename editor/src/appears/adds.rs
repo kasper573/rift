@@ -8,13 +8,13 @@ use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::{DropRow, ItemDef, ItemId};
-use engine::systems::npc::{NpcDef, NpcModule, NpcSkill};
-use engine::systems::quest::{QuestDef, QuestModule};
-use engine::systems::reward::Reward;
+use engine::systems::npc::{NpcDef, NpcSkill};
+use engine::systems::quest::QuestDef;
 use engine::systems::shop::{ShopDef, ShopWare};
 use engine::systems::skill::{Rank, SkillDef, SkillId};
 
-use super::{called, loot_of, table_at};
+use super::{called, table_at};
+use crate::does::quest_talk::{self, QuestTalk};
 use crate::project::{ContentEdit, Project};
 use crate::rules;
 use crate::views::class::tree;
@@ -39,6 +39,8 @@ pub(crate) enum AppearsAdd {
     Teaching,
     /// A creature knows it.
     Known,
+    /// A creature's talk offers it or takes it back.
+    Talk(QuestTalk),
 }
 
 /// What the row that puts a thing in another holds, by what such a row can hold.
@@ -69,13 +71,15 @@ impl AppearsAdd {
             AppearsAdd::Lesson => "in a class…",
             AppearsAdd::Teaching => "by an item or a category…",
             AppearsAdd::Known => "by a creature…",
+            AppearsAdd::Talk(QuestTalk::Whole) => "offered and handed in, in someone's talk…",
+            AppearsAdd::Talk(QuestTalk::HandIn) => "handed in only, in someone's talk…",
         }
     }
 
     /// The kinds it picks from.
     pub fn tables(self) -> &'static [&'static str] {
         match self {
-            AppearsAdd::Loot | AppearsAdd::Known => &[NpcDef::TABLE],
+            AppearsAdd::Loot | AppearsAdd::Known | AppearsAdd::Talk(_) => &[NpcDef::TABLE],
             AppearsAdd::Ware => &[ShopDef::TABLE],
             AppearsAdd::Recipe => &[RecipeBookDef::TABLE],
             AppearsAdd::Prize => &[QuestDef::TABLE],
@@ -97,6 +101,7 @@ impl AppearsAdd {
             AppearsAdd::Lesson => format!("Teach {thing} in {other}"),
             AppearsAdd::Teaching => format!("Teach {thing} by {other}"),
             AppearsAdd::Known => format!("Have {other} know {thing}"),
+            AppearsAdd::Talk(_) => format!("Put {thing} into the talk of {other}"),
         }
     }
 
@@ -129,11 +134,11 @@ impl AppearsAdd {
         match self {
             AppearsAdd::Loot => {
                 let npc = project.read::<NpcDef>(other).ok()?;
-                of_drops(loot_of(&npc), item()?)
+                of_drops(&npc.drops, item()?)
             }
             AppearsAdd::Prize => {
                 let quest = project.read::<QuestDef>(other).ok()?;
-                of_drops(&quest.reward()?.items, item()?)
+                of_drops(&quest.reward.items, item()?)
             }
             AppearsAdd::Harvest => {
                 let prop = project.read::<PropDef>(other).ok()?;
@@ -186,6 +191,7 @@ impl AppearsAdd {
                 };
                 teaches.then(Holding::default)
             }
+            AppearsAdd::Talk(_) => None,
         }
     }
 
@@ -205,35 +211,14 @@ impl AppearsAdd {
             AppearsAdd::Loot => {
                 let item = item()?;
                 rewritten(project, edit, other, |npc: &mut NpcDef| {
-                    let loot = |module: &NpcModule| matches!(module, NpcModule::Loot(_));
-                    if !npc.modules.iter().any(loot) {
-                        npc.modules.push(NpcModule::Loot(Reward::default()));
-                    }
-                    for module in &mut npc.modules {
-                        if let NpcModule::Loot(reward) = module {
-                            change_drops(&mut reward.items, item, change);
-                        }
-                    }
-                    npc.modules.retain(|module| {
-                        !matches!(module, NpcModule::Loot(Reward { xp: 0, items }) if items.is_empty())
-                    });
+                    change_drops(&mut npc.drops, item, change);
                     Ok(())
                 })
             }
             AppearsAdd::Prize => {
                 let item = item()?;
                 rewritten(project, edit, other, |quest: &mut QuestDef| {
-                    if quest.reward().is_none() {
-                        quest.modules.push(QuestModule::Reward(Reward::default()));
-                    }
-                    for module in &mut quest.modules {
-                        if let QuestModule::Reward(reward) = module {
-                            change_drops(&mut reward.items, item, change);
-                        }
-                    }
-                    quest.modules.retain(|module| {
-                        !matches!(module, QuestModule::Reward(Reward { xp: 0, items }) if items.is_empty())
-                    });
+                    change_drops(&mut quest.reward.items, item, change);
                     Ok(())
                 })
             }
@@ -322,12 +307,20 @@ impl AppearsAdd {
                     };
                     match npc.skills.iter_mut().find(|known| known.skill == skill) {
                         Some(known) => known.rank = rank,
-                        None => npc.skills.push(NpcSkill { skill, rank }),
+                        None => npc.skills.push(NpcSkill {
+                            skill,
+                            rank,
+                            when: None,
+                        }),
                     }
                     Ok(())
                 })
             }
             AppearsAdd::Teaching => teach(project, edit, other, skill()?, change),
+            AppearsAdd::Talk(part) => match change {
+                AppearsChange::Put(_) => quest_talk::write(project, edit, (thing, other), part),
+                _ => Err("a talk is changed on its own page".to_owned()),
+            },
         }
     }
 }

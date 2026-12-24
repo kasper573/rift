@@ -21,13 +21,12 @@ use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::climbs::Goer;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyOver;
-use engine::systems::area::{AreaDef, AreaModule, OBJECT_RUNNER};
+use engine::systems::area::{AreaDef, AreaModule};
 use engine::systems::build::Lattice;
 use serde_json::{Value, json};
 use ui::egui;
 
 use crate::support::{self, Frames, area, key};
-use engine::core::script::ScriptDef;
 use testkit::{Game, Map, path};
 
 fn barn_door() -> Value {
@@ -155,86 +154,6 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection() {
     assert_eq!(scene[0].children().len(), 1);
 }
 
-#[test]
-fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() {
-    let warp = json!({
-        "runs_on": "object",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } },
-        },
-    });
-    for (object_scripts, named) in [
-        (vec![], path("script", "old_barn_s_doors")),
-        (vec!["creak"], path("script", "creak")),
-        (vec!["warp"], path("script", "warp")),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut game = support::game().script("a_talk", "npc", json!({}));
-        for name in &object_scripts {
-            let entered =
-                json!({ "entered": { "type": "on", "event": "entered", "by": "characters" } });
-            game = match *name {
-                "warp" => game.row("script", name, warp.clone()),
-                _ => game.script(name, "object", entered),
-            };
-        }
-        let mut editor = support::open(game, &scratch);
-        let reader = editor.reader().expect("a reader");
-        let mut door = barn_door();
-        door["name"] = json!("Old Barn's Doors");
-        let door: AreaModule = reader.from_json(&door).expect("a door");
-        assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-            SceneTree::new(scene).append("", vec![SceneNode::module(door)]);
-            Some("Add a door".to_owned())
-        }));
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
-        let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-        let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
-            support::area_frames(&mut frames, editor, &area(), events)
-        };
-        show(&mut editor, Vec::new());
-        let add = show(&mut editor, Vec::new()).at("+ Add script");
-
-        for events in support::click(add) {
-            show(&mut editor, events);
-        }
-        support::files(&mut editor);
-
-        let refused = editor
-            .project
-            .as_mut()
-            .and_then(|project| project.take_refused());
-        assert!(
-            refused.is_none(),
-            "{object_scripts:?}: {:?}",
-            refused.map(|taken| taken.refusal.sentence())
-        );
-        let reader = editor.reader().expect("a reader");
-        let scripts: Vec<String> = nodes::modules(&support::scene(&editor, &area()))
-            .iter()
-            .filter_map(|module| match &module.module {
-                AreaModule::Place(place) => Some(place.scripts.clone()),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|module| reader.path_of(module.script).map(str::to_owned))
-            .collect();
-        let told = editor.messages.newest().map(|message| message.text.clone());
-        assert_eq!(
-            scripts,
-            std::slice::from_ref(&named),
-            "{object_scripts:?}: {told:?}"
-        );
-        let script = editor
-            .read::<ScriptDef>(&named)
-            .expect("a project")
-            .expect("the script reads");
-        assert_eq!(script.runs_on, OBJECT_RUNNER);
-    }
-}
-
 /// Opening an area's page, holding a card over it, looking at it another way and closing it
 /// again writes nothing: every file of the game is byte for byte as it was.
 #[test]
@@ -330,7 +249,7 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     let split = Map::of(&["...#...."; 8]);
     let hermit = json!([{ "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 6.0, "y": 4.0 } }]);
     let game = Game::new()
-        .npc("hermit", 10.0, json!([]))
+        .npc("hermit", 10.0, json!({}))
         .area(support::AREA, &split, hermit)
         .hero(support::AREA, 1.0, 4.0)
         .engine_rows()
@@ -521,27 +440,15 @@ fn housing() -> Game {
 #[test]
 fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let warp = json!({
-        "runs_on": "object",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } }
-        }
-    });
     let door = json!([{
         "type": "place",
         "name": "door",
         "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
-        "scripts": [{
-            "script": path("script", "warp"),
-            "values": { "to": { "area": area(), "x": 1.0, "y": 1.0 } }
-        }]
+        "does": [{ "when_entered": { "who": "characters", "do": [
+            { "send_to": { "to": { "area": area(), "x": 1.0, "y": 1.0 } } },
+        ] } }],
     }]);
-    let game =
-        support::game()
-            .row("script", "warp", warp)
-            .area("hall", &testkit::Map::open(4, 4), door);
+    let game = support::game().area("hall", &testkit::Map::open(4, 4), door);
     let editor = support::open(game, &scratch);
     let shown = HashMap::new();
 
@@ -551,4 +458,38 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
         .map(|arrival| arrival.names(&editor, &shown))
         .collect();
     assert_eq!(names, [("Hall".to_owned(), Some("door".to_owned()))]);
+}
+
+/// What a thing or a place does is read and added to on its card in the panel, in one place.
+#[test]
+fn what_a_thing_and_a_place_do_stands_once_on_their_cards() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let does = |heading: &str| json!([{ heading: { "do": [{ "wait": { "seconds": 1 } }] } }]);
+    let bell = json!({
+        "type": "thing",
+        "name": "bell",
+        "at": { "x": 4.0, "y": 4.0 }, "use": {},
+        "does": does("when_used"),
+    });
+    let yard = json!({
+        "type": "place",
+        "name": "yard",
+        "outlines": [[{ "x": 1.0, "y": 1.0 }, { "x": 3.0, "y": 1.0 }, { "x": 3.0, "y": 3.0 }]],
+        "does": does("when_entered"),
+    });
+    let game = support::game().edit_scene(support::AREA, |scene| {
+        *scene = json!([bell, yard]);
+    });
+    let mut editor = support::open(game, &scratch);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    let mut window = support::Window::tall();
+    window.frame(&mut editor, Vec::new());
+    support::shown(&mut editor, &area());
+    for (node, heading) in [("/0", "When used"), ("/1", "When entered")] {
+        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        let drawn = window.frame(&mut editor, Vec::new());
+        let times = |text: &str| drawn.0.iter().filter(|(shown, _)| shown == text).count();
+        assert_eq!(times("What it does"), 1, "{node}: {drawn:?}");
+        assert_eq!(times(heading), 1, "{node}: {drawn:?}");
+    }
 }

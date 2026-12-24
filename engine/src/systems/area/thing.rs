@@ -1,5 +1,7 @@
 //! A prop standing in an area, with what this one has for itself: its place and size, the floor it
-//! stands on, a light, a use, hours it is there, and scripts.
+//! stands on, a light, a use, hours it is there, and what it does.
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,16 +13,19 @@ use super::prop::{MAX_RISE, MAX_SCALE, MIN_SCALE, PropDef, PropId, PropLight, Pr
 use crate::core::content::over::{Over, OverError, said};
 use crate::core::content::{Content, ContentScope, RowCheck, SchemaMark, serial};
 use crate::core::math::Pos;
-use crate::core::script::{Expr, ScriptModule};
+use crate::core::script::steps::behaving;
+use crate::core::script::{Behaviour, Expr, Formula, condition};
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::interact::ThingUse;
 
-/// One prop standing in an area, with what this one has for itself.
+behaving! {
+/// One prop standing in an area, with what this one has for itself. What it says it does, it does
+/// in place of what its prop does.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = SchemaMark::EitherOf.with(vec!["prop", "use"]))]
 pub struct Thing {
-    /// What it is called in the scene, and what a script finds it by.
+    /// What it is called in the scene, and what a step finds it by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Name.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("called by its prop"))]
@@ -66,11 +71,13 @@ pub struct Thing {
     #[schemars(transform = SchemaMark::Blank.with("its prop's"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub light: Option<Over<PropLight>>,
-    /// Whom it is there for, and when. Nobody sees or meets it while it doesn't hold.
+    /// Whom it is there for, and when: *me* is the player. Nobody sees or meets it while it
+    /// doesn't hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("always there"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub when: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub when: Option<Formula>,
     /// What its use has of its own over its prop's.
     #[serde(
         default,
@@ -81,10 +88,7 @@ pub struct Thing {
     #[schemars(transform = SchemaMark::Blank.with("its prop's"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub used: Option<Over<ThingUse>>,
-    /// The scripts that run on it, in place of its prop's.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(transform = SchemaMark::Blank.with("its prop's"))]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// Where a thing stands over the ground: on which floor, and how far over it.
@@ -106,8 +110,16 @@ impl Thing {
     /// A prop standing at `at` with nothing of its own.
     pub fn of(prop: PropId, at: Pos<Meters>) -> Thing {
         Thing {
-            name: None,
             prop: Some(prop),
+            ..Thing::at(at)
+        }
+    }
+
+    /// A thing at `at` with nothing said of it yet: no prop, no use.
+    pub fn at(at: Pos<Meters>) -> Thing {
+        Thing {
+            name: None,
+            prop: None,
             at,
             turn: Degrees(0.0),
             scale: 1.0,
@@ -116,7 +128,11 @@ impl Thing {
             light: None,
             when: None,
             used: None,
-            scripts: Vec::new(),
+            while_active: Vec::new(),
+            does: Vec::new(),
+            topics: BTreeMap::new(),
+            routines: Vec::new(),
+            heard_as: None,
         }
     }
 
@@ -177,13 +193,17 @@ impl Thing {
         })
     }
 
-    /// The scripts that run on it: its own, or its prop's where it has none.
-    pub fn runs<'t>(&'t self, content: &'t Content) -> &'t [ScriptModule] {
-        if self.scripts.is_empty() {
-            self.kind(content)
-                .map_or(&[][..], |kind| kind.scripts.as_slice())
-        } else {
-            &self.scripts
+    /// Whether it says what it does itself, rather than doing what its prop does.
+    pub fn does_its_own(&self) -> bool {
+        !self.behaviour().is_empty()
+    }
+
+    /// What it does: what it says itself, or what its prop does where it says nothing.
+    pub fn does(&self, content: &Content) -> Behaviour {
+        let own = self.behaviour();
+        match self.kind(content) {
+            Some(kind) if own.is_empty() => kind.behaviour(),
+            _ => own,
         }
     }
 
@@ -192,7 +212,7 @@ impl Thing {
     }
 
     /// What it comes to in its area, telling at `pointer` what is wrong with what it says over its
-    /// prop: a thing used, there only at times or running scripts is an object of the area; one
+    /// prop: a thing used, there only at times or doing something is an object of the area; one
     /// whose prop is only a light is that light; any other is its prop placed.
     pub(super) fn laid(
         &self,
@@ -221,8 +241,8 @@ impl Thing {
         if let Some(used) = used.as_ref().filter(|_| self.used.is_some()) {
             used.check(&format!("{pointer}/use"), cx);
         }
-        let scripts = self.runs(content);
-        let is_object = used.is_some() || self.when.is_some() || !scripts.is_empty();
+        let behaviour = self.does(content);
+        let is_object = used.is_some() || self.when.is_some() || !behaviour.is_empty();
         let module = if is_object {
             LaidModule::Object(ObjectDef {
                 name: self.name.clone(),
@@ -232,9 +252,9 @@ impl Thing {
                 yaw: self.turn,
                 scale: self.scale,
                 rise: self.lift,
-                shown: self.when.clone(),
-                scripts: scripts.to_vec(),
-                runs_its_own: !self.scripts.is_empty(),
+                shown: shown_when(content, self.when.as_ref(), pointer, cx),
+                behaviour,
+                does_its_own: self.does_its_own(),
             })
         } else {
             let placed = self.placed()?;
@@ -269,4 +289,21 @@ fn told<T>(
             None
         }
     }
+}
+
+/// The tree of the condition a thing or a life states as its `when` at `pointer`, told there
+/// where it has none.
+pub(super) fn shown_when(
+    content: &Content,
+    when: Option<&Formula>,
+    pointer: &str,
+    cx: &mut RowCheck,
+) -> Option<Expr> {
+    let lowered = condition::lower(content, when?)
+        .and_then(|tree| condition::check(content, &tree).map(|()| tree));
+    let told = |fault: crate::core::script::ScriptFault| {
+        let at = format!("{pointer}/when");
+        cx.error(at, fault.rule, "the condition", fault.expected);
+    };
+    lowered.map_err(told).ok()
 }

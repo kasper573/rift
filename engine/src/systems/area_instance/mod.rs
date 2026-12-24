@@ -11,6 +11,7 @@ pub mod gather;
 pub mod plate;
 pub mod query;
 pub mod roster;
+pub mod steps;
 
 use crate::core::script::Vocabulary;
 use std::collections::BTreeMap;
@@ -346,9 +347,9 @@ pub enum AreaInstanceGoal {
         #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
         count: u32,
     },
-    /// A script completes `task`, which those inside read as `label`.
+    /// A step completes the task, which those inside read as its label.
     Task {
-        /// What the script completes it by.
+        /// What a step completes it by.
         task: GoalTask,
         /// What those inside read of it.
         #[schemars(transform = SchemaMark::Words.with(true))]
@@ -1325,6 +1326,7 @@ fn send_out(settling: &mut Settling, id: AreaInstanceId) {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .effect::<effect::EnterInstance>("enter_instance")

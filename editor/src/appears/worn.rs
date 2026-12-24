@@ -46,8 +46,8 @@ pub(crate) fn worn_by(
     (!changes.is_empty()).then(|| changes.join(" · "))
 }
 
-/// What `character` has of a stat with `worn` on, by its class and level and by what the scripts
-/// of what it wears state outright.
+/// What `character` has of a stat with `worn` on, by its class and level and by what what
+/// it wears states outright.
 fn stat_of(
     content: &Content,
     character: &TestCharacterDef,

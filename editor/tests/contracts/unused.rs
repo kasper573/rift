@@ -16,8 +16,8 @@ fn hermitage() -> Game {
         { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 0.0, "y": 0.0 } }
     ]);
     support::game()
-        .npc("wren", 10.0, json!([]))
-        .npc("hermit", 10.0, json!([]))
+        .npc("wren", 10.0, json!({}))
+        .npc("hermit", 10.0, json!({}))
         .item("cap", json!({ "category": "material" }))
         .prop("boulder", round_footprint(0.5))
         .group("rock", rock)

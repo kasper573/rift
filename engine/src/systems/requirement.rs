@@ -1,7 +1,7 @@
 use bevy_ecs::prelude::*;
 
 use crate::core::content::{Content, ContentNames};
-use crate::core::script::{Expr, QueryDef, ScriptQuery, Vocabulary, condition};
+use crate::core::script::{Expr, Formula, QueryDef, ScriptQuery, Vocabulary, condition};
 use crate::core::text::{LineText, SpanText};
 use crate::systems::GameSettings;
 use crate::systems::area::TimeOfDayName;
@@ -137,6 +137,20 @@ pub fn first_unmet<'a>(
             let content = world.resource::<Content>();
             describe(content, messages::of(content), part)
         })
+}
+
+/// `first_unmet` of the conditions a file states by itself.
+pub fn first_unmet_stated<'a>(
+    world: &World,
+    subject: Entity,
+    conditions: impl IntoIterator<Item = &'a Formula>,
+) -> Option<LineText> {
+    let content = world.resource::<Content>();
+    let stated = conditions.into_iter();
+    let lowered: Vec<Expr> = stated
+        .map(|stated| condition::lowered(content, stated))
+        .collect();
+    first_unmet(world, subject, &lowered)
 }
 
 /// What `condition` asks for, as a player reads it: the things of the game as mentions.
@@ -334,8 +348,6 @@ messages! {
         offset,
         /// A point ahead of where someone faces.
         ahead_of,
-        /// The nearest ground someone could stand on.
-        walkable,
         /// A line of sight nothing stands in.
         clear_line,
         /// Everyone within some distance of a point.

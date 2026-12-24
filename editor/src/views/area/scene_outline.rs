@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use engine::core::content::FolderReader;
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
-use engine::core::script::ScriptId;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::scene::SceneNode;
@@ -239,7 +238,6 @@ enum Alike {
     Place {
         strewn: bool,
     },
-    Script(ScriptId),
     Wall(WallId),
     Floor(FloorId),
     Way(WayId),
@@ -267,11 +265,10 @@ impl Alike {
                 }
             }
             AreaModule::Group(copy) => Alike::Copy(copy.based_on),
-            AreaModule::Place(place) if place.scripts.is_empty() => Alike::Place {
+            AreaModule::Place(place) if place.behaviour().is_empty() => Alike::Place {
                 strewn: place.scatter.is_some(),
             },
             AreaModule::Place(_) => return None,
-            AreaModule::Script(script) => Alike::Script(script.script),
             AreaModule::Wall(run) => Alike::Wall(run.wall),
             AreaModule::Floor(floor) => Alike::Floor(floor.floor),
             AreaModule::Way(way) => Alike::Way(way.way),

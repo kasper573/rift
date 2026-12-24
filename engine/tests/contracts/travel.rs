@@ -296,18 +296,13 @@ fn harbour() -> Sim {
                     "type": "place",
                     "name": "road",
                     "outlines": [testkit::box_border([12.5, 5.5, 1.0, 1.0])],
-                    "scripts": [{ "script": "road_pass.script.json" }],
+                    "does": [{ "when_entered": { "do": [
+                        { "if": { "holds": carries_pass(), "then": [
+                            { "send_to": { "to": { "area": "forest.area", "x": 3.0, "y": 3.0 } } },
+                        ] } },
+                    ] } }],
                 },
             ]),
-        )
-        .script(
-            "road_pass",
-            "object",
-            json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "pass" },
-                "pass": { "type": "if", "test": holding_pass(), "yes": "cross" },
-                "cross": { "type": "warp", "to": { "area": "forest.area", "x": 3.0, "y": 3.0 } },
-            }),
         )
         .area("forest", &Map::open(8, 8), json!([]))
         .hero("harbour", 8.0, 6.0)
@@ -321,18 +316,8 @@ fn harbour() -> Sim {
         )
         .resource("pass", 1000)
         .resource("fish", 1000)
-        .npc(
-            "warden",
-            40.0,
-            json!([{ "type": "script", "script": "warden_talk.script.json" }]),
-        )
-        .script("warden_talk", "npc", warden())
-        .npc(
-            "ferryman",
-            40.0,
-            json!([{ "type": "script", "script": "ferryman_talk.script.json" }]),
-        )
-        .script("ferryman_talk", "npc", ferryman())
+        .npc("warden", 40.0, warden())
+        .npc("ferryman", 40.0, ferryman())
         .memory("sided", "never")
         .sfx("hull")
         .sfx("ui_refuse")
@@ -366,71 +351,95 @@ fn harbour() -> Sim {
 }
 
 fn warden() -> Value {
-    let seasoned = json!({ "type": "at_least", "a": { "type": "level" }, "b": 3 });
+    let seasoned = json!({ "type": ">=", "a": theirs(json!({ "type": "level" })), "b": 3 });
+    let earn = json!({
+        "label": "I'm ready for the road.",
+        "requires": seasoned,
+        "reveal": ["locked", "needs"],
+        "do": [{ "go_to": { "topic": "earn_pass" } }],
+    });
+    let pass = json!({ "item": "pass.item.json" });
+    let halt = dialogue(
+        "Halt! Nobody takes the road without a pass.",
+        json!([
+            { "label": "I have a pass.", "requires": carries_pass(), "reveal": ["needs"], "do": [
+                { "go_to": { "topic": "lets_you_pass" } },
+            ] },
+            earn,
+            { "label": "I'll turn back." },
+        ]),
+    );
+    let fish = dialogue("Fine. Take the pass.", json!([{ "label": "Enjoy it." }]));
+    let uneasy = dialogue("Then go.", json!([{ "label": "Thank you." }]));
+    let hello = dialogue(
+        "The road is closed.",
+        json!([
+            earn,
+            { "label": "Would a fish change your mind?", "reveal": ["costs"], "do": [
+                { "take": { "items": [{ "item": "fish.item.json" }] } },
+                { "give": pass },
+                fish[0],
+                fish[1],
+            ] },
+            {
+                "label": "The clan walks with me.",
+                "requires": theirs(json!({ "type": "remembers", "memory": "sided" })),
+                "do": [{ "give": pass }, uneasy[0], uneasy[1]],
+            },
+            { "label": "Goodbye." },
+        ]),
+    );
     json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-            "watches_road": {
-                "type": "on",
-                "event": "stood_on",
-                "by": "characters",
-                "object": "road",
-                "next": "no_pass",
-            },
-            "no_pass": { "type": "if", "test": { "type": "not", "of": holding_pass() }, "yes": "halt" },
-            "halt": dialogue("Halt! Nobody takes the road without a pass.", json!([
-                { "label": "I have a pass.", "requires": holding_pass(), "reveal": ["needs"], "to": "lets_you_pass" },
-                { "label": "I'm ready for the road.", "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
-                { "label": "I'll turn back." },
-            ])),
-            "hello": dialogue("The road is closed.", json!([
-                { "label": "I'm ready for the road.", "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
-                { "label": "Would a fish change your mind?", "reveal": ["costs"], "to": "fish_for_pass" },
-                {
-                    "label": "The clan walks with me.",
-                    "requires": { "type": "memory", "memory": "sided" },
-                    "to": "clan_pass",
-                },
-                { "label": "Goodbye." },
-            ])),
-            "earn_pass": { "type": "items", "give": [{ "item": "pass.item.json" }], "done": "lets_you_pass" },
-            "fish_for_pass": {
-                "type": "items",
-                "take": [{ "item": "fish.item.json" }],
-                "give": [{ "item": "pass.item.json" }],
-                "done": "fish",
-            },
-            "clan_pass": { "type": "items", "give": [{ "item": "pass.item.json" }], "done": "uneasy" },
-            "lets_you_pass": dialogue("Fine. Keep that pass on you.", json!([{ "label": "Thank you." }])),
-            "fish": dialogue("Fine. Take the pass.", json!([{ "label": "Enjoy it." }])),
-            "uneasy": dialogue("Then go.", json!([{ "label": "Thank you." }])),
+        "does": [
+            { "when_talked_to": { "reach": 2.0, "do": hello } },
+            { "when_entered": { "place": "road", "do": [{ "if": {
+                "holds": { "type": "not", "of": carries_pass() },
+                "then": halt,
+            } }] } },
+        ],
+        "topics": {
+            "earn_pass": [{ "give": pass }, { "go_to": { "topic": "lets_you_pass" } }],
+            "lets_you_pass": dialogue(
+                "Fine. Keep that pass on you.",
+                json!([{ "label": "Thank you." }]),
+            ),
+        },
     })
 }
 
 fn ferryman() -> Value {
+    let sail = json!({ "go_to": { "topic": "sail" } });
     json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-            "hello": {
-                "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": "Twenty gold, or show me a pass." }],
-                "choices": [
-                    { "label": "Sail to the forest.", "reveal": ["costs"], "to": "fare" },
-                    {
-                        "label": "The warden gave me this pass.",
-                        "requires": holding_pass(),
-                        "reveal": ["needs"],
-                        "to": "sail",
-                    },
-                    { "label": "Goodbye." },
-                ],
-            },
-            "fare": { "type": "items", "take": [{ "item": "gold.item.json", "count": 20 }], "done": "sail" },
-            "sail": { "type": "notify", "notice": sails(), "next": "cross" },
-            "cross": { "type": "warp", "to": { "area": "forest.area", "x": 3.0, "y": 3.0 } },
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": dialogue(
+            "Twenty gold, or show me a pass.",
+            json!([
+                { "label": "Sail to the forest.", "reveal": ["costs"], "do": [
+                    { "take": { "items": [{ "item": "gold.item.json", "count": 20 }] } },
+                    sail,
+                ] },
+                {
+                    "label": "The warden gave me this pass.",
+                    "requires": carries_pass(),
+                    "reveal": ["needs"],
+                    "do": [sail],
+                },
+                { "label": "Goodbye." },
+            ]),
+        ) } }],
+        "topics": { "sail": [
+            { "notify": { "notice": sails() } },
+            { "send_to": { "to": { "area": "forest.area", "x": 3.0, "y": 3.0 } } },
+        ] },
     })
 }
 
-fn holding_pass() -> Value {
-    json!({ "type": "at_least", "a": { "type": "holding", "item": "pass.item.json" }, "b": 1 })
+fn carries_pass() -> Value {
+    let carried = theirs(json!({ "type": "carries", "item": "pass.item.json" }));
+    json!({ "type": ">=", "a": carried, "b": 1 })
+}
+
+fn theirs(value: Value) -> Value {
+    json!({ "type": "about", "who": { "type": "them" }, "value": value })
 }
 
 /// A client joined but has not yet drawn the area it arrived in.

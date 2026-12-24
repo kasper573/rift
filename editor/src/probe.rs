@@ -15,25 +15,27 @@ use engine::core::units::{HourOfDay, Meters, Seconds, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorAppearance, EditorAppearsGroup, EditorBasedOn, EditorCard,
-    EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup,
-    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFilterForm,
-    EditorFilterTest, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
-    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
-    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
-    EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow,
-    EditorPlace, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
-    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
-    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
-    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
-    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
-    EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
-    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
-    EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrittenText, FrameSamples,
-    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    self, DrawnUi, EditorAddGroup, EditorAddMenu, EditorAddRow, EditorAppearance,
+    EditorAppearsGroup, EditorBasedOn, EditorBehaviourPlayer, EditorCard, EditorCatalogue,
+    EditorConversation, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop,
+    EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
+    EditorFilterForm, EditorFilterTest, EditorFormulaLine, EditorFrameQuestion, EditorGhostWater,
+    EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry,
+    EditorLine, EditorLineButton, EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu,
+    EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown,
+    EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming,
+    EditorNarrowing, EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun,
+    EditorPreviewWay, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
+    EditorSpell, EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorStagePin, EditorStepRow, EditorStrip, EditorStripControl, EditorStripMark, EditorTab,
+    EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
+    EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
+    EditorTimelineRow, EditorTimelineSpan, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis,
+    EditorWrittenText, EditorWrongStretch, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -319,6 +321,47 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         table: shown.table.map(|table| editor_table(ctx, table)),
         tree: shown.skill_tree.map(|tree| skill_tree(ctx, tree)),
         picker: shown.picker.map(|picker| editor_picker(ctx, picker)),
+        formulas: shown
+            .formulas
+            .into_iter()
+            .map(|formula| EditorFormulaLine {
+                pointer: formula.pointer,
+                text: formula.text,
+                rect: in_sight(ctx, formula.rect),
+                typing: formula.typing,
+                offers: formula.offers,
+                result: formula.result,
+                wrong: formula
+                    .wrong
+                    .map(|(from, to, said)| EditorWrongStretch { from, to, said }),
+            })
+            .collect(),
+        talk_lines: shown
+            .talk_lines
+            .into_iter()
+            .map(|line| EditorTalkLine {
+                pointer: line.pointer,
+                text: line.text,
+            })
+            .collect(),
+        player: shown.player.map(|player| EditorBehaviourPlayer {
+            buttons: player
+                .buttons
+                .iter()
+                .map(|button| EditorPlayerButton {
+                    label: button.label.to_owned(),
+                    rect: at(button.rect),
+                    shows: button.shows,
+                })
+                .collect(),
+            at: player.at,
+            conversation: player.conversation.map(|conversation| EditorConversation {
+                speaker: conversation.speaker,
+                line: conversation.line,
+                answers: conversation.answers,
+                has_keys: conversation.has_keys,
+            }),
+        }),
         search_box: shown.search_box.map(|search_box| EditorSearchBox {
             rect: at(search_box.rect),
             text: search_box.text,
@@ -624,6 +667,14 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
                         grip: row.marks.grip.map(at),
                         copy: row.marks.copy.map(at),
                         remove: row.marks.remove.map(at),
+                        step: row.step.map(|step| EditorStepRow {
+                            depth: step.depth,
+                            kind: step.kind,
+                            beside: step.beside,
+                            lacks: step.lacks,
+                            refused: step.refused,
+                            running: step.running,
+                        }),
                     })
                     .collect(),
                 add: list.add.map(at),
@@ -825,9 +876,30 @@ fn open_menu(ctx: &egui::Context, tree: &accesskit::TreeUpdate) -> Option<Editor
             })
         })
         .collect();
+    let adds = shown::pass(ctx).menu.map(|menu| EditorAddMenu {
+        list: menu.list,
+        groups: menu
+            .groups
+            .into_iter()
+            .map(|group| EditorAddGroup {
+                title: group.title,
+                rows: group
+                    .rows
+                    .into_iter()
+                    .map(|row| EditorAddRow {
+                        title: row.title,
+                        about: row.about,
+                        rect: in_sight(ctx, row.rect),
+                        grey: row.grey,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    });
     Some(EditorMenu {
         rect: gui::zoomed_window_rect(ctx, room),
         rows,
+        adds,
     })
 }
 

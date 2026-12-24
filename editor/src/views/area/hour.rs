@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
+use bevy::prelude::World;
 use engine::core::content::{Content, ContentScope, FolderReader, Over};
-use engine::core::script::Expr;
+use engine::core::script::condition::{self, CompiledCondition};
+use engine::core::script::{Expr, Formula};
 use engine::core::units::{HourOfDay, Seconds};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropId;
@@ -196,8 +198,7 @@ impl ShownSky {
         let away = match share.what {
             Spawns::Npc { npc } => self
                 .time()
-                .zip(npc.get(&self.content).absence())
-                .is_some_and(|(time, absence)| absence.span_during(&time.name).is_some()),
+                .is_some_and(|time| npc.get(&self.content).away_during(&time.name).is_some()),
             Spawns::Resource { .. } => false,
         };
         !away && self.share(share.when.as_ref()) > 0.0
@@ -207,9 +208,13 @@ impl ShownSky {
     pub fn following(&self, reader: &FolderReader, module: &AreaModule) -> Option<SkyFollowing> {
         match module {
             AreaModule::Life(life) if let Some((npc, _)) = shapes::standing(life) => {
-                self.resident(reader, npc, life.when.as_ref())
+                let shown = life.when.as_ref();
+                let shown = shown.and_then(|when| self.asked(when));
+                self.resident(reader, npc, shown.as_ref())
             }
-            AreaModule::Thing(thing) if let Some(when) = &thing.when => self.object(when),
+            AreaModule::Thing(thing) if let Some(when) = &thing.when => {
+                self.object(&self.asked(when)?)
+            }
             AreaModule::Thing(thing) => self.light(reader, thing),
             AreaModule::Life(life) => self.whens(
                 life.shares().filter_map(|(_, share)| share.when.as_ref()),
@@ -250,22 +255,17 @@ impl ShownSky {
         let npc = reader
             .path_of(npc)
             .and_then(|npc| self.content.by_path::<NpcDef>(npc));
-        let absence = npc
-            .and_then(|npc| npc.get(&self.content).absence())
-            .filter(|absence| !absence.spans.is_empty());
-        let span = absence
+        let def = npc.map(|npc| npc.get(&self.content));
+        let spans = def.map_or(&[][..], |def| &def.away[..]);
+        let span = def
             .zip(self.time())
-            .and_then(|(absence, time)| absence.span_during(&time.name));
+            .and_then(|(def, time)| def.away_during(&time.name));
         let shown = shown.and_then(|shown| Some((shown, self.holds(shown)?)));
-        if absence.is_none() && shown.is_none() {
+        if spans.is_empty() && shown.is_none() {
             return None;
         }
-        let away_during = absence.map(|absence| {
-            let times: Vec<&str> = absence
-                .spans
-                .iter()
-                .map(|span| span.time.0.as_str())
-                .collect();
+        let away_during = (!spans.is_empty()).then(|| {
+            let times: Vec<&str> = spans.iter().map(|span| span.time.0.as_str()).collect();
             format!("away during {}", times.join(", "))
         });
         let shown_when = shown.map(|(shown, _)| self.shown_when(shown));
@@ -320,7 +320,8 @@ impl ShownSky {
         }
         let mut words: Vec<String> = whens
             .iter()
-            .map(|when| describe(&self.content, when.condition()))
+            .filter_map(|when| when.lowered(&self.content).ok())
+            .map(|tree| describe(&self.content, &tree))
             .collect();
         words.dedup();
         Some(SkyFollowing {
@@ -330,16 +331,21 @@ impl ShownSky {
         })
     }
 
+    /// The tree of `when`, as its file states it now: none while it is no condition, which the
+    /// load that follows refuses.
+    fn asked(&self, when: &Formula) -> Option<Expr> {
+        let tree = condition::lower(&self.content, when).ok()?;
+        condition::check(&self.content, &tree).ok()?;
+        Some(tree)
+    }
+
     /// Whether `shown`, a condition of who sees something, holds under the sky shown; none when
     /// it reads who asks, so no hour answers it.
     fn holds(&self, shown: &Expr) -> Option<bool> {
-        if engine::core::script::condition::unshared_read(shown).is_some() {
-            return None;
-        }
-        let shares = SkyCondition::from(shown.clone())
-            .through(&self.content, [self.sky])
-            .ok()?;
-        Some(shares.first().is_some_and(|share| *share > 0.0))
+        let mut world = World::new();
+        world.insert_resource(self.content.clone());
+        world.insert_resource(self.sky);
+        CompiledCondition::new(&self.content, shown).shared(&world)
     }
 
     fn shown_when(&self, shown: &Expr) -> String {

@@ -21,6 +21,7 @@ pub enum EditorKey {
     PlayFromStart,
     PlayHere,
     StopPlay,
+    TryIt,
     Rename,
     New,
     Duplicate,
@@ -64,12 +65,7 @@ pub enum EditorKey {
     AxisX,
     AxisY,
     AxisZ,
-    RunScript,
     PlayPreview,
-    Palette,
-    Outline,
-    AddChoice,
-    Link,
     NextCell,
 }
 
@@ -78,7 +74,6 @@ pub enum KeyScope {
     Everywhere,
     Area,
     Body,
-    Script,
     Spreadsheet,
 }
 
@@ -88,7 +83,6 @@ impl KeyScope {
             KeyScope::Everywhere => "Everywhere",
             KeyScope::Area => "Area",
             KeyScope::Body => "Body",
-            KeyScope::Script => "Script",
             KeyScope::Spreadsheet => "Spreadsheet",
         }
     }
@@ -210,18 +204,16 @@ impl EditorKey {
         use EditorKey::*;
         match self {
             Search | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet | WalkRegions
-            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename | New | Duplicate
-            | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Cut
-            | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder | MoveUnmarked
-            | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom | ContextMenu => {
-                KeyScope::Everywhere
-            }
+            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New
+            | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick
+            | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder
+            | MoveUnmarked | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom
+            | ContextMenu => KeyScope::Everywhere,
             ArmUnderPointer | SearchCatalogue | StoreyUp | StoreyDown | TurnClockwise
             | TurnCounter | Less | More | NextHandle | FrameSelection | Group | PlayDay => {
                 KeyScope::Area
             }
             StepBack | StepOn | GripMove | GripTurn | AxisX | AxisY | AxisZ => KeyScope::Body,
-            RunScript | Palette | Outline | AddChoice | Link => KeyScope::Script,
             NextCell => KeyScope::Spreadsheet,
         }
     }
@@ -243,6 +235,7 @@ impl EditorKey {
             PlayFromStart => "play from its own start",
             PlayHere => "try this: the page's thing, or an area where the pointer is",
             StopPlay => "stop playing",
+            TryIt => "play what the thing on the page does",
             Rename => "rename what is marked",
             New => "make a new one, of the list that is open",
             Duplicate => "duplicate what is marked",
@@ -286,12 +279,7 @@ impl EditorKey {
             AxisX => "keep the move or turn to its x axis",
             AxisY => "keep the move or turn to its y axis",
             AxisZ => "keep the move or turn to its z axis",
-            RunScript => "run the script",
             PlayPreview => "play or stop the preview",
-            Palette => "the palette: a node after the selection",
-            Outline => "canvas · outline",
-            AddChoice => "add a choice",
-            Link => "link an output to a node by name",
             NextCell => "the next cell",
         }
     }
@@ -321,6 +309,7 @@ impl EditorKey {
             PlayFromStart => press(plain, Key::F5),
             PlayHere => press(plain, Key::F6),
             StopPlay => press(Modifiers::SHIFT, Key::F5),
+            TryIt => press(plain, Key::F8),
             Rename => press(plain, Key::F2),
             New => press(command, Key::N),
             Duplicate => press(command, Key::D),
@@ -330,7 +319,7 @@ impl EditorKey {
             ]),
             Confirm => Binding::Press(vec![ui::keys::CONFIRM]),
             NewLine => press(Modifiers::SHIFT, Key::Enter),
-            OpenInNewTab | AddChoice => press(command, Key::Enter),
+            OpenInNewTab => press(command, Key::Enter),
             Cancel => Binding::Press(vec![ui::keys::CANCEL]),
             Move => Binding::Arrows(plain),
             MoveUnmarked => Binding::Arrows(command),
@@ -363,10 +352,8 @@ impl EditorKey {
             AxisX => press(plain, Key::X),
             AxisY => press(plain, Key::Y),
             AxisZ => press(plain, Key::Z),
-            RunScript | PlayPreview | PlayDay => press(plain, Key::F8),
-            Palette | NextCell | NextHandle => press(plain, Key::Tab),
-            Outline => press(plain, Key::O),
-            Link => press(command, Key::L),
+            PlayPreview | PlayDay => press(plain, Key::F8),
+            NextCell | NextHandle => press(plain, Key::Tab),
         }
     }
 }

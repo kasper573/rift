@@ -4,6 +4,7 @@ pub mod field;
 mod predict;
 pub mod query;
 mod spots;
+pub mod steps;
 
 pub use berth::{
     Aim, Approach, ApproachPlan, Berths, approach, hop_beside, place_beside, reachable,
@@ -154,6 +155,7 @@ pub struct MoveSeq(pub u32);
 pub struct HeardMove(pub MoveSeq);
 
 pub fn scripting(vocabulary: &mut crate::core::script::Vocabulary) {
+    steps::scripting(vocabulary);
     displace::scripting(vocabulary);
     query::scripting(vocabulary);
 }

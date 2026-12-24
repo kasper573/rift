@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
 use crate::core::math::Pos;
+use crate::core::script::formula::plain_words;
 use crate::core::script::{
-    Compiler, Eval, Expr, FlowCx, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
+    Compiler, Eval, Expr, FlowCx, Formula, Lowering, QueryDef, ScriptFault, Value, ValueType,
+    Vocabulary, WordDef,
 };
 use crate::core::spatial::SpatialIndex;
 use crate::core::text::LineText;
@@ -19,12 +21,16 @@ use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd};
 use crate::systems::combat::Attackers;
+use crate::systems::movement::steps::spot;
 use crate::systems::movement::{self, Position};
 use crate::systems::npc::{Npc, NpcId, Pack, Packs};
 use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::requirement::Describers;
 use crate::systems::stat::{self, Stats};
+use crate::systems::status::query::StatusCount;
+use crate::systems::status::steps::StatusesMeant;
 use crate::systems::visibility::{self, Concealed, Presence};
+use serde_with::skip_serializing_none;
 
 /// Who stood where as the tick began. Every script in a tick counts the same actors, whatever order
 /// the scripts run in. Each is filed by the cell of the ground it stands in, so a query near a spot
@@ -496,14 +502,132 @@ impl QueryDef for Around {
     }
 }
 
+/// How many a query of several gives.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+pub struct CountOf {
+    pub of: Box<Expr>,
+}
+
+impl QueryDef for CountOf {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Integer)
+    }
+
+    fn reads_subject(&self) -> bool {
+        false
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let of = cx.expr(&self.of, ValueType::Actors)?;
+        Ok(Box::new(move |world, cx| {
+            Value::Int(of(world, cx).as_int())
+        }))
+    }
+}
+
+plain_words! {
+    NearestWord { among: Among, npc: Option<NpcId>, within: Box<Formula> } => |word, cx| {
+        around_whom(cx, None);
+        Expr::query(Nearest {
+            among: word.among,
+            npc: word.npc,
+            within: Box::new(cx.formula(&word.within)),
+        })
+    };
+    EveryoneWord {
+        among: Among,
+        npc: Option<NpcId>,
+        within: Box<Formula>,
+        from: Option<Box<Formula>>,
+    } => |word, cx| Expr::query(Around {
+        among: word.among,
+        npc: word.npc,
+        within: Box::new(cx.formula(&word.within)),
+        from: around_whom(cx, word.from.as_deref()),
+    });
+}
+
+/// Where what is asked for is looked for around: nowhere said, around the thing itself, which must
+/// have a body then.
+pub fn around_whom(cx: &mut Lowering, from: Option<&Formula>) -> Option<Box<Expr>> {
+    match from {
+        Some(from) => Some(Box::new(spot(cx, from))),
+        None => {
+            if !cx.owner_has_body() {
+                cx.fault(
+                    "nobody here",
+                    "around whom, where the thing itself has no body",
+                );
+            }
+            None
+        }
+    }
+}
+
+/// How many there are of those a formula gives, or how many statuses someone carries.
+#[skip_serializing_none]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CountWord {
+    pub of: Option<Box<Formula>>,
+    pub statuses: Option<StatusesMeant>,
+}
+
+impl WordDef for CountWord {
+    fn lower(&self, cx: &mut Lowering) -> Expr {
+        match (&self.of, &self.statuses) {
+            (None, Some(statuses)) => Expr::query(StatusCount {
+                of: cx.asked_of(),
+                statuses: statuses.filter(),
+            }),
+            (Some(_), None) if cx.stands_in_about() => cx.wrong(
+                "asks of nobody",
+                "`count` of what a formula gives asks of nobody",
+            ),
+            (Some(of), None) => {
+                let of = cx.formula(of);
+                if let Expr::Query(query) = &of
+                    && let Some(Around {
+                        among,
+                        npc,
+                        within,
+                        from: None,
+                    }) = query.downcast_ref()
+                {
+                    return Expr::query(Count {
+                        among: *among,
+                        npc: *npc,
+                        within: within.clone(),
+                    });
+                }
+                Expr::query(CountOf { of: Box::new(of) })
+            }
+            _ => cx.wrong("one of two", "`of` or `statuses`"),
+        }
+    }
+
+    fn asks_someone() -> bool {
+        true
+    }
+}
+
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .query::<Nearest>("nearest")
         .query::<Count>("count")
-        .query::<Around>("around");
+        .query::<CountOf>("count_of")
+        .query::<Around>("around")
+        .word::<NearestWord>("nearest")
+        .word::<EveryoneWord>("everyone")
+        .word::<CountWord>("count");
     vocabulary
         .extension::<Describers>()
         .alone::<Nearest>(|_, d| LineText::plain(d.words().nearest()))
         .alone::<Count>(|_, d| LineText::plain(d.words().count()))
+        .alone::<CountOf>(|_, d| LineText::plain(d.words().count()))
         .alone::<Around>(|_, d| LineText::plain(d.words().around()));
 }

@@ -20,7 +20,7 @@ fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() 
     let mut sim = hills(times());
     let night = json!({ "type": "time_share", "time": "Night" });
     let during = |time: &str| json!({ "type": "during", "time": time });
-    let hour_is = |hour: f32| json!({ "type": "equal", "a": { "type": "hour" }, "b": hour });
+    let hour_is = |hour: f32| json!({ "type": "==", "a": { "type": "hour" }, "b": hour });
 
     hold(&mut sim, 12.0);
     for (condition, share) in [
@@ -34,7 +34,7 @@ fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() 
         (json!({ "type": "clouds" }), 0.7),
         (json!({ "type": "wind" }), 0.5),
         (
-            json!({ "type": "at_least", "a": { "type": "rain" }, "b": 0.3 }),
+            json!({ "type": ">=", "a": { "type": "rain" }, "b": 0.3 }),
             1.0,
         ),
     ] {
@@ -47,10 +47,7 @@ fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() 
         (during("Dusk"), 0.0),
         (night.clone(), 0.5),
         (json!({ "type": "time_share", "time": "Dusk" }), 0.5),
-        (
-            json!({ "type": "subtract", "a": 1, "b": night.clone() }),
-            0.5,
-        ),
+        (json!({ "type": "-", "a": 1, "b": night.clone() }), 0.5),
     ] {
         assert_share(&sim, &condition, share, "as night falls");
     }
@@ -91,7 +88,7 @@ fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() 
         .clone();
     for (condition, rule) in [
         (
-            json!({ "type": "at_least", "a": { "type": "level" }, "b": 3 }),
+            json!({ "type": ">=", "a": { "type": "level" }, "b": 3 }),
             "reads a character",
         ),
         (during("Nite"), "unknown time of day"),
@@ -284,47 +281,38 @@ fn assert_share(sim: &Sim, condition: &Value, share: f32, when: &str) {
 }
 
 /// Hills under a windy, clouded, rainy sky whose day is divided into `times`, where a campfire's
-/// flames burn by night and butterflies flit round it by day, a keeper is lit for as long as a night that began as the day turned, and a baker whose script keeps
-/// her at her counter is away at dawn and by night, when she leaves a sign.
+/// flames burn by night and butterflies flit round it by day, a keeper is lit for as long as a
+/// night that began as the day turned, and a baker is away at dawn and by night, when she leaves
+/// a sign.
 fn hills(times: Value) -> Sim {
     let night = !times.as_array().expect("times").is_empty();
+    let scene = vec![
+        json!({ "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": 6.0, "y": 4.0 } }),
+        json!({ "type": "life", "who": [{ "what": path("npc", "baker") }], "at": { "x": BAKERY.x, "y": BAKERY.y } }),
+    ];
     let content = Game::new()
-        .area(
-            "hills",
-            &Map::open(20, 9),
-            json!([
-                { "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": 6.0, "y": 4.0 } },
-                { "type": "life", "who": [{ "what": path("npc", "baker") }], "at": { "x": BAKERY.x, "y": BAKERY.y } },
-            ]),
-        )
+        .area("hills", &Map::open(20, 9), json!(scene))
         .npc(
             "baker",
             40.0,
             if night {
-                json!([
-                    { "type": "script", "script": path("script", "baker_talk") },
-                    { "type": "absence", "spans": [
+                json!({
+                    "does": [{ "when_talked_to": {
+                        "reach": 3.0,
+                        "do": says("Fresh bread.", json!([{ "label": "Good day." }])),
+                    } }],
+                    "away": [
                         { "time": "Dawn" },
-                        { "time": "Night", "notice": {
-                            "text": "Closed. Back in the morning.",
+                        {
+                            "time": "Night",
+                            "notice": "Closed. Back in the morning.",
                             "sign": path("prop", "signboard"),
-                        } },
-                    ] },
-                ])
+                        },
+                    ],
+                })
             } else {
-                json!([])
+                json!({})
             },
-        )
-        .script(
-            "baker_talk",
-            "npc",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 3.0, "next": "greet" },
-                "greet": says("Fresh bread.", json!([{ "label": "Good day." }])),
-                "started": { "type": "on", "event": "started", "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0.1, "at_most": 0.1, "next": "still" },
-                "still": { "type": "stop", "priority": 1, "next": "rest" },
-            }),
         )
         .prop("signboard", json!([]))
         .vfx("flames")
@@ -365,29 +353,14 @@ fn hills(times: Value) -> Sim {
             "keeper",
             40.0,
             if night {
-                json!([{ "type": "script", "script": path("script", "keeper_lamp") }])
-            } else {
-                json!([])
-            },
-        )
-        .script(
-            "keeper_lamp",
-            "npc",
-            if night {
-                json!({
-                    "fell": { "type": "on", "event": "time_began", "time": "Night", "next": "light" },
-                    "light": {
-                        "type": "apply_status",
-                        "who": { "type": "owner" },
-                        "effect": path("status_effect", "lit"),
-                    },
-                    "lifted": { "type": "on", "event": "time_ended", "time": "Night", "next": "douse" },
-                    "douse": {
-                        "type": "remove_status",
-                        "who": { "type": "owner" },
-                        "effect": path("status_effect", "lit"),
-                    },
-                })
+                json!({ "does": [
+                    { "when_time": { "time": "Night", "do": [
+                        { "apply": { "status": path("status_effect", "lit"), "for": "until_removed" } },
+                    ] } },
+                    { "when_time": { "time": "Dawn", "do": [
+                        { "remove": { "statuses": { "status": path("status_effect", "lit") } } },
+                    ] } },
+                ] })
             } else {
                 json!({})
             },

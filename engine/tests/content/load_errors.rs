@@ -477,7 +477,7 @@ fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
     let unread_settings = game()
         .quest(
             "errand",
-            json!({ "title": "Errand", "category": "Errands", "blurb": "Errand", "modules": [] }),
+            json!({ "name": "Errand", "category": "Errands", "blurb": "Errand" }),
         )
         .edit_settings(|settings| settings["start"] = json!(path("area", "start")));
     let unread_character = game().row("test_character", "nameless", json!({ "xp": 10 }));
@@ -660,7 +660,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         ),
         (pack(json!(30.0)), None),
         (
-            light(json!({ "type": "at_least", "a": { "type": "level" }, "b": 3 })),
+            light(json!({ "type": ">=", "a": { "type": "level" }, "b": 3 })),
             Some("reads a character"),
         ),
         (
@@ -674,7 +674,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             .file("audio/owls.wav", testkit::wav())
             .file("audio/larks.wav", testkit::wav())
             .prop("lamp", json!([]))
-            .npc("wolf", 20.0, json!([]))
+            .npc("wolf", 20.0, json!({}))
             .edit_settings(|settings| {
                 settings["daylight"] = json!({
                     "day_length": 1200.0,
@@ -748,66 +748,40 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         );
     }
 
-    let notice = |sign: Value| {
-        let mut notice = json!({ "text": "Gone home." });
-        notice
-            .as_object_mut()
-            .expect("the notice")
-            .extend(sign.as_object().expect("fields").clone());
-        notice
-    };
-    let own_sign = json!({ "sign": path("prop", "board") });
-    let talks = json!({ "type": "script", "script": path("script", "wolf_talk") });
-    for (modules, sign, refused) in [
-        (json!([{ "type": "absence" }]), false, None),
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": [testkit::said("Grr.")] } }]);
+    let night_notice = json!({ "time": "Night", "notice": "Gone home." });
+    let own_sign =
+        json!({ "time": "Night", "notice": "Gone home.", "sign": path("prop", "board") });
+    for (fields, sign, refused) in [
+        (json!({ "away": [] }), false, None),
         (
-            json!([{ "type": "absence", "spans": [{ "time": "Night" }, { "time": "Day" }] }]),
+            json!({ "away": [{ "time": "Night" }, { "time": "Day" }] }),
             false,
             None,
         ),
+        (json!({ "away": [night_notice] }), true, None),
+        (json!({ "does": talks, "away": [own_sign] }), false, None),
         (
-            json!([{ "type": "absence", "spans": [{ "time": "Night", "notice": notice(json!({})) }] }]),
-            true,
-            None,
-        ),
-        (
-            json!([talks, { "type": "absence", "spans": [{ "time": "Night", "notice": notice(own_sign.clone()) }] }]),
-            false,
-            None,
-        ),
-        (
-            json!([{ "type": "absence", "spans": [{ "time": "Nite" }] }]),
+            json!({ "away": [{ "time": "Nite" }] }),
             false,
             Some("unknown time of day"),
         ),
         (
-            json!([{ "type": "absence", "spans": [{ "time": "Night" }, { "time": "Night" }] }]),
+            json!({ "away": [{ "time": "Night" }, { "time": "Night" }] }),
             false,
             Some("listed twice"),
         ),
         (
-            json!([talks, { "type": "absence", "spans": [{ "time": "Night", "notice": notice(json!({})) }] }]),
+            json!({ "does": talks, "away": [night_notice] }),
             false,
             Some("no sign"),
         ),
-        (
-            json!([{ "type": "absence", "spans": [{ "time": "Night", "notice": notice(own_sign.clone()) }] }]),
-            false,
-            Some("no reach"),
-        ),
+        (json!({ "away": [own_sign] }), false, Some("no reach")),
     ] {
         let loaded = game()
             .asset("icons/time.png", png(1, 1))
             .prop("board", json!([]))
-            .npc("wolf", 20.0, modules.clone())
-            .script(
-                "wolf_talk",
-                "npc",
-                json!({
-                    "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "growl" },
-                    "growl": testkit::dialogue("Grr.", json!([])),
-                }),
-            )
+            .npc("wolf", 20.0, fields.clone())
             .edit_settings(|settings| {
                 settings["daylight"] = json!({
                     "day_length": 1200.0,
@@ -833,25 +807,24 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
                     .collect()
             })
             .unwrap_or_default();
-        assert_eq!(rules, Vec::from_iter(refused), "an absence of {modules}");
+        assert_eq!(rules, Vec::from_iter(refused), "an absence of {fields}");
     }
 }
 
 #[test]
 fn a_file_that_did_not_load_is_reported_alone() {
-    let dressing = json!({
-        "started": { "type": "on", "event": "started", "next": "dress" },
-        "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
-    });
+    let dressing = json!({ "does": [{ "when_started": { "do": [
+        { "change_look": { "look": { "body": path("body", "giant") } } },
+    ] } }] });
     let keeping = json!({
-        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "shop" },
-        "shop": { "type": "open_shop", "shop": path("shop", "wares") },
-    });
-    let waves = json!({
-        "done": { "type": "on", "event": "rounds_over", "life": "waves", "next": "reward" },
-        "reward": { "type": "wake_life", "life": "reward" },
+        "name": 3,
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            { "open_shop": { "shop": path("shop", "wares") } },
+        ] } }],
     });
     let round = json!({ "who": [{ "what": path("npc", "leech") }], "count": 1 });
+    let mut last = round.clone();
+    last["when_cleared"] = json!([{ "wake": { "life": "reward" } }]);
     let cases: [(&str, Game, &str); 7] = [
         (
             "an area hearing the rounds of a life it places, the first class naming a skill",
@@ -866,21 +839,19 @@ fn a_file_that_did_not_load_is_reported_alone() {
                         },
                     ]);
                 })
-                .npc("leech", 10.0, json!([]))
+                .npc("leech", 10.0, json!({}))
                 .area(
                     "vault",
                     &Map::open(20, 20),
                     json!([
-                        { "type": "script", "script": path("script", "waves") },
-                        { "type": "life", "name": "waves", "waves": { "rounds": [round] } },
+                        { "type": "life", "name": "waves", "waves": { "rounds": [last] } },
                         {
                             "type": "life",
                             "name": "reward",
                             "waves": { "waits": true, "rounds": [round] },
                         },
                     ]),
-                )
-                .script("waves", "area", waves),
+                ),
             "broken.skill.json",
         ),
         (
@@ -899,31 +870,25 @@ fn a_file_that_did_not_load_is_reported_alone() {
             "broken.skill.json",
         ),
         (
-            "an npc naming a script",
+            "an npc naming a routine",
             game()
-                .row(
-                    "script",
+                .routine(
                     "broken",
-                    json!({ "runs_on": "npc", "nodes": { "on": { "type": "no_such_node" } } }),
+                    json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] }),
                 )
                 .npc(
                     "guard",
                     10.0,
-                    json!([{ "type": "script", "script": path("script", "broken") }]),
+                    json!({ "routines": [{ "routine": path("routine", "broken") }] }),
                 ),
-            "broken.script.json",
+            "broken.routine.json",
         ),
         (
-            "an npc dressed by its script in a body whose clip is not there",
+            "an npc dressing itself in a body whose clip is not there",
             game()
                 .body("giant", 4.0)
                 .plays("giant", json!({ "run": "sprint" }))
-                .npc(
-                    "guard",
-                    10.0,
-                    json!([{ "type": "script", "script": path("script", "dress") }]),
-                )
-                .script("dress", "npc", dressing),
+                .npc("guard", 10.0, dressing),
             "giant.body.json",
         ),
         (
@@ -960,8 +925,7 @@ fn a_file_that_did_not_load_is_reported_alone() {
                     "wares",
                     json!({ "name": "Wares", "mark": testkit::mark("merchant") }),
                 )
-                .script("keeping", "npc", keeping)
-                .file("broken.npc.json", "{ \"name\": 3 }"),
+                .file("broken.npc.json", keeping.to_string()),
             "broken.npc.json",
         ),
     ];
@@ -983,19 +947,18 @@ fn a_file_that_did_not_load_is_reported_alone() {
 #[test]
 fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
     let paying = |mail: bool| {
-        let gift = json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "give" },
-            "give": { "type": "items", "give": [{ "item": path("item", "ore") }] },
-        });
-        let taking = json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "take" },
-            "take": { "type": "items", "take": [{ "item": path("item", "ore") }] },
-        });
+        let gift = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            { "give": { "item": path("item", "ore") } },
+        ] } }] });
+        let taking = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            { "take": { "items": [{ "item": path("item", "ore") }] } },
+        ] } }] });
         let errand = json!({
-            "title": "Errand", "category": "Errands", "blurb": "Errand",
-            "modules": [{ "type": "reward", "items": [{ "item": path("item", "ore") }] }],
+            "name": "Errand", "category": "Errands", "blurb": "Errand",
+            "goals": [{ "bring": { "item": path("item", "ore") } }],
+            "hand_over": "Here.",
+            "reward": { "items": [{ "item": path("item", "ore") }] },
         });
-        let script = |name: &str| json!([{ "type": "script", "script": path("script", name) }]);
         game()
             .edit_settings(|settings| {
                 if !mail {
@@ -1003,10 +966,8 @@ fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
                 }
             })
             .item("ore", json!({ "category": "material" }))
-            .script("gift", "npc", gift)
-            .script("taking", "npc", taking)
-            .npc("giver", 10.0, script("gift"))
-            .npc("taker", 10.0, script("taking"))
+            .npc("giver", 10.0, gift)
+            .npc("taker", 10.0, taking)
             .quest("errand", errand)
             .try_load()
     };
@@ -1072,26 +1033,19 @@ fn a_vfx_is_played_filling_only_the_parameters_its_row_declares_as_they_are_decl
                 "effect": { "effect": path("effect", "shine"), "params": { "tint": 0.5 } },
             }),
         );
-    let by_a_script = shine()
-        .npc(
-            "glinter",
-            10.0,
-            json!([{ "type": "script", "script": path("script", "glint") }]),
-        )
-        .script(
-            "glint",
-            "npc",
-            json!({
-                "started": { "type": "on", "event": "started", "next": "show" },
-                "show": { "type": "vfx", "effect": path("effect", "shine"), "params": { "tint": 0.5 } },
-            }),
-        );
+    let by_a_script = shine().npc(
+        "glinter",
+        10.0,
+        json!({ "does": [{ "when_started": { "do": [
+            { "show": { "play": { "effect": path("effect", "shine"), "params": { "tint": 0.5 } } } },
+        ] } }] }),
+    );
     let cases = [
         (
             by_a_script,
-            "glint.script.json",
+            "glinter.npc.json",
             "wrong parameter kind",
-            "/nodes/show",
+            "/does/0/when_started/do/0/show",
         ),
         (
             undeclared,

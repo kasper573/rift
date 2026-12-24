@@ -10,6 +10,7 @@ use engine::core::vfx::{Stage, VfxDef, VfxShaderDef};
 use engine::field;
 use engine::systems::area::stages::PROP;
 use engine::systems::area::weather::WeatherDef;
+use engine::systems::command::TerminalCommandDef;
 use engine::systems::liquid::stage::LIQUID;
 use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
@@ -42,7 +43,7 @@ fn orc_body(editor: &mut Editor) -> String {
 
 fn camp() -> Game {
     support::game()
-        .npc("orc", 10.0, json!([]))
+        .npc("orc", 10.0, json!({}))
         .plays("orc", json!({ "chop": "attack" }))
         .prop("plank", box_footprint(1.0, 1.0))
         .prop_of(
@@ -53,13 +54,10 @@ fn camp() -> Game {
         .item("cap", json!({ "category": "material" }))
         .shader_on("bark", PROP)
         .shader_on("ripple", LIQUID)
-        .script(
-            "roll_call",
+        .row(
             "command",
-            json!({
-                "sent": { "type": "on", "event": "invoked", "next": "list" },
-                "list": { "type": "list_commands" },
-            }),
+            "roll_call",
+            json!({ "does": [{ "when_sent": { "do": [{ "list_commands": {} }] } }] }),
         )
 }
 
@@ -118,7 +116,12 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
         let held = held.expect("what the new file states");
         let held: Vec<&String> = held.as_object().expect("fields").keys().collect();
         let named: Vec<&str> = registry().name_field(table).into_iter().collect();
-        let starts_whole = [SkillDef::TABLE, VfxShaderDef::TABLE].contains(&table.as_str());
+        let starts_whole = [
+            SkillDef::TABLE,
+            VfxShaderDef::TABLE,
+            TerminalCommandDef::TABLE,
+        ]
+        .contains(&table.as_str());
         if held != named && !starts_whole {
             wrong.push(format!("{table} says {held:?}"));
         }
@@ -418,18 +421,18 @@ fn held_as_the_game_writes_it(editor: &mut Editor, act: &str) {
 /// has them; the wolf drops ore, and stands in the start with the fox. Beside them an effect, a
 /// shader, a sound that says how loud it is, and two bodies, two materials and two skills.
 fn pack() -> Game {
-    let drops = json!({ "type": "loot", "items": [{ "count": 2, "item": path("item", "ore") }] });
+    let drops = json!({ "drops": [{ "count": 2, "item": path("item", "ore") }] });
     let lives = |name: &str| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": 3.0, "y": 3.0 } });
-    let skill = |name: &str| json!({ "name": name, "icon": "icons/hero.png", "points": [1], "scripts": [] });
+    let skill = |name: &str| json!({ "name": name, "icon": "icons/hero.png", "points": [1] });
     support::game()
         .resource("ore", 10)
         .resource("gem", 10)
         .row("skill", "slash", skill("Slash"))
         .row("skill", "cleave", skill("Cleave"))
         .rarity("fine", json!({}))
-        .npc("wolf", 10.0, json!([drops]))
+        .npc("wolf", 10.0, drops)
         .edit("npc", "wolf", |wolf| wolf["name"] = json!("Wolf"))
-        .npc("fox", 7.0, json!([]))
+        .npc("fox", 7.0, json!({}))
         .edit("npc", "fox", |fox| fox["stats"]["armor"] = json!(2.0))
         .row(
             "npc",
@@ -455,10 +458,10 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(pack(), &scratch);
 
-    for (key, stated) in [(&wolf, "/leash"), (&cub, "/leash"), (&cub, "/name")] {
+    for (key, stated) in [(&wolf, "/leash"), (&cub, "/leash"), (&cub, "/size")] {
         let mut page = Page::at(&mut editor, "npc", vec![key.clone()]);
         let typed = match (stated, key == &wolf) {
-            ("/name", _) => "Pup",
+            ("/size", _) => "2",
             (_, true) => "5",
             (_, false) => "4",
         };

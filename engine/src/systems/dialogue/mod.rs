@@ -5,6 +5,7 @@ pub mod span;
 pub mod text;
 
 pub mod stage;
+pub mod steps;
 pub(crate) mod windows;
 
 use crate::core::script::Expr;
@@ -17,8 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
 use crate::core::content::ImageRef;
+use crate::core::content::SchemaMark;
 use crate::core::script::{
-    self, Answer, BoxEnding, ChoiceOffer, ChoiceState, DialogueView, ScriptFault,
+    self, Answer, Arrow, BoxEnding, ChoiceOffer, ChoiceState, Compiler, DialogueView, EffectCall,
+    EffectDef, EffectStep, NEXT, ScriptFault,
 };
 use crate::core::script::{
     ChoiceReveal, DialogueCamera, DialogueHost, FlowKey, Instances, Value, ValueType, Vocabulary,
@@ -359,7 +362,41 @@ pub fn close(world: &mut World, flow: FlowKey, subject: Entity, ending: BoxEndin
     }
 }
 
-pub fn remark(world: &mut World, player: Entity, to: Entity, line: &ScriptLine) {
+/// A line said to whoever has something open with the one who says it, beside what is open.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("dialogue"))]
+pub struct Aside {
+    pub line: ScriptLine,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+impl EffectDef for Aside {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        self.line.check(cx.content)?;
+        let values = (self.line.text.values().into_iter())
+            .map(|value| cx.expr(value, ValueType::Text))
+            .collect::<Result<Vec<_>, _>>()?;
+        let line = self.line.clone();
+        Ok(Box::new(move |world, _, cx| {
+            let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
+            let listener = cx.subject;
+            if let Some(listener) = listener
+                && let Some(with) = counterpart_of(world, listener)
+            {
+                let text = line.text.said(&spoken);
+                remark(world, listener, with, &line, text);
+            }
+            EffectStep::Done
+        }))
+    }
+}
+
+pub fn remark(world: &mut World, player: Entity, to: Entity, line: &ScriptLine, text: LineText) {
     let Some(session) = world.get::<ConversationSession>(player) else {
         return;
     };
@@ -371,7 +408,7 @@ pub fn remark(world: &mut World, player: Entity, to: Entity, line: &ScriptLine) 
         by: line.by,
         gesture: line.gesture.clone(),
         camera: line.camera,
-        text: spoken(world, player, &line.text),
+        text,
     };
     record_line(world, player, &line);
     if let Some(mut session) = world.get_mut::<ConversationSession>(player) {
@@ -912,8 +949,10 @@ fn broken(world: &World, player: Entity) -> Option<Ending> {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary
         .line::<ScriptLine>()
         .label::<ScriptText>()
+        .effect::<Aside>("aside")
         .dialogue(DialogueHost { show, close });
 }

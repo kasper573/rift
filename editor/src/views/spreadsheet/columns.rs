@@ -147,7 +147,7 @@ impl SpreadsheetColumn {
             },
             ColumnSource::Formula(formula) => formula
                 .worked(row)
-                .map_or_else(String::new, |number| two_places(number).to_string()),
+                .map_or_else(String::new, |number| words::figure(two_places(number))),
             _ => self
                 .get(row)
                 .map_or_else(String::new, |value| self.said(project, root, value)),
@@ -194,7 +194,7 @@ impl SpreadsheetColumn {
         match (self.cell, value) {
             (_, Value::Array(numbers)) if matches!(self.holds(root), CellHolds::Numbers { .. }) => {
                 let numbers = numbers.iter().filter_map(Value::as_f64);
-                let numbers: Vec<String> = numbers.map(plainly).collect();
+                let numbers: Vec<String> = numbers.map(words::figure).collect();
                 numbers.join(", ")
             }
             (_, Value::Number(number)) => {
@@ -203,7 +203,7 @@ impl SpreadsheetColumn {
                 seconds
                     .filter(|unit| *unit == "s")
                     .and_then(|_| crate::relative::long_time(number))
-                    .unwrap_or_else(|| plainly(number))
+                    .unwrap_or_else(|| words::figure(number))
             }
             (_, Value::String(text)) if text.is_empty() => String::new(),
             (_, Value::Array(items)) if items.is_empty() => String::new(),
@@ -320,7 +320,13 @@ impl SpreadsheetColumn {
 fn plain(schema: &Value) -> bool {
     matches!(
         schema::marker(schema),
-        None | Some(SchemaMark::Unit | SchemaMark::Count | SchemaMark::Name | SchemaMark::Words)
+        None | Some(
+            SchemaMark::Unit
+                | SchemaMark::Count
+                | SchemaMark::Name
+                | SchemaMark::Words
+                | SchemaMark::Line
+        )
     ) && !SchemaMark::TimeOfDay.is_on(schema)
         && !SchemaMark::DayTimes.is_on(schema)
 }
@@ -374,12 +380,9 @@ fn named_by(project: &Project, root: &Value, schema: &Value, value: &Value) -> O
     ))
 }
 
-/// `number` without the tail of digits a value kept in single precision has.
-fn plainly(number: f64) -> String {
-    ((number * 1.0e4).round() / 1.0e4).to_string()
-}
-
-fn two_places(number: f64) -> f64 {
+/// What a table works out itself (a sum, an average, a formula of its own), to two places: none
+/// of it is a number of a file.
+pub(super) fn two_places(number: f64) -> f64 {
     (number * 100.0).round() / 100.0
 }
 

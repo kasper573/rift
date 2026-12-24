@@ -1,13 +1,15 @@
-use engine::core::content::ContentFile;
+use std::collections::BTreeMap;
+
+use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Offset, Pos, Rect, Rng, Size};
-use engine::core::script::{Node, ScriptDef, VarValue};
+use engine::core::script::{LoweredOwners, Node};
 use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::actor::Pose;
 use engine::systems::area::life::{ComesBack, Life, LifeKind, LifeRound, LifeShare, RoundCount};
 use engine::systems::area::{self};
-use engine::systems::npc::{NpcDef, NpcModule};
+use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::spawner::{Stocked, WakeLife};
 use engine::systems::stat::StatKind;
@@ -20,7 +22,8 @@ use ui::theme;
 
 use super::draw::box_outline;
 use crate::forms::{self, FormAction, FormCx};
-use crate::project::Project;
+use crate::landing::PagePlace;
+use crate::project::files::content_holding;
 
 /// The fields of a life, at `path` of the form: who lives, where, when they are back, and what else
 /// it has. `ground` is the ground of the area it stands in, for a life that stands already: none
@@ -249,6 +252,8 @@ fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
                 who: std::mem::take(&mut life.who),
                 count: RoundCount::Of(life.count.unwrap_or(1)),
                 at_once: None,
+                when_started: None,
+                when_cleared: None,
             });
             if life.at.is_some() {
                 move_to(life, Where::Outline, ground);
@@ -329,47 +334,14 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
     life.respawn != before
 }
 
-/// What the npc at `npc` brings to every module placing it: its scripts and its health, and a way
-/// to open it.
+/// What the npc at `npc` brings to every module placing it: its health, and a way to open it.
 pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     let Ok(row) = cx.project.read::<NpcDef>(npc) else {
         return;
     };
-    let reader = cx.project.reader();
     sheet::section(
         ui,
         &format!("From {}", forms::name_of_thing(cx.project, npc)),
-    );
-    let scripts: Vec<String> = row
-        .modules
-        .iter()
-        .filter_map(|module| match module {
-            NpcModule::Script(script) => Some(script),
-            _ => None,
-        })
-        .map(|script| {
-            let script_path = reader.path_of(script.script).unwrap_or_default();
-            let named = forms::name_of_thing(cx.project, script_path);
-            let values: Vec<String> = script
-                .values
-                .iter()
-                .map(|(name, value)| format!("{name} {}", short_value(value, cx.project)))
-                .collect();
-            if values.is_empty() {
-                named
-            } else {
-                format!("{named} · {}", values.join(" · "))
-            }
-        })
-        .collect();
-    form::kv_text(
-        ui,
-        "script",
-        if scripts.is_empty() {
-            "none".to_owned()
-        } else {
-            scripts.join(", ")
-        },
     );
     if let Some(health) = row.stats.0.get(&StatKind::Health) {
         form::kv_text(ui, "health", health.to_string());
@@ -390,41 +362,53 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     }
 }
 
-/// Says which scripts wake `life` by its name, each a way to its page: the line of a life that
-/// waits to be woken.
+/// Says what wakes `life` by its name, each thing a way to the step that does: the line of a life
+/// that waits to be woken.
 pub(super) fn woken_by(ui: &mut Ui, cx: &mut FormCx, life: &Life) {
     if !life.waves.as_ref().is_some_and(|waves| waves.waits) {
         return;
     }
-    let scripts: Vec<String> = match (&cx.content, &life.name) {
-        (Some(content), Some(name)) => (content.table::<ScriptDef>().iter())
-            .filter(|(_, script)| {
-                script.nodes.values().any(|node| {
-                    matches!(node, Node::Effect(effect)
-                        if effect.downcast_ref::<WakeLife>().is_some_and(|wake| wake.life == *name))
-                })
-            })
-            .map(|(script, _)| script.path(content).to_owned())
-            .collect(),
-        _ => Vec::new(),
+    let wakers = match (&cx.content, &life.name) {
+        (Some(content), Some(name)) => wakers(content, name),
+        _ => BTreeMap::new(),
     };
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        if scripts.is_empty() {
+        if wakers.is_empty() {
             ui.label(theme::muted("Nothing wakes this yet"));
             return;
         }
         ui.label(theme::muted("Woken by"));
-        for script in scripts {
-            let shown = format!("{} →", forms::name_of_thing(cx.project, &script));
+        for (thing, step) in wakers {
+            let shown = format!("{} →", forms::name_of_thing(cx.project, &thing));
             if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
-                cx.actions.push(FormAction::OpenRow {
-                    table: ScriptDef::TABLE.to_owned(),
-                    key: script,
-                });
+                cx.actions.push(FormAction::OpenPlace(step));
             }
         }
     });
+}
+
+/// The things of the game whose steps wake the life called `name`, each with the first step of it
+/// that does.
+fn wakers(content: &Content, name: &str) -> BTreeMap<String, PagePlace> {
+    let mut wakers = BTreeMap::new();
+    let Some(lowered) = content.try_built::<LoweredOwners>() else {
+        return wakers;
+    };
+    for step in lowered.nodes() {
+        let wakes = matches!(step.node, Node::Effect(effect)
+            if effect.downcast_ref::<WakeLife>().is_some_and(|wake| wake.life == name));
+        let Some(site) = step.site.filter(|_| wakes) else {
+            continue;
+        };
+        if let Some(thing) = content_holding(&site.file) {
+            wakers.entry(thing.to_owned()).or_insert_with(|| PagePlace {
+                file: site.file.clone(),
+                pointer: site.pointer.clone(),
+            });
+        }
+    }
+    wakers
 }
 
 /// The entries of a scene nobody is left in once every entry `gone` names is taken out of it: the
@@ -486,29 +470,4 @@ pub(crate) fn preview_places(
             Some(PreviewPlace { what, at })
         })
         .collect()
-}
-
-/// A value in a line: text as it is, a place by its area and ground, a condition as it reads.
-fn short_value(value: &VarValue, project: &Project) -> String {
-    let text = match value {
-        VarValue::Str(text) => return text.clone(),
-        VarValue::Place(place) => {
-            let place = crate::views::script::nodes::place_of(place);
-            return format!(
-                "{} {}, {}",
-                project.reader().path_of(place.area).unwrap_or_default(),
-                place.at.x,
-                place.at.y
-            );
-        }
-        VarValue::Integer(number) => number.to_string(),
-        VarValue::Number(number) => number.to_string(),
-        VarValue::Boolean(on) => on.to_string(),
-        VarValue::Condition(held) => project.describe(held),
-    };
-    if text.chars().count() > 40 {
-        format!("{}…", text.chars().take(40).collect::<String>())
-    } else {
-        text
-    }
 }

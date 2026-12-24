@@ -1,24 +1,23 @@
-//! What the scripts of everything that owns any do: one tree a trigger, as typed nodes numbered in
-//! the order a flow comes to them, and what the owner's card says it does.
+//! What everything that does something does: one tree a trigger, as typed nodes numbered in the
+//! order a flow comes to them, and what the owner's card says it does.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
+use engine::core::content::Content;
 use engine::core::content::serial::json_of;
-use engine::core::content::{Content, ContentId};
 use engine::core::script::lasting::in_line;
 use engine::core::script::{
-    Arrow, Choice, DialogueCamera, DialogueLine, DialogueNode, Exit, Node, OwnerRow, ScriptDef,
-    ScriptEffect, ScriptEvent, ScriptId, ScriptModule, ScriptedRow, Scripts, Target, ValueType,
+    Arrow, BehavingRow, Choice, DialogueCamera, DialogueLine, DialogueNode, Exit, Lowered,
+    LoweredOwners, Node, OwnerRow, RunTopic, ScriptEffect, ScriptEvent, Scripts, Target, ValueType,
     VarValue, Variable, VariableType,
 };
 use engine::core::text::TextFx;
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, AreaId, LaidModule, ObjectShape};
+use engine::systems::area::{self, AreaDef, AreaId, ObjectShape};
 use engine::systems::combat;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
@@ -44,14 +43,13 @@ use super::exact::{Corners, Point, points};
 use super::{Kinded, file_in, hash, sort_written};
 use crate::dump::canonical;
 
-/// Writes every owner of scripts of `content` into `folder`, each under its own name, and every
-/// script no owner names under the script's. Hands back how many it wrote.
+/// Writes everything of `content` that does something into `folder`, each under its own name.
+/// Hands back how many it wrote.
 pub fn write(content: &Content, folder: &Path) -> io::Result<usize> {
     let mut book = Book {
         content,
         folder,
         told: HashSet::new(),
-        named: RefCell::default(),
         files: 0,
     };
     book.rows::<ItemDef>()?;
@@ -65,7 +63,6 @@ pub fn write(content: &Content, folder: &Path) -> io::Result<usize> {
     book.npcs()?;
     book.areas()?;
     book.commands()?;
-    book.unowned()?;
     for (row, procedures) in content.built::<Scripts>().owners() {
         if !book.told.contains(row) {
             let label = procedures.first().map_or("", |procedure| &procedure.label);
@@ -220,12 +217,11 @@ enum Doing {
     Set {
         values: Vec<Assigned>,
     },
-    Run {
-        into: Option<String>,
-        does: Called,
-    },
-    Return {
-        value: Option<Value>,
+    /// A topic done as part of the list, and what the list hands it and keeps of it.
+    RunTopic {
+        hands: Vec<Handed>,
+        keeps: Vec<String>,
+        does: Vec<Trigger>,
     },
     Dialogue(Talk),
     Effect {
@@ -237,13 +233,10 @@ enum Doing {
     },
 }
 
-/// What a call runs, told without a word of which file holds it.
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Called {
-    Runs(Vec<Trigger>),
-    /// One already running where it is called, so many calls up.
-    Again(usize),
+struct Handed {
+    name: String,
+    value: Value,
 }
 
 #[derive(Serialize)]
@@ -340,15 +333,13 @@ struct Book<'c> {
     folder: &'c Path,
     /// The owners written so far, to hold them to those the engine runs scripts for.
     told: HashSet<OwnerRow>,
-    /// The scripts some owner names, or a script an owner names calls.
-    named: RefCell<HashSet<ScriptId>>,
     files: usize,
 }
 
 impl<'c> Book<'c> {
-    fn rows<Row: ScriptedRow>(&mut self) -> io::Result<()> {
-        for (id, _) in self.content.table::<Row>().iter() {
-            let owner = self.row(id)?;
+    fn rows<Row: BehavingRow>(&mut self) -> io::Result<()> {
+        for id in self.content.ids::<Row>() {
+            let owner = self.row(OwnerRow::of_row(id))?;
             self.owner(id.path(self.content), owner)?;
         }
         Ok(())
@@ -356,7 +347,7 @@ impl<'c> Book<'c> {
 
     fn mounts(&mut self) -> io::Result<()> {
         for (id, _) in mount::mounts(self.content) {
-            let owner = self.row(id)?;
+            let owner = self.row(OwnerRow::of_row(id))?;
             self.owner(id.path(self.content), owner)?;
         }
         Ok(())
@@ -367,7 +358,7 @@ impl<'c> Book<'c> {
         let settings = content.try_built::<GameSettings>();
         for (id, def) in content.table::<NpcDef>().iter() {
             let path = id.path(content);
-            let mut owner = self.row(id)?;
+            let mut owner = self.row(OwnerRow::of_row(id))?;
             let own = content.built::<Scripts>().of(OwnerRow::of_row(id));
             for (span, nodes) in absence::notice_scripts(content, id, def, own, settings) {
                 let row = OwnerRow::of_notice(id, span);
@@ -376,9 +367,7 @@ impl<'c> Book<'c> {
                     .of(row)
                     .first()
                     .map_or("", |procedure| procedure.label.as_str());
-                let during = def
-                    .absence()
-                    .and_then(|absence| absence.spans.get(span.0 as usize))
+                let during = (def.away.get(span.0 as usize))
                     .map(|span| span.time.0.clone())
                     .unwrap_or_default();
                 let mut scripts = Owned::default();
@@ -391,7 +380,7 @@ impl<'c> Book<'c> {
                     camera: DialogueCamera::default(),
                     values: HashMap::new(),
                     open: BTreeSet::new(),
-                    calls: Vec::new(),
+                    lowered: None,
                 }
                 .into_owned(&mut scripts)?;
                 owner.notices.push(Notice { during, scripts });
@@ -402,21 +391,11 @@ impl<'c> Book<'c> {
         Ok(())
     }
 
-    /// Every prop that runs scripts wherever it stands.
+    /// Every prop that does something wherever it stands.
     fn props(&mut self) -> io::Result<()> {
         let content = self.content;
         for (id, prop) in content.table::<PropDef>().iter() {
-            if prop.scripts.is_empty() {
-                continue;
-            }
-            let row = prop.owner_row(id);
-            let modules: Vec<&ScriptModule> = prop.scripts.iter().collect();
-            let owner = Owner {
-                inputs: Vec::new(),
-                scripts: self.owned(row, &modules)?,
-                card: Card::of(content, row),
-                notices: Vec::new(),
-            };
+            let owner = self.row(prop.owner_row(id))?;
             self.owner(id.path(content), owner)?;
         }
         Ok(())
@@ -436,20 +415,12 @@ impl<'c> Book<'c> {
     fn area(&mut self, id: AreaId) -> io::Result<AreaOwners> {
         let content = self.content;
         let placed = area::placed(content, id);
-        let own: Vec<&ScriptModule> = placed
-            .iter()
-            .filter_map(|placed| match &placed.module {
-                LaidModule::Script(script) => Some(script),
-                _ => None,
-            })
-            .collect();
         let mut owners = AreaOwners {
-            area: self.owned(OwnerRow::of_area(id), &own)?,
+            area: self.owned(OwnerRow::of_area(id), &BTreeSet::new())?,
             objects: Vec::new(),
         };
         for (index, object) in area::objects(placed) {
-            let modules: Vec<&ScriptModule> = object.scripts.iter().collect();
-            let scripts = self.owned(OwnerRow::of_object(id, index), &modules)?;
+            let scripts = self.owned(OwnerRow::of_object(id, index), &BTreeSet::new())?;
             if !scripts.is_blank() {
                 owners.objects.push(ObjectOwner {
                     name: object.name.clone(),
@@ -471,76 +442,40 @@ impl<'c> Book<'c> {
     fn commands(&mut self) -> io::Result<()> {
         let content = self.content;
         for (id, command) in content.table::<TerminalCommandDef>().iter() {
-            let def = command.script.get(content);
-            let inputs = command
-                .inputs
-                .iter()
-                .filter_map(|input| {
-                    let variable = def.variables.get(&input.name)?;
-                    Some(Input::of(&input.name, variable, input.optional))
+            let inputs = (command.inputs.iter())
+                .map(|input| {
+                    let variable = input.variable().map_err(io::Error::other)?;
+                    Ok(Input::of(&input.name, &variable, input.optional))
                 })
-                .collect();
-            let owner = self.unfilled(command.script, inputs)?;
+                .collect::<io::Result<Vec<_>>>()?;
+            let open = inputs.iter().map(|input| input.name.clone()).collect();
+            let owner = Owner {
+                scripts: self.owned(OwnerRow::of_row(id), &open)?,
+                inputs,
+                card: Card::default(),
+                notices: Vec::new(),
+            };
             self.owner(id.path(content), owner)?;
         }
         Ok(())
     }
 
-    fn unowned(&mut self) -> io::Result<()> {
-        let content = self.content;
-        let unnamed: Vec<ScriptId> = content
-            .ids::<ScriptDef>()
-            .filter(|id| !self.named.borrow().contains(id))
-            .collect();
-        for id in unnamed {
-            let inputs = id
-                .get(content)
-                .variables
-                .iter()
-                .map(|(name, variable)| Input::of(name, variable, variable.default.is_some()))
-                .collect();
-            let owner = self.unfilled(id, inputs)?;
-            self.owner(id.path(content), owner)?;
-        }
-        Ok(())
-    }
-
-    /// What `script` does, the variables `inputs` names left for whoever runs it to fill.
-    fn unfilled(&self, script: ScriptId, inputs: Vec<Input>) -> io::Result<Owner> {
-        let open = inputs.iter().map(|input| input.name.clone()).collect();
-        let mut scripts = Owned::default();
-        self.calling(script, HashMap::new(), open, Vec::new())?
-            .into_owned(&mut scripts)?;
-        sort_written(&mut scripts.triggers)?;
-        Ok(Owner {
-            inputs,
-            scripts,
-            card: Card::default(),
-            notices: Vec::new(),
-        })
-    }
-
-    fn row<Row: ScriptedRow>(&mut self, id: ContentId<Row>) -> io::Result<Owner> {
-        let row = OwnerRow::of_row(id);
-        let modules: Vec<&ScriptModule> = id
-            .get(self.content)
-            .scripts()
-            .into_iter()
-            .map(|(_, module)| module)
-            .collect();
+    fn row(&mut self, row: OwnerRow) -> io::Result<Owner> {
         Ok(Owner {
             inputs: Vec::new(),
-            scripts: self.owned(row, &modules)?,
+            scripts: self.owned(row, &BTreeSet::new())?,
             card: Card::of(self.content, row),
             notices: Vec::new(),
         })
     }
 
-    fn owned(&mut self, row: OwnerRow, modules: &[&ScriptModule]) -> io::Result<Owned> {
+    /// What `row` does by the steps it says, the inputs `open` left for whoever runs them to
+    /// fill.
+    fn owned(&mut self, row: OwnerRow, open: &BTreeSet<String>) -> io::Result<Owned> {
         self.told.insert(row);
         let mut owned = Owned::default();
-        for module in modules {
-            self.reading(module)?.into_owned(&mut owned)?;
+        for lowered in self.content.built::<LoweredOwners>().of(row) {
+            self.lowered(lowered, open)?.into_owned(&mut owned)?;
         }
         sort_written(&mut owned.triggers)?;
         owned.saved_conditions = self
@@ -555,51 +490,25 @@ impl<'c> Book<'c> {
         Ok(owned)
     }
 
-    /// `module`'s script as its owner runs it, its variables filled.
-    fn reading<'b>(&'b self, module: &ScriptModule) -> io::Result<Reading<'b, 'c>> {
-        let given = module
-            .values
-            .iter()
+    /// What `lowered` holds as its owner runs it, its inputs filled but for those `open`.
+    fn lowered<'b>(
+        &'b self,
+        lowered: &'b Lowered,
+        open: &BTreeSet<String>,
+    ) -> io::Result<Reading<'b, 'c>> {
+        let given = (lowered.values.iter())
             .map(|(name, value)| Ok((name.clone(), json_of(value)?)))
             .collect::<io::Result<_>>()?;
-        self.calling(module.script, given, BTreeSet::new(), Vec::new())
-    }
-
-    fn calling<'b>(
-        &'b self,
-        script: ScriptId,
-        given: HashMap<String, Value>,
-        open: BTreeSet<String>,
-        mut calls: Vec<ScriptId>,
-    ) -> io::Result<Reading<'b, 'c>> {
-        self.named.borrow_mut().insert(script);
-        calls.push(script);
-        let def = script.get(self.content);
-        let mut values = given;
-        for (name, variable) in &def.variables {
-            if let Some(default) = &variable.default
-                && !open.contains(name)
-                && !values.contains_key(name)
-            {
-                values.insert(name.clone(), json_of(default)?);
-            }
-            if variable.ty == VariableType::Number
-                && let Some(value) = values.get_mut(name)
-                && let Some(number) = value.as_f64()
-            {
-                *value = Value::from(number);
-            }
-        }
         Ok(Reading {
             book: self,
-            path: script.path(self.content),
-            nodes: &def.nodes,
-            locals: &def.locals,
-            state: &def.state,
-            camera: def.camera,
-            values,
-            open,
-            calls,
+            path: &lowered.label,
+            nodes: &lowered.nodes,
+            locals: &lowered.locals,
+            state: &lowered.state,
+            camera: lowered.camera,
+            values: filled(&lowered.inputs, given, open)?,
+            open: open.clone(),
+            lowered: Some(lowered),
         })
     }
 
@@ -616,7 +525,33 @@ impl<'c> Book<'c> {
     }
 }
 
-/// A script as one of its owners runs it.
+/// The values `variables` hold as their owner runs them: those `given`, and what each of the
+/// others falls back on, but for those `open`.
+fn filled(
+    variables: &BTreeMap<String, Variable>,
+    given: HashMap<String, Value>,
+    open: &BTreeSet<String>,
+) -> io::Result<HashMap<String, Value>> {
+    let mut values = given;
+    for (name, variable) in variables {
+        if let Some(default) = &variable.default
+            && !open.contains(name)
+            && !values.contains_key(name)
+        {
+            values.insert(name.clone(), json_of(default)?);
+        }
+        if variable.ty == VariableType::Number
+            && let Some(value) = values.get_mut(name)
+            && let Some(number) = value.as_f64()
+        {
+            *value = Value::from(number);
+        }
+    }
+    Ok(values)
+}
+
+/// Nodes as one of their owners runs them: those its steps were lowered to, or those the engine
+/// wrote for it.
 struct Reading<'b, 'c> {
     book: &'b Book<'c>,
     path: &'b str,
@@ -625,10 +560,10 @@ struct Reading<'b, 'c> {
     state: &'b BTreeMap<String, ValueType>,
     camera: DialogueCamera,
     values: HashMap<String, Value>,
-    /// The variables whoever runs the script has yet to fill.
+    /// The inputs whoever runs the nodes has yet to fill.
     open: BTreeSet<String>,
-    /// The scripts running where this one does, itself the last.
-    calls: Vec<ScriptId>,
+    /// What the nodes were lowered with, where steps were.
+    lowered: Option<&'b Lowered>,
 }
 
 /// A variable where a value stands.
@@ -654,6 +589,9 @@ impl Reading<'_, '_> {
                     r#type: *ty,
                 });
             }
+        }
+        for row in self.lowered.iter().flat_map(|lowered| &lowered.rows) {
+            owned.traits.push(self.effect(&row.effect)?);
         }
         for (entry, event, next) in self.events() {
             let lifted = if event.begins() {
@@ -695,6 +633,7 @@ impl Reading<'_, '_> {
 
     /// What `event` sets off from `next`, passing over the nodes `lifted` out of it.
     fn trigger(&self, event: &ScriptEvent, next: &Arrow, lifted: &[&str]) -> io::Result<Trigger> {
+        // An arrow to an end is told as a script's arrow nobody drew was: as none.
         let past = |arrow: &Arrow| -> Option<String> {
             let mut to = arrow.to()?;
             while lifted.contains(&to) {
@@ -705,7 +644,7 @@ impl Reading<'_, '_> {
                     .into_iter()
                     .find_map(|(_, arrow)| arrow.to())?;
             }
-            Some(to.to_owned())
+            (!matches!(self.nodes.get(to), Some(Node::End { .. }))).then(|| to.to_owned())
         };
         let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
         let mut order: Vec<(&Node, String)> = Vec::new();
@@ -764,6 +703,37 @@ impl Reading<'_, '_> {
                     self.path
                 )));
             }
+            Node::End { .. } => {
+                return Err(io::Error::other(format!(
+                    "{} goes on to the end {name:?}",
+                    self.path
+                )));
+            }
+            Node::RunTopic(RunTopic {
+                callee,
+                hands,
+                keeps,
+                ..
+            }) => {
+                let topic = self.book.lowered(callee, &self.open)?;
+                let mut does = (topic.events())
+                    .map(|(_, event, next)| topic.trigger(event, next, &[]))
+                    .collect::<io::Result<Vec<_>>>()?;
+                sort_written(&mut does)?;
+                Doing::RunTopic {
+                    hands: hands
+                        .iter()
+                        .map(|(name, value)| {
+                            Ok(Handed {
+                                name: name.clone(),
+                                value: self.said(value)?,
+                            })
+                        })
+                        .collect::<io::Result<_>>()?,
+                    keeps: keeps.clone(),
+                    does,
+                }
+            }
             Node::If { test, .. } => Doing::If {
                 test: self.said(test)?,
             },
@@ -797,49 +767,12 @@ impl Reading<'_, '_> {
                     })
                     .collect::<io::Result<_>>()?,
             },
-            Node::Run {
-                script,
-                values,
-                into,
-                ..
-            } => Doing::Run {
-                into: into.clone(),
-                does: self.called(*script, values)?,
-            },
-            Node::Return { value } => Doing::Return {
-                value: value.as_ref().map(|value| self.said(value)).transpose()?,
-            },
             Node::Dialogue(talk) => Doing::Dialogue(self.talk(name, talk)?),
             Node::Effect(effect) => Doing::Effect {
                 effect: self.effect(effect)?,
                 camera: effect.keeps_box().then_some(self.camera),
             },
         })
-    }
-
-    /// What calling `script` with `values` runs.
-    fn called(&self, script: ScriptId, values: &BTreeMap<String, VarValue>) -> io::Result<Called> {
-        if let Some(up) = self
-            .calls
-            .iter()
-            .rev()
-            .position(|&running| running == script)
-        {
-            return Ok(Called::Again(up));
-        }
-        let given = values
-            .iter()
-            .map(|(name, value)| Ok((name.clone(), self.said(value)?)))
-            .collect::<io::Result<_>>()?;
-        let callee = self
-            .book
-            .calling(script, given, BTreeSet::new(), self.calls.clone())?;
-        let mut runs = callee
-            .events()
-            .map(|(_, event, next)| callee.trigger(event, next, &[]))
-            .collect::<io::Result<Vec<_>>>()?;
-        sort_written(&mut runs)?;
-        Ok(Called::Runs(runs))
     }
 
     /// `effect` without its ways on, which its node tells of.
@@ -854,8 +787,15 @@ impl Reading<'_, '_> {
     }
 
     fn talk(&self, name: &str, talk: &DialogueNode) -> io::Result<Talk> {
+        let heard_as = match self.lowered {
+            None => format!("{}\0{name}", self.path),
+            Some(lowered) => {
+                let saved = lowered.called.get(name).map_or(name, String::as_str);
+                format!("{}\0{saved}", lowered.identity)
+            }
+        };
         Ok(Talk {
-            heard_as: hash(format!("{}\0{name}", self.path).as_bytes()),
+            heard_as: hash(heard_as.as_bytes()),
             lines: talk
                 .lines
                 .iter()

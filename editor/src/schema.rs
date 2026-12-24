@@ -3,28 +3,20 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use engine::core::content::AssetKind;
 use engine::core::content::load::TableShape;
 use engine::core::content::{self, SchemaMark};
-use engine::core::content::{AssetKind, AudioRef};
 use engine::core::content::{
     Content, ContentFile, ContentScope, FileShape, fields_file, locate, with_content,
 };
 use engine::core::math::Pos;
-use engine::core::script::Expr;
-use engine::core::script::ListedScriptModule;
-use engine::core::script::RunnerKind;
-use engine::core::script::ScriptDef;
-use engine::core::script::ScriptQuery;
-use engine::core::script::VariableType;
-use engine::core::script::{Assignment, Target, ValueType};
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::actor::query::Subject;
 use engine::systems::area::Place;
 use engine::systems::area::character_select;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::registry;
 use schemars::JsonSchema;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use ui::words;
 
@@ -39,8 +31,6 @@ pub struct SchemaShapes {
     pub rules: Value,
     /// The shape of one module of an area's or a saved group's scene.
     pub scene_module: Value,
-    /// The shape of a script as a list of modules holds it.
-    pub script_module: Value,
 }
 
 impl SchemaShapes {
@@ -75,7 +65,6 @@ impl SchemaShapes {
             settings: unwrapped(shapes.settings.unwrap_or_default()),
             rules: unwrapped(shapes.rules),
             scene_module: shape_alone::<AreaModule>(),
-            script_module: shape_alone::<ListedScriptModule>(),
         }
     }
 
@@ -189,12 +178,49 @@ pub fn settle<'a>(root: &'a Value, schema: &'a Value, value: &Value) -> &'a Valu
                 value.get(&variant.field).and_then(Value::as_str) == Some(variant.tag.as_str())
             })
             .map_or(schema, |variant| variant.schema),
-        SchemaKind::Choice(alternatives) => alternatives
-            .into_iter()
-            .find(|alternative| fits(root, alternative, value))
-            .map_or(schema, |alternative| resolve(root, alternative)),
+        SchemaKind::Choice(alternatives) => said_by_key(root, &alternatives, value)
+            .or_else(|| {
+                let fitting = alternatives
+                    .into_iter()
+                    .find(|alternative| fits(root, alternative, value));
+                fitting.map(|alternative| resolve(root, alternative))
+            })
+            .unwrap_or(schema),
         _ => schema,
     }
+}
+
+/// The word the row `value` is written with and the shape of what it holds under it, where
+/// `schema` describes rows that each say what they are by their one key.
+pub fn keyed_row<'a>(
+    root: &'a Value,
+    schema: &'a Value,
+    value: &Value,
+) -> Option<(&'a String, &'a Value)> {
+    let kinds = alternatives(non_null(root, schema));
+    let keyed = |kind: &Value| only_field(resolve(root, kind)).is_some();
+    if kinds.len() < 2 || !kinds.iter().all(keyed) {
+        return None;
+    }
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let word = fields.keys().next()?;
+    let mut held = kinds
+        .iter()
+        .filter_map(|kind| only_field(resolve(root, kind)));
+    held.find(|(name, _)| *name == word)
+}
+
+/// The one of `alternatives` that is an object of the one field `value` holds: a row that says
+/// what it is by its one key is of that kind whatever it still lacks.
+fn said_by_key<'a>(
+    root: &'a Value,
+    alternatives: &[&'a Value],
+    value: &Value,
+) -> Option<&'a Value> {
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let word = fields.keys().next()?;
+    let mut kinds = alternatives.iter().copied().map(|kind| resolve(root, kind));
+    kinds.find(|kind| only_field(kind).is_some_and(|(name, _)| name == word))
 }
 
 /// What an optional schema holds when it holds something: the one alternative beside null, its
@@ -318,6 +344,7 @@ pub(crate) fn bounded<'a>(field: &Value, held: &'a Value) -> Cow<'a, Value> {
 }
 
 pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Option<String> {
+    let number = words::figure(number);
     if SchemaMark::Unit.text_on(non_null(root, field)) == Some("%") {
         Some(format!("{number}%"))
     } else if SchemaMark::Count.is_on(field) {
@@ -332,22 +359,9 @@ pub fn usage(schema: &Value) -> Option<&str> {
     SchemaMark::Usage.text_on(schema)
 }
 
-/// Whether the objects `schema` describes hold no field but their tag.
-pub(crate) fn is_fieldless(schema: &Value) -> bool {
-    let tag = tag_of(schema).map(|(field, _)| field);
-    properties(schema)
-        .iter()
-        .all(|(name, _)| tag.as_deref() == Some(name.as_str()))
-}
-
 /// The schema of each module of the rows `shape` describes, if they hold modules.
 pub fn modules_in(shape: &Value) -> Option<&Value> {
     shape.get("properties")?.get("modules")?.get("items")
-}
-
-/// The schema of an object with `properties`, of which those `required` must be present.
-pub(crate) fn object_of(properties: Map<String, Value>, required: Vec<String>) -> Value {
-    json!({ "type": "object", "properties": properties, "required": required })
 }
 
 /// The schema of the field `name` of the object `schema` describes.
@@ -414,11 +428,11 @@ fn cell(root: &Value, field: &Value, value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Number(number) => {
-            let number = number.as_f64().unwrap_or(0.0);
+            let number = words::figure(number.as_f64().unwrap_or(0.0));
             if SchemaMark::Unit.text_on(non_null(root, field)) == Some("%") {
                 format!("{number}%")
             } else {
-                number.to_string()
+                number
             }
         }
         other => other.to_string(),
@@ -426,14 +440,8 @@ fn cell(root: &Value, field: &Value, value: &Value) -> String {
 }
 
 /// A few words of the fields of `value` that `shape`, which describes it within `root`, tells
-/// of: each text as it is, each number in its unit, each list by its length, and each object
-/// `object` can say.
-pub(crate) fn summary_of(
-    root: &Value,
-    shape: &Value,
-    value: &Value,
-    object: impl Fn(&Value) -> Option<String>,
-) -> String {
+/// of: each text as it is, each number in its unit, and each list by its length.
+pub(crate) fn summary_of(root: &Value, shape: &Value, value: &Value) -> String {
     let mut parts = Vec::new();
     let fields = shape.get("properties");
     for (name, field) in value.as_object().into_iter().flatten() {
@@ -456,12 +464,11 @@ pub(crate) fn summary_of(
                 let number = number.as_f64().unwrap_or(0.0);
                 parts.push(
                     number_shorthand(root, of, number)
-                        .unwrap_or_else(|| format!("{} {number}", called_so())),
+                        .unwrap_or_else(|| format!("{} {}", called_so(), words::figure(number))),
                 );
             }
             Value::Array(_) if cells(root, non_null(root, of)).is_some() => parts.push(called_so()),
             Value::Array(items) => parts.push(format!("{} {}", items.len(), called_so())),
-            Value::Object(_) => parts.extend(object(field)),
             _ => {}
         }
         if parts.len() >= 3 {
@@ -572,12 +579,6 @@ impl Bounds {
     }
 }
 
-/// The variable `value` names in place of a value, when it does.
-pub(crate) fn variable_held(value: &Value) -> Option<String> {
-    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
-    fields.get("var")?.as_str().map(str::to_owned)
-}
-
 /// Whether `schema` takes a single value, which naming it among choices already picks.
 pub(crate) fn is_one_value(schema: &Value) -> bool {
     matches!(kind(schema, schema), SchemaKind::Enum(values) if values.len() == 1)
@@ -591,10 +592,8 @@ pub fn told_as(schema: &Value) -> String {
     if let Some(table) = SchemaMark::Table.text_on(schema) {
         return title(table);
     }
-    match marker(schema) {
-        Some(SchemaMark::Condition) => return "Expression".to_owned(),
-        Some(marker) => return title(marker.word()),
-        None => {}
+    if let Some(marker) = marker(schema) {
+        return title(marker.word());
     }
     match kind(schema, schema) {
         SchemaKind::Enum(ref values) if let [only] = values.as_slice() => return title(only),
@@ -890,6 +889,23 @@ pub(crate) fn type_names(schema: &Value) -> Vec<&str> {
     }
 }
 
+/// The shapes `schema` says it is one of, as it states them: none where it is one shape.
+pub fn alternatives(schema: &Value) -> &[Value] {
+    schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The one field of `schema`, where it is an object of exactly one.
+pub fn only_field(schema: &Value) -> Option<(&String, &Value)> {
+    match properties(schema).as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
 pub fn properties(schema: &Value) -> Vec<(&String, &Value)> {
     schema
         .get("properties")
@@ -910,31 +926,18 @@ pub fn description(schema: &Value) -> Option<&str> {
     schema.get("description")?.as_str()
 }
 
-/// The game system a node belongs to, as its definition declares it.
-pub(crate) fn system_of(schema: &Value) -> Option<&str> {
-    SchemaMark::System.text_on(schema)
-}
-
 /// Whether the output a field holds is the one taken when what its node does fails.
 pub fn fails(schema: &Value) -> bool {
     SchemaMark::Fails.on(schema).and_then(Value::as_bool) == Some(true)
-}
-
-/// Whether the field holds an arrow to another node, or a list of them.
-pub(crate) fn leads_out(field: &Value) -> bool {
-    let is_arrow = |schema: &Value| marker(schema) == Some(SchemaMark::Arrow);
-    is_arrow(field) || field.get("items").is_some_and(is_arrow)
 }
 
 pub fn marker(schema: &Value) -> Option<SchemaMark> {
     SchemaMark::first_on(schema)
 }
 
-pub(crate) fn is_var_fill(schema: &Value) -> bool {
-    schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .is_some_and(|properties| properties.len() == 1 && properties.contains_key("var"))
+/// Whether what `schema`, resolved, describes is words players read, styled by tags or not.
+pub(crate) fn is_words(schema: &Value) -> bool {
+    SchemaMark::Words.is_on(schema) || SchemaMark::Line.is_on(schema)
 }
 
 pub fn table_of(schema: &Value) -> Option<&str> {
@@ -968,47 +971,6 @@ pub struct Nearby<'a> {
     pub from: Option<&'a str>,
     /// The game as it last loaded, whose maps say where a fresh place may stand.
     pub loaded: Option<&'a Content>,
-    /// What the script written into keeps by name, when the value is written into a script.
-    pub kept: Option<&'a KeptValues>,
-}
-
-/// The values a script names, each with its type: the locals that last one flow, the state its
-/// runner shares across flows, and the variables each runner gives it.
-#[derive(Clone, Default)]
-pub struct KeptValues {
-    pub locals: Vec<(String, ValueType)>,
-    pub state: Vec<(String, ValueType)>,
-    pub variables: Vec<(String, VariableType)>,
-}
-
-impl KeptValues {
-    pub fn of(script: &ScriptDef) -> KeptValues {
-        let listed = |kept: &BTreeMap<String, ValueType>| {
-            kept.iter().map(|(name, ty)| (name.clone(), *ty)).collect()
-        };
-        KeptValues {
-            locals: listed(&script.locals),
-            state: listed(&script.state),
-            variables: script
-                .variables
-                .iter()
-                .map(|(name, variable)| (name.clone(), variable.ty))
-                .collect(),
-        }
-    }
-
-    /// The first kept value, a local before state, as a target an assignment writes.
-    pub fn first(&self) -> Option<(Target, ValueType)> {
-        let local = self
-            .locals
-            .first()
-            .map(|(name, ty)| (Target::Local(name.clone()), *ty));
-        local.or_else(|| {
-            self.state
-                .first()
-                .map(|(name, ty)| (Target::State(name.clone()), *ty))
-        })
-    }
 }
 
 impl<'a> Nearby<'a> {
@@ -1018,7 +980,6 @@ impl<'a> Nearby<'a> {
             files: &project.files,
             from,
             loaded: project.content.as_ref(),
-            kept: None,
         }
     }
 
@@ -1029,7 +990,6 @@ impl<'a> Nearby<'a> {
             files: &NONE,
             from: None,
             loaded: None,
-            kept: None,
         }
     }
 
@@ -1102,51 +1062,10 @@ impl<'a> Nearby<'a> {
         self.nearest(others.filter(|path| Some(fields_file(path)) != from && fit(path)))
     }
 
-    /// An assignment of the first value the script keeps, to a value of its type: what a set
-    /// node writes first.
-    fn assignment(&self) -> Option<Value> {
-        let (target, ty) = self.kept?.first()?;
-        let to = match ty {
-            ValueType::Boolean => Expr::Bool(false),
-            ValueType::Integer => Expr::Int(0),
-            ValueType::Number => Expr::Num(0.0),
-            ValueType::Text => Expr::Text(String::new()),
-            ValueType::Actor => Expr::Query(ScriptQuery::new(Subject {})),
-            ValueType::Actors | ValueType::GlobalPlayer | ValueType::Point | ValueType::Area => {
-                match &target {
-                    Target::Local(name) => Expr::Local {
-                        local: name.clone(),
-                    },
-                    Target::State(name) => Expr::State {
-                        state: name.clone(),
-                    },
-                }
-            }
-        };
-        serde_json::to_value(Assignment { target, to }).ok()
-    }
-
     /// The first thing a body plays that a move or a gesture can ask it for.
     fn asked(&self) -> Option<String> {
         crate::body_names::first_asked(self.loaded?)
     }
-
-    /// The script nearest the file written into that a script run by `kind` may run: one for that
-    /// kind, or for any.
-    pub(crate) fn script_run_by(&self, kind: RunnerKind) -> Option<String> {
-        let content = self.loaded?;
-        let scripts = content.table::<ScriptDef>();
-        let from = self.from.map(fields_file);
-        let index = self.files.index();
-        self.nearest(index.paths_of(ScriptDef::TABLE).filter(|path| {
-            Some(fields_file(path)) != from
-                && content.by_path::<ScriptDef>(path).is_some_and(|id| {
-                    matches!(scripts.row(id).runs_on, RunnerKind::ANY)
-                        || scripts.row(id).runs_on == kind
-                })
-        }))
-    }
-
     /// The media file of `kind` nearest the file written into.
     pub fn media(&self, kind: AssetKind) -> Option<String> {
         let index = self.files.index();
@@ -1186,7 +1105,6 @@ pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
     }
     let fresh = match marker(resolve(root, schema)) {
         Some(SchemaMark::Place) => nearby.place(),
-        Some(SchemaMark::Assignment) => nearby.assignment(),
         Some(SchemaMark::Move | SchemaMark::Gesture) => nearby.asked().map(Value::String),
         _ => None,
     };
@@ -1205,14 +1123,7 @@ pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
             .unwrap_or(Value::Null),
         SchemaKind::Choice(alternatives) => alternatives
             .iter()
-            .find(|alternative| {
-                !type_names(alternative).contains(&"null") && !is_var_fill(alternative)
-            })
-            .or_else(|| {
-                alternatives
-                    .iter()
-                    .find(|alternative| !type_names(alternative).contains(&"null"))
-            })
+            .find(|alternative| !type_names(alternative).contains(&"null"))
             .map(|alternative| template(root, alternative, nearby))
             .unwrap_or(Value::Null),
         SchemaKind::Object => {
@@ -1281,33 +1192,6 @@ pub(crate) fn variant_of<'a>(
             .and_then(Value::as_str)
             .is_some_and(|tag| tag == variant.tag)
     })
-}
-
-pub(crate) fn variable_schema(ty: VariableType, table: Option<&str>) -> Value {
-    match ty {
-        VariableType::Integer => json!({ "type": "integer" }),
-        VariableType::Number => json!({ "type": "number" }),
-        VariableType::Boolean => json!({ "type": "boolean" }),
-        VariableType::Text
-        | VariableType::Name
-        | VariableType::LocalPlayer
-        | VariableType::GlobalPlayer => {
-            json!({ "type": "string" })
-        }
-        VariableType::Row => marked(
-            json!({ "type": "string" }),
-            SchemaMark::Table,
-            table.unwrap_or_default(),
-        ),
-        VariableType::Audio => schema_of::<AudioRef>(),
-        VariableType::Place => schema_of::<Place>(),
-        VariableType::Condition => marked(json!({}), SchemaMark::Condition, true),
-    }
-}
-
-fn marked(mut schema: Value, mark: SchemaMark, value: impl Into<Value>) -> Value {
-    mark.put(&mut schema, value);
-    schema
 }
 
 /// What the field `name`, which `schema` describes, is called on its page.
@@ -1636,107 +1520,5 @@ fn collect_marked(
             }
         }
         _ => {}
-    }
-}
-
-/// A field a variable can fill: where it is in the value holding it, the type of variable that
-/// fills it, and the table it names when it names a file.
-pub struct HoleableField {
-    pub pointer: String,
-    pub kind: VariableType,
-    pub table: Option<String>,
-}
-
-/// A field of a script node that holds its value or a variable of the script, as `Fill` does.
-pub struct VarField {
-    pub field: HoleableField,
-    /// The schema of a value it holds in place of a variable.
-    pub fixed: Value,
-}
-
-/// Every field of `value`, a value of the type whose schema is `schema` within `root`, that holds
-/// a value or the name of one of the script's variables.
-pub(crate) fn var_fields(root: &Value, schema: &Value, value: &Value) -> Vec<VarField> {
-    let mut out = Vec::new();
-    collect_var_fields(root, schema, value, "", &mut out);
-    out
-}
-
-fn collect_var_fields(
-    root: &Value,
-    schema: &Value,
-    value: &Value,
-    pointer: &str,
-    out: &mut Vec<VarField>,
-) {
-    let resolved = resolve(root, schema);
-    let schema = match kind(root, resolved) {
-        SchemaKind::Choice(alternatives)
-            if alternatives
-                .iter()
-                .any(|alternative| is_var_fill(alternative)) =>
-        {
-            resolved
-        }
-        _ => settle(root, schema, value),
-    };
-    match kind(root, schema) {
-        SchemaKind::Choice(alternatives)
-            if alternatives
-                .iter()
-                .any(|alternative| is_var_fill(alternative)) =>
-        {
-            let Some(fixed) = alternatives.iter().find(|alternative| {
-                !is_var_fill(alternative) && type_names(alternative) != ["null"]
-            }) else {
-                return;
-            };
-            let fixed = resolve(root, fixed);
-            if let Some(kind) = variable_filling(root, fixed) {
-                out.push(VarField {
-                    field: HoleableField {
-                        pointer: pointer.to_owned(),
-                        kind,
-                        table: table_of(fixed).map(str::to_owned),
-                    },
-                    fixed: fixed.clone(),
-                });
-            }
-        }
-        SchemaKind::Object => {
-            for (name, field) in properties(schema) {
-                if let Some(child) = value.get(name) {
-                    let at = format!("{pointer}/{}", locate::escape(name));
-                    collect_var_fields(root, field, child, &at, out);
-                }
-            }
-        }
-        SchemaKind::Array(items) => {
-            for (index, child) in value.as_array().into_iter().flatten().enumerate() {
-                collect_var_fields(root, items, child, &format!("{pointer}/{index}"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The type of variable that fills a value of the type `schema` states, when one can.
-fn variable_filling(root: &Value, schema: &Value) -> Option<VariableType> {
-    match marker(schema) {
-        Some(SchemaMark::Name) => Some(VariableType::Name),
-        Some(SchemaMark::Condition) => Some(VariableType::Condition),
-        Some(SchemaMark::Place) => Some(VariableType::Place),
-        Some(SchemaMark::Table) => Some(VariableType::Row),
-        Some(SchemaMark::Asset) => {
-            (SchemaMark::Asset.text_on(schema) == Some("audio")).then_some(VariableType::Audio)
-        }
-        Some(_) => None,
-        None => match kind(root, schema) {
-            SchemaKind::Text | SchemaKind::Choice(_) | SchemaKind::Any => Some(VariableType::Text),
-            SchemaKind::Integer => Some(VariableType::Integer),
-            SchemaKind::Number => Some(VariableType::Number),
-            SchemaKind::Boolean => Some(VariableType::Boolean),
-            _ => None,
-        },
     }
 }

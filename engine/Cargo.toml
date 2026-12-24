@@ -104,6 +104,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_ignored = "0.1"
 serde_path_to_error = "0.1"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
 envy.workspace = true
 dotenvy = "0.15"
 jsonc-parser = "0.34"

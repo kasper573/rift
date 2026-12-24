@@ -1181,6 +1181,7 @@ pub(super) fn load_folder(
         flaws: Vec::new(),
         gaps: Vec::new(),
         gapped: HashSet::new(),
+        unfinished: HashSet::new(),
         layered: HashMap::new(),
         warnings: Vec::new(),
         indexes: HashMap::new(),
@@ -1226,6 +1227,11 @@ pub(super) fn load_folder(
     }
     if loading.failed.is_empty() {
         loading.run_step(registry, LoadStep::Whole);
+    }
+    if !loading.unfinished.is_empty() {
+        loading.gapped = std::mem::take(&mut loading.unfinished);
+        let errors = std::mem::take(&mut loading.errors);
+        return Err(kept_from(loading, distinct(errors)));
     }
     loading.built(version.clone());
     loading.built(LoadedFrom(folder.clone()));
@@ -1377,6 +1383,7 @@ pub(super) fn check_files(
         flaws: Vec::new(),
         gaps: Vec::new(),
         gapped: HashSet::new(),
+        unfinished: HashSet::new(),
         layered: HashMap::new(),
         warnings: Vec::new(),
         indexes: HashMap::new(),
@@ -1476,6 +1483,8 @@ pub struct Loading {
     /// What a game being made still lacks.
     gaps: Vec<LoadError>,
     gapped: HashSet<FileKey>,
+    /// The things something written in which is unfinished, as only the game around them tells.
+    unfinished: HashSet<FileKey>,
     /// Which file states what of each content file laid over others, by the file of its fields.
     layered: HashMap<String, Placed>,
     warnings: Vec<LoadError>,
@@ -1606,6 +1615,35 @@ impl Loading {
         let file = self.stating(file.into(), pointer);
         let at = self.place(&file, pointer);
         self.file_error(file, at, problem);
+    }
+
+    /// What is wrong at `pointer` in `file`, as only the game around its thing tells: where that is
+    /// a value still to be stated, a game being made is read with something standing in for the
+    /// thing.
+    pub fn thing_error(&mut self, file: impl Into<String>, pointer: &str, problem: ContentProblem) {
+        let file = file.into();
+        if problem.weight == Weight::Gap
+            && self.making()
+            && let Some(thing) = self.thing_of(&file)
+        {
+            self.unfinished.insert(thing);
+        }
+        self.json_error(file, pointer, problem);
+    }
+
+    /// The content file `file` is, or is a part of.
+    fn thing_of(&self, file: &str) -> Option<FileKey> {
+        let path = self.listing.bundle_holding(file).unwrap_or(file);
+        let holds = |paths: &Vec<String>| {
+            let found = paths.binary_search_by(|held| held.as_bytes().cmp(path.as_bytes()));
+            found.is_ok()
+        };
+        let (table, _) = self
+            .listing
+            .content
+            .iter()
+            .find(|(_, paths)| holds(paths))?;
+        Some((*table, path.to_owned()))
     }
 
     /// Something the game loads with but should know it pays for, at `pointer` in `file`.

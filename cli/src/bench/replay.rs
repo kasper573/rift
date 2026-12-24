@@ -212,7 +212,7 @@ fn named(world: &World, content: &Content, thing: Entity, made: StoreyPos) -> St
 }
 
 fn quests(content: &Content, log: &QuestLog) -> String {
-    let title = |quest: &QuestId| format!("{:?}", quest.get(content).title);
+    let title = |quest: &QuestId| format!("{:?}", quest.get(content).name);
     let active = listed(&log.active, |active| {
         format!(
             "{} {:?} {} {} {:?}",

@@ -172,44 +172,28 @@ fn dressing_room() -> Sim {
         .sfx("ui_refuse")
         .worn(
             "rock",
-            json!({ "category": "head", "scripts": [{ "script": "rock_lower.script.json" }] }),
+            json!({
+                "category": "head",
+                "while_active": [
+                    { "boost": { "stat": "max_health", "by": -10.0 } },
+                    { "boost": { "stat": "max_mana", "by": -10.0 } },
+                ],
+            }),
         )
-        .worn(
-            "hat",
-            json!({ "category": "head" }),
-        )
-        .worn(
-            "boots",
-            json!({ "category": "feet" }),
-        )
+        .worn("hat", json!({ "category": "head" }))
+        .worn("boots", json!({ "category": "feet" }))
         .item(
             "potion",
-            json!({ "category": "material", "scripts": [{ "script": "potion_drunk.script.json" }] }),
-        )
-        .script(
-            "potion_drunk",
-            "item",
-            json!({ "used": { "type": "on", "event": "used", "next": "heal" }, "heal": { "type": "heal", "by": "full" } }),
-        )
-        .script(
-            "rock_lower",
-            "item",
             json!({
-                "activated": { "type": "on", "event": "activated", "next": "lower" },
-                "lower": { "type": "boost", "stat": "max_health", "by": -10.0, "next": "drain" },
-                "drain": { "type": "boost", "stat": "max_mana", "by": -10.0 },
+                "category": "material",
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": "full" } }] } }],
             }),
         )
         .worn(
             "crown",
-            json!({ "category": "head", "scripts": [{ "script": "crown_raise.script.json" }] }),
-        )
-        .script(
-            "crown_raise",
-            "item",
             json!({
-                "activated": { "type": "on", "event": "activated", "next": "raise" },
-                "raise": { "type": "boost", "stat": "max_health", "by": 5.0 },
+                "category": "head",
+                "while_active": [{ "boost": { "stat": "max_health", "by": 5.0 } }],
             }),
         )
         .load();

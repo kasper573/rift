@@ -15,8 +15,8 @@ use testkit::{Game, Map, Sim, path};
 fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and_go_again_as_they_leave()
  {
     let content = Game::new()
-        .npc("crow", 5.0, json!([]))
-        .npc("hawk", 5.0, json!([]))
+        .npc("crow", 5.0, json!({}))
+        .npc("hawk", 5.0, json!({}))
         .area(
             "field",
             &Map::open(600, 12),
@@ -225,7 +225,7 @@ fn ground_a_player_crosses_comes_to_life_on_the_same_ticks_on_every_run() {
         .collect();
     let content = (0..12)
         .fold(Game::new(), |game, nth| {
-            game.npc(&crow(nth), 5.0, json!([]))
+            game.npc(&crow(nth), 5.0, json!({}))
         })
         .area("field", &Map::open(600, 12), json!(homes))
         .hero("field", 4.0, 6.0)

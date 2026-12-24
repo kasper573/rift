@@ -103,14 +103,6 @@ impl ContentFile for GroupDef {
         }
         let mut seen: Vec<&str> = Vec::new();
         scene::walk(&self.children, &mut |pointer, node, _| {
-            if let Some(AreaModule::Script(_)) = node.as_module() {
-                cx.error(
-                    format!("{CHILDREN}{pointer}"),
-                    "a script of no thing",
-                    "a script of a group",
-                    "a script on a thing or a place the group holds",
-                );
-            }
             let Some(name) = node.name() else {
                 return;
             };
@@ -606,12 +598,14 @@ impl<'a> Laid<'a> {
                     });
                 }
             }
-            AreaModule::Life(life) => life.lowered(self.respawn).into_iter().for_each(one),
+            AreaModule::Life(life) => {
+                let laid = life.lowered(content, pointer, self.respawn, &mut check);
+                laid.into_iter().for_each(one);
+            }
             AreaModule::Place(place) => {
                 self.fogs += usize::from(place.fog.is_some());
                 place.lowered(self.onto.bounds).into_iter().for_each(one);
             }
-            AreaModule::Script(script) => one(LaidModule::Script(script)),
             AreaModule::Building(building) => {
                 let laid = building.laid(content, pointer, &mut check);
                 laid.map(LaidModule::Building).into_iter().for_each(one);

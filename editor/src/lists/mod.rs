@@ -160,11 +160,11 @@ pub const LISTS: &[EditorList] = {
         list(Abilities, "Skills", "skill", Kind("skill"), "A skill is something a player or a creature can do."),
         list(Abilities, "Statuses", "status", Kind("status_effect"), "A status is a state someone carries for a while, such as poison."),
         list(Abilities, "Classes", "class", Kind("class"), "A class is what a player grows in: its levels and its skills."),
-        list(Abilities, "Scripts", "script", Kind("script"), "A script is what happens, step by step, when something is used, met or said."),
 
         list(Story, "Quests", "quest", Kind("quest"), "A quest asks a player for something and rewards it."),
         list(Story, "Shops", "shop", Kind("shop"), "A shop is what somebody sells and buys."),
         list(Story, "Recipe books", "recipe book", Kind("recipe_book"), "A recipe book is what can be made in one place."),
+        list(Story, "Routines", "routine", Kind("routine"), "A routine is a list of steps several things share."),
         list(Story, "Commands", "command", Kind("command"), "A command is a word a player types to make something happen."),
 
         list(LookAndSound, "Effects", "effect", Kind("effect"), "An effect is light, smoke or sparks played on something."),

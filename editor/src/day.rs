@@ -12,8 +12,7 @@ use engine::core::units::{DayHours, HourOfDay};
 use engine::systems::GameSettings;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::{self, SceneNode};
-use engine::systems::area::sky::Sky;
-use engine::systems::area::sky::SkyCondition;
+use engine::systems::area::sky::{Sky, SkyCondition};
 use engine::systems::area::{AreaDef, DayCycle, TimeOfDay, TimeOfDayName, Weather};
 use serde_json::Value;
 use ui::egui::{self, Id, Sense, Ui, UiBuilder};
@@ -239,21 +238,8 @@ pub(crate) fn strip(ui: &mut Ui, cx: &mut FormCx, when: &SkyCondition) {
                 form::hint(ui, "Always holds: the same as leaving it empty.");
             }
         }
-        Err(fault) => form::error_line(ui, Some(&fault.to_string())),
+        Err(fault) => form::error_line(ui, Some(fault.as_str())),
     }
-}
-
-/// How much of what follows `when` is there at each step of a day in a game of `content`, under
-/// a calm sky.
-pub(crate) fn shares(content: &Content, when: &SkyCondition) -> Result<Vec<f32>, String> {
-    let steps = 24 * PER_HOUR;
-    let skies = (0..=steps).map(|step| Sky {
-        hour: Some(HourOfDay::wrapped(step as f32 / PER_HOUR as f32)),
-        weather: Weather::default(),
-        rain: 0.0,
-    });
-    when.through(content, skies)
-        .map_err(|fault| fault.to_string())
 }
 
 /// Where a content file names a time of day.
@@ -379,6 +365,19 @@ fn named_in(
             })
         })
         .collect()
+}
+
+/// How much of what follows `when` is there at each step of a day in a game of `content`, under
+/// a calm sky.
+fn shares(content: &Content, when: &SkyCondition) -> Result<Vec<f32>, String> {
+    let steps = 24 * PER_HOUR;
+    let skies = (0..=steps).map(|step| Sky {
+        hour: Some(HourOfDay::wrapped(step as f32 / PER_HOUR as f32)),
+        weather: Weather::default(),
+        rain: 0.0,
+    });
+    when.through(content, skies)
+        .map_err(|fault| fault.to_string())
 }
 
 fn daylight(content: &Content) -> Option<&DayCycle> {

@@ -11,7 +11,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::movement;
 use engine::systems::player::commands_locked;
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, dialogue, path};
+use testkit::{Game, Map, Sim, path};
 
 const DAY: u64 = 24 * 3_600_000;
 
@@ -126,33 +126,18 @@ fn a_map_object_wears_its_title_on_a_plate_only_where_it_asks_for_one() {
     );
 }
 
-/// A script of a thing in a copy of a saved group means by a name the thing of its own copy. An
-/// area itself holds a name a script says no more than once.
+/// What a thing in a copy of a saved group does means by a name the thing of its own copy. An
+/// area itself holds a name a step says no more than once.
 #[test]
 fn a_name_said_in_a_copy_means_the_thing_of_that_copy_and_is_held_once_by_an_area() {
-    let yard = |x: f64, y: f64| json!({ "type": "place", "name": "yard", "outlines": [testkit::box_border([x, y, 4.0, 4.0])], "scripts": [{ "script": path("script", "watches") }] });
+    let yard = |x: f64, y: f64| json!({ "type": "place", "name": "yard", "outlines": [testkit::box_border([x, y, 4.0, 4.0])], "does": [{ "when_entered": { "do": [] } }] });
     let cell = |x: f32| json!({ "type": "group", "based_on": path("group", "cell"), "at": { "x": x, "y": 4.0 } });
     let yards = |nodes: Value| {
         Game::new()
             .area("beach", &Map::open(16, 9), nodes)
-            .script(
-                "tells",
-                "object",
-                json!({
-                    "interacted": { "type": "on", "event": "interacted", "next": "where" },
-                    "where": { "type": "if", "test": { "type": "inside", "object": "yard" }, "yes": "in", "no": "out" },
-                    "in": said("You stand in the yard."),
-                    "out": said("You stand outside."),
-                }),
-            )
-            .script(
-                "watches",
-                "object",
-                json!({ "entered": { "type": "on", "event": "entered", "by": "characters" } }),
-            )
             .group(
                 "cell",
-                json!([yard(-2.0, -2.0), object("lever", 0.0, 0.0, "tells")]),
+                json!([yard(-2.0, -2.0), object("lever", 0.0, 0.0, tells())]),
             )
             .hero("beach", 8.0, 4.0)
             .prop("look", json!([]))
@@ -179,10 +164,10 @@ fn a_name_said_in_a_copy_means_the_thing_of_that_copy_and_is_held_once_by_an_are
         sim.leave(1);
     }
 
-    let own = |script: bool| {
+    let own = |said: bool| {
         let mut nodes = vec![yard(2.0, 2.0), yard(8.0, 2.0)];
-        if script {
-            nodes.push(object("lever", 4.0, 4.0, "tells"));
+        if said {
+            nodes.push(object("lever", 4.0, 4.0, tells()));
         }
         yards(Value::Array(nodes)).try_load()
     };
@@ -197,40 +182,11 @@ fn beach() -> Sim {
             "beach",
             &Map::open(9, 9),
             json!([
-                plated(object("board", 2.0, 4.0, "board_read"), "Notice board"),
-                object("chest", 6.0, 4.0, "chest_open"),
-                object("cairn", 8.0, 8.0, "board_read"),
-                while_looted(object("shell", 1.0, 7.0, "board_read")),
+                plated(object("board", 2.0, 4.0, board_read()), "Notice board"),
+                object("chest", 6.0, 4.0, chest_open()),
+                object("cairn", 8.0, 8.0, board_read()),
+                while_looted(object("shell", 1.0, 7.0, board_read())),
             ]),
-        )
-        .script(
-            "board_read",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "read" },
-                "read": said("Notices flap on the post."),
-            }),
-        )
-        .script(
-            "chest_open",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "looted" },
-                "looted": {
-                    "type": "if",
-                    "test": { "type": "memory", "memory": "chest_looted" },
-                    "yes": "empty",
-                    "no": "loot",
-                },
-                "loot": {
-                    "type": "items",
-                    "give": [{ "item": "gold.item.json", "count": 5 }],
-                    "done": "remember",
-                },
-                "remember": { "type": "remember", "memory": "chest_looted", "next": "found" },
-                "found": said("Five coins glint in the sand."),
-                "empty": said("Only sand."),
-            }),
         )
         .hero("beach", 4.0, 4.0)
         .item("gold", json!({ "category": "material", "stack": 1000 }))
@@ -256,14 +212,48 @@ fn served(content: Content) -> Sim {
     sim
 }
 
-fn object(name: &str, x: f32, y: f32, script: &str) -> Value {
+/// A thing that does `steps` when it is used.
+fn object(name: &str, x: f32, y: f32, steps: Vec<Value>) -> Value {
     json!({
         "type": "thing",
         "name": name,
         "at": { "x": x, "y": y }, "use": { "title": name, "verb": "open", "reach": 1.5 },
         "prop": path("prop", "look"),
-        "scripts": [{ "script": path("script", script) }],
+        "does": [{ "when_used": { "do": steps } }],
     })
+}
+
+fn board_read() -> Vec<Value> {
+    said("Notices flap on the post.")
+}
+
+fn chest_open() -> Vec<Value> {
+    let found = [
+        vec![
+            json!({ "give": { "item": "gold.item.json", "count": 5 } }),
+            json!({ "remember": { "memory": "chest_looted" } }),
+        ],
+        said("Five coins glint in the sand."),
+    ]
+    .concat();
+    vec![json!({ "if": {
+        "holds": theirs(json!({ "type": "remembers", "memory": "chest_looted" })),
+        "then": said("Only sand."),
+        "else": found,
+    } })]
+}
+
+/// Says whether whoever uses the thing stands in the yard.
+fn tells() -> Vec<Value> {
+    vec![json!({ "if": {
+        "holds": theirs(json!({ "type": "inside", "place": "yard" })),
+        "then": said("You stand in the yard."),
+        "else": said("You stand outside."),
+    } })]
+}
+
+fn theirs(value: Value) -> Value {
+    json!({ "type": "about", "who": { "type": "them" }, "value": value })
 }
 
 fn plated(mut object: Value, title: &str) -> Value {
@@ -277,10 +267,13 @@ fn stands(sim: &Sim, player: Entity) -> Pos<Meters> {
 }
 
 fn while_looted(mut object: Value) -> Value {
-    object["when"] = json!({ "type": "memory", "memory": "chest_looted" });
+    object["when"] = json!({ "type": "remembers", "memory": "chest_looted" });
     object
 }
 
-fn said(text: &str) -> Value {
-    dialogue(text, json!([{ "label": "Step back." }]))
+fn said(text: &str) -> Vec<Value> {
+    vec![
+        json!({ "say": { "text": text, "by": "narrator" } }),
+        json!({ "choose": [{ "label": "Step back." }] }),
+    ]
 }

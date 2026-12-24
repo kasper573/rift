@@ -559,7 +559,7 @@ fn skill_fill(world: &World, me: Entity, skill: SkillId, rank: Rank) -> SlotFill
             left,
         };
     }
-    if requirement::first_unmet(world, me, def.requires.iter()).is_some()
+    if requirement::first_unmet_stated(world, me, &def.requires).is_some()
         || !category::equips_any(world, me, &def.wielding)
     {
         return SlotFill::Blocked(Glyph::Lock);

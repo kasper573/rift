@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use super::prop::MAX_POLYGON_POINTS;
 use super::sky::SkyCondition;
 use super::terrain::TerrainDef;
+use super::thing::shown_when;
 use super::{LaidModule, Resident, TerrainId};
-use crate::core::content::{RowCheck, SchemaMark, serial};
+use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::geometry::boxed;
 use crate::core::math::Pos;
-use crate::core::script::Expr;
+use crate::core::script::{Expr, Formula, Steps};
 use crate::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use crate::systems::actor::Pose;
 use crate::systems::area::prop::PropDef;
@@ -21,6 +22,7 @@ use crate::systems::npc::NpcDef;
 use crate::systems::population::{
     Lives, LivesIn, LivesOn, MOST_COUNTED, Population, SpawnShare, Spawns,
 };
+use crate::systems::spawner::RoundSteps;
 use crate::systems::spawner::{Schedule, Spawner, SpawnerWave};
 
 /// What a share under a condition that asks about whoever looks is told.
@@ -33,10 +35,10 @@ pub(super) const LIVES_FOR_EVERYONE: &str =
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Life {
-    /// What the area's scripts hear and wake it by.
+    /// What steps hear and wake it by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Name.with(true))]
-    #[schemars(transform = SchemaMark::Blank.with("no script hears it"))]
+    #[schemars(transform = SchemaMark::Blank.with("no step hears it"))]
     pub name: Option<String>,
     /// Who lives here, each as likely as its share.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,11 +66,12 @@ pub struct Life {
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
-    /// The one is there only for the players it holds for.
+    /// The one is there only for the players it holds for: *me* is the player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("for everyone"))]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    pub when: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub when: Option<Formula>,
     /// The ground they live in. Without it, and without a place to stand, they live wherever the
     /// area has ground for them.
     #[schemars(with = "Vec<serial::PosRow>")]
@@ -174,7 +177,7 @@ impl ComesBack {
 }
 
 /// The rounds a life comes in, one at a time.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LifeWaves {
     /// The rounds, each begun once the one before it is cleared.
@@ -183,7 +186,7 @@ pub struct LifeWaves {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub pause: Seconds,
-    /// Whether nothing appears until a script wakes the life by its name.
+    /// Whether nothing appears until a step wakes the life by its name.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub waits: bool,
@@ -197,7 +200,7 @@ pub struct LifeWaves {
     pub again: bool,
 }
 
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LifeRound {
     /// Who comes in this round, each as likely as its share.
@@ -213,6 +216,14 @@ pub struct LifeRound {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("all of them"))]
     pub at_once: Option<u32>,
+    /// What the area does as the round begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing happens"))]
+    pub when_started: Option<Steps>,
+    /// What the area does when the last of the round has fallen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing happens"))]
+    pub when_cleared: Option<Steps>,
 }
 
 /// How many a round brings in all.
@@ -247,6 +258,13 @@ impl RoundCount {
 impl LifeRound {
     fn at_once(&self) -> Option<u32> {
         self.at_once.or(self.count.of())
+    }
+
+    fn does(&self) -> RoundSteps {
+        RoundSteps {
+            when_started: self.when_started.clone(),
+            when_cleared: self.when_cleared.clone(),
+        }
     }
 }
 
@@ -283,11 +301,30 @@ impl Life {
 
     /// What the area keeps for it, in a game whose fallen are back after `respawn` where nothing
     /// else says: nothing for one that says too little to live.
-    pub(super) fn lowered(&self, respawn: Option<Seconds>) -> Option<LaidModule> {
+    pub(super) fn lowered(
+        &self,
+        content: &Content,
+        pointer: &str,
+        respawn: Option<Seconds>,
+        cx: &mut RowCheck,
+    ) -> Vec<LaidModule> {
         let respawn = self.respawn.after(respawn);
-        if let Some(waves) = &self.waves {
-            return Some(LaidModule::Spawner(self.in_rounds(waves, respawn)?));
+        let Some(waves) = &self.waves else {
+            let shown = shown_when(content, self.when.as_ref(), pointer, cx);
+            return self.standing(shown, respawn).into_iter().collect();
+        };
+        let Some(spawner) = self.in_rounds(waves, respawn) else {
+            return Vec::new();
+        };
+        let does: Vec<RoundSteps> = waves.rounds.iter().map(LifeRound::does).collect();
+        let mut laid = vec![LaidModule::Spawner(spawner)];
+        if does.iter().any(|round| !round.is_empty()) {
+            laid.push(LaidModule::Rounds(does));
         }
+        laid
+    }
+
+    fn standing(&self, shown: Option<Expr>, respawn: Option<Seconds>) -> Option<LaidModule> {
         let spot = match self.at {
             Some(at) => match self.who.as_slice() {
                 [
@@ -302,7 +339,7 @@ impl Life {
                         storey: self.storey,
                         facing: self.facing,
                         pose: self.pose,
-                        shown: self.when.clone(),
+                        shown,
                         respawn,
                     }));
                 }
@@ -636,8 +673,8 @@ impl Life {
             cx.error(
                 format!("{pointer}/name"),
                 "waits without a name",
-                "a life no script can wake",
-                "a name the area's scripts wake it by",
+                "a life nothing can wake",
+                "a name the area's steps wake it by",
             );
         }
         let at = format!("{pointer}/waves");

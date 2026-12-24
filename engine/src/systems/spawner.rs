@@ -6,17 +6,22 @@ use bevy_ecs::world::DeferredWorld;
 use bevy_platform::collections::{HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
 use crate::core::content::{Content, SchemaMark};
-use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
+use crate::core::script::RunnerKind;
+use crate::core::script::formula::plain_words;
+use crate::core::script::steps::plain_steps;
+use crate::core::script::{
+    After, Expr, Heading, Lowering, NoHeading, Node, Steps, Trigger, TriggerDef,
+};
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, Instances, NEXT,
-    ScriptEvent, ScriptFault, Scripts, Value, ValueType, Vocabulary,
+    ScriptEvent, ScriptFault, Value, ValueType, Vocabulary,
 };
-use crate::core::script::{RunnerKind, owner_site};
 use crate::core::time;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
@@ -26,6 +31,7 @@ use crate::systems::area::group::CopyKey;
 use crate::systems::area::meant;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
+use crate::systems::area::steps::only;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
     self, Area, AreaId, AreaWalk, LaidModule, Resident, TimeOfDayName, Wild,
@@ -200,7 +206,10 @@ impl Spawner {
 }
 
 /// Which of its area's modules keeps an entry: the place of a spawner or a resident in the scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
+#[serde(transparent)]
 pub struct SpawnerAt(pub u32);
 
 /// On whatever a spawner or a resident's place brought to life; removing it frees the entry.
@@ -844,10 +853,9 @@ fn advance(world: &mut World) {
             continue;
         };
         world.resource_mut::<SpawnerEntries>().resize(at, 0, now);
-        tell::<RoundCleared>(world, spawner, population);
+        tell::<RoundCleared>(world, at, spawner, population);
         if next.is_none() {
             world.resource_mut::<SpawnerEntries>().moving.remove(&at);
-            tell::<RoundsOver>(world, spawner, population);
         }
     }
     for (at, population) in due {
@@ -910,15 +918,12 @@ fn activate(
     course.spawned = 0;
     course.turn += 1;
     spawners.resize(at, count, now);
-    tell::<RoundStarted>(world, spawner, population);
+    tell::<RoundStarted>(world, at, spawner, population);
 }
 
-/// Raises a spawner's event for the area's scripts that answer it under the spawner's name, with
+/// Raises the event of the spawner kept at `at` for what the area does as its rounds turn, with
 /// the population it concerns numbered from 1 and the middle of where it spawns.
-fn tell<E: RoundEvent>(world: &mut World, spawner: &Spawner, population: usize) {
-    let Some(name) = spawner.name.clone() else {
-        return;
-    };
+fn tell<E: RoundEvent>(world: &mut World, at: SpawnerAt, spawner: &Spawner, population: usize) {
     let payload = vec![
         Value::Int(population as i64 + 1),
         Value::Point(
@@ -931,7 +936,6 @@ fn tell<E: RoundEvent>(world: &mut World, spawner: &Spawner, population: usize) 
     let mut instances = world.resource_mut::<Instances>();
     let kind = EventKind::of::<E>();
     for owner in instances.owners_answering(kind).to_vec() {
-        let name = name.clone();
         instances.raise(
             owner,
             kind,
@@ -940,7 +944,7 @@ fn tell<E: RoundEvent>(world: &mut World, spawner: &Spawner, population: usize) 
             move |event: &ScriptEvent| {
                 event
                     .downcast_ref::<E>()
-                    .is_some_and(|event| event.life() == name)
+                    .is_some_and(|event| event.life() == at)
             },
         );
     }
@@ -1241,7 +1245,7 @@ fn holds_any(world: &World, spawners: &SpawnerEntries, at: SpawnerAt, kept_by: K
 
 /// Whether any npc `kept_by` keeps standing is away for some of the game's day.
 fn keeps_hours(content: &Content, kept_by: Keeper) -> bool {
-    let absent = |npc: NpcId| npc.get(content).absence().is_some();
+    let absent = |npc: NpcId| !npc.get(content).away.is_empty();
     match kept_by {
         Keeper::Stocked(Stocked { spawner, .. }) => spawner.npcs().any(absent),
         Keeper::Home(resident) => absent(resident.npc),
@@ -1552,7 +1556,7 @@ const ROUND_FIELDS: &[(&str, ValueType)] =
     &[("round", ValueType::Integer), ("at", ValueType::Point)];
 
 trait RoundEvent: EventDef {
-    fn life(&self) -> &str;
+    fn life(&self) -> SpawnerAt;
 }
 
 macro_rules! round_events {
@@ -1560,7 +1564,7 @@ macro_rules! round_events {
         $(#[$doc])*
         #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
         pub struct $name {
-            pub life: String,
+            pub life: SpawnerAt,
         }
 
         impl EventDef for $name {
@@ -1578,62 +1582,121 @@ macro_rules! round_events {
         }
 
         impl RoundEvent for $name {
-            fn life(&self) -> &str {
-                &self.life
+            fn life(&self) -> SpawnerAt {
+                self.life
             }
         }
     )*};
 }
 
 round_events! {
-    /// One of the rounds of the area's life named `life` began.
+    /// One of the rounds of the area's life kept at `life` began.
     RoundStarted,
-    /// All that one of the rounds of the area's life named `life` brings has fallen.
+    /// All that one of the rounds of the area's life kept at `life` brings has fallen.
     RoundCleared,
-    /// The area's life named `life` has no round left to come.
-    RoundsOver,
+}
+
+plain_steps! {
+    WakeStep { life: String } => |step, _cx| WakeLife {
+        life: step.life.clone(),
+        next: Arrow::default(),
+    };
+}
+
+plain_words! {
+    ThereWord {} => |_word, cx| cx.told("at", "nobody fell last here");
+}
+
+/// What the area does as a round of a life begins, or as the last of it falls.
+#[skip_serializing_none]
+#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundSteps {
+    pub when_started: Option<Steps>,
+    pub when_cleared: Option<Steps>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoundTurn {
+    Started,
+    Cleared,
+}
+
+/// One of the two lists of a round, as a heading of the whole area.
+#[derive(Clone)]
+struct RoundHeading {
+    life: SpawnerAt,
+    /// Which of the life's rounds, from 1.
+    round: u32,
+    turn: RoundTurn,
+    steps: Steps,
+}
+
+impl RoundSteps {
+    pub fn is_empty(&self) -> bool {
+        self.when_started.is_none() && self.when_cleared.is_none()
+    }
+
+    /// The headings of the area that `round`, counted from 1, of its life kept at `life` comes
+    /// to.
+    pub fn headings(&self, life: SpawnerAt, round: u32) -> Vec<Trigger> {
+        [
+            (RoundTurn::Started, &self.when_started),
+            (RoundTurn::Cleared, &self.when_cleared),
+        ]
+        .into_iter()
+        .filter_map(|(turn, steps)| {
+            Some(Trigger::new(RoundHeading {
+                life,
+                round,
+                turn,
+                steps: steps.clone()?,
+            }))
+        })
+        .collect()
+    }
+}
+
+impl TriggerDef for RoundHeading {
+    fn steps(&self) -> &Steps {
+        &self.steps
+    }
+
+    fn event(&self, heading: &Heading) -> Result<ScriptEvent, NoHeading> {
+        let life = self.life;
+        match self.turn {
+            RoundTurn::Started => only(heading.owner, &[AREA_RUNNER], RoundStarted { life }),
+            RoundTurn::Cleared => only(heading.owner, &[AREA_RUNNER], RoundCleared { life }),
+        }
+    }
+
+    fn field(&self) -> Option<&'static str> {
+        Some(match self.turn {
+            RoundTurn::Started => "when_started",
+            RoundTurn::Cleared => "when_cleared",
+        })
+    }
+
+    fn before(&self, cx: &mut Lowering, steps: After) -> After {
+        let yes = cx.arrow(&steps);
+        cx.emit(Node::If {
+            test: Expr::Equal {
+                a: Box::new(Expr::Event {
+                    event: "round".to_owned(),
+                }),
+                b: Box::new(Expr::Int(i64::from(self.round))),
+            },
+            yes,
+            no: Arrow::default(),
+        })
+    }
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
+        .step::<WakeStep>("wake")
+        .word::<ThereWord>("there")
         .effect::<WakeLife>("wake_life")
         .event::<RoundStarted>("round_started")
-        .event::<RoundCleared>("round_cleared")
-        .event::<RoundsOver>("rounds_over");
-}
-
-/// Every life whose rounds an area's script hears must be one the area places.
-pub fn check_heard(loading: &mut Loading) {
-    let content = loading.content();
-    let scripts = content.built::<Scripts>();
-    check_heard_of::<RoundStarted>(loading, &content, scripts);
-    check_heard_of::<RoundCleared>(loading, &content, scripts);
-    check_heard_of::<RoundsOver>(loading, &content, scripts);
-}
-
-fn check_heard_of<E: RoundEvent>(loading: &mut Loading, content: &Content, scripts: &Scripts) {
-    for heard in scripts.hearing::<E>() {
-        let area: AreaId = heard.row.id();
-        // What failed the area is told already, and what it places is not known.
-        if area::loaded(content, area).is_none() {
-            continue;
-        }
-        let name = heard.event.life();
-        let placed = area::placed(content, area).iter().any(|placed| {
-            matches!(&placed.module, LaidModule::Spawner(spawner)
-                if spawner.name.as_deref() == Some(name))
-        });
-        if !placed {
-            let site = owner_site(content, heard.row);
-            loading.json_error(
-                &site.file,
-                &site.pointer,
-                ContentProblem::new(
-                    "life not here",
-                    format!("{} hears {name}", heard.label),
-                    "a life of that name in the area, that comes in rounds",
-                ),
-            );
-        }
-    }
+        .event::<RoundCleared>("round_cleared");
 }

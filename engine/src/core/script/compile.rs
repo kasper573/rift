@@ -9,18 +9,18 @@ use bevy_ecs::prelude::*;
 use super::dialogue::{DialogueNode, MAX_CHOICES, MAX_LINES, check_reveals_unique};
 use super::expr::{self, Expr};
 use super::lasting::{Hold, in_line, ways};
+use super::lower::{Lowered, LoweredRow, StateScope};
 use super::may_do::MayDo;
 use super::node::{
-    MAX_CALL_DEPTH, MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_TRIGGERS, MAX_WAIT, Node,
-    Target,
+    EndOf, MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_WAIT, Node, RunTopic, Target,
 };
 use super::run::{FlowCx, FlowKey};
 use super::value::{Value, ValueType};
 use super::vocabulary::Vocabulary;
 use super::{
     Arrow, DialogueCamera, EventKind, Fill, PlaceValue, Reach, ReachDef, Run, RunnerKind,
-    ScriptEffect, ScriptError, ScriptEvent, ScriptFault, ScriptId, ScriptModule, VarValue,
-    Variable, VariableType, saved_label,
+    ScriptEffect, ScriptError, ScriptEvent, ScriptFault, VarValue, Variable, VariableType,
+    saved_label,
 };
 use crate::core::audio::playback::{SfxDef, SfxId};
 use crate::core::content::id::nearest;
@@ -155,6 +155,14 @@ pub struct StepIndex(pub(super) usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProcedureId(u64);
 
+/// What the values an owner remembers are kept by: a script's are its own, and what a thing does
+/// shares them between its headings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StateKey {
+    Script(ProcedureId),
+    Scope(StateScope),
+}
+
 pub struct Procedure {
     pub id: ProcedureId,
     pub owner: RunnerKind,
@@ -163,14 +171,18 @@ pub struct Procedure {
     pub identity: String,
     pub camera: DialogueCamera,
     pub names: Vec<String>,
+    /// What saves call the lines that are not called after their nodes.
+    called: HashMap<StepIndex, String>,
     pub steps: Vec<Step>,
     pub entries: Vec<(StepIndex, ScriptEvent)>,
     /// What the owner holds for as long as its state lasts, in the order its script comes to it.
     rows: Vec<Hold>,
+    pub kept_by: StateKey,
     pub state: Vec<(String, ValueType)>,
     pub locals: Vec<(String, ValueType)>,
+    /// The most steps its flows take between two pauses.
+    busiest: usize,
     pub may_do: MayDo,
-    pub returns: Vec<ValueType>,
     pub needs_subject: bool,
 }
 
@@ -202,14 +214,16 @@ pub enum Step {
         values: Vec<(Slot, Eval)>,
         next: Option<StepIndex>,
     },
-    Run {
+    RunTopic {
         callee: Arc<Procedure>,
         entry: StepIndex,
-        into: Option<usize>,
+        hands: Vec<(usize, Eval)>,
+        /// The locals of the topic that become locals of whoever runs it as it ends.
+        keeps: Vec<(usize, usize)>,
         next: Option<StepIndex>,
     },
-    Return {
-        value: Option<Eval>,
+    End {
+        of: EndOf,
     },
     Dialogue {
         node: DialogueNode,
@@ -261,6 +275,11 @@ impl Procedure {
             .map(|(node, _)| *node)
     }
 
+    /// Whether the owner holds anything for as long as its state lasts.
+    pub fn holds_rows(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     /// Puts on whoever `cx` is about what the owner holds for as long as its state lasts.
     pub fn hold_rows(&self, world: &mut World, cx: &FlowCx) {
         for hold in &self.rows {
@@ -294,28 +313,13 @@ impl Procedure {
     pub fn name(&self, at: StepIndex) -> &str {
         &self.names[at.0]
     }
-}
 
-#[derive(Clone, Copy)]
-pub struct Call<'c> {
-    pub script: ScriptId,
-    pub values: &'c BTreeMap<String, VarValue>,
-}
-
-impl<'c> Call<'c> {
-    pub fn of(module: &'c ScriptModule) -> Call<'c> {
-        Call {
-            script: module.script,
-            values: &module.values,
-        }
+    /// What saves call the line at `at`.
+    pub fn saved_name(&self, at: StepIndex) -> &str {
+        self.called
+            .get(&at)
+            .map_or_else(|| self.name(at), String::as_str)
     }
-}
-
-pub struct Binding<'c> {
-    pub owner: RunnerKind,
-    pub row: Option<OwnerRow>,
-    pub label: String,
-    pub call: Call<'c>,
 }
 
 #[derive(Clone)]
@@ -333,116 +337,6 @@ pub enum Bound<'c> {
     Actor(&'c Expr),
     GlobalPlayer(&'c str),
     GlobalActor(&'c Expr),
-}
-
-/// Why one of a row's script modules, the one at `module` among them, did not compile.
-#[derive(Debug)]
-pub struct ModuleError {
-    pub module: usize,
-    pub error: ScriptError,
-}
-
-pub fn compile_owner<'c>(
-    content: &'c Content,
-    owner: RunnerKind,
-    label: &str,
-    modules: &[&'c ScriptModule],
-) -> Result<Vec<Arc<Procedure>>, Vec<ModuleError>> {
-    compile_modules(content, owner, None, label, modules)
-}
-
-/// The scripts of one row, which may then read which row they belong to.
-pub fn compile_row<'c>(
-    content: &'c Content,
-    row: OwnerRow,
-    label: &str,
-    modules: &[&'c ScriptModule],
-) -> Result<Vec<Arc<Procedure>>, Vec<ModuleError>> {
-    compile_modules(content, row.kind, Some(row), label, modules)
-}
-
-fn compile_modules<'c>(
-    content: &'c Content,
-    owner: RunnerKind,
-    row: Option<OwnerRow>,
-    label: &str,
-    modules: &[&'c ScriptModule],
-) -> Result<Vec<Arc<Procedure>>, Vec<ModuleError>> {
-    let mut procedures = Vec::new();
-    let mut errors = Vec::new();
-    let mut answered: HashMap<(EventKind, String), Vec<String>> = HashMap::new();
-    let mut triggers = 0;
-    for (index, module) in modules.iter().enumerate() {
-        let procedure = match compile_binding(
-            content,
-            &Binding {
-                owner,
-                row,
-                label: label.to_owned(),
-                call: Call::of(module),
-            },
-        ) {
-            Ok(procedure) => procedure,
-            Err(error) => {
-                errors.push(ModuleError {
-                    module: index,
-                    error,
-                });
-                continue;
-            }
-        };
-        for (node, event) in &procedure.entries {
-            let twice = answered
-                .entry((event.kind(), event.narrowing()))
-                .or_default();
-            if let Some(first) = twice.first() {
-                errors.push(ModuleError {
-                    module: index,
-                    error: ScriptError {
-                        rule: "answered twice",
-                        owner: label.to_owned(),
-                        node: Some(procedure.name(*node).to_owned()),
-                        expected: format!(
-                            "one answer to {:?} per owner; {first} answers it too",
-                            event.kind()
-                        ),
-                        script: None,
-                    },
-                });
-            }
-            twice.push(procedure.name(*node).to_owned());
-        }
-        let before = triggers;
-        triggers += procedure.entries.len();
-        if before <= MAX_TRIGGERS && triggers > MAX_TRIGGERS {
-            errors.push(ModuleError {
-                module: index,
-                error: ScriptError {
-                    rule: "too many triggers",
-                    owner: label.to_owned(),
-                    node: None,
-                    expected: format!(
-                        "at most {MAX_TRIGGERS} events answered by one owner; this script brings \
-                         it to {triggers}"
-                    ),
-                    script: None,
-                },
-            });
-        }
-        procedures.push(procedure);
-    }
-    if errors.is_empty() {
-        Ok(procedures)
-    } else {
-        Err(errors)
-    }
-}
-
-fn compile_binding<'c>(
-    content: &'c Content,
-    binding: &Binding<'c>,
-) -> Result<Arc<Procedure>, ScriptError> {
-    compile_source(content, binding, &[])
 }
 
 fn slots(declared: &BTreeMap<String, ValueType>) -> Vec<(&str, ValueType)> {
@@ -501,62 +395,8 @@ fn resolve_value<'c>(
     })
 }
 
-fn compile_source<'c>(
-    content: &'c Content,
-    binding: &Binding<'c>,
-    stack: &[ScriptId],
-) -> Result<Arc<Procedure>, ScriptError> {
-    let Call { script, values } = binding.call;
-    let at_call = |rule: &'static str, expected: String| ScriptError {
-        rule,
-        owner: binding.label.clone(),
-        node: None,
-        expected,
-        script: None,
-    };
-    let def = script.get(content);
-    if !stack.is_empty() {
-        if def.runs_on != RunnerKind::ANY && def.runs_on != binding.owner {
-            return Err(at_call(
-                "run by another kind",
-                format!(
-                    "{} is {}'s, run by {}",
-                    script.path(content),
-                    def.runs_on.name(),
-                    binding.owner.name()
-                ),
-            ));
-        }
-    } else if def.runs_on != binding.owner {
-        return Err(at_call(
-            "run by another kind",
-            format!("{} is {}'s", script.path(content), def.runs_on.name()),
-        ));
-    }
-    compile_written(
-        content,
-        binding.owner,
-        binding.row,
-        &binding.label,
-        Written {
-            source: Source {
-                state: slots(&def.state),
-                locals: slots(&def.locals),
-                nodes: &def.nodes,
-                label: script.path(content).to_owned(),
-                identity: script.identity(content).to_owned(),
-                camera: def.camera,
-            },
-            file: Some(script.path(content).to_owned()),
-            values: Some(values),
-            declared: Some(&def.variables),
-        },
-        stack,
-    )
-}
-
-/// Compiles `nodes` the engine wrote itself for `row`, as it compiles a script file's: what a
-/// row says through the scripting it would otherwise need a file for.
+/// Compiles `nodes` the engine wrote itself for `row`: what a row says through scripting
+/// without stating steps.
 pub fn compile_nodes<'c>(
     content: &'c Content,
     row: OwnerRow,
@@ -577,21 +417,76 @@ pub fn compile_nodes<'c>(
                 identity: saved_label(content, label),
                 camera: DialogueCamera::default(),
             },
-            file: None,
             values: None,
             declared: None,
+            behaviour: None,
         },
-        &[],
     )
 }
 
-/// Nodes to compile, with the file they were written in and the variables it declares and is
-/// called with, when they come from one.
+/// Compiles one heading, or the rows, of what `row` does. `told` is what it is told as it starts,
+/// as a command is what was typed after it.
+pub fn compile_lowered<'c>(
+    content: &'c Content,
+    row: OwnerRow,
+    label: &str,
+    lowered: &'c Lowered,
+    told: &'c BTreeMap<String, VarValue>,
+) -> Result<Arc<Procedure>, ScriptError> {
+    compile_behaviour(content, row, label, lowered, told, None)
+}
+
+fn compile_behaviour<'c>(
+    content: &'c Content,
+    row: OwnerRow,
+    label: &str,
+    lowered: &'c Lowered,
+    told: &'c BTreeMap<String, VarValue>,
+    run_on: Option<EventFields>,
+) -> Result<Arc<Procedure>, ScriptError> {
+    compile_written(
+        content,
+        row.kind,
+        Some(row),
+        label,
+        Written {
+            source: Source {
+                state: slots(&lowered.state),
+                locals: slots(&lowered.locals),
+                nodes: &lowered.nodes,
+                label: lowered.label.clone(),
+                identity: lowered.identity.clone(),
+                camera: lowered.camera,
+            },
+            values: Some(&lowered.values),
+            declared: Some(&lowered.inputs),
+            behaviour: Some(OfBehaviour {
+                lowered,
+                told,
+                run_on,
+            }),
+        },
+    )
+}
+
+/// The values an event hands the flow it starts, by name.
+type EventFields = &'static [(&'static str, ValueType)];
+
+/// Nodes to compile, with the values they are told and what they declare of them.
 struct Written<'c> {
     source: Source<'c>,
-    file: Option<String>,
     values: Option<&'c BTreeMap<String, VarValue>>,
     declared: Option<&'c BTreeMap<String, Variable>>,
+    behaviour: Option<OfBehaviour<'c>>,
+}
+
+/// What nodes lowered from steps have beside those of a script.
+#[derive(Clone, Copy)]
+struct OfBehaviour<'c> {
+    lowered: &'c Lowered,
+    told: &'c BTreeMap<String, VarValue>,
+    /// The values of the event the flow answers, where the nodes are a topic it runs.
+    run_on: Option<EventFields>,
 }
 
 fn compile_written<'c>(
@@ -600,27 +495,20 @@ fn compile_written<'c>(
     row: Option<OwnerRow>,
     label: &str,
     written: Written<'c>,
-    stack: &[ScriptId],
 ) -> Result<Arc<Procedure>, ScriptError> {
     let Written {
         source,
-        file,
         values,
         declared,
+        behaviour,
     } = written;
+    let is_topic = behaviour.is_some_and(|behaviour| behaviour.run_on.is_some());
+    let rows_held: &'c [LoweredRow] = behaviour.map_or(&[], |behaviour| &behaviour.lowered.rows);
     let fail = |rule: &'static str, node: Option<&str>, expected: String| ScriptError {
         rule,
         owner: label.to_owned(),
         node: node.map(str::to_owned),
         expected,
-        script: file.clone(),
-    };
-    let at_call = |rule: &'static str, expected: String| ScriptError {
-        rule,
-        owner: label.to_owned(),
-        node: None,
-        expected,
-        script: None,
     };
     if source.nodes.len() > MAX_NODES {
         return Err(fail(
@@ -642,17 +530,6 @@ fn compile_written<'c>(
             ));
         }
     }
-    if !source.state.is_empty() && !owner.keeps_state() {
-        return Err(fail(
-            "state kept nowhere",
-            None,
-            format!(
-                "{} scripts keep no state; found {}",
-                owner.name(),
-                source.state[0].0
-            ),
-        ));
-    }
     let mut variables: HashMap<&'c str, (VariableType, Option<Bound<'c>>)> = HashMap::new();
     if let Some(declared) = declared {
         for (name, variable) in declared {
@@ -666,10 +543,15 @@ fn compile_written<'c>(
             variables.insert(name.as_str(), (variable.ty, default));
         }
     }
-    for (name, value) in values.into_iter().flatten() {
+    let told = behaviour
+        .iter()
+        .flat_map(|behaviour| behaviour.told)
+        .filter(|(name, _)| declared.is_some_and(|declared| declared.contains_key(*name)));
+    for (name, value) in values.into_iter().flatten().chain(told) {
         let Some(variable) = declared.and_then(|declared| declared.get(name)) else {
-            return Err(at_call(
+            return Err(fail(
                 "unknown variable",
+                None,
                 format!(
                     "{name} is not a variable of {}{}",
                     source.label,
@@ -683,7 +565,7 @@ fn compile_written<'c>(
             ));
         };
         let bound = resolve_value(content, name, variable, value)
-            .map_err(|fault| at_call(fault.rule, fault.expected))?;
+            .map_err(|fault| fail(fault.rule, None, fault.expected))?;
         variables.get_mut(name.as_str()).expect("declared above").1 = Some(bound);
     }
     let names: Vec<&'c str> = source.nodes.keys().map(String::as_str).collect();
@@ -727,7 +609,6 @@ fn compile_written<'c>(
         locals: source.locals.clone(),
         node: None,
         used_vars: HashSet::new(),
-        stack: stack.to_vec(),
         subject_read: false,
         flow_read: None,
         holds: None,
@@ -741,17 +622,16 @@ fn compile_written<'c>(
     let event_fields = event_fields_by_node(source.nodes);
     let mut may_do = MayDo::default();
     let mut needs_subject = vec![false; names.len()];
-    let mut returns = Vec::new();
     let settled = settled_live(source.nodes, &cx.variables);
     let from_the_start: Vec<&str> = source
         .nodes
         .iter()
-        .filter(|(_, node)| {
-            cx.stack.is_empty() && matches!(node, Node::On { event, .. } if event.begins())
-        })
+        .filter(|(_, node)| !is_topic && matches!(node, Node::On { event, .. } if event.begins()))
         .flat_map(|(name, _)| in_line(source.nodes, name, |var| is_given(&cx.variables, var)))
         .collect();
     let mut rows: Vec<(usize, Hold)> = Vec::new();
+    // Whether a failure nothing answers ends a flow, at the step after those of the nodes.
+    let mut stops = false;
     for (index, (name, node)) in source.nodes.iter().enumerate() {
         let name: &'c str = name.as_str();
         if !settled[index] {
@@ -765,13 +645,15 @@ fn compile_written<'c>(
             continue;
         }
         cx.node = Some(name);
-        cx.event_fields = event_fields.get(name).copied().unwrap_or(&[]);
+        cx.event_fields = behaviour
+            .and_then(|behaviour| behaviour.run_on)
+            .or_else(|| event_fields.get(name).copied())
+            .unwrap_or(&[]);
         let node_fail = |rule: &'static str, expected: String| fail(rule, Some(name), expected);
         let step = match node {
             Node::On { event, next } => {
-                let function =
-                    event.is::<Run>() && (owner == RunnerKind::ANY || !cx.stack.is_empty());
-                if !event.owners().contains(&owner) && !function {
+                let runs_topic = event.is::<Run>() && is_topic;
+                if !event.owners().contains(&owner) && !runs_topic {
                     return Err(node_fail(
                         "event not raised here",
                         format!(
@@ -783,12 +665,6 @@ fn compile_written<'c>(
                 }
                 if let Err(fault) = event.check() {
                     return Err(node_fail(fault.rule, fault.expected));
-                }
-                if cx.stack.is_empty() && event.is::<Run>() && owner != RunnerKind::ANY {
-                    return Err(node_fail(
-                        "event not raised here",
-                        "run starts only a script another runs".to_owned(),
-                    ));
                 }
                 entries.push((StepIndex(index), event.clone()));
                 may_do.answers.push(event.kind());
@@ -895,97 +771,61 @@ fn compile_written<'c>(
                     next: arrow(next, name)?,
                 }
             }
-            Node::Run {
-                script,
-                values,
-                into,
+            Node::RunTopic(RunTopic {
+                callee,
+                hands,
+                keeps,
                 next,
-            } => {
-                if cx.stack.contains(script) {
-                    return Err(node_fail(
-                        "runs itself",
-                        format!("{} reaches itself", script.path(content)),
-                    ));
-                }
-                if cx.stack.len() + 1 > MAX_CALL_DEPTH {
-                    return Err(node_fail(
-                        "runs itself",
-                        format!("calls nest past {MAX_CALL_DEPTH}"),
-                    ));
-                }
-                let mut deeper = cx.stack.clone();
-                deeper.push(*script);
-                let callee = compile_source(
-                    content,
-                    &Binding {
-                        owner,
-                        row,
-                        label: format!("{} › script/{}", source.label, script.path(content)),
-                        call: Call {
-                            script: *script,
-                            values,
-                        },
-                    },
-                    &deeper,
-                )?;
-                let entry = callee.run_entry().ok_or_else(|| {
-                    node_fail(
-                        "event not raised here",
-                        format!("{} has no run node", script.path(content)),
-                    )
+            }) => {
+                let owner_row = cx.row.ok_or_else(|| {
+                    node_fail("not for this owner", "a topic is run by a thing".to_owned())
                 })?;
-                let into = match into {
-                    Some(local) => {
-                        let (slot, ty) = cx.local(local).ok_or_else(|| {
-                            node_fail("unknown variable", format!("local {local}"))
-                        })?;
-                        for returned in callee.returns.iter().copied() {
-                            if !ty.accepts(returned) {
-                                return Err(node_fail(
-                                    "wrong type",
-                                    format!(
-                                        "{local} is {} but script/{} returns {}",
-                                        ty.name(),
-                                        script.path(content),
-                                        returned.name()
-                                    ),
-                                ));
-                            }
-                        }
-                        Some(slot)
+                let mut handed = Vec::new();
+                for (local, value) in hands {
+                    let Some((slot, (_, ty))) = callee
+                        .locals
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (name, _))| *name == local)
+                    else {
+                        continue;
+                    };
+                    let (value, uses) = cx
+                        .expr_tracking(value, *ty)
+                        .map_err(|fault| node_fail(fault.rule, fault.expected))?;
+                    needs_subject[index] |= uses;
+                    handed.push((slot, value));
+                }
+                let mut kept = Vec::new();
+                for name in keeps {
+                    let from = callee.locals.keys().position(|local| local == name);
+                    if let (Some(from), Some((to, _))) = (from, cx.local(name)) {
+                        kept.push((from, to));
                     }
-                    None => None,
-                };
-                may_do.absorb(&callee.may_do);
-                may_do.calls.push(script.path(content).to_owned());
-                needs_subject[index] |= callee.needs_subject;
-                Step::Run {
+                }
+                let compiled = compile_behaviour(
+                    content,
+                    owner_row,
+                    label,
                     callee,
+                    &callee.values,
+                    Some(cx.event_fields),
+                )?;
+                let entry = compiled.run_entry().ok_or_else(|| {
+                    node_fail("event not raised here", "a topic is run".to_owned())
+                })?;
+                may_do.absorb(&compiled.may_do);
+                may_do.calls.push(callee.label.clone());
+                needs_subject[index] |= compiled.needs_subject;
+                Step::RunTopic {
+                    callee: compiled,
                     entry,
-                    into,
+                    hands: handed,
+                    keeps: kept,
                     next: arrow(next, name)?,
                 }
             }
-            Node::Return { value } => {
-                if cx.stack.is_empty() {
-                    return Err(node_fail(
-                        "event not raised here",
-                        "return belongs in a script another runs".to_owned(),
-                    ));
-                }
-                let value = match value {
-                    Some(value) => {
-                        let (eval, ty, uses) = cx
-                            .typed_tracking(value)
-                            .map_err(|fault| node_fail(fault.rule, fault.expected))?;
-                        needs_subject[index] |= uses;
-                        returns.push(ty);
-                        Some(eval)
-                    }
-                    None => None,
-                };
-                Step::Return { value }
-            }
+            Node::End { of } => Step::End { of: *of },
             Node::Dialogue(dialogue) => {
                 if dialogue.lines.is_empty() || dialogue.lines.len() > MAX_LINES {
                     return Err(node_fail("out of range", format!("1 to {MAX_LINES} lines")));
@@ -1087,6 +927,10 @@ fn compile_written<'c>(
                     .outputs()
                     .into_iter()
                     .map(|(output, to)| match to.to() {
+                        None if behaviour.is_some() && effect.fails().contains(&output) => {
+                            stops = true;
+                            Ok((output, Some(StepIndex(names.len()))))
+                        }
                         None => Ok((output, None)),
                         Some(to) => index_of(to).map(|to| (output, Some(to))).ok_or_else(|| {
                             node_fail(
@@ -1125,6 +969,53 @@ fn compile_written<'c>(
         };
         steps.push(step);
     }
+    let mut names = names;
+    let mut pauses: Vec<bool> = source.nodes.values().map(Node::pauses).collect();
+    if stops {
+        steps.push(Step::End { of: EndOf::Flow });
+        names.push(STOPPED);
+        pauses.push(false);
+        needs_subject.push(false);
+    }
+    let lasts_from = Vocabulary::get().spec(owner).lasts_from;
+    for (place, held) in rows_held.iter().enumerate() {
+        let row_fail = |rule, expected| fail(rule, Some(&held.name), expected);
+        cx.node = Some(&held.name);
+        cx.identity.clone_from(&held.identity);
+        cx.event_fields = &[];
+        cx.flow_read = None;
+        cx.holds = None;
+        let owners = held.effect.owners();
+        if !owners.is_empty() && !owners.contains(&owner) {
+            return Err(row_fail(
+                "not for this owner",
+                format!("not for {} owners", owner.name()),
+            ));
+        }
+        let _ = held
+            .effect
+            .compile(&mut cx)
+            .map_err(|fault| row_fail(fault.rule, fault.expected))?;
+        if let Some(read) = cx.flow_read {
+            return Err(row_fail(
+                "held before the flow",
+                format!("a row is worked out before any step runs: it cannot read {read}"),
+            ));
+        }
+        let Some(hold) = cx.holds.take() else {
+            return Err(row_fail(
+                "nothing lasts",
+                format!("{} is over as soon as it is done", held.effect.name()),
+            ));
+        };
+        rows.push((place, hold));
+        for reach in held.effect.reach(&cx) {
+            if let Some(from) = lasts_from {
+                may_do.sure.push((from(), reach.clone()));
+            }
+            cx.reached.push((Some(&held.name), reach));
+        }
+    }
     cx.node = None;
     may_do
         .reaches
@@ -1134,7 +1025,7 @@ fn compile_written<'c>(
             return Err(fail(fault.rule, *node, fault.expected));
         }
     }
-    if entries.is_empty() {
+    if entries.is_empty() && rows_held.is_empty() {
         return Err(fail("unreachable node", None, "no on node".to_owned()));
     }
     for name in cx.variables.keys() {
@@ -1146,7 +1037,9 @@ fn compile_written<'c>(
             ));
         }
     }
-    may_do.sure = sure_reaches(&steps, &entries, &names, &cx.reached);
+    may_do
+        .sure
+        .extend(sure_reaches(&steps, &entries, &names, &cx.reached));
     let successors: Vec<Vec<StepIndex>> = steps.iter().map(step_successors).collect();
     let mut reachable = vec![false; names.len()];
     let mut subject_free = vec![false; names.len()];
@@ -1179,27 +1072,42 @@ fn compile_written<'c>(
             ));
         }
     }
-    let pauses: Vec<bool> = source.nodes.values().map(Node::pauses).collect();
-    bound_steps(&steps, &pauses, &names, &successors, &entries, &fail)?;
+    let busiest = bound_steps(&steps, &pauses, &names, &successors, &entries, &fail)?;
     rows.sort_by_key(|(place, _)| *place);
     let any_needs_subject = needs_subject.iter().any(|needs| *needs);
+    let id = ProcedureId(NEXT_PROCEDURE.fetch_add(1, Ordering::Relaxed));
+    let called = behaviour.map(|behaviour| &behaviour.lowered.called);
     Ok(Arc::new(Procedure {
-        id: ProcedureId(NEXT_PROCEDURE.fetch_add(1, Ordering::Relaxed)),
+        id,
         owner,
         label: source.label,
         identity: source.identity,
         camera: source.camera,
+        called: called
+            .into_iter()
+            .flatten()
+            .filter_map(|(node, called)| {
+                let at = names.iter().position(|name| name == node)?;
+                Some((StepIndex(at), called.clone()))
+            })
+            .collect(),
         names: names.iter().map(|name| (*name).to_owned()).collect(),
+        kept_by: behaviour.map_or(StateKey::Script(id), |behaviour| {
+            StateKey::Scope(behaviour.lowered.scope)
+        }),
+        busiest,
         steps,
         entries,
         rows: rows.into_iter().map(|(_, hold)| hold).collect(),
         state: owned_slots(&source.state),
         locals: owned_slots(&source.locals),
         may_do,
-        returns,
         needs_subject: any_needs_subject,
     }))
 }
+
+/// What the step is called that a flow ends at when a failure is not answered: no node's name.
+const STOPPED: &str = "";
 
 static NEXT_PROCEDURE: AtomicU64 = AtomicU64::new(1);
 
@@ -1357,8 +1265,8 @@ fn step_successors(step: &Step) -> Vec<StepIndex> {
         Step::If { yes, no, .. } => vec![*yes, *no],
         Step::Random { outputs, .. } => outputs.clone(),
         Step::Repeat { each, then, .. } => vec![*each, *then],
-        Step::Run { next, .. } => vec![*next],
-        Step::Return { .. } => vec![],
+        Step::RunTopic { next, .. } => vec![*next],
+        Step::End { .. } => vec![],
         Step::Settled { exits } => exits.clone(),
         Step::Dialogue {
             choices,
@@ -1383,7 +1291,7 @@ fn bound_steps(
     successors: &[Vec<StepIndex>],
     entries: &[(StepIndex, ScriptEvent)],
     fail: &impl Fn(&'static str, Option<&str>, String) -> ScriptError,
-) -> Result<(), ScriptError> {
+) -> Result<usize, ScriptError> {
     let mut walk = Walk {
         steps,
         pauses,
@@ -1393,6 +1301,7 @@ fn bound_steps(
         memo: HashMap::new(),
         fail,
     };
+    let mut busiest = 0;
     let mut sources: Vec<StepIndex> = entries.iter().map(|(entry, _)| *entry).collect();
     sources.extend((0..steps.len()).filter(|node| pauses[*node]).map(StepIndex));
     for source in sources {
@@ -1402,10 +1311,10 @@ fn bound_steps(
             vec![source]
         };
         for start in starts {
-            walk.longest(start)?;
+            busiest = busiest.max(walk.longest(start)?);
         }
     }
-    Ok(())
+    Ok(busiest)
 }
 
 struct Walk<'a, F> {
@@ -1458,6 +1367,13 @@ impl<F: Fn(&'static str, Option<&str>, String) -> ScriptError> Walk<'_, F> {
                 };
                 (*at_most as usize) * (1 + body) + 1 + after
             }
+            Step::RunTopic { callee, next, .. } => {
+                let after = match next {
+                    Some(next) => self.longest(*next)?,
+                    None => 0,
+                };
+                1 + callee.busiest + after
+            }
             _ => {
                 let mut most = 0;
                 for next in &self.successors[node.0] {
@@ -1489,7 +1405,6 @@ pub struct Compiler<'c> {
     locals: Vec<(&'c str, ValueType)>,
     node: Option<&'c str>,
     used_vars: HashSet<&'c str>,
-    stack: Vec<ScriptId>,
     subject_read: bool,
     /// What the values compiled read that only a flow's steps put there.
     flow_read: Option<&'static str>,
@@ -1516,7 +1431,6 @@ impl<'c> Compiler<'c> {
             locals: Vec::new(),
             node: None,
             used_vars: HashSet::new(),
-            stack: Vec::new(),
             subject_read: false,
             flow_read: None,
             holds: None,
@@ -1760,12 +1674,6 @@ impl<'c> Compiler<'c> {
         self.subject_read = false;
         let eval = self.expr(expr, want)?;
         Ok((eval, self.subject_read))
-    }
-
-    fn typed_tracking(&mut self, expr: &'c Expr) -> Result<(Eval, ValueType, bool), ScriptFault> {
-        self.subject_read = false;
-        let (eval, ty) = self.typed(expr)?;
-        Ok((eval, ty, self.subject_read))
     }
 
     fn event_field(&self, name: &str) -> Option<(usize, ValueType)> {

@@ -1,14 +1,16 @@
 pub mod absence;
 pub mod body;
+pub mod steps;
 pub mod summon;
 
-pub use absence::{Absence, AbsenceNotice, AbsenceSign, AbsenceSpan, AbsenceSpanAt};
+pub use absence::{AbsenceSign, AbsenceSpan, AbsenceSpanAt};
 pub use summon::{Despawn, SetAttitude, ShownFor, SpawnNear, SpawnNpcs, Summoned, dismiss, summon};
 
 use crate::core::script::EventDef;
+use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
-use crate::core::script::module_scripts;
+use crate::core::script::steps::behaving;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::Started;
 use crate::systems::area::object::Who;
@@ -25,17 +27,19 @@ use bevy_replication::Replicated;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
 use ui::words;
 
 use crate::core::babble::Voice;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck, SchemaMark,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
+    serial,
 };
 use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    EventKind, Instances, Owner, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts,
+    BehavingRow, Behaviour, EventKind, Facts, Formula, Instances, Owner, OwnerRow, RunnerKind,
+    Scripts,
 };
 use crate::core::tick::Planner;
 use crate::core::time;
@@ -48,12 +52,13 @@ use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident};
 use crate::systems::combat::{self, Attitude, Dead, Died};
 use crate::systems::identity::{GlobalId, Names};
 use crate::systems::interact::Interactive;
-use crate::systems::item::{ItemId, Wear};
+use crate::systems::item::{DropRow, ItemId, Wear};
 use crate::systems::movement::{self, Position, Spot};
 use crate::systems::reach;
 use crate::systems::reward::Reward;
 use crate::systems::roster::{Among, Listed, TickRoster};
-use crate::systems::skill::{self, Rank, SkillId};
+use crate::systems::skill::steps::{PreferredSkill, PreferredSkills};
+use crate::systems::skill::{self, Casts, Rank, SkillId};
 use crate::systems::stat::Stats;
 use crate::systems::status::{AspectSource, traits};
 use crate::systems::visibility::{self, Presence};
@@ -67,7 +72,8 @@ pub fn register(app: &mut App) {
     app.replicate_once::<Npc>();
 }
 
-/// The ranks an npc holds its skills at lie within those skills' ranks.
+/// The ranks an npc holds its skills at lie within those skills' ranks, a passive one takes no
+/// condition, what it holds its hands can show, and its absences leave signs that can be read.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>().clone();
@@ -87,17 +93,42 @@ pub fn check_all(loading: &mut Loading) {
             check.error("/size", "out of range", size.0, "a size above 0");
         }
         check_held(&content, loading, id, def, &mut check);
-        for (index, module) in def.modules.iter().enumerate() {
-            if let NpcModule::Absence(absence) = module {
-                absence.check(
-                    &format!("/modules/{index}"),
-                    content.try_built::<GameSettings>(),
-                    Interactive::of(&content, scripts.of(OwnerRow::of_row(id))).is_some(),
-                    &mut check,
+        absence::check(
+            &def.away,
+            content.try_built::<GameSettings>(),
+            Interactive::of(&content, scripts.of(OwnerRow::of_row(id))).is_some(),
+            &mut check,
+        );
+        let casts: Vec<SkillId> = scripts
+            .may_do(OwnerRow::of_row(id))
+            .reaching::<Casts>()
+            .map(|casts| casts.0)
+            .collect();
+        let fights_with = def.basic_attack(&content);
+        let mut unused = Vec::new();
+        for (index, listed) in def.skills.iter().enumerate() {
+            let passive = listed.skill.is_passive(&content);
+            if passive && listed.when.is_some() {
+                check.error(
+                    format!("/skills/{index}/when"),
+                    "condition on a passive skill",
+                    listed.skill.name(&content),
+                    "none: a passive skill is always on",
                 );
+            }
+            if !passive && Some(listed.skill) != fights_with && !casts.contains(&listed.skill) {
+                unused.push(listed.skill.name(&content));
             }
         }
         loading.row_errors(id, check);
+        if !unused.is_empty() {
+            let problem = ContentProblem::new(
+                "skills nothing uses",
+                unused.join(", "),
+                "a step that uses its skills, or one for each of them",
+            );
+            loading.row_warning(id, "/skills", problem);
+        }
     }
 }
 
@@ -264,57 +295,73 @@ struct Approached {
     aloft: bool,
 }
 
+behaving! {
+/// A creature or a person: its strength, its look, what it does and what it drops.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NpcDef {
-    /// The npc's name, as players see it.
+    /// What players read over it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// What the npc looks like.
+    /// Its body and what it wears.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: LookDef,
-    /// How many times its body's own size the npc stands.
+    /// How many times its body's own size it stands: 1 is as the model was made.
     #[schemars(transform = SchemaMark::Blank.with("the look's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<BodySize>,
-    /// The npc's base stats.
+    /// Its numbers. Health and mana are what it starts with, full when left out.
+    #[schemars(title = "Strength")]
     pub stats: Stats,
-    /// The skill it attacks with.
-    #[schemars(transform = SchemaMark::Blank.with("never attacks"))]
-    #[schemars(transform = SchemaMark::Usage.with("the skill a click on a target uses"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub basic_attack: Option<SkillId>,
-    /// Skills it knows, for its scripts to cast.
-    #[schemars(transform = SchemaMark::Usage.with("known at these ranks, for the scripts that will cast them"))]
+    /// The basic attack is repeated. Of the others, it uses the first one it can.
+    ///
+    /// The first that is marked as a basic attack is the one it fights with.
+    #[schemars(transform = SchemaMark::Usage.with("known at these ranks, in the order it prefers them"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub skills: Vec<NpcSkill>,
-    /// What its hands show, each placed in turn as equipping places it: looks alone, granting no
-    /// skill, stat or drop.
+    /// Shown in its hands, each placed in turn as equipping places it. Looks alone: no skill,
+    /// stat or drop comes of it.
+    #[schemars(title = "In its hands")]
     #[schemars(transform = SchemaMark::Usage.with("shown in its hands"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<ItemId>,
-    /// How the npc sounds as it speaks.
+    /// When its name is shown, and what with it.
+    #[schemars(transform = SchemaMark::Blank.with("no plate"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameplate: Option<Nameplate>,
+    /// Whether it takes ladders, ropes and vines. It walks up steps either way.
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub climbs: bool,
+    /// How it sounds as it speaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub voice: Option<Voice>,
-    /// What else the npc has or does.
+    /// For whoever is credited with its fall.
+    #[schemars(title = "Experience")]
+    #[schemars(extend("default" = 0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero")]
+    pub xp: u32,
+    /// What it leaves when it falls.
+    #[schemars(title = "Loot")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<NpcModule>,
-    /// How far from home it wanders, when a wander of its script names no leash of its own.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    pub drops: Vec<DropRow>,
+    /// The times of day it is gone.
+    #[schemars(title = "Away at times")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<AbsenceSpan>,
+    /// How far from home it goes, where a wander of its own names no distance.
     pub leash: Meters,
-    /// Whether it takes the climbs that are climbed rather than walked: a ladder, a rope, a
-    /// vine. It walks up a flight of steps either way.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub climbs: bool,
-    /// How it stands toward the characters as it comes to life, until a script sets it otherwise.
-    pub attitude: Attitude,
+}
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[skip_serializing_none]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NpcSkill {
     /// The skill.
@@ -323,6 +370,10 @@ pub struct NpcSkill {
     #[schemars(extend("default" = 1))]
     #[serde(default = "Rank::first", skip_serializing_if = "Rank::is_first")]
     pub rank: Rank,
+    /// When it may use the skill, where it uses whichever of its skills it can: the creature is
+    /// *me*, and whoever it acts on *them*.
+    #[schemars(transform = SchemaMark::Blank.with("whenever it can"))]
+    pub when: Option<Formula>,
 }
 
 impl ContentFile for NpcDef {
@@ -336,6 +387,7 @@ impl ContentFile for NpcDef {
         if let Some(voice) = &self.voice {
             voice.check("/voice", check);
         }
+        check.at_least("/leash", self.leash.0, 0.0, "metres");
         let mut seen = std::collections::BTreeSet::new();
         for (index, known) in self.skills.iter().enumerate() {
             if !seen.insert(known.skill) {
@@ -364,50 +416,33 @@ impl NamedContent for NpcDef {
     }
 }
 
-impl ModuleSet for NpcDef {
-    type Module = NpcModule;
-
-    fn modules(&self) -> &[NpcModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<NpcModule> {
-        &mut self.modules
-    }
-
-    fn rule(module: &NpcModule) -> ModuleRule {
-        match module {
-            NpcModule::Script(_) => ModuleRule::AnyNumber,
-            _ => ModuleRule::AtMostOne,
-        }
-    }
-}
-
-impl ScriptedRow for NpcDef {
+impl BehavingRow for NpcDef {
     const OWNER: RunnerKind = NPC_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        module_scripts(&self.modules, |module| match module {
-            NpcModule::Script(script) => Some(script),
-            _ => None,
-        })
+    fn behaviour(&self) -> Behaviour {
+        NpcDef::behaviour(self)
+    }
+
+    fn facts(&self, content: &Content, _: NpcId) -> Facts {
+        let fights_with = self.basic_attack(content);
+        let preferred = self
+            .skills
+            .iter()
+            .filter(|listed| Some(listed.skill) != fights_with)
+            .map(|listed| PreferredSkill {
+                skill: listed.skill,
+                when: listed.when.clone(),
+            });
+        Facts::default().with(PreferredSkills(preferred.collect()))
     }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum NpcModule {
-    /// When its nameplate shows, and what is on it.
-    Nameplate(Nameplate),
-    Loot(Reward),
-    Script(ScriptModule),
-    Absence(Absence),
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Nameplate {
     pub shown: NameplateShown,
-    /// What of the plate the npc leaves out, beside its name, which a plate always shows.
+    /// What of the plate it leaves out, beside its name, which a plate always shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub hides: Vec<PlatePart>,
@@ -423,12 +458,12 @@ pub enum PlatePart {
     Mana,
 }
 
-/// When an npc's nameplate shows.
+/// When a creature's nameplate shows.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NameplateShown {
     Always,
-    /// Only while the pointer is on the npc, or while the player's character is engaged with it.
+    /// Only while the pointer is on it, or while the player's character is engaged with it.
     SingledOut,
 }
 
@@ -449,10 +484,7 @@ impl NpcDef {
 
     /// The nameplate the npc wears, if it wears one.
     pub fn plate(&self) -> Option<&Nameplate> {
-        self.modules.iter().find_map(|module| match module {
-            NpcModule::Nameplate(plate) => Some(plate),
-            _ => None,
-        })
+        self.nameplate.as_ref()
     }
 
     /// The voice the npc speaks with, where it has one.
@@ -460,11 +492,19 @@ impl NpcDef {
         self.voice.as_ref()
     }
 
-    pub fn loot(&self) -> Option<&Reward> {
-        self.modules.iter().find_map(|module| match module {
-            NpcModule::Loot(loot) => Some(loot),
-            _ => None,
+    /// What it leaves whoever is credited with its fall, where it leaves anything.
+    pub fn loot(&self) -> Option<Reward> {
+        (self.xp > 0 || !self.drops.is_empty()).then(|| Reward {
+            xp: self.xp,
+            items: self.drops.clone(),
         })
+    }
+
+    /// The skill it fights with when it uses no other: the first it lists that is marked as a
+    /// basic attack.
+    pub fn basic_attack(&self, content: &Content) -> Option<SkillId> {
+        let marked = |listed: &&NpcSkill| listed.skill.get(content).basic_attack;
+        self.skills.iter().find(marked).map(|listed| listed.skill)
     }
 }
 
@@ -528,7 +568,7 @@ pub fn spawn(
         actor_bundle(&content, row, at, area),
         Npc { def },
         pack,
-        row.attitude,
+        Attitude::Friendly,
         body::Body::default(),
         actor::Name {
             name: row.name.to_owned(),
@@ -860,8 +900,14 @@ impl EventDef for Defeated {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary
-        .runner(NPC_RUNNER, RunnerSpec::named_row::<NpcDef>())
+        .runner(
+            NPC_RUNNER,
+            RunnerSpec::named_row::<NpcDef>()
+                .acting_as(Me::Owner)
+                .lasting_from::<Started>(),
+        )
         .binder(absence::bind)
         .event::<DiedHere>("died")
         .event::<CameNear>("came_near")

@@ -11,8 +11,8 @@ use crate::core::audio::playback::SfxId;
 use crate::core::content::{Content, ImageRef, RowCheck, SchemaMark, serial};
 use crate::core::math::Rgba;
 use crate::core::script::{
-    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, NEXT, Node, Reach, ReachDef,
-    ScriptFault, ScriptId, Value, ValueType, WordsDef,
+    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, LoweredOwners, Lowering, NEXT, Node,
+    Reach, ReachDef, ScriptFault, Value, ValueType, WordsDef,
 };
 use crate::core::text::TextFx;
 use crate::core::units::Seconds;
@@ -81,15 +81,47 @@ pub enum NoticeLook {
     },
 }
 
-/// The notice the step `step` of `script` sends.
-pub fn sent_by<'c>(content: &'c Content, script: ScriptId, step: &str) -> Option<&'c Notice> {
-    match script.get(content).nodes.get(step)? {
+/// The notice the step written at `step` of the file `file` sends.
+pub fn sent_at<'c>(content: &'c Content, file: &str, step: &str) -> Option<&'c Notice> {
+    let nodes = content.built::<LoweredOwners>().nodes();
+    let mut written = nodes.iter().filter(|node| {
+        node.site
+            .is_some_and(|site| site.file == file && site.pointer == step)
+    });
+    written.find_map(|lowered| match lowered.node {
         Node::Effect(effect) => effect.downcast_ref::<Notify>().map(|notify| &notify.notice),
         _ => None,
-    }
+    })
 }
 
 impl Notice {
+    /// The notice as a step sends it: each value its words name is one kept there, or an input.
+    pub fn lowered(&self, cx: &mut Lowering) -> Notice {
+        let look = match &self.look {
+            NoticeLook::Narration { heading, sound } => NoticeLook::Narration {
+                heading: heading.lowered(cx),
+                sound: *sound,
+            },
+            NoticeLook::Intro {
+                heading,
+                sound,
+                tint,
+                picture,
+            } => NoticeLook::Intro {
+                heading: heading.lowered(cx),
+                sound: *sound,
+                tint: *tint,
+                picture: picture.clone(),
+            },
+            NoticeLook::Speech { by } => NoticeLook::Speech { by: *by },
+        };
+        Notice {
+            text: self.text.lowered(cx),
+            look,
+            lasts: self.lasts,
+        }
+    }
+
     /// What a player is told, each value of the notice as `values` has it and said by `owner` where
     /// the notice names nobody: nothing where neither is there to say it.
     pub fn notification(
@@ -195,7 +227,7 @@ fn check_speaker(cx: &Compiler, by: Option<NpcId>) -> Result<(), ScriptFault> {
     if by.is_none() && cx.owner() != NPC_RUNNER {
         return Err(ScriptFault::new(
             "nobody to say it",
-            "an npc who says it: the script belongs to no npc",
+            "an npc who says it: this is no npc's to do",
         ));
     }
     let owner = || cx.owner_row().map(|row| row.id::<NpcDef>());

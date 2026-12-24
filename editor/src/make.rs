@@ -1,36 +1,30 @@
-use engine::systems::skill::SKILL_RUNNER;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 
-use engine::core::content::files::{name_of, with_fields};
-use engine::core::content::{ContentFile, FolderReader, InOrder, default_file, fields_file};
+use engine::core::content::files::with_fields;
+use engine::core::content::{ContentFile, InOrder, default_file, fields_file};
 use engine::core::math::Rgba;
-use engine::core::script::Arrow;
-use engine::core::script::ListedScriptModule;
-use engine::core::script::Node;
-use engine::core::script::RunnerKind;
-use engine::core::script::ScriptEvent;
-use engine::core::script::ScriptId;
-use engine::core::script::ScriptModule;
+use engine::core::script::{Behaviour, Steps, Trigger, TriggerDef};
 use engine::core::units::Meters;
 use engine::core::vfx::{ParamValue, ShaderParam, Stage, VfxShaderDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::prop::{LetsThrough, PropDef};
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::build::{BuildingDef, SpacedWindows, StepsOf};
-use engine::systems::item::Used;
+use engine::systems::command::TerminalCommandDef;
+use engine::systems::command::steps::WhenSent;
+use engine::systems::item::steps::WhenUsed;
 use engine::systems::skill::SkillDef;
 use engine::{field, field_name};
 use serde_json::{Map, Value};
 
 use crate::project::{ContentEdit, FileBytes, Project, json_bytes};
-use crate::row_form::DoingList;
-use crate::{rows, schema};
+use crate::schema;
 
 /// Writes a new content file of `table` at `path` into `edit`, called `name`: its name alone, all
 /// else left to what the type's default file states and to its maker. A scene starts empty, a
-/// shader from the source the renderer asks for, and a building with windows and stairs. Beside a
-/// skill stands the script answering used that an active one runs.
+/// shader from the source the renderer asks for, a building with windows and stairs, a skill
+/// answering its use, which an active one does, and a command answering being sent, which every
+/// one does.
 pub fn content_file(
     edit: &mut ContentEdit,
     project: &Project,
@@ -48,12 +42,22 @@ pub fn content_file(
         .reader()
         .new_thing(table, path, name)
         .ok_or_else(|| format!("no {table} files in this game's registry"))?;
-    if table == SkillDef::TABLE {
-        return used_script(edit, project, path, &named);
-    }
     let file = fields_file(path);
     // A sound without a clip is its file of fields alone, whatever little that states.
     let bytes = match table {
+        SkillDef::TABLE => {
+            let used = WhenUsed {
+                news: None,
+                r#do: Steps::default(),
+            };
+            return answering(edit, project, path, &named, used);
+        }
+        TerminalCommandDef::TABLE => {
+            let sent = WhenSent {
+                r#do: Steps::default(),
+            };
+            return answering(edit, project, path, &named, sent);
+        }
         VfxShaderDef::TABLE => {
             let fields = json_bytes(&project.reader().to_json(&soft_disc())?);
             with_fields(&file, SOFT_DISC, &fields)
@@ -156,44 +160,25 @@ pub(crate) fn is_window(project: &Project, path: &str) -> bool {
     opening.is_some_and(|opening| opening.passes == LetsThrough::Sight)
 }
 
-/// Writes into `edit` the skill at `path`, its fields `named`, run by a new script answering used.
-fn used_script(
+/// Writes into `edit` the thing at `path`, its fields `named`, with the heading `answers` for the
+/// steps it takes then.
+fn answering(
     edit: &mut ContentEdit,
     project: &Project,
-    skill: &str,
+    path: &str,
     named: &[u8],
+    answers: impl TriggerDef,
 ) -> Result<(), String> {
-    let (reader, script) = answering_used(edit, project, skill, SKILL_RUNNER)?;
-    let module = ListedScriptModule::Script(ScriptModule {
-        script,
-        values: BTreeMap::new(),
-    });
-    let fields = serde_json::from_slice(named).map_err(|error| error.to_string())?;
-    let module = reader.to_json(&module)?;
-    let fields = DoingList::Scripts.with(&reader, SkillDef::TABLE, &fields, &[module])?;
-    edit.write_json(fields_file(skill), &fields);
-    Ok(())
-}
-
-/// Writes into `edit` a script answering used, run by owners of `runs_on`, beside `owner` and named
-/// after it. Gives what reads the files with it, and its id there.
-fn answering_used(
-    edit: &mut ContentEdit,
-    project: &Project,
-    owner: &str,
-    runs_on: RunnerKind,
-) -> Result<(FolderReader, ScriptId), String> {
-    let used = Node::On {
-        event: ScriptEvent::new(Used {}),
-        next: Arrow::default(),
+    let does = Behaviour {
+        does: vec![Trigger::new(answers)],
+        ..Behaviour::default()
     };
-    let (_, reader, script) = rows::new_script(
-        edit,
-        project,
-        owner,
-        &format!("{}_used", name_of(owner)),
-        runs_on,
-        BTreeMap::from([("used".to_owned(), used)]),
-    )?;
-    Ok((reader, script))
+    let mut fields: Map<String, Value> =
+        serde_json::from_slice(named).map_err(|error| error.to_string())?;
+    let Value::Object(does) = project.reader().to_json(&does)? else {
+        return Err("a behaviour writes as fields".to_owned());
+    };
+    fields.extend(does);
+    edit.write_json(fields_file(path), &Value::Object(fields));
+    Ok(())
 }

@@ -23,6 +23,7 @@ use crate::core::text::LineText;
 use crate::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::Place;
+use crate::systems::area::object::{self, NamesPlace};
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::command;
 use crate::systems::equipment;
@@ -30,8 +31,6 @@ use crate::systems::messages;
 use crate::systems::movement::{self, Position};
 use crate::systems::player::PlayedBy;
 use crate::systems::visibility::Presence;
-
-const USED: &str = "used";
 
 /// Takes items, all or nothing, and pays what it gives: what has no room in the bag is sent as a
 /// message.
@@ -52,29 +51,32 @@ pub struct Items {
     pub refused: Arrow,
 }
 
-/// A stack of items a script names outright, or leaves to its variables to name.
+/// A stack of items: its item named outright or left to a variable, and as many of it as its
+/// count works out when the stack changes hands.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemStackFill {
     pub item: Fill<ItemId>,
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "one", skip_serializing_if = "is_one")]
-    pub count: Fill<u32>,
+    pub count: Expr,
 }
 
-fn one() -> Fill<u32> {
-    Fill::Const(1)
+fn one() -> Expr {
+    Expr::Int(1)
 }
 
-fn is_one(count: &Fill<u32>) -> bool {
-    matches!(count, Fill::Const(1))
+fn is_one(count: &Expr) -> bool {
+    matches!(count, Expr::Int(1))
 }
 
 impl ItemStackFill {
     /// The stack, when the script names both its item and its count outright.
     pub fn named(&self) -> Option<ItemStack> {
         match (&self.item, &self.count) {
-            (Fill::Const(item), Fill::Const(count)) => Some(ItemStack::new(*item, *count)),
+            (Fill::Const(item), Expr::Int(count)) => {
+                Some(ItemStack::new(*item, u32::try_from(*count).ok()?))
+            }
             _ => None,
         }
     }
@@ -83,14 +85,18 @@ impl ItemStackFill {
         cx.peek(&self.item, item_bound)
     }
 
-    fn filled(&self, cx: &mut Compiler) -> Result<ItemStack, ScriptFault> {
+    fn counted<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<(ItemId, Eval), ScriptFault> {
         let item = cx.fill(&self.item, VariableType::Row, item_bound)?;
-        let count = cx.fill(&self.count, VariableType::Integer, |bound| match bound {
-            Bound::Integer(count) => u32::try_from(*count).ok(),
-            _ => None,
-        })?;
-        Ok(ItemStack::new(item, count))
+        Ok((item, effects::number(cx, &self.count)?))
     }
+}
+
+/// The stacks `counted` come to now, without those that come to nothing.
+fn stacks(world: &World, cx: &FlowCx, counted: &[(ItemId, Eval)]) -> Vec<ItemStack> {
+    let stack =
+        |(item, count): &(ItemId, Eval)| ItemStack::new(*item, effects::counted(world, cx, count));
+    let some = |stack: &ItemStack| stack.count > 0;
+    counted.iter().map(stack).filter(some).collect()
 }
 
 fn item_bound(bound: &Bound) -> Option<ItemId> {
@@ -153,21 +159,6 @@ impl EffectDef for ShowItem {
             )
         }))
     }
-}
-
-/// Uses an item as the player would.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
-pub struct UseItem {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub who: Option<Expr>,
-    pub item: ItemId,
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub used: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub refused: Arrow,
 }
 
 /// Puts an item on, swapping with the slot.
@@ -247,29 +238,26 @@ pub struct ClearGroundItems {
     pub next: Arrow,
 }
 
-/// Moves items from one bag to another.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
-pub struct MoveItems {
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub from: Expr,
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub to: Expr,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<ItemStack>,
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub refused: Arrow,
-}
-
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Spot {
     Place(Place),
+    /// The place called so in the area the world runs.
+    Named {
+        place: String,
+    },
     #[schemars(extend("default" = {"type": "subject"}))]
     Actor(Expr),
+}
+
+impl Spot {
+    /// What naming a place by its name lets whoever does it reach.
+    fn names(at: &Option<Spot>) -> Option<Reach> {
+        match at {
+            Some(Spot::Named { place }) => Some(Reach::new(NamesPlace(place.clone()))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(JsonSchema, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,23 +272,27 @@ impl EffectDef for Items {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let take = self
             .take
             .iter()
-            .map(|stack| stack.filled(cx))
+            .map(|stack| stack.counted(cx))
             .collect::<Result<Vec<_>, _>>()?;
         let give = self
             .give
             .iter()
-            .map(|stack| stack.filled(cx))
+            .map(|stack| stack.counted(cx))
             .collect::<Result<Vec<_>, _>>()?;
         let refused = self.refused.clone();
         let reason = DeliveryReason::Given(cx.owner_row());
         Ok(Box::new(move |world, flow, cx| {
             let aimed = effects::aimed_character_anywhere(world, cx, &who);
-            let (take, give, reason) = (take.clone(), give.clone(), reason.clone());
+            let (take, give) = (stacks(world, cx, &take), stacks(world, cx, &give));
+            let reason = reason.clone();
             let nobody = messages::of(world.resource::<Content>())
                 .item
                 .nobody_to_trade()
@@ -335,44 +327,14 @@ impl EffectDef for Items {
     }
 }
 
-impl EffectDef for UseItem {
-    fn needs_subject(&self) -> bool {
-        self.who.is_none()
-    }
-    crate::outputs!(USED => used, REFUSED => refused);
-    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let who = effects::aim_anywhere(cx, &self.who)?;
-        let (item, refused) = (self.item, self.refused.clone());
-        Ok(Box::new(move |world, flow, cx| {
-            let aimed = effects::aimed_character_anywhere(world, cx, &who);
-            let nobody = messages::of(world.resource::<Content>())
-                .item
-                .nobody_to_use()
-                .to_owned();
-            effects::reach(
-                world,
-                flow,
-                cx,
-                aimed,
-                Reaching {
-                    done: USED,
-                    refused: Some(&refused),
-                    nobody: Some(&nobody),
-                },
-                move |world, actor| super::use_held(world, actor, item),
-            )
-        }))
-    }
-    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Takes(self.item))]
-    }
-}
-
 impl EffectDef for Equip {
     fn needs_subject(&self) -> bool {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (item, refused) = (self.item, self.refused.clone());
@@ -403,6 +365,9 @@ impl EffectDef for Unequip {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (item, refused) = (self.item, self.refused.clone());
@@ -433,6 +398,9 @@ impl EffectDef for DropItems {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let count = cx.expr(&self.count, ValueType::Integer)?;
@@ -497,6 +465,7 @@ impl EffectDef for SpawnGroundItems {
         self.items
             .iter()
             .map(|stack| Reach::new(Drops(stack.item)))
+            .chain(Spot::names(&self.at))
             .collect()
     }
 }
@@ -534,40 +503,8 @@ impl EffectDef for ClearGroundItems {
             EffectStep::Done
         }))
     }
-}
-
-impl EffectDef for MoveItems {
-    fn needs_subject(&self) -> bool {
-        false
-    }
-    crate::outputs!(DONE => done, REFUSED => refused);
-    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let from = cx.expr(&self.from, ValueType::Actor)?;
-        let to = cx.expr(&self.to, ValueType::Actor)?;
-        let (items, refused) = (self.items.clone(), self.refused.clone());
-        Ok(Box::new(move |world, _, cx| {
-            let (Some(from), Some(to)) = (
-                effects::aimed_character(world, cx, &from),
-                effects::aimed_character(world, cx, &to),
-            ) else {
-                let nobody = LineText::from(
-                    messages::of(world.resource::<Content>())
-                        .item
-                        .nobody_to_trade_between(),
-                );
-                return effects::refuse(world, cx, &refused, nobody);
-            };
-            match move_between(world, from, to, &items) {
-                Ok(()) => EffectStep::Done,
-                Err(reason) => effects::refuse(world, cx, &refused, reason),
-            }
-        }))
-    }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        self.items
-            .iter()
-            .flat_map(|stack| [Reach::new(Takes(stack.item)), Reach::new(Gives(stack.item))])
-            .collect()
+        Spot::names(&self.at).into_iter().collect()
     }
 }
 
@@ -586,44 +523,11 @@ pub fn exchange(
         .map_err(|refusal| refusal.line(&content))
 }
 
-pub fn move_between(
-    world: &mut World,
-    from: Entity,
-    to: Entity,
-    items: &[ItemStack],
-) -> Result<(), LineText> {
-    let content = world.resource::<Content>().clone();
-    if from == to {
-        return Err(LineText::from(
-            messages::of(&content).item.nothing_to_move(),
-        ));
-    }
-    ItemStack::refuse_bound(items, &content)?;
-    let mut giving = bag_of(world, from, &content)?;
-    let mut taking = bag_of(world, to, &content)?;
-    giving
-        .exchange(&content, items, &[])
-        .map_err(|refusal| refusal.line(&content))?;
-    taking
-        .exchange(&content, &[], items)
-        .map_err(|refusal| refusal.line(&content))?;
-    world.entity_mut(from).insert(giving);
-    world.entity_mut(to).insert(taking);
-    Ok(())
-}
-
 /// Takes `stacks` out of `actor`'s bag to hand them to someone else, unless one of them can't
 /// change hands.
 pub fn give_away(world: &mut World, actor: Entity, stacks: &[ItemStack]) -> Result<(), LineText> {
     ItemStack::refuse_bound(stacks, world.resource::<Content>())?;
     exchange(world, actor, stacks, &[])
-}
-
-fn bag_of(world: &World, owner: Entity, content: &Content) -> Result<Inventory, LineText> {
-    world
-        .get::<Inventory>(owner)
-        .cloned()
-        .ok_or_else(|| LineText::from(messages::of(content).item.no_bag()))
 }
 
 type SpotEval = Box<dyn Fn(&World, &FlowCx) -> Option<(AreaId, StoreyPos)> + Send + Sync>;
@@ -633,6 +537,10 @@ fn spot<'c>(cx: &mut Compiler<'c>, at: Option<&'c Spot>) -> Result<SpotEval, Scr
         Some(Spot::Place(place)) => {
             let place = *place;
             Box::new(move |_, _| Some((place.area, StoreyPos::new(place.at, place.storey))))
+        }
+        Some(Spot::Named { place }) => {
+            let place = place.clone();
+            Box::new(move |world, cx| object::stands(world, &place, cx.owner))
         }
         Some(Spot::Actor(actor)) => {
             let actor: Eval = cx.expr(actor, ValueType::Actor)?;
@@ -685,12 +593,10 @@ impl ReachDef for PaysItems {}
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .effect::<Items>("items")
-        .effect::<UseItem>("use_item")
         .effect::<Equip>("equip")
         .effect::<Unequip>("unequip")
         .effect::<DropItems>("drop_items")
         .effect::<SpawnGroundItems>("spawn_ground_items")
         .effect::<ClearGroundItems>("clear_ground_items")
-        .effect::<MoveItems>("move_items")
         .effect::<ShowItem>("show_item");
 }

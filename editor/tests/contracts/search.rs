@@ -7,7 +7,7 @@ use editor::tabs::{EditorPage, page_in_front};
 use engine::core::content::{RULES_FILE, SETTINGS_FILE, default_file, fields_file};
 use engine::systems::area::scene::scene_file;
 use engine::systems::npc::NpcDef;
-use serde_json::{Value, json};
+use serde_json::json;
 use testkit::{Game, path, png};
 use ui::egui::{Key, Modifiers};
 
@@ -17,7 +17,6 @@ const MESSAGES: &str = "game.messages.json";
 
 /// A village with a baker who speaks and burns who wakes him, the oven's fire, and what he sells.
 fn village() -> Game {
-    let line = |text: Value| json!({ "by": { "type": "narrator" }, "text": text });
     support::game()
         .item("venom_vial", json!({ "name": "Venom Vial" }))
         .item("flask", json!({ "name": "Antivenom" }))
@@ -34,23 +33,23 @@ fn village() -> Game {
             }),
         )
         .asset("icons/oven.png", png(32, 32))
-        .script(
-            "wakes",
-            "npc",
-            json!({
-                "met": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "says" },
-                "says": {
-                    "type": "dialogue",
-                    "lines": [line(json!("The loaves are <danger>scorched</danger> again."))],
-                    "choices": [{ "label": "Blow on them.", "to": "burn" }],
-                },
-                "burn": { "type": "damage", "by": 1.0, "of": path("damage_types", "oven") },
-            }),
-        )
+        .routine("wakes", json!({}))
         .npc(
             "baker",
             10.0,
-            json!([{ "type": "script", "script": path("script", "wakes") }]),
+            json!({
+                "routines": [{ "routine": path("routine", "wakes") }],
+                "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+                    { "say": {
+                        "text": "The loaves are <danger>scorched</danger> again.",
+                        "by": "narrator",
+                    } },
+                    { "choose": [{
+                        "label": "Blow on them.",
+                        "do": [{ "damage": { "type": path("damage_types", "oven"), "amount": 1 } }],
+                    }] },
+                ] } }],
+            }),
         )
         .edit("npc", "baker", |npc| {
             npc["name"] = json!("Old Tom");
@@ -62,7 +61,10 @@ fn village() -> Game {
                 oven["at"] = json!({ "x": x, "y": 2.0 });
                 oven
             };
-            scene.as_array_mut().expect("a scene").extend([at(2.0), at(5.0)]);
+            scene
+                .as_array_mut()
+                .expect("a scene")
+                .extend([at(2.0), at(5.0)]);
         })
         .prop("oven", json!([]))
         .edit_messages(|messages| {
@@ -188,19 +190,19 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
 fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open(&scratch);
-    let script = path("script", "wakes");
+    let baker = path("npc", "baker");
     for (typed, said, file, pointer) in [
         (
             "scorched",
             "The loaves are scorched again.",
-            &script,
-            "/nodes/says/lines/0/text",
+            &baker,
+            "/does/0/when_talked_to/do/0/say/text",
         ),
         (
             "blow",
             "Blow on them.",
-            &script,
-            "/nodes/says/choices/0/label",
+            &baker,
+            "/does/0/when_talked_to/do/1/choose/0/label",
         ),
         (
             "nevermind",
@@ -222,10 +224,9 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
     let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
     assert_eq!(
         (names(&spoken), spoken[0].detail.as_str()),
-        (vec!["Old Tom"], "Creature · When interacted")
+        (vec!["Old Tom"], "Creature · When talked to")
     );
 
-    let baker = path("npc", "baker");
     editor.change::<NpcDef>(ContentEdit::new("Rename"), &baker, |npc| {
         npc.name = "Young Ann".to_owned();
         Ok(())
@@ -262,15 +263,22 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
         (
             "Old Tom",
             Some("Damage: Embers"),
-            "Creature · When interacted"
+            "Creature · When talked to"
         )
+    );
+    let baker = path("npc", "baker");
+    assert_eq!(
+        place(burn),
+        PagePlace {
+            file: fields_file(&baker),
+            pointer: "/does/0/when_talked_to/do/1/choose/0/do/0".to_owned()
+        }
     );
     search::follow(&mut editor, burn.clone(), false);
     assert_eq!(
         page_in_front(&editor),
-        Some(EditorPage::for_row("script", &path("script", "wakes")))
+        Some(EditorPage::for_row("npc", &baker))
     );
-    assert_eq!(editor.selection.parts, ["node:burn"]);
 
     let stands = of_sort(&mut editor, AnswerSort::Rows, "oven thing");
     let scene = scene_file(&support::area());
@@ -286,7 +294,6 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     );
     assert_eq!(editor.selection.parts, [place(stands).pointer]);
 
-    let baker = path("npc", "baker");
     let runs = of_sort(&mut editor, AnswerSort::Rows, "wakes");
     let [runs] = &runs[..] else {
         panic!("{:?}", names(&runs));
@@ -295,14 +302,14 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
         place(runs),
         PagePlace {
             file: fields_file(&baker),
-            pointer: "/modules/0".to_owned()
+            pointer: "/routines/0".to_owned()
         }
     );
     search::follow(&mut editor, runs.clone(), false);
     let mut window = Window::new(1600.0);
     window.frame(&mut editor, Vec::new());
     let (_, rect) = editor.form.landing.marked().expect("a place");
-    assert!(rect.is_some(), "the module is marked");
+    assert!(rect.is_some(), "the routine it runs is marked");
 }
 
 #[test]

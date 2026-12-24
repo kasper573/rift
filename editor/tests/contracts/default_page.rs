@@ -15,8 +15,8 @@ const CREATURE_DEFAULT: &str = "starter/default.npc.json";
 /// A wolf that says its own leash, and a deer that says none.
 fn herd() -> Game {
     support::game()
-        .npc("wolf", 10.0, json!([]))
-        .npc("deer", 10.0, json!([]))
+        .npc("wolf", 10.0, json!({}))
+        .npc("deer", 10.0, json!({}))
         .edit("npc", "deer", |deer| {
             deer.as_object_mut().expect("fields").remove("leash");
         })
@@ -185,7 +185,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
     assert_eq!(deer.skills.len(), 2, "what states no skills takes these");
 
     page.click_on(&mut editor, "Add");
-    answer(&mut page, &mut editor, "held");
+    answer(&mut page, &mut editor, "in its hands");
     assert!(
         page.picker.is_some(),
         "a list of things themselves asks too"
@@ -200,7 +200,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
 fn a_default_has_a_cross_only_on_what_was_added_and_the_cross_says_whom_it_reaches() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = herd().edit_default("npc", |default| {
-        default["stats"]["damage"] = json!(6.0);
+        default["stats"]["damage"] = json!(4.0);
         default["stats"]["armor"] = json!(2.0);
     });
     let mut editor = support::open(game, &scratch);
@@ -224,5 +224,5 @@ fn a_default_has_a_cross_only_on_what_was_added_and_the_cross_says_whom_it_reach
     page.mark(&mut editor, "/stats/armor");
     let stats = page.file(&mut editor)["stats"].clone();
     assert_eq!(stats.get("armor"), None);
-    assert_eq!(stats["damage"], 6.0);
+    assert_eq!(stats["damage"], 4.0);
 }

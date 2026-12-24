@@ -46,7 +46,7 @@ fn a_driver_finds_the_games_things_through_the_probe() {
         .prop("crate", json!([]))
         .hero("yard", 8.0, 1.0)
         .sword()
-        .npc("keeper", 40.0, json!([]))
+        .npc("keeper", 40.0, json!({}))
         .liquid(
             "yard",
             &LiquidSurface::from_fn(

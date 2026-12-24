@@ -29,7 +29,7 @@ use crate::core::content::{
 use crate::core::geometry::Capsule;
 use crate::core::math::Rgb;
 use crate::core::render::world::layers::Gait;
-use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow};
+use crate::core::script::{BehavingRow, Behaviour, RunnerKind};
 use crate::core::units::{Hertz, Meters, MetersPerSec, Millis, Radians, Seconds};
 use crate::core::vfx::VfxPlay;
 use crate::systems::area::prop::MAX_EFFECTS;
@@ -1122,15 +1122,14 @@ impl Bundle for BodyDef {
     }
 }
 
-impl ScriptedRow for BodyDef {
+impl BehavingRow for BodyDef {
     const OWNER: RunnerKind = MOUNT_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        let scripts = self.ridden.iter().flat_map(|ridden| &ridden.scripts);
-        scripts
-            .enumerate()
-            .map(|(index, script)| (format!("/ridden/scripts/{index}"), script))
-            .collect()
+    fn behaviour(&self) -> Behaviour {
+        self.ridden
+            .as_ref()
+            .map(Ridden::behaviour)
+            .unwrap_or_default()
     }
 }
 

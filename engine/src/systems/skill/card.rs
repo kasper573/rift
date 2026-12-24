@@ -471,8 +471,9 @@ fn use_lines(
     let me = session::me(world);
     let all = messages::of(content);
     let words = &all.skill;
-    let mut lines: Vec<(LineText, bool)> = def
-        .requires
+    let requires = def.requires.as_ref();
+    let requires = requires.map(|requires| condition::lowered(content, requires));
+    let mut lines: Vec<(LineText, bool)> = requires
         .iter()
         .flat_map(condition::parts)
         .map(|part| {

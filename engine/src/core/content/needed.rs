@@ -362,11 +362,21 @@ impl<'s> LineTypes<'s> {
                     .peekable();
                 let named = fixed.peek().is_some()
                     && fixed.all(|(name, only)| held.get(name) == Some(only));
-                if named {
+                if named || keyed_by(seen.schema, held) {
                     return Some(seen.schema);
                 }
                 self.variant(seen.schema, held)
             })
+    }
+}
+
+/// Whether `schema` is the row that goes by its one key, the only one `held` has: a row of
+/// several kinds that says which it is by the key it holds everything under.
+fn keyed_by(schema: &Schema, held: &Map<String, Value>) -> bool {
+    let required = schema.get("required").and_then(Value::as_array);
+    match required.map(Vec::as_slice) {
+        Some([Value::String(only)]) => held.len() == 1 && held.contains_key(only),
+        _ => false,
     }
 }
 

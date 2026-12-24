@@ -239,13 +239,9 @@ impl Game {
         self
     }
 
-    /// A script file of `nodes`, run by a `runs_on`, that a script module names by its path.
-    pub fn script(self, name: &str, runs_on: &str, nodes: Value) -> Game {
-        self.row(
-            "script",
-            name,
-            json!({ "runs_on": runs_on, "nodes": nodes }),
-        )
+    /// A routine of `fields`: behaviour several things share, which each names by its path.
+    pub fn routine(self, name: &str, fields: Value) -> Game {
+        self.row("routine", name, fields)
     }
 
     /// A media file at `path` in the folder, which content names by that path.
@@ -338,20 +334,10 @@ impl Game {
                 "points": [1],
                 "power": 1.0,
                 "basic_attack": true,
-                "scripts": [{ "script": path("script", "strike") }],
-            }),
-        )
-        .script(
-            "strike",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "swing" },
-                "swing": { "type": "animate", "action": "attack", "wait": "apex", "next": "hit" },
-                "hit": {
-                    "type": "damage",
-                    "who": { "type": "skill_targets" },
-                    "by": { "type": "stat", "stat": "damage" },
-                },
+                "does": [{ "when_used": { "do": [
+                    { "animate": { "move": "attack" } },
+                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+                ] } }],
             }),
         )
         .asset("icons/strike.png", png(1, 1))
@@ -681,21 +667,19 @@ impl Game {
         })
     }
 
-    /// A character of `health`, drawn with a model of its own of the same name, that does only what
-    /// its `modules` make it do.
-    pub fn npc(self, name: &str, health: f32, modules: Value) -> Game {
-        self.body(name, 1.5).row(
-            "npc",
-            name,
-            json!({
-                "name": name,
-                "look": { "body": path("body", name) },
-                "stats": stats(health),
-                "modules": modules,
-                "leash": 8.0,
-                "attitude": "friendly",
-            }),
-        )
+    /// A creature of `health`, drawn with a body of its own of the same name, that is and does
+    /// only what `fields` say beside that.
+    pub fn npc(self, name: &str, health: f32, fields: Value) -> Game {
+        let mut row = json!({
+            "name": name,
+            "look": { "body": path("body", name) },
+            "stats": stats(health),
+            "leash": 8.0,
+        });
+        for (field, value) in fields.as_object().expect("a creature's fields") {
+            row[field] = value.clone();
+        }
+        self.body(name, 1.5).row("npc", name, row)
     }
 
     /// A sound of a moment's silence.

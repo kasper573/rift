@@ -11,7 +11,7 @@ use ui::egui::Ui;
 
 use crate::forms::{
     self, FormChange, FormCx, LaidFields, NumberedAct, NumberedRow, NumberedTable, Numbers,
-    PageTerms,
+    PageTerms, Standing,
 };
 use crate::project::Project;
 use crate::schema;
@@ -103,14 +103,15 @@ fn only_with_area(_: &Project, skill: &mut Value) {
 
 /// Whether nothing the skill at `key` does answers its use, so it holds by being known.
 fn is_passive(project: &Project, key: &str, skill: &Value) -> bool {
-    let runs = skill.pointer(field!(SkillDef, scripts));
-    let runs = runs.and_then(Value::as_array);
+    let does = field_names!(SkillDef, while_active, does, routines)
+        .iter()
+        .filter_map(|list| skill.get(*list).and_then(Value::as_array))
+        .any(|held| !held.is_empty());
     let content = project.content.as_ref();
-    runs.is_some_and(|scripts| !scripts.is_empty())
-        && content.is_some_and(|content| {
-            let skill = content.by_path::<SkillDef>(key);
-            skill.is_some_and(|skill| skill.is_passive(content))
-        })
+    does && content.is_some_and(|content| {
+        let skill = content.by_path::<SkillDef>(key);
+        skill.is_some_and(|skill| skill.is_passive(content))
+    })
 }
 
 /// The table of ranks: what each costs, and every number that may differ by them.
@@ -126,6 +127,21 @@ fn ranks(ui: &mut Ui, cx: &mut FormCx, skill: &mut Map<String, Value>) -> FormCh
     let mut held = Held::of(cx, skill, passive);
     forms::headed(ui, cx, "Ranks");
     let mut rows: Vec<NumberedRow> = held.iter().map(|held| held.row(cx, skill)).collect();
+    let laid = Value::Object(skill.clone());
+    for (at, results) in crate::does::damage_at_ranks(cx, &laid, steps) {
+        rows.push(NumberedRow {
+            label: "Damage".to_owned(),
+            about: Some("Worked out from the damage step: it can't be typed here.".to_owned()),
+            of: Value::Null,
+            at,
+            held: Numbers::of(Some(&Value::from(results))),
+            apart: true,
+            may_go: false,
+            stands: Standing::Set { off: false },
+            beside: None,
+            worked_out: true,
+        });
+    }
     let table = NumberedTable {
         step: "rank",
         steps,
@@ -249,6 +265,7 @@ impl Held {
             may_go: self.may_go,
             stands: forms::stands_at(cx, field, pointed(skill, &self.at), &self.at),
             beside: None,
+            worked_out: false,
         }
     }
 

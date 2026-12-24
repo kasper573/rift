@@ -1,0 +1,1165 @@
+//! What a thing does, on its page: the rows that last while its state does, the headings with
+//! their steps, the topics a talk jumps to and the routines it shares with others. Every list is
+//! an outline read from top to bottom, each row a sentence.
+
+pub mod field;
+pub mod formula;
+mod going_on;
+mod kinds;
+mod menu;
+mod outline;
+pub mod quest_talk;
+mod ranks;
+pub mod row;
+pub(crate) mod run;
+pub mod talk;
+
+use std::collections::BTreeMap;
+
+use engine::core::content::serial::TypeTag;
+use engine::core::content::{ContentFile, locate};
+use engine::core::script::{
+    Behaviour, Facts, Heading, NoHeading, RoutineDef, RunnerKind, Them, Trigger, Vocabulary,
+};
+use engine::field;
+use engine::systems::actor::BodyDef;
+use engine::systems::area::prop::PropDef;
+use engine::systems::area::{AREA_RUNNER, AreaModuleKind, OBJECT_RUNNER};
+use engine::systems::command::TerminalCommandDef;
+use engine::systems::item::ItemDef;
+use engine::systems::mount::MOUNT_RUNNER;
+use engine::systems::npc::NpcDef;
+use engine::systems::quest::QuestDef;
+use engine::systems::skill::SkillDef;
+use engine::systems::status::StatusEffectDef;
+use serde_json::{Map, Value};
+use ui::egui::{self, Id, Ui};
+use ui::glyph::Mark;
+use ui::{controls, face, list_row, sheet};
+
+pub(crate) use self::kinds::{heading_at, new_way_to_fight, taken_at, terms_of};
+pub(crate) use self::menu::{StepMade, new_thing_in_step};
+pub(crate) use self::outline::handed;
+use self::outline::{Act, Draft, ListLook, Outline};
+pub(crate) use self::ranks::RankCasters;
+use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
+use crate::project::Project;
+use crate::schema::{self, SchemaKind};
+
+/// What a value on a page of steps is, by the shape its type gives it.
+pub(crate) enum Held<'a> {
+    /// A list of steps, whose rows are of this shape.
+    Steps(&'a Value),
+    /// A list of steps done when a step fails, or the word that has the list go on.
+    Else(&'a Value),
+    Formula,
+    /// A formula, or one of these besides.
+    Mixed(Vec<&'a Value>),
+    Other,
+}
+
+/// The kinds of row the lists of what a thing does hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rows {
+    Steps,
+    Headings,
+    Lasting,
+}
+
+/// What the rows of a list are, `items` being the shape of each, told by the word its first kind
+/// is written with.
+pub(crate) fn rows_of(root: &Value, items: &Value) -> Option<Rows> {
+    let first = schema::alternatives(schema::resolve(root, items)).first()?;
+    let (word, _) = schema::only_field(schema::resolve(root, first))?;
+    let known = Vocabulary::get();
+    if known.step_names().any(|step| step == word) {
+        Some(Rows::Steps)
+    } else if known.trigger_names().any(|heading| heading == word) {
+        Some(Rows::Headings)
+    } else if known.row_names().any(|row| row == word) {
+        Some(Rows::Lasting)
+    } else {
+        None
+    }
+}
+
+/// What each damage step of the skill `value`, the form being of it, comes to at each of its
+/// `ranks`, by where the step's amount stands in the file: a plain number is the same at every
+/// rank, and a step whose amount only a cast can answer is left out.
+pub(crate) fn damage_at_ranks(
+    cx: &mut FormCx,
+    value: &Value,
+    ranks: usize,
+) -> Vec<(String, Vec<f64>)> {
+    let mut asked = Vec::new();
+    for (name, held) in value.as_object().into_iter().flatten() {
+        amounts(&format!("/{}", locate::escape(name)), held, &mut asked);
+    }
+    let mut found = Vec::new();
+    for (at, amount) in asked {
+        let results = match amount.as_f64() {
+            Some(number) => Some(vec![number; ranks]),
+            None => ranks::at_ranks(cx, &at, amount),
+        };
+        found.extend(results.map(|results| (at, results)));
+    }
+    found
+}
+
+/// Every amount a damage step under `value`, at `at` of its file, states.
+fn amounts<'v>(at: &str, value: &'v Value, found: &mut Vec<(String, &'v Value)>) {
+    let (step, amount) = row::COMES_TO;
+    match value {
+        Value::Array(rows) => {
+            for (index, row) in rows.iter().enumerate() {
+                amounts(&format!("{at}/{index}"), row, found);
+            }
+        }
+        Value::Object(fields) => {
+            let stated = fields
+                .get(step)
+                .filter(|_| fields.len() == 1)
+                .and_then(|body| body.get(amount));
+            if let Some(stated) = stated {
+                found.push((format!("{at}/{step}/{amount}"), stated));
+                return;
+            }
+            for (name, held) in fields {
+                amounts(&format!("{at}/{}", locate::escape(name)), held, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `shape` is a list of rows that last, which stand in no order.
+pub(crate) fn last(root: &Value, shape: &Value) -> bool {
+    matches!(
+        schema::kind(root, schema::non_null(root, shape)),
+        SchemaKind::Array(rows) if rows_of(root, rows) == Some(Rows::Lasting)
+    )
+}
+
+pub(crate) fn held<'a>(root: &'a Value, shape: &'a Value) -> Held<'a> {
+    let shape = schema::non_null(root, shape);
+    if let Some(rows) = steps_in(root, shape) {
+        return Held::Steps(rows);
+    }
+    match beside_formula(root, shape) {
+        Some(beside) if beside.is_empty() => return Held::Formula,
+        Some(beside) => return Held::Mixed(beside),
+        None => {}
+    }
+    if let [one, other] = schema::alternatives(shape)
+        && (goes_on(root, shape).is_some())
+        && let Some(rows) = [one, other]
+            .into_iter()
+            .find_map(|list| steps_in(root, schema::resolve(root, list)))
+    {
+        return Held::Else(rows);
+    }
+    Held::Other
+}
+
+/// The word that has a list go on past a step that failed, where `shape` is a choice between that
+/// word and steps to do first.
+pub(crate) fn goes_on(root: &Value, shape: &Value) -> Option<Value> {
+    let shape = schema::non_null(root, shape);
+    schema::alternatives(shape)
+        .iter()
+        .find_map(|one| match schema::kind(root, one) {
+            SchemaKind::Const(word) => Some(word.clone()),
+            SchemaKind::Enum(words) if words.len() == 1 => Some(Value::String(words[0].clone())),
+            _ => None,
+        })
+}
+
+/// The shape of the rows of `shape`, where it is a list of steps.
+fn steps_in<'a>(root: &'a Value, shape: &'a Value) -> Option<&'a Value> {
+    match schema::kind(root, shape) {
+        SchemaKind::Array(items) if rows_of(root, items) == Some(Rows::Steps) => {
+            Some(schema::resolve(root, items))
+        }
+        _ => None,
+    }
+}
+
+/// What `shape` may hold beside a formula, where it may hold one: nothing, where it is one.
+fn beside_formula<'a>(root: &'a Value, shape: &'a Value) -> Option<Vec<&'a Value>> {
+    let shape = schema::resolve(root, shape);
+    if is_formula(root, shape) {
+        return Some(Vec::new());
+    }
+    let mut beside = Vec::new();
+    let mut found = false;
+    for one in schema::alternatives(shape) {
+        let one = schema::resolve(root, one);
+        if schema::type_names(one) == ["null"] {
+            continue;
+        }
+        match beside_formula(root, one) {
+            Some(more) => {
+                found = true;
+                beside.extend(more);
+            }
+            None => beside.push(one),
+        }
+    }
+    found.then_some(beside)
+}
+
+/// Whether `shape` is a formula's: a number, a yes or no, a text, or a word of the vocabulary.
+fn is_formula(root: &Value, shape: &Value) -> bool {
+    let among = schema::alternatives(shape);
+    among.len() == 4
+        && among.iter().any(|one| {
+            let said = schema::tagged_variants(root, one);
+            said.first()
+                .is_some_and(|first| Vocabulary::get().word_names().any(|word| word == first.tag))
+        })
+}
+
+/// The word a row of one key is written with, and what it holds under it.
+pub(crate) fn keyed(row: &Value) -> Option<(&String, &Value)> {
+    match row.as_object()?.iter().next() {
+        Some(only) if row.as_object()?.len() == 1 => Some(only),
+        _ => None,
+    }
+}
+
+/// The shape of what the row written with `word` holds, among the kinds `rows` describes.
+pub(crate) fn shape_of<'a>(root: &'a Value, rows: &'a Value, word: &str) -> Option<&'a Value> {
+    schema::alternatives(schema::resolve(root, rows))
+        .iter()
+        .find_map(|kind| {
+            let (written, shape) = schema::only_field(schema::resolve(root, kind))?;
+            (written == word).then_some(shape)
+        })
+}
+
+/// The fields of a thing that say what it does, each by its name and its shape.
+#[derive(Default)]
+struct Parts<'a> {
+    lasting: Option<(&'a str, &'a Value)>,
+    headings: Option<(&'a str, &'a Value)>,
+    topics: Option<(&'a str, &'a Value)>,
+    routines: Option<(&'a str, &'a Value)>,
+    /// Lists of steps that stand in a field of their own.
+    lists: Vec<(&'a str, &'a Value)>,
+}
+
+impl<'a> Parts<'a> {
+    fn of(root: &'a Value, shape: &'a Value) -> Parts<'a> {
+        let mut parts = Parts::default();
+        let shape = schema::non_null(root, shape);
+        for (name, field) in schema::properties(shape) {
+            let held_shape = schema::non_null(root, field);
+            match schema::kind(root, held_shape) {
+                SchemaKind::Array(items) => match rows_of(root, items) {
+                    Some(Rows::Lasting) => parts.lasting = Some((name, field)),
+                    Some(Rows::Headings) => parts.headings = Some((name, field)),
+                    Some(Rows::Steps) => parts.lists.push((name, field)),
+                    None => {
+                        let names_routine = schema::properties(schema::resolve(root, items))
+                            .iter()
+                            .any(|(_, held)| schema::table_of(held) == Some(RoutineDef::TABLE));
+                        if names_routine {
+                            parts.routines = Some((name, field));
+                        }
+                    }
+                },
+                SchemaKind::Map(values) if matches!(held(root, values), Held::Steps(_)) => {
+                    parts.topics = Some((name, field));
+                }
+                _ => {}
+            }
+        }
+        parts
+    }
+
+    fn any(&self) -> bool {
+        self.headings.is_some() || !self.lists.is_empty()
+    }
+
+    fn names(&self) -> Vec<&'a str> {
+        let named = [self.lasting, self.headings, self.topics, self.routines];
+        let mut names: Vec<&str> = named.into_iter().flatten().map(|(name, _)| name).collect();
+        names.extend(self.lists.iter().map(|(name, _)| *name));
+        names
+    }
+}
+
+/// What a page says of its thing right under its name: how a command is typed.
+pub(crate) fn under_name(ui: &mut Ui, cx: &FormCx) {
+    if cx.row_table.as_deref() == Some(TerminalCommandDef::TABLE) {
+        kinds::typed_as(ui, cx);
+    }
+}
+
+/// What stands under the field at `at` of the thing `value`, of the shape `shape`, on its page:
+/// a creature's skills say so while nothing has it use them, and the times it is away can be
+/// picked as the times it is there.
+pub(crate) fn under_field(
+    ui: &mut Ui,
+    cx: &FormCx,
+    shape: &Value,
+    value: &mut Value,
+    at: &str,
+) -> FormChange {
+    let mut changed = kinds::skills_unused(ui, cx, shape, value, at);
+    changed |= kinds::only_at(ui, cx, value, at);
+    changed
+}
+
+/// What the open row at `path` of a list of the page holds beside its fields, and the edit of
+/// the list it asks for: a creature's skill says whether it is its basic attack.
+pub(crate) fn in_entry(ui: &mut Ui, cx: &mut FormCx, path: &str) -> Option<ListEdit> {
+    kinds::basic_attack(ui, cx, path)
+}
+
+/// The fields of the thing `shape` describes that [`show`] draws, which the form of its type
+/// leaves out: none where it is nothing that does anything.
+pub(crate) fn fields_shown<'a>(root: &'a Value, shape: &'a Value) -> Vec<&'a str> {
+    let parts = Parts::of(root, shape);
+    if !parts.any() {
+        return Vec::new();
+    }
+    let mut names = parts.names();
+    let heard_as = field!(Behaviour, heard_as).trim_start_matches('/');
+    let own = schema::properties(schema::non_null(root, shape));
+    names.extend(
+        own.iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| *name == heard_as),
+    );
+    names
+}
+
+/// Whose page it is, as far as it tells what its steps may be.
+pub(crate) struct Owner {
+    pub table: String,
+    /// What it runs as, when it is a thing of a file of its own.
+    pub kind: Option<RunnerKind>,
+}
+
+impl Owner {
+    fn of(cx: &FormCx, path: &str) -> Owner {
+        let table = cx.row_table.clone().unwrap_or_default();
+        Owner {
+            kind: Owner::runs_as(cx, &table, path),
+            table,
+        }
+    }
+
+    /// What the thing at `path` of a file of `table` runs as.
+    fn runs_as(cx: &FormCx, table: &str, path: &str) -> Option<RunnerKind> {
+        if let Some((_, module)) = cx.placed.as_ref().filter(|(at, _)| at == path) {
+            let kind = TypeTag::of_json(module)?;
+            let is_place = kind == AreaModuleKind::Place.tag();
+            return Some(if is_place { AREA_RUNNER } else { OBJECT_RUNNER });
+        }
+        match (table, plain_pointer(path).as_str()) {
+            (PropDef::TABLE, "") => Some(OBJECT_RUNNER),
+            (BodyDef::TABLE, at) if at == field!(BodyDef, ridden) => Some(MOUNT_RUNNER),
+            (table, "") => RunnerKind::named(table),
+            _ => None,
+        }
+    }
+
+    /// The heading written with `word` as this owner's page says it, where that is not how every
+    /// page says it.
+    fn heading_reads(&self, word: &str) -> Option<&'static str> {
+        const READS: &[(&str, &str, &str)] = &[
+            (SkillDef::TABLE, "when_used", "When cast"),
+            (NpcDef::TABLE, "when_started", "When it appears"),
+            (ItemDef::TABLE, "when_started", "When put on"),
+            (ItemDef::TABLE, "when_ended", "When taken off"),
+        ];
+        READS
+            .iter()
+            .find(|(table, heading, _)| *table == self.table && *heading == word)
+            .map(|(_, _, reads)| *reads)
+    }
+
+    /// What the rows that last are headed by.
+    fn lasting_heading(&self) -> &'static str {
+        match self.table.as_str() {
+            ItemDef::TABLE => "While worn",
+            SkillDef::TABLE => "While known",
+            StatusEffectDef::TABLE => "While it lasts",
+            NpcDef::TABLE => "While alive",
+            BodyDef::TABLE => "While ridden",
+            _ => "While it lasts",
+        }
+    }
+
+    /// Whether a thing of the kind has a state for rows to last through.
+    fn lasts(&self) -> bool {
+        let lasting = [
+            ItemDef::TABLE,
+            SkillDef::TABLE,
+            StatusEffectDef::TABLE,
+            NpcDef::TABLE,
+            RoutineDef::TABLE,
+            BodyDef::TABLE,
+        ];
+        lasting.contains(&self.table.as_str())
+    }
+
+    /// Whether the page of a thing of the kind says nothing of what it does until it does
+    /// something: its headings are offered by name with its parts.
+    fn starts_silent(&self) -> bool {
+        [QuestDef::TABLE, PropDef::TABLE].contains(&self.table.as_str())
+    }
+
+    /// The heading a new thing of the kind stands with, though its file has none.
+    fn standing(&self) -> Option<&'static str> {
+        match self.table.as_str() {
+            NpcDef::TABLE => Some("when_talked_to"),
+            SkillDef::TABLE => Some("when_used"),
+            TerminalCommandDef::TABLE => Some("when_sent"),
+            _ => None,
+        }
+    }
+
+    /// Whether what it keeps for good is one value for everyone, there being one of it for all.
+    pub fn keeps_for_all(&self) -> bool {
+        [ItemDef::TABLE, SkillDef::TABLE, StatusEffectDef::TABLE].contains(&self.table.as_str())
+    }
+
+    /// What a heading written as `heading` can't be without on this owner and hasn't, as the
+    /// game says it.
+    fn needs(&self, cx: &FormCx, heading: &Value) -> Option<String> {
+        let kind = self.kind?;
+        let read: Trigger = cx.project.reader().from_json(heading).ok()?;
+        let facts = Facts::default();
+        let heading = Heading {
+            owner: kind,
+            facts: &facts,
+        };
+        match read.event(&heading) {
+            Err(NoHeading::Needs(what)) => Some(what.to_owned()),
+            _ => None,
+        }
+    }
+
+    /// Whether a heading written as `heading` is one of this owner's, and whether it is about
+    /// someone: none where the heading can't be read to tell.
+    fn answers(&self, cx: &FormCx, heading: &Value) -> Option<(bool, bool)> {
+        let Some(kind) = self.kind else {
+            return Some((true, true));
+        };
+        let read: Trigger = cx.project.reader().from_json(heading).ok()?;
+        let facts = Facts::default();
+        let here = !matches!(
+            read.event(&Heading {
+                owner: kind,
+                facts: &facts,
+            }),
+            Err(NoHeading::NotHere)
+        );
+        Some((here, !matches!(read.them(kind), Them::Nobody)))
+    }
+}
+
+/// What a formula on the page is typed among, the things of a kind named by `Things`.
+pub(crate) struct NamesHere<Things> {
+    things: Things,
+    kept: Option<Vec<String>>,
+    inputs: Vec<String>,
+}
+
+impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
+    pub fn as_names(&self) -> formula::Names<'_> {
+        formula::Names {
+            things: &self.things,
+            kept: self.kept.clone(),
+            inputs: self.inputs.clone(),
+        }
+    }
+}
+
+/// Whether a value of the shape `shape` is a formula and nothing else.
+pub(crate) fn holds_a_formula(root: &Value, shape: &Value) -> bool {
+    matches!(held(root, shape), Held::Formula)
+}
+
+/// The formula `value` as a line of a page has it, where every word of it is one a line knows.
+pub(crate) fn typed_as(project: &Project, value: &Value) -> Option<String> {
+    let names = formula::Names {
+        things: &|table| project.names_of(table),
+        kept: None,
+        inputs: Vec::new(),
+    };
+    formula::typed(value, &names)
+}
+
+/// The names a formula of the page `cx` draws is typed among: with those its lists keep and
+/// those typed for it where `known`, which reads the thing whole.
+pub(crate) fn names_here<'a>(
+    cx: &FormCx<'a>,
+    known: bool,
+) -> NamesHere<impl Fn(&str) -> Vec<String> + use<'a>> {
+    let project = cx.project;
+    let (kept, inputs) = match (known, cx.row_key.as_deref()) {
+        (true, Some(key)) => (kept_in(cx, key), inputs_of(cx, key)),
+        _ => (None, Vec::new()),
+    };
+    NamesHere {
+        things: move |table: &str| project.names_of(table),
+        kept,
+        inputs,
+    }
+}
+
+/// The names the lists of the thing at `key` keep, where what it does reads and stands in the
+/// file itself.
+fn kept_in(cx: &FormCx, key: &str) -> Option<Vec<String>> {
+    let laid = cx.project.laid_json(key)?;
+    let whole = schema::of_type::<Behaviour>();
+    let mut does = Map::new();
+    for (name, _) in schema::properties(schema::resolve(whole, whole)) {
+        if let Some(held) = laid.get(name.as_str()) {
+            does.insert(name.clone(), held.clone());
+        }
+    }
+    if does.is_empty() {
+        return None;
+    }
+    let read: Behaviour = cx.project.reader().from_json(&Value::Object(does)).ok()?;
+    let mut kept = Vec::new();
+    let mut see = |step: &engine::core::script::Step| {
+        kept.extend(step.keeps().iter().map(|kept| kept.name.to_owned()));
+    };
+    for heading in &read.does {
+        heading.steps().visit(&mut see);
+    }
+    for steps in read.topics.values() {
+        steps.visit(&mut see);
+    }
+    Some(kept)
+}
+
+fn inputs_of(cx: &FormCx, key: &str) -> Vec<String> {
+    match cx.row_table.as_deref() {
+        Some(TerminalCommandDef::TABLE) => cx
+            .project
+            .read::<TerminalCommandDef>(key)
+            .map(|command| {
+                command
+                    .inputs
+                    .iter()
+                    .map(|input| input.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Some(RoutineDef::TABLE) => cx
+            .project
+            .read::<RoutineDef>(key)
+            .map(|routine| routine.asks.keys().cloned().collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The headings and topics a page shows that its file doesn't hold yet: an empty one writes
+/// nothing.
+#[derive(Clone, Default)]
+struct Waiting {
+    headings: Vec<Draft>,
+    lasting: bool,
+    topics: Vec<String>,
+}
+
+fn waiting_id(cx: &FormCx, path: &str) -> Id {
+    Id::new((
+        "does waiting",
+        cx.row_key.as_deref().unwrap_or_default(),
+        path,
+    ))
+}
+
+/// What the thing `value` does, `shape` being what its type says it holds and `path` where it
+/// stands in the file the form is of: every page that shows what a thing does shows it by this.
+pub(crate) fn show(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    shape: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let root = cx.root;
+    let parts = Parts::of(root, shape);
+    if !parts.any() || !value.is_object() {
+        return FormChange::default();
+    }
+    let owner = Owner::of(cx, path);
+    let key = cx.row_key.clone().unwrap_or_default();
+    let waiting_at = waiting_id(cx, path);
+    let mut waiting: Waiting = ui
+        .data(|data| data.get_temp(waiting_at))
+        .unwrap_or_default();
+    if owner.starts_silent() && does_nothing(&parts, value, &waiting) {
+        return FormChange::default();
+    }
+    let mut changed = FormChange::default();
+    let mut outline = Outline::begin(ui, &key, path, &owner);
+    if let Some((name, _)) = parts.topics {
+        outline.topics = Some(name.to_owned());
+        outline.topic_names = value
+            .get(name)
+            .and_then(Value::as_object)
+            .map(|topics| topics.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut still = std::mem::take(&mut waiting.topics);
+        still.retain(|topic| !outline.topic_names.contains(topic));
+        outline.topic_names.extend(still.iter().cloned());
+        outline.waiting_topics = still;
+    }
+    let top = ui.cursor().min;
+    sheet::section(ui, "What it does");
+    forms::heading(
+        cx,
+        "What it does",
+        egui::Rect::from_min_size(top, forms::HEADING),
+    );
+    if let Some((name, field)) = parts.routines {
+        let mut apart = None;
+        if path.is_empty() && owner.table == NpcDef::TABLE {
+            let steps = parts.topics.and_then(|(_, topics)| {
+                match schema::kind(root, schema::non_null(root, topics)) {
+                    SchemaKind::Map(lists) => match held(root, lists) {
+                        Held::Steps(rows) => Some(rows),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            });
+            let (edited, row) = kinds::fights(ui, cx, &mut outline, (name, field), steps, value);
+            changed |= edited;
+            apart = row;
+        }
+        changed |= outline::routines(ui, cx, &mut outline, (name, field), value, apart);
+    }
+    if let Some((name, field)) = parts.lasting {
+        let at = format!("/{}", locate::escape(name));
+        let has = value
+            .get(name)
+            .is_some_and(|rows| !rows.as_array().is_none_or(Vec::is_empty));
+        if has || waiting.lasting {
+            let rows = match schema::kind(root, schema::non_null(root, field)) {
+                SchemaKind::Array(items) => schema::resolve(root, items),
+                _ => &Value::Null,
+            };
+            let mut taken_off = false;
+            sheet::section_with(ui, owner.lasting_heading(), |ui| {
+                taken_off = controls::remove(ui, "Remove these rows").clicked();
+            });
+            let look = ListLook::lasting();
+            changed |= outline.list(ui, cx, rows, value.get_mut(name), &at, &look);
+            if taken_off {
+                outline.acts.push(Act::Take { at });
+                waiting.lasting = false;
+            }
+        } else if !path.is_empty() && owner.lasts() {
+            waiting.lasting = list_row::adder(ui, true, owner.lasting_heading()).clicked();
+        }
+    }
+    if let Some((name, field)) = parts.headings {
+        let rows = match schema::kind(root, schema::non_null(root, field)) {
+            SchemaKind::Array(items) => schema::resolve(root, items),
+            _ => &Value::Null,
+        };
+        changed |= headings(
+            ui,
+            cx,
+            &mut outline,
+            (&owner, &mut waiting),
+            (name, rows),
+            value,
+        );
+        ui.add_space(4.0);
+        let written = value.get(name).and_then(Value::as_array);
+        let has: Vec<&String> = written
+            .into_iter()
+            .flatten()
+            .chain(waiting.headings.iter().map(|heading| &heading.row))
+            .filter_map(keyed)
+            .map(|(word, _)| word)
+            .collect();
+        let lines = menu::heading_lines(cx, &owner, rows, &has);
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            if menu::any_to_add(&lines) {
+                let button = list_row::adder(ui, true, "When…");
+                picked = menu::headings(&button, &lines);
+            }
+            let takes_topics = owner.table == RoutineDef::TABLE || talks(value.get(name), &waiting);
+            if parts.topics.is_some() && takes_topics {
+                talk::add_topic(ui, &mut outline);
+            }
+        });
+        if let Some(heading) = picked {
+            let at = format!("/{}", locate::escape(name));
+            waiting.headings.push(Draft::new(&at, heading));
+        }
+    }
+    if let Some((name, field)) = parts.topics {
+        changed |= topics(ui, cx, &mut outline, (name, field), value);
+    }
+    for (name, field) in &parts.lists {
+        let Held::Steps(rows) = held(root, field) else {
+            continue;
+        };
+        let at = format!("/{}", locate::escape(name));
+        sheet::section(ui, &schema::title(name));
+        let look = ListLook::steps(false, true);
+        changed |= outline.list(ui, cx, rows, value.get_mut(*name), &at, &look);
+    }
+    waiting.topics = std::mem::take(&mut outline.waiting_topics);
+    ui.data_mut(|data| data.insert_temp(waiting_at, waiting));
+    changed |= outline.end(ui, cx, value);
+    changed
+}
+
+/// Whether the thing `value` does nothing yet, written or waiting on its page.
+fn does_nothing(parts: &Parts, value: &Value, waiting: &Waiting) -> bool {
+    let held = [parts.headings, parts.routines, parts.lasting, parts.topics];
+    let held = held.into_iter().flatten().map(|(name, _)| value.get(name));
+    let written = held.flatten().any(|held| match held {
+        Value::Array(rows) => !rows.is_empty(),
+        Value::Object(named) => !named.is_empty(),
+        _ => false,
+    });
+    !written && waiting.headings.is_empty() && !waiting.lasting && waiting.topics.is_empty()
+}
+
+/// Whether the thing talks: it has the heading that is typed as a talk, written or waiting.
+fn talks(written: Option<&Value>, waiting: &Waiting) -> bool {
+    let written = written.and_then(Value::as_array).into_iter().flatten();
+    written
+        .chain(waiting.headings.iter().map(|heading| &heading.row))
+        .filter_map(keyed)
+        .any(|(word, _)| menu::is_talk(word))
+}
+
+/// Every heading with its steps: those the file holds, the one a thing of the kind stands with
+/// from the start, and those added that the file doesn't hold yet. A heading is written with its
+/// first step.
+fn headings(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    outline: &mut Outline,
+    (owner, waiting): (&Owner, &mut Waiting),
+    (name, rows): (&str, &Value),
+    value: &mut Value,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    let list_at = format!("/{}", locate::escape(name));
+    let written = value
+        .get(name)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    waiting
+        .headings
+        .retain_mut(|heading| !heading.landed(written));
+    let has = |word: &str, waiting: &Waiting| {
+        let written = value.get(name).and_then(Value::as_array);
+        let waiting = waiting.headings.iter().map(|heading| &heading.row);
+        written
+            .into_iter()
+            .flatten()
+            .chain(waiting)
+            .filter_map(keyed)
+            .any(|(held, _)| held == word)
+    };
+    if let Some(standing) = owner.standing()
+        && !has(standing, waiting)
+        && let Some(fresh) = menu::fresh_heading(standing)
+    {
+        let fresh = usual_heading(cx, owner, rows, fresh);
+        waiting.headings.insert(0, Draft::new(&list_at, fresh));
+    }
+    for index in 0..written {
+        let Some(heading) = value.get_mut(name).and_then(|list| list.get_mut(index)) else {
+            continue;
+        };
+        let at = (list_at.as_str(), index);
+        let shown = heading_shown(ui, cx, outline, owner, rows, heading, at, true);
+        changed |= shown.changed;
+        if shown.removed {
+            outline.acts.push(Act::Remove {
+                list: list_at.clone(),
+                at: index,
+            });
+        }
+    }
+    let mut stand = Vec::new();
+    for mut heading in std::mem::take(&mut waiting.headings) {
+        let index = written + stand.len();
+        let before = outline.acts.len();
+        let at = (list_at.as_str(), index);
+        let shown = heading_shown(ui, cx, outline, owner, rows, &mut heading.row, at, false);
+        let row_at = format!("{list_at}/{index}");
+        if outline.make_within(ui, &row_at, &mut heading.row, before) || shown.removed {
+            continue;
+        }
+        if holds_step(&heading.row)
+            && let Some(row) = heading.send(written)
+        {
+            outline.acts.push(Act::Insert {
+                list: list_at.clone(),
+                at: written,
+                row,
+            });
+        }
+        stand.push(heading);
+    }
+    waiting.headings = stand;
+    forms::error_line(ui, cx, &format!("{}{list_at}", outline.path));
+    changed
+}
+
+/// Whether the heading `heading` holds a step in one of its lists.
+fn holds_step(heading: &Value) -> bool {
+    let lists = keyed(heading).and_then(|(_, body)| body.as_object());
+    lists.is_some_and(|fields| {
+        fields
+            .values()
+            .any(|held| held.as_array().is_some_and(|rows| !rows.is_empty()))
+    })
+}
+
+/// A fresh heading with the values this game's things of the owner's kind state most under the
+/// same heading, beside its steps: how near a talk is offered from, where every talk of the game
+/// says the same.
+fn usual_heading(cx: &FormCx, owner: &Owner, rows: &Value, fresh: Value) -> Value {
+    let Some((word, _)) = keyed(&fresh) else {
+        return fresh;
+    };
+    let word = word.clone();
+    let usual = usual_values(cx.project, cx.root, &owner.table, rows, &word);
+    let mut fresh = fresh;
+    if let Some(body) = fresh.get_mut(word.as_str()).and_then(Value::as_object_mut) {
+        for (name, held) in usual {
+            body.entry(name).or_insert(held);
+        }
+    }
+    fresh
+}
+
+/// The values the things of `table`, which `root` describes, state most under the heading
+/// written with `word`, beside its steps: none where no thing of the game has the heading.
+pub(crate) fn usual_values(
+    project: &Project,
+    root: &Value,
+    table: &str,
+    rows: &Value,
+    word: &str,
+) -> Map<String, Value> {
+    let Some(shape) = shape_of(root, rows, word) else {
+        return Map::new();
+    };
+    let lists = lists_of(root, shape);
+    let Some((headings, _)) = Parts::of(root, schema::resolve(root, root)).headings else {
+        return Map::new();
+    };
+    let mut stated: BTreeMap<String, (usize, Map<String, Value>)> = BTreeMap::new();
+    for path in project.names_of(table) {
+        let Some(laid) = project.laid_json(&path) else {
+            continue;
+        };
+        let does = laid.get(headings).and_then(Value::as_array);
+        for heading in does.into_iter().flatten() {
+            let Some(body) = heading.get(word).and_then(Value::as_object) else {
+                continue;
+            };
+            let values: Map<String, Value> = body
+                .iter()
+                .filter(|(name, _)| !lists.contains(name))
+                .map(|(name, held)| (name.clone(), held.clone()))
+                .collect();
+            let said = Value::Object(values.clone()).to_string();
+            stated.entry(said).or_insert((0, values)).0 += 1;
+        }
+    }
+    let usual = stated.into_values().max_by_key(|(times, _)| *times);
+    usual.map_or_else(Map::new, |(_, values)| values)
+}
+
+/// What drawing a heading told.
+#[derive(Default)]
+struct HeadingShown {
+    changed: FormChange,
+    removed: bool,
+    /// What the heading can't be without and hasn't, in the game's words.
+    needs: Option<String>,
+}
+
+/// A heading with its values and its steps, drawn at `index` of the list at `list_at`:
+/// `in_file` says whether the file holds it, and so whether what is changed in it changes the
+/// file.
+#[expect(clippy::too_many_arguments)]
+fn heading_shown(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    outline: &mut Outline,
+    owner: &Owner,
+    rows: &Value,
+    heading: &mut Value,
+    (list_at, index): (&str, usize),
+    in_file: bool,
+) -> HeadingShown {
+    let root = cx.root;
+    let mut shown = HeadingShown::default();
+    let Some(word) = keyed(heading).map(|(word, _)| word.clone()) else {
+        return shown;
+    };
+    let Some(shape) = shape_of(root, rows, &word) else {
+        return shown;
+    };
+    let them = owner
+        .answers(cx, heading)
+        .is_none_or(|(_, about_someone)| about_someone);
+    shown.needs = owner.needs(cx, heading);
+    let at = format!("{list_at}/{index}/{}", locate::escape(&word));
+    let Some(body) = heading.get_mut(word.as_str()) else {
+        return shown;
+    };
+    let said = row::heading_said(&word);
+    let title = match said {
+        Some(said) => {
+            let reads = owner.heading_reads(&word).unwrap_or(said.reads);
+            let laid = row::lay(cx, &row::Said { reads, ..*said }, shape, body, them);
+            laid.words()
+        }
+        None => schema::title(&word),
+    };
+    let top = ui.cursor().min;
+    let folds = format!("{}{}{at}", outline.key, outline.path);
+    let open = cx.state.unfolded.contains(&folds) || shown.needs.is_some();
+    let mut turned = false;
+    sheet::section_with(ui, &title, |ui| {
+        shown.removed = controls::remove(ui, &format!("Remove {title} with its steps")).clicked();
+        if shape_has_values(root, shape) && shown.needs.is_none() {
+            let mark = if open {
+                Mark::CaretDown
+            } else {
+                Mark::Settings
+            };
+            turned = ui::glyph::button(ui, mark, 14.0, ui::ink::INK3, "Its values").clicked();
+        }
+    });
+    forms::heading(cx, &title, egui::Rect::from_min_size(top, forms::HEADING));
+    if turned {
+        if open {
+            cx.state.unfolded.remove(&folds);
+        } else {
+            cx.state.unfolded.insert(folds);
+        }
+    }
+    if let Some(needs) = &shown.needs {
+        ui::field::refusal(ui, &format!("Needs {needs}"));
+    }
+    if open {
+        let hidden = lists_of(root, shape);
+        let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+        let body_path = format!("{}{at}", outline.path);
+        let fields = schema::non_null(root, shape);
+        let edited = forms::step_without(ui, cx, fields, body, &body_path, &hidden);
+        if in_file {
+            shown.changed |= edited;
+        }
+    }
+    if let Some(said) = said
+        && !said.about.is_empty()
+        && cx.room == ui::field::FieldRoom::Page
+    {
+        let about = if them {
+            format!("Them is {}.", said.about)
+        } else {
+            "It is about nobody: a step acts on me.".to_owned()
+        };
+        ui.label(face::small_faint(about));
+    }
+    if index == 0 && in_file {
+        outline::may_do(ui, cx);
+    }
+    for (list, field) in schema::properties(schema::non_null(root, shape)) {
+        let Held::Steps(steps) = held(root, field) else {
+            continue;
+        };
+        let list_pointer = format!("{at}/{}", locate::escape(list));
+        let look = ListLook::steps(menu::is_talk(&word), them);
+        if !in_file
+            && body.get(list.as_str()).is_none()
+            && let Some(body) = body.as_object_mut()
+        {
+            body.insert(list.clone(), Value::Array(Vec::new()));
+        }
+        let rows = body.get_mut(list.as_str());
+        let edited = outline.list(ui, cx, steps, rows, &list_pointer, &look);
+        if in_file {
+            shown.changed |= edited;
+        }
+    }
+    ui.add_space(4.0);
+    shown
+}
+
+/// Whether a heading of the shape `shape` holds values beside its steps.
+fn shape_has_values(root: &Value, shape: &Value) -> bool {
+    schema::properties(schema::non_null(root, shape))
+        .iter()
+        .any(|(_, field)| !matches!(held(root, field), Held::Steps(_) | Held::Else(_)))
+}
+
+/// The fields of `shape` that hold lists of steps, which an outline draws and no form.
+pub(crate) fn lists_of(root: &Value, shape: &Value) -> Vec<String> {
+    schema::properties(schema::non_null(root, shape))
+        .into_iter()
+        .filter(|(_, field)| matches!(held(root, field), Held::Steps(_) | Held::Else(_)))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The topics, each under its name with the lines it holds: those of the file, then those that
+/// wait for their first step.
+fn topics(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    outline: &mut Outline,
+    (name, field): (&str, &Value),
+    value: &mut Value,
+) -> FormChange {
+    let root = cx.root;
+    let SchemaKind::Map(lists) = schema::kind(root, schema::non_null(root, field)) else {
+        return FormChange::default();
+    };
+    let Held::Steps(rows) = held(root, lists) else {
+        return FormChange::default();
+    };
+    let mut changed = FormChange::default();
+    for topic in outline.topic_names.clone() {
+        let waits = outline.waiting_topics.contains(&topic);
+        let at = talk::topic_at(name, &topic);
+        let title = format!("# {topic}");
+        let top = ui.cursor().min;
+        let mut removed = false;
+        sheet::section_with(ui, &title, |ui| {
+            removed =
+                controls::remove(ui, &format!("Remove the topic {topic} with its lines")).clicked();
+        });
+        forms::heading(cx, &title, egui::Rect::from_min_size(top, forms::HEADING));
+        let renamed = talk::rename_topic(ui, outline, &topic);
+        let list = value
+            .get_mut(name)
+            .and_then(|topics| topics.get_mut(topic.as_str()));
+        let look = ListLook::steps(true, true);
+        changed |= outline.list(ui, cx, rows, list, &at, &look);
+        match (waits, removed, renamed) {
+            (true, true, _) => outline.waiting_topics.retain(|waiting| *waiting != topic),
+            (true, false, Some(renamed)) => {
+                let waiting = outline.waiting_topics.iter_mut();
+                waiting
+                    .filter(|waiting| **waiting == topic)
+                    .for_each(|waiting| waiting.clone_from(&renamed));
+            }
+            (false, true, _) => outline.acts.push(Act::Take { at }),
+            (false, false, Some(renamed)) => outline.acts.push(Act::Rename {
+                within: format!("/{}", locate::escape(name)),
+                from: topic,
+                to: renamed,
+            }),
+            (_, false, None) => {}
+        }
+        ui.add_space(4.0);
+    }
+    changed
+}
+
+/// What can be added to the thing `value` beside the parts its form offers: the rows that last,
+/// where it has a state they last through and none of them yet, and by name each heading a kind
+/// that starts silent has not got.
+pub(crate) fn adds(
+    ui: &Ui,
+    cx: &FormCx,
+    shape: &Value,
+    value: &Value,
+    path: &str,
+) -> Vec<AddedKind> {
+    let offered = offered(ui, cx, shape, value, path);
+    offered.into_iter().map(|(kind, _)| kind).collect()
+}
+
+/// Adds what [`adds`] offered at `index`: its heading stands on the page from then on.
+pub(crate) fn add(ui: &Ui, cx: &FormCx, shape: &Value, value: &Value, path: &str, index: usize) {
+    let offered = offered(ui, cx, shape, value, path);
+    let Some((kind, heading)) = offered.into_iter().nth(index) else {
+        return;
+    };
+    let at = waiting_id(cx, path);
+    let mut waiting: Waiting = ui.data(|data| data.get_temp(at)).unwrap_or_default();
+    match heading {
+        Some(row) => {
+            let list = format!("/{}", locate::escape(&kind.field));
+            waiting.headings.push(Draft::new(&list, row));
+        }
+        None => waiting.lasting = true,
+    }
+    ui.data_mut(|data| data.insert_temp(at, waiting));
+}
+
+/// What [`adds`] offers, each with the row that begins it where it is a heading of its own.
+fn offered(
+    ui: &Ui,
+    cx: &FormCx,
+    shape: &Value,
+    value: &Value,
+    path: &str,
+) -> Vec<(AddedKind, Option<Value>)> {
+    let parts = Parts::of(cx.root, shape);
+    let owner = Owner::of(cx, path);
+    let mut kinds = Vec::new();
+    if let Some((name, _)) = parts.lasting
+        && parts.any()
+        && owner.lasts()
+        && value
+            .get(name)
+            .is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty))
+    {
+        let kind = AddedKind {
+            title: owner.lasting_heading().to_owned(),
+            about: "Rows that hold for as long as it lasts: a boost, a resistance, a ward."
+                .to_owned(),
+            field: name.to_owned(),
+            blocked: None,
+        };
+        kinds.push((kind, None));
+    }
+    if let Some((name, field)) = parts.headings.filter(|_| owner.starts_silent()) {
+        let rows = match schema::kind(cx.root, schema::non_null(cx.root, field)) {
+            SchemaKind::Array(items) => schema::resolve(cx.root, items),
+            _ => &Value::Null,
+        };
+        let waiting: Waiting = ui
+            .data(|data| data.get_temp(waiting_id(cx, path)))
+            .unwrap_or_default();
+        let written = value.get(name).and_then(Value::as_array);
+        let waits = waiting.headings.iter().map(|heading| &heading.row);
+        let has: Vec<&Value> = written.into_iter().flatten().chain(waits).collect();
+        for heading in menu::headings_by_name(cx, &owner, rows) {
+            if has.iter().any(|held| heading.is(held)) {
+                continue;
+            }
+            let kind = AddedKind {
+                title: heading.title,
+                about: heading.about,
+                field: name.to_owned(),
+                blocked: None,
+            };
+            kinds.push((kind, Some(heading.row)));
+        }
+    }
+    kinds
+}

@@ -1,4 +1,4 @@
-//! What scripts may do, as the editor reads it: every heading and line worked out from behaviour
+//! What things may do, as the editor reads it: every heading and line worked out from behaviour
 //! asks here.
 
 use engine::core::content::Content;
@@ -10,7 +10,7 @@ use engine::systems::quest::{Accepts, Completes, Decides, Fails, Offers, QuestId
 
 use crate::landing::PagePlace;
 
-/// What a script may do to a quest.
+/// What a thing may do to a quest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuestVerb {
     Offers,
@@ -49,7 +49,7 @@ pub fn does(reach: &Reach, verbs: &[QuestVerb], id: QuestId) -> bool {
     quest_reach(reach).is_some_and(|(verb, quest)| quest == id && verbs.contains(&verb))
 }
 
-/// What a script may do with an item.
+/// What a thing may do with an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemVerb {
     Takes,
@@ -71,7 +71,7 @@ pub fn item_reach(reach: &Reach) -> Option<(ItemVerb, ItemId)> {
     None
 }
 
-/// Whose scripts do something: the thing they are written on, and what stands in it that runs
+/// Whose steps do something: the thing they are written on, and what stands in it that runs
 /// them, where they are an area's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Doer {

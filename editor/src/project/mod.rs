@@ -39,26 +39,19 @@ use engine::core::content::check::RowError;
 use engine::core::content::files::with_fields;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
-    BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
-    FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings,
-    MISSING_FILE, NEEDED, NamedContent, ReadRow, ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable,
-    Weight, WrittenFiles, fields_file, identified, parent_of, table_of,
+    BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentProblem, FieldsFile,
+    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings, MISSING_FILE,
+    NEEDED, ReadRow, ReadSoFar, SETTINGS, SETTINGS_FILE, Unreadable, Weight, WrittenFiles,
+    fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
-use engine::core::script::Expr;
-use engine::core::text::LineText;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
-use engine::systems::class::ClassId;
-use engine::systems::memory::MemoryId;
-use engine::systems::mention::Mention;
+use engine::systems::area::{self, AreaDef, AreaId};
 use engine::systems::probe::EditorSaved;
-use engine::systems::requirement::{self, ConditionNames};
-use engine::systems::status::{StatusEffectId, StatusTypeId};
-use engine::systems::{self, GameSettings, messages};
+use engine::systems::{self, GameSettings};
 
 use self::clips::HeldClips;
 use self::files::{Vouched, content_holding, content_of};
@@ -76,7 +69,6 @@ use crate::tabs::file_title;
 use crate::unused::UnusedContent;
 use crate::usages::{ContentUsage, ContentUsages, is_model};
 use crate::views::area::nodes::SceneBundle;
-use crate::views::script::nodes::NodeCatalogue;
 use ui::words;
 
 #[derive(Clone, Debug, Default)]
@@ -560,7 +552,6 @@ pub struct Project {
     /// The moves made since the files the content and the usages in hand were loaded from, each
     /// with the revision of the files it left.
     moved_since_load: Vec<(u64, PathMove)>,
-    pub catalogue: NodeCatalogue,
     typed: typed::TypedFiles,
     /// The files the content was loaded from.
     loaded_from: Option<ProjectFiles>,
@@ -707,7 +698,6 @@ impl Project {
         })
         .map_err(|error| error.to_string())?;
         progress.doing("Loading the game", None);
-        let catalogue = NodeCatalogue::build();
         let mut project = Project {
             nodes_moved: Vec::new(),
             work,
@@ -736,7 +726,6 @@ impl Project {
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             moved_since_load: Vec::new(),
-            catalogue,
             typed: typed::TypedFiles::default(),
             unverified: None,
             checked: None,
@@ -2100,62 +2089,6 @@ pub(crate) fn saved_label(file: &str) -> String {
     format!("Save {} in another program", file_title(thing))
 }
 
-/// Names files as they stand now; a file that doesn't read is named by its path.
-impl ConditionNames for Project {
-    fn mentioned(&self, mention: Mention) -> LineText {
-        LineText::plain(match mention {
-            Mention::Item(item) => self.name_of(item),
-            Mention::Quest(quest) => self.name_of(quest),
-            Mention::Skill(skill) => self.name_of(skill),
-            Mention::Place(place) => self.name_of(place.area),
-        })
-    }
-
-    fn time_of_day(&self, time: &TimeOfDayName) -> LineText {
-        LineText::plain(time.0.clone())
-    }
-
-    fn memory(&self, memory: MemoryId) -> String {
-        self.name_of(memory)
-    }
-
-    fn class(&self, class: ClassId) -> String {
-        self.name_of(class)
-    }
-
-    fn status_effect(&self, effect: StatusEffectId) -> String {
-        self.name_of(effect)
-    }
-
-    fn status_type(&self, kind: StatusTypeId) -> String {
-        self.name_of(kind)
-    }
-}
-
-impl Project {
-    pub fn describe(&self, condition: &Expr) -> String {
-        match &self.content {
-            Some(content) => {
-                requirement::describe(self, messages::of(content), condition).plain_words(content)
-            }
-            None => String::new(),
-        }
-    }
-}
-
-impl ContentNames for Project {
-    fn name_of<Row: NamedContent>(&self, id: ContentId<Row>) -> String {
-        let reader = self.reader();
-        let Some(path) = reader.path_of(id) else {
-            return String::new();
-        };
-        match self.read::<Row>(path) {
-            Ok(row) => row.shown_name().to_owned(),
-            Err(_) => crate::tabs::shown_path(path).to_owned(),
-        }
-    }
-}
-
 /// What a load runs beside: the views of the game drawn meanwhile, or none yet, as a folder opens.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -2287,15 +2220,6 @@ fn read_area_tops(content: &Content) {
     ids.into_par_iter()
         .filter_map(|id| area::loaded(content, id))
         .for_each(|area| area.read_tops());
-}
-
-static NO_CATALOGUE: NodeCatalogue = NodeCatalogue {
-    entries: Vec::new(),
-    events: Vec::new(),
-};
-
-pub(crate) fn catalogue_of(project: Option<&Project>) -> &NodeCatalogue {
-    project.map_or(&NO_CATALOGUE, |project| &project.catalogue)
 }
 
 /// A path the folder's references name that is gone from disk, and the one file of the same

@@ -4,7 +4,7 @@ use engine::core::script::run::FlowRunner;
 use engine::core::script::{Instances, Owner};
 use engine::core::units::{Meters, Seconds};
 use engine::systems::area::AreaDef;
-use engine::systems::combat::Dead;
+use engine::systems::combat::{Attitude, Dead};
 use engine::systems::movement::{self, Position};
 use engine::systems::npc::{self, NPC_RUNNER, NpcDef};
 use engine::systems::sleep;
@@ -34,33 +34,22 @@ fn a_status_put_on_forty_creatures_in_one_tick_holds_on_every_one() {
 #[test]
 fn what_lasts_holds_from_the_moment_its_owner_starts_whatever_the_steps_before_it_come_to() {
     let steps = [
-        (
-            "a wait",
-            json!({ "type": "wait", "seconds": 2.0, "at_most": 2.0, "next": "hold" }),
-        ),
+        ("a wait", json!({ "wait": { "seconds": 2.0 } })),
         (
             "a step that fails",
-            json!({ "type": "items", "take": [{ "item": path("item", "token") }], "done": "hold" }),
+            json!({ "take": { "items": [{ "item": path("item", "token") }] } }),
         ),
     ];
     for (before, step) in steps {
-        let nodes = json!({
-            "began": { "type": "on", "event": "activated", "next": "first" },
-            "first": step,
-            "hold": { "type": "boost", "stat": "max_health", "by": 5.0 },
+        let held = json!({
+            "while_active": [{ "boost": { "stat": "max_health", "by": 5.0 } }],
+            "does": [{ "when_started": { "do": [step] } }],
         });
-        let mut sim = yard(
-            status_game("hardy", nodes.clone())
-                .item(
-                    "charm",
-                    json!({
-                        "category": "material",
-                        "stack": 5,
-                        "scripts": [{ "script": path("script", "charm_carried") }],
-                    }),
-                )
-                .script("charm_carried", "item", nodes),
-        );
+        let mut charm = json!({ "category": "material", "stack": 5 });
+        for (field, value) in held.as_object().expect("behaviour") {
+            charm[field] = value.clone();
+        }
+        let mut sim = yard(status_game("hardy", held).item("charm", charm));
         let hardy = sim.id::<StatusEffectDef>("hardy");
         let player = sim.join(1);
         sim.tick();
@@ -95,15 +84,11 @@ fn what_lasts_holds_from_the_moment_its_owner_starts_whatever_the_steps_before_i
 fn what_a_test_stands_before_holds_only_when_the_test_does() {
     let mut sim = yard(status_game(
         "hardy",
-        json!({
-            "began": { "type": "on", "event": "activated", "next": "strong" },
-            "strong": {
-                "type": "if",
-                "test": { "type": "more", "a": { "type": "status_power" }, "b": 3.0 },
-                "yes": "hold",
-            },
-            "hold": { "type": "boost", "stat": "max_health", "by": 5.0 },
-        }),
+        json!({ "while_active": [{ "boost": {
+            "stat": "max_health",
+            "by": 5.0,
+            "when": { "type": ">", "a": { "type": "own", "own": "power" }, "b": 3.0 },
+        } }] }),
     ));
     let hardy = sim.id::<StatusEffectDef>("hardy");
     let herd = herd(&mut sim, 2);
@@ -120,18 +105,18 @@ fn what_a_test_stands_before_holds_only_when_the_test_does() {
 
 #[test]
 fn a_status_applied_again_starts_over_at_its_new_power_and_keeps_its_beat() {
-    let give = |item: &str| json!({ "type": "items", "give": [{ "item": path("item", item) }] });
+    let give = |item: &str| json!({ "give": { "item": path("item", item) } });
     let mut sim = yard(status_game(
         "hardy",
         json!({
-            "began": { "type": "on", "event": "activated", "next": "gather" },
-            "gather": { "type": "wait", "seconds": 1.0, "at_most": 1.0, "next": "hold" },
-            "hold": { "type": "boost", "stat": "max_health", "by": { "type": "status_power" }, "next": "start" },
-            "start": give("start"),
-            "every": { "type": "on", "event": "interval", "seconds": 2.0, "next": "beat" },
-            "beat": give("beat"),
-            "over": { "type": "on", "event": "deactivated", "next": "end" },
-            "end": give("end"),
+            "while_active": [
+                { "boost": { "stat": "max_health", "by": { "type": "own", "own": "power" } } },
+            ],
+            "does": [
+                { "when_started": { "do": [{ "wait": { "seconds": 1.0 } }, give("start")] } },
+                { "every": { "seconds": 2.0, "do": [give("beat")] } },
+                { "when_ended": { "do": [give("end")] } },
+            ],
         }),
     ));
     let hardy = sim.id::<StatusEffectDef>("hardy");
@@ -167,29 +152,32 @@ fn a_status_applied_again_starts_over_at_its_new_power_and_keeps_its_beat() {
 
 #[test]
 fn what_a_creature_holds_of_its_own_lasts_from_its_first_tick_through_sleep_until_it_falls() {
-    let mut sim = yard(
-        Game::new()
-            .npc(
-                "boar",
-                10.0,
-                json!([{ "type": "script", "script": path("script", "boar_lives") }]),
-            )
-            .script(
-                "boar_lives",
-                "npc",
-                json!({
-                    "began": { "type": "on", "event": "started", "next": "graze" },
-                    "graze": { "type": "wait", "seconds": 2.0, "at_most": 2.0, "next": "tough" },
-                    "tough": { "type": "boost", "stat": "max_health", "by": 6.0 },
-                }),
-            ),
-    );
+    let mut sim = yard(Game::new().npc(
+        "boar",
+        10.0,
+        json!({
+            "while_active": [{ "boost": { "stat": "max_health", "by": 6.0 } }],
+            "does": [{ "when_started": { "do": [
+                { "set_attitude": { "attitude": "hostile" } },
+                { "wait": { "seconds": 2.0 } },
+            ] } }],
+        }),
+    ));
     sim.add(sleep::settle)
         .add(movement::file_by_chunk)
         .add(npc::clear_fallen);
     let hero = sim.join(1);
     let far = Pos::new(220.0, 6.0);
     let boar = stand(&mut sim, "boar", far);
+    let cow = stand(&mut sim, "cow", far);
+    assert_eq!(
+        (
+            sim.world.get::<Attitude>(boar),
+            sim.world.get::<Attitude>(cow)
+        ),
+        (Some(&Attitude::Hostile), Some(&Attitude::Friendly)),
+        "hostile by the first step of when it appears, before a tick has run"
+    );
     sim.tick();
     assert_eq!(stat::max_health(&sim.world, boar), 16.0, "its first tick");
     sim.run(3.0);
@@ -210,12 +198,12 @@ fn every_bearer_of_a_status_has_its_beat_in_the_tick_it_falls_due() {
     let mut sim = yard(
         status_game(
             "pulsing",
-            json!({
-                "every": { "type": "on", "event": "interval", "seconds": 1.0, "next": "beat" },
-                "beat": { "type": "apply_status", "effect": path("status_effect", "beaten") },
-            }),
+            json!({ "does": [{ "every": { "seconds": 1.0, "do": [{ "apply": {
+                "status": path("status_effect", "beaten"),
+                "for": "until_removed",
+            } }] } }] }),
         )
-        .status("beaten", effect(json!([]))),
+        .status("beaten", effect(json!({}))),
     );
     let herd = herd(&mut sim, BEARERS);
     let [pulsing, beaten] = ["pulsing", "beaten"].map(|status| sim.id::<StatusEffectDef>(status));
@@ -233,22 +221,11 @@ fn every_bearer_of_a_status_has_its_beat_in_the_tick_it_falls_due() {
 
 #[test]
 fn a_trigger_raised_over_and_over_has_one_flow_for_each_person_it_is_about() {
-    let mut sim = yard(
-        Game::new()
-            .npc(
-                "elder",
-                10.0,
-                json!([{ "type": "script", "script": path("script", "elder_broods") }]),
-            )
-            .script(
-                "elder_broods",
-                "npc",
-                json!({
-                    "hit": { "type": "on", "event": "attacked", "next": "brood" },
-                    "brood": { "type": "wait", "seconds": 3600.0, "at_most": 3600.0 },
-                }),
-            ),
-    );
+    let mut sim = yard(Game::new().npc(
+        "elder",
+        10.0,
+        json!({ "does": [{ "when_attacked": { "do": [{ "wait": { "seconds": 3600.0 } }] } }] }),
+    ));
     let elder = stand(&mut sim, "elder", Pos::new(4.0, 4.0));
     let flows = |sim: &Sim| {
         sim.world
@@ -277,18 +254,15 @@ fn a_trigger_raised_over_and_over_has_one_flow_for_each_person_it_is_about() {
 #[test]
 fn an_owner_answers_no_more_than_32_triggers() {
     let loads_with = |triggers: usize| {
-        let nodes: Value = (0..triggers)
+        let does: Vec<Value> = (0..triggers)
             .map(|index| {
-                let event = ["struck", "dealt"][index % 2];
+                let heading = ["when_hit", "when_hitting"][index % 2];
                 let damage = path("damage_types", &format!("kind_{}", index / 2));
-                (
-                    format!("on_{index}"),
-                    json!({ "type": "on", "event": event, "damage": damage }),
-                )
+                json!({ heading: { "by": damage, "do": [{ "wait": { "seconds": 0 } }] } })
             })
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-        let game = (0..triggers.div_ceil(2)).fold(status_game("thorny", nodes), |game, kind| {
+            .collect();
+        let thorny = status_game("thorny", json!({ "does": does }));
+        let game = (0..triggers.div_ceil(2)).fold(thorny, |game, kind| {
             game.row(
                 "damage_types",
                 &format!("kind_{kind}"),
@@ -307,39 +281,39 @@ fn an_owner_answers_no_more_than_32_triggers() {
     );
 }
 
-/// A game in which the status `name` runs `nodes`, with what the steps of these tests hand over.
-fn status_game(name: &str, nodes: Value) -> Game {
-    let script = format!("{name}_held");
-    let scripts = json!([{ "script": path("script", &script) }]);
+/// A game in which the status `name` does `behaviour`, with what the steps of these tests hand
+/// over.
+fn status_game(name: &str, behaviour: Value) -> Game {
     ["token", "start", "beat", "end"]
         .into_iter()
         .fold(Game::new(), |game, item| {
             game.item(item, json!({ "category": "material", "stack": 50 }))
         })
-        .status(name, effect(scripts))
-        .script(&script, "status_effect", nodes)
+        .status(name, effect(behaviour))
 }
 
-fn effect(scripts: Value) -> Value {
-    json!({
+fn effect(behaviour: Value) -> Value {
+    let mut status = json!({
         "name": "Effect",
         "icon": "icons/status.png",
         "kind": "buff",
-        "scripts": scripts,
-    })
+    });
+    for (field, value) in behaviour.as_object().expect("behaviour") {
+        status[field] = value.clone();
+    }
+    status
 }
 
 fn boosting() -> Value {
-    json!({
-        "began": { "type": "on", "event": "activated", "next": "hold" },
-        "hold": { "type": "boost", "stat": "max_health", "by": { "type": "status_power" } },
-    })
+    json!({ "while_active": [
+        { "boost": { "stat": "max_health", "by": { "type": "own", "own": "power" } } },
+    ] })
 }
 
 fn grounds(game: Game) -> Game {
     game.area("yard", &Map::open(240, 12), json!([]))
         .hero("yard", 4.0, 6.0)
-        .npc("cow", 10.0, json!([]))
+        .npc("cow", 10.0, json!({}))
         .asset("icons/status.png", testkit::png(1, 1))
         .sfx("ui_refuse")
 }

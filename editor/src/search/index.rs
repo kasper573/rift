@@ -5,13 +5,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use engine::core::content::{ContentFile, FolderReader, RULES_FILE, table_of};
-use engine::core::script::ScriptDef;
+use engine::core::content::{FolderReader, RULES_FILE, table_of};
 use engine::core::work::{WorkKind, WorkStep};
 use rayon::prelude::*;
 use ui::words;
 
-use super::entries::{FileEntries, Held, searched_files};
+use super::entries::{FileEntries, searched_files};
 use super::matching::{Found, find, folded};
 use crate::app::Editor;
 use crate::landing::PagePlace;
@@ -22,17 +21,12 @@ use crate::schema::SchemaShapes;
 
 static READING: WorkKind = WorkKind::new("Reading what a search finds", WorkStep::Loading);
 
-/// The scripts that run one another a script's owner is looked for through, at most.
-const SCRIPTS_THROUGH: usize = 8;
-
 /// What a search finds in the files of a game, as they stood at one moment.
 pub(super) struct GameIndex {
     files: ProjectFiles,
     /// By the file each was read from, or the row of the rules.
     entries: BTreeMap<String, Arc<FileEntries>>,
     names: HashMap<String, ShownName>,
-    /// The one thing that names each script only one names.
-    owners: HashMap<String, String>,
     /// What each thing that is based on another is based on.
     bases: HashMap<String, String>,
     took: Duration,
@@ -88,12 +82,10 @@ impl GameIndex {
         entries.extend(rules_of(files, reader, shapes, last));
         let bases = bases_of(files, reader);
         let names = names_of(files, &bases, &entries);
-        let owners = owners_of(&entries);
         GameIndex {
             files: files.clone(),
             entries,
             names,
-            owners,
             bases,
             took: since.elapsed(),
         }
@@ -172,18 +164,6 @@ impl GameIndex {
         named.unwrap_or_else(|| title_of_file(path))
     }
 
-    /// Whose the steps of `thing` are: a script's, of the one thing that runs it.
-    pub fn owner_of<'a>(&'a self, thing: &'a str) -> &'a str {
-        let mut owner = thing;
-        for _ in 0..SCRIPTS_THROUGH {
-            match self.owners.get(owner) {
-                Some(further) => owner = further,
-                None => break,
-            }
-        }
-        owner
-    }
-
     pub fn is_of(&self, files: &ProjectFiles) -> bool {
         self.files.revision() == files.revision()
     }
@@ -241,27 +221,6 @@ fn names_of(
         .chain(&index.notes)
         .chain(entries.keys().filter(|path| rules::row_of(path).is_some()))
         .map(|path| (path.clone(), ShownName::of(path, name_of(path))))
-        .collect()
-}
-
-fn owners_of(entries: &BTreeMap<String, Arc<FileEntries>>) -> HashMap<String, String> {
-    let mut owners: HashMap<&str, Option<&str>> = HashMap::new();
-    for entries in entries.values() {
-        let held = entries.rows.iter().flat_map(|row| &row.holds);
-        let scripts = held.filter_map(|held| match held {
-            Held::Thing(path) if table_of(path) == Some(ScriptDef::TABLE) => Some(path),
-            _ => None,
-        });
-        for script in scripts.filter(|script| **script != entries.thing) {
-            owners
-                .entry(script)
-                .and_modify(|owner| *owner = owner.filter(|owner| *owner == entries.thing))
-                .or_insert(Some(&entries.thing));
-        }
-    }
-    owners
-        .into_iter()
-        .filter_map(|(script, owner)| Some((script.to_owned(), owner?.to_owned())))
         .collect()
 }
 

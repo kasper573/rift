@@ -106,7 +106,7 @@ fn entry_rows(ui: &mut Ui, world: &mut World, log: &QuestLog, entry: &Entry, at:
         ui.put(spot, image.widget(Vec2::splat(MARK)));
         left += MARK + 4.0;
     }
-    let title = entry.quest.get(&content).title.clone();
+    let title = entry.quest.get(&content).name.clone();
     let id = ui.id().with(("tracked", entry.quest.index()));
     top = TrackerLine {
         at: Pos2::new(left, top),

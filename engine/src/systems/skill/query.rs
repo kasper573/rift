@@ -191,7 +191,7 @@ fn skill_of(cx: &Compiler) -> Result<SkillId, ScriptFault> {
         .ok_or_else(|| {
             ScriptFault::new(
                 "wrong owner",
-                "only a skill's own script knows what it was aimed at",
+                "only what a skill itself does knows what it was aimed at",
             )
         })
 }

@@ -393,11 +393,9 @@ pub(crate) fn children_in<'a>(nodes: &'a [SceneNode], folder: &str) -> Option<&'
     }
 }
 
-/// Calls `node` by `name`, where it is of a kind that has one.
+/// Calls `node` by `name`.
 pub(crate) fn set_name(node: &mut SceneNode, name: String) {
-    if let Some(known) = node.name_mut() {
-        *known = Some(name);
-    }
+    *node.name_mut() = Some(name);
 }
 
 /// A name for a new node among `siblings`: `base`, or `base (1)`, `base (2)`, the next free

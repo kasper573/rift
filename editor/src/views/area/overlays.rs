@@ -343,7 +343,6 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
         AreaModuleKind::Thing => Color32::from_rgb(140, 220, 140),
         AreaModuleKind::Group => Color32::from_rgb(90, 220, 220),
         AreaModuleKind::Life => Color32::from_rgb(255, 120, 120),
-        AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::Place => Color32::from_rgb(0, 220, 240),
         AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
         AreaModuleKind::Floor => Color32::from_rgb(190, 190, 170),
@@ -788,7 +787,6 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         AreaModule::Life(life) => !life.outline.is_empty(),
         AreaModule::Place(place) => place.scatter.is_some() || place.fog.is_some(),
         AreaModule::Thing(_)
-        | AreaModule::Script(_)
         | AreaModule::Building(_)
         | AreaModule::Floor(_)
         | AreaModule::Wall(_)

@@ -27,7 +27,7 @@ use engine::systems::probe;
 use engine::systems::stat::{self, Immortal, StatKind};
 use engine::systems::{combat, npc};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, sent};
+use testkit::{Game, Map, Sim, said, sent};
 
 #[test]
 fn a_client_with_no_window_sees_its_conversation_and_answers_it() {
@@ -80,15 +80,15 @@ fn a_client_with_no_window_sees_its_conversation_and_answers_it() {
 }
 
 #[test]
-fn a_conversation_is_seen_as_its_script_says_but_for_a_line_that_says_otherwise() {
+fn a_conversation_is_seen_as_its_speakers_kind_is_but_for_a_line_that_says_otherwise() {
     let mut sim = inn();
     sim.join(1);
 
     let greeting = sim.talk(1, "keeper");
     assert_eq!(
         (greeting.camera, greeting.lines[0].camera),
-        (DialogueCamera::Participants, Some(DialogueCamera::Gameplay)),
-        "the keeper's script names a camera, and its greeting another"
+        (DialogueCamera::Shoulder, Some(DialogueCamera::Gameplay)),
+        "a creature is talked to over the shoulder, and the keeper's greeting names another camera"
     );
     assert!(
         greeting.lines[0].gesture.is_some(),
@@ -107,7 +107,7 @@ fn a_conversation_is_seen_as_its_script_says_but_for_a_line_that_says_otherwise(
     assert_eq!(
         (tipped.camera, tipped.lines[0].camera),
         (DialogueCamera::Shoulder, None),
-        "a script that names none is seen over the shoulder"
+        "a line that names none is seen as the talk is"
     );
 }
 
@@ -285,6 +285,72 @@ fn a_pick_is_answered_once_and_a_choice_that_costs_too_much_changes_nothing() {
     assert_eq!(sim.count(player, "gold"), 20);
 }
 
+/// An answer the line on show doesn't offer does nothing: one that is shown closed, one beyond its
+/// answers, one whose condition stopped holding after it was shown open, and one of a line that
+/// is no longer on show.
+#[test]
+fn an_answer_the_line_on_show_does_not_offer_changes_nothing() {
+    let known = json!({
+        "type": "about",
+        "who": { "type": "them" },
+        "value": { "type": "remembers", "memory": "met" },
+    });
+    let mut sim = inn_where(|game| {
+        game.edit("npc", "keeper", |keeper| {
+            keeper["does"][0]["when_talked_to"]["do"][1]["choose"]
+                .as_array_mut()
+                .expect("answers")
+                .push(json!({
+                    "label": "The usual.",
+                    "requires": known,
+                    "reveal": ["locked"],
+                    "do": [{ "give": { "item": "gold.item.json", "count": 50 } }],
+                }));
+        })
+    });
+    let player = sim.join(1);
+    let met = sim.id::<MemoryDef>("met");
+    let conn = sim.conn(1);
+    let opened = sim.talk(1, "keeper");
+    let usual = choice(&sim, &opened, "The usual.");
+    let round = choice(&sim, &opened, "Buy a round for the room.");
+    let pick = |sim: &mut Sim, step, choice| {
+        sim.send(conn, ConversationRequest::Pick { step, choice });
+        sim.tick();
+        sim.conversation(1).expect("still talking")
+    };
+
+    assert!(opened.choices[usual as usize].locked);
+    let closed = pick(&mut sim, opened.step, usual);
+    assert_eq!(closed.refused.map(|refused| refused.choice), Some(usual));
+    let beyond = pick(&mut sim, closed.step, 9);
+    assert_eq!(beyond.refused.map(|refused| refused.choice), Some(usual));
+
+    memory::set(&mut sim.world, player, met, Recalled::Bool(true));
+    sim.tick();
+    let open = sim.conversation(1).expect("still talking");
+    assert!(!open.choices[usual as usize].locked);
+    memory::forget(&mut sim.world, player, met);
+    let stopped = pick(&mut sim, open.step, usual);
+    assert_eq!(
+        (sim.lines(&stopped), sim.count(player, "gold")),
+        (vec!["Welcome in.".to_owned()], 0),
+        "the server judges an answer as it is picked, not as it was shown"
+    );
+
+    sim.give(player, "gold", 30);
+    let cheered = pick(&mut sim, stopped.step, round);
+    assert_eq!(sim.count(player, "gold"), 20);
+    memory::set(&mut sim.world, player, met, Recalled::Bool(true));
+    let earlier = pick(&mut sim, stopped.step, usual);
+    let another = pick(&mut sim, cheered.step, usual);
+    assert_eq!(
+        (earlier, another, sim.count(player, "gold")),
+        (cheered.clone(), cheered, 20),
+        "an answer of the line before is no answer to this one"
+    );
+}
+
 #[test]
 fn walking_out_of_reach_losing_the_speaker_a_blow_or_death_ends_the_conversation_but_damage_does_not()
  {
@@ -436,7 +502,7 @@ fn an_npc_shows_news_only_to_those_who_have_not_heard_him_out() {
 #[test]
 fn marks_over_one_head_come_the_engines_first_then_the_games_by_picture_each_once() {
     let shop = |mark: &str| json!({ "name": "Wares", "mark": testkit::mark(mark), "buys_back": 0, "sells": [] });
-    let opening = |shop: &str| json!({ "type": "open_shop", "shop": testkit::path("shop", shop) });
+    let opening = |shop: &str| json!({ "open_shop": { "shop": testkit::path("shop", shop) } });
     let mut sim = inn_where(|game| {
         game.mark("anvil")
             .mark("bed")
@@ -447,18 +513,15 @@ fn marks_over_one_head_come_the_engines_first_then_the_games_by_picture_each_onc
             .edit_settings(|settings| {
                 settings["interface"]["own_marks"] = json!({ "innkeeper": testkit::mark("bed") });
             })
-            .edit("script", "keeper_talk", |script| {
-                let nodes = &mut script["nodes"];
-                nodes["interacted"]["news"] = json!(true);
-                nodes["interacted"]["marks"] = json!(["innkeeper"]);
-                nodes["wares"] = opening("wares");
-                nodes["leftovers"] = opening("leftovers");
-                nodes["smithy"] = opening("smithy");
-                let choices = nodes["hello"]["choices"].as_array_mut();
+            .edit("npc", "keeper", |keeper| {
+                let talked = &mut keeper["does"][0]["when_talked_to"];
+                talked["news"] = json!(true);
+                talked["marks"] = json!(["innkeeper"]);
+                let choices = talked["do"][1]["choose"].as_array_mut();
                 choices.expect("the keeper's choices").extend([
-                    json!({ "label": "Wares.", "to": "wares" }),
-                    json!({ "label": "Leftovers.", "to": "leftovers" }),
-                    json!({ "label": "Smithy.", "to": "smithy" }),
+                    json!({ "label": "Wares.", "do": [opening("wares")] }),
+                    json!({ "label": "Leftovers.", "do": [opening("leftovers")] }),
+                    json!({ "label": "Smithy.", "do": [opening("smithy")] }),
                 ]);
             })
     });
@@ -496,47 +559,21 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
             "gold",
             json!({ "name": "Gold", "category": "material", "stack": 100_000 }),
         )
-        .npc(
-            "keeper",
-            40.0,
-            json!([{ "type": "script", "script": "keeper_talk.script.json" }]),
-        )
+        .npc("keeper", 40.0, keeping())
         .plays("keeper", json!({ "nod": "attack" }))
-        .script("keeper_talk", "npc", keeping())
-        .edit("script", "keeper_talk", |script| {
-            script["camera"] = json!("participants")
-        })
-        .npc(
-            "crier",
-            40.0,
-            json!([{ "type": "script", "script": "crier_talk.script.json" }]),
-        )
-        .script("crier_talk", "npc", crying())
+        .npc("crier", 40.0, crying())
         .npc(
             "teller",
             40.0,
-            json!([{ "type": "script", "script": "teller_talk.script.json" }]),
-        )
-        .script(
-            "teller_talk",
-            "npc",
-            json!({
-                "interacted": {
-                    "type": "on",
-                    "event": "interacted",
-                    "verb": "talk",
-                    "reach": 2.0,
-                    "news": true,
-                    "next": "roll",
-                },
-                "roll": { "type": "random", "weights": [1, 1], "outputs": ["tale", "shrug"] },
-                "tale": {
-                    "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": "Once upon a time." }],
-                    "choices": [{ "label": "Thanks." }],
-                },
-                "shrug": { "type": "wait", "seconds": 1, "at_most": 5.0 },
-            }),
+            json!({ "does": [{ "when_talked_to": { "reach": 2.0, "news": true, "do": [
+                { "random": [
+                    { "share": 1, "do": [
+                        said("Once upon a time."),
+                        { "choose": [{ "label": "Thanks." }] },
+                    ] },
+                    { "share": 1, "do": [{ "wait": { "seconds": 1 } }] },
+                ] },
+            ] } }] }),
         )
         .row(
             "memories",
@@ -583,95 +620,67 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
 }
 
 fn keeping() -> Value {
-    json!({
-            "interacted": {
-                "type": "on",
-                "event": "interacted",
-                "verb": "talk",
-                "reach": 2.0,
-                "next": "hello",
-            },
-            "hello": {
-                "type": "dialogue",
-                "lines": [{
-                    "by": { "type": "npc", "npc": "keeper.npc.json", "gesture": "nod" },
-                    "camera": "gameplay",
-                    "text": "Welcome in.",
-                }],
-                "choices": [
-                    { "label": "Buy a round for the room.", "reveal": ["costs"], "to": "pay_round" },
-                    {
-                        "label": "Show me the cellar.",
-                        "requires": { "type": "in_area", "area": testkit::path("area", "inn") },
-                        "reveal": ["needs"],
-                    },
-                    { "label": "Goodbye." },
-                ],
-            },
-            "pay_round": {
-                "type": "items",
-                "take": [{ "item": "gold.item.json", "count": 10 }],
-                "done": "count_round",
-            },
-            "count_round": {
-                "type": "remember",
-                "memory": "favour",
-                "to": { "type": "add", "a": { "type": "memory", "memory": "favour" }, "b": 1 },
-                "next": "round",
-            },
-            "round": {
-                "type": "dialogue",
-                "lines": [
-                    { "by": { "type": "npc", "npc": "keeper.npc.json" }, "text": "Cheers!" },
-                    { "by": { "type": "npc", "npc": "crier.npc.json" }, "text": "Hear, hear!" },
-                ],
-                "choices": [{ "label": "Goodbye." }],
-            },
-    })
+    let favour = json!({
+        "type": "about",
+        "who": { "type": "them" },
+        "value": { "type": "remembers", "memory": "favour" },
+    });
+    let in_the_inn = json!({
+        "type": "about",
+        "who": { "type": "them" },
+        "value": { "type": "inside", "place": testkit::path("area", "inn") },
+    });
+    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+        { "say": { "text": "Welcome in.", "gesture": "nod", "camera": "gameplay" } },
+        { "choose": [
+            { "label": "Buy a round for the room.", "reveal": ["costs"], "do": [
+                { "take": { "items": [{ "item": "gold.item.json", "count": 10 }] } },
+                { "remember": {
+                    "memory": "favour",
+                    "value": { "type": "+", "a": favour, "b": 1 },
+                } },
+                { "say": { "text": "Cheers!", "camera": "participants" } },
+                { "say": {
+                    "text": "Hear, hear!",
+                    "by": "crier.npc.json",
+                    "camera": "participants",
+                } },
+                { "choose": [{ "label": "Goodbye." }] },
+            ] },
+            { "label": "Show me the cellar.", "requires": in_the_inn, "reveal": ["needs"] },
+            { "label": "Goodbye." },
+        ] },
+    ] } }] })
 }
 
 fn crying() -> Value {
-    json!({
-            "interacted": {
-                "type": "on",
-                "event": "interacted",
-                "verb": "talk",
-                "reach": 2.0,
-                "news": true,
-                "next": "meet",
-            },
-            "meet": { "type": "remember", "memory": "met", "next": "hello" },
-            "hello": {
-                "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": "The crier tips his hat." }],
-                "choices": [{ "label": "Goodbye." }],
-            },
-            "came_near": {
-                "type": "on",
-                "event": "came_near",
-                "within": 3.0,
-                "by": "characters",
-                "fliers": false,
-                "next": "news_due",
-            },
-            "news_due": {
-                "type": "if",
-                "test": {
-                    "type": "all",
-                    "of": [
-                        { "type": "memory", "memory": "met" },
-                        { "type": "not", "of": { "type": "memory", "memory": "news_today" } },
-                    ],
-                },
-                "yes": "remember_news",
-            },
-            "remember_news": { "type": "remember", "memory": "news_today", "next": "news" },
-            "news": {
-                "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": "Hear ye!" }],
-                "choices": [{ "label": "Thanks." }],
-            },
-    })
+    let recalls = |memory: &str| {
+        json!({
+            "type": "about",
+            "who": { "type": "them" },
+            "value": { "type": "remembers", "memory": memory },
+        })
+    };
+    json!({ "does": [
+        { "when_talked_to": { "reach": 2.0, "news": true, "do": [
+            { "remember": { "memory": "met" } },
+            said("The crier tips his hat."),
+            { "choose": [{ "label": "Goodbye." }] },
+        ] } },
+        { "when_near": { "within": 3.0, "fliers": false, "do": [
+            { "if": {
+                "holds": { "type": "and", "of": [
+                    recalls("met"),
+                    { "type": "not", "of": recalls("news_today") },
+                ] },
+                "then": [
+                    { "remember": { "memory": "news_today" } },
+                    said("Hear ye!"),
+                    { "choose": [{ "label": "Thanks." }] },
+                ],
+            } },
+        ] } },
+    ] })
 }
 
 fn favour(sim: &Sim, player: Entity) -> Recalled {

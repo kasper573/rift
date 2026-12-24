@@ -1,160 +1,89 @@
-use super::graph::ScriptGraph;
-use super::{callout::ScriptCallout, doc::ScriptRow, keys::ScriptKeys, palette, run};
-use std::collections::{HashMap, HashSet};
-use ui::egui;
-use ui::egui::emath::TSTransform;
-use ui::egui::{Pos2, Rect};
+use std::collections::HashMap;
 
-#[derive(Default)]
-pub struct ScriptViewState {
-    pub graph: ScriptGraph,
-    pub outline: bool,
-    pub selected: Vec<String>,
-    pub marked: Vec<String>,
-    pub palette: Option<palette::NodePalette>,
-    pub outline_focus: Option<String>,
-    pub folded: HashSet<String>,
-    pub to_global: Option<TSTransform>,
-    /// The step the canvas is to come to as it is drawn next.
-    pub sought: Option<String>,
-    pub rects: HashMap<String, Rect>,
-}
+use super::run::{RunOwner, RunSetup, ScriptRun};
 
-impl ScriptViewState {
-    pub(crate) fn toggle_outline(&mut self) {
-        self.outline = !self.outline;
-    }
-
-    pub(crate) fn place_node(&mut self, name: &str, at: Pos2) {
-        self.graph.place(name, at);
-    }
-
-    pub fn rename_node(&mut self, old: &str, new: &str) {
-        self.graph.rename(old, new);
-    }
-}
-
-pub(crate) fn snarl_id(at: &ScriptRow) -> egui::Id {
-    egui::Id::new(("script-graph", at.slug()))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ScriptSessionId(u64);
-
-pub(crate) struct ScriptSession {
-    id: ScriptSessionId,
-    at: ScriptRow,
+/// What a designer asks of the play of a thing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayAsk {
+    /// Plays it, or stops it while it plays.
+    PlayOrStop,
+    Step,
+    Restart,
 }
 
 #[derive(Default)]
 pub struct ScriptViews {
-    sessions: Vec<ScriptSession>,
-    views: HashMap<ScriptSessionId, ScriptViewState>,
-    pub keys: ScriptKeys,
-    /// Where a script view was drawn the frame before, which the next frame's keys are taken for
-    /// while the pointer is over it.
-    pub shown_rect: Option<Rect>,
-    pub part: super::ScriptPart,
-    pub run: Option<run::ScriptRun>,
-    setups: HashMap<ScriptSessionId, run::RunSetup>,
-    fire: Option<ScriptSessionId>,
-    pending: Option<(ScriptSessionId, PendingScriptAction)>,
-    pub callout: Option<ScriptCallout>,
+    pub run: Option<ScriptRun>,
+    setups: HashMap<RunOwner, RunSetup>,
+    asked: Option<Asked>,
+}
+
+struct Asked {
+    of: RunOwner,
+    ask: PlayAsk,
+    /// The pass of the window it was asked in.
+    at: u64,
+    /// The last pass the player it was asked of was drawn in.
+    seen: u64,
 }
 
 impl ScriptViews {
-    pub fn session(&mut self, at: &ScriptRow) -> ScriptSessionId {
-        if let Some(id) = self.find(at) {
-            return id;
+    pub(crate) fn run_of(&self, owner: &RunOwner) -> Option<&ScriptRun> {
+        self.run.as_ref().filter(|run| run.of == *owner)
+    }
+
+    pub(crate) fn run_of_mut(&mut self, owner: &RunOwner) -> Option<&mut ScriptRun> {
+        self.run.as_mut().filter(|run| run.of == *owner)
+    }
+
+    pub(crate) fn setup_of(&self, owner: &RunOwner) -> RunSetup {
+        self.setups.get(owner).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn set_setup(&mut self, owner: &RunOwner, setup: RunSetup) {
+        self.setups.insert(owner.clone(), setup);
+    }
+
+    /// Asks `ask` of the play of `owner`, in the `pass` the window is drawn in.
+    pub(crate) fn ask(&mut self, owner: &RunOwner, ask: PlayAsk, pass: u64) {
+        self.asked = Some(Asked {
+            of: owner.clone(),
+            ask,
+            at: pass,
+            seen: pass,
+        });
+    }
+
+    /// What was asked of the play of `owner` and is to be done in this `pass`, once the game is
+    /// `ready` to be played. What was asked on a page that was left since is forgotten.
+    pub(crate) fn take_asked(
+        &mut self,
+        owner: &RunOwner,
+        pass: u64,
+        ready: bool,
+    ) -> Option<PlayAsk> {
+        let asked = self.asked.as_mut().filter(|asked| asked.of == *owner)?;
+        if pass > asked.seen + 1 {
+            self.asked = None;
+            return None;
         }
-        let id = ScriptSessionId(self.sessions.len() as u64);
-        self.sessions.push(ScriptSession { id, at: at.clone() });
-        id
-    }
-
-    pub fn find(&self, at: &ScriptRow) -> Option<ScriptSessionId> {
-        self.sessions
-            .iter()
-            .find(|session| session.at == *at)
-            .map(|session| session.id)
-    }
-
-    pub fn relocate(&mut self, from: &ScriptRow, to: ScriptRow) {
-        if let Some(session) = self.sessions.iter_mut().find(|session| session.at == *from) {
-            session.at = to.clone();
+        asked.seen = pass;
+        // What is being typed is written as its box loses the keys, a pass after the press: the
+        // play waits for that, and for the game to load with it.
+        if !ready || asked.at == pass {
+            return None;
         }
-        if let Some(callout) = self.callout.as_mut().filter(|callout| callout.at == *from) {
-            callout.at = to;
-        }
+        self.asked.take().map(|asked| asked.ask)
     }
 
-    pub fn view(&self, at: &ScriptRow) -> Option<&ScriptViewState> {
-        self.views.get(&self.find(at)?)
-    }
-
-    pub fn view_mut(&mut self, at: &ScriptRow) -> &mut ScriptViewState {
-        let id = self.session(at);
-        self.views.entry(id).or_default()
-    }
-
-    pub(crate) fn run_of(&self, at: &ScriptRow) -> Option<&run::ScriptRun> {
-        let id = self.find(at)?;
-        self.run.as_ref().filter(|run| run.doc == id)
-    }
-
-    pub(crate) fn run_of_mut(&mut self, at: &ScriptRow) -> Option<&mut run::ScriptRun> {
-        let id = self.find(at)?;
-        self.run.as_mut().filter(|run| run.doc == id)
-    }
-
-    pub(crate) fn setup_of(&self, at: &ScriptRow) -> run::RunSetup {
-        self.find(at)
-            .and_then(|id| self.setups.get(&id))
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn set_setup(&mut self, at: &ScriptRow, setup: run::RunSetup) {
-        let id = self.session(at);
-        self.setups.insert(id, setup);
-    }
-
-    pub fn fire(&mut self, at: &ScriptRow) {
-        self.fire = Some(self.session(at));
-    }
-
-    pub(crate) fn take_fire(&mut self, at: &ScriptRow) -> bool {
-        let fired = self.fire.take();
-        fired.is_some() && fired == self.find(at)
-    }
-
-    pub(crate) fn set_pending(&mut self, at: &ScriptRow, action: PendingScriptAction) {
-        let id = self.session(at);
-        self.pending = Some((id, action));
-    }
-
-    pub(crate) fn take_pending(&mut self, at: &ScriptRow) -> Option<PendingScriptAction> {
-        let id = self.find(at)?;
-        self.pending
-            .take_if(|(pending, _)| *pending == id)
-            .map(|(_, action)| action)
+    /// Whether something asked of the play of `owner` is still to be done.
+    pub(crate) fn asked_of(&self, owner: &RunOwner) -> bool {
+        self.asked.as_ref().is_some_and(|asked| asked.of == *owner)
     }
 
     pub fn close(&mut self) {
-        self.sessions.clear();
-        self.views.clear();
-        self.setups.clear();
         self.run = None;
-        self.fire = None;
-        self.pending = None;
+        self.setups.clear();
+        self.asked = None;
     }
-}
-
-pub(crate) enum PendingScriptAction {
-    /// Links the output of `from` a scene names by its label to `to`.
-    Connect {
-        from: String,
-        output: String,
-        to: String,
-    },
 }

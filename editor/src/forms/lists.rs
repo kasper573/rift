@@ -6,16 +6,15 @@ use engine::core::content::{AssetKind, SchemaMark, locate};
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
 use ui::egui::{self, Id, Rect, Ui};
-use ui::field::{self, FieldAct, FieldRoom, FieldRow, FieldState};
+use ui::field::{self, Choice, FieldAct, FieldRoom, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
 use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{chip, controls, face, glyph, theme, words};
 
-use super::standing::{name_in, name_of_thing, worded_in};
+use super::standing::{FieldOf, Standing, name_in, name_of_thing, standing, worded_in};
 use super::{FormAction, FormChange, FormCx, Holding, choices, error_line, several, value, values};
 use crate::body_names::{self, NameChoice, NameKind};
-use crate::condition;
 use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::project::Project;
@@ -156,7 +155,12 @@ pub(super) fn items(
             open,
             marks,
         } = match look {
-            ItemLook::Card => entry_card(ui, cx, item, entry, &entry_path, &place, &mut changed),
+            ItemLook::Card => {
+                match keyed_line(ui, cx, item, entry, &entry_path, &place, &mut changed) {
+                    Some(line) => line,
+                    None => entry_card(ui, cx, item, entry, &entry_path, &place, &mut changed),
+                }
+            }
             _ => entry_row(
                 ui,
                 cx,
@@ -177,6 +181,7 @@ pub(super) fn items(
                 open,
                 marked: list_row::marked(ui, id) == Some(index),
                 marks,
+                step: None,
             });
         }
         edit = edit.or(did);
@@ -219,9 +224,12 @@ pub(super) fn items(
     if let Some(fresh) = fresh {
         let lands: Option<usize> = ui.data(|data| data.get_temp(landing));
         let lands = lands.unwrap_or(held.len()).min(held.len());
+        let added = format!("{path}/{lands}");
+        if let Some(waits) = waiting_box(cx.root, item_of, &fresh, &added) {
+            cx.open_waiting(&added, waits);
+        }
         held.insert(lands, fresh);
         list_row::mark(ui, id, Some(lands));
-        let added = format!("{path}/{lands}");
         cx.come_to(&added);
         cx.row_added(added);
         cx.state.adding_at(path, path);
@@ -245,6 +253,9 @@ pub(super) fn items(
         match at_hand.filter(|_| adds) {
             Some(index) => {
                 let added = format!("{path}/{index}");
+                if let Some(waits) = waiting_box(cx.root, item_of, &held[index], &added) {
+                    cx.open_waiting(&added, waits);
+                }
                 cx.come_to(&added);
                 cx.row_added(added);
             }
@@ -320,6 +331,7 @@ pub(super) fn names_of_things(
                     remove: Some(shown.off.rect),
                     ..RowMarks::default()
                 },
+                step: None,
             });
         }
         if let Some(index) = off {
@@ -434,13 +446,7 @@ fn is_cell(root: &Value, field: &Value) -> bool {
     let schema = schema::non_null(root, field);
     let spreads = matches!(
         schema::marker(schema),
-        Some(
-            SchemaMark::Condition
-                | SchemaMark::Line
-                | SchemaMark::Assignment
-                | SchemaMark::Place
-                | SchemaMark::DayTimes
-        )
+        Some(SchemaMark::Line | SchemaMark::Place | SchemaMark::DayTimes)
     );
     let several = matches!(
         schema::kind(root, schema),
@@ -526,7 +532,6 @@ fn cell_widths(root: &Value, item: &Value, room: f32) -> Vec<f32> {
                 schema::kind(root, schema),
                 SchemaKind::Integer | SchemaKind::Number
             );
-            let asks = schema::marker(schema) == Some(SchemaMark::Condition);
             let yes_or_no = matches!(schema::kind(root, schema), SchemaKind::Boolean);
             match () {
                 () if SchemaMark::Count.is_on(field) => Some(COUNT),
@@ -537,7 +542,6 @@ fn cell_widths(root: &Value, item: &Value, room: f32) -> Vec<f32> {
                     Some(words.clamp(NUMBERED, 150.0))
                 }
                 () if yes_or_no => Some(TICKED),
-                () if asks => Some(ASKED),
                 () => None,
             }
         })
@@ -568,12 +572,11 @@ fn cell_widths(root: &Value, item: &Value, room: f32) -> Vec<f32> {
     widths.into_iter().map(|width| width * squeeze).collect()
 }
 
-/// How wide the cell of a count, of a yes or no and of a condition is.
+/// How wide the cell of a count and of a yes or no is.
 const COUNT: f32 = 58.0;
 /// The least a cell of any other number is.
 const NUMBERED: f32 = 62.0;
 const TICKED: f32 = 56.0;
-const ASKED: f32 = 96.0;
 const WIDEST_CELL: f32 = 280.0;
 
 fn entry_row(
@@ -622,6 +625,96 @@ fn entry_row(
     }
 }
 
+/// A row that says what it is by its one key and holds a few plain values, on one line: its kind,
+/// then its values. None for a row that holds more, which folds on a card.
+fn keyed_line(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    item: &Value,
+    entry: &mut Value,
+    entry_path: &str,
+    place: &RowPlace,
+    changed: &mut FormChange,
+) -> Option<EntryShown> {
+    let root = cx.root;
+    let (word, body) = schema::keyed_row(root, item, entry)?;
+    let body = schema::non_null(root, body);
+    let fields = schema::properties(body);
+    let plain = fields.iter().all(|(_, field)| is_cell(root, field));
+    if !(1..=MOST_CELLS).contains(&fields.len()) || !plain {
+        return None;
+    }
+    let kinds: Vec<(&String, &Value)> = schema::alternatives(schema::non_null(root, item))
+        .iter()
+        .filter_map(|kind| schema::only_field(schema::resolve(root, kind)))
+        .collect();
+    let titles: Vec<String> = kinds.iter().map(|(kind, _)| schema::title(kind)).collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .zip(&kinds)
+        .map(|(title, (_, held))| Choice {
+            title,
+            about: schema::description(held),
+        })
+        .collect();
+    let picked = kinds.iter().position(|(kind, _)| *kind == word);
+    let held_at = format!("{entry_path}/{}", locate::escape(word));
+    let shown = ListRow {
+        list: place.id,
+        index: place.index,
+        name: &place.name,
+        ordered: place.ordered,
+        copies: true,
+        kept: None,
+    }
+    .show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = CELL_GAP;
+            let size = egui::vec2(KIND_CELL, controls::CONTROL_HEIGHT);
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let kind = ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_width(KIND_CELL);
+                values::one_of(ui, cx, &choices, picked, entry_path)
+            });
+            let told = ("Kind", &Standing::Set { off: false }, entry_path);
+            let kind_shown = field::FieldShown {
+                rect: kind.response.rect,
+                beside: field::Beside::default(),
+            };
+            let said = picked.map(|picked| titles[picked].clone());
+            super::report(ui, cx, told, said, &kind_shown);
+            if let Some(index) = kind.inner {
+                let (kind, held) = kinds[index];
+                let mut row = Map::new();
+                row.insert(kind.clone(), schema::template(root, held, cx.nearby()));
+                *entry = Value::Object(row);
+                *changed |= FormChange::at(entry_path);
+            } else if let Some(held) = entry.get_mut(word.as_str()) {
+                let room = ui.available_width() - PRESSED;
+                ui.allocate_ui(egui::vec2(room, controls::CONTROL_HEIGHT), |ui| {
+                    *changed |= cells(ui, cx, body, held, &held_at);
+                });
+            }
+        });
+        error_line(ui, cx, entry_path);
+    });
+    let edit = match shown.act {
+        Some(RowAct::Copy) => Some(ListEdit::Copy(place.index)),
+        Some(RowAct::Remove) => Some(ListEdit::Remove(place.index)),
+        None if shown.keys => row_keys(ui, place.id, place.index, place.count),
+        None => None,
+    };
+    Some(EntryShown {
+        rect: shown.rect,
+        edit: allowed(edit, place),
+        open: None,
+        marks: shown.marks,
+    })
+}
+
+/// How wide the box that says the kind of a row on one line is.
+const KIND_CELL: f32 = 110.0;
+
 /// `edit`, unless the order means nothing.
 fn allowed(edit: Option<ListEdit>, place: &RowPlace) -> Option<ListEdit> {
     edit.filter(|edit| match edit {
@@ -659,7 +752,7 @@ fn cells(ui: &mut Ui, cx: &mut FormCx, item: &Value, entry: &mut Value, path: &s
             );
             let size = egui::vec2(width, controls::CONTROL_HEIGHT);
             let layout = egui::Layout::top_down(egui::Align::Min);
-            ui.allocate_ui_with_layout(size, layout, |ui| {
+            let drawn = ui.allocate_ui_with_layout(size, layout, |ui| {
                 ui.set_width(width);
                 let edited = in_a_cell(ui, cx, field, &mut cell, &at);
                 if edited.is_some() {
@@ -668,6 +761,23 @@ fn cells(ui: &mut Ui, cx: &mut FormCx, item: &Value, entry: &mut Value, path: &s
                 }
             });
             cx.empty = None;
+            let of = FieldOf {
+                name,
+                schema: field,
+                required: needed.contains(&name.as_str()),
+            };
+            let stands = standing(cx, of, held.get(name), &at);
+            let shown = field::FieldShown {
+                rect: drawn.response.rect,
+                beside: field::Beside::default(),
+            };
+            super::report(
+                ui,
+                cx,
+                (&schema::label(name, field), &stands, &at),
+                None,
+                &shown,
+            );
         }
     });
     cx.in_a_cell = around;
@@ -699,9 +809,6 @@ fn in_a_cell(
     path: &str,
 ) -> FormChange {
     let schema = schema::non_null(cx.root, field);
-    if schema::marker(schema) == Some(SchemaMark::Condition) {
-        return asked(ui, cx, field, value, path);
-    }
     if matches!(schema::kind(cx.root, schema), SchemaKind::Boolean) {
         let usual = schema::usual(field).and_then(Value::as_bool);
         let mut on = value.as_bool().or(usual).unwrap_or_default();
@@ -712,43 +819,6 @@ fn in_a_cell(
         return FormChange::default();
     }
     super::value(ui, cx, field, value, path)
-}
-
-/// What a row asks for, in words, which a press opens to be changed.
-fn asked(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &str) -> FormChange {
-    let empty = cx.said_while_empty().unwrap_or_default();
-    let read = cx.project.reader().from_json(value).ok();
-    let said = read.map(|asks| condition::summary(cx.project, &asks));
-    let said = said.filter(|_| !value.is_null());
-    let words = said.as_deref().unwrap_or(&empty);
-    let button = control_text(ui, words, said.is_none());
-    let button = button.on_hover_text(words);
-    let mut changed = FormChange::default();
-    ui::menu::card(&button, ASKING).show(|ui| {
-        ui.set_width(ASKING);
-        changed = super::value(ui, cx, field, value, path);
-        if !value.is_null() && controls::faded(ui, "Take it off").clicked() {
-            *value = Value::Null;
-            changed = FormChange::at(path);
-        }
-    });
-    changed
-}
-
-/// How wide what a row asks for is opened.
-const ASKING: f32 = 420.0;
-
-/// A box as wide as its cell that opens at a press.
-fn control_text(ui: &mut Ui, words: &str, faint: bool) -> egui::Response {
-    let color = if faint { theme::MUTED } else { theme::TEXT };
-    let words = egui::WidgetText::from(face::body(words).color(color));
-    ui.add(
-        egui::Button::new(words)
-            .truncate()
-            .fill(theme::INPUT)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER))
-            .min_size(egui::vec2(ui.available_width(), controls::CONTROL_HEIGHT)),
-    )
 }
 
 fn entry_card(
@@ -771,6 +841,7 @@ fn entry_card(
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
     let mut edit = None;
+    let mut asked = None;
     let mut stand = RowMarks::default();
     let shown = FoldCard {
         id: place.id.with(place.index),
@@ -789,8 +860,10 @@ fn entry_card(
         |ui| {
             error_line(ui, cx, path);
             *changed |= entry_fields(ui, cx, item, entry, path);
+            asked = crate::does::in_entry(ui, cx, path);
         },
     );
+    edit = edit.or(asked);
     if shown.turned {
         cx.state.turn(&folds, open);
     }
@@ -894,13 +967,17 @@ pub(crate) fn sentence_in(
                 },
             }
         }
-        Value::Object(_) => {
+        Value::Object(fields) => {
+            if let Some((word, held)) = schema::keyed_row(root, schema, value) {
+                let said = fields
+                    .get(word)
+                    .map(|body| sentence_in(project, root, held, body));
+                let said = format!("{} {}", schema::title(word), said.unwrap_or_default());
+                return words::clip(said.trim_end(), SENTENCE);
+            }
             let shape = schema::settle(root, schema, value);
             let reader = project.reader();
-            let said = schema::summary_of(root, shape, value, |field| {
-                let condition = reader.from_json(field).ok()?;
-                Some(condition::summary(project, &condition))
-            });
+            let said = schema::summary_of(root, shape, value);
             let mut parts = Vec::new();
             for part in said.split(" · ").filter(|part| !part.is_empty()) {
                 let table = engine::core::content::table_of(part);
@@ -956,7 +1033,7 @@ fn unlisted(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> Option<Opt
         );
     }
     let marker = schema::marker(item)?;
-    if let Some(words) = values::settings_words(cx, marker) {
+    if let Some(words) = values::settings_words(cx.project, marker) {
         let mut words = words.into_iter().map(|(word, _)| word);
         return Some(words.find(|word| !listed.contains(&word.as_str())));
     }
@@ -1015,6 +1092,26 @@ pub(super) fn asked_first(cx: &FormCx, item_of: &Value) -> Option<AskedFirst> {
     }
     let asked = named_within(cx.root, item)?;
     (cx.starts.is_some() || asked.within.len() > 1).then_some(asked)
+}
+
+/// The box of `entry`, an entry of `item_of` just added at `row`, that waits for the thing the
+/// entry names among its fields: none where it names it already, or names none there.
+pub(super) fn waiting_box(
+    root: &Value,
+    item_of: &Value,
+    entry: &Value,
+    row: &str,
+) -> Option<String> {
+    let item = schema::resolve(root, item_of);
+    if schema::table_of(item).is_some() {
+        return None;
+    }
+    let asked = named_within(root, item)?;
+    let [field] = asked.within.as_slice() else {
+        return None;
+    };
+    let waits = entry.get(field).is_none();
+    waits.then(|| format!("{row}/{}", locate::escape(field)))
 }
 
 /// The first thing `object` can't be without naming: among its own fields, or else among those of
@@ -1176,7 +1273,11 @@ pub(super) fn entries(
     }
     let added = match &names {
         Some(names) => unlisted_name(ui, names, held, path),
-        None => typed_name(ui, held, path),
+        None => {
+            let called = schema::called_itself(schema::resolve(cx.root, values));
+            let noun = called.map_or_else(|| noun_at(path), str::to_lowercase);
+            typed_name(ui, held, (path, &noun))
+        }
     };
     if let Some(name) = added {
         held.insert(name, schema::template(cx.root, values, cx.nearby()));
@@ -1242,6 +1343,7 @@ fn by_thing(
                 remove: Some(off),
                 ..RowMarks::default()
             },
+            step: None,
         });
     }
     if let Some(key) = remove {
@@ -1330,10 +1432,14 @@ fn unlisted_name(
     picked
 }
 
-fn typed_name(ui: &mut Ui, held: &Map<String, Value>, path: &str) -> Option<String> {
+/// The name typed for a new entry of the map at `path`, one of which is called `noun`.
+fn typed_name(
+    ui: &mut Ui,
+    held: &Map<String, Value>,
+    (path, noun): (&str, &str),
+) -> Option<String> {
     let id = ui.id().with(path).with("new-key");
     let mut typed = draft::draft_of(ui, id).unwrap_or_default();
-    let noun = noun_at(path);
     ui.horizontal(|ui| {
         let hint = format!("new {noun}");
         let field = InputField::new(&mut typed)
@@ -1344,7 +1450,7 @@ fn typed_name(ui: &mut Ui, held: &Map<String, Value>, path: &str) -> Option<Stri
             draft::set_draft(ui, id, &typed);
         }
         let confirmed = field.lost_focus() && ui.input(|i| EditorKey::Confirm.pressed(i));
-        let pressed = list_row::adder(ui, !typed.is_empty(), &schema::title(&noun)).clicked();
+        let pressed = list_row::adder(ui, !typed.is_empty(), &schema::title(noun)).clicked();
         let named = !typed.is_empty() && !held.contains_key(&typed);
         ((pressed || confirmed) && named).then(|| {
             draft::clear_draft(ui, id);

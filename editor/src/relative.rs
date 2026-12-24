@@ -1,6 +1,8 @@
 //! What typing into a number's box makes of the number that stood there: `+5`, `-2`, `+20%` and
 //! `*1.2` work on it, and `=-10` sets one below zero.
 
+use ui::words;
+
 /// The number `typed` stands for in a box that held `before`, rounded to the nearest whole one
 /// where `whole`. None where it is no number.
 pub fn number_typed(typed: &str, before: Option<f64>, whole: bool) -> Option<f64> {
@@ -61,10 +63,10 @@ pub fn long_time(seconds: f64) -> Option<String> {
         let days = seconds / 86_400.0;
         return Some(match days {
             1.0 => "1 day".to_owned(),
-            days => format!("{days} days"),
+            days => format!("{} days", words::figure(days)),
         });
     }
-    whole(3_600.0).then(|| format!("{} h", seconds / 3_600.0))
+    whole(3_600.0).then(|| format!("{} h", words::figure(seconds / 3_600.0)))
 }
 
 /// The seconds `typed` says with the word for a time after the number, as `long_time` does.

@@ -20,22 +20,14 @@ fn camp() -> (Sim, Entity) {
         .slots("hero", &["head"])
         .item(
             "potion",
-            json!({ "category": "material", "scripts": [{ "script": "potion_drink.script.json" }] }),
-        )
-        .script(
-            "potion_drink",
-            "item",
             json!({
-                "used": { "type": "on", "event": "used", "next": "drink" },
-                "drink": { "type": "items", "take": [{ "item": "potion.item.json" }], "done": "mend" },
-                "mend": { "type": "heal", "by": 25.0 },
+                "category": "material",
+                "used_up": true,
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 25.0 } }] } }],
             }),
         )
         .item("tusk", json!({ "category": "material" }))
-        .worn(
-            "helmet",
-            json!({ "category": "head" }),
-        )
+        .worn("helmet", json!({ "category": "head" }))
         .shader("damage_pop")
         .vfx("healed")
         .shader("heal_pop")

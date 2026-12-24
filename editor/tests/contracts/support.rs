@@ -21,13 +21,14 @@ use engine::core::content::files::without_extension;
 use engine::core::content::over::Over;
 use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
-use engine::core::script::VarValue;
-use engine::core::units::{Degrees, Meters, Storey};
+use engine::core::units::Meters;
 use engine::core::work::Work;
 use engine::systems::GameSettings;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
+use engine::systems::area::steps::{Destination, SendToStep, Where};
 use engine::systems::area::thing::Thing;
-use engine::systems::area::{AreaModule, AreaPlace, Place};
+use engine::systems::area::{AreaModule, AreaPlace};
+use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
 use engine::systems::movement::Bodies;
 use engine::systems::registry;
@@ -50,7 +51,13 @@ pub fn game_folder(folder: PathBuf) -> PathBuf {
 }
 
 pub fn game() -> Game {
-    Game::new()
+    game_from(Game::new())
+}
+
+/// `start` made the game every test of the editor starts from: what `start` declares stands, and
+/// the engine's own rows are filled in around it.
+pub fn game_from(start: Game) -> Game {
+    start
         .area(AREA, &Map::open(8, 8), json!([]))
         .hero(AREA, 1.0, 1.0)
         .engine_rows()
@@ -333,19 +340,11 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
 pub fn thing(name: &str) -> SceneNode {
     SceneNode::module(AreaModule::Thing(Thing {
         name: Some(name.to_owned()),
-        prop: None,
-        at: Pos::new(1.5, 1.5),
-        turn: Degrees(0.0),
-        scale: 1.0,
-        storey: Storey::GROUND,
-        lift: Meters(0.0),
-        light: None,
-        when: None,
         used: Some(Over::whole(
             &ContentScope::new(),
             &ThingUse::titled(name.to_owned()),
         )),
-        scripts: Vec::new(),
+        ..Thing::at(Pos::new(1.5, 1.5))
     }))
 }
 
@@ -411,12 +410,20 @@ pub fn scene(editor: &Editor, bundle: &str) -> Vec<SceneNode> {
 /// outlines, and where it sends them.
 pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<Pos<Meters>>) {
     let leads = |place: &AreaPlace| {
-        (place.scripts.iter())
-            .flat_map(|script| script.values.values())
-            .find_map(|value| match value {
-                VarValue::Place(place) => place.downcast_ref::<Place>().map(|place| place.at),
-                _ => None,
-            })
+        let mut leads = None;
+        place.behaviour().visit(&mut |step| {
+            let to = match step.downcast_ref::<SendToStep>() {
+                Some(sends) => match &sends.to {
+                    Destination::Where(to) => Some(to),
+                    _ => None,
+                },
+                None => (step.downcast_ref::<EnterInstanceStep>()).map(|enters| &enters.to),
+            };
+            if let Some(Where::Spot(spot)) = to {
+                leads = leads.or(Some(spot.at));
+            }
+        });
+        leads
     };
     let modules = editor::views::area::nodes::modules(&scene(editor, bundle));
     let doors: Vec<&AreaPlace> = modules
@@ -560,14 +567,6 @@ impl Drawn {
             .unwrap_or_else(|| panic!("{text} is drawn: {self:?}"))
     }
 
-    /// Within the box of the field labelled `label` in a narrow form.
-    pub fn box_of(&self, label: &str) -> egui::Pos2 {
-        let at = self
-            .rect(label)
-            .unwrap_or_else(|| panic!("{label} is a field: {self:?}"));
-        egui::pos2(at.left() + 130.0, at.center().y)
-    }
-
     /// The middle of the choice of a menu titled `title`, what it is told of under it.
     pub fn choice(&self, title: &str) -> egui::Pos2 {
         let titled = |text: &str| text.split_once('\n').map_or(text, |(first, _)| first) == title;
@@ -576,6 +575,15 @@ impl Drawn {
             .find(|(text, _)| titled(text))
             .map(|(_, rect)| rect.center())
             .unwrap_or_else(|| panic!("{title} is offered: {self:?}"))
+    }
+
+    /// The middle of the first place `text` is drawn at after the last place `after` is.
+    pub fn following(&self, after: &str, text: &str) -> egui::Pos2 {
+        let from = self.0.iter().rposition(|(drawn, _)| drawn == after);
+        let from = from.unwrap_or_else(|| panic!("{after} is drawn: {self:?}"));
+        let next = self.0[from..].iter().find(|(drawn, _)| drawn == text);
+        next.map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("{text} is drawn after {after}: {self:?}"))
     }
 
     /// The middle of the place `text` is drawn at after `before` others.

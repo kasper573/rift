@@ -7,7 +7,7 @@ use crate::support::game;
 #[test]
 fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
     let content = game()
-        .npc("pia", 10.0, json!([]))
+        .npc("pia", 10.0, json!({}))
         .edit("npc", "pia", |npc| npc["name"] = json!("Pia"))
         .edit_settings(|settings| {
             settings["names"] = json!({ "min": 3, "max": 16, "banned": ["ogre"] })

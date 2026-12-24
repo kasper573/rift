@@ -115,6 +115,12 @@ of it glows and hashes of the rest, of each material its look, of each clip how 
 hash of its keys, and of each joint and point where it rests. The marks on a clip are its body's, and
 stand in `built/bodies/`.
 
+A condition a definition states by itself, where nothing does anything (who may wear an item, whom a
+thing is there for, when a lamp is lit), is a formula, and one condition can be put in more than one.
+`built/conditions/` tells each as the tree the engine makes of it, by where its definition states it,
+and a comparison reads a definition with those trees in place of its formulas: two games that state
+one condition in other words hold the same.
+
 What grows and where bodies walk is told of 64 metre tiles of each area: every tile something stands
 on, and up to `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles
 than that is told whole. Each area's file says the side asked for (`lattice`) and whether it holds every
@@ -130,7 +136,7 @@ is called in the second:
 {
   "names": {
     "npc/wolf.npc.json": "beasts/wolf.npc.json",
-    "npc/wolf.script.json": "beasts/wolf.npc.json#behaviour",
+    "npc/wolf.voice.json": "beasts/wolf.npc.json#voice",
     "status/venom.damage_type.json": "rules.json#damage_types/venom"
   },
   "fields": { "npc": { "/loot/items/*/chance": "/drops/*/chance" } },
@@ -609,6 +615,33 @@ categories, the sets of sounds, the ways to work, the kinds of damage, skill and
 character can remember. A row goes by its `word`, unique in its table, and that word is what every
 other file names it by. The rarities stand from the most common to the rarest. A row players keep
 something of states as its `id` what they know it by, once its word is another.
+
+What a thing does stands in its own file, under headings that say when: `when_used`, `when_talked_to`,
+`when_hit`, `every` so many seconds, and so on, each with the list of steps it then does in order. A
+step is one thing done (`damage`, `give`, `say`, `move`), and some hold lists of their own: `if` with
+what to do then and else, `repeat`, `random`, the answers of a `choose`. A step that can fail says in
+its `else` what happens then, and without one the list ends there. What holds for as long as the thing
+lasts (a boost, a ward, a shield) is no step but a row of `while_active`. A list several places lead to
+is a topic, named under `topics` and gone to by name. Where a step takes a number or someone it takes a
+formula: a number as it stands, or what the game is asked as the step is done, in which *me* is whoever
+the thing is or belongs to and *them* whoever the heading is about.
+
+```json
+{
+  "does": [
+    { "when_used": { "do": [
+      { "animate": { "move": "attack" } },
+      { "damage": { "type": "slashing", "amount": { "type": "stat", "stat": "damage" } } }
+    ] } }
+  ]
+}
+```
+
+What several things do alike is a routine, a file of its own (`<name>.routine.json`) holding the same
+headings, rows and topics, and what it `asks` of whoever uses it. A thing names the routines it uses
+under `routines`, each with what it fills in. A creature's `skills` list what it can do in the order it
+prefers them, each with `when` it may be used, and the step `use_skills` uses the first that can be.
+A mistake in a step is told at the step: the file, the heading, the step by its place and the value.
 
 A content deploy needs no client build: the server restarts on the new folder, and players reconnect,
 sync the changed files and rejoin.

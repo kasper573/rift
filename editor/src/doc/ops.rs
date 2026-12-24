@@ -84,7 +84,7 @@ impl SceneOp {
                 _ => Err(OpMissed { at }),
             },
             SceneOp::Rename { at, name } => {
-                let named = node_at_mut(nodes, &at).and_then(SceneNode::name_mut);
+                let named = node_at_mut(nodes, &at).map(SceneNode::name_mut);
                 let was = named.ok_or(OpMissed { at: at.clone() })?;
                 let name = std::mem::replace(was, name);
                 Ok(SceneOp::Rename { at, name })

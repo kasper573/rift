@@ -16,7 +16,7 @@ use crate::support::{self, Frames};
 fn an_npcs_look_is_a_shared_one_or_its_own_choice_by_choice() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .npc("guard", 10.0, json!([]))
+        .npc("guard", 10.0, json!({}))
         .row(
             "looks",
             "townsfolk",

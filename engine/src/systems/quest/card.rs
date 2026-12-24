@@ -117,7 +117,7 @@ pub fn show<I: ImageSource + ?Sized>(
         None => def.category.clone(),
     };
     let icon = images.image(def.icon(content)).map(|image| image.texture);
-    let mut shown = Card::new(CardKind::Quest, &band, &def.title);
+    let mut shown = Card::new(CardKind::Quest, &band, &def.name);
     let style = style_of(content, quest);
     shown.dress = style.dress(images);
     shown.picture = icon;
@@ -128,7 +128,7 @@ pub fn show<I: ImageSource + ?Sized>(
     shown.depth = look.depth;
     shown.show(ui, |ui, written| {
         if written.name_cut {
-            card::full_name(ui, &def.title);
+            card::full_name(ui, &def.name);
         }
         card::overview(ui, &def.kinds(content));
         plate(ui, images, written);

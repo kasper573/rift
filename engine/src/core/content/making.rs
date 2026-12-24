@@ -147,7 +147,7 @@ impl Making<'_> {
         standing.around = around;
         let mut kept = first;
         let faulty = standing.answer(&kept.gapped, &kept.report.errors);
-        standing.stand_in(faulty);
+        standing.stand_in(faulty, &kept.gaps);
         if around {
             standing.settings_without(&kept);
         }
@@ -162,7 +162,7 @@ impl Making<'_> {
                 Err(kept) => kept,
             };
             let faulty = standing.answer(&kept.gapped, &kept.report.errors);
-            standing.stand_in(faulty);
+            standing.stand_in(faulty, &kept.gaps);
             if around {
                 standing.settings_without(&kept);
             }
@@ -303,8 +303,8 @@ impl StandingIn {
     }
 
     /// Has each of the things `files` read as it last was when whole, or without what in it lacks
-    /// a value, or the game read without it.
-    fn stand_in(&mut self, mut files: Vec<FileKey>) {
+    /// a value, or the game read without it. `told` is what the load found any of them to lack.
+    fn stand_in(&mut self, mut files: Vec<FileKey>, told: &[LoadError]) {
         files.retain(|file| !self.is_out(file));
         self.pin_followers(&files);
         self.listed = None;
@@ -313,7 +313,7 @@ impl StandingIn {
                 if file.0 == SETTINGS {
                     continue;
                 }
-                if !self.without_what_lacks(&file) {
+                if !self.without_what_lacks(&file, told) {
                     self.leave_out(&file);
                 }
             }
@@ -448,7 +448,7 @@ impl StandingIn {
         while !self.naming.is_empty() {
             let mut naming = std::mem::take(&mut self.naming);
             naming.retain(|file| !self.is_out(file) && !self.prune(file));
-            self.stand_in(naming.into_iter().collect());
+            self.stand_in(naming.into_iter().collect(), &[]);
         }
         std::mem::take(&mut self.changed)
     }
@@ -530,10 +530,33 @@ impl StandingIn {
     /// a file left out: a quest stays, less the goal that lost its creature, and whatever names
     /// the quest stays as it is. Fails where nothing less than the whole of it lacks, or nothing
     /// in it does.
-    fn without_what_lacks(&mut self, file: &FileKey) -> bool {
+    fn without_what_lacks(&mut self, file: &FileKey, told: &[LoadError]) -> bool {
         let lacks = |_: &StandingIn, error: &LoadError| error.problem.weight == Weight::Gap;
-        self.take_out_each(file, lacks)
-            .is_some_and(|taken| taken > 0)
+        match self.take_out_each(file, lacks) {
+            Some(0) => self.without_what_is_told(file, told),
+            taken => taken.is_some(),
+        }
+    }
+
+    /// Takes out of `file` what `told`, the gaps of a load, has it lack that it doesn't show by
+    /// itself: what only the game around it tells, as a step of what it does that is unfinished.
+    fn without_what_is_told(&mut self, file: &FileKey, told: &[LoadError]) -> bool {
+        let Some(loader) = self.registry.loader_named(file.0) else {
+            return false;
+        };
+        let of_file = |gap: &&LoadError| self.thing_of(gap).as_ref() == Some(file);
+        let own: Vec<&LoadError> = told.iter().filter(of_file).collect();
+        let Some(part) = own.first().map(|gap| gap.file.clone()) else {
+            return false;
+        };
+        let there = own.iter().filter(|gap| gap.file == part);
+        let cuts = there.map(|gap| gap.at.pointer().to_owned()).collect();
+        let errors = self.errors_of(loader, &file.1);
+        let taken = self.take_out(loader, file, &part, cuts, &errors);
+        if taken {
+            self.pruned.insert(file.clone());
+        }
+        taken
     }
 
     /// Takes out of `file` whatever its errors that are `wanted` are at, each time the least that
@@ -565,7 +588,8 @@ impl StandingIn {
     }
 
     /// Has `part`, a file of the thing `file`, read without what is at `cuts`, or the least around
-    /// each that brings nothing new among the `errors` it has by itself and leaves fewer of them.
+    /// each that brings nothing new among the `errors` it has by itself and leaves fewer of them,
+    /// or less of the file where it has none.
     fn take_out(
         &mut self,
         loader: &dyn TableLoader,
@@ -587,7 +611,12 @@ impl StandingIn {
                 .iter()
                 .filter(|left| !errors.iter().any(|error| error.problem == left.problem))
                 .collect();
-            if brought.is_empty() && (errors.is_empty() || left.len() < errors.len()) {
+            let less = if errors.is_empty() {
+                without.value != whole
+            } else {
+                left.len() < errors.len()
+            };
+            if brought.is_empty() && less {
                 self.touched.insert(file.clone());
                 self.changed = true;
                 return true;

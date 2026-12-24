@@ -428,7 +428,7 @@ fn game() -> Game {
                 "target": "self",
                 "points": [1, 1, 1],
                 "cooldown": 600.0,
-                "scripts": [{ "script": path("script", "mends") }],
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
             }),
         )
         .row(
@@ -440,19 +440,11 @@ fn game() -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "scripts": [{ "script": path("script", "mends") }],
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
             }),
         )
         .status(
             "burning",
             json!({ "name": "Burning", "icon": "icons/hero.png", "kind": "debuff" }),
-        )
-        .script(
-            "mends",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "mend" },
-                "mend": { "type": "heal", "who": { "type": "skill_targets" }, "by": 1.0 },
-            }),
         )
 }

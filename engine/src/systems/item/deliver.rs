@@ -219,18 +219,21 @@ pub fn check(loading: &mut Loading, content: &Content, settings: &GameSettings) 
         .collect();
     for row in paying {
         let site = owner_site(content, row);
-        let problem = unsent("a script that gives items");
+        let problem = unsent("a step that gives items");
         loading.json_error(&site.file, &site.pointer, problem);
     }
-    let rewarding: Vec<QuestId> = loading
+    let rewarding: Vec<(QuestId, &str)> = loading
         .rows::<QuestDef>(content)
         .into_iter()
-        .filter(|(_, def)| def.rewards().next().is_some() || !def.pick_one().is_empty())
-        .map(|(quest, _)| quest)
+        .filter_map(|(quest, def)| {
+            let given = def.rewards().next().map(|_| "/reward");
+            let picked = (!def.pick_one().is_empty()).then_some("/pick_one");
+            Some((quest, given.or(picked)?))
+        })
         .collect();
-    for quest in rewarding {
+    for (quest, at) in rewarding {
         let problem = unsent("a quest whose rewards hold items");
-        loading.row_error(quest, "/modules", problem);
+        loading.row_error(quest, at, problem);
     }
 }
 
@@ -248,7 +251,7 @@ impl DeliveryReason {
                 messages.instance.rewards_text().to_owned(),
             ),
             DeliveryReason::QuestCompleted(quest) => (
-                messages.quest.rewards_title(&quest.get(content).title),
+                messages.quest.rewards_title(&quest.get(content).name),
                 messages.quest.rewards_text().to_owned(),
             ),
             DeliveryReason::Traded { with } => (

@@ -23,8 +23,8 @@ use crate::support::{self, Window, of_table};
 fn camp() -> Game {
     support::game()
         .prop("plank", testkit::box_footprint(1.0, 1.0))
-        .npc("orc", 10.0, json!([]))
-        .npc("goblin", 8.0, json!([]))
+        .npc("orc", 10.0, json!({}))
+        .npc("goblin", 8.0, json!({}))
         .edit_scene(support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(
                 json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 2.0, "y": 2.0 } }),
@@ -38,11 +38,10 @@ fn camp() -> Game {
 #[test]
 fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
     let place = |area: &str| json!({ "area": path("area", area), "x": 4.0, "y": 4.0 });
-    let warp = |area: &str| json!({ "type": "warp", "to": place(area) });
-    let copy = json!({
-        "type": "enter_instance", "to": place("vault"), "rewards": {},
-        "return_to": place(support::AREA),
-    });
+    let sends = |area: &str| json!({ "send_to": { "to": place(area) } });
+    let copy = json!({ "enter_instance": {
+        "to": place("vault"), "return_to": place(support::AREA),
+    } });
     let private = json!({
         "players": [1, 2], "price": [{ "item": path("item", "coin") }], "cooldown": 60.0,
         "goals": [{ "task": { "task": "endure", "label": "Endure" } }],
@@ -50,7 +49,7 @@ fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
         "empties_after": 300.0, "closes_after": 30.0,
     });
     let unreached = Some("nobody can reach vault");
-    let one_way = Some("no way back from vault");
+    let one_way = Some("there is no way back from vault");
     for (case, ferryman_in, steps, private, told) in [
         (
             "nothing leads there",
@@ -62,21 +61,21 @@ fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
         (
             "someone sends there",
             support::AREA,
-            vec![warp("vault")],
+            vec![sends("vault")],
             None,
             one_way,
         ),
         (
             "someone who stands there sends there",
             "vault",
-            vec![warp("vault")],
+            vec![sends("vault")],
             None,
             unreached,
         ),
         (
             "someone sends back who stands elsewhere",
             support::AREA,
-            vec![warp("vault"), warp(support::AREA)],
+            vec![sends("vault"), sends(support::AREA)],
             None,
             one_way,
         ),
@@ -88,35 +87,20 @@ fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
             None,
         ),
     ] {
-        let mut nodes = serde_json::Map::new();
-        let last = steps.len();
-        for (nth, mut step) in steps.into_iter().enumerate() {
-            if nth == 0 {
-                let asked = json!({ "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "send_0" });
-                nodes.insert("asked".to_owned(), asked);
-            }
-            if nth + 1 < last {
-                step["next"] = json!(format!("send_{}", nth + 1));
-            }
-            nodes.insert(format!("send_{nth}"), step);
-        }
-        let runs = if nodes.is_empty() {
-            json!([])
+        let does = if steps.is_empty() {
+            json!({})
         } else {
-            json!([{ "type": "script", "script": path("script", "ferry") }])
+            json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
         };
         let mut game = support::game()
             .resource("coin", 20)
             .area("vault", &Map::open(8, 8), json!([]))
-            .npc("ferryman", 10.0, runs)
+            .npc("ferryman", 10.0, does)
             .edit_scene(ferryman_in, |scene| {
                 scene.as_array_mut().expect("a scene").push(
                     json!({ "type": "life", "who": [{ "what": path("npc", "ferryman") }], "at": { "x": 2.0, "y": 2.0 } }),
                 );
             });
-        if !nodes.is_empty() {
-            game = game.script("ferry", "npc", Value::Object(nodes));
-        }
         if let Some(private) = private {
             game = game.edit("area", "vault", |vault| vault["private"] = private);
         }
@@ -292,7 +276,7 @@ fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() 
         let mut own: Value = serde_json::from_slice(starters).expect("json");
         let fields = own.as_object_mut().expect("fields");
         let leash = fields.shift_remove("leash").expect("the starter says it");
-        fields.insert("attitude".to_owned(), json!("hostile"));
+        fields.insert("climbs".to_owned(), json!(true));
         let stats = own["stats"].as_object_mut().expect("the starter's stats");
         stats
             .shift_remove("crafting_speed")
@@ -371,17 +355,13 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
 fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_leads() {
     let scratch = tempfile::tempdir().expect("scratch");
     let strike = path("skill", "strike");
-    let power = json!({ "type": "skill_stat", "skill": strike, "stat": "power" });
-    let strikes = json!({
-        "used": { "type": "on", "event": "used", "next": "hit" },
-        "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": power },
+    let power = json!({ "type": "own", "own": "power" });
+    let game = support::game().sword().edit("skill", "strike", |strike| {
+        strike["does"] = json!([{ "when_used": { "do": [
+                { "damage": { "type": "none", "amount": power } },
+            ] } }]);
+        strike.as_object_mut().expect("fields").remove("power");
     });
-    let game = support::game()
-        .sword()
-        .script("strike", "skill", strikes)
-        .edit("skill", "strike", |strike| {
-            strike.as_object_mut().expect("fields").remove("power");
-        });
     let mut editor = support::open_as_is(game, &scratch);
 
     let finding = only(&mut editor);
@@ -408,25 +388,22 @@ fn what_no_player_comes_to_stops_the_game_and_is_mended_where_it_appears() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hunt = path("quest", "hunt");
     let talk = json!({
-        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "offer" },
-        "offer": { "type": "offer_quest", "quest": hunt, "accepted": "hand" },
-        "hand": { "type": "turn_in", "quest": hunt },
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            { "offer_quest": { "quest": hunt } },
+            { "hand_in": { "quest": hunt } },
+        ] } }],
     });
-    let quest = |title: &str| {
-        json!({ "title": title, "blurb": "Thin them out.", "modules": [
-            { "type": "task", "task": "thinned", "label": "Thin them out" },
-            { "type": "hand_over", "text": "Well done." },
-        ] })
+    let quest = |name: &str| {
+        json!({
+            "name": name, "blurb": "Thin them out.",
+            "goals": [{ "task": { "task": "thinned", "label": "Thin them out" } }],
+            "hand_over": "Well done.",
+        })
     };
     let game = support::game()
         .quest("errand", quest("Errand"))
         .quest("hunt", quest("The Hunt"))
-        .script("smith_talk", "npc", talk)
-        .npc(
-            "smith",
-            8.0,
-            json!([{ "type": "script", "script": path("script", "smith_talk") }]),
-        )
+        .npc("smith", 8.0, talk)
         .edit("npc", "smith", |smith| smith["name"] = json!("Smith"));
     let mut editor = support::open_as_is(game, &scratch);
 

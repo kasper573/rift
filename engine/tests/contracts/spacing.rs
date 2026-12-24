@@ -325,40 +325,14 @@ fn a_wanderer_keeps_within_its_leash_of_home_however_far_the_ground_goes() {
         })
         .collect();
     let content = Game::new()
-        .npc(
-            "wanderer_0",
-            100.0,
-            json!([{ "type": "script", "script": "roam_as_defined.script.json" }]),
-        )
+        .npc("wanderer_0", 100.0, roams(None))
         .edit("npc", "wanderer_0", |npc| {
             npc["leash"] = json!(leashes[0].0)
         })
-        .script(
-            "roam_as_defined",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 0.5, "next": "roam" },
-            }),
-        )
-        .npc(
-            "wanderer_1",
-            100.0,
-            json!([{ "type": "script", "script": "roam_as_scripted.script.json" }]),
-        )
+        .npc("wanderer_1", 100.0, roams(Some(leashes[1])))
         .edit("npc", "wanderer_1", |npc| {
             npc["leash"] = json!(leashes[0].0)
         })
-        .script(
-            "roam_as_scripted",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "leash": leashes[1].0, "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 0.5, "next": "roam" },
-            }),
-        )
         .area("plain", &Map::open(60, 60), json!(residents))
         .hero("plain", 30.0, 5.0)
         .load();
@@ -641,36 +615,34 @@ fn field(wanderers: bool) -> Sim {
         game.npc(
             &format!("wanderer_{index}"),
             100_000.0,
-            json!([{ "type": "script", "script": "wanderer_roam.script.json" }]),
+            roams(Some(Meters(2.5))),
         )
     });
     let content = game
         .area("field", &Map::open(25, 25), json!(residents))
         .hero("field", 12.0, 12.0)
         .sword()
-        .npc("brute", 100_000.0, json!([]))
-        .edit("npc", "brute", |brute| {
-            brute["basic_attack"] = json!(path("skill", "strike"))
-        })
-        .npc("sprinter", 100_000.0, json!([]))
+        .npc(
+            "brute",
+            100_000.0,
+            json!({ "skills": [{ "skill": path("skill", "strike") }] }),
+        )
+        .npc(
+            "sprinter",
+            100_000.0,
+            json!({ "skills": [{ "skill": path("skill", "strike") }] }),
+        )
         .edit("npc", "sprinter", |sprinter| {
-            sprinter["basic_attack"] = json!(path("skill", "strike"));
             sprinter["stats"]["movement_speed"] = json!(8.0);
         })
-        .npc("post", 100_000.0, json!([]))
+        .npc(
+            "post",
+            100_000.0,
+            json!({ "skills": [{ "skill": path("skill", "strike") }] }),
+        )
         .edit("npc", "post", |post| {
-            post["basic_attack"] = json!(path("skill", "strike"));
             post["stats"]["movement_speed"] = json!(0.0);
         })
-        .script(
-            "wanderer_roam",
-            "npc",
-            json!({
-                "spawned": { "type": "on", "event": "started", "next": "roam" },
-                "roam": { "type": "wander", "leash": 2.5, "priority": 1, "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "roam" },
-            }),
-        )
         .shader("damage_pop")
         .vfx("defeated")
         .load();
@@ -696,6 +668,18 @@ fn field(wanderers: bool) -> Sim {
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
     sim
+}
+
+/// A creature that wanders for as long as it lives, as far as `within` or else its leash.
+fn roams(within: Option<Meters>) -> Value {
+    let mut wander = json!({ "priority": 1 });
+    if let Some(within) = within {
+        wander["within"] = json!(within.0);
+    }
+    json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
+        { "wander": wander },
+        { "wait": { "seconds": 0 } },
+    ] } }] } }] })
 }
 
 fn resting(world: &World, actor: Entity) -> bool {

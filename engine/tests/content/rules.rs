@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use engine::core::content::{
-    ErrorPlace, LoadPurpose, RULES_FILE, SETTINGS_FILE, fields_file, load_making, version,
+    ErrorPlace, LoadPurpose, LoadWarnings, RULES_FILE, SETTINGS_FILE, fields_file, load_making,
+    version,
 };
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
@@ -81,7 +82,7 @@ fn an_item_is_refused_where_what_it_states_means_nothing_for_its_category() {
         ("a stack of nothing", json!({ "stack": 0 }), "out of range"),
         (
             "casting and steps for its use",
-            json!({ "casts": path("skill", "strike"), "scripts": [{ "script": path("script", "drink") }] }),
+            json!({ "casts": path("skill", "strike"), "does": [{ "when_used": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
             "casts and used",
         ),
         (
@@ -89,70 +90,69 @@ fn an_item_is_refused_where_what_it_states_means_nothing_for_its_category() {
             json!({ "category": "gear", "casts": path("skill", "strike") }),
             "casts while worn or held",
         ),
+        (
+            "used up by a use it has none of",
+            json!({ "used_up": true }),
+            "does nothing with used_up",
+        ),
     ] {
         let mut fields = fields;
         if fields.get("category").is_none() {
             fields["category"] = json!("material");
         }
-        let game = armed()
-            .script(
-                "drink",
-                "item",
-                json!({ "used": { "type": "on", "event": "used" } }),
-            )
-            .item("thing", fields);
+        let game = armed().item("thing", fields);
         refuses(case, game, &path("item", "thing"), rule);
     }
 }
 
 #[test]
 fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
-    for (case, script, fields, rule) in [
+    for (case, behaviour, fields, rule) in [
         (
             "a passive with a cooldown",
-            "held",
+            held(),
             json!({ "cooldown": 2.0 }),
             "passive with a cooldown",
         ),
         (
             "a passive basic attack",
-            "held",
+            held(),
             json!({ "basic_attack": true }),
             "passive basic attack",
         ),
         (
             "a basic attack that cools",
-            "strike",
+            strikes(),
             json!({ "target": "enemy", "basic_attack": true, "cooldown": 1.0 }),
             "basic attack with a cooldown",
         ),
         (
             "numbers for fewer ranks",
-            "strike",
+            strikes(),
             json!({ "points": [1, 1, 1], "power": [1.0, 2.0] }),
             "ranks don't match",
         ),
         (
             "no range at all",
-            "strike",
+            strikes(),
             json!({ "target": "enemy", "range": 0.0 }),
             "out of range",
         ),
         (
             "a range from where its user stands",
-            "strike",
+            strikes(),
             json!({ "target": "self", "range": 2.0 }),
             "range from the caster",
         ),
         (
             "an area on its user",
-            "strike",
+            strikes(),
             json!({ "target": "self", "area": { "circle": { "radius": 2.0 } } }),
             "area without targets",
         ),
         (
             "most of one target",
-            "strike",
+            strikes(),
             json!({ "target": "enemy", "max_targets": 2 }),
             "no area",
         ),
@@ -161,31 +161,20 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
             "name": "Thing",
             "icon": "icons/strike.png",
             "power": 1.0,
-            "scripts": [{ "script": path("script", script) }],
         });
+        merge(&mut row, behaviour);
         merge(&mut row, fields);
-        let held = json!({
-            "activated": { "type": "on", "event": "activated", "next": "more" },
-            "more": { "type": "boost", "stat": "max_health", "by": 1.0 },
-        });
-        let game = armed()
-            .script("held", "skill", held)
-            .row("skill", "thing", row);
+        let game = armed().row("skill", "thing", row);
         refuses(case, game, &path("skill", "thing"), rule);
     }
 
     let unstated = || {
-        let power =
-            json!({ "type": "skill_stat", "skill": path("skill", "strike"), "stat": "power" });
-        let strikes = json!({
-            "used": { "type": "on", "event": "used", "next": "hit" },
-            "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": power },
-        });
-        armed()
-            .script("strike", "skill", strikes)
-            .edit("skill", "strike", |strike| {
-                strike.as_object_mut().expect("fields").remove("power");
-            })
+        armed().edit("skill", "strike", |strike| {
+            strike.as_object_mut().expect("fields").remove("power");
+            strike["does"] = json!([{ "when_used": { "do": [
+                { "damage": { "type": "none", "amount": { "type": "own", "own": "power" } } },
+            ] } }]);
+        })
     };
     let strike = path("skill", "strike");
     refuses("a power its steps read", unstated(), &strike, "needed");
@@ -210,6 +199,23 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
         [(fields_file(&strike).as_str(), "/power")],
         "the power is still to be stated, and whoever makes the game works on it meanwhile"
     );
+}
+
+#[test]
+fn a_skill_is_told_it_does_nothing_only_where_it_is_never_used_and_holds_nothing() {
+    let told = |behaviour: Value| {
+        let mut row = json!({ "name": "Thing", "icon": "icons/strike.png" });
+        merge(&mut row, behaviour);
+        let content = armed().row("skill", "thing", row).load();
+        let file = fields_file(&path("skill", "thing"));
+        let warnings = &content.built::<LoadWarnings>().0;
+        warnings
+            .iter()
+            .any(|warning| warning.file == file && warning.problem.rule == "does nothing")
+    };
+    assert!(told(json!({})), "neither used nor holding anything");
+    assert!(!told(held()), "only holding something while known");
+    assert!(!told(strikes()), "used");
 }
 
 #[test]
@@ -365,6 +371,81 @@ fn a_shop_is_refused_where_a_trade_of_its_own_is_unclear() {
     }
 }
 
+/// A condition a file states by itself, where nothing does anything, is asked of one character,
+/// who is its *me*: it holds while it is a yes or a no about them, and is refused where it asks
+/// about anybody else, whom nothing there knows, or answers with anything but a yes or a no.
+#[test]
+fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
+    let coins = json!([{ "item": path("item", "coin"), "count": 1 }]);
+    let stating = |place: &str, condition: Value| match place {
+        "an item" => armed().edit("item", "sword", |sword| sword["requires"] = condition),
+        "a skill" => armed().edit("skill", "strike", |strike| strike["requires"] = condition),
+        "a node of a tree" => armed().edit("class", "hero", |hero| {
+            hero["tree"] = json!([{
+                "skill": path("skill", "strike"),
+                "at": [0.0, 0.0],
+                "requires": condition,
+            }]);
+        }),
+        "a ware" => armed()
+            .mark("trade")
+            .resource("ore", 5)
+            .item("coin", json!({ "category": "material", "money": true }))
+            .row(
+                "shop",
+                "stall",
+                json!({ "name": "Stall", "sells": [{
+                    "item": path("item", "ore"),
+                    "price": coins,
+                    "requires": condition,
+                }] }),
+            ),
+        "a thing" => armed()
+            .prop("crate", json!([]))
+            .edit_scene("start", |scene| {
+                *scene = json!([{
+                    "type": "thing",
+                    "prop": path("prop", "crate"),
+                    "at": { "x": 5.0, "y": 5.0 },
+                    "when": condition,
+                }]);
+            }),
+        _ => armed()
+            .npc("hermit", 20.0, json!({}))
+            .edit_scene("start", |scene| {
+                *scene = json!([{
+                    "type": "life",
+                    "who": [{ "what": path("npc", "hermit") }],
+                    "at": { "x": 5.0, "y": 5.0 },
+                    "when": condition,
+                }]);
+            }),
+    };
+    let seasoned = json!({ "type": ">=", "a": { "type": "level" }, "b": 2 });
+    let theirs =
+        json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "level" } });
+    let of_another = json!({ "type": ">=", "a": theirs, "b": 2 });
+    let how_much = json!({ "type": "level" });
+    for place in [
+        "an item",
+        "a skill",
+        "a node of a tree",
+        "a ware",
+        "a thing",
+        "one who stands somewhere",
+    ] {
+        let refused = |condition: &Value| -> Vec<&'static str> {
+            let loaded = stating(place, condition.clone()).try_load();
+            let report = loaded.err();
+            let errors = report.iter().flat_map(|report| &report.errors);
+            errors.map(|error| error.problem.rule).collect()
+        };
+        assert_eq!(refused(&seasoned), [""; 0], "{place}, asked of one");
+        assert_eq!(refused(&of_another), ["nobody here"], "{place}, of another");
+        assert_eq!(refused(&how_much), ["wrong type"], "{place}, a number");
+    }
+}
+
 #[test]
 fn a_test_character_is_refused_where_no_player_could_be_so() {
     for (case, fields, rule) in [
@@ -456,6 +537,12 @@ fn the_settings_are_refused_where_players_could_not_start_or_trade() {
 
 /// A game of a sword that strikes, a parry nobody learns, one kind of damage and one of work.
 fn armed() -> Game {
+    let mut parry = json!({
+        "name": "Parry",
+        "icon": "icons/strike.png",
+        "power": 1.0,
+    });
+    merge(&mut parry, strikes());
     game()
         .sword()
         .row(
@@ -467,16 +554,20 @@ fn armed() -> Game {
             body["plays"]["dig"] = json!("attack");
         })
         .row("work", "dig", json!({ "move": "dig" }))
-        .row(
-            "skill",
-            "parry",
-            json!({
-                "name": "Parry",
-                "icon": "icons/strike.png",
-                "power": 1.0,
-                "scripts": [{ "script": path("script", "strike") }],
-            }),
-        )
+        .row("skill", "parry", parry)
+}
+
+/// What the file of a skill says that strikes its target when used.
+fn strikes() -> Value {
+    json!({ "does": [{ "when_used": { "do": [
+        { "animate": { "move": "attack" } },
+        { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+    ] } }] })
+}
+
+/// What the file of a skill says that only holds while known.
+fn held() -> Value {
+    json!({ "while_active": [{ "boost": { "stat": "max_health", "by": 1.0 } }] })
 }
 
 fn merge(into: &mut Value, fields: Value) {

@@ -371,7 +371,9 @@ fn an_item_starts_its_quest_offers_it_again_after_abandoning_and_exploring_its_s
 fn deciding_fails_the_other_quest_and_is_remembered() {
     let mut sim = harbour();
     let player = sim.join(1);
+    let hunting_too = sim.join(2);
     accept(&mut sim, player, "tusks");
+    accept(&mut sim, hunting_too, "tusks");
     sim.give(player, "tusk", 5);
     sim.run(0.5);
 
@@ -387,6 +389,13 @@ fn deciding_fails_the_other_quest_and_is_remembered() {
     assert_eq!(
         answered.finished(tusks).map(|done| done.result),
         Some(QuestResult::Failed)
+    );
+    assert_eq!(
+        log(&sim, hunting_too)
+            .finished(tusks)
+            .map(|done| done.result),
+        Some(QuestResult::Failed),
+        "the hunt is failed for everyone the step names"
     );
     assert_eq!(
         answered.finished(plea).map(|done| done.result),
@@ -422,21 +431,22 @@ fn harbour() -> Sim {
                     "name": "stone",
                     "at": { "x": 12.0, "y": 12.0 }, "use": { "title": "Standing stone", "reach": 1.5 },
                     "prop": path("prop", "stone"),
-                    "scripts": [{ "script": "stone_look.script.json" }],
+                    "does": [{ "when_used": { "do": [{ "if": {
+                        "holds": { "type": "about", "who": { "type": "them" }, "value": {
+                            "type": "quest", "quest": path("quest", "x_marks"), "is": "active",
+                        } },
+                        "then": [
+                            { "finish_task": { "quest": "x_marks.quest.json", "task": "find_stone" } },
+                            { "say": { "text": "The stone matches the drawing.", "by": "narrator" } },
+                            { "hand_in": { "quest": "x_marks.quest.json" } },
+                        ],
+                        "else": [
+                            { "say": { "text": "Moss covers the runes.", "by": "narrator" } },
+                            { "choose": [{ "label": "Step away." }] },
+                        ],
+                    } }] } }],
                 },
             ]),
-        )
-        .script(
-            "stone_look",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "on_quest" },
-                "on_quest": { "type": "if", "test": on_quest("x_marks"), "yes": "found", "no": "look" },
-                "found": { "type": "complete_task", "quest": "x_marks.quest.json", "task": "find_stone", "next": "matches" },
-                "matches": said("The stone matches the drawing.", "turn_in"),
-                "turn_in": { "type": "turn_in", "quest": "x_marks.quest.json" },
-                "look": dialogue("Moss covers the runes.", json!([{ "label": "Step away." }])),
-            }),
         )
         .prop("stone", json!([]))
         .hero("harbour", 7.0, 7.0)
@@ -461,93 +471,78 @@ fn harbour() -> Sim {
         .item("key", quest_item())
         .item("map", {
             let mut map = quest_item();
-            map["scripts"] = json!([{ "script": "map_read.script.json" }]);
+            map["does"] = json!([{ "when_used": { "do": [
+                { "if": {
+                    "holds": on_quest("x_marks"),
+                    "then": dialogue(
+                        "The cross sits beside a standing stone.",
+                        json!([{ "label": "Fold it away." }]),
+                    ),
+                    "else": [{ "offer_quest": { "quest": "x_marks.quest.json" } }],
+                } },
+            ] } }]);
             map
         })
-        .script(
-            "map_read",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "read" },
-                "read": { "type": "if", "test": on_quest("x_marks"), "yes": "waiting", "no": "card" },
-                "card": { "type": "offer_quest", "quest": "x_marks.quest.json" },
-                "waiting": dialogue("The cross sits beside a standing stone.", json!([{ "label": "Fold it away." }])),
-            }),
-        )
-        .npc("bat", 10.0, json!([]))
-        .npc("rat", 10.0, json!([]))
-        .script(
-            "giver_talk",
-            "npc",
+        .npc("bat", 10.0, json!({}))
+        .npc("rat", 10.0, json!({}))
+        .npc(
+            "giver",
+            40.0,
             talker(
                 json!([
-                    { "label": "A Letter", "requires": not(quest_done("letter")), "to": "letter" },
-                    { "label": "Low Tide", "requires": not(quest_done("low_tide")), "to": "low_tide" },
+                    { "label": "A Letter", "requires": not(theirs(quest_done("letter"))), "do": offered("letter", "I'll take it.") },
+                    { "label": "Low Tide", "requires": not(theirs(quest_done("low_tide"))), "do": offered("low_tide", "I'll hurry.") },
                     { "label": "Goodbye." },
                 ]),
-                [offered("letter", "I'll take it."), offered("low_tide", "I'll hurry.")],
             ),
         )
-        .npc("giver", 40.0, json!([{ "type": "script", "script": "giver_talk.script.json" }]))
-        .script(
-            "captain_talk",
-            "npc",
+        .npc(
+            "captain",
+            40.0,
             talker(
                 json!([
-                    { "label": "A Letter", "requires": on_quest("letter"), "to": "letter_turn_in" },
+                    { "label": "A Letter", "requires": theirs(on_quest("letter")), "do": [
+                        { "hand_in": { "quest": path("quest", "letter") } },
+                        said("A letter? For me?"),
+                        { "choose": [{ "label": "Never mind." }] },
+                    ] },
                     {
                         "label": "Bats",
-                        "requires": json!({ "type": "all", "of": [
-                            not(quest_done("bats")),
-                            { "type": "any", "of": [on_quest("bats"), bats_open()] },
+                        "requires": json!({ "type": "and", "of": [
+                            not(theirs(quest_done("bats"))),
+                            { "type": "or", "of": [theirs(on_quest("bats")), bats_open(theirs)] },
                         ] }),
-                        "to": "bats",
+                        "do": offered("bats", "I'll clear them."),
                     },
                     { "label": "Goodbye." },
                 ]),
-                [
-                    json!({
-                        "letter_turn_in": { "type": "turn_in", "quest": "letter.quest.json", "done": "letter_thanks" },
-                        "letter_thanks": dialogue("A letter? For me?", json!([{ "label": "Never mind." }])),
-                    }),
-                    offered("bats", "I'll clear them."),
-                ],
             ),
         )
-        .npc("captain", 40.0, json!([{ "type": "script", "script": "captain_talk.script.json" }]))
-        .script(
-            "keeper_talk",
-            "npc",
+        .npc(
+            "keeper",
+            40.0,
             talker(
                 json!([
-                    { "label": "Tithe", "requires": not(json!({ "type": "quest_cooling", "quest": "tithe.quest.json" })), "to": "tithe" },
+                    { "label": "Tithe", "requires": not(theirs(quest_cooling("tithe"))), "do": offered("tithe", "I'll bring today's bones.") },
                     { "label": "Goodbye." },
                 ]),
-                [offered("tithe", "I'll bring today's bones.")],
             ),
         )
-        .npc("keeper", 40.0, json!([{ "type": "script", "script": "keeper_talk.script.json" }]))
-        .script(
-            "trader_talk",
-            "npc",
+        .npc(
+            "trader",
+            40.0,
             talker(
                 json!([
-                    { "label": "Show me your wares.", "to": "wares" },
-                    { "label": "Tusks", "requires": not(quest_done("tusks")), "to": "tusks" },
+                    { "label": "Show me your wares.", "do": [
+                        said("Take your time."),
+                        { "open_shop": { "shop": "wares.shop.json" } },
+                    ] },
+                    { "label": "Tusks", "requires": not(theirs(quest_done("tusks"))), "do": offered("tusks", "I'll bring them.") },
                     { "label": "Goodbye." },
                 ]),
-                [
-                    json!({
-                        "wares": said("Take your time.", "shop"),
-                        "shop": { "type": "open_shop", "shop": "wares.shop.json" },
-                    }),
-                    offered("tusks", "I'll bring them."),
-                ],
             ),
         )
-        .npc("trader", 40.0, json!([{ "type": "script", "script": "trader_talk.script.json" }]))
-        .npc("shaman", 40.0, json!([{ "type": "script", "script": "shaman_talk.script.json" }]))
-        .script("shaman_talk", "npc", shaman())
+        .npc("shaman", 40.0, shaman())
         .row(
             "shop",
             "wares",
@@ -567,91 +562,88 @@ fn harbour() -> Sim {
         .quest("letter",
             quest(
                 "A Letter",
-                json!([
-                    { "type": "grants", "items": [{ "item": "letter.item.json" }] },
-                    { "type": "deliver", "item": "letter.item.json" },
-                    { "type": "hand_in", "items": [{ "item": "letter.item.json" }] },
-                    { "type": "hand_over", "text": "The giver asked me to bring you this." },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 10 }] },
-                ]),
+                json!({
+                    "gives": [{ "item": "letter.item.json" }],
+                    "goals": [{ "deliver": { "item": "letter.item.json" } }],
+                    "hand_over": "The giver asked me to bring you this.",
+                    "reward": { "items": [{ "item": "gold.item.json", "count": 10 }] },
+                }),
             ),
         )
         .quest("bats",
             quest(
                 "Bats",
-                json!([
-                    { "type": "requires", "condition": bats_open() },
-                    { "type": "defeat", "npc": "bat.npc.json", "count": 4 },
-                    { "type": "hold", "item": "key.item.json" },
-                    { "type": "hand_in", "items": [{ "item": "key.item.json" }] },
-                    { "type": "hand_over", "text": "Here's your key." },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 25 }] },
-                    { "type": "drop", "from": "bat.npc.json", "item": "key.item.json", "chance": 10.0, "grows": 15.0 },
-                ]),
+                json!({
+                    "requires": bats_open(|mine| mine),
+                    "goals": [
+                        { "defeat": { "npc": "bat.npc.json", "count": 4 } },
+                        { "bring": { "item": "key.item.json" } },
+                    ],
+                    "hand_over": "Here's your key.",
+                    "reward": { "items": [{ "item": "gold.item.json", "count": 25 }] },
+                    "drops": [{ "from": "bat.npc.json", "item": "key.item.json", "chance": 10.0, "grows": 15.0 }],
+                }),
             ),
         )
         .quest("tusks",
             quest(
                 "Tusks",
-                json!([
-                    { "type": "shown", "condition": not(json!({ "type": "memory", "memory": "sided" })) },
-                    { "type": "hold", "item": "tusk.item.json", "count": 5 },
-                    { "type": "hand_in", "items": [{ "item": "tusk.item.json", "count": 5 }] },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 35 }] },
-                    { "type": "pick_one", "items": [{ "item": "shield.item.json" }, { "item": "helm.item.json" }] },
-                ]),
+                json!({
+                    "when": not(json!({ "type": "remembers", "memory": "sided" })),
+                    "goals": [{ "bring": { "item": "tusk.item.json", "count": 5 } }],
+                    "reward": { "items": [{ "item": "gold.item.json", "count": 35 }] },
+                    "pick_one": [{ "item": "shield.item.json" }, { "item": "helm.item.json" }],
+                }),
             ),
         )
         .quest("tithe",
             quest(
                 "Tithe",
-                json!([
-                    { "type": "hold", "item": "bone.item.json", "count": 10 },
-                    { "type": "hand_in", "items": [{ "item": "bone.item.json", "count": 10 }] },
-                    { "type": "hand_over", "text": "Here are today's bones." },
-                    { "type": "reward", "items": [{ "item": "token.item.json", "count": 6 }] },
-                    { "type": "daily" },
-                ]),
+                json!({
+                    "goals": [{ "bring": { "item": "bone.item.json", "count": 10 } }],
+                    "hand_over": "Here are today's bones.",
+                    "reward": { "items": [{ "item": "token.item.json", "count": 6 }] },
+                    "daily": true,
+                }),
             ),
         )
         .quest("low_tide",
             quest(
                 "Low Tide",
-                json!([
-                    { "type": "grants", "items": [{ "item": "cap.item.json" }] },
-                    { "type": "hold", "item": "steak.item.json", "count": 3 },
-                    { "type": "hand_in", "items": [{ "item": "steak.item.json", "count": 3 }, { "item": "cap.item.json" }] },
-                    { "type": "hand_over", "text": "Here are the steaks." },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 15 }] },
-                    { "type": "time_limit", "seconds": 600.0 },
-                ]),
+                json!({
+                    "gives": [{ "item": "cap.item.json" }],
+                    "goals": [{ "bring": { "item": "steak.item.json", "count": 3 } }],
+                    "also_takes": [{ "item": "cap.item.json" }],
+                    "hand_over": "Here are the steaks.",
+                    "reward": { "items": [{ "item": "gold.item.json", "count": 15 }] },
+                    "time_limit": 600.0,
+                }),
             ),
         )
         .quest("x_marks",
             quest(
                 "X Marks the Spot",
-                json!([
-                    { "type": "task", "task": "find_stone", "label": "Find the standing stone" },
-                    { "type": "hand_in", "items": [{ "item": "map.item.json" }] },
-                    { "type": "hand_over", "text": "Dig where the cross says." },
-                    { "type": "reward", "items": [{ "item": "cutlass.item.json" }] },
-                ]),
+                json!({
+                    "goals": [{ "task": { "task": "find_stone", "label": "Find the standing stone" } }],
+                    "also_takes": [{ "item": "map.item.json" }],
+                    "hand_over": "Dig where the cross says.",
+                    "reward": { "items": [{ "item": "cutlass.item.json" }] },
+                }),
             ),
         )
         .quest("plea",
             quest(
                 "The Plea",
-                json!([
-                    { "type": "shown", "condition": on_quest("tusks") },
-                    {
-                        "type": "decide",
+                json!({
+                    "when": on_quest("tusks"),
+                    "goals": [{ "decide": {
                         "label": "Answer the shaman",
                         "paths": [
-                            { "choice": "Give the tusks", "means": ["Tusks fails"] },
-                            { "choice": "Keep them", "means": ["Tusks continues"] },
+                            { "path": "Give the tusks", "means": "Tusks fails" },
+                            { "path": "Keep them", "means": "Tusks continues" },
                         ],
-                    },
-                ]),
+                    } }],
+                }),
             ),
         )
         .memory("sided", "never")
@@ -691,6 +683,7 @@ fn harbour() -> Sim {
             npc::defeated,
         ))
         .plan((
+            engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
             movement::AdvanceWalks::default(),
         ))
@@ -713,110 +706,128 @@ fn resident(npc: &str, x: f32, y: f32) -> Value {
     json!({ "type": "life", "who": [{ "what": path("npc", npc) }], "at": { "x": x, "y": y } })
 }
 
-fn talker<const N: usize>(choices: Value, topics: [Value; N]) -> Value {
-    let mut nodes = json!({
-        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-        "hello": dialogue("Well met.", choices),
-    });
-    for topic in topics {
-        for (key, node) in topic.as_object().expect("nodes") {
-            nodes[key] = node.clone();
-        }
-    }
-    nodes
+fn talker(choices: Value) -> Value {
+    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": dialogue("Well met.", choices) } }] })
 }
 
-/// The nodes of a quest offered on its title's choice, accepted with `accept`, and handed in on
+/// The steps of a quest offered on its title's choice, accepted with `accept`, and handed in on
 /// the same choice once on it.
 fn offered(quest: &str, accept: &str) -> Value {
-    let mut nodes = serde_json::Map::new();
-    let node = |suffix: &str| format!("{quest}_{suffix}");
-    nodes.insert(
-        quest.to_owned(),
-        json!({ "type": "if", "test": on_quest(quest), "yes": node("turn_in"), "no": node("offer") }),
-    );
-    nodes.insert(
-        node("offer"),
-        dialogue(
+    json!([{ "if": {
+        "holds": theirs(on_quest(quest)),
+        "then": [
+            { "hand_in": { "quest": path("quest", quest), "else": [{ "if": {
+                "holds": { "type": "why", "is": "refused" },
+                "then": dialogue("Not yet, then.", json!([{ "label": "Right." }])),
+            } }] } },
+            said("Thank you."),
+            { "choose": [{ "label": "Goodbye." }] },
+        ],
+        "else": dialogue(
             "Would you help?",
-            json!([{ "label": accept, "to": node("accept") }, { "label": "Not now." }]),
+            json!([
+                { "label": accept, "do": [
+                    { "offer_quest": { "quest": path("quest", quest), "asks": false } },
+                ] },
+                { "label": "Not now." },
+            ]),
         ),
-    );
-    nodes.insert(
-        node("accept"),
-        json!({ "type": "accept_quest", "quest": path("quest", quest) }),
-    );
-    nodes.insert(
-        node("turn_in"),
-        json!({ "type": "turn_in", "quest": path("quest", quest), "done": node("thanks"), "refused": node("waiting") }),
-    );
-    nodes.insert(
-        node("thanks"),
-        dialogue("Thank you.", json!([{ "label": "Goodbye." }])),
-    );
-    nodes.insert(
-        node("waiting"),
-        dialogue("Not yet, then.", json!([{ "label": "Right." }])),
-    );
-    Value::Object(nodes)
+    } }])
 }
 
 /// A shaman who asks for the tusks the trader wants, and befriends whoever hands them over.
 fn shaman() -> Value {
+    let remembers = |memory: &str| theirs(json!({ "type": "remembers", "memory": memory }));
     json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "befriended" },
-            "befriended": { "type": "if", "test": { "type": "memory", "memory": "sided" }, "yes": "friend", "no": "spurned_before" },
-            "spurned_before": { "type": "if", "test": { "type": "memory", "memory": "spurned" }, "yes": "silent", "no": "hello" },
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [{ "if": {
+            "holds": remembers("sided"),
+            "then": dialogue("Friend of the clan.", json!([{ "label": "Farewell." }])),
+            "else": [{ "if": {
+                "holds": remembers("spurned"),
+                "then": [{ "go_to": { "topic": "silent" } }],
+                "else": dialogue("Speak, outlander.", json!([
+                    {
+                        "label": "The Plea",
+                        "requires": { "type": "and", "of": [
+                            theirs(on_quest("tusks")),
+                            not(theirs(quest_done("plea"))),
+                        ] },
+                        "do": [{ "if": {
+                            "holds": theirs(on_quest("plea")),
+                            "then": [{ "go_to": { "topic": "plea_answer" } }],
+                            "else": dialogue("Those tusks were cut from our dead.", json!([
+                                { "label": "I'm listening.", "do": [
+                                    { "offer_quest": { "quest": "plea.quest.json", "asks": false } },
+                                    { "go_to": { "topic": "plea_answer" } },
+                                ] },
+                                { "label": "Not now." },
+                            ])),
+                        } }],
+                    },
+                    { "label": "I'll leave you be." },
+                ])),
+            } }],
+        } }] } }],
+        "topics": {
             "silent": dialogue("She turns away.", json!([{ "label": "Leave." }])),
-            "hello": dialogue("Speak, outlander.", json!([
-                {
-                    "label": "The Plea",
-                    "requires": { "type": "all", "of": [on_quest("tusks"), not(quest_done("plea"))] },
-                    "to": "plea",
-                },
-                { "label": "I'll leave you be." },
-            ])),
-            "plea": { "type": "if", "test": on_quest("plea"), "yes": "plea_answer", "no": "plea_offer" },
-            "plea_offer": dialogue("Those tusks were cut from our dead.", json!([
-                { "label": "I'm listening.", "to": "plea_accept" },
-                { "label": "Not now." },
-            ])),
-            "plea_accept": { "type": "accept_quest", "quest": "plea.quest.json", "done": "plea_answer" },
             "plea_answer": dialogue("Give me the tusks of my kin.", json!([
-                { "label": "Give her the tusks.", "requires": on_quest("tusks"), "to": "give_tusks" },
-                { "label": "Keep them.", "to": "keep_tusks" },
+                { "label": "Give her the tusks.", "requires": theirs(on_quest("tusks")), "do": [
+                    { "take": { "items": [{ "item": "tusk.item.json", "count": 5 }] } },
+                    { "decide": { "quest": "plea.quest.json", "path": "Give the tusks" } },
+                    { "hand_in": { "quest": "plea.quest.json" } },
+                    { "fail_quest": {
+                        "quest": "tusks.quest.json",
+                        "who": { "type": "everyone", "among": "characters", "within": 100.0 },
+                    } },
+                    { "remember": { "memory": "sided" } },
+                    said("Then the clan owes you."),
+                    { "choose": [{ "label": "Rest easy." }] },
+                ] },
+                { "label": "Keep them.", "do": [
+                    { "decide": { "quest": "plea.quest.json", "path": "Keep them" } },
+                    { "hand_in": { "quest": "plea.quest.json" } },
+                    { "remember": { "memory": "spurned" } },
+                    { "go_to": { "topic": "silent" } },
+                ] },
                 { "label": "Let me think on it." },
             ])),
-            "give_tusks": { "type": "items", "take": [{ "item": "tusk.item.json", "count": 5 }], "done": "side_with_clan" },
-            "side_with_clan": { "type": "decide", "quest": "plea.quest.json", "path": "Give the tusks", "next": "plea_given" },
-            "plea_given": { "type": "turn_in", "quest": "plea.quest.json", "done": "fail_tusks" },
-            "fail_tusks": { "type": "fail_quest", "quest": "tusks.quest.json", "next": "remember_sided" },
-            "remember_sided": { "type": "remember", "memory": "sided", "next": "grateful" },
-            "grateful": dialogue("Then the clan owes you.", json!([{ "label": "Rest easy." }])),
-            "keep_tusks": { "type": "decide", "quest": "plea.quest.json", "path": "Keep them", "next": "plea_kept" },
-            "plea_kept": { "type": "turn_in", "quest": "plea.quest.json", "done": "remember_spurned" },
-            "remember_spurned": { "type": "remember", "memory": "spurned", "next": "silent" },
-            "friend": dialogue("Friend of the clan.", json!([{ "label": "Farewell." }])),
+        },
     })
 }
 
-fn quest(title: &str, modules: Value) -> Value {
-    json!({ "title": title, "category": "Errands", "blurb": title, "modules": modules })
+fn quest(name: &str, mut fields: Value) -> Value {
+    fields["name"] = json!(name);
+    fields["category"] = json!("Errands");
+    fields["blurb"] = json!(name);
+    fields
 }
 
-fn bats_open() -> Value {
-    json!({ "type": "all", "of": [
-        { "type": "at_least", "a": { "type": "level" }, "b": 3 },
-        quest_done("letter"),
+/// What opens the bats to whoever is asked through `of`.
+fn bats_open(of: impl Fn(Value) -> Value) -> Value {
+    json!({ "type": "and", "of": [
+        { "type": ">=", "a": of(json!({ "type": "level" })), "b": 3 },
+        of(quest_done("letter")),
     ] })
 }
 
+fn theirs(value: Value) -> Value {
+    json!({ "type": "about", "who": { "type": "them" }, "value": value })
+}
+
 fn on_quest(quest: &str) -> Value {
-    json!({ "type": "on_quest", "quest": path("quest", quest) })
+    standing(quest, "active")
 }
 
 fn quest_done(quest: &str) -> Value {
-    json!({ "type": "quest_done", "quest": path("quest", quest) })
+    standing(quest, "done")
+}
+
+fn quest_cooling(quest: &str) -> Value {
+    standing(quest, "cooling")
+}
+
+fn standing(quest: &str, is: &str) -> Value {
+    json!({ "type": "quest", "quest": path("quest", quest), "is": is })
 }
 
 fn not(condition: Value) -> Value {

@@ -593,11 +593,9 @@ fn facts(
                 card::fact(ui, &held.plain_words(content));
             }
             if let Some(requirement) = &def.requires {
-                let requires =
-                    messages
-                        .item
-                        .requires(requirement::describe(content, messages, requirement));
-                line(ui, Some(requirement), &requires);
+                let requirement = condition::lowered(content, requirement);
+                let asked = requirement::describe(content, messages, &requirement);
+                line(ui, Some(&requirement), &messages.item.requires(asked));
             }
         }
         ItemKind::Usable { casts: None } => does(ui, row),

@@ -4,7 +4,7 @@ use engine::core::content::{AssetKind, ContentFile, FolderReader, SchemaMark, ta
 use engine::core::jobs::Handoff;
 use engine::core::math::{Rect, Rng, Size};
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
-use engine::core::script::ScriptModule;
+use engine::core::script::Behaviour;
 use engine::core::units::{Degrees, Meters};
 use engine::core::work::Work;
 use engine::field;
@@ -14,8 +14,7 @@ use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, LaidModule, OBJECT_RUNNER,
-    Thing,
+    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, LaidModule, Thing,
 };
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, FloorDef, FloorId, WallDef,
@@ -32,7 +31,6 @@ use ui::glyph::Mark;
 use ui::input::{InputField, NumberField, OptionalNumberField};
 use ui::{chip, controls, form, menu, panel, sheet, theme};
 
-use super::area_places::Heading;
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::draw::CardInHand;
 use super::handles::Fitting;
@@ -46,7 +44,7 @@ use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
 use crate::forms::{self, Beneath, FormAction, FormCx};
 use crate::keymap::EditorKey;
-use crate::names::{Naming, owner_called, title_of_file};
+use crate::names::{Naming, owner_called};
 use crate::picker;
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
@@ -623,18 +621,7 @@ fn next_fields(
             changed |= forms::of_type(ui, &mut cx, &mut place.sounds, &sounds).is_some();
         }
         changed |= module_fields(ui, &mut cx, &mut next, &path, drawn);
-        if let Some(scripts) = next.scripts_mut() {
-            changed |= what_it_does(ui, &mut cx, scripts, "/next", &path);
-        }
-        if *kind == Kind::Place(PlaceCard::Trigger) {
-            form::hint(
-                ui,
-                &format!(
-                    "{}: a script of its own is made with it, for what happens then.",
-                    Heading::Enters.words()
-                ),
-            );
-        }
+        changed |= what_it_does(ui, &mut cx, &mut next, &path);
     }
     if changed {
         editor.views.area.view_mut(view_key).drawing.set.next = Some(next);
@@ -691,17 +678,10 @@ fn group_card(
     });
     let mut through = Followups::default();
     if let Some((door, _)) = super::menu::door_of(snapshot, pointer)
-        && let Some(scripts) = snapshot.module(&door).and_then(AreaModule::scripts)
+        && let Some(does) = snapshot.module(&door).and_then(AreaModule::behaviour)
         && let Some(project) = editor.project.as_ref()
     {
-        door_extras(
-            ui,
-            project,
-            &snapshot.bundle,
-            scripts,
-            &mut through,
-            pointer,
-        );
+        door_extras(ui, project, &snapshot.bundle, &does, &mut through, pointer);
     }
     for action in through.actions {
         super::run_action(editor, snapshot, action);
@@ -940,12 +920,7 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
     let (mut edit, file) = match &made {
         Made::Thing { table, name } => {
             let mut edit = ContentEdit::new(format!("New {name}"));
-            let owner = rows::ScriptOwner {
-                thing: bundle,
-                runs_on: OBJECT_RUNNER,
-                answered: HashSet::new(),
-            };
-            let file = rows::make_thing(&mut edit, project, table, name, Some(owner))?;
+            let file = rows::make_thing(&mut edit, project, table, name)?;
             (edit, file)
         }
         Made::File { kind, source } => rows::take_file(project, *kind, source)?,
@@ -1083,17 +1058,12 @@ fn module_inspector(
         }
     });
     changed |= kind_changed;
-    if let Some(scripts) = module.scripts_mut() {
+    if module.behaviour().is_some() {
         ui.add_space(4.0);
-        changed |= what_it_does(ui, cx, scripts, node, &path);
-        door_extras(ui, cx.project, bundle, scripts, out, node);
+        changed |= what_it_does(ui, cx, module, &path);
     }
-    if let AreaModule::Place(_) = module {
-        let headings = Heading::of_a_place(cx.content.as_ref());
-        if let Some(heading) = Heading::pick(ui, headings) {
-            out.actions
-                .push(super::AreaAction::AddWhen(node.to_owned(), heading));
-        }
+    if let Some(does) = module.behaviour() {
+        door_extras(ui, cx.project, bundle, &does, out, node);
     }
     match module {
         AreaModule::Group(copy) => {
@@ -1495,7 +1465,6 @@ fn module_fields(
             Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
         },
         AreaModule::Place(place) => typed_over(ui, cx, place, under, path, hidden),
-        AreaModule::Script(script) => forms::of_type(ui, cx, script, path).is_some(),
     }
 }
 
@@ -1508,6 +1477,8 @@ fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static 
     };
     let mut hidden = stage_fields(module).to_vec();
     hidden.push("name");
+    let does = BEHAVIOUR.iter().map(|field| field.trim_start_matches('/'));
+    hidden.extend(does.filter(|_| module.behaviour().is_some()));
     if next.is_some_and(|(turns, _)| turns) {
         hidden.push("turn");
     }
@@ -1555,7 +1526,7 @@ fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static 
                 hidden.push("inside");
             }
         }
-        AreaModule::Group(_) | AreaModule::Life(_) | AreaModule::Script(_) => {}
+        AreaModule::Group(_) | AreaModule::Life(_) => {}
     }
     hidden
 }
@@ -1608,14 +1579,13 @@ fn inside_of(built: &Area, place: &AreaPlace) -> Option<String> {
 /// The fields of `module` the stage sets, or another part of its card.
 pub(super) fn stage_fields(module: &AreaModule) -> &'static [&'static str] {
     match module {
-        AreaModule::Thing(_) => &["at", "storey", "scripts"],
+        AreaModule::Thing(_) => &["at", "storey"],
         AreaModule::Group(_) => &["at", "based_on", "own"],
         AreaModule::Building(_) => &["at", "storeys", "left_out"],
         AreaModule::Floor(_) => &["outline", "storey", "left_out"],
         AreaModule::Wall(_) | AreaModule::Way(_) => &["points", "left_out"],
-        AreaModule::Place(_) => &["outlines", "left_out", "scripts"],
+        AreaModule::Place(_) => &["outlines", "left_out"],
         AreaModule::Life(_) => &["at", "outline", "storey"],
-        AreaModule::Script(_) => &[],
     }
 }
 
@@ -1691,66 +1661,32 @@ pub(super) fn without_kinds(
     alone
 }
 
-/// What the thing or the place at the scene node `node` does, at `path` of its file: the one
-/// place every panel of this page shows it, today its fields plainly.
+/// What the thing or the place `module` does, at `path` of its file: the one place every panel of
+/// this page shows it. Whether any of it changed.
 pub(super) fn what_it_does(
     ui: &mut Ui,
     cx: &mut FormCx,
-    scripts: &mut Vec<ScriptModule>,
-    node: &str,
+    module: &mut AreaModule,
     path: &str,
 ) -> bool {
-    let path = format!("{path}{}", field!(Thing, scripts));
-    let held = cx.runner.replace(OBJECT_RUNNER);
-    let changed = crate::row_form::scripts::script_cards(
-        ui,
-        cx,
-        AreaDef::TABLE,
-        OBJECT_RUNNER,
-        scripts,
-        &path,
-        FormAction::NewObjectScript {
-            node: node.to_owned(),
-        },
-    );
-    cx.runner = held;
+    let written = cx.project.reader().to_json(&*module).ok();
+    cx.placed = written.map(|written| (path.to_owned(), written));
+    let changed = match module {
+        AreaModule::Thing(thing) => forms::of_type_only(ui, cx, thing, path, BEHAVIOUR),
+        AreaModule::Place(place) => forms::of_type_only(ui, cx, place, path, BEHAVIOUR),
+        _ => return false,
+    };
     changed.is_some()
 }
 
-/// Makes a script run by the thing or the place at the scene node `node` of `bundle`, beside it and
-/// named after it, and names it among its scripts, as one step.
-pub(crate) fn new_object_script(
-    editor: &mut Editor,
-    bundle: &str,
-    node: &str,
-) -> Result<(), String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let read = nodes::bundle_of(editor, bundle)
-        .ok_or_else(|| format!("{} doesn't read", file_title(bundle)))?;
-    let module = nodes::module(read.nodes(), node)
-        .filter(|module| module.scripts().is_some())
-        .ok_or_else(|| format!("nothing at {node} in {} runs a script", file_title(bundle)))?;
-    let name = (module.name().map(str::to_owned))
-        .unwrap_or_else(|| super::shapes::label(module, project.reader().as_ref(), project));
-    let file = Some(rows::name_from(&name))
-        .filter(|file| !file.is_empty())
-        .unwrap_or_else(|| OBJECT_RUNNER.name().to_owned());
-    let mut edit = ContentEdit::new(String::new());
-    let answering = rows::answering_first(project, bundle, OBJECT_RUNNER, &HashSet::new())?;
-    let (path, reader, script) =
-        rows::new_script(&mut edit, project, bundle, &file, OBJECT_RUNNER, answering)?;
-    edit.label = format!("New {} run by {name}", title_of_file(&path));
-    let read = read.read_among(&project.reader(), &reader)?;
-    read.write_in(&mut edit, &reader, bundle, |nodes| {
-        if let Some(scripts) = nodes.module_mut(node).and_then(AreaModule::scripts_mut) {
-            scripts.push(ScriptModule {
-                script,
-                values: BTreeMap::new(),
-            });
-        }
-    })?;
-    editor.try_apply(edit)
-}
+/// The fields of a thing or a place that say what it does.
+const BEHAVIOUR: &[&str] = &[
+    field!(Behaviour, while_active),
+    field!(Behaviour, does),
+    field!(Behaviour, topics),
+    field!(Behaviour, routines),
+    field!(Behaviour, heard_as),
+];
 
 /// The fields several selected things of one kind have, as one form: a value they all have stands
 /// plain, one they differ in is told as mixed, and an edit reaches every one of them. Things of
@@ -1797,15 +1733,29 @@ fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: 
         Some(AreaModuleKind::Way) => of_kind!(Way),
         Some(AreaModuleKind::Building) => of_kind!(Building),
         Some(AreaModuleKind::Group) => of_kind!(Group),
-        Some(AreaModuleKind::Script) | None => false,
+        None => false,
     }
 }
 
 /// What a panel never shows of a placed thing: where it lies, its seeds and keys, and what only
 /// one of them can have.
 const NEVER_SHARED: &[&str] = &[
-    "name", "at", "outline", "outlines", "points", "storeys", "left_out", "based_on", "own",
-    "scripts", "seed", "storey",
+    "name",
+    "at",
+    "outline",
+    "outlines",
+    "points",
+    "storeys",
+    "left_out",
+    "based_on",
+    "own",
+    "seed",
+    "storey",
+    "while_active",
+    "does",
+    "topics",
+    "routines",
+    "heard_as",
 ];
 
 /// The fields of `several` things of one type as one form, at `path`: whether any changed.
@@ -1936,11 +1886,11 @@ fn door_extras(
     ui: &mut Ui,
     project: &Project,
     here: &str,
-    scripts: &[ScriptModule],
+    does: &Behaviour,
     out: &mut Followups,
     node: &str,
 ) {
-    let destinations = super::warps::warp_destinations(scripts, project.reader().as_ref());
+    let destinations = super::warps::warp_destinations(does, project.reader().as_ref());
     if destinations.is_empty() {
         return;
     }

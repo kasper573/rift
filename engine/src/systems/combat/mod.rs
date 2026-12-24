@@ -3,6 +3,7 @@ pub mod damage_type;
 pub mod effects;
 pub mod query;
 pub mod render;
+pub mod steps;
 
 use crate::core::script::Vocabulary;
 use bevy_app::App;
@@ -788,6 +789,7 @@ fn add_attacker(world: &mut World, target: Entity, by: Entity) {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     effects::scripting(vocabulary);
 }

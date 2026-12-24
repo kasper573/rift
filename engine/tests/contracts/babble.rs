@@ -187,7 +187,7 @@ fn count_hushes(mut hushes: MessageReader<HushVoice>, mut hushed: ResMut<Hushed>
 fn voices() -> Content {
     Game::new()
         .letters("low")
-        .npc("speaker", 1.0, json!([]))
+        .npc("speaker", 1.0, json!({}))
         .edit("npc", "speaker", |npc| {
             npc["voice"] = json!({ "letters": testkit::letters("low") });
         })

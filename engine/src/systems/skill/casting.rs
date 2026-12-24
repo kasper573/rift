@@ -373,7 +373,7 @@ pub fn ready(
     {
         return Err(said(content, SkillMessages::cooling_down, skill));
     }
-    if let Some(unmet) = requirement::first_unmet(world, caster, def.requires.iter()) {
+    if let Some(unmet) = requirement::first_unmet_stated(world, caster, &def.requires) {
         return Err(needs(content, skill, unmet));
     }
     if !category::equips_any(world, caster, &def.wielding) {
@@ -780,6 +780,9 @@ impl EffectDef for UseSkill {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let skill = self.skill;

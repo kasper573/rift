@@ -1,15 +1,13 @@
-//! The page of a thing: what stands at its head, its fields, its modules and what it could have
-//! besides, drawn from its kind over what is laid for it.
+//! The page of a thing: what stands at its head, its fields and what it could have besides, drawn
+//! from its kind over what is laid for it.
 
 pub(crate) mod appears;
 mod built;
 mod grounds;
 mod head;
-mod modules;
 pub mod preview;
 mod reads;
 pub mod rows;
-pub mod scripts;
 pub mod settings;
 mod styles;
 pub mod tune;
@@ -18,10 +16,9 @@ pub mod usages;
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::serial::TypeTag;
-use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of, table_of};
-use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
+use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
+use engine::systems::actor::LookDef;
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
@@ -33,7 +30,7 @@ use engine::systems::registry;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
 use engine::systems::status::StatusEffectDef;
-use engine::{field, field_names};
+use engine::{field, field_name, field_names};
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Rect, Ui};
@@ -41,30 +38,25 @@ use ui::glyph::{self, Mark};
 use ui::legend::{self, LegendEntry};
 use ui::{face, panel, theme, words};
 
-pub(crate) use self::modules::DoingList;
-use self::modules::ModuleOp;
 pub use self::rows::show_rows_tab;
-use self::scripts::{module_lines, speaker_of};
 use crate::app::{Editor, PlacePick};
-use crate::clipboard::{Clipboard, ModuleClip};
+use crate::does::run::PlayerPlace;
 use crate::findings;
-use crate::forms::{
-    self, AbsentPart, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms,
-};
+use crate::forms::{self, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
 use crate::keymap::EditorKey;
-use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
 use crate::schema;
 use crate::shown;
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
 use crate::views::EditorViews;
 use crate::views::body::page;
 use crate::views::sheet as import_sheet;
 use crate::views::sound;
 use crate::views::vfx::page::EFFECT_FIELDS;
 use crate::views::{
-    character, class, item, letters, recipe_book, shop, skill, spreadsheet, status, vfx, world,
+    character, class, item, letters, look, recipe_book, shop, skill, spreadsheet, status, vfx,
+    world,
 };
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
@@ -86,6 +78,7 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
         ui.set_min_height(ui.available_height());
         crate::shell::preview_heading(ui);
         preview::show(editor, ui, table, key);
+        crate::does::run::player(editor, ui, table, key, PlayerPlace::UnderPreview);
     });
 }
 
@@ -180,8 +173,14 @@ fn show_fields_after(
     }
     with_legend(editor, ui, (key, &name), |editor, ui| {
         first(editor, ui);
-        if table == BodyDef::TABLE {
-            page::show(editor, ui, key);
+        match table {
+            BodyDef::TABLE => page::show(editor, ui, key),
+            NpcDef::TABLE if registry().default_of(key).is_none() => {
+                if let Some(look) = look::on_page::<NpcDef>(editor, ui, key) {
+                    write_look(editor, key, &look);
+                }
+            }
+            _ => {}
         }
         row_form(editor, ui, table, key);
         let heading = appears::show(editor, ui, key);
@@ -212,8 +211,7 @@ pub(crate) fn show_unmade(
         return;
     };
     let root = shapes.shape_of(table);
-    let mut hidden: Vec<&str> = registry().name_field(table).into_iter().collect();
-    hidden.extend(DoingList::of(shapes, table).map(DoingList::key));
+    let hidden: Vec<&str> = registry().name_field(table).into_iter().collect();
     let mut actions = Vec::new();
     ui.set_max_width(ui.available_width().min(widest_of(table)));
     let width = ui.available_width();
@@ -398,22 +396,11 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     };
     let shapes = editor.shapes;
-    let does = DoingList::of(shapes, table);
-    let selected_module: Option<usize> = editor.selection.parts.first().and_then(|part| {
-        let index = part.strip_prefix(&does?.pointer())?.strip_prefix('/')?;
-        index.parse().ok()
-    });
     let root = shapes.shape_of(table);
-    let Some(reader) = editor.reader() else {
-        return;
-    };
-    let mut held = does.map(|does| (does, does.held(&reader, table, &value)));
-    let mut modules_changed = FormChange::default();
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
     let mut typed: Option<TypedWrite> = None;
     let played_as = editor.remembered().and_then(|game| game.play_as.clone());
-    let mut ops: Vec<ModuleOp> = Vec::new();
     let settles;
     {
         let Editor {
@@ -427,7 +414,6 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
             .editing(table, Some(key))
             .page_of(key, ui.available_width());
-        cx.speaker = speaker_of(table, key);
         cx.played_as = played_as;
         let laid = cx.laid.clone();
         cx.terms = cx.state.terms(project, key, |project| {
@@ -436,32 +422,23 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         settles = cx.terms.settles;
         ui.push_id(("row", table, key), |ui| {
             forms::error_line(ui, &mut cx, "");
-            let mut hidden = drawn_apart(project, table, key);
-            hidden.extend(does.map(DoingList::key));
+            crate::does::under_name(ui, &cx);
+            let hidden = drawn_apart(project, table, key);
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
             changed |= apart(ui, &mut cx, (table, key), views, &mut value, &mut typed);
-            if let Some((does, held)) = &mut held {
-                let raw = value.get(does.key()).cloned().unwrap_or(Value::Null);
-                let shown = (*does, table, key);
-                modules_changed |=
-                    modules::show(ui, &mut cx, shown, (&raw, held), &mut ops, selected_module);
-            }
-            let kinds = match &held {
-                Some((does, Ok(held))) => modules::kinds(&cx, *does, table, held),
-                _ => Vec::new(),
-            };
+            let kinds = crate::does::adds(ui, &cx, root, &value, "");
             if absent.is_empty() && kinds.is_empty() {
                 return;
             }
             ui.add_space(6.0);
-            let offered: Vec<&str> = (absent.iter())
-                .filter_map(AbsentPart::offered)
-                .chain(
-                    kinds
-                        .iter()
-                        .filter_map(|kind| kind.blocked.is_none().then_some(kind.title.as_str())),
-                )
-                .collect();
+            let parts = absent
+                .iter()
+                .filter_map(|part| Some((part.field(), part.offered()?)));
+            let free = kinds.iter().filter(|kind| kind.blocked.is_none());
+            let headings = free.map(|kind| (kind.field.as_str(), kind.title.as_str()));
+            let mut offered: Vec<(&str, &str)> = parts.chain(headings).collect();
+            offered.sort_by_key(|(field, _)| cx.terms.offered_at(field));
+            let offered: Vec<&str> = offered.into_iter().map(|(_, title)| title).collect();
             let button = ui
                 .horizontal(|ui| {
                     let button = controls::marked(ui, Mark::Plus, "Add");
@@ -482,8 +459,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 .show(|ui| picked = forms::adds(ui, &absent, &kinds));
             let part = picked.and_then(Added::part);
             changed |= forms::add_part(ui, &mut cx, &button, &absent, part, &mut value);
-            if let (Some(Added::Kind(index)), Some((does, Ok(held)))) = (picked, &mut held) {
-                modules_changed |= modules::add(&mut cx, *does, table, held, index);
+            if let Some(Added::Kind(index)) = picked {
+                crate::does::add(ui, &cx, root, &value, "", index);
             }
         });
     }
@@ -493,31 +470,6 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     if let Some(refused) = editor.form.refused_undrawn() {
         editor.warn(refused);
-    }
-    if let Some((does, Ok(held))) = &mut held {
-        for op in ops {
-            match op {
-                ModuleOp::Copy(index) => {
-                    editor.clipboard = Some(Clipboard::Modules(ModuleClip {
-                        from: key.to_owned(),
-                        modules: vec![held[index].clone()],
-                    }));
-                    editor.tell("Module copied");
-                }
-                ModuleOp::Paste => {
-                    paste_modules(editor, *does, (table, key), held, &mut modules_changed);
-                }
-            }
-        }
-        if modules_changed.is_some() {
-            match does.with(&reader, table, &value, held) {
-                Ok(with) => {
-                    value = with;
-                    changed |= modules_changed;
-                }
-                Err(error) => editor.warn(error),
-            }
-        }
     }
     if changed.is_some()
         && let (Some(settles), Some(project)) = (settles, &editor.project)
@@ -539,6 +491,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     for action in actions {
         act(editor, action, table, key);
     }
+    crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
 }
 
 /// What the page of the thing at `key` knows of its fields by its kind.
@@ -561,8 +514,25 @@ fn terms_of(
             let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
             class::terms_of(value, own)
         }
-        _ => world::terms_of(table, laid).unwrap_or_default(),
+        _ => world::terms_of(table, laid)
+            .unwrap_or_else(|| crate::does::terms_of(project, (table, key), value, laid)),
     }
+}
+
+/// Writes `look` as the look of the creature at `key`, as its page writes any field of it: the
+/// creature may be one that doesn't read yet.
+fn write_look(editor: &mut Editor, key: &str, look: &LookDef) {
+    let written = editor.reader().and_then(|reader| reader.to_json(look).ok());
+    let (Some(mut value), Some(look)) = (editor.fields_json(key), written) else {
+        return;
+    };
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert(field_name!(NpcDef, look).to_owned(), look);
+    }
+    let label = format!("Edit the look of {}", editor.name_of(key));
+    let changed = FormChange::at(field!(NpcDef, look));
+    let edit = ContentEdit::new(label).merging();
+    write_changed(editor, (NpcDef::TABLE, key), edit, &changed, value);
 }
 
 /// Writes the thing at `key` laid as `value`, keeping in its box what the game refuses.
@@ -639,7 +609,7 @@ fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) ->
 fn in_a_box(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
+        Value::Number(number) => number.as_f64().map(words::figure),
         _ => None,
     }
 }
@@ -649,36 +619,68 @@ fn in_a_box(value: &Value) -> Option<String> {
 type TypedWrite = Box<dyn FnOnce(&mut Editor)>;
 
 /// The fields of a thing of `table` a part of its page or of the view beside it edits, which the
-/// form of its type leaves out: none while the thing lacks what it can't be without, as those parts
-/// work on it whole.
+/// form of its type leaves out. A part of the page itself works on the thing whole, so its fields
+/// stand in the form while the thing lacks what it can't be without. What the view beside edits
+/// comes to the form only while what is wrong is in it, so that no card comes and goes on the page
+/// as a value elsewhere on it is filled in.
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
-    if table == BodyDef::TABLE && registry().default_of(key).is_none() {
+    if registry().default_of(key).is_some() {
+        return Vec::new();
+    }
+    if table == BodyDef::TABLE {
         return project
             .read_so_far::<BodyDef>(key)
             .map_or_default(|body| page::apart(&body));
     }
-    let reads = match table {
-        ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),
-        TestCharacterDef::TABLE => project.read::<TestCharacterDef>(key).is_ok(),
-        VfxDef::TABLE => project.read::<VfxDef>(key).is_ok(),
-        VfxShaderDef::TABLE => project.read::<VfxShaderDef>(key).is_ok(),
-        SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
-        NpcDef::TABLE => project.read::<NpcDef>(key).is_ok(),
-        PropDef::TABLE => project.read::<PropDef>(key).is_ok(),
-        _ => false,
+    let (apart, reads): (&[&'static str], bool) = match table {
+        ClassDef::TABLE => (
+            field_names!(ClassDef, look),
+            project.read::<ClassDef>(key).is_ok(),
+        ),
+        TestCharacterDef::TABLE => (
+            field_names!(TestCharacterDef, look),
+            project.read::<TestCharacterDef>(key).is_ok(),
+        ),
+        VfxDef::TABLE => (&EFFECT_FIELDS, project.read::<VfxDef>(key).is_ok()),
+        VfxShaderDef::TABLE => (
+            field_names!(VfxShaderDef, params),
+            project.read::<VfxShaderDef>(key).is_ok(),
+        ),
+        SfxDef::TABLE => (
+            field_names!(SfxDef, volume, pitch),
+            project.read::<SfxDef>(key).is_ok(),
+        ),
+        NpcDef::TABLE => (
+            field_names!(NpcDef, look),
+            look::stated(project, key).is_some(),
+        ),
+        PropDef::TABLE => (
+            field_names!(PropDef, materials, footprint),
+            project.read::<PropDef>(key).is_ok(),
+        ),
+        _ => (&[], true),
     };
-    let apart: &[&str] = match table {
-        _ if !reads || registry().default_of(key).is_some() => &[],
-        ClassDef::TABLE => field_names!(ClassDef, look),
-        TestCharacterDef::TABLE => field_names!(TestCharacterDef, look),
-        VfxDef::TABLE => &EFFECT_FIELDS,
-        VfxShaderDef::TABLE => field_names!(VfxShaderDef, params),
-        SfxDef::TABLE => field_names!(SfxDef, volume, pitch),
-        NpcDef::TABLE => field_names!(NpcDef, look, size),
-        PropDef::TABLE => field_names!(PropDef, materials, footprint),
-        _ => &[],
+    let on_the_page = [VfxDef::TABLE, VfxShaderDef::TABLE, SfxDef::TABLE].contains(&table);
+    if reads {
+        return apart.to_vec();
+    }
+    if on_the_page {
+        return Vec::new();
+    }
+    let wrong = project.report.as_deref().map_or_else(Vec::new, |report| {
+        crate::project::errors_in(report, &fields_file(key))
+    });
+    let wrong_in = |field: &str| {
+        wrong.iter().any(|(pointer, _)| {
+            let within = pointer.strip_prefix('/').unwrap_or(pointer);
+            within.split('/').next() == Some(field)
+        })
     };
-    apart.to_vec()
+    apart
+        .iter()
+        .copied()
+        .filter(|field| !wrong_in(field))
+        .collect()
 }
 
 fn apart(
@@ -727,30 +729,12 @@ pub(crate) fn unfold_to(editor: &mut Editor, key: &str, pointer: &str) {
     }
 }
 
-/// The script nearest the row being edited that its owner, of `kind`, can run: one run by `kind`,
-/// one named for the row first among those as near.
-pub(crate) fn runnable_script(cx: &FormCx, kind: RunnerKind) -> Option<ScriptId> {
-    let index = cx.project.files.index();
-    let row = cx.row_key.as_deref().map(name_of).unwrap_or_default();
-    let nearest = index
-        .paths_of(ScriptDef::TABLE)
-        .filter(|path| {
-            cx.project
-                .read::<ScriptDef>(path)
-                .is_ok_and(|script| script.runs_on == kind)
-        })
-        .min_by_key(|path| {
-            let named_for_row = !row.is_empty() && name_of(path).starts_with(row);
-            (cx.seen_from_here(path).0, !named_for_row, path.to_owned())
-        })?;
-    cx.project.reader().id_of(nearest)
-}
-
 pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
     match action {
         FormAction::OpenRow { table, key } => {
             editor.open_row(&table, &key);
         }
+        FormAction::OpenPlace(place) => editor.open_at(&place, false),
         FormAction::Hear(sound) => editor.views.sound.play.push(sound),
         FormAction::PickPlace { path } => {
             editor.pick = Some(PlacePick {
@@ -792,6 +776,32 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 editor.warn(error);
             }
         }
+        FormAction::NewThingInStep {
+            table: of,
+            name,
+            list,
+            at,
+            row,
+            names_at,
+        } => {
+            let made = crate::does::new_thing_in_step(
+                editor,
+                key,
+                (&of, &name),
+                (&list, at),
+                row,
+                &names_at,
+            );
+            if let Err(error) = made {
+                editor.warn(error);
+            }
+        }
+        FormAction::NewWayToFight { path } => {
+            let pointer = forms::plain_pointer(&path);
+            if let Err(error) = crate::does::new_way_to_fight(editor, key, &pointer) {
+                editor.warn(error);
+            }
+        }
         FormAction::BackToInherited { pointer } => {
             let name = editor.name_of(key);
             let label = FormChange::at(&pointer).label(&name).unwrap_or_default();
@@ -829,16 +839,6 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
             pointer,
             values,
         } => spreadsheet::open_narrowed(editor, table, pointer, &values),
-        FormAction::NewScriptModule => {
-            if let Err(error) = crate::rows::new_script_module(editor, table, key) {
-                editor.warn(error);
-            }
-        }
-        FormAction::NewObjectScript { node } => {
-            if let Err(error) = crate::views::area::inspect::new_object_script(editor, key, &node) {
-                editor.warn(error);
-            }
-        }
     }
 }
 
@@ -856,58 +856,5 @@ fn take_file(editor: &mut Editor, kind: AssetKind, places: &[(String, String)]) 
         && let Err(error) = crate::rows::take_file_into(editor, kind, &source, places)
     {
         editor.warn(error);
-    }
-}
-
-fn paste_modules(
-    editor: &mut Editor,
-    does: DoingList,
-    (table, key): (&str, &str),
-    list: &mut Vec<Value>,
-    changed: &mut FormChange,
-) {
-    let Some(Clipboard::Modules(clip)) = editor.clipboard.clone() else {
-        editor.warn("Nothing copied");
-        return;
-    };
-    let from = clip.from;
-    let shapes = editor.shapes;
-    let root = shapes.shape_of(table);
-    for module in &clip.modules {
-        let tag = TypeTag::of_json(module).unwrap_or_default();
-        let Some(rule) = does.rule(table, module) else {
-            editor.warn(format!("a {table} row takes no {tag} module"));
-            continue;
-        };
-        let existing = list
-            .iter()
-            .position(|known| TypeTag::of_json(known).as_ref() == Some(&tag));
-        match (rule, existing) {
-            (ModuleRule::AtMostOne, Some(index)) => {
-                editor.dialogs.push(ModalDialog::Confirm(ConfirmDialog {
-                    title: format!("{} already has {tag}", shown_path(key)),
-                    body: format!(
-                        "A {table} has at most one {tag} module. Replace it with {from}'s?"
-                    ),
-                    label: format!("Replace {tag}"),
-                    compare: Some(TextComparison {
-                        left_title: format!("{key} now"),
-                        left: module_lines(root, &list[index]),
-                        right_title: format!("copied from {from}"),
-                        right: module_lines(root, module),
-                    }),
-                    action: ConfirmAction::ReplaceModule {
-                        table: table.to_owned(),
-                        key: key.to_owned(),
-                        index,
-                        module: module.clone(),
-                    },
-                }));
-            }
-            _ => {
-                list.push(module.clone());
-                *changed = FormChange::at(&does.pointer());
-            }
-        }
     }
 }

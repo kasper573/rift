@@ -783,13 +783,14 @@ fn group_titles<'f>(folders: impl Iterator<Item = &'f String>) -> HashMap<String
         .collect()
 }
 
+/// A folder's name in words: one named by the word files write a kind with reads as the things
+/// of that kind.
 fn folder_words(folder: &str) -> String {
-    let words = folder.replace(['_', '-'], " ").replace('/', " / ");
-    let mut letters = words.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+    let parts = folder.split('/').map(|part| match list_of_kind(part) {
+        Some(list) => words::several(list.one),
+        None => part.replace(['_', '-'], " "),
+    });
+    words::capitalised(&parts.collect::<Vec<_>>().join(" / "))
 }
 
 /// The deepest folder every one of `folders` lies in or is.

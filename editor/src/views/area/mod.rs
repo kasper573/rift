@@ -155,8 +155,6 @@ pub enum AreaAction {
     ReturnDoor(String),
     /// Turns the scatter at this row into the things it strews.
     MakeSeparate(String),
-    /// Has the place at this row answer a heading with a script of its own.
-    AddWhen(String, area_places::Heading),
 }
 
 /// The building a stage is inside of, by where it is written in the scene, and the storey of
@@ -2495,11 +2493,6 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),
         AreaAction::MakeSeparate(node) => {
             automatic::make_separate(editor, frame, &node);
-        }
-        AreaAction::AddWhen(node, heading) => {
-            if let Err(why) = area_places::add_when_to(editor, &frame.bundle, &node, &heading) {
-                editor.warn(why);
-            }
         }
     }
 }

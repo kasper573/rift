@@ -570,8 +570,9 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         "{report}"
     );
 
-    let elsewhere = refused(game(|_| {}).edit("script", "carpenter_talk", |script| {
-        script["nodes"]["craft"]["from"][0]["items"] = json!([path("item", "blade")]);
+    let elsewhere = refused(game(|_| {}).edit("npc", "carpenter", |carpenter| {
+        carpenter["does"][0]["when_talked_to"]["do"][1]["open_crafting"]["books"][0]["items"] =
+            json!([path("item", "blade")]);
     }));
     assert_eq!(rules(&elsewhere), ["not in the book"]);
 
@@ -586,9 +587,13 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             skill["masters"][0]["recipe"] = json!(recipe);
         }));
         assert_eq!(rules(&by_skill), [rule], "a skill's mastery of {recipe}");
-        let by_script = refused(game(|_| {}).edit("script", "scribe_talk", |script| {
-            script["nodes"]["teach"]["recipe"]["recipe"] = json!(recipe);
-        }));
+        let by_script =
+            refused(
+                game(|_| {}).edit("npc", "scribe", |scribe| {
+                    scribe["does"][0]["when_talked_to"]["do"][0]["if"]["else"][0]["teach_recipe"]
+                        ["recipe"] = json!(recipe);
+                }),
+            );
         assert_eq!(rules(&by_script), [rule], "a script's mastery of {recipe}");
         let by_character = refused(game(|_| {}).row(
             "test_character",
@@ -647,23 +652,21 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 "mastery": true,
             },
         ],
-        "scripts": [{ "script": path("script", "smithing_crafted") }],
+        "does": [{ "when_crafted": {
+            "item": path("item", "ingot"),
+            "do": [{ "give": { "item": path("item", "token") } }],
+        } }],
     });
     change(&mut smithing);
-    let crafter = |title: &str, from: Value| {
-        json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-            "hello": said("Lay it down.", "craft"),
-            "craft": {
-                "type": "open_crafting",
-                "title": title,
-                "from": from,
-                "closed": "left",
-            },
-            "left": { "type": "items", "give": [{ "item": path("item", "slip") }] },
-        })
+    let talking =
+        |steps: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
+    let crafter = |title: &str, books: Value| {
+        talking(json!([
+            said("Lay it down."),
+            { "open_crafting": { "title": title, "books": books } },
+            { "give": { "item": path("item", "slip") } },
+        ]))
     };
-    let talks = |name: &str| json!([{ "type": "script", "script": path("script", &format!("{name}_talk")) }]);
     let resident = |name: &str, x: f32| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": x, "y": 4.0 } });
     let mut clips = body_clips();
     clips.extend(["forge", "whittle"].map(|work| (work, Seconds(0.4))));
@@ -671,11 +674,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
     let mut game = Game::new()
         .row("work", "forge", json!({ "move": "forge" }))
         .row("work", "whittle", json!({ "move": "whittle" }))
-        .body_of(
-            "hero",
-            &clips,
-            json!({}),
-        )
+        .body_of("hero", &clips, json!({}))
         .plays("hero", json!({ "forge": "forge", "whittle": "whittle" }))
         .marks("hero", json!({ "forge": hit, "whittle": hit }))
         .area(
@@ -705,22 +704,28 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 "masters": [dagger],
             }),
         )
-        .npc("scribe", 40.0, talks("scribe"))
-        .script(
-            "scribe_talk",
-            "npc",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "check" },
-                "check": {
-                    "type": "if",
-                    "test": { "type": "masters_recipe", "recipe": dagger },
-                    "yes": "praise",
-                    "no": "teach",
+        .npc(
+            "scribe",
+            40.0,
+            talking(json!([{ "if": {
+                "holds": {
+                    "type": "about",
+                    "who": { "type": "them" },
+                    "value": {
+                        "type": "knows_recipe",
+                        "book": path("recipe_book", "smithing"),
+                        "recipe": "dagger",
+                    },
                 },
-                "praise": { "type": "items", "give": [{ "item": path("item", "gem") }] },
-                "teach": { "type": "master_recipe", "recipe": dagger, "next": "send_off" },
-                "send_off": { "type": "items", "give": [{ "item": path("item", "strap") }] },
-            }),
+                "then": [{ "give": { "item": path("item", "gem") } }],
+                "else": [
+                    { "teach_recipe": {
+                        "book": path("recipe_book", "smithing"),
+                        "recipe": "dagger",
+                    } },
+                    { "give": { "item": path("item", "strap") } },
+                ],
+            } }])),
         )
         .mark("anvil")
         .sfx("ui_refuse")
@@ -748,14 +753,6 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 ],
             }),
         )
-        .script(
-            "smithing_crafted",
-            "recipe_book",
-            json!({
-                "crafted": { "type": "on", "event": "crafted", "item": path("item", "ingot"), "next": "thank" },
-                "thank": { "type": "items", "give": [{ "item": path("item", "token") }] },
-            }),
-        )
         .row(
             "shop",
             "stall",
@@ -766,30 +763,32 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 "buys": [{ "item": path("item", "gem"), "pays": [stack("gold", 5)] }],
             }),
         )
-        .npc("smith", 40.0, talks("smith"))
-        .script(
-            "smith_talk",
-            "npc",
-            crafter("Smithing", json!([{ "type": "book", "book": path("recipe_book", "smithing") }])),
+        .npc(
+            "smith",
+            40.0,
+            crafter(
+                "Smithing",
+                json!([{ "book": path("recipe_book", "smithing") }]),
+            ),
         )
-        .npc("carpenter", 40.0, talks("carpenter"))
-        .script(
-            "carpenter_talk",
-            "npc",
+        .npc(
+            "carpenter",
+            40.0,
             crafter(
                 "Sawhorse",
                 json!([{
-                    "type": "subset",
                     "book": path("recipe_book", "smithing"),
                     "items": [path("item", "plank")],
                 }]),
             ),
         )
-        .npc("salvager", 40.0, talks("salvager"))
-        .script(
-            "salvager_talk",
-            "npc",
-            crafter("Salvage", json!([{ "type": "book", "book": path("recipe_book", "salvage") }])),
+        .npc(
+            "salvager",
+            40.0,
+            crafter(
+                "Salvage",
+                json!([{ "book": path("recipe_book", "salvage") }]),
+            ),
         );
     for item in [
         "ore", "coal", "log", "ingot", "plank", "sword", "dagger", "blade", "strap", "gem", "gold",

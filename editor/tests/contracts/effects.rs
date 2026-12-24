@@ -87,6 +87,30 @@ fn a_value_is_one_until_it_is_let_change_and_one_again_when_a_key_is_left() {
     support::content(&mut editor);
 }
 
+/// A roll left to whoever plays the effect keeps what it was as what holds otherwise, and its own
+/// box asks for nothing.
+#[test]
+fn a_roll_left_to_whoever_plays_the_effect_asks_for_nothing_more() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let rolled = arc().edit("effect", "arc", |arc| {
+        arc["layers"][0]["place"] = json!({ "roll": 45.0 });
+    });
+    let mut editor = support::open(rolled, &scratch);
+    let mut page = Page::of(&mut editor, "effect", "arc");
+    page.click_on(&mut editor, "Blade");
+    let left = page
+        .drawn
+        .following("plus", "Let whoever plays this choose it");
+    page.click(&mut editor, left);
+
+    let params = page.file(&mut editor)["params"].clone();
+    assert_eq!(params, json!({ "roll": 45.0 }));
+    assert!(page.drawn.rect("set by whoever plays it").is_some());
+    let roll = page.drawn.following("Roll", "0");
+    let row = page.field("/layers/0/place/roll").rect;
+    assert!(row.contains(roll), "the box says what is added to");
+}
+
 #[test]
 fn what_is_worked_on_of_an_effect_is_what_is_renamed() {
     let scratch = tempfile::tempdir().expect("scratch");

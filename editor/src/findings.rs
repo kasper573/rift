@@ -791,10 +791,18 @@ fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, S
         None => error.problem.wanted().to_owned(),
     };
     if holder.is_empty() {
+        let wanted = match names {
+            Some(_) => wanted,
+            None => called_on_page(project, thing, key).unwrap_or(wanted),
+        };
         return vec![(in_words(pointer), wanted)];
     }
     let field = names.unwrap_or_else(|| key.replace('_', " "));
-    match laid.and_then(|laid| line_title(&laid, holder)) {
+    let line = laid.and_then(|laid| {
+        let root = project.shapes.shape_of(table_of(thing)?);
+        line_title(root, &laid, holder)
+    });
+    match line {
         Some(line) if line.to_lowercase() == field => {
             vec![(field, format!("{wanted} where it names none"))]
         }
@@ -822,22 +830,49 @@ fn kind_named(
     Some(one_of_kind(named).to_owned())
 }
 
-/// What the page calls the innermost line of a list around `holder`.
-fn line_title(laid: &Value, holder: &str) -> Option<String> {
+/// What the page calls the innermost line of a list around `holder`, in a thing `root` describes:
+/// a line says what it is by its tag, or by the one key it is written with.
+fn line_title(root: &Value, laid: &Value, holder: &str) -> Option<String> {
     let mut at = holder;
     loop {
-        let tag = laid
-            .pointer(at)
-            .and_then(engine::core::content::serial::TypeTag::of_json);
-        if let Some(tag) = tag {
-            return Some(line_kind(&tag));
+        let above = at.rfind('/').filter(|cut| *cut > 0).map(|cut| &at[..cut]);
+        if let Some(line) = laid.pointer(at) {
+            if let Some(tag) = engine::core::content::serial::TypeTag::of_json(line) {
+                return Some(line_kind(&tag));
+            }
+            let list = above.and_then(|above| schema::at_pointer(root, root, laid, above));
+            if let Some(SchemaKind::Array(rows)) = list.map(|list| schema::kind(root, list))
+                && let Some((word, _)) = schema::keyed_row(root, rows, line)
+            {
+                return Some(line_kind(word));
+            }
         }
-        at = &at[..at.rfind('/').filter(|cut| *cut > 0)?];
+        at = above?;
     }
 }
 
 fn line_kind(tag: &str) -> String {
     kind_called(tag).map_or_else(|| schema::title(tag), |one| words::capitalised(&one))
+}
+
+/// What the page of `thing` calls what its field `key` holds, one of them where it holds
+/// several: *a goal* of *Goals*.
+fn called_on_page(project: &Project, thing: &str, key: &str) -> Option<String> {
+    let root = project.shapes.shape_of(table_of(thing)?);
+    let field = schema::property(root, key);
+    if field.is_null() {
+        return None;
+    }
+    let title = schema::label(key, field).to_lowercase();
+    let several = matches!(
+        schema::kind(root, schema::non_null(root, field)),
+        SchemaKind::Array(_)
+    );
+    Some(with_article(&if several {
+        words::singular(&title)
+    } else {
+        title
+    }))
 }
 
 /// The word for one of the kind `name` is, where it is one.
@@ -983,8 +1018,8 @@ fn in_a_word(root: &Value, field: &Value, value: &Value) -> Option<String> {
             Some(
                 match (schema::number_shorthand(root, field, number), unit) {
                     (Some(said), _) => said,
-                    (None, Some(unit)) => format!("{number} {unit}"),
-                    (None, None) => number.to_string(),
+                    (None, Some(unit)) => format!("{} {unit}", words::figure(number)),
+                    (None, None) => words::figure(number),
                 },
             )
         }

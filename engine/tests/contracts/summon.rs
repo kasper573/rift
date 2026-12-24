@@ -191,12 +191,12 @@ fn harbour() -> Sim {
                     "who": [{ "what": "gambler.npc.json" }],
                     "at": { "x": 7.0, "y": 4.0 },
                     "when": {
-                        "type": "all",
+                        "type": "and",
                         "of": [
-                            { "type": "not", "of": { "type": "memory", "memory": "fighting" } },
+                            { "type": "not", "of": { "type": "remembers", "memory": "fighting" } },
                             {
                                 "type": "not",
-                                "of": { "type": "set_within", "memory": "dead", "seconds": 1800 },
+                                "of": { "type": "remembered_within", "memory": "dead", "seconds": 1800 },
                             },
                         ],
                     },
@@ -210,53 +210,21 @@ fn harbour() -> Sim {
             "gold",
             json!({ "category": "material", "stack": 100_000 }),
         )
-        .npc("gambler", 40.0, json!([{ "type": "script", "script": "gambler_roll.script.json" }]))
-        .script("gambler_roll", "npc", gambling())
-        .npc(
-            "gambler_hostile",
-            40.0,
-            json!([
-                { "type": "script", "script": "gambler_hostile_hunt.script.json" },
-                { "type": "script", "script": "gambler_hostile_defeat.script.json" },
-            ]),
-        )
-        .row("script", "gambler_hostile_hunt", hunting(10.0))
-        .script(
-            "gambler_hostile_defeat",
-            "npc",
-            json!({
-                "defeated": { "type": "on", "event": "defeated", "next": "over" },
-                "over": { "type": "forget", "memories": ["fighting"], "next": "dead" },
-                "dead": { "type": "remember", "memory": "dead" },
-            }),
-        )
-        .edit("npc", "gambler_hostile", |copy| copy["basic_attack"] = json!(path("skill", "strike")))
-        .npc("guard", 30.0, json!([{ "type": "script", "script": "guard_hunt.script.json" }]))
-        .row("script", "guard_hunt", hunting(10.0))
-        .edit("npc", "guard", |guard| guard["basic_attack"] = json!(path("skill", "strike")))
+        .npc("gambler", 40.0, gambling())
+        .npc("gambler_hostile", 40.0, hostile_gambler())
+        .npc("guard", 30.0, hunting(10.0))
+        .edit("npc", "guard", |guard| {
+            guard["skills"] = json!([{ "skill": path("skill", "strike") }]);
+        })
         .npc(
             "baker",
             20.0,
-            json!([{ "type": "script", "script": "baker_talk.script.json" }]),
-        )
-        .script(
-            "baker_talk",
-            "npc",
-            json!({
-                "interacted": {
-                    "type": "on",
-                    "event": "interacted",
-                    "verb": "talk",
-                    "reach": 2.0,
-                    "next": "hello",
-                },
-                "hello": {
-                    "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": "Fresh bread!" }],
-                    "choices": [{ "label": "Your bread is stale.", "to": "angry" }],
-                },
-                "angry": { "type": "set_attitude", "attitude": "hostile" },
-            }),
+            json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": dialogue(
+                "Fresh bread!",
+                json!([{ "label": "Your bread is stale.", "do": [
+                    { "set_attitude": { "attitude": "hostile" } },
+                ] }]),
+            ) } }] }),
         )
         .memory("grudge", "never")
         .memory("fighting", "leaving_area")
@@ -298,59 +266,83 @@ fn harbour() -> Sim {
 }
 
 fn gambling() -> Value {
+    let stake = json!({ "go_to": { "topic": "stake" } });
+    let guards = json!({ "spawn": {
+        "npc": "guard.npc.json", "count": 2, "spread": 1.5, "seen_by": "them",
+    } });
+    let copy = json!({ "spawn": {
+        "npc": "gambler_hostile.npc.json", "spread": 1.5, "seen_by": "them",
+    } });
+    let grudging = dialogue(
+        "You've got some nerve.",
+        json!([
+            { "label": "Then let's settle this.", "do": [
+                { "remember": { "memory": "fighting" } },
+                copy,
+            ] },
+            { "label": "I'm leaving." },
+        ]),
+    );
+    let hello = dialogue(
+        "Ten gold a roll.",
+        json!([
+            { "label": "Roll the dice.", "do": [stake] },
+            { "label": "Not today." },
+        ]),
+    );
+    let loses = dialogue(
+        "Beginner's luck.",
+        json!([
+            { "label": "Roll again.", "do": [stake] },
+            { "label": "Quit." },
+        ]),
+    );
+    let wins = dialogue(
+        "The house wins!",
+        json!([
+            { "label": "Roll again.", "do": [stake] },
+            { "label": "You're cheating.", "do": [
+                { "remember": { "memory": "grudge" } },
+                guards,
+            ] },
+            { "label": "Leave." },
+        ]),
+    );
     json!({
-            "interacted": {
-                "type": "on",
-                "event": "interacted",
-                "verb": "talk",
-                "reach": 2.0,
-                "next": "holds_grudge",
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [{ "if": {
+            "holds": {
+                "type": "about",
+                "who": { "type": "them" },
+                "value": { "type": "remembered_within", "memory": "grudge", "seconds": 1800 },
             },
-            "holds_grudge": {
-                "type": "if",
-                "test": { "type": "set_within", "memory": "grudge", "seconds": 1800 },
-                "yes": "grudging",
-                "no": "hello",
-            },
-            "hello": dialogue("Ten gold a roll.", json!([
-                { "label": "Roll the dice.", "to": "stake" },
-                { "label": "Not today." },
-            ])),
-            "stake": { "type": "items", "take": [{ "item": "gold.item.json", "count": 10 }], "done": "roll" },
-            "roll": { "type": "random", "weights": [45, 55], "outputs": ["payout", "wins"] },
-            "payout": { "type": "items", "give": [{ "item": "gold.item.json", "count": 20 }], "done": "loses" },
-            "loses": dialogue("Beginner's luck.", json!([
-                { "label": "Roll again.", "to": "stake" },
-                { "label": "Quit." },
-            ])),
-            "wins": dialogue("The house wins!", json!([
-                { "label": "Roll again.", "to": "stake" },
-                { "label": "You're cheating.", "to": "remember_grudge" },
-                { "label": "Leave." },
-            ])),
-            "remember_grudge": { "type": "remember", "memory": "grudge", "next": "guards" },
-            "guards": {
-                "type": "spawn_npcs",
-                "npc": "guard.npc.json",
-                "count": 2,
-                "spread": 1.5,
-                "near": "owner",
-                "shown": "subject",
-            },
-            "grudging": dialogue("You've got some nerve.", json!([
-                { "label": "Then let's settle this.", "to": "remember_fight" },
-                { "label": "I'm leaving." },
-            ])),
-            "remember_fight": { "type": "remember", "memory": "fighting", "next": "copy" },
-            "copy": {
-                "type": "spawn_npcs",
-                "npc": "gambler_hostile.npc.json",
-                "count": 1,
-                "spread": 1.5,
-                "near": "owner",
-                "shown": "subject",
-            },
+            "then": grudging,
+            "else": hello,
+        } }] } }],
+        "topics": { "stake": [
+            { "take": { "items": [{ "item": "gold.item.json", "count": 10 }] } },
+            { "random": [
+                { "share": 45, "do": [
+                    { "give": { "item": "gold.item.json", "count": 20 } },
+                    loses[0],
+                    loses[1],
+                ] },
+                { "share": 55, "do": wins },
+            ] },
+        ] },
     })
+}
+
+fn hostile_gambler() -> Value {
+    let mut copy = hunting(10.0);
+    copy["does"]
+        .as_array_mut()
+        .expect("the headings of a hunter")
+        .push(json!({ "when_defeated": { "do": [
+            { "remember": { "memory": "fighting", "value": false } },
+            { "remember": { "memory": "dead" } },
+        ] } }));
+    copy["skills"] = json!([{ "skill": path("skill", "strike") }]);
+    copy
 }
 
 fn lose_at_dice(sim: &mut Sim, client: u32) {
@@ -422,6 +414,19 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
         4,
         "a place in another area spawns nobody here"
     );
+
+    command(&mut sim, "/muster 3");
+    sim.tick();
+    let hunters = sim.npcs("hunter");
+    let at_the_gate = |hunter: &&Entity| {
+        movement::position(&sim.world, **hunter)
+            .is_some_and(|at| at.distance(Pos::new(7.0, 7.5)) < Meters(2.5))
+    };
+    assert_eq!(
+        hunters.iter().filter(at_the_gate).count(),
+        6,
+        "as many as the count works out, around the place called by its name"
+    );
 }
 
 /// An open yard, a wood, and a command to spawn npcs at a place carrying a status: the status put
@@ -430,10 +435,18 @@ fn yard() -> Sim {
     let stone = path("material", "stone");
     let platform = [(12.0, 1.0), (19.0, 1.0), (19.0, 8.0), (12.0, 8.0)]
         .map(|(x, y)| json!({ "x": x, "y": y }));
-    let scene = json!([{
-        "type": "floor", "floor": path("floor", "slab"), "outline": platform,
-        "height": 3.0, "storey": 1,
-    }]);
+    let gate =
+        [(6.0, 6.5), (8.0, 6.5), (8.0, 8.5), (6.0, 8.5)].map(|(x, y)| json!({ "x": x, "y": y }));
+    let scene = json!([
+        {
+            "type": "floor", "floor": path("floor", "slab"), "outline": platform,
+            "height": 3.0, "storey": 1,
+        },
+        {
+            "type": "place", "name": "gate", "outlines": [gate],
+            "does": [{ "when_entered": { "do": [{ "wait": { "seconds": 1.0 } }] } }],
+        },
+    ]);
     let content = Game::new()
         .area("yard", &Map::open(20, 9), scene)
         .sfx("creak")
@@ -448,58 +461,59 @@ fn yard() -> Sim {
         )
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("yard", 10.0, 4.0)
-        .npc("hunter", 100.0, json!([]))
+        .npc("hunter", 100.0, json!({}))
         .asset("icons/status.png", testkit::png(1, 1))
         .status("snared",
             json!({ "name": "Snared", "icon": "icons/status.png", "kind": "debuff" }),
         )
         .row(
-            "script",
+            "command",
             "spawn",
             json!({
-                "runs_on": "command",
-                "variables": {
-                    "npc": { "type": "row", "table": "npc" },
-                    "count": { "type": "integer", "default": 1 },
-                    "at": { "type": "place" },
-                    "status": { "type": "row", "table": "status_effect" },
-                },
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "spawn" },
-                    "spawn": {
-                        "type": "spawn_npcs",
-                        "npc": { "var": "npc" },
-                        "count": { "var": "count" },
+                "inputs": [
+                    { "name": "npc", "takes": "npc" },
+                    { "name": "count", "takes": "whole_number", "optional": true, "default": 1 },
+                    { "name": "at", "takes": "place" },
+                    { "name": "status", "takes": "status_effect", "optional": true },
+                ],
+                "does": [{ "when_sent": { "do": [
+                    { "spawn": {
+                        "npc": { "type": "input", "input": "npc" },
+                        "count": { "type": "input", "input": "count" },
                         "spread": 1.5,
-                        "near": { "place": { "var": "at" } },
-                        "shown": "everyone",
-                        "next": "stays",
-                    },
-                    "stays": { "type": "if", "test": { "type": "given", "var": "status" }, "yes": "settle" },
-                    "settle": { "type": "wait", "seconds": 0.0, "at_most": 1.0, "next": "hold" },
-                    "hold": {
-                        "type": "apply_status",
-                        "who": {
-                            "type": "around",
-                            "among": "npcs",
-                            "within": 3.0,
-                            "from": { "var": "at" },
-                        },
-                        "effect": { "var": "status" },
-                        "seconds": 60.0,
-                    },
-                },
+                        "at": { "type": "input", "input": "at" },
+                    } },
+                    { "if": {
+                        "holds": { "type": "present", "value": { "type": "input", "input": "status" } },
+                        "then": [
+                            { "wait": { "seconds": 0.0 } },
+                            { "apply": {
+                                "status": { "type": "input", "input": "status" },
+                                "for": 60.0,
+                                "who": {
+                                    "type": "everyone",
+                                    "among": "npcs",
+                                    "within": 3.0,
+                                    "from": { "type": "input", "input": "at" },
+                                },
+                            } },
+                        ],
+                    } },
+                ] } }],
             }),
         )
         .row(
             "command",
-            "spawn",
-            json!({ "script": path("script", "spawn"), "inputs": [
-                    { "name": "npc" },
-                    { "name": "count", "optional": true },
-                    { "name": "at" },
-                    { "name": "status", "optional": true },
-                ] }),
+            "muster",
+            json!({
+                "inputs": [{ "name": "pairs", "takes": "whole_number" }],
+                "does": [{ "when_sent": { "do": [{ "spawn": {
+                    "npc": path("npc", "hunter"),
+                    "count": { "type": "*", "a": { "type": "input", "input": "pairs" }, "b": 2 },
+                    "spread": 1.0,
+                    "at": { "place": "gate" },
+                } }] } }],
+            }),
         )
         .load();
     let mut sim = Sim::new(content);

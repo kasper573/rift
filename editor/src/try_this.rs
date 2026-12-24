@@ -28,7 +28,7 @@ use ui::egui::Ui;
 use ui::{controls, face};
 
 use crate::app::Editor;
-use crate::condition;
+use crate::does;
 use crate::keymap::EditorKey;
 use crate::play;
 use crate::project::Project;
@@ -81,10 +81,10 @@ impl CantTry {
             CantTry::Because(said) => (*said).to_owned(),
             CantTry::Away { who } => format!("{who} is away at every time of day"),
             CantTry::Awaits { who, when } => {
-                format!(
-                    "{who} waits for {}",
-                    condition::summary(project, when.condition())
-                )
+                let written = project.reader().to_json(when).ok();
+                let typed = written.and_then(|written| does::typed_as(project, &written));
+                let when = typed.unwrap_or_else(|| "a sky that doesn't read".to_owned());
+                format!("{who} waits for {when}")
             }
         }
     }
@@ -618,11 +618,7 @@ fn is_out(content: &Content, npc: NpcId, module: &LaidModule, when: When) -> boo
     let time = daylight
         .zip(when.hour)
         .and_then(|(day, hour)| day.time_at(hour));
-    let absence = npc.get(content).absence();
-    if absence
-        .zip(time)
-        .is_some_and(|(absence, time)| absence.span_during(&time.name).is_some())
-    {
+    if time.is_some_and(|time| npc.get(content).away_during(&time.name).is_some()) {
         return false;
     }
     matches!(module, LaidModule::Resident(_))

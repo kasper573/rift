@@ -434,6 +434,9 @@ impl EffectDef for Displace {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, BLOCKED => blocked);
+    fn fails(&self) -> &'static [&'static str] {
+        &[BLOCKED]
+    }
     fn pauses(&self) -> bool {
         self.wait && self.by.takes_time()
     }

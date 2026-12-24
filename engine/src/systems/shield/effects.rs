@@ -2,13 +2,13 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Absorbed, end_spent, gain, strip, total};
+use super::{Absorbed, end_spent, gain, strip};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::script::{
-    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Eval, Expr, NEXT, OwnerRow, QueryDef,
-    Reach, ReachDef, ScriptFault, Scripts, Value, ValueType, Vocabulary,
+    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, NEXT, OwnerRow, Reach, ReachDef,
+    ScriptFault, Scripts, Vocabulary,
 };
-use crate::systems::aim::{self, AimedAll, Reaching, actor};
+use crate::systems::aim::{self, AimedAll, Reaching};
 use crate::systems::messages::{self, Direction};
 use crate::systems::npc;
 use crate::systems::stat::BoostBy;
@@ -61,13 +61,6 @@ pub struct ShieldGain {
     pub by: Expr,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
-}
-
-/// Whether an actor holds any shield.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct IsShielded {
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub actor: Box<Expr>,
 }
 
 impl EffectDef for HoldShield {
@@ -186,27 +179,6 @@ impl EffectDef for ShieldGain {
     }
 }
 
-impl QueryDef for IsShielded {
-    fn static_type(&self) -> Option<ValueType> {
-        Some(ValueType::Boolean)
-    }
-
-    fn reads_subject(&self) -> bool {
-        false
-    }
-
-    fn is_shared(&self) -> bool {
-        false
-    }
-
-    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
-        let who = cx.expr(&self.actor, ValueType::Actor)?;
-        Ok(Box::new(move |world, cx| {
-            Value::Bool(actor(world, cx, &who).is_some_and(|who| total(world, who) > 0.0))
-        }))
-    }
-}
-
 /// Strips `actor`'s shields as `doer`'s doing, which is a hostile act on an npc, and ends the
 /// statuses it spent.
 fn strip_from(world: &mut World, actor: Entity, doer: Option<Entity>, by: BoostBy) {
@@ -280,9 +252,9 @@ pub fn strip_lines(content: &Content, row: OwnerRow) -> Vec<String> {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    super::steps::scripting(vocabulary);
     vocabulary
         .effect::<HoldShield>("shield")
         .effect::<StripShield>("strip_shield")
-        .effect::<ShieldGain>("shield_gain")
-        .query::<IsShielded>("shielded");
+        .effect::<ShieldGain>("shield_gain");
 }

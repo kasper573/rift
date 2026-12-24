@@ -404,7 +404,7 @@ impl Asked<'_> {
     }
 
     fn told(&self, index: &GameIndex, entries: &FileEntries) -> Told {
-        let thing = index.owner_of(&entries.thing);
+        let thing = entries.thing.as_str();
         let name = page_name(thing).map_or_else(|| index.name_of(thing), str::to_owned);
         Told {
             folded: folded(&name),
@@ -446,7 +446,7 @@ impl Asked<'_> {
             };
             let under = text.under.as_ref().unwrap_or(&text.field);
             let said = Some(text.text.clone());
-            Some(self.stands(index, entries, told, said, Some(under), place))
+            Some(self.stands(entries, told, said, Some(under), place))
         })
     }
 
@@ -501,7 +501,7 @@ impl Asked<'_> {
                 pointer: row.pointer.clone(),
             };
             let said = Some(in_words(index, row));
-            Some(self.stands(index, entries, told, said, row.under.as_ref(), place))
+            Some(self.stands(entries, told, said, row.under.as_ref(), place))
         })
     }
 
@@ -513,7 +513,7 @@ impl Asked<'_> {
     ) -> impl Iterator<Item = (&'i str, &'i FileEntries)> {
         index
             .standing(&self.project.files)
-            .filter(|(_, entries)| !self.outrun.contains(index.owner_of(&entries.thing)))
+            .filter(|(_, entries)| !self.outrun.contains(entries.thing.as_str()))
     }
 
     fn stands_by_name(&self, row: &HeldRow) -> bool {
@@ -566,14 +566,13 @@ impl Asked<'_> {
 
     fn stands(
         &self,
-        index: &GameIndex,
         entries: &FileEntries,
         told: Told,
         said: Option<String>,
         under: Option<&String>,
         place: PagePlace,
     ) -> SearchAnswer {
-        let thing = index.owner_of(&entries.thing).to_owned();
+        let thing = entries.thing.clone();
         let kind = told.kind.map(|kind| kind.one);
         let of = match thing.as_str() {
             SETTINGS_FILE => "Game".to_owned(),

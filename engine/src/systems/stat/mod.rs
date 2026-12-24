@@ -1,5 +1,6 @@
 pub mod bars;
 pub mod query;
+pub mod steps;
 mod vital;
 pub mod widget;
 
@@ -480,5 +481,6 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
 }

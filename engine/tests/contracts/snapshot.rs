@@ -594,28 +594,26 @@ fn returning_to(area: &str) -> Sim {
         .item("bone", json!({ "category": "material" }))
         .stance("shield", "off_hand")
         .equipment("shield", json!({ "stance": "shield" }))
-        .npc("chief", 60.0, json!([]))
+        .npc("chief", 60.0, json!({}))
         .quest("errand",
             json!({
-                "title": "An errand",
+                "name": "An errand",
                 "category": "Errands",
                 "blurb": "Bring five tusks, and the chief down.",
-                "modules": [
-                    { "type": "hold", "item": "tusk.item.json", "count": 5 },
-                    { "type": "defeat", "npc": "chief.npc.json", "count": 1 },
-                    { "type": "hand_over", "text": "Done." },
+                "goals": [
+                    { "bring": { "item": "tusk.item.json", "count": 5, "takes": false } },
+                    { "defeat": { "npc": "chief.npc.json" } },
                 ],
+                "hand_over": "Done.",
             }),
         )
         .quest("letter",
             json!({
-                "title": "A letter",
+                "name": "A letter",
                 "category": "Errands",
                 "blurb": "Hold on to this.",
-                "modules": [
-                    { "type": "hold", "item": "bone.item.json", "count": 1 },
-                    { "type": "hand_over", "text": "Here." },
-                ],
+                "goals": [{ "bring": { "item": "bone.item.json", "takes": false } }],
+                "hand_over": "Here.",
             }),
         )
         .row(
@@ -658,29 +656,16 @@ fn returning_to(area: &str) -> Sim {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "scripts": [{ "script": "mends.script.json" }],
-            }),
-        )
-        .script(
-            "mends",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "mend" },
-                "mend": { "type": "heal", "who": { "type": "skill_targets" }, "by": 1.0 },
-            }),
-        )
-        .script(
-            "waves",
-            "command",
-            json!({
-                "sent": { "type": "on", "event": "invoked", "next": "wave" },
-                "wave": { "type": "heal", "by": 1.0 },
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
             }),
         )
         .row(
             "command",
             "wave",
-            json!({ "script": "waves.script.json", "cooldown": 600.0 }),
+            json!({
+                "cooldown": 600.0,
+                "does": [{ "when_sent": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+            }),
         )
         .row(
             "skill",
@@ -691,15 +676,9 @@ fn returning_to(area: &str) -> Sim {
                 "target": "enemy",
                 "points": [1],
                 "basic_attack": true,
-                "scripts": [{ "script": "strikes.script.json" }],
-            }),
-        )
-        .script(
-            "strikes",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "hit" },
-                "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": 1.0 },
+                "does": [{ "when_used": { "do": [
+                    { "damage": { "type": "none", "amount": 1.0 } },
+                ] } }],
             }),
         )
         .item("mark", json!({ "category": "material", "stack": 50 }))
@@ -709,18 +688,13 @@ fn returning_to(area: &str) -> Sim {
                 "name": "Blessed",
                 "icon": "icons/hero.png",
                 "kind": "buff",
-                "scripts": [{ "script": "blessed_holds.script.json" }],
-            }),
-        )
-        .script(
-            "blessed_holds",
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hold" },
-                "hold": { "type": "boost", "stat": "max_health", "by": { "type": "status_power" }, "next": "mark" },
-                "mark": { "type": "items", "give": [{ "item": "mark.item.json" }] },
-                "every": { "type": "on", "event": "interval", "seconds": 2.0, "next": "beat" },
-                "beat": { "type": "items", "give": [{ "item": "beat.item.json" }] },
+                "while_active": [
+                    { "boost": { "stat": "max_health", "by": { "type": "own", "own": "power" } } },
+                ],
+                "does": [
+                    { "when_started": { "do": [{ "give": { "item": "mark.item.json" } }] } },
+                    { "every": { "seconds": 2.0, "do": [{ "give": { "item": "beat.item.json" } }] } },
+                ],
             }),
         )
         .status(
@@ -729,23 +703,17 @@ fn returning_to(area: &str) -> Sim {
                 "name": "Armored",
                 "icon": "icons/hero.png",
                 "kind": "buff",
-                "scripts": [{ "script": "armored_holds.script.json" }],
-            }),
-        )
-        .script(
-            "armored_holds",
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "keep_off" },
-                "keep_off": { "type": "ward", "category": "debuff", "next": "keep_blessed" },
-                "keep_blessed": { "type": "ward", "effect": "blessed.status_effect.json", "next": "harden" },
-                "harden": { "type": "boost", "stat": "armor", "by": { "type": "status_power" }, "next": "quicken" },
-                "quicken": { "type": "boost", "stat": "movement_speed", "by": 0.25, "share": true, "next": "hold_out" },
-                "hold_out": {
-                    "type": "resist",
-                    "by": 0.5,
-                    "when": { "type": "event", "event": "by_skill" },
-                },
+                "while_active": [
+                    { "ward": { "statuses": { "harmful": true } } },
+                    { "ward": { "statuses": { "status": "blessed.status_effect.json" } } },
+                    { "boost": { "stat": "armor", "by": { "type": "own", "own": "power" } } },
+                    { "boost": { "stat": "movement_speed", "by": 0.25, "share": true } },
+                    { "resist": {
+                        "by": 0.5,
+                        "when": { "type": "blow", "is": "skill" },
+                        "id": "armored_holds.script.json#hold_out",
+                    } },
+                ],
             }),
         )
         .load();

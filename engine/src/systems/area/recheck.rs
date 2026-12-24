@@ -286,7 +286,10 @@ pub(super) fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Met
         LaidModule::Wall(run) => Some(Rect::from_points(run.points.iter().copied())),
         LaidModule::Way(way) => Some(Rect::from_points(way.points.iter().copied())),
         LaidModule::Climb(climb) => Some(Rect::from_points([climb.foot, climb.top])),
-        LaidModule::Script(_) | LaidModule::Region(_) | LaidModule::Heard(_) => None,
+        LaidModule::Does(_)
+        | LaidModule::Rounds(_)
+        | LaidModule::Region(_)
+        | LaidModule::Heard(_) => None,
     }
 }
 

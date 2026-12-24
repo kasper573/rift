@@ -2,25 +2,23 @@
 //! its head, and under it the fields of their kind, each edit reaching every one.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::field::BACK_TO_INHERITED;
 use ui::glyph::Mark;
-use ui::{controls, ends, face, form, sheet, theme, words};
+use ui::{controls, ends, face, form, theme, words};
 
-use super::{DoingList, act, in_a_box, modules, take_file, with_legend};
+use super::{act, in_a_box, take_file, with_legend};
 use crate::app::Editor;
 use crate::forms::{
-    self, AbsentPart, Added, AddedKind, FormAction, FormChange, FormCx, PageHeading, SeveralEdits,
-    SeveralThings, name_of_thing, plain_pointer, put_at,
+    self, AbsentPart, Added, FormAction, FormChange, FormCx, SeveralEdits, SeveralThings,
+    name_of_thing, plain_pointer, put_at,
 };
 use crate::icons::{self, IconTone};
 use crate::messages::MessagePlace;
 use crate::project::ContentEdit;
 use crate::rows::{duplicate_all, new_thing_into};
-use crate::schema::SchemaKind;
 use crate::shown::{self, ShownSeveral};
 use crate::tabs::EditorPage;
 use crate::views::{look_paste, spreadsheet};
@@ -167,13 +165,8 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
         .page_of_several(several.clone(), ui.available_width());
     ui.push_id(("several", table), |ui| {
         forms::error_line(ui, &mut cx, "");
-        let list = DoingList::of(shapes, table);
-        let hidden: Vec<&str> = list.map(DoingList::key).into_iter().collect();
-        let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
-        if let Some(list) = list {
-            changed |= does(ui, &mut cx, (list, table), &mut value);
-        }
-        changed |= adds(ui, &mut cx, (list, table), &several, &absent, &mut value);
+        let absent = forms::fields(ui, &mut cx, root, &mut value, "", &[], &mut changed);
+        changed |= adds(ui, &mut cx, &absent, &mut value);
     });
     if let Some(path) = &changed.0 {
         cx.reach_all(path, &value);
@@ -194,62 +187,9 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     settle(editor, table, &several, done);
 }
 
-/// What the things do: each module that any of them has, with how many have it.
-fn does(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    (list, table): (DoingList, &str),
-    value: &mut Value,
-) -> FormChange {
-    let top = ui.cursor().min;
-    sheet::section(ui, modules::HEADING);
-    cx.state.headings.push(PageHeading {
-        title: modules::HEADING.to_owned(),
-        rect: Rect::from_min_size(top, Vec2::new(200.0, controls::CONTROL_HEIGHT)),
-    });
-    let pointer = list.pointer();
-    let shapes = cx.shapes;
-    let root = shapes.shape_of(table);
-    let of_list = schema::non_null(root, schema::property(root, list.key()));
-    let item = match schema::kind(root, of_list) {
-        SchemaKind::Array(items) => Some(items),
-        _ => None,
-    };
-    let (Some(item), Some(held)) = (
-        item,
-        value.pointer_mut(&pointer).and_then(Value::as_array_mut),
-    ) else {
-        form::hint(ui, "Nothing yet");
-        return FormChange::default();
-    };
-    if held.is_empty() {
-        form::hint(ui, "Nothing yet");
-    }
-    let variants = list.variants(shapes, table);
-    forms::shared_rows(
-        ui,
-        cx,
-        item,
-        held,
-        &pointer,
-        &mut |ui, cx, module, path| match list {
-            DoingList::Modules => modules::card_body(ui, cx, table, &variants, module, path),
-            DoingList::Scripts => modules::script_body(ui, cx, table, module, path),
-        },
-    )
-}
-
 /// The button that gives all of them one thing more.
-fn adds(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    (list, table): (Option<DoingList>, &str),
-    several: &Arc<SeveralThings>,
-    absent: &[AbsentPart],
-    value: &mut Value,
-) -> FormChange {
-    let kinds = list.map_or_else(Vec::new, |list| kinds_for(cx, (list, table), several));
-    if absent.is_empty() && kinds.is_empty() {
+fn adds(ui: &mut Ui, cx: &mut FormCx, absent: &[AbsentPart], value: &mut Value) -> FormChange {
+    if absent.is_empty() {
         return FormChange::default();
     }
     ui.add_space(6.0);
@@ -263,58 +203,9 @@ fn adds(
         .id(ui.id().with("add"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(forms::ADDS_WIDTH)
-        .show(|ui| picked = forms::adds(ui, absent, &kinds));
-    match picked {
-        Some(Added::Part(index)) => forms::add_part(ui, cx, &button, absent, Some(index), value),
-        Some(Added::Kind(index)) => {
-            let Some((list, module)) =
-                list.and_then(|list| Some((list, modules::fresh(cx, list, table, index)?)))
-            else {
-                return FormChange::default();
-            };
-            let takes = |&thing: &usize| {
-                let held = held_by(several, thing, list);
-                list.takes(table, held, &module)
-            };
-            let taking: Vec<usize> = (0..several.len()).filter(takes).collect();
-            let kept = list.kept(&cx.project.reader(), module);
-            let Ok(module) = kept else {
-                return FormChange::default();
-            };
-            cx.append_to(&list.pointer(), &module, &taking);
-            FormChange::at(&list.pointer())
-        }
-        None => FormChange::default(),
-    }
-}
-
-/// The kinds of module that can be given to them, one blocked only where none of them can take it.
-fn kinds_for(
-    cx: &FormCx,
-    (list, table): (DoingList, &str),
-    several: &SeveralThings,
-) -> Vec<AddedKind> {
-    let mut kinds = modules::kinds(cx, list, table, &[]);
-    for thing in 0..several.len() {
-        let takes = modules::kinds(cx, list, table, held_by(several, thing, list));
-        for (kind, own) in kinds.iter_mut().zip(takes) {
-            kind.blocked = match thing {
-                0 => own.blocked,
-                _ => kind.blocked.and(own.blocked),
-            };
-        }
-    }
-    for (index, kind) in kinds.iter_mut().enumerate() {
-        if modules::fresh(cx, list, table, index).is_none() {
-            kind.blocked = Some("No script runs on them yet: make one on the page of one of them");
-        }
-    }
-    kinds
-}
-
-fn held_by(several: &SeveralThings, thing: usize, list: DoingList) -> &[Value] {
-    let held = several.value(thing).pointer(&list.pointer());
-    held.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+        .show(|ui| picked = forms::adds(ui, absent, &[]));
+    let part = picked.and_then(Added::part);
+    forms::add_part(ui, cx, &button, absent, part, value)
 }
 
 fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done) {
@@ -344,14 +235,15 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             | FormAction::NewBase { .. }
             | FormAction::TakeStarters { .. }
             | FormAction::OpenThoseWith { .. }
-            | FormAction::NewScriptModule
+            | FormAction::NewWayToFight { .. }
+            | FormAction::NewThingInStep { .. }
             | FormAction::LetChoose { .. }
             | FormAction::RenameValue { .. }
             | FormAction::RemoveValue(_)
             | FormAction::NewLetters { .. }
-            | FormAction::OpenLetters(_)
-            | FormAction::NewObjectScript { .. } => {}
-            open @ (FormAction::OpenRow { .. } | FormAction::Hear(_)) => {
+            | FormAction::OpenLetters(_) => {}
+            open
+            @ (FormAction::OpenRow { .. } | FormAction::OpenPlace(_) | FormAction::Hear(_)) => {
                 act(editor, open, table, "");
             }
         }
@@ -467,7 +359,7 @@ fn change_said(
         .unwrap_or_default();
     let field = schema::title(field).to_lowercase();
     let said = |value: &Value| match value {
-        Value::Number(number) => Some(number.to_string()),
+        Value::Number(number) => number.as_f64().map(words::figure),
         Value::Bool(yes) => Some(if *yes { "yes" } else { "no" }.to_owned()),
         Value::String(text) if engine::core::content::table_of(text).is_some() => {
             Some(name_of_thing(project, text))

@@ -1,21 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use crate::deletion::Deletion;
 use crate::views::area::SaveForReuseDialog;
-use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
 
 /// The words of the button that backs out of a dialog.
 pub const CANCEL: &str = "Cancel";
 
 pub enum ModalDialog {
     NewGame(NewGameDialog),
-    Confirm(ConfirmDialog),
     SaveForReuse(SaveForReuseDialog),
     PickRow(PickRowDialog),
-    RenameNode(RenameNodeDialog),
-    LinkNode(LinkNodeDialog),
     Import(crate::import::ImportDialog),
     ImportHeights(crate::views::area::heights::ImportHeightsDialog),
 }
@@ -68,43 +62,6 @@ impl NewGameDialog {
             folder: folder.to_owned(),
             folder_chosen: true,
             error: None,
-        }
-    }
-}
-
-pub struct ConfirmDialog {
-    pub title: String,
-    pub body: String,
-    pub label: String,
-    pub compare: Option<TextComparison>,
-    pub action: ConfirmAction,
-}
-
-pub struct TextComparison {
-    pub left_title: String,
-    pub left: String,
-    pub right_title: String,
-    pub right: String,
-}
-
-pub enum ConfirmAction {
-    ReplaceModule {
-        table: String,
-        key: String,
-        index: usize,
-        module: Value,
-    },
-    DeleteScriptNodes {
-        script: ScriptRow,
-        names: Vec<String>,
-    },
-}
-
-impl ConfirmAction {
-    pub(crate) fn destroys(&self) -> bool {
-        match self {
-            ConfirmAction::ReplaceModule { .. } => false,
-            ConfirmAction::DeleteScriptNodes { .. } => true,
         }
     }
 }

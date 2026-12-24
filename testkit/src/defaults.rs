@@ -75,7 +75,7 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
             "skill_points": [0],
             "backdrop_frame": [0.0, 0.0, 100.0, 100.0],
         }),
-        "item" => json!({ "rarity": "plain", "sounds": "quiet" }),
+        "item" => json!({ "rarity": "plain", "sounds": "quiet", "used_up": false }),
         "liquid" => json!({
             "drawn_by": { "shader": first("shader") },
             "footstep": first("sound"),
@@ -84,7 +84,6 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         "npc" => json!({
             "stats": stats(1.0),
             "leash": 8.0,
-            "attitude": "friendly",
             "voice": { "pitch": 1.0, "range": 1.0, "pace": 11.0, "volume": 0.2 },
         }),
         "prop" => json!({ "shadow": true, "stands": "ground" }),

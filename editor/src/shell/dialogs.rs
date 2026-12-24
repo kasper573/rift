@@ -4,21 +4,18 @@ use ui::dialog;
 use ui::egui;
 use ui::form;
 use ui::input;
-use ui::panel;
 use ui::theme;
 
 use engine::core::content::valid_name;
 use ui::egui::Context;
 use ui::glyph::Mark;
-use ui::sheet;
 
 use crate::app::Editor;
 use crate::deletion;
 use crate::findings;
 use crate::icons;
 use crate::keymap::EditorKey;
-use crate::modal::{CloseThen, ConfirmAction, ModalDialog, NewGameDialog, PickRowThen};
-use crate::project::ContentEdit;
+use crate::modal::{CloseThen, ModalDialog, NewGameDialog, PickRowThen};
 use crate::rows;
 use crate::rules;
 use crate::shell::{self, start};
@@ -28,7 +25,6 @@ use crate::widgets;
 use crate::tabs::shown_path;
 use crate::templates;
 use crate::views::area::{heights, reuse};
-use crate::views::script;
 use ui::input::InputField;
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
@@ -144,48 +140,6 @@ pub(crate) fn create_game(editor: &mut Editor, mut dialog: NewGameDialog) {
 
 fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalDialog> {
     match dialog {
-        ModalDialog::Confirm(confirm) => {
-            let mut outcome = None;
-            dialog::card(
-                ctx,
-                "confirm",
-                if confirm.compare.is_some() {
-                    600.0
-                } else {
-                    440.0
-                },
-                |ui| {
-                    dialog::title(ui, &confirm.title);
-                    ui.label(theme::muted(&confirm.body));
-                    if let Some(compare) = &confirm.compare {
-                        ui.add_space(8.0);
-                        ui.columns(2, |columns| {
-                            sheet::section(&mut columns[0], &compare.left_title);
-                            panel::code_block(&mut columns[0], &compare.left);
-                            sheet::section(&mut columns[1], &compare.right_title);
-                            panel::code_block(&mut columns[1], &compare.right);
-                        });
-                    }
-                    ui.add_space(10.0);
-                    match dialog::AnswerRow::new(&confirm.label, crate::modal::CANCEL)
-                        .danger(confirm.action.destroys())
-                        .show(ui)
-                    {
-                        Some(dialog::Answer::Confirm) => outcome = Some(true),
-                        Some(dialog::Answer::Cancel) => outcome = Some(false),
-                        None => {}
-                    }
-                },
-            );
-            match outcome {
-                Some(true) => {
-                    confirmed(editor, confirm.action);
-                    None
-                }
-                Some(false) => None,
-                None => Some(ModalDialog::Confirm(confirm)),
-            }
-        }
         ModalDialog::NewGame(dialog) => new_game(editor, ctx, dialog),
         ModalDialog::Import(dialog) => crate::import::dialog(editor, ctx, dialog),
         ModalDialog::ImportHeights(dialog) => {
@@ -193,12 +147,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
         }
         ModalDialog::SaveForReuse(dialog) => {
             reuse::save_for_reuse_dialog(editor, ctx, dialog).map(ModalDialog::SaveForReuse)
-        }
-        ModalDialog::RenameNode(dialog) => {
-            script::rename_node_dialog(editor, ctx, dialog).map(ModalDialog::RenameNode)
-        }
-        ModalDialog::LinkNode(dialog) => {
-            script::link_node_dialog(editor, ctx, dialog).map(ModalDialog::LinkNode)
         }
         ModalDialog::PickRow(mut dialog) => {
             let mut outcome = None;
@@ -375,41 +323,4 @@ fn new_group(above: &str, typed: &str, listed: &[(String, String)]) -> Option<(S
     };
     let known = listed.iter().any(|(path, _)| *path == folder);
     (valid_name(&name) && !known).then(|| (folder, format!("New group: {}", typed.trim())))
-}
-
-fn confirmed(editor: &mut Editor, action: ConfirmAction) {
-    match action {
-        ConfirmAction::ReplaceModule {
-            table,
-            key,
-            index,
-            module,
-        } => {
-            let (Some(value), Some(reader)) = (editor.fields_json(&key), editor.reader()) else {
-                return;
-            };
-            let mut modules = reader.modules_in(&table, &value);
-            let Some(replaced) = modules.get_mut(index) else {
-                editor.warn("the module is gone");
-                return;
-            };
-            *replaced = module;
-            match reader.with_modules_in(&table, &value, &modules) {
-                Ok(value) => {
-                    let mut edit = ContentEdit::new(format!(
-                        "Replace module {index} of {}",
-                        editor.name_of(&key)
-                    ));
-                    if let Some(project) = editor.project.as_ref() {
-                        edit.write_laid(project, &key, &value);
-                    }
-                    editor.apply(edit);
-                }
-                Err(error) => editor.warn(error),
-            }
-        }
-        ConfirmAction::DeleteScriptNodes { script, names } => {
-            script::delete_nodes_now(editor, &script, names)
-        }
-    }
 }

@@ -23,7 +23,7 @@ use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridSho
 use ui::input::{self, InputField};
 use ui::{controls, ends, face, field, form, menu, theme, words};
 
-use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY};
+use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
 use self::formula::Formula;
 pub use self::rows::{SheetShown, SpreadsheetRow, sheet_of};
 use self::rows::{save_view, view_of};
@@ -1515,10 +1515,10 @@ fn foot_line(
         let average = sum / numbers.len() as f64;
         said.push_str(&format!(
             " · sum {} · average {} · {} to {}",
-            tidy(sum),
-            tidy(average),
-            tidy(low),
-            tidy(high)
+            words::figure(two_places(sum)),
+            words::figure(two_places(average)),
+            words::figure(low),
+            words::figure(high)
         ));
     }
     let mut reached = 0;
@@ -1535,11 +1535,11 @@ fn foot_line(
             .filter_map(|number| number.as_f64())
             .collect();
         if let Some((low, high)) = span(&becomes) {
-            let (low, high) = (tidy(low), tidy(high));
+            let (least, most) = (words::figure(low), words::figure(high));
             if low < high {
-                said.push_str(&format!(", becomes {low} to {high}"));
+                said.push_str(&format!(", becomes {least} to {most}"));
             } else {
-                said.push_str(&format!(", becomes {low}"));
+                said.push_str(&format!(", becomes {least}"));
             }
         }
     }
@@ -1574,10 +1574,6 @@ fn span(numbers: &[f64]) -> Option<(f64, f64)> {
     let low = numbers.iter().copied().reduce(f64::min)?;
     let high = numbers.iter().copied().reduce(f64::max)?;
     Some((low, high))
-}
-
-fn tidy(number: f64) -> f64 {
-    (number * 100.0).round() / 100.0
 }
 
 /// Opens the table of `table` on the rows whose value at `pointer`, or whose name where that is

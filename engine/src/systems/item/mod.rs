@@ -9,20 +9,25 @@ pub mod query;
 pub mod rarity;
 pub mod render;
 pub mod sounds;
+pub mod steps;
 pub mod transfer;
 pub mod tray;
 pub mod widget;
 
 use crate::core::content::ContentProblem;
+use crate::core::script::Behaviour;
 use crate::core::script::EventDef;
+use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Value;
 use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
-use crate::core::script::any_answers;
+use crate::core::script::has_heading;
+use crate::core::script::steps::behaving;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::category::{EquipmentCategoryDef, EquipmentCategoryId, HeldAs};
 use crate::systems::skill::SKILL_RUNNER;
+use crate::systems::status::aspect::Activated;
 use std::borrow::Cow;
 
 use bevy_app::App;
@@ -44,7 +49,7 @@ use crate::core::content::{
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{
-    EventKind, Expr, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow, listed_scripts,
+    BehavingRow, EventKind, Facts, Formula, Instances, Owner, RunnerKind, condition,
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
@@ -72,6 +77,7 @@ use crate::systems::resource::work::WorkId;
 use crate::systems::skill::{self, CastAim, SkillId};
 use crate::systems::status::Attempt;
 use crate::systems::visibility::{self, Presence, seen_by};
+use steps::{UsedUp, WhenUsed};
 
 messages! {
     /// What the game says of items changing hands and bags.
@@ -224,28 +230,22 @@ messages! {
         lift,
         /// What a lifted stack says over the bag: where it goes.
         place_lifted,
-        /// What a player or a script is told moving items for someone who has no bag.
+        /// What a player is told as items are moved for someone who has no bag.
         no_bag,
-        /// What a script is told moving no items.
-        nothing_to_move,
         /// How many more kinds of items, `{count}`, lie where a pile's plate can't name them all.
         more_kinds(count: Number),
         /// The name of each category of items.
         category(category: Text),
         /// The name of each category of items, of many of them.
         category_plural(category: Text),
-        /// What a player is told as a script trades items with nobody to trade with.
+        /// What a player is told as a step trades items with nobody to trade with.
         nobody_to_trade,
-        /// What a player is told as a script uses an item with nobody to use it.
-        nobody_to_use,
-        /// What a player is told as a script equips an item with nobody to equip.
+        /// What a player is told as a step equips an item with nobody to equip.
         nobody_to_equip,
-        /// What a player is told as a script unequips an item with nobody to unequip.
+        /// What a player is told as a step unequips an item with nobody to unequip.
         nobody_to_unequip,
-        /// What a player is told as a script drops items with nobody to drop them.
+        /// What a player is told as a step drops items with nobody to drop them.
         nobody_to_drop,
-        /// What a player is told as a script moves items between two with one of them missing.
-        nobody_to_trade_between,
     }
 }
 
@@ -919,6 +919,7 @@ pub const ICON_SIZE: (u32, u32) = (
 /// The pixels of an item's card art, painted for the item alone.
 pub const CARD_SIZE: (u32, u32) = (256, 180);
 
+behaving! {
 /// A thing a character carries, wears or uses: its pictures, its sounds, what sort of thing it is
 /// and what it does. What it leaves out of how it is worn, looks and sounds is its category's to
 /// say.
@@ -994,13 +995,14 @@ pub struct ItemDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Teaches")]
     skills: Option<Vec<SkillId>>,
-    /// Who may wear it.
+    /// Who may wear it: *me* is whoever would.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Only for")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    pub requires: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    pub requires: Option<Formula>,
     /// Using it casts this skill, at its first rank, whether its user learned the skill or not.
     #[schemars(transform = SchemaMark::Blank.with("no skill"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1015,9 +1017,9 @@ pub struct ItemDef {
     #[schemars(extend("default" = Grip::default()))]
     #[serde(default, skip_serializing_if = "Grip::is_identity")]
     grip: Grip,
-    /// The scripts that say what the item does.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+    /// Whether one of it goes with each use, before the first step of what it does when used.
+    pub used_up: bool,
+}
 }
 
 /// The word for the sort of what is neither worn nor held, which no category may be named.
@@ -1205,7 +1207,7 @@ pub fn check_all(loading: &mut Loading) {
             "not worn",
             "a category with a slot",
         );
-        let used = any_answers(&content, &item.scripts, EventKind::of::<Used>());
+        let used = has_heading::<WhenUsed>(&content, &item.does, &item.routines);
         out_of_place(
             "/casts",
             item.casts.is_some(),
@@ -1213,6 +1215,11 @@ pub fn check_all(loading: &mut Loading) {
             "casts and used",
             "one of the two: using it casts the skill, and its steps would never run",
         );
+        if let Some(requires) = &item.requires
+            && let Err(fault) = condition::check_stated(&content, requires)
+        {
+            check.error("/requires", fault.rule, "the condition", fault.expected);
+        }
         for (pointer, field, wanted, lacks) in [
             ("/look", "look", "a look", item.look(&content).is_none()),
             (
@@ -1237,7 +1244,15 @@ pub fn check_all(loading: &mut Loading) {
                 id.path(&content),
                 "steps for its use on a material: using something worn or held puts it on",
             );
-            loading.row_warning(id, "/scripts", problem);
+            loading.row_warning(id, "/does", problem);
+        }
+        if !used && item.used_up && loading.says(&content, id, "/used_up") {
+            let problem = ContentProblem::new(
+                "does nothing with used_up",
+                id.path(&content),
+                "used_up only beside steps for its use",
+            );
+            loading.row_error(id, "/used_up", problem);
         }
     }
 }
@@ -1310,11 +1325,19 @@ impl NamedContent for ItemDef {
     }
 }
 
-impl ScriptedRow for ItemDef {
+impl BehavingRow for ItemDef {
     const OWNER: RunnerKind = ITEM_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        listed_scripts(&self.scripts)
+    fn behaviour(&self) -> Behaviour {
+        ItemDef::behaviour(self)
+    }
+
+    fn facts(&self, _: &Content, _: ItemId) -> Facts {
+        if self.used_up {
+            Facts::default().with(UsedUp)
+        } else {
+            Facts::default()
+        }
     }
 }
 
@@ -1453,7 +1476,7 @@ impl ItemId {
     /// What using the item comes to.
     pub fn kind(self, content: &Content) -> ItemKind<'_> {
         let def = self.get(content);
-        let used = || any_answers(content, &def.scripts, EventKind::of::<Used>());
+        let used = || has_heading::<WhenUsed>(content, &def.does, &def.routines);
         match def.wear(content) {
             Some(wear) => ItemKind::Equipment(wear),
             None if def.casts.is_some() || used() => ItemKind::Usable { casts: def.casts },
@@ -1716,6 +1739,7 @@ impl PropHold {
 /// One line of a drop table: `count` of `item`, every time or `chance` of the times.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Item")]
 pub struct DropRow {
     /// The item dropped.
     pub item: ItemId,
@@ -1765,11 +1789,6 @@ pub fn use_item(world: &mut World) {
     player_requests::<UseItemRequest>(world, RequestNeeds::Command, |world, player, request| {
         use_slot(world, player, request.slot as usize)
     });
-}
-
-pub fn use_held(world: &mut World, actor: Entity, item: ItemId) -> Result<(), LineText> {
-    let slot = bag_slot(world, actor, item)?;
-    use_slot(world, actor, slot)
 }
 
 pub fn bag_slot(world: &World, actor: Entity, item: ItemId) -> Result<usize, LineText> {
@@ -2163,15 +2182,17 @@ impl EventDef for PickedUp {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             ITEM_RUNNER,
             RunnerSpec::named_row::<ItemDef>()
-                .stateless()
-                .starting_with_world(),
+                .starting_with_world()
+                .acting_as(Me::Subject)
+                .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<ItemDef>(loading, content))
+        .binder(|loading, content, bind| bind.behave_table::<ItemDef>(loading, content))
         .event::<Used>("used")
         .event::<PickedUp>("picked_up");
     effects::scripting(vocabulary);

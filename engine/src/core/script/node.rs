@@ -1,13 +1,11 @@
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use strum::{EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+use serde::Serialize;
 
 use super::dialogue::DialogueNode;
 use super::expr::Expr;
-use super::{Arrow, ScriptEffect, ScriptEvent, ScriptId, VarValue};
-use crate::core::content::SchemaMark;
+use super::lower::Lowered;
+use super::{Arrow, ScriptEffect, ScriptEvent};
 use crate::core::units::Seconds;
 
 pub const MAX_NODES: usize = 2_000;
@@ -18,106 +16,81 @@ pub const MAX_STEPS: usize = 10_000;
 pub const MAX_CALL_DEPTH: usize = 8;
 pub const MAX_TRIGGERS: usize = 32;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[strum_discriminants(
-    name(NodeKind),
-    derive(EnumString, IntoStaticStr, VariantArray),
-    strum(serialize_all = "snake_case")
-)]
 pub enum Node {
     /// Starts a flow at an event; its cause is the subject.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
     On {
         #[serde(flatten)]
         event: ScriptEvent,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
         next: Arrow,
     },
     /// Takes yes when the test holds, else no.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
-    If {
-        test: Expr,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
-        yes: Arrow,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
-        no: Arrow,
-    },
+    If { test: Expr, yes: Arrow, no: Arrow },
     /// Picks an output by weight.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
     Random {
         weights: Vec<u32>,
         outputs: Vec<Arrow>,
     },
     /// Runs each a number of times, then goes on.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
     Repeat {
-        #[schemars(transform = SchemaMark::Count.with(true))]
         times: Expr,
         at_most: u32,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
         each: Arrow,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
         then: Arrow,
     },
     /// Pauses for seconds, or one tick at 0.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
     Wait {
         seconds: Expr,
         at_most: Seconds,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
         next: Arrow,
     },
     /// Writes locals and owner state in order.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
     Set {
         values: Vec<Assignment>,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
         next: Arrow,
     },
-    /// Calls another script and goes on when it ends.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
-    Run {
-        script: ScriptId,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        values: BTreeMap<String, VarValue>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        into: Option<String>,
-        #[serde(default, skip_serializing_if = "Arrow::is_none")]
-        next: Arrow,
-    },
-    /// Ends a called script, handing back a value.
-    #[schemars(transform = SchemaMark::System.with("flow"))]
-    Return {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<Expr>,
-    },
+    /// Ends what the flow does, where an arrow must say so.
+    #[serde(skip)]
+    End { of: EndOf },
+    /// Does a topic of a routine and goes on when it ends.
+    #[serde(skip)]
+    RunTopic(RunTopic),
     /// Lines and choices spoken to the subject.
-    #[schemars(transform = SchemaMark::System.with("dialogue"))]
     Dialogue(DialogueNode),
     #[serde(untagged)]
     Effect(ScriptEffect),
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::Assignment.with(true))]
+/// What ends at an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EndOf {
+    /// The list: back to the count it goes round in, or to whoever ran the topic it is of.
+    List,
+    Flow,
+}
+
+/// A topic run as part of a list.
+#[derive(Clone)]
+pub struct RunTopic {
+    pub callee: Arc<Lowered>,
+    /// What is worked out as the topic starts, for the locals of it that wait for it.
+    pub hands: Vec<(String, Expr)>,
+    /// The names the topic keeps that whoever ran it keeps too.
+    pub keeps: Vec<String>,
+    pub next: Arrow,
+}
+
+#[derive(Clone, Serialize)]
 pub struct Assignment {
-    #[serde(flatten)]
     pub target: Target,
     pub to: Expr,
 }
 
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Target {
     Local(String),
     State(String),
-}
-
-impl NodeKind {
-    pub fn name(self) -> &'static str {
-        self.into()
-    }
 }
 
 /// Where an arrow leaves a node: an output it names, one of a random node's outputs, or the
@@ -132,17 +105,13 @@ pub enum Exit {
 pub const NEXT_EXIT: Exit = Exit::Named(super::NEXT);
 
 impl Node {
-    pub fn kind(&self) -> NodeKind {
-        self.into()
-    }
-
     /// Every arrow leaving the node, where it leaves.
     pub fn exits(&self) -> Vec<(Exit, &Arrow)> {
         match self {
             Node::On { next, .. }
             | Node::Wait { next, .. }
             | Node::Set { next, .. }
-            | Node::Run { next, .. } => vec![(NEXT_EXIT, next)],
+            | Node::RunTopic(RunTopic { next, .. }) => vec![(NEXT_EXIT, next)],
             Node::If { yes, no, .. } => vec![(Exit::Named("yes"), yes), (Exit::Named("no"), no)],
             Node::Random { outputs, .. } => outputs
                 .iter()
@@ -152,7 +121,7 @@ impl Node {
             Node::Repeat { each, then, .. } => {
                 vec![(Exit::Named("each"), each), (Exit::Named("then"), then)]
             }
-            Node::Return { .. } => Vec::new(),
+            Node::End { .. } => Vec::new(),
             Node::Dialogue(dialogue) => dialogue
                 .choices
                 .iter()
@@ -176,7 +145,7 @@ impl Node {
             Node::On { next, .. }
             | Node::Wait { next, .. }
             | Node::Set { next, .. }
-            | Node::Run { next, .. } => vec![(NEXT_EXIT, next)],
+            | Node::RunTopic(RunTopic { next, .. }) => vec![(NEXT_EXIT, next)],
             Node::If { yes, no, .. } => vec![(Exit::Named("yes"), yes), (Exit::Named("no"), no)],
             Node::Random { outputs, .. } => outputs
                 .iter_mut()
@@ -186,7 +155,7 @@ impl Node {
             Node::Repeat { each, then, .. } => {
                 vec![(Exit::Named("each"), each), (Exit::Named("then"), then)]
             }
-            Node::Return { .. } => Vec::new(),
+            Node::End { .. } => Vec::new(),
             Node::Dialogue(dialogue) => dialogue
                 .choices
                 .iter_mut()
@@ -203,14 +172,6 @@ impl Node {
                 .map(|(name, arrow)| (Exit::Named(name), arrow))
                 .collect(),
         }
-    }
-
-    /// The arrow leaving at `exit`, when the node has one there.
-    pub fn exit_mut(&mut self, exit: Exit) -> Option<&mut Arrow> {
-        self.exits_mut()
-            .into_iter()
-            .find(|(at, _)| *at == exit)
-            .map(|(_, arrow)| arrow)
     }
 
     /// Whether a flow halts at the node until time passes or someone answers, the only way a

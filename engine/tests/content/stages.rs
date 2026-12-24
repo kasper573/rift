@@ -5,21 +5,31 @@ use testkit::{Game, path};
 
 use crate::support::game;
 
-/// A game with a vfx of one `layer`, which an object's script plays `on` a `site`.
-fn playing(layer: Value, site: Value, on: Option<Value>) -> Game {
-    let mut show = json!({ "type": "vfx", "effect": path("effect", "glow"), "site": site });
-    if let Some(on) = on {
-        show["on"] = on;
+/// A game with a vfx of one `layer`, which a skill plays as it is used: on those it hits, or `at`
+/// whom or where it says, and along the way `from` someone where it says so.
+fn playing(layer: Value, from: Option<Value>, at: Option<Value>) -> Game {
+    let mut show = json!({ "play": { "effect": path("effect", "glow") } });
+    if let Some(from) = from {
+        show["from"] = from;
+    }
+    if let Some(at) = at {
+        show["at"] = at;
     }
     game()
         .shader("glare")
         .row("effect", "glow", json!({ "lasts": 0.5, "layers": [layer] }))
-        .script(
+        .asset("icons/shine.png", testkit::png(1, 1))
+        .row(
+            "skill",
             "shine",
-            "object",
             json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "show" },
-                "show": show,
+                "name": "Shine",
+                "icon": "icons/shine.png",
+                "target": "ally",
+                "range": 4.0,
+                "area": { "circle": { "radius": 0.5 } },
+                "points": [1],
+                "does": [{ "when_used": { "do": [{ "show": show }] } }],
             }),
         )
 }
@@ -67,10 +77,9 @@ fn sphere() -> Value {
 
 #[test]
 fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its_stage() {
-    let place = json!({ "type": "place" });
-    let along = json!({ "type": "path" });
-    let targets = Some(json!({ "type": "skill_targets" }));
-    let aimed = Some(json!({ "type": "aimed_point" }));
+    let place: Option<Value> = None;
+    let along = Some(json!({ "type": "me" }));
+    let aimed = Some(json!({ "type": "aim" }));
     let surface = json!({ "type": "surface" });
     let coat = drawn(json!({ "type": "body" }), None);
     let fitted_ground = drawn(json!({ "type": "ground", "size": 2.0 }), Some("area"));
@@ -84,17 +93,10 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
     let tube = json!({ "type": "bolt", "radius": 0.1, "jitter": 0.1, "rate": 10.0 });
     let cases = [
         (
-            "a surface on its object",
+            "a surface on those it hits",
             surface.clone(),
             place.clone(),
             None,
-            false,
-        ),
-        (
-            "a surface on the actors hit",
-            surface.clone(),
-            place.clone(),
-            targets.clone(),
             false,
         ),
         (
@@ -106,7 +108,7 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
         ),
         ("a surface along a path", surface, along.clone(), None, true),
         (
-            "a coat on its object",
+            "a coat on those it hits",
             coat.clone(),
             place.clone(),
             None,
@@ -114,7 +116,7 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
         ),
         ("a coat along a path", coat, along.clone(), None, true),
         (
-            "a shape on its object",
+            "a shape on those it hits",
             drawn(sphere(), None),
             place.clone(),
             None,
@@ -135,10 +137,10 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
             false,
         ),
         (
-            "a fitted shape on the actors hit",
+            "a fitted shape on those it hits",
             drawn(sphere(), Some("area")),
             place.clone(),
-            targets,
+            None,
             true,
         ),
         (
@@ -156,7 +158,7 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
             false,
         ),
         (
-            "a bolt on its object",
+            "a bolt on those it hits",
             drawn(tube, None),
             place.clone(),
             None,
@@ -170,7 +172,7 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
             false,
         ),
         (
-            "fitted ground on its object",
+            "fitted ground on those it hits",
             fitted_ground,
             place.clone(),
             None,
@@ -184,23 +186,22 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
             false,
         ),
         (
-            "a travelling light on its object",
+            "a travelling light on those it hits",
             travelling_light,
             place,
             None,
             true,
         ),
     ];
-    for (case, layer, site, on, refused) in cases {
-        let game = playing(layer, site, on);
+    for (case, layer, from, at, refused) in cases {
+        let game = playing(layer, from, at);
         assert_eq!(
             refused_at_the_layer(game, "layer off its site", &path("effect", "glow"), case),
             refused,
             "{case}"
         );
     }
-    let covering =
-        playing(drawn(sphere(), None), json!({ "type": "place" }), None).shader_on("glare", COVER);
+    let covering = playing(drawn(sphere(), None), None, None).shader_on("glare", COVER);
     assert!(refused_at_the_layer(
         covering,
         "shader of another stage",

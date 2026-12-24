@@ -9,6 +9,9 @@
 //! as its pictures, sounds, models and painted ground, and a shader's code apart from its fields.
 //! `models/` tells what a game reads of each of its models: its shapes and what of them glows, its
 //! materials, its clips, its joints and points.
+//! `built/conditions/` tells every condition a definition states by itself, of one character or of
+//! the sky, as the tree it is lowered to, by where the definition states it: two games that state
+//! one condition in other words hold the same there.
 
 mod built;
 mod canonical;
@@ -23,11 +26,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use engine::core::content::load::shape_settings;
 use engine::core::content::{
     AnyTable, Content, ContentScope, FileWriter, Filed, FilesystemFolder, FolderReader, Layer,
     LoadPurpose, RULES_FILE, SETTINGS, SETTINGS_FILE, Worded, fields_file, fields_text, table_of,
     version, with_content, write_laid,
 };
+use engine::core::script::{Expr, Formula, condition};
 use engine::systems::area::AreaDef;
 use engine::systems::worlds::Worlds;
 use engine::systems::{messages, registry};
@@ -35,7 +40,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use self::shape::{Misshapen, Shape};
+use self::shape::{Conditions, Misshapen, Shape};
 use crate::folder;
 
 /// Writes what the game folder `game` holds once loaded whole into the folder `out`, which must
@@ -51,7 +56,9 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
     let shapes = Shapes::load()?;
     let definitions = definitions(&content, &shapes)?;
     let count = definitions.len();
-    let dumped: BTreeSet<String> = definitions.iter().map(|(path, _)| path.clone()).collect();
+    let dumped: BTreeSet<String> = (definitions.iter())
+        .map(|definition| definition.path.clone())
+        .collect();
     let defined = |file: &str| {
         // What a default file states is in every definition that takes it, and what the rules list
         // is a definition a row.
@@ -63,8 +70,16 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
     };
     let written = definitions
         .into_par_iter()
-        .try_for_each(|(path, definition)| {
-            canonical::write(&out.join("definitions").join(path), &definition)
+        .try_for_each(|definition| {
+            let Definition {
+                path,
+                value,
+                conditions,
+            } = definition;
+            if !conditions.is_empty() {
+                canonical::write(&out.join(CONDITIONS).join(&path), &conditions)?;
+            }
+            canonical::write(&out.join("definitions").join(path), &value)
         })
         .and_then(|()| {
             stated(&content, game)
@@ -88,6 +103,9 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
     println!("{}: {count} definitions dumped", game.display());
     Ok(())
 }
+
+/// Where a dump keeps the trees of the conditions its definitions state.
+const CONDITIONS: &str = "built/conditions";
 
 /// What a dump is of.
 #[derive(Serialize)]
@@ -139,6 +157,8 @@ struct Shapes {
     kinds: BTreeMap<String, Shape>,
     /// By the kind of the bundle and the part's name in it.
     parts: BTreeMap<(String, String), Shape>,
+    /// Of the tree a condition is lowered to.
+    tree: Shape,
 }
 
 impl Shapes {
@@ -165,6 +185,10 @@ impl Shapes {
             }
         }
         let settings = read("settings", settings)?;
+        let tree = shape_settings()
+            .into_generator()
+            .into_root_schema_for::<Expr>();
+        let tree = read("a condition's tree", tree.as_value())?;
         if !unsaid.is_empty() {
             return Err(unsaid.join("\n"));
         }
@@ -172,7 +196,23 @@ impl Shapes {
             settings,
             kinds,
             parts,
+            tree,
         })
+    }
+
+    /// The tree `stated`, a condition a file of `content` states by itself, is lowered to, whole.
+    fn tree_of(&self, content: &Content, stated: &Value) -> Result<Value, String> {
+        let (tree, _) = with_content(ContentScope::of(content), || {
+            let formula = Formula::deserialize(stated).map_err(|error| error.to_string())?;
+            let tree = condition::lower(content, &formula)
+                .map_err(|fault| format!("{}: wants {}", fault.rule, fault.expected))?;
+            serde_json::to_value(tree).map_err(|error| error.to_string())
+        });
+        // A tree states no condition by itself, so nothing lowers what it holds.
+        let as_it_is = |tree: &Value| Ok(tree.clone());
+        let mut none = Conditions::lowered_by(&as_it_is);
+        let whole = self.tree.whole(&tree?, &mut none);
+        whole.map_err(|problem| told("a condition's tree", &problem))
     }
 
     /// The shape of what `file` of the game holds, and the path its definition is dumped at.
@@ -194,8 +234,18 @@ impl Shapes {
     }
 }
 
-/// Every definition `content` holds, by the path it is dumped at, with nothing left out.
-fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
+/// A definition as it is dumped.
+struct Definition {
+    /// Where it is dumped.
+    path: String,
+    value: Value,
+    /// The tree of each condition it states by itself, by where it states it.
+    conditions: BTreeMap<String, Value>,
+}
+
+/// Every definition `content` holds, with nothing left out.
+fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<Definition>, String> {
+    let tree = |stated: &Value| shapes.tree_of(content, stated);
     let mut writer =
         FileWriter::in_memory().only(|file| file.ends_with(".json") || holds_fields(file));
     write_laid(registry(), content, &mut writer).map_err(|error| error.to_string())?;
@@ -210,8 +260,12 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
             let text = String::from_utf8(bytes).map_err(|error| format!("{file}: {error}"))?;
             let fields: Value = serde_json::from_str(&fields_text(&file, &text))
                 .map_err(|error| format!("{file}: {error}"))?;
-            let whole = |own: &Value| shape.whole(own).map_err(|problem| told(&file, &problem));
-            let definition = if states_identity(&file) {
+            let mut conditions = Conditions::lowered_by(&tree);
+            let mut whole = |own: &Value| {
+                let whole = shape.whole(own, &mut conditions);
+                whole.map_err(|problem| told(&file, &problem))
+            };
+            let value = if states_identity(&file) {
                 let filed = Filed::<Value>::deserialize(fields)
                     .map_err(|error| format!("{file}: {error}"))?;
                 let own = whole(&filed.own)?;
@@ -220,11 +274,15 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
             } else {
                 whole(&fields)?
             };
-            Ok((path, definition))
+            Ok(Definition {
+                path,
+                value,
+                conditions: conditions.found,
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
     if let Some(rules) = rules {
-        definitions.extend(rows(&rules, shapes)?);
+        definitions.extend(rows(&rules, shapes, &tree)?);
     }
     Ok(definitions)
 }
@@ -240,7 +298,11 @@ struct RowDefinition {
 
 /// Every row of `rules`, the file of the game's rules, by the path it is dumped at: under its table,
 /// named by its word.
-fn rows(rules: &[u8], shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
+fn rows(
+    rules: &[u8],
+    shapes: &Shapes,
+    tree: &(dyn Fn(&Value) -> Result<Value, String> + Sync),
+) -> Result<Vec<Definition>, String> {
     let lists: BTreeMap<String, Vec<Worded<Value>>> =
         serde_json::from_slice(rules).map_err(|error| format!("{RULES_FILE}: {error}"))?;
     let mut definitions = Vec::new();
@@ -251,12 +313,17 @@ fn rows(rules: &[u8], shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
             .ok_or_else(|| format!("{RULES_FILE}: {table} states no shape"))?;
         for row in rows {
             let name = format!("{RULES_FILE}/{table}/{}", row.word);
+            let mut conditions = Conditions::lowered_by(tree);
             let own = shape
-                .whole(&row.own)
+                .whole(&row.own, &mut conditions)
                 .map_err(|problem| told(&name, &problem))?;
-            let definition = serde_json::to_value(RowDefinition { own, id: row.id })
+            let value = serde_json::to_value(RowDefinition { own, id: row.id })
                 .map_err(|error| format!("{name}: {error}"))?;
-            definitions.push((format!("{name}.json"), definition));
+            definitions.push(Definition {
+                path: format!("{name}.json"),
+                value,
+                conditions: conditions.found,
+            });
         }
     }
     Ok(definitions)

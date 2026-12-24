@@ -1,8 +1,4 @@
-use engine::systems::item::ITEM_RUNNER;
-use engine::systems::npc::NPC_RUNNER;
-use engine::systems::quest::QUEST_RUNNER;
-use engine::systems::shop::SHOP_RUNNER;
-use engine::systems::status::{STATUS_EFFECT_RUNNER, StatusEffectDef};
+use engine::systems::status::StatusEffectDef;
 use std::collections::BTreeSet;
 use ui::egui;
 
@@ -13,20 +9,17 @@ use editor::views::area::nodes;
 use editor::views::area::{inspect, view_key};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
 use engine::core::math::Rgba;
-use engine::core::script::ScriptDef;
-use engine::core::script::VarValue;
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup};
 use engine::systems::area::AreaModule;
-use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Map, path};
 
 use crate::support::{self, Drawn, Frames, click, drag, key};
 
-/// A test character of the hero's class, in the hero's model.
+/// A test character of the hero's class, with a hero's body.
 fn juno() -> Value {
     json!({
         "name": "Juno",
@@ -85,131 +78,6 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
     assert_eq!(volume(&mut editor), SfxScalar::Fixed(2.0));
     editor.undo();
     assert_eq!(volume(&mut editor), SfxScalar::Fixed(1.0));
-}
-
-#[test]
-fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_none_is_there() {
-    let skill_script = || json!({ "used": { "type": "on", "event": "used" } });
-    let asking_a_value = json!({
-        "runs_on": "item",
-        "variables": { "strength": { "type": "number" } },
-        "nodes": {},
-    });
-    for (skill_scripts, item_scripts, named) in [
-        (vec![], vec![], path("script", "potion")),
-        (vec!["strike_used"], vec![], path("script", "potion")),
-        (
-            vec!["strike_used"],
-            vec!["potion_used"],
-            path("script", "potion_used"),
-        ),
-        (
-            vec!["strike_used"],
-            vec!["a_brew", "potion_used"],
-            path("script", "potion_used"),
-        ),
-        (
-            vec!["strike_used"],
-            vec!["a_brew"],
-            path("script", "a_brew"),
-        ),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut game = support::game().item("potion", json!({ "category": "material" }));
-        for name in &skill_scripts {
-            game = game.script(name, "skill", skill_script());
-        }
-        for name in &item_scripts {
-            game = match *name {
-                "a_brew" => game.row("script", name, asking_a_value.clone()),
-                _ => game.script(name, "item", json!({})),
-            };
-        }
-        let mut editor = support::open(game, &scratch);
-        let potion = path("item", "potion");
-        let mut form = RowFrames::new("item", &potion);
-        form.run(&mut editor, Vec::new());
-        let add = form.run(&mut editor, Vec::new()).at("Add");
-        for events in click(add) {
-            form.run(&mut editor, events);
-        }
-        form.run(&mut editor, vec![egui::Event::Text("script".to_owned())]);
-        let script = form.run(&mut editor, Vec::new()).choice("Script");
-        for events in click(script) {
-            form.run(&mut editor, events);
-        }
-        form.run(&mut editor, Vec::new());
-
-        let item = editor
-            .read::<ItemDef>(&potion)
-            .expect("a project")
-            .expect("the item reads");
-        let reader = editor.reader().expect("a project");
-        let scripts: Vec<&str> = item
-            .scripts
-            .iter()
-            .filter_map(|module| reader.path_of(module.script))
-            .collect();
-        assert_eq!(
-            scripts,
-            [named.as_str()],
-            "{skill_scripts:?} {item_scripts:?}"
-        );
-        let made = editor
-            .read::<ScriptDef>(&named)
-            .expect("a project")
-            .expect("the script reads");
-        assert_eq!(made.runs_on, ITEM_RUNNER);
-        let module = item.scripts.first();
-        let asked: Vec<&String> = made
-            .variables
-            .iter()
-            .filter(|(_, variable)| variable.default.is_none())
-            .map(|(name, _)| name)
-            .collect();
-        assert!(
-            module.is_some_and(|module| asked.iter().all(|name| module.values.contains_key(*name))),
-            "{named} starts with every value it asks for"
-        );
-    }
-
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .file("icons/cap.png", testkit::png(32, 32))
-        .file("art/cap_card.png", testkit::png(256, 180))
-        .prop("drop", json!([]))
-        .npc("orc", 10.0, json!([]));
-    let mut editor = support::open(game, &scratch);
-    for (table, kind) in [
-        ("npc", NPC_RUNNER),
-        ("item", ITEM_RUNNER),
-        ("status_effect", STATUS_EFFECT_RUNNER),
-        ("quest", QUEST_RUNNER),
-        ("shop", SHOP_RUNNER),
-    ] {
-        let row = editor::rows::new_file(&mut editor, table, "Fresh", None)
-            .unwrap_or_else(|why| panic!("a fresh {table}: {why}"));
-        support::files(&mut editor);
-
-        let made = editor::rows::new_script_module(&mut editor, table, &row)
-            .unwrap_or_else(|why| panic!("a fresh {table} takes a script: {why}"));
-        support::files(&mut editor);
-
-        let taken_back = editor
-            .project
-            .as_mut()
-            .and_then(|project| project.take_refused());
-        assert!(
-            taken_back.is_none(),
-            "a fresh {table} holds with its script: {:?}",
-            taken_back.map(|taken| taken.refusal.sentence())
-        );
-        let script = editor
-            .read::<ScriptDef>(&made)
-            .expect("a project")
-            .expect("the script reads");
-        assert_eq!(script.runs_on, kind, "the script made for a fresh {table}");
-    }
 }
 
 #[test]
@@ -385,164 +253,6 @@ fn what_an_effect_lets_others_set_is_set_on_its_player_as_the_kind_the_effect_sa
     let typed = Rgba::from([16, 32, 48, 255]);
     assert_eq!(set("tint"), Some(ParamValue::Color(typed)));
     assert_eq!(set("glow"), None, "the other as the effect has it");
-}
-
-#[test]
-fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in() {
-    let walled_corner = Map::of(&[
-        "##......", "#.......", "........", "........", "........", "........", "........",
-        "........",
-    ]);
-    let scratch = tempfile::tempdir().expect("scratch");
-    let asking = json!({
-        "runs_on": "item",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "used": { "type": "on", "event": "used", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } },
-        },
-    });
-    let game = Game::new()
-        .area(support::AREA, &walled_corner, json!([]))
-        .hero(support::AREA, 4.0, 4.0)
-        .engine_rows()
-        .whole()
-        .script(
-            "potion_used",
-            "item",
-            json!({ "used": { "type": "on", "event": "used" } }),
-        )
-        .row("script", "brew", asking)
-        .item(
-            "potion",
-            json!({
-                "category": "material",
-                "scripts": [{ "script": path("script", "potion_used") }],
-            }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let potion = path("item", "potion");
-    let mut form = RowFrames::new("item", &potion);
-    form.run(&mut editor, Vec::new());
-    let card = form.run(&mut editor, Vec::new()).at("Script");
-    for events in click(card) {
-        form.run(&mut editor, events);
-    }
-    let chip = form.run(&mut editor, Vec::new()).at("Potion used");
-    for events in click(chip) {
-        form.run(&mut editor, events);
-    }
-    let brew = form.run(&mut editor, Vec::new()).at("Brew");
-
-    for events in click(brew) {
-        form.run(&mut editor, events);
-    }
-    form.run(&mut editor, Vec::new());
-    support::files(&mut editor);
-
-    let item = editor
-        .read::<ItemDef>(&potion)
-        .expect("a project")
-        .expect("the item reads");
-    let reader = editor.reader().expect("a project");
-    let modules: Vec<(&str, Vec<&String>)> = item
-        .scripts
-        .iter()
-        .filter_map(|module| {
-            Some((
-                reader.path_of(module.script)?,
-                module.values.keys().collect(),
-            ))
-        })
-        .collect();
-    assert_eq!(
-        modules,
-        [(path("script", "brew").as_str(), vec![&"to".to_owned()])]
-    );
-}
-
-#[test]
-fn a_place_moved_to_another_area_lands_on_walkable_ground_there() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let walled_middle = Map::of(&[
-        "........", "........", "........", "........", "....#...", "........", "........",
-        "........",
-    ]);
-    let warp = json!({
-        "runs_on": "item",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "used": { "type": "on", "event": "used", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } },
-        },
-    });
-    let game = support::game()
-        .area("hall", &walled_middle, json!([]))
-        .row("script", "warp", warp)
-        .item(
-            "stone",
-            json!({
-                "category": "material",
-                "scripts": [
-                    {
-                        "script": path("script", "warp"),
-                        "values": { "to": { "area": support::area(), "x": 4.0, "y": 4.0 } },
-                    },
-                ],
-            }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let stone = path("item", "stone");
-    let mut form = RowFrames::new("item", &stone);
-    form.run(&mut editor, Vec::new());
-    let card = form.run(&mut editor, Vec::new()).at("Script");
-    for events in click(card) {
-        form.run(&mut editor, events);
-    }
-    let chip = form.run(&mut editor, Vec::new()).at(support::AREA);
-    for events in click(chip) {
-        form.run(&mut editor, events);
-    }
-    let hall = form.run(&mut editor, Vec::new()).at("hall");
-
-    for events in click(hall) {
-        form.run(&mut editor, events);
-    }
-    form.run(&mut editor, Vec::new());
-    support::files(&mut editor);
-
-    let refused = editor
-        .project
-        .as_mut()
-        .and_then(|project| project.take_refused());
-    assert!(
-        refused.is_none(),
-        "{:?}",
-        refused.map(|taken| taken.refusal.sentence())
-    );
-    let item = editor
-        .read::<ItemDef>(&stone)
-        .expect("a project")
-        .expect("the item reads");
-    let reader = editor.reader().expect("a project");
-    let place = item
-        .scripts
-        .iter()
-        .find_map(|module| match module.values.get("to") {
-            Some(VarValue::Place(place)) => Some(place),
-            _ => None,
-        });
-    assert!(
-        place
-            .map(|place| place
-                .downcast_ref::<engine::systems::area::Place>()
-                .expect("a place"))
-            .is_some_and(
-                |place| reader.path_of(place.area) == Some(path("area", "hall").as_str())
-                    && (place.at.x, place.at.y) != (4.0, 4.0)
-            ),
-        "the place moved into the hall, off its wall"
-    );
 }
 
 #[test]

@@ -16,6 +16,7 @@ use crate::systems::messages::Messages;
 use crate::systems::player::session;
 use crate::systems::stat::{BoostBy, StatKind, StatMessages};
 use crate::systems::status::effects::{BoostsStat, Resists};
+use crate::systems::status::traits::HeldBoost;
 use crate::systems::status::traits::{self, HeldTrait};
 use crate::systems::status::{Share, Trait, Traits};
 use crate::systems::{class, messages, shield, stat};
@@ -174,7 +175,7 @@ fn boosts_told(
     held.0
         .iter()
         .filter_map(|held| match held.held {
-            Trait::Boost(boost) if boost.stat == stat => {
+            Trait::Boost(HeldBoost { boost, .. }) if boost.stat == stat => {
                 let said = traits::boost_line(
                     messages,
                     BoostsStat {
@@ -352,7 +353,7 @@ fn wards(ui: &mut Ui, world: &World, content: &Content, messages: &Messages, hel
         };
         let (source, icon) = held.source.named(content);
         let icon = icon.and_then(|icon| gui::kept_image(world, &icon.path()));
-        for said in traits::ward_lines(content, messages, ward) {
+        for said in traits::ward_lines(content, messages, &ward.statuses) {
             ui.add_space(ROW_PADDING);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;

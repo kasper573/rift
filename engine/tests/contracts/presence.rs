@@ -94,7 +94,7 @@ fn a_world_that_serves_no_area_judges_an_items_requirements() {
             "shield",
             json!({
                 "stance": "shield",
-                "requires": { "type": "at_least", "a": { "type": "level" }, "b": 2 },
+                "requires": { "type": ">=", "a": { "type": "level" }, "b": 2 },
             }),
         )
         .load();
@@ -105,7 +105,9 @@ fn a_world_that_serves_no_area_judges_an_items_requirements() {
     world.insert_resource(content.clone());
     let viewer = world.spawn_empty().id();
 
-    assert!(!condition::holds(&world, viewer, requirement));
+    let requirement = condition::lowered(&content, requirement);
+
+    assert!(!condition::holds(&world, viewer, &requirement));
 }
 
 fn arena() -> Sim {
@@ -117,21 +119,16 @@ fn arena() -> Sim {
                 "type": "life",
                 "who": [{ "what": "ghost.npc.json" }],
                 "at": { "x": 8.0, "y": 5.0 },
-                "when": { "type": "not", "of": { "type": "memory", "memory": "slain" } },
+                "when": { "type": "not", "of": { "type": "remembers", "memory": "slain" } },
             }]),
         )
         .hero("arena", 3.0, 3.0)
         .sword()
-        .npc("brute", 25.0, json!([]))
-        .npc("ghost", 25.0, json!([]))
-        .npc(
-            "hunter",
-            25.0,
-            json!([{ "type": "script", "script": "hunter_hunt.script.json" }]),
-        )
-        .row("script", "hunter_hunt", hunting(8.0))
+        .npc("brute", 25.0, json!({}))
+        .npc("ghost", 25.0, json!({}))
+        .npc("hunter", 25.0, hunting(8.0))
         .edit("npc", "hunter", |hunter| {
-            hunter["basic_attack"] = json!(path("skill", "strike"))
+            hunter["skills"] = json!([{ "skill": path("skill", "strike") }])
         })
         .memory("slain", "never")
         .shader("damage_pop")

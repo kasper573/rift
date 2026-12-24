@@ -47,6 +47,9 @@ impl QueryDef for Present {
 pub struct Distance {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub actor: Box<Expr>,
+    /// Whom it is measured from: the script's owner when it names nobody.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<Expr>>,
 }
 
 impl QueryDef for Distance {
@@ -63,14 +66,18 @@ impl QueryDef for Distance {
     }
 
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
-        let Distance { actor: who } = self;
+        let Distance { actor: who, from } = self;
         Ok({
             let who = cx.expr(who, ValueType::Actor)?;
+            let from = cx.opt_expr(from.as_deref(), ValueType::Actor)?;
             Box::new(move |world, cx| {
-                let apart = cx
-                    .owner
+                let from = match &from {
+                    Some(from) => actor(world, cx, from),
+                    None => cx.owner,
+                };
+                let apart = from
                     .zip(actor(world, cx, &who))
-                    .and_then(|(owner, who)| distance(world, owner, who));
+                    .and_then(|(from, who)| distance(world, from, who));
                 Value::Num(apart.map_or(0.0, |apart| apart.0))
             })
         })

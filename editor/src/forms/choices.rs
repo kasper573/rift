@@ -4,9 +4,7 @@ use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Ui};
 use ui::field::{Choice, FieldRow, FieldState};
-use ui::theme;
 
-use super::holes::variable_chip;
 use super::values::{geometry, geometry_of, one_of, width_of};
 use super::{FormChange, FormCx, Holding, object_without, value};
 use crate::schema::{self, SchemaKind, SchemaVariant};
@@ -20,9 +18,6 @@ pub(super) fn pick(
     path: &str,
 ) -> FormChange {
     let schema = schema::non_null(cx.root, schema);
-    if let Some(name) = schema::variable_held(value) {
-        return variable(ui, cx, schema, value, &name, path);
-    }
     match schema::kind(cx.root, schema) {
         SchemaKind::Union(variants) => variant(ui, cx, &variants, value, path),
         SchemaKind::Choice(among) => alternative(ui, cx, &among, value, path),
@@ -39,9 +34,6 @@ pub(super) fn body(
     path: &str,
 ) -> FormChange {
     let schema = schema::non_null(cx.root, schema);
-    if schema::variable_held(value).is_some() {
-        return FormChange::default();
-    }
     match schema::kind(cx.root, schema) {
         SchemaKind::Union(variants) => variant_body(ui, cx, &variants, value, path),
         SchemaKind::Choice(among) => {
@@ -74,7 +66,7 @@ pub(super) fn body(
 pub(super) fn larger(root: &Value, among: &[&Value]) -> bool {
     among
         .iter()
-        .any(|schema| !schema::is_var_fill(schema) && Holding::of(root, schema) != Holding::Row)
+        .any(|schema| Holding::of(root, schema) != Holding::Row)
 }
 
 /// What the shape `value` has, of those `schema` offers, is called.
@@ -226,41 +218,4 @@ fn alternative(
     };
     *value = schema::template(cx.root, among[index], cx.nearby());
     FormChange::at(path)
-}
-
-/// The variable `name` standing in place of a value of one of the shapes of `schema`.
-fn variable(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    schema: &Value,
-    value: &mut Value,
-    name: &str,
-    path: &str,
-) -> FormChange {
-    let shapes: Vec<&Value> = match schema::kind(cx.root, schema) {
-        SchemaKind::Union(variants) => variants.iter().map(|variant| variant.schema).collect(),
-        SchemaKind::Choice(among) => among,
-        _ => Vec::new(),
-    };
-    let fixed: Vec<&Value> = shapes
-        .into_iter()
-        .filter(|schema| !schema::is_var_fill(schema))
-        .collect();
-    let kinds: Vec<String> = fixed
-        .iter()
-        .map(|schema| schema::told_as(schema).to_lowercase())
-        .collect();
-    let mut changed = FormChange::default();
-    ui.horizontal(|ui| {
-        let chip = variable_chip(ui, name)
-            .on_hover_text("Filled by whoever runs it: press for a fixed value");
-        if chip.clicked()
-            && let Some(first) = fixed.first()
-        {
-            *value = schema::template(cx.root, first, cx.nearby());
-            changed = FormChange::at(path);
-        }
-        ui.label(theme::muted(format!("variable · {}", kinds.join(" or "))).size(12.5));
-    });
-    changed
 }

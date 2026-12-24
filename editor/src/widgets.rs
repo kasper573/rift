@@ -1,28 +1,4 @@
-use engine::core::content::ContentFile;
-use engine::core::script::RunnerKind;
-use engine::systems::actor::BodyDef;
-use engine::systems::area::AREA_RUNNER;
-use engine::systems::area::OBJECT_RUNNER;
-use engine::systems::area::prop::PropDef;
-use engine::systems::area::{AreaDef, AreaModuleKind};
-use engine::systems::command::COMMAND_RUNNER;
-use engine::systems::command::TerminalCommandDef;
-use engine::systems::crafting::RECIPE_BOOK_RUNNER;
-use engine::systems::crafting::RecipeBookDef;
-use engine::systems::item::ITEM_RUNNER;
-use engine::systems::item::ItemDef;
-use engine::systems::mount::MOUNT_RUNNER;
-use engine::systems::npc::NPC_RUNNER;
-use engine::systems::npc::NpcDef;
-use engine::systems::quest::QUEST_RUNNER;
-use engine::systems::quest::QuestDef;
-use engine::systems::resource::RESOURCE_RUNNER;
-use engine::systems::shop::SHOP_RUNNER;
-use engine::systems::shop::ShopDef;
-use engine::systems::skill::SKILL_RUNNER;
-use engine::systems::skill::SkillDef;
-use engine::systems::status::STATUS_EFFECT_RUNNER;
-use engine::systems::status::StatusEffectDef;
+use engine::systems::area::AreaModuleKind;
 use ui::egui;
 use ui::egui::{Color32, FontId, Rect, Response, RichText, Sense, Ui, Vec2};
 use ui::glyph;
@@ -112,7 +88,6 @@ impl Badge {
             AreaModuleKind::Thing => ('T', ink::VERDIGRIS),
             AreaModuleKind::Group => ('G', ink::AZURE),
             AreaModuleKind::Life => ('N', ink::OCHRE),
-            AreaModuleKind::Script => ('S', ink::TYRIAN),
             AreaModuleKind::Place => ('R', ink::AZURE),
             AreaModuleKind::Building => ('W', ink::INK2),
             AreaModuleKind::Floor => ('F', ink::INK2),
@@ -135,28 +110,6 @@ impl Badge {
                 .map_or(ink::INK3, KindFamily::color),
         }
     }
-}
-
-/// What runs a script: a thing of an area, by its badge, or the content files of a table, by
-/// their icon.
-pub(crate) fn runner_mark(kind: RunnerKind) -> KindMark {
-    let table = match kind {
-        OBJECT_RUNNER => return KindMark::Badge(Badge::of_module(AreaModuleKind::Thing)),
-        RunnerKind::ANY => return KindMark::Badge(Badge::of_tag(kind.name(), None)),
-        NPC_RUNNER => NpcDef::TABLE,
-        ITEM_RUNNER => ItemDef::TABLE,
-        AREA_RUNNER => AreaDef::TABLE,
-        QUEST_RUNNER => QuestDef::TABLE,
-        SHOP_RUNNER => ShopDef::TABLE,
-        RESOURCE_RUNNER => PropDef::TABLE,
-        RECIPE_BOOK_RUNNER => RecipeBookDef::TABLE,
-        SKILL_RUNNER => SkillDef::TABLE,
-        STATUS_EFFECT_RUNNER => StatusEffectDef::TABLE,
-        MOUNT_RUNNER => BodyDef::TABLE,
-        COMMAND_RUNNER => TerminalCommandDef::TABLE,
-        _ => return KindMark::Badge(Badge::of_tag(kind.name(), None)),
-    };
-    KindMark::Icon(icons::of_table(table))
 }
 
 fn paint_badge(painter: &egui::Painter, rect: Rect, badge: Badge) {

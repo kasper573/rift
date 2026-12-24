@@ -185,7 +185,7 @@ fn parts(
             Some(Said::TakenOff) => "left out",
             Some(Said::Differs(_)) => "changed here",
         };
-        let part = node.as_module().filter(|part| can_be_named(part));
+        let part = node.as_module();
         let mut now = PartAct::None;
         let open = egui::Id::new(("part of a copy", path, &pointer));
         let picked = picked == Some(pointer.as_str());
@@ -204,9 +204,8 @@ fn parts(
                         now = PartAct::Back;
                     }
                     ui.label(theme::muted(state).size(12.5));
-                } else if (node.as_module().is_none_or(can_be_named))
-                    && glyph::button(ui, Mark::Cross, 11.0, theme::MUTED, "Leave it out here")
-                        .clicked()
+                } else if glyph::button(ui, Mark::Cross, 11.0, theme::MUTED, "Leave it out here")
+                    .clicked()
                 {
                     now = PartAct::LeaveOut;
                 }
@@ -249,10 +248,6 @@ enum PartAct {
     Says(Map<String, Value>),
 }
 
-fn can_be_named(part: &AreaModule) -> bool {
-    !matches!(part, AreaModule::Script(_))
-}
-
 /// The fields of `part` with what a copy says of it, `own`, over them: what it says, where that
 /// changed.
 fn part_fields(
@@ -271,11 +266,7 @@ fn part_fields(
     });
     let alone = without_kinds(ui, cx, part, &under)?;
     let mut hidden = vec!["name"];
-    hidden.extend(
-        stage_fields(part)
-            .iter()
-            .filter(|field| **field != "scripts"),
-    );
+    hidden.extend(stage_fields(part));
     let of = match part {
         AreaModule::Thing(_) => fields_over::<engine::systems::area::Thing>,
         AreaModule::Wall(_) => fields_over::<engine::systems::build::WallRun>,
@@ -285,7 +276,6 @@ fn part_fields(
         AreaModule::Group(_) => fields_over::<GroupCopy>,
         AreaModule::Life(_) => fields_over::<engine::systems::area::Life>,
         AreaModule::Place(_) => fields_over::<engine::systems::area::AreaPlace>,
-        AreaModule::Script(_) => return None,
     };
     let mut told = None;
     ui.indent(at, |ui| {

@@ -339,43 +339,33 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
 }
 
 fn course() -> (Sim, Entity, Entity) {
-    let spot = |script: &str| {
+    let used = |name: &str, target: &str, steps: Value| {
         json!({
-            "name": script,
+            "name": name,
             "icon": "icons/skill.png",
-            "target": "spot",
+            "target": target,
             "range": 20.0,
             "points": [1],
             "power": 1.0,
-            "scripts": [{ "script": path("script", script) }],
+            "does": [{ "when_used": { "do": steps } }],
         })
     };
-    let single = |script: &str| {
-        json!({
-            "name": script,
-            "icon": "icons/skill.png",
-            "target": "enemy",
-            "range": 20.0,
-            "points": [1],
-            "power": 1.0,
-            "scripts": [{ "script": path("script", script) }],
-        })
+    let marks = |mark: &str| {
+        json!({ "apply": {
+            "status": path("status_effect", mark),
+            "for": "until_removed",
+            "who": { "type": "me" },
+        } })
     };
-    let marks =
-        |mark: &str| json!({ "type": "apply_status", "effect": path("status_effect", mark) });
-    let goes = |by: Value| {
-        json!({
-            "used": { "type": "on", "event": "used", "next": "go" },
-            "go": {
-                "type": "displace",
-                "by": by,
-                "to": { "type": "aimed_point" },
-                "next": "arrive",
-                "blocked": "block",
-            },
-            "arrive": marks("arrived"),
-            "block": marks("blocked"),
-        })
+    let goes = |name: &str, by: Value| {
+        used(
+            name,
+            "spot",
+            json!([
+                { "move": { "to": { "type": "aim" }, "by": by, "else": [marks("blocked")] } },
+                marks("arrived"),
+            ]),
+        )
     };
     let across = |prop: &str, lane: f64, at: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
     let mut rows = vec![".".repeat(SIZE.width as usize); SIZE.height as usize];
@@ -429,7 +419,9 @@ fn course() -> (Sim, Entity, Entity) {
                     "type": "place",
                     "name": "plate",
                     "outlines": [testkit::box_border([ACROSS - 1.0, OPEN - 1.0, 2.0, 2.0])],
-                    "scripts": [{ "script": path("script", "plate_stepped") }],
+                    "does": [{ "when_entered": { "do": [
+                        { "apply": { "status": path("status_effect", "stepped"), "for": "until_removed" } },
+                    ] } }],
                 },
             ]),
         )
@@ -438,14 +430,6 @@ fn course() -> (Sim, Entity, Entity) {
         .edit("liquid", testkit::POND, |pond| {
             pond["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
         })
-        .script(
-            "plate_stepped",
-            "object",
-            json!({
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "mark" },
-                "mark": marks("stepped"),
-            }),
-        )
         .hero("course", FROM, OPEN)
         .edit("class", "hero", |hero| {
             hero["tree"] = json!([
@@ -459,141 +443,112 @@ fn course() -> (Sim, Entity, Entity) {
             ]);
         })
         .asset("icons/skill.png", testkit::png(1, 1))
-        .row("skill", "blink", spot("blink_used"))
-        .script(
-            "blink_used",
+        .row(
             "skill",
-            goes(json!({ "travel": { "type": "vanish" } })),
+            "blink",
+            goes("blink", json!({ "vanish": { "seconds": 0.0 } })),
         )
-        .row("skill", "teleport", spot("teleport_used"))
-        .script(
-            "teleport_used",
+        .row(
             "skill",
-            goes(json!({ "travel": { "type": "vanish", "clear": false } })),
+            "teleport",
+            goes(
+                "teleport",
+                json!({ "vanish": { "seconds": 0.0, "clear": false } }),
+            ),
         )
-        .row("skill", "dash", spot("dash_used"))
-        .script(
-            "dash_used",
+        .row(
             "skill",
-            goes(json!({ "travel": { "type": "ground", "speed": 10.0 } })),
+            "dash",
+            goes("dash", json!({ "ground": { "speed": 10.0 } })),
         )
-        .row("skill", "crawl", spot("crawl_used"))
-        .script(
-            "crawl_used",
+        .row(
             "skill",
-            goes(json!({ "travel": { "type": "ground", "speed": 2.0 } })),
+            "crawl",
+            goes("crawl", json!({ "ground": { "speed": 2.0 } })),
         )
-        .row("skill", "leap", spot("leap_used"))
-        .script(
-            "leap_used",
+        .row(
             "skill",
-            goes(json!({ "travel": { "type": "air", "seconds": 0.6, "arc": 2.2 } })),
+            "leap",
+            goes("leap", json!({ "air": { "seconds": 0.6, "arc": 2.2 } })),
         )
-        .row("skill", "pull", single("pull_used"))
-        .script(
-            "pull_used",
+        .row(
             "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drag" },
-                "drag": {
-                    "type": "displace",
-                    "who": { "type": "skill_targets" },
-                    "by": { "travel": { "type": "ground", "speed": 12.0 } },
+            "pull",
+            used(
+                "pull",
+                "enemy",
+                json!([{ "move": {
+                    "who": { "type": "them" },
+                    "by": { "ground": { "speed": 12.0 } },
                     "to": {
-                        "type": "walkable",
-                        "of": { "type": "event", "event": "moved" },
-                        "point": {
-                            "type": "offset",
-                            "from": { "type": "subject" },
-                            "toward": { "type": "event", "event": "moved" },
-                            "by": 1.0,
-                        },
+                        "type": "offset",
+                        "from": { "type": "me" },
+                        "toward": { "type": "each" },
+                        "by": 1.0,
                     },
-                    "blocked": "block",
-                },
-                "block": marks("blocked"),
-            }),
+                    "else": [marks("blocked")],
+                } }]),
+            ),
         )
-        .row("skill", "strike", single("strike_used"))
-        .script(
-            "strike_used",
+        .row(
             "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "sees" },
-                "sees": {
-                    "type": "if",
-                    "test": {
+            "strike",
+            used(
+                "strike",
+                "enemy",
+                json!([{ "if": {
+                    "holds": {
                         "type": "clear_line",
-                        "from": { "type": "subject" },
-                        "to": { "type": "skill_targets" },
+                        "from": { "type": "me" },
+                        "to": { "type": "them" },
                     },
-                    "yes": "remember",
-                    "no": "lose",
-                },
-                "lose": marks("lost"),
-                "remember": {
-                    "type": "set",
-                    "values": [{ "local": "home", "to": { "type": "position" } }],
-                    "next": "go",
-                },
-                "go": {
-                    "type": "displace",
-                    "by": { "travel": { "type": "vanish" } },
-                    "to": { "type": "ahead_of", "of": { "type": "skill_targets" }, "by": -1.0 },
-                    "face": { "type": "skill_targets" },
-                    "next": "blade",
-                },
-                "blade": { "type": "wield", "prop": path("prop", "dagger"), "next": "linger" },
-                "linger": { "type": "wait", "seconds": 0.5, "at_most": 0.5, "next": "back" },
-                "back": {
-                    "type": "displace",
-                    "by": { "travel": { "type": "vanish" } },
-                    "to": { "type": "local", "local": "home" },
-                },
-            }),
+                    "then": [
+                        { "keep": {
+                            "name": "home",
+                            "value": { "type": "spot", "of": { "type": "me" } },
+                        } },
+                        { "move": {
+                            "by": { "vanish": { "seconds": 0.0 } },
+                            "to": { "type": "offset", "from": { "type": "them" }, "by": -1.0 },
+                            "face": { "type": "them" },
+                        } },
+                        { "hold_prop": { "prop": path("prop", "dagger") } },
+                        { "wait": { "seconds": 0.5 } },
+                        { "move": {
+                            "by": { "vanish": { "seconds": 0.0 } },
+                            "to": { "type": "kept", "kept": "home" },
+                        } },
+                    ],
+                    "else": [marks("lost")],
+                } }]),
+            ),
         )
-        .edit("script", "strike_used", |script| {
-            script["locals"] = json!({ "home": "point" });
-        })
         .prop("dagger", json!([]))
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .shader("immune_pop")
         .sfx("ui_refuse");
     let held = [
-        ("rooted", json!({ "type": "ban", "acts": ["move"] })),
-        (
-            "shackled",
-            json!({ "type": "ban", "acts": [{ "skills": "all" }] }),
-        ),
+        ("rooted", json!({ "ban": { "acts": ["move"] } })),
+        ("shackled", json!({ "ban": { "acts": [{ "skills": {} }] } })),
         (
             "anchored",
-            json!({ "type": "exempt", "from": ["displacement"] }),
+            json!({ "exempt": { "from": ["displacement"] } }),
         ),
     ];
     let marked = ["arrived", "blocked", "stepped", "lost"]
-        .map(|mark| (mark, json!({ "type": "boost", "stat": "armor", "by": 1.0 })));
-    for (key, node) in held.into_iter().chain(marked) {
-        let script = format!("{key}_held");
+        .map(|mark| (mark, json!({ "boost": { "stat": "armor", "by": 1.0 } })));
+    for (key, row) in held.into_iter().chain(marked) {
         let mut name = key.to_owned();
         name[..1].make_ascii_uppercase();
-        game = game
-            .status(
-                key,
-                json!({
-                    "name": name,
-                    "icon": "icons/skill.png",
-                    "kind": "debuff",
-                    "scripts": [{ "script": path("script", &script) }],
-                }),
-            )
-            .script(
-                &script,
-                "status_effect",
-                json!({
-                    "activated": { "type": "on", "event": "activated", "next": "hold" },
-                    "hold": node,
-                }),
-            );
+        game = game.status(
+            key,
+            json!({
+                "name": name,
+                "icon": "icons/skill.png",
+                "kind": "debuff",
+                "while_active": [row],
+            }),
+        );
     }
     let mut sim = Sim::new(game.load());
     sim.serve("course")

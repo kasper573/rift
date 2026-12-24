@@ -26,6 +26,7 @@ schemars = "1"
 strum = { workspace = true }
 strip-ansi-escapes = "0.2"
 strsim.workspace = true
+winnow.workspace = true
 unicode-normalization.workspace = true
 opener = "0.9"
 blake3 = "1"

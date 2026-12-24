@@ -1,4 +1,5 @@
 pub mod query;
+pub mod steps;
 pub mod tray;
 
 use crate::core::script::Reach;
@@ -78,6 +79,9 @@ impl EffectDef for ItemPrompt {
         self.who.is_none()
     }
     crate::outputs!(SUBMITTED => submitted, CLOSED => closed);
+    fn fails(&self) -> &'static [&'static str] {
+        &[CLOSED]
+    }
     fn pauses(&self) -> bool {
         true
     }
@@ -138,6 +142,9 @@ impl EffectDef for TakeOffer {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let refused = self.refused.clone();
@@ -387,12 +394,13 @@ fn offered_without_prompt(all: &[Reach]) -> Option<ScriptFault> {
     (!all.iter().any(Reach::is::<Prompts>)).then(|| {
         ScriptFault::new(
             "offered without a prompt",
-            "a script that opens a prompt before it reads or takes what was offered to it",
+            "a prompt opened before the steps that read or take what was offered to it",
         )
     })
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .effect::<ItemPrompt>("item_prompt")

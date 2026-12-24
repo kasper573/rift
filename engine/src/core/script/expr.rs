@@ -1,13 +1,12 @@
-use crate::core::content::SchemaMark;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
-use super::ScriptQuery;
+use super::{QueryDef, ScriptQuery};
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[schemars(rename = "Expr", transform = SchemaMark::Condition.with(true))]
+#[schemars(rename = "Expr")]
 #[strum_discriminants(
     name(ExprKind),
     derive(EnumString, IntoStaticStr, VariantArray),
@@ -120,6 +119,10 @@ pub const MAX_EXPR_NODES: usize = 64;
 pub const MAX_LIST: usize = 32;
 
 impl Expr {
+    pub fn query(query: impl QueryDef) -> Expr {
+        Expr::Query(ScriptQuery::new(query))
+    }
+
     pub fn kind(&self) -> ExprKind {
         self.into()
     }

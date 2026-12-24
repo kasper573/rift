@@ -654,7 +654,7 @@ fn painted(game: Game) -> Game {
 
 /// Somebody who looks as `look` says.
 fn hermit(game: Game, look: Value) -> Game {
-    game.npc("hermit", 10.0, json!([]))
+    game.npc("hermit", 10.0, json!({}))
         .edit("npc", "hermit", |hermit| hermit["look"] = look)
 }
 

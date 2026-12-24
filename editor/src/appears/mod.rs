@@ -1,11 +1,11 @@
 //! Where a thing appears: what gives, sells, teaches, places or names it, by the headings of its
-//! kind. It is worked out from the places that name it and from what scripts may do, never from a
+//! kind. It is worked out from the places that name it and from what things may do, never from a
 //! list of its own.
 
 mod adds;
 mod worn;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
@@ -13,9 +13,10 @@ use engine::core::content::based::Layer;
 use engine::core::content::{
     Content, ContentFile, ContentId, RULES_FILE, SETTINGS_FILE, fields_file, table_of,
 };
-use engine::core::script::{ReachDef, ScriptDef};
+use engine::core::script::{ReachDef, RoutineDef};
 use engine::core::units::Percent;
 use engine::core::vfx::VfxDef;
+use engine::field;
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::{
@@ -29,7 +30,7 @@ use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::effects::{Drops, Gives};
 use engine::systems::item::{DropRow, ItemDef, ItemId, ItemStack};
 use engine::systems::liquid::LiquidDef;
-use engine::systems::npc::{NpcDef, NpcModule};
+use engine::systems::npc::{NpcDef, NpcSkill};
 use engine::systems::quest::{Accepts, Objective, Offers, QuestDef, TurnsIn};
 use engine::systems::registry;
 use engine::systems::shop::{OpensShop, ShopDef};
@@ -41,6 +42,8 @@ use ui::words;
 
 pub(crate) use self::adds::{AppearsAdd, AppearsChange, Holding, write_move, write_recipe};
 pub(crate) use self::worn::worn_by;
+use crate::does::quest_talk::QuestTalk;
+use crate::does::row;
 use crate::forms::{name_in, name_of_thing};
 use crate::landing::PagePlace;
 use crate::names::title_of_file;
@@ -200,7 +203,7 @@ pub(crate) fn areas_naming<'p>(
 struct Naming<'p> {
     project: &'p Project,
     path: &'p str,
-    /// The game as it loaded last, which tells what scripts do.
+    /// The game as it loaded last, which tells what its steps do.
     content: Option<&'p Content>,
     namers: Vec<Namer>,
 }
@@ -347,18 +350,18 @@ impl<'p> Naming<'p> {
         }
     }
 
-    /// Every kind of thing that names it, each under a heading of its own, and what runs a script
-    /// that does in the script's place.
+    /// Every kind of thing that names it, each under a heading of its own, and what uses a
+    /// routine that does in the routine's place.
     fn by_kind(&self) -> Vec<AppearsGroup> {
         let mut places: Vec<Appearance> = Vec::new();
         for namer in self.namers.iter().filter(|namer| !namer.places.is_empty()) {
-            if namer.table() != ScriptDef::TABLE {
+            if namer.table() != RoutineDef::TABLE {
                 places.push(self.counted(namer));
                 continue;
             }
-            for runner in runners(self.project, &namer.path) {
-                if !places.iter().any(|known| known.path == runner) {
-                    places.push(self.appears(&runner, None, "by its script".to_owned()));
+            for user in users(self.project, &namer.path) {
+                if !places.iter().any(|known| known.path == user) {
+                    places.push(self.appears(&user, None, "by its routine".to_owned()));
                 }
             }
         }
@@ -450,7 +453,7 @@ impl<'p> Naming<'p> {
         found
     }
 
-    /// Whoever may do to it what `does` looks for in what scripts reach.
+    /// Whoever may do to it what `does` looks for in what its steps reach.
     fn doers<R: ReachDef + Clone>(&self, does: impl Fn(&R) -> Option<String>) -> Vec<Appearance> {
         let Some(content) = self.content else {
             return Vec::new();
@@ -471,7 +474,6 @@ impl<'p> Naming<'p> {
                         ..known
                     }
                 }
-                // A thing's scripts are read on its own page, which opens at its head.
                 None => Appearance {
                     place: None,
                     ..known
@@ -482,6 +484,29 @@ impl<'p> Naming<'p> {
             }
         }
         places
+    }
+
+    /// `doers`, each once, with whoever's file holds the step `word` about it. The game reads a
+    /// thing that still lacks something as it last was whole, so what such a thing does is told by
+    /// its file.
+    fn as_written(&self, doers: Vec<Appearance>, word: &str) -> Vec<Appearance> {
+        let gaps = self.content.iter().flat_map(|content| content.gaps());
+        let unfinished: HashSet<&str> = gaps.filter_map(|gap| content_holding(&gap.file)).collect();
+        let lacks = |path: &str| unfinished.contains(path);
+        let written = (self.namers.iter())
+            .filter(|namer| lacks(&namer.path))
+            .filter(|namer| {
+                let mut places = namer.places.iter();
+                places.any(|place| place.pointer.rsplit('/').nth(1) == Some(word))
+            })
+            .map(|namer| self.appears(&namer.path, None, String::new()));
+        let mut found: Vec<Appearance> = Vec::new();
+        for doer in (doers.into_iter().filter(|doer| !lacks(&doer.path))).chain(written) {
+            if !found.contains(&doer) {
+                found.push(doer);
+            }
+        }
+        found
     }
 
     fn opened_by<R: ReachDef + Clone, Row: ContentFile>(
@@ -575,18 +600,18 @@ fn item(naming: &Naming) -> Option<Vec<AppearsGroup>> {
     let of_item = |rows: &[DropRow]| -> Vec<DropRow> {
         rows.iter().filter(|row| row.item == id).copied().collect()
     };
-    let loot = |npc: &NpcDef| of_item(loot_of(npc));
+    let loot = |npc: &NpcDef| of_item(&npc.drops);
     let mut dropped = Vec::new();
     let mut held = Vec::new();
     for (namer, npc) in naming.read::<NpcDef>() {
-        if naming.has_its_own(&namer.path, MODULES) {
+        if naming.has_its_own(&namer.path, field!(NpcDef, drops)) {
             for row in loot(&npc) {
                 let has = |path: &str| {
                     let npc = project.read::<NpcDef>(path);
                     npc.is_ok_and(|npc| !loot(&npc).is_empty())
                 };
                 dropped.push(Appearance {
-                    based: naming.based_said(&namer.path, MODULES, "list", has),
+                    based: naming.based_said(&namer.path, field!(NpcDef, drops), "list", has),
                     ..naming.put_by(AppearsAdd::Loot, &namer.path, (drop_said(&row), None))
                 });
             }
@@ -604,11 +629,10 @@ fn item(naming: &Naming) -> Option<Vec<AppearsGroup>> {
                 dropped.push(naming.appears(from, None, on.trim().to_owned()));
             }
         }
-        let rewards = quest.reward().map(|reward| of_item(&reward.items));
-        for row in rewards.into_iter().flatten() {
+        for row in of_item(&quest.reward.items) {
             won.push(naming.put_by(AppearsAdd::Prize, &namer.path, (drop_said(&row), None)));
         }
-        let choices = quest.pick_one();
+        let choices = &quest.pick_one;
         for stack in choices.iter().filter(|stack| stack.item == id) {
             let one_of = format!("one of {} to choose from", choices.len());
             let said = joined([count_said(stack.count), Some(one_of)]);
@@ -720,10 +744,17 @@ fn skill(naming: &Naming) -> Option<Vec<AppearsGroup>> {
         }
     }
     for (namer, npc) in naming.read::<NpcDef>() {
-        let attack = npc.basic_attack == Some(id);
+        let marked = |known: &&NpcSkill| {
+            let skill = reader.path_of(known.skill);
+            skill
+                .and_then(|skill| project.read::<SkillDef>(skill).ok())
+                .is_some_and(|skill| skill.basic_attack)
+        };
+        let attack = npc.skills.iter().find(marked);
+        let attack = attack.is_some_and(|attack| attack.skill == id);
         let known = npc.skills.iter().find(|known| known.skill == id);
-        if attack || known.is_some() {
-            let rank = known.map(|known| format!("at rank {}", known.rank.0));
+        if let Some(known) = known {
+            let rank = Some(format!("at rank {}", known.rank.0));
             let attack = attack.then(|| "its attack".to_owned());
             used.push(naming.put_by(AppearsAdd::Known, &namer.path, (rank, attack)));
         }
@@ -835,17 +866,28 @@ fn quest(naming: &Naming) -> Vec<AppearsGroup> {
     let id = naming
         .content
         .and_then(|content| content.by_path::<QuestDef>(naming.path));
-    let mut offered = naming.doers(|Offers(quest): &Offers| (Some(*quest) == id).then(String::new));
-    for taken in naming.doers(|Accepts(quest): &Accepts| (Some(*quest) == id).then(String::new)) {
-        if !offered.contains(&taken) {
-            offered.push(taken);
-        }
-    }
+    let offers = naming.doers(|Offers(quest): &Offers| (Some(*quest) == id).then(String::new));
+    let accepts = naming.doers(|Accepts(quest): &Accepts| (Some(*quest) == id).then(String::new));
     let handed = naming.doers(|TurnsIn(quest): &TurnsIn| (Some(*quest) == id).then(String::new));
-    vec![
-        group("Offered by", "Nobody offers it yet", offered),
-        group("Handed in to", "Nobody takes it back yet", handed),
-    ]
+    let offered = offers.into_iter().chain(accepts).collect();
+    let mut groups = [
+        group(
+            "Offered by",
+            "Nobody offers it yet",
+            naming.as_written(offered, row::OFFERS),
+        ),
+        group(
+            "Handed in to",
+            "Nobody takes it back yet",
+            naming.as_written(handed, row::HANDS_IN),
+        ),
+    ];
+    // A talk can name the quest once the game reads it.
+    if naming.project.read::<QuestDef>(naming.path).is_ok() {
+        groups[0].adds.push(AppearsAdd::Talk(QuestTalk::Whole));
+        groups[1].adds.push(AppearsAdd::Talk(QuestTalk::HandIn));
+    }
+    groups.into()
 }
 
 fn creature(naming: &Naming) -> Option<Vec<AppearsGroup>> {
@@ -906,34 +948,22 @@ fn group(title: &'static str, none: &'static str, places: Vec<Appearance>) -> Ap
     }
 }
 
-/// What runs the script at `path`, or a script that calls it.
-fn runners(project: &Project, path: &str) -> BTreeSet<String> {
+/// What uses the routine at `path`, or a routine that does.
+fn users(project: &Project, path: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
-    let mut scripts = vec![path.to_owned()];
+    let mut routines = vec![path.to_owned()];
     let mut read = BTreeSet::from([path.to_owned()]);
-    while let Some(script) = scripts.pop() {
-        for namer in Naming::of(project, &script).namers {
-            if namer.table() != ScriptDef::TABLE {
+    while let Some(routine) = routines.pop() {
+        for namer in Naming::of(project, &routine).namers {
+            if namer.table() != RoutineDef::TABLE {
                 found.insert(namer.path);
             } else if read.insert(namer.path.clone()) {
-                scripts.push(namer.path);
+                routines.push(namer.path);
             }
         }
     }
     found
 }
-
-/// The rows of what falls from `npc`.
-fn loot_of(npc: &NpcDef) -> &[DropRow] {
-    let loot = npc.modules.iter().find_map(|module| match module {
-        NpcModule::Loot(reward) => Some(reward.items.as_slice()),
-        _ => None,
-    });
-    loot.unwrap_or_default()
-}
-
-/// Where a creature lists what falls from it.
-const MODULES: &str = "/modules";
 
 /// What the thing at `path`, a file, a row of the rules or the settings, is called.
 pub(crate) fn called(project: &Project, path: &str) -> String {

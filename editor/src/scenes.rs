@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use engine::core::content::ContentFile;
 use engine::core::math::Pos;
-use engine::core::script::ScriptDef;
 use engine::core::units::{Degrees, HourOfDay, Meters, Millis};
 use engine::field;
 use engine::systems::actor::BodyDef;
@@ -34,7 +33,6 @@ use crate::views::area::{self as area_view, reuse};
 use crate::views::body::motion::PlayedMotion;
 use crate::views::body::{self as body_view, Tried};
 use crate::views::item::{self, ItemPage};
-use crate::views::script::{ScriptPart, ScriptRow, session::PendingScriptAction};
 use crate::views::spreadsheet;
 use crate::{import, rows};
 
@@ -126,16 +124,6 @@ pub enum SceneStep {
         key: String,
         node: String,
     },
-    Script(String),
-    Node(Vec<String>),
-    /// Links the output of `from` labelled `output` to `to`.
-    Connect {
-        from: String,
-        output: String,
-        to: String,
-    },
-    /// Shows this under the canvas of a script.
-    ScriptPart(ScriptPart),
     Body(BodyStep),
     /// Opens the item at `key` on `page`.
     Item {
@@ -425,25 +413,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 origin,
             }));
         }
-        SceneStep::Script(key) => {
-            editor.select(RowSelection::row(ScriptDef::TABLE, key));
-            editor.open_page(EditorPage::Script(ScriptRow::new(key.clone())));
-        }
-        SceneStep::Node(names) => {
-            if let Some(script) = script_in_front(editor) {
-                let parts = names.iter().map(|name| format!("node:{name}")).collect();
-                editor.select(RowSelection::parts(ScriptDef::TABLE, &script.key, parts));
-            }
-        }
-        SceneStep::Connect { from, output, to } => set_pending(
-            editor,
-            PendingScriptAction::Connect {
-                from: from.clone(),
-                output: output.clone(),
-                to: to.clone(),
-            },
-        ),
-        SceneStep::ScriptPart(part) => editor.views.script.part = *part,
         SceneStep::Body(step) => body_step(editor, step),
         SceneStep::Item { key, page } => {
             editor.open_row(ItemDef::TABLE, key);
@@ -536,19 +505,6 @@ fn fold(editor: &mut Editor, table: &str, modules: &[usize], folded: bool) {
             editor.form.folded.remove(&path);
             editor.form.unfolded.insert(path);
         }
-    }
-}
-
-fn set_pending(editor: &mut Editor, action: PendingScriptAction) {
-    if let Some(script) = script_in_front(editor) {
-        editor.views.script.set_pending(&script, action);
-    }
-}
-
-fn script_in_front(editor: &Editor) -> Option<ScriptRow> {
-    match page_in_front(editor)? {
-        EditorPage::Script(script) => Some(script),
-        _ => None,
     }
 }
 

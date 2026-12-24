@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
 use crate::core::math::{Pos, PosSchema};
-use crate::core::script::ScriptId;
 use crate::core::time::{TimeCourse, WallClock, WeatherClock};
 use crate::core::units::StoreyPos;
 use crate::core::units::{HourOfDay, MeterPos, Meters, Storey};
@@ -57,9 +56,9 @@ pub enum Staging {
     /// Returns the day and the weather of the character's area to how the server runs them, as
     /// it started them.
     Restore,
-    /// Tells the character's player the notice the step `step` of `script` sends, with nothing in the
-    /// places its text leaves for the script's values.
-    Notify { script: ScriptId, step: String },
+    /// Tells the character's player the notice the step written at `step` of the file `file` sends,
+    /// with nothing in the places its text leaves for values.
+    Notify { file: String, step: String },
     /// Seats the character on a `mount` of their own where they stand, as calling it does.
     Mount { mount: BodyId },
     /// Takes the character off their mount onto the free ground nearest them, if they ride.
@@ -134,12 +133,12 @@ pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), St
             start_clocks(world, clocks);
             tell_clocks(world);
         }
-        Staging::Notify { script, step } => {
+        Staging::Notify { file, step } => {
             let content = world.resource::<Content>();
-            let told = notice::sent_by(content, script, &step)
-                .ok_or_else(|| format!("the script has no step {step} that sends a notice"))?
+            let told = notice::sent_at(content, &file, &step)
+                .ok_or_else(|| format!("{file} has no step at {step} that sends a notice"))?
                 .notification(content, None, &[])
-                .ok_or("the notice is said by whoever owns its script")?;
+                .ok_or("the notice is said by whoever owns its steps")?;
             notification::notify(world, player, None, told);
         }
         Staging::Mount { mount } if mount.get(world.resource::<Content>()).ridden.is_none() => {

@@ -203,9 +203,9 @@ fn field(width: usize, pack: Value, hour: f32) -> Sim {
 
 /// Wolves, boars and hawks, and what their falls show.
 fn beasts(game: Game) -> Game {
-    game.npc("wolf", 20.0, json!([]))
-        .npc("boar", 30.0, json!([]))
-        .npc("hawk", 5.0, json!([]))
+    game.npc("wolf", 20.0, json!({}))
+        .npc("boar", 30.0, json!({}))
+        .npc("hawk", 5.0, json!({}))
         .shader("damage_pop")
         .vfx("defeated")
 }
@@ -260,12 +260,8 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
     const HOME: Pos<Meters> = Pos::new(550.0, 6.0);
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let content = Game::new()
-        .npc("hawk", 5.0, json!([]))
-        .npc(
-            "keeper",
-            40.0,
-            json!([{ "type": "absence", "spans": [{ "time": "Night" }] }]),
-        )
+        .npc("hawk", 5.0, json!({}))
+        .npc("keeper", 40.0, json!({ "away": [{ "time": "Night" }] }))
         .area(
             "field",
             &Map::open(600, 12),
@@ -340,8 +336,10 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
     const DELAY: f32 = 8.0;
     let round =
         |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
-    let game = |more: Value| {
-        let mut waves = json!({ "pause": DELAY, "rounds": [round("wolf", 2), round("boar", 1)] });
+    let game = |more: Value, after_the_last: Value| {
+        let mut last = round("boar", 1);
+        last["when_cleared"] = after_the_last;
+        let mut waves = json!({ "pause": DELAY, "rounds": [round("wolf", 2), last] });
         waves
             .as_object_mut()
             .expect("the rounds")
@@ -350,7 +348,6 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
             "vault",
             &Map::open(20, 20),
             json!([
-                { "type": "script", "script": "vault_waves.script.json" },
                 { "type": "life", "name": "waves", "waves": waves },
                 {
                     "type": "life",
@@ -359,14 +356,6 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
                 },
             ]),
         ))
-        .script(
-            "vault_waves",
-            "area",
-            json!({
-                "done": { "type": "on", "event": "rounds_over", "life": "waves", "next": "reward" },
-                "reward": { "type": "wake_life", "life": "reward" },
-            }),
-        )
         .hero("vault", 1.0, 1.0)
     };
     let fell = |sim: &mut Sim| {
@@ -376,7 +365,14 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
         sim.run(0.5);
     };
 
-    let mut sim = served(game(json!({ "waits": true })), "vault", NOON);
+    let mut sim = served(
+        game(
+            json!({ "waits": true }),
+            json!([{ "wake": { "life": "reward" } }]),
+        ),
+        "vault",
+        NOON,
+    );
     sim.run(2.0);
     assert_eq!(named(&mut sim), [""; 0], "a life that waits brings nothing");
     spawner::wake(&mut sim.world, "waves", None);
@@ -409,7 +405,7 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
         "a life whose rounds don't come again is spent"
     );
 
-    let mut sim = served(game(json!({ "again": true })), "vault", NOON);
+    let mut sim = served(game(json!({ "again": true }), Value::Null), "vault", NOON);
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
@@ -434,16 +430,22 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
     let round =
         |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
     let rewarded = json!({ "waits": true, "again": true, "rounds": [round("hawk", 1)] });
+    let paying = |npc: &str, count: u32| {
+        let mut paying = round(npc, count);
+        paying["when_cleared"] = json!([
+            { "place": { "prop": path("prop", "chest"), "at": { "type": "there" } } },
+        ]);
+        paying
+    };
     let game = beasts(Game::new().area(
         "vault",
         &Map::open(20, 20),
         json!([
-            { "type": "script", "script": "vault_rounds.script.json" },
             {
                 "type": "life",
                 "name": "waves",
                 "outline": testkit::box_border([2.0, 2.0, 16.0, 16.0]),
-                "waves": { "pause": 60.0, "rounds": [round("wolf", 2), round("boar", 1)] },
+                "waves": { "pause": 60.0, "rounds": [paying("wolf", 2), paying("boar", 1)] },
             },
             { "type": "life", "name": "reward", "waves": rewarded },
         ]),
@@ -452,18 +454,6 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
         "chest",
         testkit::glb(&[]),
         json!({ "use": { "title": "Chest" } }),
-    )
-    .script(
-        "vault_rounds",
-        "area",
-        json!({
-            "cleared": { "type": "on", "event": "round_cleared", "life": "waves", "next": "give" },
-            "give": {
-                "type": "spawn_object",
-                "prop": path("prop", "chest"),
-                "at": { "type": "event", "event": "at" },
-            },
-        }),
     )
     .hero("vault", 1.0, 1.0);
     let mut sim = served(game, "vault", NOON);

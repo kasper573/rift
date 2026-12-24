@@ -2,8 +2,31 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 
-use super::{Compiler, Eval, Expr, FlowCx, ScriptFault, Value, ValueType};
+use super::{
+    Compiler, Eval, Expr, FlowCx, Formula, ScriptFault, Value, ValueType, lower_condition,
+};
 use crate::core::content::Content;
+
+/// The tree of `condition`, which a file states by itself: what keeps it from having one where
+/// it has none.
+pub fn lower(content: &Content, condition: &Formula) -> Result<Expr, ScriptFault> {
+    lower_condition(content, condition).map_err(|faults| {
+        let first = faults.first().expect("a formula not lowered has a fault");
+        ScriptFault::new(first.rule, &first.expected)
+    })
+}
+
+/// The tree of `condition`, one of a game that loaded: the loader refuses a condition without.
+pub fn lowered(content: &Content, condition: &Formula) -> Expr {
+    lower(content, condition).unwrap_or_else(|fault| {
+        panic!("condition has no tree ({fault}); the loader should have refused it")
+    })
+}
+
+/// What keeps `condition`, which a file states by itself, from being asked.
+pub fn check_stated(content: &Content, condition: &Formula) -> Result<(), ScriptFault> {
+    check(content, &lower(content, condition)?)
+}
 
 /// A condition compiled once to be asked of many.
 #[derive(Clone)]

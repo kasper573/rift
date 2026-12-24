@@ -94,6 +94,12 @@ pub struct EditorSnapshot {
     pub menu: Option<EditorMenu>,
     /// The list a box of the page opened to pick what it names from, while one is open.
     pub picker: Option<EditorPicker>,
+    /// The lines formulas are typed on, on the page in front.
+    pub formulas: Vec<EditorFormulaLine>,
+    /// The lines of a talk whose boxes show.
+    pub talk_lines: Vec<EditorTalkLine>,
+    /// The play of what the thing on the page in front does, where the page has one.
+    pub player: Option<EditorBehaviourPlayer>,
     /// The box what is searched for is typed in.
     pub search_box: Option<EditorSearchBox>,
     /// What answers the search box, while its answers show.
@@ -503,6 +509,25 @@ pub struct EditorFieldListRow {
     pub copy: Option<Rect<WindowPx>>,
     #[schemars(with = "Option<RectSchema>")]
     pub remove: Option<Rect<WindowPx>>,
+    /// What it is as a step, for a row of an outline of steps.
+    pub step: Option<EditorStepRow>,
+}
+
+/// A row of an outline of steps, beyond what every row of a list tells.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStepRow {
+    /// How many lists it stands within: 0 for a row under a heading.
+    pub depth: usize,
+    /// The word files write the step with: none for a row of a step's own list, such as an answer.
+    pub kind: Option<String>,
+    /// What stands at the right of the row.
+    pub beside: String,
+    /// What it can't do without and hasn't, in words.
+    pub lacks: Option<String>,
+    /// Why the game refuses it as it stands.
+    pub refused: Option<String>,
+    /// Whether a play of the page is at it.
+    pub running: bool,
 }
 
 /// The chip that says what a thing is based on, and picks it.
@@ -877,6 +902,100 @@ pub struct EditorMenu {
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
     pub rows: Vec<EditorMenuRow>,
+    /// For a menu that adds a row to an outline of steps, the list it adds to and what it offers.
+    pub adds: Option<EditorAddMenu>,
+}
+
+/// What a menu that adds a row to an outline of steps offers, under its headings.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorAddMenu {
+    /// The list it adds to, as a JSON pointer into the file of the thing the page is about: empty
+    /// for the menu of headings.
+    pub list: String,
+    pub groups: Vec<EditorAddGroup>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorAddGroup {
+    /// Its heading: empty for a menu with none.
+    pub title: String,
+    pub rows: Vec<EditorAddRow>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorAddRow {
+    pub title: String,
+    pub about: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Why it can't be added here, for a row that is grey.
+    pub grey: Option<String>,
+}
+
+/// A line a formula is typed on.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorFormulaLine {
+    pub pointer: String,
+    /// What stands on it, as it is typed.
+    pub text: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Whether it has the keyboard.
+    pub typing: bool,
+    /// The words and names it offers to go on with, while it is typed in.
+    pub offers: Vec<String>,
+    /// What it comes to: at each rank on a skill's page, and elsewhere where it names nothing of
+    /// the game.
+    pub result: Option<String>,
+    /// The stretch that doesn't read.
+    pub wrong: Option<EditorWrongStretch>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorWrongStretch {
+    /// Where it begins and ends, in bytes of the text.
+    pub from: usize,
+    pub to: usize,
+    pub said: String,
+}
+
+/// A line of a talk as its box shows it, tags and all.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTalkLine {
+    pub pointer: String,
+    pub text: String,
+}
+
+/// The play of what the thing on a page does.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorBehaviourPlayer {
+    /// Its buttons, such as the one that goes a step on.
+    pub buttons: Vec<EditorPlayerButton>,
+    /// The row it is at, as a JSON pointer into the file of the thing the page is about.
+    pub at: Option<String>,
+    /// The conversation it is in.
+    pub conversation: Option<EditorConversation>,
+}
+
+/// A button of a play, by the word on it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPlayerButton {
+    pub label: String,
+    /// Where it stands, whether it shows there or is scrolled out of sight.
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub shows: bool,
+}
+
+/// A conversation as a play shows it: who speaks, the line on show, and once the last line shows
+/// the answers, by their number.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorConversation {
+    pub speaker: String,
+    pub line: String,
+    pub answers: Vec<String>,
+    /// Whether it has the keys, so that the game's own go on in it.
+    pub has_keys: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]

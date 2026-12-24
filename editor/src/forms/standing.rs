@@ -13,6 +13,7 @@ use ui::words;
 
 use super::FormCx;
 use super::several::standing_of_several;
+use super::values::settings_words;
 use crate::names::title_of_file;
 use crate::project::Project;
 use crate::rules;
@@ -350,9 +351,12 @@ impl FieldOf<'_> {
 
     /// Whether what holds it can be without it.
     pub fn may_go(&self, root: &Value) -> bool {
-        (!self.required || schema::is_optional(self.schema))
-            && !self.essential(root)
-            && !marked(root, self.schema, SchemaMark::Kept)
+        self.may_lack(root) && !marked(root, self.schema, SchemaMark::Kept)
+    }
+
+    /// Whether a thing may state none of it where nothing under the thing has one.
+    pub fn may_lack(&self, root: &Value) -> bool {
+        (!self.required || schema::is_optional(self.schema)) && !self.essential(root)
     }
 }
 
@@ -382,7 +386,7 @@ pub(super) fn stands(
 ) -> Standing {
     let off = field.may_go(cx.root);
     let value = value.filter(|value| !says_nothing(cx.root, field, value));
-    let missing = if off {
+    let missing = if field.may_lack(cx.root) {
         Standing::Empty
     } else {
         Standing::Needed
@@ -461,7 +465,7 @@ pub(crate) fn worded_in(
 ) -> Option<String> {
     let schema = schema::non_null(root, schema);
     Some(match value {
-        Value::Number(number) => number.as_f64()?.to_string(),
+        Value::Number(number) => words::figure(number.as_f64()?),
         Value::Bool(true) => "yes".to_owned(),
         Value::Bool(false) => "no".to_owned(),
         Value::String(text) => {
@@ -493,6 +497,11 @@ pub(crate) fn named_in(
     }
     if SchemaMark::Asset.is_on(schema) || SchemaMark::AssetFolder.is_on(schema) {
         return Some(title_of_file(text));
+    }
+    let own = schema::marker(schema).and_then(|marker| settings_words(project, marker));
+    if let Some(words) = own {
+        let called = words.into_iter().find(|(word, _)| word == text);
+        return called.map(|(_, called)| called);
     }
     match schema::kind(root, schema) {
         SchemaKind::Enum(_) => Some(schema::called(root, schema, text)),

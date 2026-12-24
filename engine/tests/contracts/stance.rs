@@ -19,7 +19,7 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::skill::{self, SkillDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{GameSettings, reward, status};
-use serde_json::{Value, json};
+use serde_json::json;
 use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, path};
 
 /// How long each clip of a stance plays, and when it lands.
@@ -228,7 +228,7 @@ fn an_npcs_held_list_puts_it_in_a_stance_and_grants_nothing() {
             .npc(
                 "guard",
                 25.0,
-                json!([{ "type": "loot", "xp": 0, "items": [{ "item": path("item", "bone") }] }]),
+                json!({ "xp": 0, "drops": [{ "item": path("item", "bone") }] }),
             )
             .edit("npc", "guard", |guard| {
                 guard["held"] = json!([path("item", listed)])
@@ -388,17 +388,9 @@ fn armoury() -> Game {
         )
         .area("field", &Map::open(11, 11), json!([]))
         .hero("field", 5.0, 5.0)
-        .npc("brute", 25.0, json!([]))
+        .npc("brute", 25.0, json!({}))
         .shader("damage_pop")
         .vfx("defeated")
-        .script(
-            "keen_edge",
-            "item",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "keen" },
-                "keen": { "type": "boost", "stat": "damage", "by": 4.0 },
-            }),
-        )
         .stance("sword", "main_hand")
         .stance("dagger", "either_hand")
         .stance_of("dual_daggers", ["dagger", "dagger"])
@@ -407,8 +399,8 @@ fn armoury() -> Game {
         .stance("shield", "off_hand")
         .worn("helm", json!({ "category": "head" }))
         .slots("hero", &["head"]);
-    let game = skill(game, "strike", json!({ "action": "attack" }));
-    let game = skill(game, "lunge", json!({ "move": "thrust" }));
+    let game = skill(game, "strike", "attack");
+    let game = skill(game, "lunge", "thrust");
     [
         ("sword", "sword", Some("strike")),
         ("dagger", "dagger", Some("lunge")),
@@ -427,18 +419,14 @@ fn armoury() -> Game {
             json!({
                 "stance": path("stances", stance),
                 "skills": grants,
-                "scripts": [{ "script": path("script", "keen_edge") }],
+                "while_active": [{ "boost": { "stat": "damage", "by": 4.0 } }],
             }),
         )
     })
 }
 
 /// A basic attack on one enemy that plays `motion`, landing the wearer's damage at its apex.
-fn skill(game: Game, name: &str, motion: Value) -> Game {
-    let mut swing = json!({ "type": "animate", "wait": "apex", "next": "hit" });
-    for (field, value) in motion.as_object().expect("a motion") {
-        swing[field] = value.clone();
-    }
+fn skill(game: Game, name: &str, motion: &str) -> Game {
     game.row(
         "skill",
         name,
@@ -449,20 +437,10 @@ fn skill(game: Game, name: &str, motion: Value) -> Game {
             "points": [1],
             "power": 1.0,
             "basic_attack": true,
-            "scripts": [{ "script": path("script", name) }],
-        }),
-    )
-    .script(
-        name,
-        "skill",
-        json!({
-            "used": { "type": "on", "event": "used", "next": "swing" },
-            "swing": swing,
-            "hit": {
-                "type": "damage",
-                "who": { "type": "skill_targets" },
-                "by": { "type": "stat", "stat": "damage" },
-            },
+            "does": [{ "when_used": { "do": [
+                { "animate": { "move": motion } },
+                { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+            ] } }],
         }),
     )
     .asset(&format!("icons/{name}.png"), testkit::png(1, 1))

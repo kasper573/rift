@@ -112,22 +112,6 @@ impl EditorViews {
     }
 }
 
-/// The content file at `key` as the game reads it, or `None` once `ui` shows what stands in for its
-/// view: its fields while all it wants is values it lacks, else why it doesn't read.
-pub(crate) fn read_shown<Row: ContentFile>(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    key: &str,
-) -> Option<Arc<Row>> {
-    match editor.read::<Row>(key)? {
-        Ok(row) => Some(row),
-        Err(errors) => {
-            unread(editor, ui, key, &errors);
-            None
-        }
-    }
-}
-
 /// The content file at `key` for the view beside its page, or `None` once `ui` says why there is
 /// nothing to show.
 pub(crate) fn read_beside<Row: ContentFile>(

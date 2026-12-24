@@ -1,4 +1,4 @@
-//! A text a script says: words with the styles, pauses and caps their tags give, and the values
+//! A text something says: words with the styles, pauses and caps their tags give, and the values
 //! filled in as it is said.
 
 use std::borrow::Cow;
@@ -12,12 +12,14 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::core::content::{RowCheck, SchemaMark};
-use crate::core::script::{Expr, Value, WordsDef};
+use crate::core::script::{Expr, Lowering, Value, WordsDef};
 use crate::core::text::LineText;
 use crate::systems::messages::tags::{self, TextRun};
 use crate::systems::messages::{ArgumentKindOf, Phrase, Rich, Text};
 
-/// Words a script says. Every `{name}` in them stands for the value of that name, said as text.
+/// Words something says. Every `{name}` in them stands for a value said as text: as a file writes
+/// them, what is kept or given under that name where they are said, and once the step that says
+/// them is lowered, the value that name was lowered to.
 #[derive(Clone)]
 pub struct ScriptText {
     text: Phrase,
@@ -25,12 +27,9 @@ pub struct ScriptText {
 }
 
 impl ScriptText {
-    /// `text` said with `values`, refused where one of the two names what the other lacks.
+    /// `text` said with `values`, refused where a value is one the text never says.
     pub fn new(text: Phrase, values: BTreeMap<String, Expr>) -> Result<ScriptText, String> {
         for (name, uses) in text.arguments() {
-            if !values.contains_key(&name) {
-                return Err(format!("{{{name}}} names no value of the text"));
-            }
             let read_as_text = uses.iter().all(|used| Text::USES.contains(used));
             if !read_as_text || uses.contains(&ArgumentKind::Number) {
                 return Err(format!("{{{name}}} is filled in as words alone"));
@@ -73,9 +72,48 @@ impl ScriptText {
         self.text.source()
     }
 
-    /// Every value the words name, by its name.
+    /// Every value the words were lowered with, by its name.
     pub fn named(&self) -> &BTreeMap<String, Expr> {
         &self.values
+    }
+
+    /// The words as a step says them: each value they name is one kept there, or an input.
+    pub fn lowered(&self, cx: &mut Lowering) -> ScriptText {
+        let values = (self.text.arguments().into_iter())
+            .map(|(name, _)| {
+                let value = self.values.get(&name).cloned();
+                let value = value.unwrap_or_else(|| cx.named(&name));
+                (name, value)
+            })
+            .collect();
+        ScriptText {
+            text: self.text.clone(),
+            values,
+        }
+    }
+
+    /// The name of a value the words say that nothing was lowered for: words said where nothing
+    /// is kept or given name none.
+    pub fn unfilled(&self) -> Option<String> {
+        let mut names = self.text.arguments().into_iter().map(|(name, _)| name);
+        names.find(|name| !self.values.contains_key(name))
+    }
+
+    /// Whether nothing is written yet: no word, whatever tags stand there.
+    pub fn is_blank(&self) -> bool {
+        self.words().trim().is_empty()
+    }
+
+    /// The words alone, as someone who sees no style reads them.
+    pub fn words(&self) -> String {
+        self.runs()
+            .iter()
+            .map(|run| match run {
+                TextRun::Words { text, .. } => text.clone(),
+                TextRun::Key(action) => <&'static str>::from(*action).to_owned(),
+                TextRun::Filled { source, .. } => source.clone(),
+            })
+            .collect()
     }
 
     pub fn named_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {

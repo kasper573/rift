@@ -48,6 +48,9 @@ impl EffectDef for EnterInstance {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn pauses(&self) -> bool {
         true
     }

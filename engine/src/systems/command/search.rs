@@ -13,7 +13,7 @@ use crate::systems::player::session;
 
 /// The files of `table` whose names best match `typed`, the best first, as many as the game
 /// suggests at once.
-pub fn matching(world: &World, table: &str, typed: &str) -> Vec<InputOption> {
+pub fn matching(world: &World, table: &'static str, typed: &str) -> Vec<InputOption> {
     let most = world
         .resource::<Content>()
         .built::<GameSettings>()

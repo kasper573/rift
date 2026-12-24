@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, rescoped, table_of};
-use engine::systems::actor::look::LookFraming;
+use engine::systems::actor::look::{self, LookFraming};
 use engine::systems::actor::look_def::LaidLook;
 use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEditorCx};
 use engine::systems::actor::portrait::ActorPortraits;
@@ -16,12 +16,13 @@ use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
 use serde_json::Value;
 use ui::egui::{self, Pos2, Ui, Vec2};
-use ui::field::Beside;
+use ui::field::{Beside, FieldRoom};
 use ui::input::{self, NumberField};
-use ui::{chip, controls, form, panel, sheet, theme};
+use ui::{chip, controls, ends, face, form, panel, sheet, theme};
 
 use super::{ViewMap, look_paste, spreadsheet};
 use crate::app::Editor;
+use crate::does::{self, run::PlayerPlace};
 use crate::forms::{self, FormCx, Standing, name_of_thing};
 use crate::names::in_words;
 use crate::picker;
@@ -50,18 +51,22 @@ impl LookViews {
     }
 }
 
-/// Edits `look`, a look of the loaded `content`, in the model editor of the file at `key`; says
-/// whether it changed.
-pub(crate) fn edit(
+/// Edits `look`, a look of the loaded `content`, in the model editor of the file at `key`, which
+/// takes no room while the body leaves nothing to choose; says whether it changed.
+fn edit(
     ui: &mut Ui,
     looks: &mut LookViews,
     content: &Content,
     key: &str,
     look: &mut Appearance,
+    place: CardPlace,
 ) -> bool {
     let LookViews {
         editors, pictures, ..
     } = looks;
+    if !leaves_a_choice(content, look) {
+        return false;
+    }
     let editor = editors.view_or_insert_with(key, || ModelEditor::new(look, None));
     let cx = ModelEditorCx {
         content,
@@ -70,33 +75,37 @@ pub(crate) fn edit(
         randomize_key: None,
         randomize_pressed: false,
     };
-    // It fills the room it is given, and what stands above it on a page may leave it none.
-    let room = Vec2::new(
-        ui.available_width(),
-        ui.available_height().max(LEAST_EDITOR),
-    );
+    let tall = match place {
+        // It fills the room it is given, and what stands above it may leave it none.
+        CardPlace::Alone => ui.available_height().max(LEAST_EDITOR),
+        CardPlace::OnPage(_) => LEAST_EDITOR,
+    };
+    let room = Vec2::new(ui.available_width(), tall);
     ui.allocate_ui(room, |ui| editor.show(ui, cx, look)).inner
 }
 
 const LEAST_EDITOR: f32 = 380.0;
+/// How wide the box of a look or of a body is, where there is the room.
+const CHOICE: f32 = 180.0;
 
-/// A thing that stands in a look, which its page shows beside its other fields.
+/// Whether the body of `look` leaves anything of it to choose: something it offers more than one
+/// choice of.
+fn leaves_a_choice(content: &Content, look: &Appearance) -> bool {
+    let offered = look::offered_for(content, look);
+    let mut choices = offered
+        .iter()
+        .map(|option| look::choices(content, option, look));
+    choices.any(|choices| choices.len() > 1)
+}
+
+/// A thing that stands in a look, which its page shows with its other fields.
 pub trait Looking: ContentFile + Clone {
     fn look(&mut self) -> &mut LookDef;
-
-    /// The look, and the size the thing states besides it, where it has one of its own.
-    fn sized(&mut self) -> (&mut LookDef, Option<&mut Option<BodySize>>) {
-        (self.look(), None)
-    }
 }
 
 impl Looking for NpcDef {
     fn look(&mut self) -> &mut LookDef {
         &mut self.look
-    }
-
-    fn sized(&mut self) -> (&mut LookDef, Option<&mut Option<BodySize>>) {
-        (&mut self.look, Some(&mut self.size))
     }
 }
 
@@ -113,25 +122,111 @@ pub(crate) fn beside<Row: Looking>(
     key: &str,
     above: impl FnOnce(&mut Editor, &mut Ui, &Row),
 ) {
-    let Some(row) = super::read_beside::<Row>(editor, ui, key) else {
-        return;
-    };
-    let mut row = (*row).clone();
-    let mut edit = LookEdit::None;
-    panel::scrolled(ui, |ui| {
-        crate::shell::preview_heading(ui);
-        row_form::preview::show(editor, ui, Row::TABLE, key);
-        ui.add_space(12.0);
-        above(editor, ui, &row);
+    shown_beside::<Row>(editor, ui, key, |editor, ui, row| {
+        above(editor, ui, row);
         let top = ui.cursor().min;
         sheet::section_with(ui, "Look", |ui| {
             look_paste::buttons(editor, ui, Row::TABLE, key)
         });
         tell::<Row>(editor, ui, key, top);
-        let (look, size) = row.sized();
-        edit = card(editor, ui, (Row::TABLE, key), look, size);
+        let mut row = row.clone();
+        let edit = card(editor, ui, (Row::TABLE, key), row.look());
+        make(editor, key, row, edit);
     });
     spreadsheet::ask_pasted(editor, ui, Row::TABLE);
+}
+
+/// The thing at `key` as the game shows it and plays what it does, beside its page, and `under`
+/// beneath that.
+pub(crate) fn shown_beside<Row: ContentFile>(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    under: impl FnOnce(&mut Editor, &mut Ui, &Row),
+) {
+    let Some(row) = super::read_beside::<Row>(editor, ui, key) else {
+        return;
+    };
+    panel::scrolled(ui, |ui| {
+        crate::shell::preview_heading(ui);
+        row_form::preview::show(editor, ui, Row::TABLE, key);
+        does::run::player(editor, ui, Row::TABLE, key, PlayerPlace::UnderPreview);
+        ui.add_space(12.0);
+        under(editor, ui, &row);
+    });
+}
+
+/// The card of the look of the thing at `key` as the rows its page begins with: whose look it
+/// is, with what copies and pastes it at the line's end, its body, and what the body lets be
+/// changed. Its size is a row of the page's own. Gives the look once it is changed, for the
+/// page to write: the thing may be one that doesn't read until it has a look.
+pub(crate) fn on_page<Row: Looking>(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+) -> Option<LookDef> {
+    let mut look = stated(editor.project.as_ref()?, key)?;
+    let shares = matches!(editor.read::<Row>(key), Some(Ok(_)));
+    let room = forms::room_for(ui.available_width());
+    let place = CardPlace::OnPage(room);
+    let stands = tell::<Row>(editor, ui, key, ui.cursor().min);
+    let mut edit = LookEdit::None;
+    ui.horizontal(|ui| {
+        ends::show(
+            ui,
+            &mut (&mut *editor, &mut look, &mut edit),
+            |(editor, look, edit), ui| {
+                if let Some(project) = editor.project.as_ref() {
+                    let reader = project.reader();
+                    **edit = shared(ui, project, &reader, key, look, (place, shares));
+                }
+                if let Standing::Inherited { from, .. } = &stands {
+                    ui.label(face::small_faint(from));
+                }
+            },
+            |(editor, ..), ui| look_paste::buttons(editor, ui, Row::TABLE, key),
+        );
+    });
+    let root = editor.shapes.shape_of(Row::TABLE);
+    if let Some(about) = forms::about(root, schema::property(root, LOOK)) {
+        ui.horizontal(|ui| {
+            forms::label_column(ui, room);
+            ui.label(face::small_faint(about));
+        });
+    }
+    let fit = formed(editor, ui, (Row::TABLE, key), |ui, cx, looks| {
+        fitted(ui, cx, looks, key, &mut look, place)
+    });
+    edit = fit.or(edit);
+    spreadsheet::ask_pasted(editor, ui, Row::TABLE);
+    match edit {
+        LookEdit::None => None,
+        LookEdit::Changed => Some(look),
+        LookEdit::Share => {
+            share(editor, key, look, |row: &mut Row, shared| {
+                *row.look() = shared
+            });
+            None
+        }
+    }
+}
+
+/// The look the thing at `key` states, over what it is based on: one of nothing yet where it
+/// states none, and none where what it states doesn't read.
+pub(crate) fn stated(project: &Project, key: &str) -> Option<LookDef> {
+    let laid = project.laid_json(key)?;
+    match laid.get(LOOK).filter(|look| !look.is_null()) {
+        Some(look) => project.reader().from_json(look).ok(),
+        None => Some(LookDef::default()),
+    }
+}
+
+/// The field a thing states its look in.
+const LOOK: &str = "look";
+
+/// Writes what an edit on the card of the look of the thing at `key` came to, `row` being the
+/// thing with the edit made.
+fn make<Row: Looking>(editor: &mut Editor, key: &str, mut row: Row, edit: LookEdit) {
     match edit {
         LookEdit::None => {}
         LookEdit::Changed => {
@@ -147,15 +242,21 @@ pub(crate) fn beside<Row: Looking>(
     }
 }
 
-/// Tells a probe of the look, which its page draws beside its fields.
-pub(crate) fn tell<Row: ContentFile>(editor: &mut Editor, ui: &Ui, key: &str, top: Pos2) {
-    let look = "look";
+/// Tells a probe of the look, which its page draws apart from its fields, and gives how it
+/// stands.
+pub(crate) fn tell<Row: ContentFile>(
+    editor: &mut Editor,
+    ui: &Ui,
+    key: &str,
+    top: Pos2,
+) -> Standing {
+    let look = LOOK;
     let path = "/look";
     let shapes = editor.shapes;
     let root = shapes.shape_of(Row::TABLE);
     let Editor { project, form, .. } = &mut *editor;
     let Some(project) = project.as_ref() else {
-        return;
+        return Standing::Empty;
     };
     let laid = project.laid_json(key);
     let held = laid.as_ref().and_then(|laid| laid.get(look));
@@ -168,6 +269,16 @@ pub(crate) fn tell<Row: ContentFile>(editor: &mut Editor, ui: &Ui, key: &str, to
     let value = forms::worded(&cx, schema::property(root, look), held);
     let told = ("Look", &stands, path);
     forms::tell_field(ui, &mut cx, told, value, top, Beside::default());
+    stands
+}
+
+/// Where a look's card stands, which says how it is laid and what it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardPlace {
+    /// By itself: it holds the look's size, and its choices fill the room there is.
+    Alone,
+    /// As rows of a page with that room for its fields, which has the size on a row of its own.
+    OnPage(FieldRoom),
 }
 
 /// What an edit on a look's card came to.
@@ -194,19 +305,18 @@ impl LookEdit {
     }
 }
 
-/// Edits the look the file at `key` of `table` states: whether it is its own or a shared one, its body, and all
-/// its body lets be changed in the model editor. `size` is where the size is stated besides the look,
-/// for what has one of its own.
+/// Edits the look the file at `key` of `table` states: whether it is its own or a shared one, its
+/// body, its size, and all its body lets be changed in the model editor.
 pub(crate) fn card(
     editor: &mut Editor,
     ui: &mut Ui,
     (table, key): (&str, &str),
     look: &mut LookDef,
-    size: Option<&mut Option<BodySize>>,
 ) -> LookEdit {
     formed(editor, ui, (table, key), |ui, cx, looks| {
-        let edit = shared(ui, cx.project, &cx.project.reader(), key, look);
-        fitted(ui, cx, looks, key, look, size).or(edit)
+        let alone = (CardPlace::Alone, true);
+        let edit = shared(ui, cx.project, &cx.project.reader(), key, look, alone);
+        fitted(ui, cx, looks, key, look, CardPlace::Alone).or(edit)
     })
 }
 
@@ -218,7 +328,7 @@ pub(crate) fn shared_card(
     look: &mut LookDef,
 ) -> LookEdit {
     formed(editor, ui, (LookRow::TABLE, key), |ui, cx, looks| {
-        fitted(ui, cx, looks, key, look, None)
+        fitted(ui, cx, looks, key, look, CardPlace::Alone)
     })
 }
 
@@ -259,7 +369,7 @@ fn fitted(
     looks: &mut LookViews,
     key: &str,
     look: &mut LookDef,
-    size: Option<&mut Option<BodySize>>,
+    place: CardPlace,
 ) -> LookEdit {
     let project = cx.project;
     let reader = project.reader();
@@ -271,20 +381,28 @@ fn fitted(
         .as_ref()
         .and_then(|(id, row)| Some((*id, row.look.over(None)?)));
     ui.horizontal_wrapped(|ui| {
-        edit = body(ui, cx, &reader, look, laid_over.as_ref()).or(edit);
-        sized(ui, look, size, laid_over.as_ref(), &mut edit);
+        edit = body(ui, cx, &reader, place, look, laid_over.as_ref()).or(edit);
+        if place == CardPlace::Alone {
+            sized(ui, look, laid_over.as_ref(), &mut edit);
+        }
     });
     if laid_over.is_some() {
         edit = LookEdit::if_changed(own_parts(ui, look)).or(edit);
     }
     ui.add_space(6.0);
+    // On a page the thing is seen beside it, which says there what it waits for.
+    let waits = |ui: &mut Ui, why: &str| {
+        if place == CardPlace::Alone {
+            form::hint(ui, why);
+        }
+    };
     let Some(content) = &project.content else {
-        form::hint(ui, "The look shows once the game loads.");
+        waits(ui, "The look shows once the game loads.");
         return edit;
     };
     let loaded = ContentScope::of(content);
     let Some(laid) = look.over(over.as_ref().map(|(_, row)| &row.look)) else {
-        form::hint(ui, "Choose a body to see it here.");
+        waits(ui, "Choose a body to see it here.");
         return edit;
     };
     let shown = LookDef {
@@ -297,16 +415,16 @@ fn fitted(
     let shown = match rescoped(&shown, reader.scope(), &loaded) {
         Ok(shown) if of_a_body(content, &shown) => shown,
         Ok(_) => {
-            form::hint(ui, "The look shows once its body loads.");
+            waits(ui, "The look shows once its body loads.");
             return edit;
         }
         Err(error) => {
-            form::hint(ui, &format!("The look shows once it reads: {error}"));
+            waits(ui, &format!("The look shows once it reads: {error}"));
             return edit;
         }
     };
     let mut worn = shown.resolve(content);
-    if !self::edit(ui, looks, content, key, &mut worn) {
+    if !self::edit(ui, looks, content, key, &mut worn, place) {
         return edit;
     }
     let own = LookDef::of_appearance(content, &worn);
@@ -320,25 +438,26 @@ fn fitted(
     LookEdit::Changed
 }
 
-/// Whether the look is its own or a shared one, chosen from those there are.
+/// Whether the look is its own or a shared one, chosen from those there are, and where it
+/// `shares`, what makes it a shared one.
 fn shared(
     ui: &mut Ui,
     project: &Project,
     reader: &FolderReader,
     key: &str,
     look: &mut LookDef,
+    (place, shares): (CardPlace, bool),
 ) -> LookEdit {
     let mut edit = LookEdit::None;
     let before = look.based_on;
     let row_of = |id: LookId| project.read_id::<LookRow>(id);
     let named = |id: LookId| row_of(id).map_or_else(String::new, |row| row.name.clone());
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Look");
+    let mut line = |ui: &mut Ui| {
         let shown = look.based_on.map_or("its own".to_owned(), named);
         controls::combo(("shared look", key))
             .named("Look")
             .selected_text(shown)
-            .width(180.0)
+            .width(CHOICE.min(ui.available_width()))
             .show_ui(ui, |ui| {
                 if ui.selectable_label(before.is_none(), "its own").clicked() {
                     // It stays as it looks, now saying all of it itself.
@@ -366,13 +485,28 @@ fn shared(
                     }
                 }
             });
-        if before.is_none()
+        if shares
+            && before.is_none()
             && look.body.is_some()
             && controls::button(ui, "Make this a shared look…").clicked()
         {
             edit = LookEdit::Share;
         }
-    });
+    };
+    match place {
+        CardPlace::Alone => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Look");
+                line(ui);
+            });
+        }
+        CardPlace::OnPage(room) => {
+            ui.horizontal_top(|ui| {
+                forms::label_column(ui, room).label(face::secondary("Look"));
+                ui.vertical(|ui| ui.horizontal_wrapped(line));
+            });
+        }
+    }
     if look.based_on != before {
         edit = LookEdit::Changed;
     }
@@ -390,12 +524,20 @@ fn body(
     ui: &mut Ui,
     cx: &mut FormCx,
     reader: &FolderReader,
+    place: CardPlace,
     look: &mut LookDef,
     over: Option<&(LookId, LaidLook)>,
 ) -> LookEdit {
     let held = look.body.or(over.map(|(_, over)| over.body));
     let mut picked = held;
-    ui.label("Body");
+    match place {
+        CardPlace::Alone => {
+            ui.label("Body");
+        }
+        CardPlace::OnPage(room) => {
+            forms::label_column(ui, room).label(face::secondary("Body"));
+        }
+    }
     let room = Vec2::new(BODY, input::ROW_HEIGHT);
     let drawn = ui.allocate_ui(room, |ui| {
         picker::known_content::<BodyDef>(ui, cx, &mut picked, BODY_AT);
@@ -433,23 +575,10 @@ fn body(
     LookEdit::Changed
 }
 
-/// How many times its body's own size it stands, stated in `own` where there is such a place and in
-/// the look otherwise.
-fn sized(
-    ui: &mut Ui,
-    look: &mut LookDef,
-    own: Option<&mut Option<BodySize>>,
-    over: Option<&(LookId, LaidLook)>,
-    edit: &mut LookEdit,
-) {
-    let mut beneath = over.and_then(|(_, over)| over.size);
-    let place = match own {
-        Some(own) => {
-            beneath = look.size.or(beneath);
-            own
-        }
-        None => &mut look.size,
-    };
+/// How many times its body's own size the look stands.
+fn sized(ui: &mut Ui, look: &mut LookDef, over: Option<&(LookId, LaidLook)>, edit: &mut LookEdit) {
+    let beneath = over.and_then(|(_, over)| over.size);
+    let place = &mut look.size;
     let mut typed = place.or(beneath).unwrap_or_default().0;
     if ui.available_size_before_wrap().x < SIZED {
         ui.end_row();

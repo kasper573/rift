@@ -166,13 +166,11 @@ fn a_reader_and_a_load_follow_an_identity_edited_in_place() {
         game.memory("tried", "never").item("chest", plain()).quest(
             "errand",
             json!({
-                "title": "An errand",
+                "name": "An errand",
                 "category": "Errands",
                 "blurb": "Bring a medal.",
-                "modules": [
-                    { "type": "hold", "item": path("item", "medal"), "count": 1 },
-                    { "type": "hand_over", "text": "Done." },
-                ],
+                "goals": [{ "bring": { "item": path("item", "medal"), "count": 1, "takes": false } }],
+                "hand_over": "Done.",
             }),
         )
     };

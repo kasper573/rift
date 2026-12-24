@@ -1,4 +1,3 @@
-use crate::core::content::SchemaMark;
 use std::collections::HashSet;
 
 use schemars::JsonSchema;
@@ -11,41 +10,29 @@ use super::{Arrow, ChoiceLabel, DialogueLine, ScriptEffect, ScriptFault, Value};
 pub const MAX_LINES: usize = 16;
 pub const MAX_CHOICES: usize = 12;
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Serialize)]
 pub struct DialogueNode {
     /// What is said, in turn.
     pub lines: Vec<DialogueLine>,
     /// What the player may answer.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
     /// What follows when it is read to its end.
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// What follows when the player leaves it.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub left: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Serialize)]
 pub struct Choice {
     /// What the choice says.
     pub label: ChoiceLabel,
     /// What must hold for the choice to be open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("always open"))]
     pub requires: Option<Expr>,
     /// What the choice shows of what it asks and gives.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reveal: Vec<ChoiceReveal>,
     /// What the player is asked to be sure of first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no warning"))]
     pub warn: Option<String>,
     /// What follows when it is chosen.
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub to: Arrow,
 }
 

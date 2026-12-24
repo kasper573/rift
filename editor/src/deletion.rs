@@ -33,7 +33,7 @@ use crate::project::{ContentEdit, EditRefusal, FileBytes, Project, scene_kept_in
 use crate::rows::{is_beside, is_scene};
 use crate::rules;
 use crate::scene_graph;
-use crate::schema;
+use crate::schema::{self, SchemaKind};
 use crate::tabs::shown_path;
 use crate::usages::ContentUsage;
 use crate::views::area;
@@ -792,12 +792,13 @@ impl<'p> Shape<'p> {
                     Some((object, field))
                         if self.needs(value.pointer(holder), (object, field), key) =>
                     {
-                        let stays = empty || self.is_step(value, holder);
+                        let line = self.line_said_in(value, holder);
+                        let stays = empty || line.is_some_and(|line| self.is_step(value, line));
                         let under = self.under.as_ref();
                         if holder.is_empty() && under.is_some_and(|under| holds(under, &at)) {
                             Some(PlaceLeft::WentBack)
                         } else {
-                            (self.is_thing(holder) || stays && self.is_line(value, holder))
+                            (self.is_thing(holder) || stays && line.is_some())
                                 .then_some(PlaceLeft::Empty)
                         }
                     }
@@ -809,6 +810,29 @@ impl<'p> Shape<'p> {
             }
             at = holder.to_owned();
         }
+    }
+
+    /// The line the object at `holder` is, or is what a row says under its one key.
+    fn line_said_in<'h>(&self, value: &Value, holder: &'h str) -> Option<&'h str> {
+        if self.is_line(value, holder) {
+            return Some(holder);
+        }
+        let (row, _) = holder.rsplit_once('/')?;
+        (self.is_line(value, row) && self.is_row(value, row)).then_some(row)
+    }
+
+    /// Whether the line at `pointer` is a row of a list whose rows each say what they are by
+    /// their one key.
+    fn is_row(&self, value: &Value, pointer: &str) -> bool {
+        let list = pointer.rsplit_once('/').map_or("", |(list, _)| list);
+        let Some(SchemaKind::Array(rows)) = self
+            .object(value, list)
+            .map(|list| schema::kind(self.root, list))
+        else {
+            return false;
+        };
+        let line = value.pointer(pointer);
+        line.is_some_and(|line| schema::keyed_row(self.root, rows, line).is_some())
     }
 
     /// Whether `held`, of the schema `object`, can't do without its field `key`, which is of the
@@ -832,7 +856,7 @@ impl<'p> Shape<'p> {
         let Some(line) = value.pointer(pointer) else {
             return false;
         };
-        if self.scene || TypeTag::of_json(line).is_none() {
+        if self.scene || TypeTag::of_json(line).is_none() && !self.is_row(value, pointer) {
             return false;
         }
         let part = pointer

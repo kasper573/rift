@@ -602,10 +602,9 @@ fn yard() -> (Sim, Entity) {
                     "points": [1, 1],
                     "cooldown": 6.0,
                 }),
-                "cleave_strike",
+                strike(),
             ),
         )
-        .script("cleave_strike", "skill", strike_nodes())
         .row(
             "skill",
             "throw_knife",
@@ -619,10 +618,9 @@ fn yard() -> (Sim, Entity) {
                     "cooldown": 2.0,
                     "uses_up": [{ "item": "knife.item.json" }],
                 }),
-                "throw_knife_strike",
+                strike(),
             ),
         )
-        .script("throw_knife_strike", "skill", strike_nodes())
         .row(
             "skill",
             "sweep",
@@ -635,10 +633,9 @@ fn yard() -> (Sim, Entity) {
                     "max_targets": 1,
                     "points": [1],
                 }),
-                "sweep_strike",
+                strike(),
             ),
         )
-        .script("sweep_strike", "skill", strike_nodes())
         .row(
             "skill",
             "lunge",
@@ -652,10 +649,9 @@ fn yard() -> (Sim, Entity) {
                         path("categories", "spear"),
                     ],
                 }),
-                "lunge_strike",
+                strike(),
             ),
         )
-        .script("lunge_strike", "skill", strike_nodes())
         .equipment_category("blade")
         .equipment_category("spear")
         .row(
@@ -664,22 +660,12 @@ fn yard() -> (Sim, Entity) {
             skill(
                 "Zap",
                 json!({ "target": "enemy", "points": [1], "basic_attack": true }),
-                "zap_strike",
+                on_use(json!([
+                    { "animate": { "move": "attack" } },
+                    { "heal": { "restores": "mana", "amount": 1.0, "who": { "type": "me" } } },
+                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+                ])),
             ),
-        )
-        .script(
-            "zap_strike",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "swing" },
-                "swing": { "type": "animate", "action": "attack", "wait": "apex", "next": "drain" },
-                "drain": { "type": "heal", "restores": "mana", "by": 1.0, "next": "hit" },
-                "hit": {
-                    "type": "damage",
-                    "who": { "type": "skill_targets" },
-                    "by": { "type": "stat", "stat": "damage" },
-                },
-            }),
         )
         .equipment(
             "wand",
@@ -696,42 +682,24 @@ fn yard() -> (Sim, Entity) {
                 "stance": path("stances", "sword"),
             }),
         )
-        .row("skill", "guard", self_skill("Guard", "guard_breathe"))
-        .script("guard_breathe", "skill", breathing())
-        .row("skill", "second_wind", self_skill("Second Wind", "second_wind_breathe"))
-        .script("second_wind_breathe", "skill", breathing())
+        .row("skill", "guard", self_skill("Guard", breathing()))
+        .row("skill", "second_wind", self_skill("Second Wind", breathing()))
         .asset("icons/skill.png", testkit::png(1, 1))
         .item(
             "potion",
             json!({
                 "category": "material",
                 "stack": 5,
-                "scripts": [{ "script": "potion_drink.script.json" }],
-            }),
-        )
-        .script(
-            "potion_drink",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drink" },
-                "drink": { "type": "items", "take": [{ "item": "potion.item.json" }], "done": "refresh" },
-                "refresh": { "type": "heal", "restores": "mana", "by": 10.0 },
+                "used_up": true,
+                "does": when_used(json!([{ "heal": { "restores": "mana", "amount": 10.0 } }])),
             }),
         )
         .item(
             "sip",
             json!({
                 "category": "material",
-                "scripts": [{ "script": "sip_drink.script.json" }],
-            }),
-        )
-        .script(
-            "sip_drink",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drink" },
-                "drink": { "type": "items", "take": [{ "item": "sip.item.json" }], "done": "refresh" },
-                "refresh": { "type": "heal", "restores": "mana", "by": 1.0 },
+                "used_up": true,
+                "does": when_used(json!([{ "heal": { "restores": "mana", "amount": 1.0 } }])),
             }),
         )
         .item("knife", json!({ "category": "material", "stack": 20 }))
@@ -739,20 +707,14 @@ fn yard() -> (Sim, Entity) {
             "draught",
             json!({
                 "category": "material",
-                "scripts": [{ "script": "draught_drink.script.json" }],
+                "does": when_used(json!([
+                    { "ask_skill_reset": {} },
+                    { "take": { "items": [{ "item": "this" }] } },
+                    { "reset_skills": {} },
+                ])),
             }),
         )
-        .script(
-            "draught_drink",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "ask" },
-                "ask": { "type": "ask_skill_reset", "accepted": "drink" },
-                "drink": { "type": "items", "take": [{ "item": "draught.item.json" }], "done": "reset" },
-                "reset": { "type": "reset_skills" },
-            }),
-        )
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .shader("damage_pop")
         .vfx("level_up")
         .shader("level_pop")
@@ -799,39 +761,45 @@ fn yard() -> (Sim, Entity) {
     (sim, player)
 }
 
-fn skill(name: &str, fields: Value, script: &str) -> Value {
+fn skill(name: &str, fields: Value, behaviour: Value) -> Value {
     let mut row = json!({
         "name": name,
         "icon": "icons/skill.png",
-        "scripts": [{ "script": path("script", script) }],
     });
-    for (field, value) in fields.as_object().expect("a skill's fields") {
-        row[field] = value.clone();
+    for part in [fields, behaviour] {
+        for (field, value) in part.as_object().expect("a skill's fields") {
+            row[field] = value.clone();
+        }
     }
     row
 }
 
-fn self_skill(name: &str, script: &str) -> Value {
+fn self_skill(name: &str, behaviour: Value) -> Value {
     skill(
         name,
         json!({ "target": "self", "points": [1], "cooldown": 20.0 }),
-        script,
+        behaviour,
     )
 }
 
-fn breathing() -> Value {
-    json!({
-        "used": { "type": "on", "event": "used", "next": "breathe" },
-        "breathe": { "type": "heal", "who": { "type": "skill_targets" }, "by": { "type": "stat", "stat": "damage" } },
-    })
+fn on_use(steps: Value) -> Value {
+    json!({ "does": when_used(steps) })
 }
 
-fn strike_nodes() -> Value {
-    json!({
-        "used": { "type": "on", "event": "used", "next": "swing" },
-        "swing": { "type": "animate", "action": "attack", "wait": "apex", "next": "hit" },
-        "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": { "type": "stat", "stat": "damage" } },
-    })
+/// What a thing does when it is used.
+fn when_used(steps: Value) -> Value {
+    json!([{ "when_used": { "do": steps } }])
+}
+
+fn breathing() -> Value {
+    on_use(json!([{ "heal": { "amount": { "type": "stat", "stat": "damage" } } }]))
+}
+
+fn strike() -> Value {
+    on_use(json!([
+        { "animate": { "move": "attack" } },
+        { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+    ]))
 }
 
 /// Sends the first client's request and lets the world answer it.

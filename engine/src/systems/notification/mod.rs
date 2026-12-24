@@ -6,6 +6,7 @@ pub mod intro;
 pub mod notice;
 pub mod pop;
 mod rows;
+pub mod steps;
 
 pub use intro::IntroAppearance;
 pub use notice::{Notice, NoticeLook, Notifies, Notify};
@@ -621,6 +622,7 @@ impl EffectDef for PlaySound {
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     vocabulary
         .effect::<Notify>("notify")
         .effect::<PlaySound>("play_sound");

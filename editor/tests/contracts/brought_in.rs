@@ -27,7 +27,7 @@ const BODY: &str = "dummy";
 
 fn game() -> Game {
     support::game()
-        .npc("guard", 10.0, json!([]))
+        .npc("guard", 10.0, json!({}))
         .body_of(BODY, &testkit::body_clips(), json!({}))
         .plays(BODY, json!({ "sit": "talk" }))
         .clothes(BODY, "head", &["cap"])

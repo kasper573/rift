@@ -2,13 +2,14 @@ pub mod card;
 pub mod effects;
 pub mod log;
 pub mod query;
+pub mod steps;
 pub mod tracker;
 
 use crate::core::script::EventDef;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
-use crate::core::script::module_scripts;
+use crate::core::script::steps::behaving;
 use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::class;
 use crate::systems::item::ITEM_RUNNER;
@@ -27,20 +28,22 @@ use crate::core::tick::{Cached, Planner};
 use crate::core::units::{Percent, Seconds};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
 use strum::{EnumDiscriminants, EnumString};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck, SchemaMark,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
+    serial,
 };
 use crate::core::math::{ColorGradient, Rng};
 use crate::core::script::ChoiceReveal;
 use crate::core::script::condition::{self, CompiledCondition};
 use crate::core::script::{
-    EventKind, Expr, Instances, Owner, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts,
+    Behaving, BehavingRow, Behaviour, Conditions, EventKind, Expr, Facts, Formula, Instances,
+    Owner, OwnerRow, RunnerKind, Scripts,
 };
 use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -277,36 +280,97 @@ pub fn register(app: &mut App) {
         .add_client_message::<QuestRequest>();
 }
 
+behaving! {
+/// Goals and rewards: what a player is asked, what they hand in and what they get for it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuestDef {
-    /// The quest's name, as players see it.
+    /// What players call it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
-    pub title: String,
-    /// The heading it is listed under in the quest log.
+    pub name: String,
+    /// The heading in the log.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub category: String,
-    /// What the quest says to the player.
+    /// Why it matters.
+    #[schemars(title = "Text")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub blurb: String,
-    /// A picture of the quest, of any size and in any colours: the log prints it in ink beside
-    /// what it says of the quest, and reads best of one taller than it is wide.
+    /// On its card, of any size and in any colours.
+    ///
+    /// The log prints it in ink beside what it says of the quest, and reads best of one taller
+    /// than it is wide.
+    #[schemars(title = "Picture")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub art: ImageRef,
-    /// How the quest's card is dressed. It paints in the two colours of its kind of card.
+    /// How its card is dressed. It paints in the two colours of its kind of card.
+    #[schemars(title = "Card")]
     #[schemars(transform = SchemaMark::Blank.with("a plain card"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub finish: Option<CardFinish>,
-    /// What players are told before choosing to take or hand in the quest.
+    /// Before accepting, and before handing in.
+    #[schemars(title = "Shown on the card")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub reveal: Vec<ChoiceReveal>,
-    /// What the quest asks, gives and does.
+    /// Who sees the quest at all: *me* is the player.
+    #[schemars(title = "Hidden until")]
+    #[schemars(transform = SchemaMark::Blank.with("everyone"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Formula>,
+    /// Who may take it: *me* is the player, who is told what is missing.
+    #[schemars(title = "Refused unless")]
+    #[schemars(transform = SchemaMark::Blank.with("anyone"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Formula>,
+    /// Put in their bag, and taken back if it is failed or abandoned.
+    #[schemars(title = "Given at the start")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<QuestModule>,
+    pub gives: Vec<ItemStack>,
+    /// What must be done, in the order its card shows. Saves count them by their place here.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<Objective>,
+    /// Taken at the end, besides what its goals take.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_takes: Vec<ItemStack>,
+    /// What the player says.
+    #[schemars(title = "Words when handing in")]
+    #[schemars(transform = SchemaMark::Blank.with("no words"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_over: Option<ScriptText>,
+    /// What everyone gets.
+    #[schemars(extend("default" = Reward::default()))]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub reward: Reward,
+    /// They choose one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick_one: Vec<ItemStack>,
+    /// Open again after the day's reset.
+    #[schemars(title = "Every day")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub daily: bool,
+    /// Then it is failed.
+    #[schemars(transform = SchemaMark::Blank.with("no limit"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(60.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<Seconds>,
+    /// Items that fall only for players on the quest.
+    #[schemars(title = "Drops while on it")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drops: Vec<QuestDrop>,
+}
 }
 
 impl ContentFile for QuestDef {
@@ -314,195 +378,146 @@ impl ContentFile for QuestDef {
     const SAVED: bool = true;
     const BASED: bool = true;
     const DEFAULTED: bool = true;
-}
 
-impl NamedContent for QuestDef {
-    const NAME: &'static str = "title";
-
-    fn shown_name(&self) -> &str {
-        &self.title
-    }
-}
-
-impl ModuleSet for QuestDef {
-    type Module = QuestModule;
-
-    fn modules(&self) -> &[QuestModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<QuestModule> {
-        &mut self.modules
-    }
-
-    fn rule(module: &QuestModule) -> ModuleRule {
-        match module {
-            QuestModule::Objective(_) | QuestModule::Drop(_) | QuestModule::Script(_) => {
-                ModuleRule::AnyNumber
+    fn check(&self, check: &mut RowCheck) {
+        let mut tasks = HashSet::new();
+        for (index, goal) in self.goals.iter().enumerate() {
+            let at = format!("/goals/{index}");
+            match goal {
+                Objective::Bring { count, .. } => {
+                    check.at_least(format!("{at}/bring/count"), *count, 1, "items");
+                }
+                Objective::Defeat { count, .. } => {
+                    check.at_least(format!("{at}/defeat/count"), *count, 1, "defeats");
+                }
+                Objective::Task { task, .. } if !tasks.insert(task) => check.error(
+                    format!("{at}/task/task"),
+                    "task named twice",
+                    task,
+                    "one task for each name",
+                ),
+                Objective::Decide { paths, .. } => {
+                    let mut saved = HashSet::new();
+                    for (nth, path) in paths.iter().enumerate() {
+                        if !saved.insert(path.saved()) {
+                            check.error(
+                                format!("{at}/decide/paths/{nth}"),
+                                "path named twice",
+                                path.saved(),
+                                "one path for each word, and for each name a save holds",
+                            );
+                        }
+                    }
+                }
+                Objective::Task { .. } | Objective::Deliver { .. } => {}
             }
-            _ => ModuleRule::AtMostOne,
+        }
+        if let Some(name) = self.hand_over.as_ref().and_then(ScriptText::unfilled) {
+            check.error(
+                "/hand_over",
+                "nothing called",
+                name,
+                "words alone: nothing is kept or typed where a quest is handed in",
+            );
         }
     }
 }
 
-impl ScriptedRow for QuestDef {
+impl NamedContent for QuestDef {
+    fn shown_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl BehavingRow for QuestDef {
     const OWNER: RunnerKind = QUEST_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        module_scripts(&self.modules, |module| match module {
-            QuestModule::Script(script) => Some(script),
-            _ => None,
-        })
+    fn behaviour(&self) -> Behaviour {
+        QuestDef::behaviour(self)
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum QuestModule {
-    /// Offered only while this holds.
-    Shown {
-        /// What must hold.
-        condition: Expr,
-    },
-    /// Can be taken only when this holds.
-    Requires {
-        /// What must hold.
-        condition: Expr,
-    },
-    /// Items lent on taking it, and taken back if it is failed or abandoned.
-    Grants {
-        /// The items lent.
-        items: Vec<ItemStack>,
-    },
-    /// Items taken from the player on handing it in.
-    HandIn {
-        /// The items taken.
-        items: Vec<ItemStack>,
-    },
-    /// What the player says to hand it in.
-    HandOver {
-        /// The words of the choice.
-        text: ScriptText,
-    },
-    /// What completing it gives.
-    Reward(Reward),
-    /// The player chooses one of these rewards.
-    PickOne {
-        /// The items to choose from.
-        items: Vec<ItemStack>,
-    },
-    /// Can be done again each day.
-    Daily,
-    /// Fails when time runs out.
-    TimeLimit {
-        /// How long the player has.
-        seconds: Seconds,
-    },
-    /// An npc drops an item only for those on the quest.
-    Drop(QuestDrop),
-    /// A script gives it behaviour of its own.
-    Script(ScriptModule),
-    #[serde(untagged)]
-    Objective(Objective),
-}
-
-impl QuestDef {
-    pub fn shown(&self) -> Option<&Expr> {
-        self.modules.iter().find_map(|module| match module {
-            QuestModule::Shown { condition } => Some(condition),
-            _ => None,
-        })
+impl QuestId {
+    /// Who sees the quest at all, where not everyone does.
+    pub fn shown(self, content: &Content) -> Option<&Expr> {
+        content
+            .built::<Conditions>()
+            .of(OwnerRow::of_row(self), WHEN)
     }
 
-    pub fn requires(&self) -> Option<&Expr> {
-        self.modules.iter().find_map(|module| match module {
-            QuestModule::Requires { condition } => Some(condition),
-            _ => None,
-        })
+    /// Who may take the quest, where not anyone may.
+    pub fn requires(self, content: &Content) -> Option<&Expr> {
+        content
+            .built::<Conditions>()
+            .of(OwnerRow::of_row(self), REQUIRES)
     }
 
-    pub fn min_level(&self) -> u32 {
-        self.requires()
+    pub fn min_level(self, content: &Content) -> u32 {
+        self.requires(content)
             .into_iter()
             .flat_map(condition::parts)
             .filter_map(class::min_level)
             .max()
             .unwrap_or(1)
     }
+}
 
+/// The fields a quest states its conditions in.
+const WHEN: &str = "when";
+const REQUIRES: &str = "requires";
+
+impl QuestDef {
     pub fn grants(&self) -> &[ItemStack] {
-        self.stacks(|module| match module {
-            QuestModule::Grants { items } => Some(items),
-            _ => None,
-        })
+        &self.gives
     }
 
     pub fn objectives(&self) -> impl Iterator<Item = &Objective> + Clone {
-        self.modules.iter().filter_map(|module| match module {
-            QuestModule::Objective(objective) => Some(objective),
-            _ => None,
-        })
+        self.goals.iter()
     }
 
-    pub fn hand_in(&self) -> &[ItemStack] {
-        self.stacks(|module| match module {
-            QuestModule::HandIn { items } => Some(items),
+    /// What handing it in takes: what its goals take, in their order, then what it also takes.
+    pub fn hand_in(&self) -> Vec<ItemStack> {
+        let taken = self.goals.iter().filter_map(|goal| match *goal {
+            Objective::Bring {
+                item,
+                count,
+                takes: true,
+            } => Some(ItemStack::new(item, count)),
+            Objective::Deliver { item } => Some(ItemStack::new(item, 1)),
             _ => None,
-        })
+        });
+        taken.chain(self.also_takes.iter().copied()).collect()
     }
 
-    pub fn hand_over(&self) -> Option<&ScriptText> {
-        self.modules.iter().find_map(|module| match module {
-            QuestModule::HandOver { text } => Some(text),
-            _ => None,
-        })
-    }
-
-    pub fn reward(&self) -> Option<&Reward> {
-        self.modules.iter().find_map(|module| match module {
-            QuestModule::Reward(reward) => Some(reward),
-            _ => None,
-        })
+    /// What the player says to hand it in, where they say anything.
+    pub fn hand_over(&self) -> Option<ScriptText> {
+        (self.hand_over.clone()).filter(|said| said.unfilled().is_none())
     }
 
     /// The experience completing the quest gives.
     pub fn xp(&self) -> u32 {
-        self.reward().map_or(0, |reward| reward.xp)
+        self.reward.xp
     }
 
     /// The items completing the quest gives, whole: a quest's reward is never left to chance.
     pub fn rewards(&self) -> impl Iterator<Item = ItemStack> + '_ {
-        self.reward()
-            .into_iter()
-            .flat_map(|reward| &reward.items)
-            .map(DropRow::whole)
+        self.reward.items.iter().map(DropRow::whole)
     }
 
     pub fn pick_one(&self) -> &[ItemStack] {
-        self.stacks(|module| match module {
-            QuestModule::PickOne { items } => Some(items),
-            _ => None,
-        })
+        &self.pick_one
     }
 
     pub fn daily(&self) -> bool {
-        self.modules
-            .iter()
-            .any(|module| matches!(module, QuestModule::Daily))
+        self.daily
     }
 
     pub fn time_limit(&self) -> Option<Seconds> {
-        self.modules.iter().find_map(|module| match module {
-            QuestModule::TimeLimit { seconds } => Some(*seconds),
-            _ => None,
-        })
+        self.time_limit
     }
 
     pub fn drops(&self) -> impl Iterator<Item = &QuestDrop> {
-        self.modules.iter().filter_map(|module| match module {
-            QuestModule::Drop(drop) => Some(drop),
-            _ => None,
-        })
+        self.drops.iter()
     }
 
     pub fn objective_label(
@@ -513,7 +528,7 @@ impl QuestDef {
         objective: &Objective,
     ) -> LineText {
         match objective {
-            Objective::Hold(stack) => Mention::Item(stack.item).line(content),
+            Objective::Bring { item, .. } => Mention::Item(*item).line(content),
             Objective::Defeat { npc, .. } => {
                 LineText::plain(crate::systems::npc::defeat_label(content, *npc))
             }
@@ -546,7 +561,7 @@ impl QuestDef {
                 let counted = active.counts.get(index).copied().unwrap_or(0);
                 let need = objective.need();
                 let (have, shown) = match objective {
-                    Objective::Hold(stack) => (held(stack.item), true),
+                    Objective::Bring { item, .. } => (held(*item), true),
                     Objective::Defeat { .. } | Objective::Task { .. } => (counted, true),
                     Objective::Deliver { item } => (held(*item), false),
                     Objective::Decide { .. } => (0, false),
@@ -581,7 +596,7 @@ impl QuestDef {
         let mut kinds: Vec<&str> = Vec::new();
         for objective in self.objectives() {
             let kind = match objective {
-                Objective::Hold(_) => "collect",
+                Objective::Bring { .. } => "collect",
                 Objective::Defeat { .. } => "defeat",
                 Objective::Task { .. } => "explore",
                 Objective::Deliver { .. } => "deliver",
@@ -615,7 +630,7 @@ impl QuestDef {
             parties
                 .giver(quest)
                 .map_or(words.no_giver(), |party| party.name.as_str()),
-            self.min_level(),
+            quest.min_level(content),
         )
     }
 
@@ -661,17 +676,11 @@ impl QuestDef {
             _ => None,
         })
     }
-
-    fn stacks(&self, pick: fn(&QuestModule) -> Option<&Vec<ItemStack>>) -> &[ItemStack] {
-        self.modules
-            .iter()
-            .find_map(pick)
-            .map_or(&[], Vec::as_slice)
-    }
 }
 
+/// One thing a quest asks: in a file a row of one key, the kind of goal, holding what it asks.
 #[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[strum_discriminants(
     name(ObjectiveKind),
     derive(EnumString),
@@ -679,49 +688,66 @@ impl QuestDef {
 )]
 pub enum Objective {
     /// Have a number of an item.
-    Hold(ItemStack),
-    /// Defeat a number of one kind of npc.
+    Bring {
+        /// The item to hold.
+        item: ItemId,
+        /// How many of it.
+        #[schemars(transform = SchemaMark::Count.with(true))]
+        #[schemars(extend("default" = serial::one()))]
+        #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
+        count: u32,
+        /// Whether they are taken on handing the quest in, rather than kept.
+        #[schemars(extend("default" = true))]
+        #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
+        takes: bool,
+    },
+    /// Bring an item to whoever takes the quest back, who takes it.
+    Deliver {
+        /// The item to bring.
+        item: ItemId,
+    },
+    /// Defeat a number of one kind of creature.
     Defeat {
-        /// The kind of npc to defeat.
+        /// The kind of creature to defeat.
+        #[schemars(title = "Creature")]
         npc: NpcId,
         /// How many must be defeated.
+        #[schemars(transform = SchemaMark::Count.with(true))]
+        #[schemars(extend("default" = serial::one()))]
+        #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
         count: u32,
     },
-    /// Something a script marks as done.
+    /// Something a step marks as done.
     Task {
-        /// The name scripts use to mark it done.
+        /// The name steps use to mark it done.
         task: String,
         /// What the player is asked to do.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
-    },
-    /// Bring an item to someone.
-    Deliver {
-        /// The item to bring.
-        item: ItemId,
     },
     /// Make a choice.
     Decide {
         /// What the player is asked to decide.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
-        /// The choices offered.
+        /// The ways to settle it.
         paths: Vec<DecisionPath>,
     },
 }
 
 impl ObjectiveKind {
-    /// The kind of objective a `type` tag names, when it names one.
-    pub fn of(tag: &str) -> Option<ObjectiveKind> {
-        tag.parse().ok()
+    /// The kind of goal a row's key names, when it names one.
+    pub fn of(key: &str) -> Option<ObjectiveKind> {
+        key.parse().ok()
     }
 }
 
 impl Objective {
     pub fn icon<'a>(&'a self, content: &'a Content) -> Option<&'a ImageRef> {
         match self {
-            Objective::Hold(stack) => Some(&stack.item.get(content).icon),
-            Objective::Deliver { item } => Some(&item.get(content).icon),
+            Objective::Bring { item, .. } | Objective::Deliver { item } => {
+                Some(&item.get(content).icon)
+            }
             Objective::Defeat { .. } | Objective::Task { .. } | Objective::Decide { .. } => None,
         }
     }
@@ -729,33 +755,46 @@ impl Objective {
     /// How much of it there is to do: the count to hold or defeat, else one.
     pub fn need(&self) -> u32 {
         match self {
-            Objective::Hold(stack) => stack.count,
-            Objective::Defeat { count, .. } => *count,
+            Objective::Bring { count, .. } | Objective::Defeat { count, .. } => *count,
             Objective::Task { .. } | Objective::Deliver { .. } | Objective::Decide { .. } => 1,
         }
     }
 }
 
+/// One way to settle a decision.
+#[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DecisionPath {
-    /// The choice, as the player reads it.
+    /// The word a step names it by, and what the log says was chosen.
     #[schemars(transform = SchemaMark::Words.with(true))]
-    pub choice: String,
+    pub path: String,
     /// What choosing it leads to, as told to the player.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub means: Vec<String>,
+    #[schemars(transform = SchemaMark::Blank.with("nothing is told"))]
+    pub means: Option<ScriptText>,
+    /// What a save holds of it, where that is not its word.
+    pub id: Option<String>,
+}
+
+impl DecisionPath {
+    /// What a save holds of the path once it was chosen.
+    pub fn saved(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.path)
+    }
 }
 
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuestDrop {
-    /// The npc that drops it.
+    /// The creature that drops it.
     pub from: NpcId,
     /// The item dropped.
     pub item: ItemId,
     /// How often it drops.
     pub chance: Percent,
     /// Added to the chance for each defeat since it last dropped.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "Percent::is_zero")]
     pub grows: Percent,
 }
 
@@ -1097,7 +1136,7 @@ pub fn turn_in(
     if !ready_to_hand_in(world, player, quest) {
         return Err(not_ready(&content, quest));
     }
-    equipment::take_belongings(world, player, def.hand_in())?;
+    equipment::take_belongings(world, player, &def.hand_in())?;
     finish_completed(world, player, quest, pick);
     Ok(())
 }
@@ -1121,7 +1160,7 @@ fn finish_completed(world: &mut World, player: Entity, quest: QuestId, pick: Opt
     if !def.daily() {
         log.tracked.retain(|&tracked| tracked != quest);
     }
-    let mut reward = def.reward().cloned().unwrap_or_default();
+    let mut reward = def.reward.clone();
     reward.items.extend(pick.map(DropRow::certain));
     let to = reward::Where::Bag(DeliveryReason::QuestCompleted(quest));
     reward::grant(world, &[player], &reward, to);
@@ -1155,7 +1194,7 @@ pub fn fail(world: &mut World, player: Entity, quest: QuestId) {
     equipment::take_belongings_up_to(world, player, quest.get(&content).grants());
     let failed = Notification::feed(
         HistoryTopic::Quest,
-        words(&content).failed_notice(&quest.get(&content).title),
+        words(&content).failed_notice(&quest.get(&content).name),
     )
     .icon(quest.get(&content).icon(&content).clone())
     .failed()
@@ -1178,7 +1217,7 @@ pub fn abandon(world: &mut World, player: Entity, quest: QuestId) {
     tell(
         world,
         player,
-        words(&content).abandoned_notice(&quest.get(&content).title),
+        words(&content).abandoned_notice(&quest.get(&content).name),
         Some(AttentionMark::QuestInProgress.picture(&content)),
         Some(InterfaceSound::QuestAbandoned.id(&content)),
     );
@@ -1218,10 +1257,17 @@ pub fn complete_task(world: &mut World, player: Entity, quest: QuestId, index: u
 }
 
 pub fn decide(world: &mut World, player: Entity, quest: QuestId, path: &str) {
+    let content = world.resource::<Content>();
+    let paths = quest.get(content).decision().into_iter().flatten();
+    let saved = paths
+        .filter(|known| known.path == path)
+        .map(|known| known.saved().to_owned())
+        .next()
+        .unwrap_or_else(|| path.to_owned());
     if let Some(mut log) = world.get_mut::<QuestLog>(player)
         && let Some(active) = log.active.iter_mut().find(|active| active.quest == quest)
     {
-        active.decided = Some(path.to_owned());
+        active.decided = Some(saved);
     }
 }
 
@@ -1397,72 +1443,49 @@ pub fn check_all(loading: &mut Loading) {
             let worn = CardWearer::plain(ColorGradient::BLANK);
             finish.check(&content, "/finish", worn, &mut check);
         }
-        for (index, module) in quest.modules.iter().enumerate() {
-            match module {
-                QuestModule::Shown { condition } | QuestModule::Requires { condition } => {
-                    if let Err(fault) = condition::check(&content, condition) {
-                        check.error(
-                            format!("/modules/{index}/condition"),
-                            fault.rule,
-                            "the condition",
-                            fault.expected,
-                        );
-                    }
-                }
-                QuestModule::Grants { items } => {
-                    for (at, ItemStack { item, .. }) in items.iter().enumerate() {
-                        if item.get(&content).bound != Bound::QuestItem {
-                            check.error(
-                                format!("/modules/{index}/items/{at}/item"),
-                                "not a quest item",
-                                format!("grants {}", item.path(&content)),
-                                "an item bound as a quest item",
-                            );
-                        }
-                    }
-                }
-                QuestModule::Drop(drop) if drop.item.get(&content).bound != Bound::QuestItem => {
-                    check.error(
-                        format!("/modules/{index}/item"),
-                        "not a quest item",
-                        format!("drops {}", drop.item.path(&content)),
-                        "an item bound as a quest item",
-                    );
-                }
-                _ => {}
+        for (at, ItemStack { item, .. }) in quest.gives.iter().enumerate() {
+            if item.get(&content).bound != Bound::QuestItem {
+                check.error(
+                    format!("/gives/{at}/item"),
+                    "not a quest item",
+                    format!("gives {}", item.path(&content)),
+                    "an item bound as a quest item",
+                );
+            }
+        }
+        for (at, drop) in quest.drops.iter().enumerate() {
+            if drop.item.get(&content).bound != Bound::QuestItem {
+                check.error(
+                    format!("/drops/{at}/item"),
+                    "not a quest item",
+                    format!("drops {}", drop.item.path(&content)),
+                    "an item bound as a quest item",
+                );
             }
         }
         if quest.objectives().next().is_none() {
-            check.error(
-                "/modules",
-                "no objective",
-                key,
-                "at least one objective module",
-            );
+            check.error("/goals", "no objective", key, "at least one goal");
         }
         if quest.decision().is_some() && !quest.pick_one().is_empty() {
             check.error(
-                "/modules",
+                "/pick_one",
                 "decision and pick",
                 key,
-                "a decide objective settles the quest, so no pick_one",
+                "a decide goal settles the quest, so no pick_one",
             );
         }
         if quest.decision().is_none() && quest.pick_one().is_empty() && quest.hand_over().is_none()
         {
             check.error(
-                "/modules",
+                "/hand_over",
                 "nothing to say",
                 key,
                 "a decision, a pick_one or a hand_over line",
             );
         }
-        if quest
-            .reward()
-            .is_some_and(|reward| reward.items.iter().any(|row| row.chance.is_some()))
-        {
+        if quest.reward.items.iter().any(|row| row.chance.is_some()) {
             check.error(
-                "/modules",
+                "/reward",
                 "reward left to chance",
                 key,
                 "reward items given every time, as the quest's card tells them",
@@ -1471,7 +1494,7 @@ pub fn check_all(loading: &mut Loading) {
         if let Err(fault) = dialogue::check_reveal(
             &quest.reveal,
             Revealable {
-                needs: quest.requires().is_some(),
+                needs: quest.requires.is_some(),
                 costs: !quest.hand_in().is_empty(),
                 gains: quest.rewards().next().is_some()
                     || !quest.pick_one().is_empty()
@@ -1489,9 +1512,9 @@ pub fn check_all(loading: &mut Loading) {
     }
 }
 
-/// The rule a quest breaks that no script offers.
+/// The rule a quest breaks that nothing offers.
 pub const NEVER_OFFERED: &str = "never offered";
-/// The rule a quest breaks that no script takes back.
+/// The rule a quest breaks that nothing takes back.
 pub const NEVER_TURNED_IN: &str = "never turned in";
 /// The rule a quest breaks that only those who stand in no area offer.
 pub const OFFERED_NOWHERE: &str = "offered nowhere";
@@ -1538,7 +1561,7 @@ fn check_parties(loading: &mut Loading, scripts: &Scripts, parties: &Parties) {
                 ContentProblem::new(
                     NEVER_OFFERED,
                     key,
-                    "a script that may reach offer_quest or accept_quest for it",
+                    "an offer_quest step for it that may be reached",
                 )
                 .gap(),
             );
@@ -1561,7 +1584,7 @@ fn check_parties(loading: &mut Loading, scripts: &Scripts, parties: &Parties) {
                 ContentProblem::new(
                     NEVER_TURNED_IN,
                     key,
-                    "a script that may reach turn_in for it",
+                    "a hand_in step for it that may be reached",
                 )
                 .gap(),
             );
@@ -1612,28 +1635,28 @@ fn accept_refusal(world: &World, player: Entity, quest: QuestId) -> Option<LineT
     if let Some(refusal) = offer_refusal(world, player, quest) {
         return Some(refusal);
     }
-    let def = quest.get(world.resource::<Content>());
-    requirement::first_unmet(world, player, def.requires().into_iter().chain(def.shown())).map(
-        |unmet| {
-            let content = world.resource::<Content>();
-            messages::of(content).dialogue.needs(unmet)
-        },
-    )
+    let content = world.resource::<Content>();
+    let asked = quest
+        .requires(content)
+        .into_iter()
+        .chain(quest.shown(content));
+    requirement::first_unmet(world, player, asked).map(|unmet| {
+        let content = world.resource::<Content>();
+        messages::of(content).dialogue.needs(unmet)
+    })
 }
 
 pub fn open_to(world: &World, player: Entity, quest: QuestId) -> bool {
     let content = world.resource::<Content>();
     quest
-        .get(content)
-        .requires()
+        .requires(content)
         .is_none_or(|requires| condition::holds(world, player, requires))
 }
 
 fn shown_to(world: &World, player: Entity, quest: QuestId) -> bool {
     let content = world.resource::<Content>();
     quest
-        .get(content)
-        .shown()
+        .shown(content)
         .is_none_or(|shown| condition::holds(world, player, shown))
 }
 
@@ -1785,7 +1808,11 @@ fn credit_kill(world: &mut World, kill: KillCredited) {
 fn still_needs(def: &QuestDef, item: ItemId, belongings: Belongings<'_>) -> bool {
     let held = belongings.count(item);
     def.objectives().any(|objective| match objective {
-        Objective::Hold(stack) => stack.item == item && held < stack.count,
+        Objective::Bring {
+            item: wanted,
+            count,
+            ..
+        } => *wanted == item && held < *count,
         Objective::Deliver { item: wanted } => *wanted == item && held == 0,
         _ => false,
     })
@@ -1841,19 +1868,16 @@ pub(crate) fn marks(
     let content = world.resource::<Content>();
     let checks: Vec<QuestCheck> = quests
         .into_iter()
-        .map(|(quest, gives, takes)| {
-            let def = quest.get(content);
-            QuestCheck {
-                quest,
-                gives,
-                takes,
-                shown: def
-                    .shown()
-                    .map(|shown| CompiledCondition::new(content, shown)),
-                requires: def
-                    .requires()
-                    .map(|requires| CompiledCondition::new(content, requires)),
-            }
+        .map(|(quest, gives, takes)| QuestCheck {
+            quest,
+            gives,
+            takes,
+            shown: quest
+                .shown(content)
+                .map(|shown| CompiledCondition::new(content, shown)),
+            requires: quest
+                .requires(content)
+                .map(|requires| CompiledCondition::new(content, requires)),
         })
         .collect();
     for &player in viewers {
@@ -1981,15 +2005,27 @@ macro_rules! quest_events {
 quest_events!(Accepted, Completed, Failed);
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             QUEST_RUNNER,
-            RunnerSpec::named_row::<QuestDef>()
-                .stateless()
-                .starting_with_world(),
+            RunnerSpec::named_row::<QuestDef>().starting_with_world(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<QuestDef>(loading, content))
+        .binder(|loading, content, bind| {
+            bind.behave_table::<QuestDef>(loading, content);
+            for (id, def) in loading.rows::<QuestDef>(content) {
+                let behaving = Behaving::of_row(content, id, Facts::default());
+                let asked = [(WHEN, &def.when), (REQUIRES, &def.requires)];
+                let judged = asked.into_iter().all(|(field, condition)| {
+                    let condition = condition.as_ref();
+                    condition.is_none_or(|condition| bind.judge(&behaving, field, condition))
+                });
+                if !judged {
+                    loading.fail(id);
+                }
+            }
+        })
         .event::<Accepted>("accepted")
         .event::<Completed>("completed")
         .event::<Failed>("failed");

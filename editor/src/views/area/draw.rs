@@ -18,7 +18,6 @@ use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
 
-use super::area_places::{self, Heading};
 use super::brush::HeldStroke;
 use super::copy_card::{self, NamedPart};
 use super::kinds::{Armed, Drag, Kind};
@@ -203,8 +202,6 @@ pub enum DrawnChange {
     Door(Box<DoorPlan>),
     /// A part of a saved group named in the group's file, for a copy to say something of it.
     NamePart(NamedPart),
-    /// A place that answers a heading with a script of its own, made beside the scene's file.
-    Answering(AreaPlace, Heading),
 }
 
 /// What a gesture lays: its changes as one step, what it makes in words, and what is to look at
@@ -712,14 +709,12 @@ pub fn apply(
     };
     let mut left_out = Vec::new();
     let mut door = None;
-    let mut answering = None;
     let mut named = Vec::new();
     let mut scene_changes = Vec::new();
     for change in changes {
         match change {
             DrawnChange::LeaveOut(at) => left_out.push(at),
             DrawnChange::NamePart(part) => named.push(part),
-            DrawnChange::Answering(place, heading) => answering = Some((place, heading)),
             DrawnChange::Pour(pour, points) => {
                 let view = editor.views.area.view_mut(&super::view_key(bundle));
                 view.held_strokes
@@ -729,7 +724,7 @@ pub fn apply(
             other => scene_changes.push(other),
         }
     }
-    if scene_changes.is_empty() && left_out.is_empty() && door.is_none() && answering.is_none() {
+    if scene_changes.is_empty() && left_out.is_empty() && door.is_none() {
         return true;
     }
     let mut edit = ContentEdit::new(label);
@@ -748,11 +743,6 @@ pub fn apply(
     }
     if let Some(plan) = door {
         if let Err(why) = plan.write(editor, &mut edit, bundle, folder) {
-            editor.warn(why);
-            return false;
-        }
-    } else if let Some((place, heading)) = answering {
-        if let Err(why) = lay_answering(editor, &mut edit, bundle, folder, place, &heading) {
             editor.warn(why);
             return false;
         }
@@ -779,8 +769,7 @@ pub fn apply(
                     DrawnChange::LeaveOut(_)
                     | DrawnChange::Pour(..)
                     | DrawnChange::Door(_)
-                    | DrawnChange::NamePart(_)
-                    | DrawnChange::Answering(..) => {}
+                    | DrawnChange::NamePart(_) => {}
                 }
             }
             nodes::name_copies(scene.nodes(), folder, &mut new, &reader);
@@ -797,26 +786,6 @@ pub fn apply(
         }
     }
     editor.apply(edit)
-}
-
-/// Writes into `edit` the place `place` at the end of the group at `folder`, answering `heading`
-/// with a script made beside the scene's file.
-fn lay_answering(
-    editor: &Editor,
-    edit: &mut ContentEdit,
-    bundle: &str,
-    folder: &str,
-    mut place: AreaPlace,
-    heading: &Heading,
-) -> Result<(), String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let read = nodes::bundle_of(editor, bundle).ok_or("The scene doesn't read")?;
-    let (after, module) = area_places::heading_script(edit, project, bundle, heading)?;
-    place.scripts.push(module);
-    let laid = SceneNode::module(AreaModule::Place(place));
-    (read.read_among(&project.reader(), &after)?).write_in(edit, &after, bundle, |scene| {
-        nodes::SceneTree::new(scene).append(folder, vec![laid]);
-    })
 }
 
 /// The gesture in hand, or the next one from under the pointer, of the card held in a view.
@@ -1065,9 +1034,6 @@ fn ghost_outlines(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<Vec<egui::P
             DrawnChange::Add(module) | DrawnChange::Set(_, module) => {
                 module_outlines(frame, module, &mut outlines);
             }
-            DrawnChange::Answering(place, _) => {
-                module_outlines(frame, &AreaModule::Place(place.clone()), &mut outlines);
-            }
             DrawnChange::AddNodes(added) => {
                 for module in nodes::modules(added) {
                     module_outlines(frame, &module.module, &mut outlines);
@@ -1102,7 +1068,7 @@ fn copy_parts(
     for change in changes {
         if let DrawnChange::NamePart(named) = change
             && let Some(name) =
-                nodes::node_mut(&mut def.children, &named.part).and_then(SceneNode::name_mut)
+                nodes::node_mut(&mut def.children, &named.part).map(SceneNode::name_mut)
         {
             *name = Some(named.name.clone());
         }

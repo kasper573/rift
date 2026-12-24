@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::script::Expr;
+use engine::core::script::condition;
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
@@ -18,7 +19,6 @@ use engine::systems::actor::{Action, Actor, Appearance, BodyId, LookDef};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaId, LaidModule};
 use engine::systems::class::ClassDef;
-use engine::systems::combat::Attitude;
 use engine::systems::equipment::query::Equipped;
 use engine::systems::item::query::Holding;
 use engine::systems::item::{ItemDef, ItemId, ItemKind, ItemStack};
@@ -96,7 +96,19 @@ impl LiveWorld {
                 actor: spawn_sturdy(&mut world, content, *body, spawn.at, spawn.area),
                 effect: *effect,
             },
-            Scenario::Skill { skill } => skill_setup(&mut world, content, *skill, spawn, clock)?,
+            Scenario::Skill { skill } => {
+                let scene = cast_scene(&mut world, content, *skill, spawn, CasterLevel::Last)?;
+                Setup::Skill {
+                    caster: scene.caster.actor,
+                    skill: *skill,
+                    targets: scene.targets,
+                    aim: scene.aim,
+                    phase: Phase::Resting {
+                        until: clock.now.after(REST_BETWEEN_CASTS),
+                    },
+                    casts: 0,
+                }
+            }
         };
         let mut live = LiveWorld {
             world,
@@ -315,22 +327,41 @@ pub fn tick(world: &mut World) {
     world.clear_trackers();
 }
 
-/// The scene a skill needs to be cast: a character who knows it, wearing and carrying what it
-/// asks, with whatever it targets standing before them.
-fn skill_setup(
+/// Who casts a skill in a scene set for it, at what, and who stands there to be acted on.
+pub(crate) struct CastScene {
+    pub caster: Joined,
+    pub targets: Vec<Entity>,
+    pub aim: CastAim,
+}
+
+/// How far along the one who casts in a scene is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CasterLevel {
+    /// As a character of the class begins, which a skill's numbers are worked out for.
+    First,
+    /// The last of the class, where a character has grown into whatever a cast of any skill of
+    /// its tree costs.
+    Last,
+}
+
+/// The scene a skill needs to be cast: a character who knows it, as far along as `level` says,
+/// wearing and carrying what it asks, with whatever it targets standing before them.
+pub(crate) fn cast_scene(
     world: &mut World,
     content: &Content,
     skill: SkillId,
     spawn: Place,
-    clock: WallClock,
-) -> Result<Setup, String> {
+    level: CasterLevel,
+) -> Result<CastScene, String> {
     let def = skill.get(content);
     let settings = content.built::<GameSettings>();
     let mut snapshot = CharacterSnapshot::of_def(content, "Caster", &settings.player);
     match taught_by(content, skill) {
         Some((class, node)) => {
             snapshot.class = class;
-            snapshot.xp = class.get(content).xp.last().copied().unwrap_or(0);
+            if level == CasterLevel::Last {
+                snapshot.xp = class.get(content).xp.last().copied().unwrap_or(0);
+            }
             snapshot.skills = vec![SnapshotSkill {
                 node,
                 rank: Rank::FIRST,
@@ -346,7 +377,7 @@ fn skill_setup(
             }
         },
     }
-    for item in required_items(def) {
+    for item in required_items(content, def) {
         carry(&mut snapshot, content, item);
     }
     for stack in &def.uses_up {
@@ -354,7 +385,7 @@ fn skill_setup(
     }
     let area = area::load(content, spawn.area);
     let free = |at: Pos<Meters>| area.walk().nearest(at).unwrap_or(at);
-    let caster = join(world, snapshot.clone(), spawn, ClientId(1))?.actor;
+    let cast_by = join(world, snapshot.clone(), spawn, ClientId(1))?;
     let ally = || {
         let mut friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
         friend.start = snapshot.start;
@@ -431,15 +462,10 @@ fn skill_setup(
             (targets, CastAim::Point(StoreyPos::new(point, spawn.storey)))
         }
     };
-    Ok(Setup::Skill {
-        caster,
-        skill,
+    Ok(CastScene {
+        caster: cast_by,
         targets,
         aim,
-        phase: Phase::Resting {
-            until: clock.now.after(REST_BETWEEN_CASTS),
-        },
-        casts: 0,
     })
 }
 
@@ -459,14 +485,20 @@ fn spawn_sturdy(
             (StatKind::MaxHealth, STURDY),
             (StatKind::Health, STURDY),
         ])),
-        basic_attack: None,
         skills: Vec::new(),
         held: Vec::new(),
-        voice: None,
-        modules: Vec::new(),
-        leash: Meters(0.0),
+        nameplate: None,
         climbs: false,
-        attitude: Attitude::Friendly,
+        voice: None,
+        xp: 0,
+        drops: Vec::new(),
+        away: Vec::new(),
+        leash: Meters(0.0),
+        while_active: Vec::new(),
+        does: Vec::new(),
+        topics: BTreeMap::new(),
+        routines: Vec::new(),
+        heard_as: None,
     };
     npc::spawn_actor(world, &def, at, area)
 }
@@ -498,9 +530,10 @@ fn granted_by(content: &Content, skill: SkillId) -> Option<ItemId> {
 }
 
 /// The items a skill's requirements ask the caster to wear or hold.
-fn required_items(def: &SkillDef) -> Vec<ItemId> {
+fn required_items(content: &Content, def: &SkillDef) -> Vec<ItemId> {
     let mut items = Vec::new();
-    if let Some(requires) = &def.requires {
+    let requires = def.requires.as_ref();
+    if let Some(requires) = requires.and_then(|requires| condition::lower(content, requires).ok()) {
         requires.visit(&mut |expr| {
             if let Expr::Query(query) = expr {
                 if let Some(Equipped { item, .. }) = query.downcast_ref::<Equipped>() {

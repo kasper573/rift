@@ -6,7 +6,7 @@ use engine::core::math::Rgb;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
 use testkit::{Map, path};
-use ui::egui;
+use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Frames, area};
 
@@ -32,21 +32,17 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             "safe": true,
             "outlines": [testkit::box_border([1.0, 1.0, 3.0, 3.0])]
         },
-        { "type": "script", "script": path("script", "alarm") },
+        {
+            "type": "place",
+            "does": [{ "when_started": { "do": [{ "wake": { "life": "pack" } }] } }]
+        },
         { "type": "life", "name": "pack", "waves": waiting.clone() },
         { "type": "life", "name": "strays", "waves": waiting }
     ]);
-    let game = support::game()
-        .npc("wolf", 10.0, json!([]))
-        .script(
-            "alarm",
-            "area",
-            json!({
-                "begun": { "type": "on", "event": "started", "next": "wake" },
-                "wake": { "type": "wake_life", "life": "pack" },
-            }),
-        )
-        .area(support::AREA, &Map::open(8, 8), scene);
+    let game =
+        support::game()
+            .npc("wolf", 10.0, json!({}))
+            .area(support::AREA, &Map::open(8, 8), scene);
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
@@ -94,10 +90,10 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
 }
 
 /// What is added to a thing whose kind has none of it is whole at once: the game takes it as it
-/// stands, and nothing on the panel says the kind has it. A condition is none until its first
-/// block is picked, so the thing stays where it is.
+/// stands, and nothing on the panel says the kind has it. A condition is none until one
+/// is typed on its line, so the thing stays where it is.
 #[test]
-fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_for_its_first_block() {
+fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is_typed() {
     let scene =
         json!([{ "type": "thing", "prop": path("prop", "crate"), "at": { "x": 4.0, "y": 4.0 } }]);
     let game = support::game()
@@ -110,7 +106,9 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_for_its_fir
     let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::area_frames(&mut frames, editor, &area(), events)
     };
-    let mut add = |editor: &mut Editor, part: &str| {
+    let add = |frame: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> support::Drawn,
+               editor: &mut Editor,
+               part: &str| {
         frame(editor, Vec::new());
         let opener = frame(editor, Vec::new()).nth("Add", 0);
         for events in support::click(opener) {
@@ -128,15 +126,28 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_for_its_fir
         _ => panic!("the scene holds the one thing"),
     };
 
-    let drawn = add(&mut editor, "Only there when");
-    assert!(drawn.rect("+ condition").is_some(), "{drawn:?}");
+    let drawn = add(&mut frame, &mut editor, "Only there when");
+    let line = drawn.rect("always there");
+    let line = line.unwrap_or_else(|| panic!("a line that says what holds without one: {drawn:?}"));
     assert!(
         thing(&editor).when.is_none(),
         "nothing is written of it yet"
     );
+    for events in support::click(line.center()) {
+        frame(&mut editor, events);
+    }
+    frame(
+        &mut editor,
+        vec![egui::Event::Text("level(me) >= 2".to_owned())],
+    );
+    frame(&mut editor, support::key(Key::Enter, Modifiers::NONE));
+    let written = serde_json::to_value(thing(&editor).when).ok();
+    let level = json!({ "type": "level" });
+    let typed = json!({ "type": ">=", "a": level, "b": 2 });
+    assert_eq!(written, Some(typed), "what was typed is written");
 
     for part in ["Light", "Can be used"] {
-        let drawn = add(&mut editor, part);
+        let drawn = add(&mut frame, &mut editor, part);
         assert_eq!(support::refused(&mut editor), None, "{part}");
         let project = support::settled(&mut editor);
         assert!(project.gaps.is_empty(), "{part} lacks {:?}", project.gaps);
@@ -161,7 +172,7 @@ fn what_is_placed_goes_by_the_name_players_read_on_its_row_and_in_its_step() {
         { "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": { "x": 4.0, "y": 4.0 } }
     ]);
     let game = support::game()
-        .npc("wolf", 10.0, json!([]))
+        .npc("wolf", 10.0, json!({}))
         .edit("npc", "wolf", |wolf| wolf["name"] = json!("Grey stalker"))
         .area(support::AREA, &Map::open(8, 8), scene);
     let scratch = tempfile::tempdir().expect("a scratch folder");

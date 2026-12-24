@@ -1,5 +1,5 @@
-//! What a command line types into a command's inputs. An input is a variable of the command's
-//! script, and its type says what may be typed for it and what the terminal suggests.
+//! What a command line types into a command's inputs. What an input takes says what may be typed
+//! for it and what the terminal suggests.
 
 use crate::core::script::PlaceValue;
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use crate::core::content::files::name_of;
 use crate::core::content::{Content, ContentFile, NamedContent};
 use crate::core::math::Pos;
 use crate::core::script::VariableType;
-use crate::core::script::{VarValue, Variable};
+use crate::core::script::{Takes, VarValue};
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::Place;
@@ -50,24 +50,27 @@ impl<'t> TypedCommand<'t> {
 /// What parts one input from the next on a command line.
 pub const SEPARATOR: char = ',';
 
-/// One input of a command: a variable of its script.
+/// One input of a command.
 pub struct CommandInput<'c> {
     pub name: &'c str,
-    pub kind: InputKind<'c>,
+    pub kind: InputKind,
     pub optional: bool,
-    /// Whether its variable holds a default, which a line that leaves it out gives it.
+    /// Whether it states a default, which a line that leaves it out gives it.
     pub defaulted: bool,
 }
 
-/// What a command line types for an input, by the type of its variable.
+/// What a command line types for an input, by what the input takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputKind<'c> {
+pub enum InputKind {
     Integer,
     Number,
     Boolean,
+    /// One word, up to the next separator.
+    Word,
+    /// The rest of the line, separators and all.
     Text,
     /// A file of the table, by the name it shows.
-    Row(&'c str),
+    Row(&'static str),
     /// An area by its name, then where in it: an x and a y, or neither, and the storey there,
     /// or the ground's.
     Place,
@@ -77,15 +80,16 @@ pub enum InputKind<'c> {
     GlobalPlayer,
 }
 
-impl<'c> InputKind<'c> {
-    /// What a command line types for `variable`, when it can type it at all.
-    pub fn of(variable: &'c Variable) -> Option<InputKind<'c>> {
-        Some(match variable.ty {
+impl InputKind {
+    /// What a command line types for an input that takes `takes`, when it can type it at all.
+    pub fn of(takes: Takes) -> Option<InputKind> {
+        Some(match takes.ty() {
             VariableType::Integer => InputKind::Integer,
             VariableType::Number => InputKind::Number,
             VariableType::Boolean => InputKind::Boolean,
-            VariableType::Text | VariableType::Name => InputKind::Text,
-            VariableType::Row => InputKind::Row(variable.table.as_deref()?),
+            VariableType::Text => InputKind::Text,
+            VariableType::Name => InputKind::Word,
+            VariableType::Row => InputKind::Row(takes.table()?),
             VariableType::Place => InputKind::Place,
             VariableType::LocalPlayer => InputKind::LocalPlayer,
             VariableType::GlobalPlayer => InputKind::GlobalPlayer,
@@ -150,18 +154,16 @@ impl CommandInput<'_> {
 }
 
 /// The inputs of `command` that a command line can type, in the order it types them.
-pub fn inputs<'c>(content: &'c Content, command: &'c TerminalCommandDef) -> Vec<CommandInput<'c>> {
-    let variables = &command.script.get(content).variables;
+pub fn inputs(command: &TerminalCommandDef) -> Vec<CommandInput<'_>> {
     command
         .inputs
         .iter()
         .filter_map(|input| {
-            let variable = variables.get(&input.name)?;
             Some(CommandInput {
                 name: &input.name,
-                kind: InputKind::of(variable)?,
+                kind: InputKind::of(input.takes)?,
                 optional: input.optional,
-                defaulted: variable.default.is_some(),
+                defaulted: input.default.is_some(),
             })
         })
         .collect()
@@ -189,8 +191,9 @@ pub enum InputRefusal {
     TooMany,
 }
 
-/// The values `parts` type into `inputs` for `caller`, by the name of each input's variable. An
-/// optional input left out is left to its default.
+/// The values `parts` type into `inputs` for `caller`, by the name of each input. An optional
+/// input left out is left to its default. An input that takes the rest of the line takes every
+/// part from its own on, separators and all, as it was typed.
 pub fn bind(
     world: &World,
     caller: Entity,
@@ -198,10 +201,23 @@ pub fn bind(
     parts: &[&str],
 ) -> Result<BTreeMap<String, VarValue>, InputRefusal> {
     let slots = slots(inputs);
-    if parts.iter().skip(slots.len()).any(|part| !part.is_empty()) {
+    let rest = inputs
+        .last()
+        .is_some_and(|last| last.kind == InputKind::Text)
+        .then(|| slots.len() - 1);
+    let joined = rest.map(|from| parts.iter().skip(from).copied().collect::<Vec<_>>());
+    let joined = joined.map(|parts| parts.join(&SEPARATOR.to_string()));
+    let over = parts.iter().skip(slots.len());
+    if rest.is_none() && over.clone().any(|part| !part.trim().is_empty()) {
         return Err(InputRefusal::TooMany);
     }
-    let typed = |at: usize| parts.get(at).copied().filter(|part| !part.is_empty());
+    let typed = |at: usize| {
+        let part = match (&joined, rest) {
+            (Some(joined), Some(from)) if at == from => Some(joined.as_str()),
+            _ => parts.get(at).copied(),
+        };
+        part.map(str::trim).filter(|part| !part.is_empty())
+    };
     let mut values = BTreeMap::new();
     let mut at = 0;
     for input in inputs {
@@ -225,7 +241,7 @@ pub fn bind(
                 NO => false,
                 _ => return Err(refuses(whole)),
             }),
-            InputKind::Text => VarValue::Str(whole.to_owned()),
+            InputKind::Word | InputKind::Text => VarValue::Str(whole.to_owned()),
             InputKind::Row(table) => VarValue::Str(
                 options(world, caller, input.kind, SlotPart::Whole)
                     .into_iter()
@@ -290,9 +306,10 @@ pub fn stand_ins(
                 InputKind::Integer => VarValue::Integer(0),
                 InputKind::Number => VarValue::Number(0.0),
                 InputKind::Boolean => VarValue::Boolean(false),
-                InputKind::Text | InputKind::LocalPlayer | InputKind::GlobalPlayer => {
-                    VarValue::Str(String::new())
-                }
+                InputKind::Word
+                | InputKind::Text
+                | InputKind::LocalPlayer
+                | InputKind::GlobalPlayer => VarValue::Str(String::new()),
                 InputKind::Row(table) => {
                     VarValue::Str(rows(content, table).into_iter().next()?.key)
                 }

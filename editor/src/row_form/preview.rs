@@ -1,4 +1,4 @@
-use engine::core::content::{Content, ContentFile, MODULES};
+use engine::core::content::{Content, ContentFile};
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::material::MaterialDef;
@@ -19,8 +19,7 @@ use engine::systems::equipment::{self, Belongings, Equipment};
 use engine::systems::item::ItemId;
 use engine::systems::item::card::CardLook;
 use engine::systems::liquid::LiquidDef;
-use engine::systems::npc::summon::{TurnsFriendly, TurnsHostile};
-use engine::systems::npc::{NpcDef, NpcModule};
+use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::card::{QuestCardLook, QuestMoment};
 use engine::systems::quest::{self, Parties, QuestDef};
@@ -43,7 +42,6 @@ use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
-use crate::views::script::panel;
 use crate::views::stage::{self as view_stage, StageState};
 use crate::views::world;
 
@@ -368,10 +366,12 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
         BodyDef::TABLE => Some(bare(content.by_path::<BodyDef>(key)?)),
         ClassDef::TABLE => starting(content, content.by_path::<ClassDef>(key)?),
         NpcDef::TABLE => {
-            let npc = content.by_path::<NpcDef>(key)?.get(content);
+            let id = content.by_path::<NpcDef>(key)?;
+            let npc = id.get(content);
             let appearance = npc.appearance(content);
             let model = ActorModel::loaded(content, appearance.body)?;
-            let hostile = attitude(content, key, npc) == Some(true);
+            let hostile = content.has_built::<Scripts>()
+                && npc::can_be_fought(content.built::<Scripts>(), id);
             Some(Dressed {
                 appearance,
                 worn: BTreeMap::new(),
@@ -432,32 +432,6 @@ pub(super) fn quest_card(ui: &mut Ui, images: &mut ProjectImages, content: &Cont
             );
         });
     });
-}
-
-fn attitude(content: &Content, key: &str, npc: &NpcDef) -> Option<bool> {
-    if !content.has_built::<Scripts>() {
-        return None;
-    }
-    let scripts = content.built::<Scripts>();
-    let mut friendly = false;
-    for (index, module) in npc.modules.iter().enumerate() {
-        if !matches!(module, NpcModule::Script(_)) {
-            continue;
-        }
-        let pointer = format!("/{MODULES}/{index}");
-        let Some(bound) = panel::owner_row(content, NpcDef::TABLE, key, &pointer) else {
-            continue;
-        };
-        for reach in scripts.may_do(bound.row).reaches {
-            if reach.is::<TurnsHostile>() {
-                return Some(true);
-            }
-            if reach.is::<TurnsFriendly>() {
-                friendly = true;
-            }
-        }
-    }
-    friendly.then_some(false)
 }
 
 /// The model a new character of the game begins as.

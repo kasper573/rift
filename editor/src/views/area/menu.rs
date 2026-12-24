@@ -279,8 +279,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
 pub(super) fn door_of(frame: &AreaSnapshot, node: &str) -> Option<(String, (String, Pos<Meters>))> {
     let leads = |pointer: &str| {
         let module = frame.module(pointer)?;
-        let scripts = module.scripts()?;
-        let to = warps::warp_destinations(scripts, frame.reader.as_ref());
+        let to = warps::warp_destinations(&module.behaviour()?, frame.reader.as_ref());
         Some((pointer.to_owned(), to.into_iter().next()?))
     };
     leads(node).or_else(|| {

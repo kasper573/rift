@@ -1,7 +1,5 @@
 use engine::core::content::locate::unescape;
 use engine::core::content::{ContentFile, parent_of};
-use engine::core::script::RunnerKind;
-use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::area::group::GroupDef;
@@ -14,7 +12,7 @@ use engine::systems::skill::SkillDef;
 use serde_json::Value;
 use ui::words;
 
-use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew};
+use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew};
 use crate::forms::{FormAction, FormCx, SeveralThings, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
 use crate::schema::{self, SchemaKind};
@@ -119,6 +117,7 @@ impl PickSource for RowSource {
             pick: PickedKey::new(self.kind(), word.as_str()),
             name: called.clone(),
             folder: String::new(),
+            note: None,
             blocked: None,
         });
         let mut listed: Vec<PickerCandidate> = words.collect();
@@ -127,6 +126,7 @@ impl PickSource for RowSource {
                 listed.push(PickerCandidate {
                     name: name_in(cx.project, table, &key),
                     folder: parent_of(&key).to_owned(),
+                    note: None,
                     blocked: blocked(cx, table, &self.path, &key),
                     pick: PickedKey::new(table.as_str(), key),
                 });
@@ -159,11 +159,11 @@ impl PickSource for RowSource {
         let one = lists::one_of_kind(table);
         Some(PickerNew {
             label: new_label(&one, typed),
-            action: FormAction::NewRow {
+            gives: Some(Chosen::New(FormAction::NewRow {
                 table: table.clone(),
                 path: self.path.clone(),
                 name: called(table, typed),
-            },
+            })),
         })
     }
 
@@ -285,19 +285,6 @@ pub(crate) fn suits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
 
 fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
     match table {
-        ScriptDef::TABLE => {
-            let kind = match cx.runner {
-                Some(kind) => kind,
-                None => runner_kind(cx.row_table.as_deref()?),
-            };
-            let owner = script_runner(cx, key);
-            (runner_kind(&owner) != kind)
-                .then(|| format!("is run by {}", lists::one_of_kind(&owner)))
-        }
-        SkillDef::TABLE if path.ends_with(field!(NpcDef, basic_attack)) => {
-            let skill = cx.project.read::<SkillDef>(key).ok()?;
-            (!skill.basic_attack).then(|| "is no basic attack".to_owned())
-        }
         SkillDef::TABLE if cx.row_table.as_deref() == Some(ClassDef::TABLE) => {
             crate::views::class::out_of_place(cx.project, cx.row_key.as_deref()?, path, key)
         }
@@ -310,7 +297,7 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
                 .then(|| content.built::<Scripts>())?;
             let id = content.by_path::<NpcDef>(key)?;
             (!npc::can_be_fought(scripts, id))
-                .then(|| "can't be fought: no script sets it hostile".to_owned())
+                .then(|| "can't be fought: nothing it does turns it hostile".to_owned())
         }
         WallDef::TABLE if faces_a_building(cx, path) => {
             let wall = cx.project.read::<WallDef>(key).ok()?;
@@ -376,14 +363,4 @@ fn is_entry_of(pointer: &str, list: &str) -> bool {
     let within = pointer.rsplit_once('/').map(|(entry, _)| entry);
     let holder = within.and_then(|entry| entry.rsplit_once('/'));
     holder.is_some_and(|(holder, _)| holder.ends_with(list))
-}
-
-fn runner_kind(owner: &str) -> RunnerKind {
-    RunnerKind::named(owner).unwrap_or(RunnerKind::ANY)
-}
-
-fn script_runner(cx: &FormCx, key: &str) -> String {
-    cx.project
-        .read::<ScriptDef>(key)
-        .map_or_else(|_| String::new(), |script| script.runs_on.name().to_owned())
 }

@@ -89,7 +89,7 @@ impl StartsFrom {
         if !(around.is_empty() || self.groups.contains(around)) {
             return match held {
                 Some(_) => Standing::Set { off },
-                None if off => Standing::Empty,
+                None if field.may_lack(cx.root) => Standing::Empty,
                 None => Standing::Needed,
             };
         }

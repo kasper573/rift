@@ -27,7 +27,7 @@ use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::try_this;
 use crate::views::{
-    area, body as body_view, character, class, item, letters, npc, prop, script, spreadsheet, vfx,
+    area, body as body_view, character, class, item, letters, npc, prop, spreadsheet, vfx,
 };
 use crate::widgets::VIEW_PADDING;
 
@@ -237,7 +237,6 @@ fn speaks_at_foot(page: &EditorPage) -> bool {
     match page {
         EditorPage::Area { .. }
         | EditorPage::Group { .. }
-        | EditorPage::Script(_)
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Body { .. }
         | EditorPage::Prop { .. } => true,
@@ -309,7 +308,6 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         page if page.is_default() => true,
         EditorPage::Area { .. }
         | EditorPage::Group { .. }
-        | EditorPage::Script(_)
         | EditorPage::Body { .. }
         | EditorPage::Prop { .. }
         | EditorPage::Spreadsheet { .. }
@@ -326,7 +324,6 @@ fn lays_itself_out(page: &EditorPage) -> bool {
 fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     match page {
         EditorPage::Area { key } | EditorPage::Group { key } => area::show(editor, ui, key),
-        EditorPage::Script(owner) => script::show(editor, ui, owner),
         EditorPage::Body { key } => body_view::show(editor, ui, key),
         EditorPage::Prop { key } => prop::show(editor, ui, key),
         EditorPage::Spreadsheet { table } => spreadsheet::show(editor, ui, table),

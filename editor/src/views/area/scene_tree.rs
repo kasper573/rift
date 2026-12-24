@@ -7,7 +7,6 @@ use ui::theme;
 use ui::words;
 
 use engine::core::content::{ContentFile, ErrorPlace, table_of};
-use engine::core::script::ScriptDef;
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{MAX_GROUP_DEPTH, SceneNode};
@@ -393,7 +392,6 @@ impl<'a> SceneSource<'a> {
             module @ AreaModule::Place(_) if door(module) => KindIcon::plain(phosphor::DOOR),
             AreaModule::Place(_) => KindIcon::plain(phosphor::POLYGON),
             AreaModule::Group(_) => icons::of_table(GroupDef::TABLE),
-            AreaModule::Script(_) => icons::of_table(ScriptDef::TABLE),
             AreaModule::Building(_) => icons::of_table(BuildingDef::TABLE),
             AreaModule::Wall(_) => icons::of_table(WallDef::TABLE),
             AreaModule::Floor(_) => icons::of_table(FloorDef::TABLE),
@@ -618,10 +616,10 @@ impl<'a> SceneSource<'a> {
                 SceneNode::Module(module) => Some(module.as_ref()),
                 _ => None,
             };
-            let scripts = module.and_then(AreaModule::scripts);
-            let door = scripts.is_some_and(|scripts| {
+            let does = module.and_then(AreaModule::behaviour);
+            let door = does.is_some_and(|does| {
                 let paths = self.snapshot.reader.as_ref();
-                !warps::warp_destinations(scripts, paths).is_empty()
+                !warps::warp_destinations(&does, paths).is_empty()
             });
             if menu::entry_if(ui, door, "Return door…").clicked() {
                 picked = Some(SceneAction::ReturnDoor(id.to_owned()));

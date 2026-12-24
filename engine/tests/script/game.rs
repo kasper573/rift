@@ -1,17 +1,9 @@
-use engine::systems::area::Started;
-use engine::systems::npc::NPC_RUNNER;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use bevy_ecs::prelude::*;
 use engine::core::content::id::Leaf;
 use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
-use engine::core::script::EventKind;
-use engine::core::script::Instances;
-use engine::core::script::Owner;
-use engine::core::script::Procedure;
-use engine::core::script::ScriptModule;
-use engine::core::script::compile::compile_owner;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest};
@@ -25,8 +17,6 @@ use engine::systems::{actor, skill};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
-
-use crate::{compile, flow};
 
 /// The rows every script under test names, loaded once a process.
 pub fn content() -> &'static Content {
@@ -46,11 +36,6 @@ pub fn parse_in<T: DeserializeOwned>(content: &Content, value: Value) -> T {
     let problems: Vec<_> = scope.leaves().iter().filter_map(Leaf::reported).collect();
     assert!(problems.is_empty(), "{problems:?} in {value}");
     result.unwrap_or_else(|error| panic!("{error} in {value}"))
-}
-
-/// The module that runs the test game's script declared as `name`.
-pub fn module(name: &str) -> ScriptModule {
-    parse(json!({ "script": path("script", name) }))
 }
 
 /// A fighter alone in the middle of a field, where the test game's characters can be set loose.
@@ -94,32 +79,13 @@ pub fn spawn(sim: &mut Sim, key: &str, near: Entity, offset: Offset<Meters>, pac
     npc::spawn(&mut sim.world, def, at, area, Some(pack))
 }
 
-/// A plain fighter beside `beside`, running only `modules`.
-pub fn scripted_npc(sim: &mut Sim, beside: Entity, modules: &[&ScriptModule]) -> (Entity, Owner) {
-    let npc = spawn(sim, "fighter", beside, Offset::new(1.0, 0.0), u32::MAX);
-    let owner = Owner::Entity(NPC_RUNNER, npc);
-    let procedures = compiled("test/npc", modules);
-    let mut instances = sim.world.resource_mut::<Instances>();
-    instances.remove_owner(owner);
-    instances.spawn_owner(owner, procedures);
-    instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
-        true
-    });
-    sim.tick();
-    (npc, owner)
-}
-
-pub fn compiled(name: &str, modules: &[&ScriptModule]) -> Vec<Arc<Procedure>> {
-    compile_owner(content(), NPC_RUNNER, name, modules).expect("compiles")
-}
-
 pub fn health(sim: &Sim, who: Entity) -> f32 {
     stat::effective(&sim.world, who, StatKind::Health)
 }
 
 pub fn game() -> Game {
-    let fighter = |script: &str| json!([{ "type": "script", "script": path("script", script), "values": { "aggro": 4.0 } }]);
-    let game = Game::new()
+    let fighter = |routine: &str| json!({ "routines": [{ "routine": path("routine", routine), "with": { "aggro": 4.0 } }] });
+    Game::new()
         .area("field", &Map::open(32, 32), json!([]))
         .area("forest", &Map::open(8, 20), json!([]))
         .area("vault", &Map::open(8, 8), json!([]))
@@ -140,14 +106,20 @@ pub fn game() -> Game {
         })
         .hero("field", 8.0, 8.0)
         .sword()
-        .npc("fighter", 30.0, json!([]))
+        .npc("fighter", 30.0, json!({}))
         .npc("hunter", 30.0, fighter("hunts"))
         .npc("guard", 30.0, fighter("defends"))
         .npc("chief", 30.0, fighter("protects"))
         .npc(
             "bat",
             30.0,
-            json!([{ "type": "script", "script": "flees.script.json" }]),
+            json!({ "does": [{ "when_started": { "do": [
+                { "set_attitude": { "attitude": "hostile" } },
+                { "repeat": { "do": [
+                    { "wander": { "priority": 1 } },
+                    { "wait": { "seconds": 1 } },
+                ] } },
+            ] } }] }),
         )
         .npc("brawler", 30.0, fighter("brawls"))
         .edit("npc", "fighter", striking)
@@ -156,23 +128,10 @@ pub fn game() -> Game {
         .edit("npc", "chief", striking)
         .edit("npc", "bat", striking)
         .edit("npc", "brawler", striking)
-        .row("script", "hunts", fights_nearest("characters"))
-        .row("script", "defends", fights_nearest("attackers"))
-        .row("script", "protects", fights_nearest("pack_attackers"))
-        .row("script", "brawls", fights_nearest("npcs"))
-        .row(
-            "script",
-            "flees",
-            json!({
-                "runs_on": "npc",
-                "nodes": {
-                    "spawned": { "type": "on", "event": "started", "next": "hostile" },
-                    "hostile": { "type": "set_attitude", "attitude": "hostile", "next": "roam" },
-                    "roam": { "type": "wander", "priority": 1, "next": "tick" },
-                    "tick": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "roam" },
-                },
-            }),
-        )
+        .routine("hunts", fights_nearest("characters"))
+        .routine("defends", fights_nearest("attackers"))
+        .routine("protects", fights_nearest("pack_attackers"))
+        .routine("brawls", fights_nearest("npcs"))
         .item(
             "gold",
             json!({ "name": "Gold", "category": "material", "stack": 1000 }),
@@ -181,14 +140,11 @@ pub fn game() -> Game {
         .equipment("pass", json!({ "stance": "shield" }))
         .item(
             "map",
-            json!({ "category": "material", "scripts": [{ "script": "map_read.script.json" }] }),
-        )
-        .script(
-            "map_read",
-            "item",
             json!({
-                "used": { "type": "on", "event": "used", "next": "look" },
-                "look": { "type": "notify", "notice": gulls() },
+                "category": "material",
+                "does": [{ "when_used": { "do": [
+                    { "notify": { "notice": gulls() } },
+                ] } }],
             }),
         )
         .memory("bribed", "never")
@@ -207,29 +163,26 @@ pub fn game() -> Game {
         .quest(
             "x_marks",
             json!({
-                "title": "X Marks the Spot",
+                "name": "X Marks the Spot",
                 "category": "Mysteries",
                 "blurb": "Dig.",
-                "modules": [
-                    { "type": "task", "task": "find_stone", "label": "Find the stone" },
-                    { "type": "hand_over", "text": "Here." },
-                ],
+                "goals": [{ "task": { "task": "find_stone", "label": "Find the stone" } }],
+                "hand_over": "Here.",
             }),
         )
         .quest(
             "plea",
             json!({
-                "title": "The Plea",
+                "name": "The Plea",
                 "category": "Errands",
                 "blurb": "Answer.",
-                "modules": [{
-                    "type": "decide",
+                "goals": [{ "decide": {
                     "label": "Answer",
                     "paths": [
-                        { "choice": "Give them", "means": ["Given"] },
-                        { "choice": "Keep them", "means": ["Kept"] },
+                        { "path": "Give them", "means": "Given" },
+                        { "path": "Keep them", "means": "Kept" },
                     ],
-                }],
+                } }],
             }),
         )
         .row(
@@ -255,50 +208,34 @@ pub fn game() -> Game {
         .shader("damage_pop")
         .vfx("healed")
         .shader("heal_pop")
-        .vfx("defeated");
-    [flow::scripts(), compile::scripts()]
-        .into_iter()
-        .flatten()
-        .fold(game, |game, (key, row)| game.row("script", key, row))
+        .vfx("defeated")
 }
 
 /// A temperament that fights the nearest of `among` within its aggro, and roams while none is.
 fn fights_nearest(among: &str) -> Value {
+    let target = json!({ "type": "kept", "kept": "target" });
+    let aggro = json!({ "type": "input", "input": "aggro" });
     json!({
-        "runs_on": "npc",
-        "variables": { "aggro": { "type": "number" } },
-        "locals": { "target": "actor" },
-        "nodes": {
-            "spawned": { "type": "on", "event": "started", "next": "hostile" },
-            "hostile": { "type": "set_attitude", "attitude": "hostile", "next": "look" },
-            "look": {
-                "type": "set",
-                "values": [{ "local": "target", "to": { "type": "nearest", "among": among, "within": { "var": "aggro" } } }],
-                "next": "found",
-            },
-            "found": {
-                "type": "if",
-                "test": { "type": "present", "actor": { "type": "local", "local": "target" } },
-                "yes": "fight",
-                "no": "roam",
-            },
-            "fight": {
-                "type": "attack",
-                "target": { "type": "local", "local": "target" },
-                "within": { "var": "aggro" },
-                "priority": 5,
-                "defeated": "look",
-                "lost": "look",
-                "interrupted": "look",
-            },
-            "roam": { "type": "wander", "priority": 1, "next": "tick" },
-            "tick": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "look" },
-        },
+        "asks": { "aggro": { "label": "Aggro" } },
+        "does": [{ "when_started": { "do": [
+            { "set_attitude": { "attitude": "hostile" } },
+            { "repeat": { "do": [
+                { "keep": {
+                    "name": "target",
+                    "value": { "type": "nearest", "among": among, "within": aggro },
+                } },
+                { "if": {
+                    "holds": { "type": "present", "value": target },
+                    "then": [{ "attack": { "target": target, "within": aggro, "priority": 5 } }],
+                    "else": [{ "wander": { "priority": 1 } }, { "wait": { "seconds": 0 } }],
+                } },
+            ] } },
+        ] } }],
     })
 }
 
 fn striking(npc: &mut Value) {
-    npc["basic_attack"] = json!("strike.skill.json");
+    npc["skills"] = json!([{ "skill": "strike.skill.json" }]);
 }
 
 pub fn gulls() -> Value {

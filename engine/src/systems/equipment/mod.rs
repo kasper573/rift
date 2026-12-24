@@ -188,7 +188,7 @@ pub fn equip(
             .equipment
             .cannot_wear(Mention::Item(item).line(&content)));
     };
-    if let Some(unmet) = requirement::first_unmet(world, player, &def.requires) {
+    if let Some(unmet) = requirement::first_unmet_stated(world, player, &def.requires) {
         return Err(messages
             .equipment
             .needs(Mention::Item(item).line(&content), unmet));

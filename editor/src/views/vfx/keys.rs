@@ -12,7 +12,7 @@ use ui::field::{self as control, Choice};
 use ui::glyph::Mark;
 use ui::input::NumberField;
 use ui::timeline::{Timeline, TimelineAct, TimelineHolds, TimelineRow};
-use ui::{controls, face};
+use ui::{controls, face, words};
 
 use super::colour::{FieldOffers, OVER_TIME, colour, field_menu};
 use super::page::EffectView;
@@ -453,20 +453,14 @@ fn said(value: &Value, holds: CurveHolds) -> String {
             ColorFill::Value(Rgb([r, g, b])) => format!("#{r:02x}{g:02x}{b:02x}"),
         };
     }
+    let figure = |number: &Value| number.as_f64().map(words::figure);
     match value {
         Value::Array(numbers) => {
-            let numbers: Vec<String> = numbers.iter().map(plain).collect();
+            let numbers: Vec<String> = numbers.iter().filter_map(figure).collect();
             numbers.join(", ")
         }
-        number => plain(number),
+        number => figure(number).unwrap_or_default(),
     }
-}
-
-/// `number` without the point of a whole one.
-fn plain(number: &Value) -> String {
-    number
-        .as_f64()
-        .map_or_else(String::new, |number| number.to_string())
 }
 
 fn tidy(value: f32) -> f32 {

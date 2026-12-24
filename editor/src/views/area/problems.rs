@@ -121,8 +121,8 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
             {
                 marks.push(*at);
             }
-            let scripts = module.scripts().map_or(&[][..], Vec::as_slice);
-            let leads: Vec<(AreaId, Pos<Meters>)> = warps::warp_destinations(scripts, content)
+            let does = module.behaviour().unwrap_or_default();
+            let leads: Vec<(AreaId, Pos<Meters>)> = warps::warp_destinations(&does, content)
                 .into_iter()
                 .filter_map(|(path, at)| Some((content.by_path::<AreaDef>(&path)?, at)))
                 .collect();
@@ -209,8 +209,8 @@ struct Way {
     to: AreaId,
 }
 
-/// Every way the game may take a player from one area to another: each step of a script that sends
-/// them somewhere or into a copy of their party's own, whoever runs it, and each leaving of such a
+/// Every way the game may take a player from one area to another: each step that sends them
+/// somewhere or into a copy of their party's own, whoever does it, and each leaving of such a
 /// copy, which its player may do at any time.
 fn ways(content: &Content) -> Vec<Way> {
     let Some(scripts) = content.try_built::<Scripts>() else {

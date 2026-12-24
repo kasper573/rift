@@ -16,7 +16,7 @@ use crate::core::script::{
 };
 use crate::core::script::{EffectCall, Expr};
 use crate::core::text::LineText;
-use crate::systems::aim::{self as effects, Reaching};
+use crate::systems::aim::{self as effects, AimedAll, Reaching};
 use crate::systems::dialogue::{self, CardOffer, ChoiceChip, ChoiceTag, ConversationPanel};
 use crate::systems::equipment::Belongings;
 use crate::systems::item::ItemStack;
@@ -24,7 +24,7 @@ use crate::systems::messages;
 use crate::systems::movement::position;
 use crate::systems::party;
 
-const CANCELLED: &str = "cancelled";
+pub const CANCELLED: &str = "cancelled";
 
 /// Shows the offer card and pauses.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -122,6 +122,9 @@ impl EffectDef for OfferQuest {
         self.who.is_none()
     }
     crate::outputs!(ACCEPTED => accepted, DECLINED => declined, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[DECLINED, REFUSED]
+    }
     fn pauses(&self) -> bool {
         true
     }
@@ -167,6 +170,9 @@ impl EffectDef for AcceptQuest {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (quest, refused) = (self.quest, self.refused.clone());
@@ -200,6 +206,9 @@ impl EffectDef for TurnIn {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused, CANCELLED => cancelled);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED, CANCELLED]
+    }
     fn pauses(&self) -> bool {
         true
     }
@@ -252,22 +261,29 @@ impl EffectDef for FailQuest {
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let who = effects::aim_anywhere(cx, &self.who)?;
+        let who = effects::aim_all_anywhere(cx, &self.who)?;
         let quest = self.quest;
-        Ok(Box::new(move |world, flow, cx| {
-            let aimed = effects::aimed_record_anywhere(world, cx, &who);
-            effects::reach(
-                world,
-                flow,
-                cx,
-                aimed,
-                Reaching::quietly(NEXT),
-                move |world, player| {
-                    super::fail(world, player, quest);
-                    Ok(())
-                },
-            )
-        }))
+        Ok(Box::new(
+            move |world, flow, cx| match effects::aimed_all_records_anywhere(world, cx, &who) {
+                AimedAll::Here(players) => {
+                    for player in players {
+                        super::fail(world, player, quest);
+                    }
+                    EffectStep::Done
+                }
+                AimedAll::Elsewhere(client) => effects::carry(
+                    world,
+                    flow,
+                    cx,
+                    client,
+                    Reaching::quietly(NEXT),
+                    move |world, player| {
+                        super::fail(world, player, quest);
+                        Ok(())
+                    },
+                ),
+            },
+        ))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         vec![Reach::new(Fails(self.quest))]
@@ -326,7 +342,7 @@ impl EffectDef for Decide {
         let known = quest
             .get(cx.content)
             .decision()
-            .is_some_and(|paths| paths.iter().any(|known| known.choice == path));
+            .is_some_and(|paths| paths.iter().any(|known| known.path == path));
         if !known {
             return Err(ScriptFault::new(
                 "unknown path",
@@ -359,7 +375,10 @@ fn offer_card(world: &World, player: Entity, quest: QuestId) -> Vec<CardOffer> {
     let words = &messages::of(content).quest;
     let def = quest.get(content);
     let open = super::open_to(world, player, quest);
-    let chips = match def.requires().filter(|_| def.reveals(ChoiceReveal::Needs)) {
+    let chips = match quest
+        .requires(content)
+        .filter(|_| def.reveals(ChoiceReveal::Needs))
+    {
         Some(requires) => ChoiceChip::needs(world, player, requires),
         None => Vec::new(),
     };
@@ -413,7 +432,7 @@ fn turn_in_card(world: &World, player: Entity, quest: QuestId) -> Vec<CardOffer>
         vec![CardOffer {
             label: def
                 .hand_over()
-                .map(|said| dialogue::spoken(world, player, said))
+                .map(|said| dialogue::spoken(world, player, &said))
                 .unwrap_or_default(),
             tag: ChoiceTag::Quest,
             icon: Some(super::ready_mark(def).picture(content).clone()),

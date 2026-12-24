@@ -615,18 +615,12 @@ fn game() -> Game {
                 "name": "lever",
                 "at": { "x": 4.0, "y": 4.0 }, "use": { "title": "Lever", "reach": 1.5 },
                 "prop": path("prop", "lever"),
-                "scripts": [{ "script": "lever_pulled.script.json" }],
+                "does": [{ "when_used": { "do": [
+                    { "finish_task": { "quest": "vault.quest.json", "task": "quiet" } },
+                ] } }],
             }]),
         )
         .prop("lever", json!([]))
-        .script(
-            "lever_pulled",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "quiet" },
-                "quiet": { "type": "complete_task", "quest": "vault.quest.json", "task": "quiet" },
-            }),
-        )
         .sfx("quest_accepted")
         .sfx("ui_chime")
         .sfx("tally_tick")
@@ -639,36 +633,26 @@ fn game() -> Game {
         .quest(
             "vault",
             json!({
-                "title": "Below the Harbor",
+                "name": "Below the Harbor",
                 "category": "Errands",
                 "blurb": "Below the Harbor",
-                "modules": [
-                    { "type": "task", "task": "quiet", "label": "Quiet the vault" },
-                    { "type": "task", "task": "warden", "label": "Lay the Warden to rest" },
-                    { "type": "hand_over", "text": "The vault is quiet now." },
+                "goals": [
+                    { "task": { "task": "quiet", "label": "Quiet the vault" } },
+                    { "task": { "task": "warden", "label": "Lay the Warden to rest" } },
                 ],
+                "hand_over": "The vault is quiet now.",
             }),
         )
         .area("forest", &Map::open(9, 9), json!([]))
         .hero("village", 4.0, 4.0)
         .sfx("ui_refuse")
-        .npc(
-            "brute",
-            25.0,
-            json!([{ "type": "loot", "xp": 100, "items": [] }]),
-        )
+        .npc("brute", 25.0, json!({ "xp": 100 }))
         .npc(
             "warden",
             25.0,
-            json!([{ "type": "script", "script": "warden_down.script.json" }]),
-        )
-        .script(
-            "warden_down",
-            "npc",
-            json!({
-                "defeated": { "type": "on", "event": "defeated", "next": "laid" },
-                "laid": { "type": "complete_task", "quest": "vault.quest.json", "task": "warden" },
-            }),
+            json!({ "does": [{ "when_defeated": { "do": [
+                { "finish_task": { "quest": "vault.quest.json", "task": "warden" } },
+            ] } }] }),
         )
         .shader("damage_pop")
         .vfx("defeated")

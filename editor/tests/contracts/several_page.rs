@@ -17,8 +17,8 @@ const PACK: [&str; 3] = ["wolf", "bear", "cub"];
 /// Two creatures that hold their leash apart, and a cub that takes the wolf's.
 fn pack() -> Game {
     support::game()
-        .npc("wolf", 10.0, json!([]))
-        .npc("bear", 10.0, json!([]))
+        .npc("wolf", 10.0, json!({}))
+        .npc("bear", 10.0, json!({}))
         .edit("npc", "bear", |bear| bear["leash"] = json!(12.0))
         .row(
             "npc",
@@ -86,7 +86,7 @@ fn an_edit_of_several_reaches_every_one_as_one_step_and_a_change_of_a_number_wor
             "{}",
             state(apart)
         );
-        assert!(page.field("/attitude").stands.mixed().is_none());
+        assert!(page.field("/xp").stands.mixed().is_none());
         assert!(page.field("/name").stands.mixed().is_some());
 
         page.type_in(&mut editor, "/leash", typed);
@@ -195,18 +195,36 @@ fn a_list_they_hold_apart_is_only_replaced_whole_and_a_row_added_to_one_they_sha
 #[test]
 fn what_only_some_have_is_added_to_all_as_the_first_has_it_and_its_cross_takes_it_from_all() {
     let light = json!({ "color": [255, 0, 0], "radius": 3.0, "brightness": 1.0, "height": 0.5 });
-    let plate = json!([{ "type": "nameplate", "shown": "always" }]);
+    let nameplate = json!({ "shown": "always", "hides": ["mana"] });
+    let plates = json!({ "boost": { "stat": "armor", "by": 20.0 } });
     let game = || {
         support::game()
             .prop("lamp", json!([]))
             .prop("post", json!([]))
             .edit("prop", "lamp", |lamp| lamp["light"] = light.clone())
-            .npc("crier", 10.0, plate.clone())
-            .npc("mute", 10.0, json!([]))
+            .npc("crier", 10.0, json!({ "nameplate": nameplate.clone() }))
+            .npc("mute", 10.0, json!({}))
+            .npc("plated", 10.0, json!({ "while_active": [plates.clone()] }))
+            .npc("bare", 10.0, json!({}))
     };
-    for (table, names, pointer, held) in [
-        ("prop", ["lamp", "post"], "/light", light.clone()),
-        ("npc", ["crier", "mute"], "/modules/0", plate[0].clone()),
+    for (table, names, pointer, crossed, held) in [
+        ("prop", ["lamp", "post"], "/light", "/light", light.clone()),
+        (
+            "npc",
+            ["crier", "mute"],
+            "/nameplate",
+            "/nameplate",
+            nameplate.clone(),
+        ),
+        // A row that all have is a row of their list like any other: the cross of the list
+        // takes it from all.
+        (
+            "npc",
+            ["plated", "bare"],
+            "/while_active/0",
+            "/while_active",
+            plates.clone(),
+        ),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(game(), &scratch);
@@ -224,7 +242,7 @@ fn what_only_some_have_is_added_to_all_as_the_first_has_it_and_its_cross_takes_i
             assert_eq!(laid(&editor, &both[1])[name], *value, "{table} {name}");
         }
 
-        page.mark(&mut editor, pointer);
+        page.mark(&mut editor, crossed);
         for path in &both {
             assert_eq!(laid(&editor, path), Value::Null, "{path}");
         }

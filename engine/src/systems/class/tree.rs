@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ui::egui::{Pos2, Rect, Vec2};
 
 use crate::core::content::{Content, RowCheck, SchemaMark};
-use crate::core::script::{Expr, condition};
+use crate::core::script::{Formula, condition};
 use crate::core::text::LineText;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
@@ -42,7 +42,7 @@ pub struct SkillNode {
     pub after: Vec<LearnedFirst>,
     /// From which level it can be learned.
     pub level: Option<u32>,
-    pub requires: Option<Expr>,
+    pub requires: Option<Formula>,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,11 +70,12 @@ struct SkillNodeRow {
     #[schemars(transform = SchemaMark::Blank.with("any level"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     level: Option<u32>,
-    /// What else must hold for it to be learned.
+    /// What else must hold for it to be learned: *me* is the learner.
     #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    requires: Option<Expr>,
+    #[schemars(transform = SchemaMark::Condition.with(true))]
+    requires: Option<Formula>,
     /// What saves know it by.
     #[schemars(transform = SchemaMark::Identity.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the name the skill's file was made by"))]
@@ -137,7 +138,7 @@ pub enum AccessRequirement<'t> {
         level: u32,
     },
     /// A condition holds.
-    Condition { condition: &'t Expr },
+    Condition { condition: &'t Formula },
 }
 
 /// Where a node stands on the grid of its tree, as its column and its row. A fraction stands between
@@ -366,7 +367,7 @@ impl AccessRequirement<'_> {
         &self,
         ranks: &BTreeMap<NodeKey, Rank>,
         level: u32,
-        condition: impl Fn(&Expr) -> bool,
+        condition: impl Fn(&Formula) -> bool,
     ) -> bool {
         match self {
             AccessRequirement::Skill { node, rank, .. } => {
@@ -386,8 +387,9 @@ impl AccessRequirement<'_> {
         ranks: &BTreeMap<NodeKey, Rank>,
     ) -> bool {
         let level = class.level_at(super::xp_of(world, actor));
+        let content = world.resource::<Content>();
         self.met_by(ranks, level, |condition| {
-            condition::holds(world, actor, condition)
+            condition::holds(world, actor, &condition::lowered(content, condition))
         })
     }
 
@@ -400,7 +402,7 @@ impl AccessRequirement<'_> {
             }
             AccessRequirement::Level { level } => messages.condition.level_of(*level),
             AccessRequirement::Condition { condition } => {
-                requirement::describe(content, messages, condition)
+                requirement::describe(content, messages, &condition::lowered(content, condition))
             }
         }
     }

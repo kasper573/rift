@@ -80,8 +80,31 @@ pub enum AimedAll {
 }
 
 pub fn aimed_all_anywhere(world: &World, cx: &FlowCx, who: &Eval) -> AimedAll {
+    all_among(world, cx, who, stat::stands)
+}
+
+/// As `aimed_all_anywhere`, for an effect that keeps a record of what befell players, as
+/// `aimed_record_anywhere` is for one of them: it reaches the fallen as well, and only players'
+/// characters.
+pub fn aimed_all_records_anywhere(world: &World, cx: &FlowCx, who: &Eval) -> AimedAll {
+    let exists = |world: &World, who: Entity| world.get_entity(who).is_ok();
+    match all_among(world, cx, who, exists) {
+        AimedAll::Here(mut actors) => {
+            actors.retain(|&actor| is_character(world, actor));
+            AimedAll::Here(actors)
+        }
+        elsewhere => elsewhere,
+    }
+}
+
+fn all_among(
+    world: &World,
+    cx: &FlowCx,
+    who: &Eval,
+    reached: fn(&World, Entity) -> bool,
+) -> AimedAll {
     match who(world, cx) {
-        Value::GlobalPlayer(player) => match located(world, player, stat::stands) {
+        Value::GlobalPlayer(player) => match located(world, player, reached) {
             Aimed::Here(actor) => AimedAll::Here(vec![actor]),
             Aimed::Elsewhere(client) => AimedAll::Elsewhere(client),
             Aimed::Nobody => AimedAll::Here(Vec::new()),
@@ -90,7 +113,7 @@ pub fn aimed_all_anywhere(world: &World, cx: &FlowCx, who: &Eval) -> AimedAll {
             value
                 .as_actors()
                 .into_iter()
-                .filter(|&who| stat::stands(world, who))
+                .filter(|&who| reached(world, who))
                 .collect(),
         ),
     }
@@ -181,6 +204,13 @@ pub fn settle(
         Ok(()) => EffectStep::Done,
         Err(reason) => refuse(world, cx, refused, reason),
     }
+}
+
+/// How many of something `count` comes to: the whole part of what it works out, and nothing
+/// where that is below one.
+pub fn counted(world: &World, cx: &FlowCx, count: &Eval) -> u32 {
+    let whole = count(world, cx).as_num().floor();
+    whole.clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 // An unwired refusal is the player's to read; a wired one is the script's to handle.

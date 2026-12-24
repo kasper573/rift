@@ -383,18 +383,10 @@ fn what_is_asked_of_bodies_is_what_some_body_plays_and_not_what_the_engine_asks_
                 "icon": "icons/volley.png",
                 "target": "enemy",
                 "points": [1],
-                "scripts": [{ "script": path("script", "volley") }],
+                "does": [{ "when_used": { "do": [{ "animate": { "move": plays } }] } }],
             }),
         )
         .asset("icons/volley.png", png(1, 1))
-        .script(
-            "volley",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "draw" },
-                "draw": { "type": "animate", "move": plays, "wait": "apex" },
-            }),
-        )
     };
     let shoots = |marks: Value| {
         game()
@@ -410,7 +402,7 @@ fn what_is_asked_of_bodies_is_what_some_body_plays_and_not_what_the_engine_asks_
         ),
         (
             "a move the engine plays itself",
-            volley(game(), "attack"),
+            volley(game(), "idle"),
             "played by the engine",
         ),
         (
@@ -421,7 +413,7 @@ fn what_is_asked_of_bodies_is_what_some_body_plays_and_not_what_the_engine_asks_
     ] {
         let report = refused(game, case);
         let rules: Vec<&str> = (report.errors.iter())
-            .filter(|error| error.file == path("script", "volley"))
+            .filter(|error| error.file == path("skill", "volley"))
             .map(|error| error.problem.rule)
             .collect();
         assert_eq!(rules, [rule], "{case}: {report}");

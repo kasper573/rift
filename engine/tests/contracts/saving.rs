@@ -455,7 +455,7 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
             .into(),
             known_areas: vec![forest].into(),
             lines_heard: vec![HeardLine {
-                script: testkit::path("script", "mends"),
+                script: "mends".to_owned(),
                 node: "mend".to_owned(),
             }],
             cooldowns: vec![SnapshotCooldown {
@@ -476,7 +476,6 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
         .rename("area", "forest", "woods")
         .rename("class", "hero", "knight")
         .rename("skill", "guard", "parry")
-        .rename("script", "mends", "heals")
         .item(
             "token",
             json!({ "category": "material", "id": "token.item.json#2" }),
@@ -746,13 +745,11 @@ fn game(forest: Option<&Map>) -> Game {
         .quest(
             "errand",
             json!({
-                "title": "An errand",
+                "name": "An errand",
                 "category": "Errands",
                 "blurb": "Bring five tokens.",
-                "modules": [
-                    { "type": "hold", "item": "token.item.json", "count": 5 },
-                    { "type": "hand_over", "text": "Done." },
-                ],
+                "goals": [{ "bring": { "item": "token.item.json", "count": 5, "takes": false } }],
+                "hand_over": "Done.",
             }),
         )
         .edit("class", "hero", |hero| {
@@ -771,15 +768,7 @@ fn game(forest: Option<&Map>) -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "scripts": [{ "script": "mends.script.json" }],
-            }),
-        )
-        .script(
-            "mends",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "mend" },
-                "mend": { "type": "heal", "who": { "type": "skill_targets" }, "by": 1.0 },
+                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
             }),
         );
     match forest {

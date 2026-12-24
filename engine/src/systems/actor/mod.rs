@@ -1,4 +1,5 @@
 use crate::core::script::Vocabulary;
+use crate::core::script::{Expr, PeopleHost, QueryDef};
 use std::collections::{HashMap, HashSet};
 
 pub mod appearance;
@@ -24,6 +25,7 @@ pub mod render;
 pub mod rigging;
 pub mod skeleton;
 pub mod stance;
+pub mod steps;
 
 pub use appearance::{Appearance, BodySize};
 pub use body::{BodyDef, BodyId};
@@ -408,7 +410,19 @@ messages! {
     }
 }
 
+/// Whether `expr` is a query of the kind `Q`.
+fn asks<Q: QueryDef>(expr: &Expr) -> bool {
+    matches!(expr, Expr::Query(query) if query.is::<Q>())
+}
+
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    vocabulary.people(PeopleHost {
+        subject: || Expr::query(query::Subject {}),
+        owner: || Expr::query(query::Owner {}),
+        is_subject: |who| asks::<query::Subject>(who),
+        is_owner: |who| asks::<query::Owner>(who),
+    });
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .effect::<playing::Animate>("animate")

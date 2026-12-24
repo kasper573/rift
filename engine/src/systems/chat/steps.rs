@@ -1,0 +1,37 @@
+//! What a thing says for all around to hear, and the heading of what it is told.
+
+use super::{Heard, Say};
+use crate::core::script::steps::{headings, plain_steps};
+use crate::core::script::{Arrow, Formula, Them, Vocabulary};
+use crate::core::units::Meters;
+use crate::systems::area::script::OBJECT_RUNNER;
+use crate::systems::area::steps::only;
+use crate::systems::dialogue::text::ScriptText;
+use crate::systems::npc::NPC_RUNNER;
+
+pub fn scripting(vocabulary: &mut Vocabulary) {
+    vocabulary
+        .step::<CallOutStep>("call_out")
+        .trigger::<WhenTold>("when_told");
+}
+
+plain_steps! {
+    CallOutStep { text: ScriptText, within: Option<Formula> }
+        only for [OBJECT_RUNNER, NPC_RUNNER]
+        => |step, cx| {
+        Say {
+            text: Some(step.text.lowered(cx)),
+            within: cx.formula_if(&step.within),
+            next: Arrow::default(),
+        }
+    };
+}
+
+headings! {
+    WhenTold { words: Vec<String>, within: Meters }
+        them |_owner| Them::Subject;
+        answers |held, at| only(at.owner, &[OBJECT_RUNNER, NPC_RUNNER], Heard {
+            words: held.words.clone(),
+            within: held.within,
+        });
+}

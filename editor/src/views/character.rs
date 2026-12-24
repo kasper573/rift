@@ -13,9 +13,7 @@ use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::memory::MemoryDef;
 use engine::systems::player::snapshot::{MemoryValue, QuestState};
 use engine::systems::player::test_character::{QuestMoment, TestCharacterDef};
-use engine::systems::quest::{
-    Objective, Parties, QuestDef, QuestId, QuestLog, QuestParty, QuestResult,
-};
+use engine::systems::quest::{Objective, Parties, QuestDef, QuestId, QuestParty};
 use engine::systems::skill::SkillDef;
 use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
@@ -103,7 +101,7 @@ fn own_look(
         }
         return LookEdit::None;
     };
-    let edit = look::card(editor, ui, (TestCharacterDef::TABLE, key), own, None);
+    let edit = look::card(editor, ui, (TestCharacterDef::TABLE, key), own);
     if controls::button(ui, "Look as the class does").clicked() {
         character.look = None;
         return LookEdit::Changed;
@@ -232,11 +230,7 @@ fn level(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) -> Fo
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut typed = Value::from(xp);
-            let boxed = ui.scope(|ui| {
-                ui.set_max_width(LEVEL);
-                forms::number_box(ui, cx, field, &mut typed, at)
-            });
-            if boxed.inner.is_some() {
+            if forms::number_box(ui, cx, field, &mut typed, at).is_some() {
                 set = Some(typed.as_u64().unwrap_or_default() as u32);
             }
             let words = match next {
@@ -547,17 +541,6 @@ impl QuestStanding {
         }
     }
 
-    pub(crate) fn of_log(log: &QuestLog, quest: QuestId) -> QuestStanding {
-        if log.active(quest).is_some() {
-            return QuestStanding::Active;
-        }
-        match log.finished(quest).map(|finished| finished.result) {
-            Some(QuestResult::Completed) => QuestStanding::Completed,
-            Some(QuestResult::Failed) => QuestStanding::Failed,
-            None => QuestStanding::NotTaken,
-        }
-    }
-
     fn state(self) -> Option<QuestState> {
         match self {
             QuestStanding::NotTaken => None,
@@ -581,13 +564,13 @@ fn objectives_of(cx: &FormCx, sheet: &Sheet, quest: QuestId) -> Vec<ObjectiveLin
     };
     def.objectives()
         .map(|objective| match objective {
-            Objective::Hold(stack) => {
-                let item = name_of_thing(cx.project, &sheet.path_of(stack.item));
+            Objective::Bring { item, count, .. } => {
+                let name = name_of_thing(cx.project, &sheet.path_of(*item));
                 ObjectiveLine {
-                    label: format!("hold {item}"),
-                    subject: item,
-                    held: Some(stack.item),
-                    max: stack.count,
+                    label: format!("hold {name}"),
+                    subject: name,
+                    held: Some(*item),
+                    max: *count,
                 }
             }
             Objective::Defeat { npc, count } => {
@@ -644,7 +627,7 @@ impl Moment {
                     moments.extend(
                         paths
                             .iter()
-                            .map(|path| Moment::Decided(path.choice.clone())),
+                            .map(|path| Moment::Decided(path.saved().to_owned())),
                     );
                 }
             }

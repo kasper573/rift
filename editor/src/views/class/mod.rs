@@ -12,7 +12,7 @@ use engine::systems::skill::SkillDef;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
-use ui::{controls, face};
+use ui::{controls, face, words};
 
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, PageTerms, name_of_thing};
@@ -137,9 +137,6 @@ fn by_rank(told: Option<&Value>) -> String {
     }
 }
 
-/// A number to the thousandth, without the decimals of a whole one.
 fn plainly(number: &Value) -> String {
-    number.as_f64().map_or_else(String::new, |number| {
-        ((number * 1000.0).round() / 1000.0).to_string()
-    })
+    number.as_f64().map_or_else(String::new, words::figure)
 }

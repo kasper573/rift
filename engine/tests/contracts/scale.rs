@@ -251,8 +251,8 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
                 height: side,
             };
             Game::new()
-                .npc("hermit", 10.0, json!([]))
-                .npc("warden", 10.0, json!([]))
+                .npc("hermit", 10.0, json!({}))
+                .npc("warden", 10.0, json!({}))
                 .prop("boulder", round_footprint(2.5))
                 .area_of_size("field", size, &Map::open(4, 4), json!(scene))
                 .hero("field", 1.0, 1.0)

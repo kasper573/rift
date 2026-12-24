@@ -17,7 +17,7 @@ use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::{OnBar, TestCharacterDef};
 use engine::systems::skill::{Rank, SkillDef};
 use engine::systems::status::StatusEffectDef;
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, Map, path};
 use ui::egui::{Key, Modifiers};
 
@@ -50,9 +50,9 @@ fn game() -> Game {
             "color": [9, 9, 9], "icon": "icons/hero.png",
         })
     };
-    let away = |times: &[&str]| {
+    let away = |times: &[&str]| -> Vec<Value> {
         let spans = times.iter().map(|time| json!({ "time": time }));
-        json!({ "type": "absence", "spans": spans.collect::<Vec<_>>() })
+        spans.collect()
     };
     valley()
         .edit_settings(|settings| {
@@ -62,11 +62,14 @@ fn game() -> Game {
             });
         })
         .edit("npc", "smith", |smith| {
-            let modules = smith["modules"].as_array_mut().expect("modules");
-            modules.push(away(&["Dawn", "Night"]));
+            smith["away"] = json!(away(&["Dawn", "Night"]));
         })
-        .npc("toad", 8.0, json!([]))
-        .npc("ghost", 8.0, json!([away(&["Dawn", "Day", "Night"])]))
+        .npc("toad", 8.0, json!({}))
+        .npc(
+            "ghost",
+            8.0,
+            json!({ "away": away(&["Dawn", "Day", "Night"]) }),
+        )
         .edit_scene(support::AREA, |scene| {
             let ghost = json!({
                 "type": "life", "who": [{ "what": path("npc", "ghost") }], "at": { "x": 7.0, "y": 1.0 },
@@ -75,14 +78,14 @@ fn game() -> Game {
                 "type": "life",
                 "who": [{
                     "what": path("npc", "toad"),
-                    "when": { "type": "at_least", "a": { "type": "rain" }, "b": 0.3 },
+                    "when": { "type": ">=", "a": { "type": "rain" }, "b": 0.3 },
                 }],
                 "per_square_km": 9000.0,
             });
             let scene = scene.as_array_mut().expect("a scene");
             scene.extend([ghost, toads]);
         })
-        .npc("bat", 8.0, json!([]))
+        .npc("bat", 8.0, json!({}))
         .terrains()
         .row(
             "terrain",
@@ -280,7 +283,7 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         ("shop", "furs", None),
         ("recipe_book", "furs", None),
         ("npc", "dire_wolf", Some("It stands nowhere yet")),
-        ("npc", "toad", Some("It waits for rain ≥ 0.3")),
+        ("npc", "toad", Some("It waits for rain(me) >= 0.3")),
         ("npc", "ghost", Some("It is away at every time of day")),
         ("shop", "booth", Some("Nobody offers it yet")),
         ("skill", "forgotten", Some("Nothing teaches it yet")),

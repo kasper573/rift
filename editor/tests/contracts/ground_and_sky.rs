@@ -75,17 +75,6 @@ fn add_part(page: &mut Page, editor: &mut Editor, part: &str) {
     page.press(editor, Key::Enter, Modifiers::NONE);
 }
 
-/// Opens the picker of the one field that waits for a thing to be picked, and picks the thing
-/// called `name` there.
-fn pick_what_waits(page: &mut Page, editor: &mut Editor, name: &str) {
-    let mut drawn = page.drawn.0.iter();
-    let waits = drawn.find(|(text, _)| text.starts_with("Choose"));
-    let at = waits.map(|(_, rect)| rect.center());
-    let at = at.unwrap_or_else(|| panic!("a field waits: {:?}", page.drawn));
-    page.click(editor, at);
-    pick(page, editor, name);
-}
-
 /// Picks the thing called `name` among those the open picker offers.
 fn pick(page: &mut Page, editor: &mut Editor, name: &str) {
     let picker = page.picker.clone().expect("things to pick from");
@@ -347,7 +336,7 @@ fn a_part_added_by_name_shows_on_its_page_and_starts_as_something_the_game_takes
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "liquid", POND);
     add_part(&mut page, &mut editor, "Gives a status");
-    pick_what_waits(&mut page, &mut editor, "chilled");
+    pick(&mut page, &mut editor, "chilled");
     let given = read::<LiquidDef>(&mut editor, POND).gives.len();
     assert_eq!(given, 1, "the status picked is taken as the row started");
 

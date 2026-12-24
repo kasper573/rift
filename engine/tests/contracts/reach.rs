@@ -107,7 +107,7 @@ fn yard() -> Sim {
         .area("yard", &Map::open(13, 5), json!([]))
         .hero("yard", 2.0, 2.0)
         .sword()
-        .npc("brute", 25.0, json!([]))
+        .npc("brute", 25.0, json!({}))
         .item("bone", json!({ "category": "material", "stack": 10 }))
         .load();
     let mut sim = Sim::new(content);

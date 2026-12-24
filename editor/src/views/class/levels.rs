@@ -168,6 +168,7 @@ fn row(cx: &FormCx, class: &Map<String, Value>, at: &str) -> NumberedRow {
             stands => stands,
         },
         beside: None,
+        worked_out: false,
     }
 }
 

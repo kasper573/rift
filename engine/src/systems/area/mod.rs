@@ -31,6 +31,7 @@ pub mod soundscape;
 pub mod spawned;
 pub mod stages;
 pub mod stand;
+pub mod steps;
 pub mod storey;
 pub mod terrain;
 pub mod thing;
@@ -2299,7 +2300,7 @@ fn check_modules(
                     placed.module,
                     LaidModule::Spawner(_) | LaidModule::Population(_)
                 );
-                let expected = if lives && when.asks_about_a_player() {
+                let expected = if lives && when.asks_about_a_player(content) {
                     life::LIVES_FOR_EVERYONE.to_owned()
                 } else {
                     fault.expected

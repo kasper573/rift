@@ -1,7 +1,7 @@
 use engine::core::content::parent_of;
 
 use super::rows::{called, new_label};
-use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
+use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
 use crate::forms::{FormAction, FormCx, name_of_thing};
 use crate::icons::{self, KindIcon};
 use crate::lists;
@@ -41,6 +41,7 @@ impl PickSource for BaseSource<'_> {
             .map(|path| PickerCandidate {
                 name: name_of_thing(cx.project, &path),
                 folder: parent_of(&path).to_owned(),
+                note: None,
                 blocked: self.blocked(cx, &path),
                 pick: PickedKey::new(self.table, path),
             })
@@ -50,9 +51,9 @@ impl PickSource for BaseSource<'_> {
     fn news(&self, _: &FormCx, typed: &str) -> Option<PickerNew> {
         Some(PickerNew {
             label: new_label(&self.one(), typed),
-            action: FormAction::NewBase {
+            gives: Some(Chosen::New(FormAction::NewBase {
                 name: called(self.table, typed),
-            },
+            })),
         })
     }
 

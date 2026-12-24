@@ -48,7 +48,7 @@ fn rich_game() -> Game {
     game()
         .sword()
         .letters("low")
-        .npc("brute", 30.0, json!([]))
+        .npc("brute", 30.0, json!({}))
         .edit("npc", "brute", |brute| {
             brute["held"] = json!([testkit::path("item", "sword")]);
             brute["voice"] = json!({ "letters": testkit::letters("low"), "pitch": 0.8 });
@@ -59,7 +59,7 @@ fn rich_game() -> Game {
             json!({
                 "based_on": testkit::path("npc", "brute"), "name": "Runt",
                 "stats": { "damage": 1.0, "crafting_speed": null },
-                "modules": null, "held": [], "climbs": false,
+                "voice": null, "held": [], "climbs": false,
             }),
         )
         .item("bone", json!({ "category": "material", "stack": 20 }))

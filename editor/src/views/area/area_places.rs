@@ -2,15 +2,12 @@
 //! area's own behaviour and the sounds heard where no place has any, and the ways into the area
 //! and out of it, worked out of every file that leads somewhere.
 
-use std::collections::BTreeMap;
-
-use engine::core::content::{Content, ContentFile, FolderReader, name_of, table_of};
-use engine::core::script::{Arrow, EventKind, Node, ScriptDef, ScriptEvent, ScriptModule};
+use engine::core::content::{Content, ContentFile, name_of, table_of};
+use engine::core::script::{Steps, Trigger};
 use engine::systems::GameSettings;
-use engine::systems::area::object::{Entered, Left, Who};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::sky::TimeBegan;
-use engine::systems::area::{AreaDef, AreaModule, AreaPlace, OBJECT_RUNNER, TimeOfDayName};
+use engine::systems::area::steps::{WhenEntered, WhenLeft, WhenTime};
+use engine::systems::area::{AreaDef, AreaModule, AreaPlace, TimeOfDayName};
 use ui::egui::{self, Ui};
 use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
@@ -21,8 +18,8 @@ use super::area_parts::{self, Part};
 use super::{AreaSnapshot, inspect, nodes, pins, view_key, warps};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
-use crate::project::{ContentEdit, Project, file_pointer, scene_file, scene_kept_in};
-use crate::{rows, scene_graph};
+use crate::project::{ContentEdit, file_pointer, scene_file, scene_kept_in};
+use crate::scene_graph;
 
 /// A heading what happens at a place can stand under.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,15 +38,25 @@ impl Heading {
         }
     }
 
-    fn event(&self) -> ScriptEvent {
+    /// The heading as a place holds it, with nothing under it yet.
+    pub(super) fn trigger(&self) -> Trigger {
+        let r#do = Steps::default();
         match self {
-            Heading::Enters => ScriptEvent::new(Entered {
-                by: Who::Characters,
+            Heading::Enters => Trigger::new(WhenEntered {
+                who: None,
+                first: None,
+                place: None,
+                r#do,
             }),
-            Heading::Leaves => ScriptEvent::new(Left {
-                by: Who::Characters,
+            Heading::Leaves => Trigger::new(WhenLeft {
+                who: None,
+                place: None,
+                r#do,
             }),
-            Heading::Begins(time) => ScriptEvent::new(TimeBegan { time: time.clone() }),
+            Heading::Begins(time) => Trigger::new(WhenTime {
+                time: time.clone(),
+                r#do,
+            }),
         }
     }
 
@@ -80,14 +87,15 @@ impl Heading {
         picked
     }
 
-    fn answered_by(&self, script: &ScriptDef) -> bool {
+    fn is(&self, trigger: &Trigger) -> bool {
         match self {
-            Heading::Enters => script.answers(EventKind::of::<Entered>()),
-            Heading::Leaves => script.answers(EventKind::of::<Left>()),
-            Heading::Begins(time) => script.nodes.values().any(|node| {
-                matches!(node, Node::On { event, .. }
-                    if event.downcast_ref::<TimeBegan>().is_some_and(|began| began.time == *time))
-            }),
+            Heading::Enters => trigger
+                .downcast_ref::<WhenEntered>()
+                .is_some_and(|entered| entered.first != Some(true)),
+            Heading::Leaves => trigger.downcast_ref::<WhenLeft>().is_some(),
+            Heading::Begins(time) => trigger
+                .downcast_ref::<WhenTime>()
+                .is_some_and(|began| began.time == *time),
         }
     }
 }
@@ -108,101 +116,34 @@ pub fn whole_place(editor: &Editor, bundle: &str) -> Option<(String, AreaPlace)>
     found
 }
 
-/// Has the area's own place answer `heading` with a script of its own, the place made where the
-/// area has none, as one step. A heading already answered is left as it is.
+/// Has the area's own place answer `heading`, the place made where the area has none, as one step.
+/// A heading already answered is left as it is.
 pub fn add_when(editor: &mut Editor, bundle: &str, heading: &Heading) -> Result<(), String> {
-    let place = whole_place(editor, bundle);
-    let (node, scripts) = match &place {
-        Some((node, place)) => (Some(node.as_str()), place.scripts.as_slice()),
-        None => (None, [].as_slice()),
-    };
-    answer(editor, bundle, node, scripts, heading)
-}
-
-/// Has the place at `node` of the scene answer `heading` with a script of its own, as one step. A
-/// heading already answered is left as it is.
-pub fn add_when_to(
-    editor: &mut Editor,
-    bundle: &str,
-    node: &str,
-    heading: &Heading,
-) -> Result<(), String> {
-    let read = nodes::bundle_of(editor, bundle)
-        .ok_or_else(|| format!("{} doesn't read", name_of(bundle)))?;
-    let scripts = nodes::module(read.nodes(), node)
-        .and_then(AreaModule::scripts)
-        .cloned()
-        .unwrap_or_default();
-    answer(editor, bundle, Some(node), &scripts, heading)
-}
-
-/// Gives the place at `node`, which runs `scripts`, a script of its own that answers `heading`:
-/// the place that is the whole area, made with it, where there is no `node`.
-fn answer(
-    editor: &mut Editor,
-    bundle: &str,
-    node: Option<&str>,
-    scripts: &[ScriptModule],
-    heading: &Heading,
-) -> Result<(), String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let answered = scripts.iter().any(|module| {
-        (project.reader().path_of(module.script))
-            .and_then(|path| project.read::<ScriptDef>(path).ok())
-            .is_some_and(|script| heading.answered_by(&script))
-    });
+    let held = whole_place(editor, bundle);
+    let answered = (held.iter()).any(|(_, place)| place.does.iter().any(|does| heading.is(does)));
     if answered {
         return Ok(());
     }
     let read = nodes::bundle_of(editor, bundle)
         .ok_or_else(|| format!("{} doesn't read", name_of(bundle)))?;
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let reader = project.reader();
     let mut edit = ContentEdit::new(format!("Add {}", heading.words()));
-    let (reader, module) = heading_script(&mut edit, project, bundle, heading)?;
-    let read = read.read_among(&project.reader(), &reader)?;
-    read.write_in(&mut edit, &reader, bundle, |scene| match node {
-        Some(node) => {
-            if let Some(scripts) = scene.module_mut(node).and_then(AreaModule::scripts_mut) {
-                scripts.push(module);
+    read.write_in(&mut edit, &reader, bundle, |scene| match &held {
+        Some((node, _)) => {
+            if let Some(AreaModule::Place(place)) = scene.module_mut(node) {
+                place.does.push(heading.trigger());
             }
         }
         None => {
-            let place = AreaPlace {
-                scripts: vec![module],
+            let place = SceneNode::module(AreaModule::Place(AreaPlace {
+                does: vec![heading.trigger()],
                 ..AreaPlace::default()
-            };
-            let place = SceneNode::module(AreaModule::Place(place));
+            }));
             nodes::SceneTree::new(scene).append("", vec![place]);
         }
     })?;
     editor.try_apply(edit)
-}
-
-/// A script beside `bundle` that answers `heading` with nothing under it yet, written into `edit`:
-/// what reads the files with it, and the module that names it there.
-pub(super) fn heading_script(
-    edit: &mut ContentEdit,
-    project: &Project,
-    bundle: &str,
-    heading: &Heading,
-) -> Result<(FolderReader, ScriptModule), String> {
-    let on = Node::On {
-        event: heading.event(),
-        next: Arrow::default(),
-    };
-    let file = rows::name_from(&format!("{} {}", name_of(bundle), heading.words()));
-    let (_, reader, script) = rows::new_script(
-        edit,
-        project,
-        bundle,
-        &file,
-        OBJECT_RUNNER,
-        BTreeMap::from([("heading".to_owned(), on)]),
-    )?;
-    let module = ScriptModule {
-        script,
-        values: BTreeMap::new(),
-    };
-    Ok((reader, module))
 }
 
 /// How many sounds the area's own place holds: none where the area has no such place.
@@ -222,7 +163,7 @@ pub(super) fn take_sounds(editor: &mut Editor, bundle: &str) {
         && !place.safe
         && place.scatter.is_none()
         && place.fog.is_none()
-        && place.scripts.is_empty();
+        && place.behaviour().is_empty();
     let area = editor.name_of(bundle);
     nodes::change_scene(editor, bundle, |scene| {
         if bare {
@@ -301,18 +242,18 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
 }
 
-/// What the area's own place does, and the headings that can be added to it.
+/// What the area's own place does, or, where the area has no such place, the headings that make one.
 pub(super) fn whens(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    if let Some((node, mut place)) = whole_place(editor, bundle)
-        && !place.scripts.is_empty()
-    {
+    if let Some((node, place)) = whole_place(editor, bundle) {
         let path = file_pointer(bundle, &node);
+        let mut module = AreaModule::Place(place);
         let changed = module_form(editor, bundle, &node, |cx| {
-            inspect::what_it_does(ui, cx, &mut place.scripts, &node, &path)
+            inspect::what_it_does(ui, cx, &mut module, &path)
         });
-        if changed == Some(true) {
+        if let (Some(true), AreaModule::Place(place)) = (changed, module) {
             write_place(editor, bundle, &node, place, "Edit what happens in");
         }
+        return;
     }
     let headings = Heading::of_a_place(editor.loaded().as_ref());
     if let Some(heading) = Heading::pick(ui, headings)
@@ -398,8 +339,8 @@ pub fn ways_out(snapshot: &AreaSnapshot) -> Vec<Way> {
         let SceneNode::Module(module) = node else {
             return;
         };
-        let scripts = module.scripts().map_or(&[][..], Vec::as_slice);
-        let leads = warps::warp_destinations(scripts, snapshot.reader.as_ref());
+        let does = module.behaviour().unwrap_or_default();
+        let leads = warps::warp_destinations(&does, snapshot.reader.as_ref());
         ways.extend(
             (leads.into_iter())
                 .filter(|(area, _)| *area != snapshot.bundle)

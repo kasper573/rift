@@ -95,22 +95,27 @@ fn compare(
     compare_areas(&before, &after, &map, &mut report);
     compare_ordered(&before, &after, &names, &mut report);
     for pair in pairs(&before.definitions, &after.definitions, &names, kind_of) {
-        compare_pair(&pair, &before, &names, &rules, &mut report)?;
+        compare_pair(&pair, &before, Some(&after), &names, &rules, &mut report)?;
     }
     match (&before.models, &after.models) {
         (Some(before_models), Some(after_models)) => {
             for pair in pairs(before_models, after_models, &names, |_| "models") {
-                compare_pair(&pair, &before, &names, &Rules::default(), &mut report)?;
+                compare_pair(&pair, &before, None, &names, &Rules::default(), &mut report)?;
             }
         }
         (None, None) => {}
         _ => eprintln!("Only one of the dumps tells of models: theirs are compared by their bytes"),
     }
     for pair in built_pairs(&before, &after, &names) {
-        compare_pair(&pair, &before, &names, &Rules::default(), &mut report)?;
+        compare_pair(&pair, &before, None, &names, &Rules::default(), &mut report)?;
     }
     Ok(report.finish())
 }
+
+/// The product that tells the conditions a definition states by itself, of one character or of the
+/// sky, as the trees they are lowered to, by where it states them. It is compared in the
+/// definitions, never beside them.
+const CONDITIONS: &str = "conditions";
 
 const HEAD_FILE: &str = "dump.json";
 
@@ -182,6 +187,23 @@ impl DumpFolder {
 
     fn definition(&self, name: &str) -> Option<&DumpFile> {
         self.definitions.get(stem(name))
+    }
+
+    /// The definition named `name` that `file` keeps, with each condition it states by itself as
+    /// the tree it is lowered to: what the condition is, whatever words state it.
+    fn defined(&self, name: &str, file: &Path) -> Result<Value, String> {
+        let mut value: Value = read(file)?;
+        let trees = (CONDITIONS.to_owned(), Some(stem(name).to_owned()));
+        if let Some(trees) = self.built.get(&trees) {
+            let trees: BTreeMap<String, Value> = read(&trees.path)?;
+            for (pointer, tree) in trees {
+                let stated = value.pointer_mut(&pointer).ok_or_else(|| {
+                    format!("{}: states no condition at {pointer}", file.display())
+                })?;
+                *stated = tree;
+            }
+        }
+        Ok(value)
     }
 }
 
@@ -597,6 +619,7 @@ fn built_pairs<'a>(before: &'a DumpFolder, after: &'a DumpFolder, names: &Names)
     let mut pairs: BTreeMap<(String, Option<String>), Pair> = after
         .built
         .iter()
+        .filter(|((product, _), _)| product != CONDITIONS)
         .map(|((product, thing), file)| {
             let named = thing.as_ref().map(|_| file.name.as_str());
             let key = (product.clone(), thing.clone());
@@ -604,6 +627,9 @@ fn built_pairs<'a>(before: &'a DumpFolder, after: &'a DumpFolder, names: &Names)
         })
         .collect();
     for ((product, thing), file) in &before.built {
+        if product == CONDITIONS {
+            continue;
+        }
         let home = thing.as_ref().map(|_| names.home(&file.name).name);
         let key = (
             product.clone(),
@@ -678,21 +704,31 @@ fn compare_places(
     }
 }
 
+/// Compares what `old` held with the new thing `pair` pairs it with: a definition of the dump
+/// `defined`, or something built where there is none.
 fn compare_pair(
     pair: &Pair,
     old: &DumpFolder,
+    defined: Option<&DumpFolder>,
     names: &Names,
     rules: &Rules,
     report: &mut Report,
 ) -> Result<(), String> {
-    let after = match pair.after {
-        Some(file) => Some(Tree::of(&read(file)?)),
-        None => None,
+    let after = match (pair.after, defined) {
+        (Some(file), Some(new)) => Some(Tree::of(&new.defined(&pair.name, file)?)),
+        (Some(file), None) => Some(Tree::of(&read(file)?)),
+        (None, _) => None,
     };
     let mut sources = pair
         .sources
         .iter()
-        .map(|(name, at, file)| Source::read(name, at.clone(), file, rules))
+        .map(|(name, at, file)| {
+            let value = match defined {
+                Some(_) => old.defined(name, file)?,
+                None => read(file)?,
+            };
+            Ok(Source::of(name, at.clone(), value, rules))
+        })
         .collect::<Result<Vec<_>, String>>()?;
     let mut taken = 0;
     while let Some(source) = sources.get(taken) {
@@ -724,13 +760,13 @@ struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn read(name: &'a str, at: Place, file: &Path, rules: &'a Rules) -> Result<Self, String> {
-        Ok(Self {
+    fn of(name: &'a str, at: Place, value: Value, rules: &'a Rules) -> Self {
+        Self {
             name,
             at,
-            value: read(file)?,
+            value,
             rules: rules.of_definition(name),
-        })
+        }
     }
 
     /// The old definitions this one names that became a part of whatever named them, where the
@@ -760,7 +796,10 @@ impl<'a> Source<'a> {
                 !names.is_at_home(&file.name, &pair.definition, place)
                     && after.is_some_and(|after| after.holds_more_at(place))
             })
-            .map(|(file, place)| Source::read(&file.name, place, &file.path, rules))
+            .map(|(file, place)| {
+                let value = old.defined(&file.name, &file.path)?;
+                Ok(Source::of(&file.name, place, value, rules))
+            })
             .collect()
     }
 

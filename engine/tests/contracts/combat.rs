@@ -158,7 +158,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
     )
     .hero("field", 5.0, 5.0)
     .sword()
-    .npc("brute", 500.0, json!([]))
+    .npc("brute", 500.0, json!({}))
     .mark(AttentionMark::Talking.into())
     .shader("damage_pop")
     .vfx("defeated")
@@ -350,78 +350,45 @@ fn fight() -> (Sim, Entity) {
         .area("field", &Map::open(11, 11), json!([]))
         .hero("field", 5.0, 5.0)
         .sword()
-        .npc("brute", 25.0, json!([]))
-        .npc(
-            "hunter",
-            25.0,
-            json!([{ "type": "script", "script": "hunter_hunt.script.json" }]),
-        )
-        .row("script", "hunter_hunt", hunting(8.0))
-        .npc("howler", 25.0, noticing("howler_noticed"))
-        .npc("wailer", 25.0, noticing("wailer_noticed"))
-        .script("howler_noticed", "npc", using("hex"))
-        .script("wailer_noticed", "npc", using("wail"))
+        .npc("brute", 25.0, json!({}))
+        .npc("hunter", 25.0, hunting(8.0))
+        .npc("howler", 25.0, noticing("hex"))
+        .npc("wailer", 25.0, noticing("wail"))
         .row("skill", "hex", hexing(json!({})))
         .row(
             "skill",
             "wail",
             hexing(json!({ "area": { "circle": { "radius": 1.5 } } })),
         )
-        .script(
-            "hex_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "leap" },
-                "leap": {
-                    "type": "displace",
-                    "to": {
-                        "type": "offset",
-                        "from": { "type": "skill_targets" },
-                        "toward": { "type": "subject" },
-                        "by": 1.0,
-                    },
-                    "by": { "travel": { "type": "air", "seconds": 0.5, "arc": 1.5 } },
-                    "next": "wind_up",
-                },
-                "wind_up": { "type": "animate", "action": "attack", "wait": "apex", "next": "hex" },
-                "hex": {
-                    "type": "apply_status",
-                    "who": { "type": "skill_targets" },
-                    "effect": path("status_effect", "hexed"),
-                },
-            }),
-        )
         .npc(
             "watcher",
             100.0,
-            json!([{ "type": "script", "script": "watcher_attacked.script.json" }]),
-        )
-        .script(
-            "watcher_attacked",
-            "npc",
-            json!({
-                "attacked": { "type": "on", "event": "attacked", "next": "rouse" },
-                "rouse": {
-                    "type": "apply_status",
-                    "who": { "type": "owner" },
-                    "effect": path("status_effect", "roused"),
-                },
-            }),
+            json!({ "does": [{ "when_attacked": { "do": [
+                { "apply": {
+                    "status": path("status_effect", "roused"),
+                    "for": "until_removed",
+                    "who": { "type": "me" },
+                } },
+            ] } }] }),
         )
         .status("roused", held("Roused", "buff"))
         .status("blessed", held("Blessed", "buff"))
         .status("hexed", held("Hexed", "debuff"))
         .edit("npc", "hunter", |hunter| {
-            hunter["basic_attack"] = json!(path("skill", "strike"));
+            hunter["skills"] = json!([{ "skill": path("skill", "strike") }]);
             hunter["stats"]["range"] = json!(2.5);
         })
         .edit("npc", "howler", |howler| {
-            howler["basic_attack"] = json!(path("skill", "strike"));
-            howler["skills"] = json!([{ "skill": path("skill", "hex") }]);
+            howler["skills"] = json!([
+                { "skill": path("skill", "strike") },
+                { "skill": path("skill", "hex") },
+            ]);
         })
         .edit("npc", "wailer", |wailer| {
-            wailer["basic_attack"] = json!(path("skill", "strike"));
-            wailer["skills"] = json!([{ "skill": path("skill", "wail") }]);
+            wailer["skills"] = json!([
+                { "skill": path("skill", "strike") },
+                { "skill": path("skill", "wail") },
+            ]);
         })
         .shader("damage_pop")
         .vfx("defeated")
@@ -472,29 +439,20 @@ fn swinging(game: Game, in_turn: bool) -> Game {
         .marks("hero", json!({ "thrust": hit, "lunge": hit }))
 }
 
-/// The modules of a monster that hunts, and runs the script `noticed` on whoever comes near.
-fn noticing(noticed: &str) -> serde_json::Value {
-    json!([
-        { "type": "script", "script": "hunter_hunt.script.json" },
-        { "type": "script", "script": path("script", noticed) },
-    ])
-}
-
-/// A monster's script that uses `skill` on whoever comes near, trying until it is cast.
-fn using(skill: &str) -> serde_json::Value {
-    json!({
-        "noticed": {
-            "type": "on", "event": "came_near", "within": 8.0, "by": "characters", "fliers": false, "next": "use"
-        },
-        "use": {
-            "type": "use_skill",
-            "who": { "type": "owner" },
-            "skill": path("skill", skill),
-            "at": { "type": "subject" },
-            "refused": "rest",
-        },
-        "rest": { "type": "wait", "seconds": 0.25, "at_most": 0.25, "next": "use" },
-    })
+/// What the file of a monster says that hunts, and uses `skill` on whoever comes near, trying
+/// until it is cast.
+fn noticing(skill: &str) -> serde_json::Value {
+    let tried = json!([{ "go_to": { "topic": "use" } }]);
+    let mut monster = hunting(8.0);
+    monster["does"]
+        .as_array_mut()
+        .expect("what a hunter does")
+        .push(json!({ "when_near": { "within": 8.0, "fliers": false, "do": tried } }));
+    monster["topics"] = json!({ "use": [{ "use_skill": {
+        "skill": path("skill", skill),
+        "else": [{ "wait": { "seconds": 0.25 } }, { "go_to": { "topic": "use" } }],
+    } }] });
+    monster
 }
 
 /// A skill that leaps its user at whoever it takes and hexes them.
@@ -505,7 +463,19 @@ fn hexing(area: serde_json::Value) -> serde_json::Value {
         "target": "enemy",
         "range": 6.0,
         "points": [0],
-        "scripts": [{ "script": path("script", "hex_used") }],
+        "does": [{ "when_used": { "do": [
+            { "move": {
+                "to": {
+                    "type": "offset",
+                    "from": { "type": "them" },
+                    "toward": { "type": "me" },
+                    "by": 1.0,
+                },
+                "by": { "air": { "seconds": 0.5, "arc": 1.5 } },
+            } },
+            { "animate": { "move": "attack" } },
+            { "apply": { "status": path("status_effect", "hexed"), "for": "until_removed" } },
+        ] } }],
     });
     for (field, value) in area.as_object().expect("fields") {
         skill[field] = value.clone();

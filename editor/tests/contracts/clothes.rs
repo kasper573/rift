@@ -22,11 +22,11 @@ fn game() -> Game {
         .clothes("human", "chest", &["shirt"])
         .body_of("orc", &testkit::body_clips(), json!({}))
         .clothes("orc", "head", &["bone_helm", "hide_hood"])
-        .npc("guard", 10.0, json!([]))
+        .npc("guard", 10.0, json!({}))
         .edit("npc", "guard", |npc| {
             npc["look"] = looks("human", &["cap", "shirt"])
         })
-        .npc("raider", 10.0, json!([]))
+        .npc("raider", 10.0, json!({}))
         .edit("npc", "raider", |npc| npc["look"] = looks("orc", &[]))
 }
 
@@ -167,7 +167,9 @@ fn a_pasted_look_asks_once_for_each_piece_the_other_body_lacks() {
     );
 
     paste(&mut editor, PastedOn::TheOwnBody);
-    let first = window.frame(&mut editor, Vec::new()).nth("Choose…", 0);
+    let first = window
+        .frame(&mut editor, Vec::new())
+        .following("cap", "Choose…");
     let offered = window.click_at(&mut editor, first, egui::PointerButton::Primary);
     assert!(
         offered.any(|text| text == "hide_hood"),

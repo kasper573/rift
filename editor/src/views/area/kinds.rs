@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader, table_of};
-use engine::core::script::{OwnerRow, ScriptDef, Scripts};
+use engine::core::script::{OwnerRow, RoutineDef, Scripts};
 use engine::systems::area::group::{Flattened, GroupId};
 use engine::systems::area::meant::SaysThing;
 use engine::systems::area::object::StoodOn;
@@ -114,7 +114,7 @@ impl Armed {
                 ReadyCard::Fog
             } else if !place.sounds.is_empty() {
                 ReadyCard::Sound
-            } else if !place.scripts.is_empty() {
+            } else if !place.behaviour().is_empty() {
                 ReadyCard::Trigger
             } else if place.safe {
                 ReadyCard::SafeGround
@@ -125,7 +125,6 @@ impl Armed {
             AreaModule::Floor(floor) => file(reader, floor.floor),
             AreaModule::Wall(run) => file(reader, run.wall),
             AreaModule::Way(way) => file(reader, way.way),
-            AreaModule::Script(_) => None,
         }
     }
 }
@@ -178,7 +177,7 @@ impl ReadyCard {
     /// The content type whose icon stands for it on its card.
     pub fn icon_table(self) -> &'static str {
         match self {
-            ReadyCard::Spot | ReadyCard::Trigger => ScriptDef::TABLE,
+            ReadyCard::Spot | ReadyCard::Trigger => RoutineDef::TABLE,
             ReadyCard::PlaceName | ReadyCard::SafeGround | ReadyCard::Door => AreaDef::TABLE,
             ReadyCard::Sound => SfxDef::TABLE,
             ReadyCard::Fog => WeatherDef::TABLE,
@@ -880,7 +879,7 @@ fn shared_by_plain_copies(content: &Content, area: &str, name: &str) -> Option<V
     Some(shared(content, area, &brought, &|name| own.contains(&name)))
 }
 
-/// What the scripts of the things of `area` that `brought` takes keep or call that every copy
+/// What the steps of the things of `area` that `brought` takes keep or call that every copy
 /// laid of them shares, a line each: a memory, and a thing called by a name `shared` takes.
 fn shared(
     content: &Content,

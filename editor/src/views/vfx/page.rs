@@ -174,20 +174,25 @@ fn own(
     let name = at.trim_start_matches('/');
     let schema = schema::property(within, name);
     let blank = schema::blank_words(cx.root, schema).map(str::to_owned);
+    let required = schema::required(within).contains(&name);
+    let while_empty = blank.clone().or_else(|| {
+        let usual = schema::usual(schema).and_then(|usual| forms::worded(cx, schema, usual));
+        usual.or_else(|| (!required).then(|| "none".to_owned()))
+    });
     OwnRow {
         label,
         about: forms::about(cx.root, schema),
         field: FieldOf {
             name,
             schema,
-            required: schema::required(within).contains(&name),
+            required,
         },
         path,
         width: Some(if blank.is_some() { WORDED } else { NUMBER }),
         back: None,
     }
     .show(ui, cx, object, |ui, cx, held| {
-        cx.says_while_empty(blank);
+        cx.says_while_empty(while_empty);
         forms::value(ui, cx, schema, held, path)
     })
 }

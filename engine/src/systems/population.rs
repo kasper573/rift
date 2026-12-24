@@ -71,9 +71,9 @@ pub struct SpawnShare {
 #[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Spawns {
-    /// A kind of npc.
+    /// A kind of creature.
     Npc {
-        /// The npc that lives here.
+        /// The creature that lives here.
         npc: NpcId,
     },
     /// A kind of resource.

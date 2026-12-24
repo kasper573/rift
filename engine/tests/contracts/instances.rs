@@ -32,7 +32,7 @@ use engine::systems::social_request::RequestAnswer;
 use engine::systems::society::SocietyView;
 use engine::systems::{combat, held_ground, request_sources, stat, window};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, dialogue, path};
 
 use crate::saves::confer;
 use crate::server::{Server, serving};
@@ -919,24 +919,28 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
             .collect()
     };
     let door = |change: &dyn Fn(&mut Value)| {
-        game(2).edit("script", "vault_door", |script| {
-            change(&mut script["nodes"]["enter"])
+        game(2).edit("item", "vault_key", |key| {
+            change(&mut key["does"][0]["when_used"]["do"][0])
         })
     };
     let place = |area: &str| json!({ "area": path("area", area), "x": 3.0, "y": 3.0 });
 
     assert_eq!(
         rules(door(
-            &|enter| *enter = json!({ "type": "warp", "to": place("vault") })
+            &|enter| *enter = json!({ "send_to": { "to": place("vault") } })
         )),
         ["warps into an instance"]
     );
     assert_eq!(
-        rules(door(&|enter| enter["to"] = place("forest"))),
+        rules(door(
+            &|enter| enter["enter_instance"]["to"] = place("forest")
+        )),
         ["not an instanced area"]
     );
     assert_eq!(
-        rules(door(&|enter| enter["return_to"] = place("trial"))),
+        rules(door(
+            &|enter| enter["enter_instance"]["return_to"] = place("trial")
+        )),
         ["returns into an instance"]
     );
     assert_eq!(
@@ -975,6 +979,21 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
         })),
         ["out of range"],
         "an instance can't need more players than it takes"
+    );
+    let unpriced = rules(game(2).edit("area", "vault", |vault| {
+        let rules = vault["private"].as_object_mut().expect("fields");
+        rules.remove("price");
+    }));
+    assert!(
+        unpriced.contains(&"needed"),
+        "an instance that names no price never opens for nothing: {unpriced:?}"
+    );
+    assert_eq!(
+        rules(
+            game(2).edit("area", "vault", |vault| vault["private"]["price"] =
+                json!([]))
+        ),
+        ["out of range"]
     );
 }
 
@@ -1611,14 +1630,13 @@ fn game(most: u32) -> Game {
     let stacked = |max: u32| json!({ "category": "material", "stack": max });
     let place =
         |area: &str, at: Pos<Meters>| json!({ "area": path("area", area), "x": at.x, "y": at.y });
-    let used = |game: Game, item: &str, script: &str, nodes: Value| {
+    let used = |game: Game, item: &str, step: Value| {
         game.item(
             item,
-            json!({ "category": "material", "scripts": [{ "script": path("script", script) }] }),
+            json!({ "category": "material", "does": [{ "when_used": { "do": [step] } }] }),
         )
-        .script(script, "item", nodes)
     };
-    let pebble = json!({ "type": "items", "give": [{ "item": path("item", "pebble") }] });
+    let pebble = json!({ "give": { "item": path("item", "pebble") } });
     let spoils = json!({
         "xp": 50,
         "items": [
@@ -1647,12 +1665,8 @@ fn game(most: u32) -> Game {
         .sfx("ui_refuse")
         .sfx("ui_close")
         .interface_icon(InterfaceIcon::Map)
-        .npc("warden", 25.0, json!([]))
-        .npc(
-            "door",
-            25.0,
-            json!([{ "type": "script", "script": path("script", "vault_gate") }]),
-        )
+        .npc("warden", 25.0, json!({}))
+        .npc("door", 25.0, json!({}))
         .shader("damage_pop")
         .vfx("defeated")
         .item("potion", stacked(20))
@@ -1718,93 +1732,44 @@ fn game(most: u32) -> Game {
             "lasts": 600.0,
         }),
     );
-    let enter = |area: &str, rewards: Value, back: Value| {
-        json!({
-            "type": "enter_instance",
+    let enter = |area: &str, reward: Value, back: Value| {
+        json!({ "enter_instance": {
             "to": place(area, ENTRANCE),
-            "rewards": rewards,
+            "reward": reward,
             "return_to": back,
-        })
+        } })
     };
-    let on_use = |next: &str| json!({ "type": "on", "event": "used", "next": next });
+    let or_pebble = |mut enter: Value| {
+        enter["enter_instance"]["else"] = json!([pebble]);
+        enter
+    };
     let back = place("village", BY_THE_DOOR);
-    let mut at_gate = enter("vault", spoils.clone(), back.clone());
-    at_gate["refused"] = json!("sorry");
-    let game = game.script(
-        "vault_gate",
-        "npc",
-        json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 2.0, "next": "seam" },
-            "seam": {
-                "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": "Cold air breathes through the seam." }],
-                "choices": [{ "label": "Go down.", "to": "enter" }],
-            },
-            "enter": at_gate,
-            "sorry": pebble,
-        }),
-    );
-    let game = used(
-        game,
-        "vault_key",
-        "vault_door",
-        json!({
-            "used": on_use("enter"),
-            "enter": enter("vault", spoils, back.clone()),
-        }),
-    );
-    let mut by_token = enter(
+    let at_gate = or_pebble(enter("vault", spoils.clone(), back.clone()));
+    let game = game.edit("npc", "door", |door| {
+        door["does"] = json!([{ "when_talked_to": {
+            "verb": "use",
+            "reach": 2.0,
+            "do": dialogue(
+                "Cold air breathes through the seam.",
+                json!([{ "label": "Go down.", "do": [at_gate] }]),
+            ),
+        } }]);
+    });
+    let game = used(game, "vault_key", enter("vault", spoils, back.clone()));
+    let by_token = enter(
         "vault",
         json!({ "xp": 5 }),
         place("forest", Pos::new(6.0, 6.0)),
     );
-    by_token["refused"] = json!("sorry");
-    let game = used(
-        game,
-        "token",
-        "vault_token",
-        json!({ "used": on_use("enter"), "enter": by_token, "sorry": pebble }),
-    );
-    let mut archive = enter("archive", json!({ "xp": 5 }), back.clone());
-    archive["refused"] = json!("sorry");
-    let game = used(
-        game,
-        "archive_key",
-        "archive_door",
-        json!({ "used": on_use("enter"), "enter": archive, "sorry": pebble }),
-    );
-    let game = used(
-        game,
-        "trial_key",
-        "trial_door",
-        json!({
-            "used": on_use("enter"),
-            "enter": enter("trial", json!({ "xp": 50 }), back),
-        }),
-    );
-    let game = used(
-        game,
-        "seal",
-        "gate_sealed",
-        json!({
-            "used": on_use("seal"),
-            "seal": { "type": "complete_goal", "task": "seal" },
-        }),
-    );
-    let game = used(
-        game,
-        "rope",
-        "way_out",
-        json!({ "used": on_use("leave"), "leave": { "type": "leave_instance" } }),
-    );
+    let game = used(game, "token", or_pebble(by_token));
+    let archive = enter("archive", json!({ "xp": 5 }), back.clone());
+    let game = used(game, "archive_key", or_pebble(archive));
+    let game = used(game, "trial_key", enter("trial", json!({ "xp": 50 }), back));
+    let game = used(game, "seal", json!({ "finish_task": { "task": "seal" } }));
+    let game = used(game, "rope", json!({ "send_to": { "to": "way_out" } }));
     used(
         game,
         "compass",
-        "where_am_i",
-        json!({
-            "used": on_use("look"),
-            "look": { "type": "if", "test": { "type": "in_instance" }, "yes": "inside" },
-            "inside": pebble,
-        }),
+        json!({ "if": { "holds": { "type": "in_instance" }, "then": [pebble] } }),
     )
 }

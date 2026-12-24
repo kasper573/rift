@@ -1,8 +1,5 @@
 use editor::app::Editor;
-use editor::project::RowSelection;
 use editor::row_form;
-use editor::views::script::inspect;
-use editor::views::script::{ScriptDoc, ScriptRow};
 use serde_json::json;
 use testkit::path;
 use ui::egui;
@@ -13,41 +10,18 @@ const WIDTH: f32 = 300.0;
 const GUARD: &str = "world/areas/island/npcs/a_rather_long_named_harbour_guard";
 
 fn open(scratch: &tempfile::TempDir) -> Editor {
-    let line =
-        |text: &str| json!({ "by": { "type": "npc", "npc": path("npc", GUARD) }, "text": text });
-    let game = support::game()
-        .npc(GUARD, 10.0, json!([]))
-        .script(
-            "greeting",
-            "npc",
-            json!({
-                "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "cold" },
-                "cold": {
-                    "type": "dialogue",
-                    "lines": [
-                        line("Short."),
-                        line("A line long enough that it has to wrap to stay inside the card it is written in, twice over at least."),
-                    ],
-                    "choices": [{ "label": "A choice long enough that it has to wrap to stay inside its card as well." }],
-                },
-            }),
-        );
-    let game = game.row(
-        "script",
-        "watch",
+    let says = |text: &str| json!({ "say": { "text": text, "by": path("npc", GUARD) } });
+    let game = support::game().npc(
+        GUARD,
+        10.0,
         json!({
-            "runs_on": "npc",
-            "locals": { "target": "actor" },
-            "nodes": {
-                "start": { "type": "on", "event": "started", "next": "found" },
-                "found": {
-                    "type": "if",
-                    "test": { "type": "present", "actor": { "type": "local", "local": "target" } },
-                    "yes": "rest",
-                    "no": "rest",
-                },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "rest" },
-            },
+            "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+                says("Short."),
+                says("A line long enough that it has to wrap to stay inside the card it is written in, twice over at least."),
+                { "choose": [
+                    { "label": "A choice long enough that it has to wrap to stay inside its card as well." },
+                ] },
+            ] } }],
         }),
     );
     support::open(game, scratch)
@@ -79,20 +53,9 @@ fn laid_out_width(editor: &mut Editor, body: impl Fn(&mut Editor, &mut egui::Ui)
 }
 
 #[test]
-fn a_node_inspector_or_a_row_naming_a_long_path_fits_the_width_it_is_given() {
+fn a_row_naming_a_long_path_fits_the_width_it_is_given() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open(&scratch);
-    for (script, node) in [("greeting", "cold"), ("watch", "found")] {
-        let at = ScriptRow {
-            key: path("script", script),
-        };
-        let width = laid_out_width(&mut editor, |editor, ui| {
-            let doc = ScriptDoc::load(editor, &at).expect("the script");
-            let selection = RowSelection::parts("script", &at.key, vec![format!("node:{node}")]);
-            inspect::show(editor, ui, &doc, &selection);
-        });
-        assert!(width <= WIDTH, "{node}: {width}");
-    }
     let width = laid_out_width(&mut editor, |editor, ui| {
         row_form::show_row(editor, ui, "npc", &path("npc", GUARD));
     });

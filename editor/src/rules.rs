@@ -372,18 +372,6 @@ fn name_there(json: &mut Value, usage: &ContentUsage, to: &str) -> Option<()> {
     Some(())
 }
 
-/// Writes `fields` as what the row that goes by `word` states, its word staying as it is.
-pub(crate) fn write<Row: ContentFile>(editor: &mut Editor, word: &str, fields: &Row) {
-    let Some(project) = editor.project.as_ref() else {
-        return;
-    };
-    let name = name_of(project, Row::TABLE, word);
-    let mut edit = ContentEdit::new(format!("Edit {name}"));
-    if state(&mut edit, project, word, fields).is_ok() {
-        editor.apply(edit);
-    }
-}
-
 /// Writes into `edit` that the row that goes by `word` states `fields`, its word staying as it is.
 pub(crate) fn state<Row: ContentFile>(
     edit: &mut ContentEdit,

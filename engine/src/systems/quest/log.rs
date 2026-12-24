@@ -29,7 +29,6 @@ use crate::systems::item::inline;
 use crate::systems::item::widget::{answer_drawn, slot_note_source};
 use crate::systems::item::{Bound, Inventory, ItemStack};
 use crate::systems::mention::Mention;
-use crate::systems::messages;
 use crate::systems::player::session;
 use crate::systems::quest::{Objective, QuestDef};
 use crate::systems::screen::ClientScreen;
@@ -328,7 +327,7 @@ fn row(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId, selected: bo
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     hud::icon(ui, world, def.icon(&content), ROW_ICON);
                     ui.add(
-                        Label::new(face::bold(def.title.as_str()))
+                        Label::new(face::bold(def.name.as_str()))
                             .truncate()
                             .show_tooltip_when_elided(false),
                     );
@@ -340,12 +339,7 @@ fn row(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId, selected: bo
         .response
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            true,
-            selected,
-            &def.title,
-        )
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &def.name)
     });
     if map::clicked(world, InputAction::Select, &response) {
         select(world, page.tab, quest);
@@ -450,7 +444,7 @@ fn detail(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId, pane: she
     sheet::scroll_pane(ui, read, area, |ui| {
         ui.horizontal(|ui| {
             hud::icon(ui, world, def.icon(&content), TITLE_ICON);
-            ui.add(Label::new(face::bold(def.title.as_str())).wrap());
+            ui.add(Label::new(face::bold(def.name.as_str())).wrap());
         });
         card::overview(ui, &def.kinds(&content));
         plate(ui, world, page, quest);
@@ -477,7 +471,6 @@ fn plate(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId) {
     let content = world.resource::<Content>().clone();
     let def = quest.get(&content);
     let words = words(&content);
-    let interface = &messages::of(&content).interface;
     card::overview(ui, &def.meta(&content, &page.parties, quest));
     if page
         .active(quest)
@@ -512,11 +505,9 @@ fn plate(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId) {
     if let Some(paths) = def.decision() {
         sheet::section(ui, words.choices());
         for path in paths {
-            if path.means.is_empty() {
-                card::fact(ui, &path.choice);
-            } else {
-                let means = interface.listed_words(path.means.clone());
-                card::fact(ui, &words.choice_means(&path.choice, means));
+            match &path.means {
+                None => card::fact(ui, &path.path),
+                Some(means) => card::fact(ui, &words.choice_means(&path.path, means.words())),
             }
         }
     }
@@ -644,8 +635,8 @@ fn quest_note(world: &World, stack: ItemStack) -> Option<String> {
         return log?.active.iter().find_map(|active| {
             let quest = active.quest.get(content);
             quest.objectives().find_map(|objective| match objective {
-                Objective::Hold(wanted) if wanted.item == stack.item => {
-                    Some(words.item_wanted(wanted.count, &quest.title))
+                Objective::Bring { item, count, .. } if *item == stack.item => {
+                    Some(words.item_wanted(*count, &quest.name))
                 }
                 _ => None,
             })
@@ -662,7 +653,7 @@ fn quest_note(world: &World, stack: ItemStack) -> Option<String> {
                     .any(|grant| grant.item == stack.item)
             })
         })
-        .map(|active| active.quest.get(content).title.as_str());
+        .map(|active| active.quest.get(content).name.as_str());
     Some(match granted_by {
         Some(title) => words.item_quest_given(title),
         None => words.item_quest().to_owned(),

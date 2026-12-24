@@ -1,9 +1,11 @@
 use std::any::TypeId;
 use std::borrow::Cow;
+use std::fmt;
 
 use schemars::{Schema, SchemaGenerator, json_schema};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::content::serial::json_of;
@@ -21,9 +23,14 @@ struct Kind<T: ?Sized + 'static> {
     name: &'static str,
     id: TypeId,
     read: Box<dyn Fn(Value) -> Result<Box<T>, serde_json::Error> + Send + Sync>,
+    read_in_place: Box<ReadInPlace<T>>,
     write: Box<dyn Fn(&T) -> Written + Send + Sync>,
     schema: fn(&mut SchemaGenerator) -> Schema,
 }
+
+/// Reads a node where it stands in its file, so that what refuses something in it can tell where.
+type ReadInPlace<T> =
+    dyn Fn(&mut dyn erased_serde::Deserializer) -> erased_serde::Result<Box<T>> + Send + Sync;
 
 impl<T: ?Sized + 'static> Default for Kinds<T> {
     fn default() -> Kinds<T> {
@@ -48,6 +55,7 @@ impl<T: ?Sized + 'static> Kinds<T> {
             name,
             id: TypeId::of::<C>(),
             read: Box::new(move |body| serde_json::from_value::<C>(body).map(wrap)),
+            read_in_place: Box::new(move |body| erased_serde::deserialize::<C>(body).map(wrap)),
             write: Box::new(move |node| unwrap(node).map(json_of)),
             schema: C::json_schema,
         });
@@ -72,31 +80,31 @@ impl<T: ?Sized + 'static> Kinds<T> {
     }
 
     pub(super) fn read<E: serde::de::Error>(&self, tag: &str, body: Value) -> Result<Box<T>, E> {
-        let kind = self
-            .kinds
-            .iter()
-            .find(|kind| kind.name == tag)
-            .ok_or_else(|| E::custom(self.unknown(tag)))?;
-        (kind.read)(body).map_err(E::custom)
+        (self.named(tag)?.read)(body).map_err(E::custom)
     }
 
     pub(super) fn write<E: serde::ser::Error>(
         &self,
         node: &T,
     ) -> Result<(&'static str, Map<String, Value>), E> {
-        for kind in &self.kinds {
-            let Some(written) = (kind.write)(node) else {
-                continue;
-            };
-            return match written.map_err(E::custom)? {
-                Value::Object(body) => Ok((kind.name, body)),
-                other => Err(E::custom(format!(
-                    "{} is written as {other}, not as an object",
-                    kind.name
-                ))),
-            };
+        match self.write_beside(node)? {
+            (name, Value::Object(body)) => Ok((name, body)),
+            (name, other) => Err(E::custom(format!(
+                "{name} is written as {other}, not as an object"
+            ))),
         }
-        Err(E::custom("a script node of a kind nobody registered"))
+    }
+
+    /// The name of the kind `node` is of, and what it writes beside it.
+    pub(super) fn write_beside<E: serde::ser::Error>(
+        &self,
+        node: &T,
+    ) -> Result<(&'static str, Value), E> {
+        self.kinds
+            .iter()
+            .find_map(|kind| Some((kind.name, (kind.write)(node)?)))
+            .ok_or_else(|| E::custom("a script node of a kind nobody registered"))
+            .and_then(|(name, written)| Ok((name, written.map_err(E::custom)?)))
     }
 
     /// The schema of every kind, each an object that also holds its tag under the field `tag`.
@@ -105,6 +113,33 @@ impl<T: ?Sized + 'static> Kinds<T> {
             .kinds
             .iter()
             .map(|kind| tagged((kind.schema)(generator), tag, kind.name))
+            .collect();
+        json_schema!({ "oneOf": variants })
+    }
+
+    fn named<E: de::Error>(&self, name: &str) -> Result<&Kind<T>, E> {
+        self.kinds
+            .iter()
+            .find(|kind| kind.name == name)
+            .ok_or_else(|| E::custom(self.unknown(name)))
+    }
+
+    /// The schema of every kind, each an object whose one key is its name.
+    pub(super) fn keyed_schema(&self, generator: &mut SchemaGenerator) -> Schema {
+        let variants: Vec<Schema> = self
+            .kinds
+            .iter()
+            .map(|kind| {
+                let body = (kind.schema)(generator);
+                let mut properties = Map::new();
+                properties.insert(kind.name.to_owned(), Value::from(body));
+                json_schema!({
+                    "type": "object",
+                    "properties": properties,
+                    "required": [kind.name],
+                    "additionalProperties": false,
+                })
+            })
             .collect();
         json_schema!({ "oneOf": variants })
     }
@@ -140,6 +175,108 @@ fn tagged(mut schema: Schema, field: &'static str, name: &'static str) -> Schema
     }
     object.insert("required".to_owned(), Value::Array(required));
     schema
+}
+
+/// Reads an object whose one key names a registered kind and holds what it says.
+pub(super) struct Keyed<'k, T: ?Sized + 'static> {
+    pub(super) kinds: &'k Kinds<T>,
+    pub(super) what: &'static str,
+}
+
+impl<'de, T: ?Sized + 'static> Visitor<'de> for Keyed<'_, T> {
+    type Value = Box<T>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}, written as its name and what it says", self.what)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Box<T>, A::Error> {
+        let name: String = map
+            .next_key()?
+            .ok_or_else(|| de::Error::custom(format!("{} names what it is", self.what)))?;
+        let held = map.next_value_seed(InPlace(self.kinds.named(&name)?))?;
+        match map.next_key::<String>()? {
+            None => Ok(held),
+            Some(second) => Err(de::Error::custom(format!(
+                "{} has one name: this is `{name}` and `{second}`",
+                self.what
+            ))),
+        }
+    }
+}
+
+struct InPlace<'k, T: ?Sized + 'static>(&'k Kind<T>);
+
+impl<'de, T: ?Sized + 'static> DeserializeSeed<'de> for InPlace<'_, T> {
+    type Value = Box<T>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Box<T>, D::Error> {
+        let mut erased = <dyn erased_serde::Deserializer>::erase(deserializer);
+        (self.0.read_in_place)(&mut erased).map_err(de::Error::custom)
+    }
+}
+
+/// A map whose first key was read already, to tell what the map is.
+pub struct Opened<A> {
+    first: Option<String>,
+    rest: A,
+}
+
+impl<'de, A: MapAccess<'de>> Opened<A> {
+    /// Reads the first key of `map`.
+    pub fn read(mut map: A) -> Result<Opened<A>, A::Error> {
+        let first = map.next_key()?;
+        Ok(Opened { first, rest: map })
+    }
+
+    pub fn first(&self) -> Option<&str> {
+        self.first.as_deref()
+    }
+
+    /// The whole map as a `T`.
+    pub fn whole<T: Deserialize<'de>>(self) -> Result<T, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(self))
+    }
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Opened<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        match self.first.take() {
+            Some(first) => seed.deserialize(first.into_deserializer()).map(Some),
+            None => self.rest.next_key_seed(seed),
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.rest.next_value_seed(seed)
+    }
+}
+
+impl<T: ?Sized + 'static> Kinds<T> {
+    /// Reads an object that says what kind it is of under `tag`: where it stands when the tag
+    /// comes first, as every file the engine writes has it.
+    pub(super) fn read_tagged<'de, A: MapAccess<'de>>(
+        &self,
+        tag: &'static str,
+        map: A,
+    ) -> Result<Box<T>, A::Error> {
+        let mut map = Opened::read(map)?;
+        if map.first() == Some(tag) {
+            map.first = None;
+            let name: String = map.next_value_seed(std::marker::PhantomData)?;
+            return InPlace(self.named(&name)?).deserialize(MapAccessDeserializer::new(map));
+        }
+        let mut body: Map<String, Value> = map.whole()?;
+        match body.shift_remove(tag) {
+            Some(Value::String(name)) => self.read(&name, Value::Object(body)),
+            _ => Err(de::Error::missing_field(tag)),
+        }
+    }
 }
 
 /// How a tagged node reads and writes: its tag, and every other field beside it.
@@ -199,6 +336,30 @@ impl Wire for ByEvent {
 
 pub(super) fn schema_name(name: &'static str) -> Cow<'static, str> {
     Cow::Borrowed(name)
+}
+
+/// The schema of a vocabulary, written once among the definitions of the shape it is used in and
+/// referred to from each use. A shape writes a subschema out where it is used, and a vocabulary
+/// whose kinds hold one another would be written out anew at every use of every kind.
+pub(super) fn defined_once(
+    generator: &mut SchemaGenerator,
+    name: &str,
+    schema: impl FnOnce(&mut SchemaGenerator) -> Schema,
+) -> Schema {
+    let definitions = &generator.settings().definitions_path;
+    let reference = format!("#{}/{name}", definitions.trim_end_matches('/'));
+    if !generator.definitions().contains_key(name) {
+        // Stands in while the definition is made, so a use of the vocabulary within itself
+        // refers back to it.
+        generator
+            .definitions_mut()
+            .insert(name.to_owned(), Value::Bool(true));
+        let schema = schema(generator);
+        generator
+            .definitions_mut()
+            .insert(name.to_owned(), schema.to_value());
+    }
+    Schema::new_ref(reference)
 }
 
 /// Declares a box that holds any registered kind of one sort of script node: it clones, reads and
@@ -299,7 +460,95 @@ macro_rules! registered_node {
 
 pub(super) use registered_node;
 
-/// The one type a feature registered for a part of script files that has a single shape: what a
+/// Declares a box that holds any registered kind of a row of a thing's behaviour, written as an
+/// object whose one key names the kind.
+macro_rules! registered_row {
+    (
+        $(#[$doc:meta])*
+        $wrapper:ident of $def:ident, kinds $kinds:ident, called $what:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $wrapper(Box<dyn $def>);
+
+        impl $wrapper {
+            pub fn new<C: $def>(kind: C) -> $wrapper {
+                $wrapper(Box::new(kind))
+            }
+
+            /// What the row holds, when it is a `C`.
+            pub fn downcast_ref<C: $def>(&self) -> Option<&C> {
+                let held: &dyn std::any::Any = &*self.0;
+                held.downcast_ref()
+            }
+
+            /// The word the row is written with.
+            pub fn name(&self) -> &'static str {
+                let held: &dyn std::any::Any = &*self.0;
+                super::vocabulary::Vocabulary::get()
+                    .$kinds
+                    .name_of(held.type_id())
+                    .expect("a row is of a registered kind")
+            }
+        }
+
+        impl std::ops::Deref for $wrapper {
+            type Target = dyn $def;
+
+            fn deref(&self) -> &(dyn $def + 'static) {
+                &*self.0
+            }
+        }
+
+        impl std::fmt::Debug for $wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(self.name())
+            }
+        }
+
+        impl serde::Serialize for $wrapper {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let (name, body) =
+                    super::vocabulary::Vocabulary::get().$kinds.write_beside(&*self.0)?;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(name, &body)?;
+                map.end()
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $wrapper {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<$wrapper, D::Error> {
+                deserializer
+                    .deserialize_map(super::kinds::Keyed {
+                        kinds: &super::vocabulary::Vocabulary::get().$kinds,
+                        what: $what,
+                    })
+                    .map($wrapper)
+            }
+        }
+
+        impl schemars::JsonSchema for $wrapper {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                super::kinds::schema_name(stringify!($wrapper))
+            }
+
+            fn inline_schema() -> bool {
+                true
+            }
+
+            fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                super::kinds::defined_once(generator, stringify!($wrapper), |generator| {
+                    super::vocabulary::Vocabulary::get().$kinds.keyed_schema(generator)
+                })
+            }
+        }
+    };
+}
+
+pub(super) use registered_row;
+
+/// The one type a feature registered for a part of nodes that has a single shape: what a
 /// dialogue line says, what a choice is labelled, where a place is.
 pub(super) struct Slot<T: ?Sized + 'static> {
     kind: Option<SlotKind<T>>,

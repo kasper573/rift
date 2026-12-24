@@ -5,7 +5,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::card::CardStyleRow;
 use engine::core::content::{AssetKind, ImageRef};
 use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, table_of};
-use engine::core::script::ScriptDef;
+use engine::core::script::RoutineDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
 use engine::systems::actor::{BodyDef, LookRow, StanceRow};
@@ -190,7 +190,7 @@ impl KindFamily {
             | StatusTypeDef::TABLE
             | VfxDef::TABLE
             | VfxShaderDef::TABLE => KindFamily::Abilities,
-            QuestDef::TABLE | MemoryDef::TABLE | ScriptDef::TABLE => KindFamily::Story,
+            QuestDef::TABLE | MemoryDef::TABLE | RoutineDef::TABLE => KindFamily::Story,
             SfxDef::TABLE => KindFamily::Sound,
             CardStyleRow::TABLE | Messages::TABLE | TerminalCommandDef::TABLE => {
                 KindFamily::Interface
@@ -248,7 +248,7 @@ pub fn of_table(table: &str) -> KindIcon {
         ShopDef::TABLE => KindIcon::plain(phosphor::STOREFRONT),
         RecipeBookDef::TABLE => KindIcon::plain(phosphor::BOOK_OPEN_TEXT),
         MemoryDef::TABLE => KindIcon::plain(phosphor::BRAIN),
-        ScriptDef::TABLE => KindIcon::plain(phosphor::TREE_STRUCTURE),
+        RoutineDef::TABLE => KindIcon::plain(phosphor::SHARE_NETWORK),
         Messages::TABLE => KindIcon::plain(phosphor::TRANSLATE),
         TerminalCommandDef::TABLE => KindIcon::plain(phosphor::TERMINAL_WINDOW),
         SfxDef::TABLE => KindIcon::plain(phosphor::SPEAKER_HIGH),

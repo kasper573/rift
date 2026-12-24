@@ -10,7 +10,7 @@ use engine::systems::status::{StatusEffectId, effects, traits};
 use ui::egui::Ui;
 use ui::{form, sheet, theme};
 
-/// A status's tooltip: its types, what its script holds on its carrier, and its description.
+/// A status's tooltip: its types, what it holds on its carrier, and its description.
 pub(super) fn status(ui: &mut Ui, content: &Content, effect: StatusEffectId) {
     if !content.has_built::<Scripts>() {
         return;
@@ -36,12 +36,12 @@ pub(super) fn status(ui: &mut Ui, content: &Content, effect: StatusEffectId) {
     if held.is_empty() && def.description.is_empty() {
         form::hint(
             ui,
-            "nothing yet: its script holds no trait, and it has no description",
+            "nothing yet: it holds nothing on its carrier, and it has no description",
         );
     }
 }
 
-/// What a skill's card works out from its script: what it deals and applies, and whether its aim
+/// What a skill's card works out from what it does: what it deals and applies, and whether its aim
 /// shows where it lands its user.
 pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
     if !content.has_built::<Scripts>() {
@@ -72,22 +72,19 @@ pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
         ui.label(messages.combat.applies(listed));
     }
     if dealt.is_empty() && applied.is_empty() {
-        form::hint(
-            ui,
-            "nothing of what it deals or applies: its script does neither",
-        );
+        form::hint(ui, "nothing of what it deals or applies: it does neither");
     }
     let may = content.built::<Scripts>().may_do(row);
     if may.reaching::<Damages>().any(|blow| blow.of.is_none()) {
         ui.label(theme::warn(
-            "a damage effect of its script names no type: nothing resists that blow, and no \
+            "a blow of it names no type: nothing resists that blow, and no \
              Armor lowers it",
         ));
     }
     if casting::displaces(content, skill).is_some() {
         form::hint(
             ui,
-            "its aim draws a landing marker: its script takes its user to the aimed point",
+            "its aim draws a landing marker: it takes its user to the aimed point",
         );
     }
     if def.types.is_empty() && !skill.is_passive(content) {

@@ -7,12 +7,14 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
 
-use super::{NpcDef, NpcId, NpcModule};
+use super::{NpcDef, NpcId};
 use crate::core::content::{Content, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    Arrow, Bind, DialogueLine, DialogueNode, Node, ScriptEvent, ScriptSite, owner_label,
+    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Facts, Me, Node, ScriptEvent, ScriptSite,
+    Them, owner_label,
 };
 use crate::core::script::{OwnerRow, Procedure};
 use crate::core::units::{Degrees, Meters};
@@ -30,35 +32,18 @@ use crate::systems::npc::NPC_RUNNER;
 use crate::systems::player::PlayedBy;
 use crate::systems::visibility::Presence;
 
-/// When an npc is away: during each of its spans. With none it is never away.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Absence {
-    /// The times of day it is away.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub spans: Vec<AbsenceSpan>,
-}
-
-/// A time of day an npc is away for. With a `notice`, a sign stands where the npc lives for as
+/// A time of day a creature is away for. With a notice, a sign stands where it lives for as
 /// long, and says the notice to whoever reads it; without one nothing is left.
+#[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AbsenceSpan {
     pub time: TimeOfDayName,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notice: Option<AbsenceNotice>,
-}
-
-/// What an away npc leaves behind: the `text` its sign says, and the `sign` that stands for it
-/// when not the game's own.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AbsenceNotice {
-    /// What the sign says.
-    pub text: ScriptText,
-    /// The prop that stands as the sign.
+    /// What a sign at its place says meanwhile.
+    #[schemars(transform = SchemaMark::Blank.with("no sign is left"))]
+    pub notice: Option<ScriptText>,
+    /// The prop that stands as the sign, where it is not the game's own.
     #[schemars(transform = SchemaMark::Blank.with("the game's own sign"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign: Option<PropId>,
 }
 
@@ -81,78 +66,84 @@ pub struct AbsenceSign {
 pub struct AbsenceSpanAt(pub u32);
 
 impl NpcDef {
-    pub fn absence(&self) -> Option<&Absence> {
-        self.modules.iter().find_map(|module| match module {
-            NpcModule::Absence(absence) => Some(absence),
-            _ => None,
-        })
-    }
-}
-
-impl Absence {
     /// The span the npc is away for while the time of day `time` holds, if it is away then.
-    pub fn span_during(&self, time: &TimeOfDayName) -> Option<AbsenceSpanAt> {
-        self.spans
+    pub fn away_during(&self, time: &TimeOfDayName) -> Option<AbsenceSpanAt> {
+        self.away
             .iter()
             .position(|span| span.time == *time)
             .map(|at| AbsenceSpanAt(at as u32))
     }
+}
 
-    /// Holds its spans to the game's times of day, each listed once, and every notice to a sign
-    /// to stand for it and a reach to be read from. What rests on the game's settings is left out
-    /// where they didn't load.
-    pub fn check(
-        &self,
-        pointer: &str,
-        settings: Option<&GameSettings>,
-        talked_to: bool,
-        cx: &mut RowCheck,
-    ) {
-        for (index, span) in self.spans.iter().enumerate() {
-            let at = format!("{pointer}/spans/{index}");
-            if let Some(settings) = settings {
-                let daylight = settings.daylight.as_ref();
-                DayCycle::check_named(daylight, format!("{at}/time"), &span.time, cx);
-            }
-            if self.spans[..index]
-                .iter()
-                .any(|other| other.time == span.time)
-            {
+/// Holds the spans an npc is `away` for to the game's times of day, each listed once, and every
+/// notice to a sign to stand for it, a reach to be read from, and words that stand as they are.
+/// What rests on the game's settings is left out where they didn't load.
+pub fn check(
+    away: &[AbsenceSpan],
+    settings: Option<&GameSettings>,
+    talked_to: bool,
+    cx: &mut RowCheck,
+) {
+    for (index, span) in away.iter().enumerate() {
+        let at = format!("/away/{index}");
+        if let Some(settings) = settings {
+            let daylight = settings.daylight.as_ref();
+            DayCycle::check_named(daylight, format!("{at}/time"), &span.time, cx);
+        }
+        if away[..index].iter().any(|other| other.time == span.time) {
+            cx.error(
+                format!("{at}/time"),
+                "listed twice",
+                &span.time.0,
+                "each time of day once",
+            );
+        }
+        let Some(notice) = &span.notice else {
+            if span.sign.is_some() {
                 cx.error(
-                    format!("{at}/time"),
-                    "listed twice",
-                    &span.time.0,
-                    "each time of day once",
+                    format!("{at}/sign"),
+                    "sign without a notice",
+                    "a sign that says nothing",
+                    "a notice for the sign to say",
                 );
             }
-            let (Some(notice), Some(settings)) = (&span.notice, settings) else {
-                continue;
-            };
-            let sign = settings.absence_sign;
-            if notice.sign.is_none() && sign.is_none() {
-                cx.error(
-                    format!("{at}/notice"),
-                    "no sign",
-                    "a notice with no sign to stand for it",
-                    "a sign of its own, or the game's absence_sign",
-                );
-            }
-            if sign.is_none() && !talked_to {
-                cx.error(
-                    format!("{at}/notice"),
-                    "no reach",
-                    "a notice nothing says from how far it is read",
-                    "the game's absence_sign, or an npc that answers an interaction",
-                );
-            }
+            continue;
+        };
+        if let Some(name) = notice.unfilled() {
+            cx.error(
+                format!("{at}/notice"),
+                "nothing called",
+                name,
+                "words alone: nothing is kept or typed where a sign stands",
+            );
+        }
+        let Some(settings) = settings else {
+            continue;
+        };
+        let sign = settings.absence_sign;
+        if span.sign.is_none() && sign.is_none() {
+            cx.error(
+                format!("{at}/notice"),
+                "no sign",
+                "a notice with no sign to stand for it",
+                "a sign of its own, or the game's absence_sign",
+            );
+        }
+        if sign.is_none() && !talked_to {
+            cx.error(
+                format!("{at}/notice"),
+                "no reach",
+                "a notice nothing says from how far it is read",
+                "the game's absence_sign, or an npc that answers an interaction",
+            );
         }
     }
 }
 
 /// The span of its absence `npc` is away for under the world's sky, if it is away.
 pub fn away(world: &World, npc: NpcId) -> Option<AbsenceSpanAt> {
-    let absence = npc.get(world.resource::<Content>()).absence()?;
-    absence.span_during(&sky::time_of_day(world)?.name)
+    let def = npc.get(world.resource::<Content>());
+    def.away_during(&sky::time_of_day(world)?.name)
 }
 
 /// The characters an away npc stays for: whoever it talks or trades with, and whoever fights it.
@@ -209,23 +200,20 @@ pub fn sign_yaw(facing: Degrees) -> Degrees {
 /// The sign that stands for `npc` through the span `span` of its absence, if that span leaves a
 /// notice: the notice's own, else the game's.
 pub fn sign_of(content: &Content, npc: NpcId, span: AbsenceSpanAt) -> Option<PropId> {
-    notice_of(content, npc, span)?.sign.or(content
+    let left = npc.get(content).away.get(span.0 as usize)?;
+    left.notice.as_ref()?;
+    left.sign.or(content
         .try_built::<GameSettings>()?
         .absence_sign
         .map(|sign| sign.prop))
 }
 
-/// Where in `def`'s file the notice of the span `span` of its absence is written.
-pub fn notice_pointer(def: &NpcDef, span: AbsenceSpanAt) -> String {
-    let module = def
-        .modules
-        .iter()
-        .position(|module| matches!(module, NpcModule::Absence(_)))
-        .unwrap_or_default();
-    format!("/modules/{module}/spans/{}/notice", span.0)
+/// Where in an npc's file the notice of the span `span` of its absence is written.
+pub fn notice_pointer(span: AbsenceSpanAt) -> String {
+    format!("/away/{}/notice", span.0)
 }
 
-/// The script each notice of `npc` is read through, as the nodes of a script file would say it:
+/// The script each notice of `npc` is read through, as nodes:
 /// read from `reach` away, its sign says the notice as the npc.
 pub fn notice_scripts(
     content: &Content,
@@ -238,15 +226,14 @@ pub fn notice_scripts(
         .and_then(|settings| settings.absence_sign)
         .map(|sign| sign.reach)
         .or_else(|| Interactive::of(content, own).map(|interactive| interactive.reach));
-    let (Some(absence), Some(reach)) = (def.absence(), reach) else {
+    let Some(reach) = reach else {
         return Vec::new();
     };
-    absence
-        .spans
+    def.away
         .iter()
         .enumerate()
         .filter_map(|(at, span)| {
-            let notice = span.notice.as_ref()?;
+            let notice = (span.notice.clone()).filter(|notice| notice.unfilled().is_none())?;
             let mut says = Arrow::default();
             says.point(Some(SAYS));
             let nodes = BTreeMap::from([
@@ -269,7 +256,7 @@ pub fn notice_scripts(
                             by: Speaker::Npc(npc),
                             gesture: None,
                             camera: None,
-                            text: notice.text.clone(),
+                            text: notice,
                         })],
                         choices: Vec::new(),
                         next: Arrow::default(),
@@ -287,15 +274,6 @@ const QUARTER_TURN: f32 = 90.0;
 const READ: &str = "read";
 const SAYS: &str = "says";
 
-fn notice_of(content: &Content, npc: NpcId, span: AbsenceSpanAt) -> Option<&AbsenceNotice> {
-    npc.get(content)
-        .absence()?
-        .spans
-        .get(span.0 as usize)?
-        .notice
-        .as_ref()
-}
-
 impl OwnerRow {
     /// The sign an npc leaves for the span `span` of its absence.
     pub fn of_notice(npc: NpcId, span: AbsenceSpanAt) -> OwnerRow {
@@ -307,12 +285,25 @@ impl OwnerRow {
     }
 }
 
-/// Compiles the scripts of every npc, and the notice each of its absences leaves.
+/// Compiles what every npc does, the notice each of its absences leaves, and holds the conditions
+/// of its skills to what they can be.
 pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
-    bind.bind_table::<NpcDef>(loading, content);
+    bind.behave_table::<NpcDef>(loading, content);
     let settings = content.try_built::<GameSettings>();
     for (id, def) in loading.rows::<NpcDef>(content) {
         let key = id.path(content);
+        let behaving = Behaving::of_row(content, id, Facts::default());
+        let mut judged = true;
+        for (index, listed) in def.skills.iter().enumerate() {
+            if let Some(when) = &listed.when {
+                let pointer = format!("/skills/{index}/when");
+                judged &= bind.check_formula(&behaving, &pointer, when, Me::Owner, Them::Subject);
+            }
+        }
+        if !judged {
+            loading.fail(id);
+            continue;
+        }
         let notices = notice_scripts(content, id, def, bind.of(OwnerRow::of_row(id)), settings);
         for (span, nodes) in &notices {
             bind.bind_nodes(
@@ -322,7 +313,7 @@ pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
                 nodes,
                 ScriptSite {
                     file: fields_file(key),
-                    pointer: notice_pointer(def, *span),
+                    pointer: notice_pointer(*span),
                 },
             );
         }

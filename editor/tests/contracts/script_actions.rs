@@ -1,870 +1,901 @@
-use engine::systems::npc::NPC_RUNNER;
-use engine::systems::skill::SKILL_RUNNER;
-use std::sync::Arc;
-use ui::egui;
+//! What a thing does, as its page works it: a row as a sentence of the fields its kind has, a
+//! formula typed on its line, a line typed with its tags, and what each act on the outline leaves
+//! in the file.
 
-use editor::app::Editor;
-use editor::project::RowSelection;
-use editor::shown::{self, ShownTable};
-use editor::tabs::{EditorPage, TabsClosed};
-use editor::views::script::{self, ScriptDoc, ScriptPart, ScriptRow};
-use editor::views::spreadsheet;
-use engine::core::script::ScriptDef;
-use engine::core::script::node::NEXT_EXIT;
-use engine::core::script::{Fill, Node, Target, VariableType};
-use engine::systems::area::warp::Warp;
-use engine::systems::combat::effects::Heal;
-use engine::systems::combat::effects::HealBy;
-use engine::systems::dialogue::ScriptLine;
-use engine::systems::npc::NpcDef;
-use serde_json::json;
-use testkit::path;
+use std::collections::HashSet;
 
-use crate::support::{self, Drawn, Frames, click, key};
+use editor::does::formula::{self, Names};
+use editor::does::row;
+use editor::does::talk::{Line, LinePart};
+use editor::landing::PagePlace;
+use editor::schema::{self, Nearby, SchemaKind};
+use editor::tabs::EditorPage;
+use engine::core::script::{Behaviour, Formula, Vocabulary};
+use engine::core::text::{TextFx, TextInk};
+use serde_json::{Value, json};
+use testkit::{Game, path};
+use ui::egui::{Key, Modifiers};
 
-const SCREEN: egui::Vec2 = egui::vec2(1600.0, 1000.0);
+use crate::appears::{adds, group, pick};
+use crate::page::{Page, TallPage, file_of};
+use crate::support;
 
-#[test]
-fn duplicating_or_deleting_several_selected_nodes_takes_every_one_of_them() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = open(support::game(), &scratch);
-    let at = talk();
-    let mut frames = ScriptFrames::new();
-    frames.run(&mut editor, &at, Vec::new());
-    select(&mut editor, &at, &["ask", "answer"]);
-
-    frames.run(
-        &mut editor,
-        &at,
-        key(egui::Key::D, egui::Modifiers::COMMAND),
-    );
-    let script = read(&editor);
-    let saying = |said: &str| {
-        script
-            .nodes
-            .values()
-            .filter(|node| matches!(node, Node::Dialogue(dialogue) if dialogue.lines.iter().any(|line| editor::spans::plain(&line.downcast_ref::<ScriptLine>().expect("a script line").text) == said)))
-            .count()
-    };
-    assert_eq!((saying("Well?"), saying("Fine.")), (2, 2));
-
-    editor.undo();
-    let mut frames = ScriptFrames::new();
-    frames.run(&mut editor, &at, Vec::new());
-    select(&mut editor, &at, &["ask", "answer"]);
-    frames.run(
-        &mut editor,
-        &at,
-        key(egui::Key::Delete, egui::Modifiers::NONE),
-    );
-
-    let names: Vec<String> = read(&editor).nodes.keys().cloned().collect();
-    assert_eq!(names, ["start"]);
-}
-
-#[test]
-fn a_closed_script_view_leaves_its_keys_to_the_view_shown_where_it_was() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = open(support::game().npc("wolf", 10.0, json!([])), &scratch);
-    let at = talk();
-    let mut frames = Frames::new(SCREEN);
-    let over = || vec![egui::Event::PointerMoved(egui::pos2(800.0, 400.0))];
-    editor.open_page(EditorPage::Script(at.clone()));
-    frames.run(over(), |ui| {
-        editor::shell::shortcuts(&mut editor, ui.ctx());
-        script::show(&mut editor, ui, &at);
-    });
-    editor.close_tabs(TabsClosed::All);
-
-    let wolf = path("npc", "wolf");
-    editor.remember(|game| {
-        let table = game.tables.entry("npc".to_owned()).or_default();
-        table.columns = vec!["leash".to_owned()];
-    });
-    let mut cells = ShownTable::default();
-    let mut sheet = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            shown::begin(ui.ctx(), true, Vec::new());
-            editor::shell::shortcuts(editor, ui.ctx());
-            spreadsheet::show(editor, ui, "npc");
-            cells = shown::pass(ui.ctx()).table.unwrap_or_default();
-        });
-        cells.clone()
-    };
-    sheet(&mut editor, over());
-    let shown = sheet(&mut editor, Vec::new());
-    let leash = shown.columns.iter().find(|(_, title, _)| title == "Leash");
-    let (id, ..) = leash.expect("a column of leashes");
-    let cell = shown
-        .cells
-        .iter()
-        .find(|cell| cell.row == wolf && cell.column == *id);
-    for events in click(cell.expect("the wolf's leash").rect.center())
-        .into_iter()
-        .chain([
-            vec![egui::Event::Text("12".to_owned())],
-            Vec::new(),
-            key(egui::Key::Enter, egui::Modifiers::NONE),
-        ])
-    {
-        sheet(&mut editor, events);
-        sheet(&mut editor, Vec::new());
-    }
-
-    let npc = editor
-        .read::<NpcDef>(&wolf)
-        .expect("a project")
-        .expect("the npc reads");
-    assert_eq!(npc.leash.0, 12.0);
-}
-
-#[test]
-fn enter_on_a_line_keeps_what_was_typed_into_it_and_adds_one_after() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = open(support::game(), &scratch);
-    let at = talk();
-    for (caret, typed, lines) in [
-        (egui::Key::Home, "", ["Well?", ""]),
-        (egui::Key::End, " Speak up.", ["Well? Speak up.", ""]),
-    ] {
-        let mut frames = ScriptFrames::new();
-        frames.run(&mut editor, &at, Vec::new());
-        select(&mut editor, &at, &["ask"]);
-        let line = frames
-            .run(&mut editor, &at, Vec::new())
-            .0
-            .into_iter()
-            .filter(|(text, _)| text == "Well?")
-            .map(|(_, rect)| rect)
-            .min_by(|a, b| a.left().total_cmp(&b.left()))
-            .expect("the line is drawn on its card");
-
-        for events in click(line.center())
-            .into_iter()
-            .chain([key(caret, egui::Modifiers::NONE)])
-            .chain((!typed.is_empty()).then(|| vec![egui::Event::Text(typed.to_owned())]))
-            .chain([key(egui::Key::Enter, egui::Modifiers::NONE)])
-        {
-            frames.run(&mut editor, &at, events);
-        }
-
-        let Some(Node::Dialogue(ask)) = read(&editor).nodes.get("ask").cloned() else {
-            panic!("ask is a dialogue");
-        };
-        let shown: Vec<String> = ask
-            .lines
-            .iter()
-            .map(|line| {
-                editor::spans::plain(
-                    &line
-                        .downcast_ref::<ScriptLine>()
-                        .expect("a script line")
-                        .text,
-                )
-            })
-            .collect();
-        assert_eq!(shown, lines, "{caret:?}");
-        editor.undo();
-    }
-}
-
-#[test]
-fn a_script_lists_every_module_running_it_with_the_values_it_gives() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let counted = |runs_on: &str, on: serde_json::Value| {
-        json!({
-            "runs_on": runs_on,
-            "variables": { "times": { "type": "integer", "default": 1 } },
-            "nodes": {
-                "on": on,
-                "check": {
-                    "type": "if",
-                    "test": { "type": "at_least", "a": { "var": "times" }, "b": 4 },
-                    "yes": "rest",
-                    "no": "rest",
-                },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "rest" },
-            },
-        })
-    };
-    let game = support::game()
+/// A game of one skill, which does nothing yet.
+fn caster() -> Game {
+    support::game()
+        .file("icons/flame.png", testkit::png(32, 32))
         .row(
-            "script",
-            "chime",
-            counted("area", json!({ "type": "on", "event": "discovered", "next": "check" })),
+            "skill_types",
+            "fire",
+            json!({ "name": "fire", "icon": "icons/flame.png" }),
         )
         .row(
-            "script",
-            "door",
-            counted(
-                "object",
-                json!({ "type": "on", "event": "entered", "by": "characters", "next": "check" }),
-            ),
-        )
-        .edit_scene(support::AREA, |scene| {
-            let scene = scene.as_array_mut().expect("a scene");
-            scene.push(json!({ "type": "script", "script": path("script", "chime"), "values": { "times": 5 } }));
-            scene.push(json!({
-                "type": "place",
-                "name": "door",
-                "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
-                "scripts": [{ "script": path("script", "door"), "values": { "times": 2 } }],
-            }));
-        });
-    let mut editor = open(game, &scratch);
-
-    for (script, given) in [("chime", "times 5"), ("door", "times 2")] {
-        let at = ScriptRow::new(path("script", script));
-        editor.views.script.part = ScriptPart::UsedBy;
-        let drawn = ScriptFrames::new().run(&mut editor, &at, Vec::new());
-        assert!(drawn.any(|text| text == given), "{script}: {drawn:?}");
-    }
-}
-
-#[test]
-fn a_condition_inside_a_query_is_shown_as_a_condition_within_the_screen() {
-    let watch = json!({
-        "runs_on": "npc",
-        "locals": { "target": "actor" },
-        "nodes": {
-            "start": { "type": "on", "event": "started", "next": "found" },
-            "found": {
-                "type": "if",
-                "test": { "type": "present", "actor": { "type": "local", "local": "target" } },
-                "yes": "rest",
-                "no": "rest",
-            },
-            "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "rest" },
-        },
-    });
-    let steel = json!({
-        "runs_on": "status_effect",
-        "nodes": {
-            "start": { "type": "on", "event": "activated", "next": "harden" },
-            "harden": {
-                "type": "boost",
-                "stat": "max_health",
-                "by": {
-                    "type": "multiply",
-                    "a": { "type": "status_power" },
-                    "b": { "type": "add", "a": { "type": "status_power" }, "b": 12345 },
-                },
-            },
-        },
-    });
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .row("script", "watch", watch)
-        .row("script", "steel", steel);
-    let mut editor = open(game, &scratch);
-    for (script, node, last) in [("watch", "found", "target"), ("steel", "harden", "12345")] {
-        let at = ScriptRow::new(path("script", script));
-        let mut frames = ScriptFrames::new();
-        frames.run(&mut editor, &at, Vec::new());
-        select(&mut editor, &at, &[node]);
-
-        let drawn = frames.run(&mut editor, &at, Vec::new());
-
-        let shown = drawn
-            .rect(last)
-            .unwrap_or_else(|| panic!("{script}: {last} is drawn: {drawn:?}"));
-        assert!(
-            shown.right() <= SCREEN.x,
-            "{script}: {last} fits on screen: {shown:?}"
-        );
-        assert!(!drawn.any(|text| text.contains("\"type\"")), "{drawn:?}");
-    }
-}
-
-#[test]
-fn a_variable_given_another_type_drops_the_default_it_had_as_the_old_one() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row(
-        "script",
-        "tally",
-        json!({
-            "runs_on": "npc",
-            "variables": { "count": { "type": "integer", "default": 3 } },
-            "nodes": {
-                "start": { "type": "on", "event": "started", "next": "rest" },
-                "rest": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "rest" },
-            },
-        }),
-    );
-    let mut editor = open(game, &scratch);
-    let at = ScriptRow::new(path("script", "tally"));
-    let mut frames = ScriptFrames::new();
-    frames.run(&mut editor, &at, Vec::new());
-    for chip in ["Integer", "Text"] {
-        let at_chip = frames.run(&mut editor, &at, Vec::new()).at(chip);
-        for events in click(at_chip) {
-            frames.run(&mut editor, &at, events);
-        }
-    }
-
-    let script = editor
-        .read::<ScriptDef>(&at.key)
-        .expect("a project")
-        .expect("the script reads");
-    let count = &script.variables["count"];
-    assert_eq!(count.ty, VariableType::Text);
-    assert!(count.default.is_none());
-}
-
-#[test]
-fn every_node_a_script_offers_lands_after_its_event_or_is_refused_for_what_it_is() {
-    let skill = json!({
-        "name": "Lunge",
-        "icon": "icons/cap.png",
-        "target": "enemy",
-        "points": [1],
-        "scripts": [{ "script": path("script", "lunge_used") }],
-    });
-    let wolf = json!([{ "type": "script", "script": path("script", "wolf_hunting") }]);
-    let mut refused = Vec::new();
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .file("icons/cap.png", testkit::png(16, 16))
-        .sfx("swish")
-        .vfx("spark")
-        .row("skill", "lunge", skill.clone())
-        .item("coin", json!({ "category": "material" }))
-        .edit_settings(|settings| {
-            settings["market"] = json!({
-                "currency": path("item", "coin"),
-                "deposit_currency": path("item", "coin"),
-                "max_goods_items": 3,
-                "max_price_items": 3,
-                "durations": [3600.0],
-                "deposit": 5,
-                "max_listings": 10,
-                "page_rows": 50,
-            });
-        })
-        .npc("wolf", 10.0, wolf.clone())
-        .script(
-            "lunge_used",
             "skill",
-            json!({ "used": { "type": "on", "event": "used" } }),
+            "strike",
+            json!({ "name": "Strike", "icon": "icons/flame.png", "types": ["fire"] }),
         )
-        .script(
-            "wolf_hunting",
-            "npc",
-            json!({ "used": { "type": "on", "event": "started" } }),
-        );
-    let mut editor = support::open(game, &scratch);
-    for (name, kind) in [("lunge_used", SKILL_RUNNER), ("wolf_hunting", NPC_RUNNER)] {
-        let at = ScriptRow::new(path("script", name));
-        let offered: Vec<String> = editor
-            .project
-            .as_ref()
-            .expect("a project")
-            .catalogue
-            .entries
-            .iter()
-            .filter(|entry| entry.fits(true))
-            .filter(|entry| entry.owners.is_empty() || entry.owners.contains(&kind))
-            .map(|entry| entry.kind.clone())
-            .collect();
+}
 
-        for node in &offered {
-            let doc = ScriptDoc::load(&editor, &at).expect("the script");
-            while editor.messages.newest().is_some() {
-                editor.close_message();
-            }
-            script::add_node(
-                &mut editor,
-                &doc,
-                node,
-                None,
-                Some(("used".to_owned(), NEXT_EXIT)),
+/// Adds the step the menu finds for `typed` to the list the page shows whose place ends in
+/// `list`.
+fn add_step(page: &mut Page, editor: &mut editor::app::Editor, list: &str, typed: &str) {
+    let add = shown_list(page, list)
+        .add
+        .expect("the list ends in what adds a step");
+    page.click(editor, add.center());
+    page.run(editor, vec![ui::egui::Event::Text(typed.to_owned())]);
+    page.settle(editor);
+    page.press(editor, Key::Enter, Modifiers::NONE);
+}
+
+fn shown_list<'p>(page: &'p Page, list: &str) -> &'p editor::shown::ShownList {
+    let lists = &page.thing.lists;
+    let found = lists.iter().find(|shown| shown.pointer.ends_with(list));
+    let shown = || lists.iter().map(|shown| shown.pointer.as_str());
+    found.unwrap_or_else(|| panic!("{list} shows among {:?}", shown().collect::<Vec<_>>()))
+}
+
+fn said_in(page: &Page, list: &str) -> Vec<String> {
+    let rows = shown_list(page, list).rows.iter();
+    rows.map(|row| row.said.clone()).collect()
+}
+
+#[test]
+fn the_menu_of_steps_lists_only_what_the_thing_can_run() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let appears = json!({ "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let game = caster().npc("crier", 8.0, appears);
+    let mut editor = support::open(game, &scratch);
+    for (table, name, list, calls_out) in [
+        ("skill", "strike", "/when_used/do", false),
+        ("npc", "crier", "/when_started/do", true),
+    ] {
+        let mut page = Page::of(&mut editor, table, name);
+        let add = shown_list(&page, list).add.expect("what adds a step");
+        page.click(&mut editor, add.center());
+        page.run(&mut editor, vec![ui::egui::Event::Text("call".to_owned())]);
+        page.settle(&mut editor);
+        let offered = |title: &str| {
+            let drawn = page.drawn.0.iter();
+            drawn
+                .filter_map(|(text, _)| text.lines().next())
+                .any(|first| first == title)
+        };
+        assert_eq!(offered("Call out"), calls_out, "{table}: {:?}", page.drawn);
+        let told = offered("Only steps a skill can run are listed.");
+        assert_eq!(told, !calls_out, "{table}: {:?}", page.drawn);
+    }
+}
+
+#[test]
+fn a_step_is_added_set_in_carried_copied_and_taken_away_on_the_outline() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(caster(), &scratch);
+    let mut page = Page::of(&mut editor, "skill", "strike");
+    let steps = |page: &Page, editor: &mut editor::app::Editor| {
+        let file = page.file(editor);
+        file.pointer("/does/0/when_used/do")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let wait = json!({ "wait": { "seconds": 1 } });
+    let repeat = |within: Value| json!({ "repeat": { "do": within, "times": 2 } });
+    assert!(page.file(&mut editor).get("does").is_none(), "nothing yet");
+
+    add_step(&mut page, &mut editor, "/when_used/do", "wait");
+    assert_eq!(steps(&page, &mut editor), json!([wait]), "the first step");
+
+    add_step(&mut page, &mut editor, "/when_used/do", "repeat");
+    assert_eq!(
+        steps(&page, &mut editor),
+        json!([wait, repeat(json!([]))]),
+        "a repeat stands in the file while its first step is still to be written"
+    );
+    assert_eq!(
+        said_in(&page, "/when_used/do"),
+        ["wait 1 s", "repeat 2 times"]
+    );
+    let waiting = shown_list(&page, "/when_used/do").rows.last();
+    let lacks = waiting.and_then(|row| row.step.as_ref()?.lacks.clone());
+    assert_eq!(lacks.as_deref(), Some("a step"));
+
+    add_step(&mut page, &mut editor, "/repeat/do", "wait");
+    assert_eq!(
+        steps(&page, &mut editor),
+        json!([wait, repeat(json!([wait]))]),
+        "its first step, which is at hand"
+    );
+
+    for (pressed, held, left) in [
+        (
+            Key::D,
+            Modifiers::COMMAND,
+            json!([wait, repeat(json!([wait, wait]))]),
+        ),
+        (
+            Key::Tab,
+            Modifiers::SHIFT,
+            json!([wait, repeat(json!([wait])), wait]),
+        ),
+        (
+            Key::ArrowUp,
+            Modifiers::ALT,
+            json!([wait, wait, repeat(json!([wait]))]),
+        ),
+        (
+            Key::ArrowDown,
+            Modifiers::ALT,
+            json!([wait, repeat(json!([wait])), wait]),
+        ),
+        (
+            Key::Tab,
+            Modifiers::NONE,
+            json!([wait, repeat(json!([wait, wait]))]),
+        ),
+        (
+            Key::Delete,
+            Modifiers::NONE,
+            json!([wait, repeat(json!([wait]))]),
+        ),
+    ] {
+        page.press(&mut editor, pressed, held);
+        assert_eq!(steps(&page, &mut editor), left, "{pressed:?} {held:?}");
+    }
+    assert_eq!(
+        said_in(&page, "/when_used/do"),
+        ["wait 1 s", "repeat 2 times"]
+    );
+    assert_eq!(said_in(&page, "/repeat/do"), ["wait 1 s"]);
+}
+
+#[test]
+fn a_quest_put_into_someones_talk_goes_where_their_talk_has_room() {
+    let talk =
+        |steps: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
+    let game = || {
+        support::game()
+            .quest(
+                "hunt",
+                json!({
+                    "name": "Hunt",
+                    "blurb": "Thin them out.",
+                    "goals": [{ "task": { "task": "read", "label": "Read it" } }],
+                    "hand_over": "Done.",
+                }),
+            )
+            .npc("silent", 8.0, json!({}))
+            .npc(
+                "chatty",
+                8.0,
+                talk(json!([{ "say": { "text": "Hello." } }, { "choose": [{ "label": "Bye" }] }])),
+            )
+            .npc(
+                "teller",
+                8.0,
+                talk(json!([{ "say": { "text": "One." } }, { "say": { "text": "Two." } }])),
+            )
+    };
+    let quest = path("quest", "hunt");
+    let whole = "offered and handed in, in someone's talk…";
+    let hand_in = "handed in only, in someone's talk…";
+    for (person, part, at, offers) in [
+        ("silent", whole, "/does/0/when_talked_to/do/0", true),
+        (
+            "chatty",
+            whole,
+            "/does/0/when_talked_to/do/1/choose/0/do/0",
+            true,
+        ),
+        (
+            "teller",
+            whole,
+            "/does/0/when_talked_to/do/2/choose/0/do/0",
+            true,
+        ),
+        ("silent", hand_in, "/does/0/when_talked_to/do/0", false),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(game(), &scratch);
+        let who = path("npc", person);
+        let name = editor.name_of(&who);
+        let mut page = TallPage::of(&mut editor, EditorPage::for_row("quest", &quest));
+        let at_add = adds(&page, part);
+        page.click(&mut editor, at_add);
+        pick(&mut page, &mut editor, &name);
+        let project = editor.project.as_mut().expect("a game");
+        project.settle();
+        if let Some(refused) = project.take_refused() {
+            panic!(
+                "{person} {part:?}: taken back, {}",
+                refused.refusal.sentence()
             );
-            if editor.messages.newest().is_some() {
-                continue;
-            }
-            support::files(&mut editor);
-            if let Some(taken_back) = editor.project.as_mut().and_then(|p| p.take_refused()) {
-                let refusal = &taken_back.refusal;
-                let at = refusal.pointer.trim_start_matches("/nodes/");
-                let its_own =
-                    at != "used" && refusal.problem.found.starts_with(&format!("{at} in "));
-                if !its_own {
-                    refused.push(format!("{name} {node}: {}", refusal.sentence()));
-                }
-                continue;
-            }
-            let script = editor
-                .read::<ScriptDef>(&at.key)
-                .expect("a project")
-                .expect("the script reads");
-            if !matches!(&script.nodes["used"], Node::On { next, .. } if next.to().is_some()) {
-                refused.push(format!("{name} {node}: not written"));
-            }
-            editor.undo();
         }
-    }
-    assert!(
-        refused.is_empty(),
-        "refused for another's fault: {refused:#?}"
-    );
-}
-
-#[test]
-fn a_node_field_made_a_variable_gives_the_script_that_variable_and_the_field_its_name() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row(
-        "script",
-        "door",
-        json!({
-            "runs_on": "object",
-            "nodes": {
-                "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-                "warp": { "type": "warp", "to": { "area": path("area", support::AREA), "x": 1.0, "y": 1.0 } },
-            },
-        }),
-    );
-    let mut editor = support::open(game, &scratch);
-    let at = ScriptRow::new(path("script", "door"));
-    let selection = RowSelection::parts("script", &at.key, vec!["node:warp".to_owned()]);
-    let mut frames = Frames::new(SCREEN);
-    let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            let doc = ScriptDoc::load(editor, &at).expect("the script");
-            script::inspect::show(editor, ui, &doc, &selection);
-        })
-    };
-    let at_text = |drawn: &Drawn, text: &str| {
-        drawn
-            .0
-            .iter()
-            .find(|(shown, _)| shown == text)
-            .map(|(_, rect)| rect.center())
-            .unwrap_or_else(|| panic!("{text} is drawn: {drawn:?}"))
-    };
-
-    let drawn = inspect(&mut editor, Vec::new());
-    let hole = at_text(&drawn, "◇");
-    for events in click(hole) {
-        inspect(&mut editor, events);
-    }
-    let drawn = inspect(&mut editor, Vec::new());
-    let make = at_text(&drawn, "Make variable");
-    for events in click(make) {
-        inspect(&mut editor, events);
-    }
-
-    let script = editor
-        .read::<ScriptDef>(&at.key)
-        .expect("a project")
-        .expect("the script reads");
-    assert_eq!(script.variables["to"].ty, VariableType::Place);
-    let Node::Effect(effect) = &script.nodes["warp"] else {
-        panic!("warp is an effect");
-    };
-    let warp = effect.downcast_ref::<Warp>().expect("warp is a warp");
-    assert!(matches!(&warp.to, Fill::Var { var } if var == "to"));
-}
-
-#[test]
-fn a_node_added_to_an_empty_script_shows_on_its_canvas() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row("script", "blank", json!({ "runs_on": "item", "nodes": {} }));
-    let mut editor = support::open(game, &scratch);
-    let at = ScriptRow::new(path("script", "blank"));
-    let mut frames = ScriptFrames::new();
-    let over_the_canvas = vec![egui::Event::PointerMoved(egui::pos2(800.0, 500.0))];
-    frames.run(&mut editor, &at, over_the_canvas.clone());
-
-    let tab = [over_the_canvas, key(egui::Key::Tab, egui::Modifiers::NONE)].concat();
-    frames.run(&mut editor, &at, tab);
-    frames.run(&mut editor, &at, vec![egui::Event::Text("on".into())]);
-    frames.run(
-        &mut editor,
-        &at,
-        key(egui::Key::Enter, egui::Modifiers::NONE),
-    );
-    support::files(&mut editor);
-    let drawn = frames.run(&mut editor, &at, Vec::new());
-
-    let rect = |text: &str| {
-        drawn
-            .0
-            .iter()
-            .find(|(shown, _)| shown.starts_with(text))
-            .map(|(_, rect)| *rect)
-            .unwrap_or_else(|| panic!("{text} is drawn: {drawn:?}"))
-    };
-    let canvas = egui::Rect::from_min_max(
-        rect("blank.script · runs on").min,
-        egui::pos2(rect("Inspector").min.x, SCREEN.y),
-    );
-    let card = rect("next · end");
-    assert!(
-        canvas.contains_rect(card),
-        "{card:?} lies on the canvas {canvas:?}"
-    );
-}
-
-#[test]
-fn the_canvas_and_outline_chips_switch_the_view_by_a_click() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = open(support::game(), &scratch);
-    let at = talk();
-    let mut frames = ScriptFrames::new();
-    let outlined = |drawn: &Drawn| drawn.0.iter().any(|(text, _)| text == " → ");
-    let mut drawn = frames.run(&mut editor, &at, Vec::new());
-    assert!(!outlined(&drawn), "a script opens on its canvas");
-
-    for (chip, outline) in [("Outline", true), ("Canvas", false)] {
-        let at_chip = drawn
-            .0
-            .iter()
-            .find(|(text, _)| text == chip)
-            .map(|(_, rect)| rect.center());
-        for events in click(at_chip.unwrap_or_else(|| panic!("the {chip} chip is drawn"))) {
-            frames.run(&mut editor, &at, events);
-        }
-        drawn = frames.run(&mut editor, &at, Vec::new());
-        assert_eq!(outlined(&drawn), outline, "{chip} clicked");
-    }
-}
-
-#[test]
-fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_the_game_takes_it() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .memory("warned", "never")
-        .npc(
-            "healer",
-            10.0,
-            json!([{ "type": "script", "script": path("script", "mend") }]),
-        )
-        .npc(
-            "crier",
-            10.0,
-            json!([{ "type": "script", "script": path("script", "call") }]),
-        )
-        .script(
-            "mend",
-            "npc",
-            json!({
-                "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "marks": ["news"], "next": "heal" },
-                "heal": { "type": "heal", "by": "full" },
-            }),
-        )
-        .script(
-            "watch",
-            "npc",
-            json!({
-                "start": { "type": "on", "event": "started", "next": "found" },
-                "found": { "type": "if", "test": { "type": "in_area", "area": support::area() } },
-            }),
-        )
-        .script(
-            "call",
-            "npc",
-            json!({
-                "start": { "type": "on", "event": "started", "next": "shout" },
-                "shout": { "type": "say", "text": "Hear ye", "next": "roam" },
-                "roam": { "type": "wander", "priority": 1 },
-            }),
-        );
-    let mut editor = support::open(game, &scratch);
-    {
-        let at = ScriptRow::new(path("script", "mend"));
-        let selection = RowSelection::parts("script", &at.key, vec!["node:heal".to_owned()]);
-        let mut frames = Frames::new(SCREEN);
-        let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-            frames.run(events, |ui| {
-                let doc = ScriptDoc::load(editor, &at).expect("the script");
-                script::inspect::show(editor, ui, &doc, &selection);
-            })
+        let file = file_of(&mut editor, &who);
+        let put = file
+            .pointer(at)
+            .unwrap_or_else(|| panic!("{person}: {at} of {}", file["does"]));
+        let hands_in = put.pointer("/if/then/1/hand_in/quest");
+        assert_eq!(hands_in, Some(&json!(quest)), "{person} {part:?}: {put}");
+        let offered = put.pointer("/if/else/0/if/else/1/offer_quest/quest");
+        assert_eq!(offered.is_some(), offers, "{person} {part:?}: {put}");
+        page.settle(&mut editor);
+        let told = |title: &str| -> Vec<&str> {
+            let rows = group(&page, title).rows.iter();
+            rows.map(|row| row.name.as_str()).collect()
         };
-        inspect(&mut editor, Vec::new());
-        let full = inspect(&mut editor, Vec::new()).at("Full");
-        assert!(
-            !inspect(&mut editor, Vec::new())
-                .0
-                .iter()
-                .filter(|(text, _)| text == "Full")
-                .nth(1)
-                .is_some(),
-            "Full shows once"
-        );
-        for events in click(full) {
-            inspect(&mut editor, events);
-        }
-        let expression = inspect(&mut editor, Vec::new()).at("Expression");
-
-        for events in click(expression) {
-            inspect(&mut editor, events);
-        }
-        support::files(&mut editor);
-
-        let refused = editor
-            .project
-            .as_mut()
-            .and_then(|project| project.take_refused());
-        assert!(
-            refused.is_none(),
-            "{:?}",
-            refused.map(|taken| taken.refusal.sentence())
-        );
-        let script = editor
-            .read::<ScriptDef>(&at.key)
-            .expect("a project")
-            .expect("the script reads");
-        let Node::Effect(effect) = &script.nodes["heal"] else {
-            panic!("heal is an effect");
+        assert_eq!(told("Handed in to"), [name.as_str()], "{person} {part:?}");
+        let offered_by = if offers {
+            vec![name.as_str()]
+        } else {
+            Vec::new()
         };
-        let heal = effect.downcast_ref::<Heal>().expect("heal is a heal");
-        assert!(matches!(heal.by, HealBy::Amount(_)));
-    }
-    {
-        let at = ScriptRow::new(path("script", "mend"));
-        let selection = RowSelection::parts("script", &at.key, vec!["node:start".to_owned()]);
-        let mut frames = Frames::new(SCREEN);
-        let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-            frames.run(events, |ui| {
-                let doc = ScriptDoc::load(editor, &at).expect("the script");
-                script::inspect::show(editor, ui, &doc, &selection);
-            })
-        };
-        for (pressed, marks) in [
-            ("Mark", ["news", "quest_ready"]),
-            ("Quest ready", ["news", "quest_ready"]),
-            ("Talking", ["news", "talking"]),
-        ] {
-            inspect(&mut editor, Vec::new());
-            let pressed = inspect(&mut editor, Vec::new()).at(pressed);
-            for events in click(pressed) {
-                inspect(&mut editor, events);
-            }
-            let script = support::files(&mut editor).json_owned(&at.key);
-            let script = script.expect("the script");
-            assert_eq!(script["nodes"]["start"]["marks"], json!(marks));
-        }
-    }
-    {
-        let at = ScriptRow::new(path("script", "watch"));
-        let selection = RowSelection::parts("script", &at.key, vec!["node:found".to_owned()]);
-        let mut frames = Frames::new(SCREEN);
-        let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-            frames.run(events, |ui| {
-                let doc = ScriptDoc::load(editor, &at).expect("the script");
-                script::inspect::show(editor, ui, &doc, &selection);
-            })
-        };
-
-        let mut shown = "in area";
-        let mut refused = Vec::new();
-        for query in ["set within", "present", "is npc", "walking", "hostile"] {
-            inspect(&mut editor, Vec::new());
-            let chip = inspect(&mut editor, Vec::new()).at(shown);
-            for events in click(chip) {
-                inspect(&mut editor, events);
-            }
-            let mut entry = inspect(&mut editor, Vec::new()).seen(query);
-            for _ in 0..20 {
-                if entry.is_some() {
-                    break;
-                }
-                let wheel = vec![
-                    egui::Event::PointerMoved(chip + egui::vec2(0.0, 120.0)),
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: egui::vec2(0.0, -120.0),
-                        modifiers: egui::Modifiers::NONE,
-                        phase: egui::TouchPhase::Move,
-                    },
-                ];
-                inspect(&mut editor, wheel);
-                for _ in 0..20 {
-                    entry = inspect(&mut editor, Vec::new()).seen(query);
-                }
-            }
-            for events in click(entry.expect("the query is offered").center()) {
-                inspect(&mut editor, events);
-            }
-            support::files(&mut editor);
-
-            if let Some(taken) = editor.project.as_mut().and_then(|p| p.take_refused()) {
-                refused.push(format!("{query}: {}", taken.refusal.sentence()));
-            } else if !inspect(&mut editor, Vec::new()).any(|text| text == query) {
-                refused.push(format!("{query}: not picked"));
-            } else {
-                shown = query;
-            }
-        }
-        assert!(refused.is_empty(), "{refused:#?}");
-    }
-    {
-        let at = ScriptRow::new(path("script", "call"));
-        for (node, field) in [("shout", "within"), ("roam", "leash")] {
-            let selection = RowSelection::parts("script", &at.key, vec![format!("node:{node}")]);
-            let mut frames = Frames::new(SCREEN);
-            let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-                frames.run(events, |ui| {
-                    let doc = ScriptDoc::load(editor, &at).expect("the script");
-                    script::inspect::show(editor, ui, &doc, &selection);
-                })
-            };
-            inspect(&mut editor, Vec::new());
-            let label = editor::schema::title(field);
-            let set = inspect(&mut editor, Vec::new()).box_of(&label);
-            for events in click(set) {
-                inspect(&mut editor, events);
-            }
-            support::files(&mut editor);
-
-            let refused = editor
-                .project
-                .as_mut()
-                .and_then(|project| project.take_refused());
+        assert_eq!(told("Offered by"), offered_by, "{person} {part:?}");
+        if person == "chatty" {
+            let answer = file
+                .pointer("/does/0/when_talked_to/do/1/choose/0")
+                .expect("it");
+            assert_eq!(answer["label"], json!("Hunt"), "{answer}");
             assert!(
-                refused.is_none(),
-                "{field}: {:?}",
-                refused.map(|taken| taken.refusal.sentence())
+                answer.get("requires").is_some(),
+                "said until it is done: {answer}"
             );
-            let script = support::files(&mut editor)
-                .json_owned(&at.key)
-                .expect("the script");
-            assert!(script["nodes"][node].get(field).is_some(), "{field} is set");
+            let kept = file.pointer("/does/0/when_talked_to/do/1/choose/1/label");
+            assert_eq!(kept, Some(&json!("Bye")), "the answers it had stay");
+        }
+        if person == "teller" {
+            let kept = [0, 1].map(|at| {
+                file.pointer(&format!("/does/0/when_talked_to/do/{at}/say/text"))
+                    .cloned()
+            });
+            let lines = [Some(json!("One.")), Some(json!("Two."))];
+            assert_eq!(kept, lines, "the lines it had stay");
         }
     }
 }
 
 #[test]
-fn a_local_declared_in_the_scripts_header_is_what_a_fresh_set_value_writes() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .npc(
-            "wolf",
-            10.0,
-            json!([{ "type": "script", "script": path("script", "hunt") }]),
-        )
-        .script(
-            "hunt",
-            "npc",
-            json!({
-                "start": { "type": "on", "event": "started", "next": "keep" },
-                "keep": { "type": "set", "values": [] },
-            }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let at = ScriptRow::new(path("script", "hunt"));
-    let mut frames = Frames::new(SCREEN);
-    let mut header = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            let doc = ScriptDoc::load(editor, &at).expect("the script");
-            script::inspect::script_row(editor, ui, &doc);
-        })
-    };
-    header(&mut editor, Vec::new());
-    let locals_key = header(&mut editor, Vec::new()).at("new local");
-    for events in click(locals_key) {
-        header(&mut editor, events);
-    }
-    header(&mut editor, vec![egui::Event::Text("prey".to_owned())]);
-    let add = header(&mut editor, Vec::new()).at("Local");
-    for events in click(add) {
-        header(&mut editor, events);
-    }
-    support::files(&mut editor);
-
-    let selection = RowSelection::parts("script", &at.key, vec!["node:keep".to_owned()]);
-    let mut frames = Frames::new(SCREEN);
-    let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            let doc = ScriptDoc::load(editor, &at).expect("the script");
-            script::inspect::show(editor, ui, &doc, &selection);
-        })
-    };
-    inspect(&mut editor, Vec::new());
-    let add = inspect(&mut editor, Vec::new()).at("Add");
-    for events in click(add) {
-        inspect(&mut editor, events);
-    }
-    let value = inspect(&mut editor, Vec::new()).choice("Values");
-    for events in click(value) {
-        inspect(&mut editor, events);
-    }
-    support::files(&mut editor);
-
-    let refused = editor
-        .project
-        .as_mut()
-        .and_then(|project| project.take_refused());
-    assert!(
-        refused.is_none(),
-        "{:?}",
-        refused.map(|taken| taken.refusal.sentence())
-    );
-    let script = editor
-        .read::<ScriptDef>(&at.key)
-        .expect("a project")
-        .expect("the script reads");
-    assert!(script.locals.contains_key("prey"), "{:?}", script.locals);
-    let Node::Set { values, .. } = &script.nodes["keep"] else {
-        panic!("keep is a set");
-    };
-    assert!(
-        matches!(values.as_slice(), [only] if only.target == Target::Local("prey".to_owned())),
-        "the set writes prey"
-    );
-    assert!(inspect(&mut editor, Vec::new()).any(|text| text == "local prey"));
-}
-
-fn talk() -> ScriptRow {
-    ScriptRow::new(path("script", "talk"))
-}
-
-fn select(editor: &mut Editor, at: &ScriptRow, nodes: &[&str]) {
-    let doc = ScriptDoc::load(editor, at).expect("the script");
-    let nodes: Vec<String> = nodes.iter().map(|node| (*node).to_owned()).collect();
-    script::select_nodes(editor, &doc, &nodes);
-}
-
-/// `game` with the `talk` script, open in the editor.
-fn open(game: testkit::Game, scratch: &tempfile::TempDir) -> Editor {
-    let line = |text: &str| json!({ "by": { "type": "narrator" }, "text": text });
-    let game = game.script(
-        "talk",
-        "npc",
-        json!({
-            "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "ask" },
-            "ask": { "type": "dialogue", "lines": [line("Well?")], "choices": [{ "label": "Go on.", "to": "answer" }] },
-            "answer": { "type": "dialogue", "lines": [line("Fine.")], "choices": [{ "label": "Bye." }] },
-        }),
-    );
-    support::open(game, scratch)
-}
-
-fn read(editor: &Editor) -> Arc<ScriptDef> {
-    editor
-        .read::<ScriptDef>(&path("script", "talk"))
-        .expect("a project")
-        .expect("the script reads")
-}
-
-/// The script view drawn as the editor draws it in its tab, taking the editor's keys.
-struct ScriptFrames(Frames);
-
-impl ScriptFrames {
-    fn new() -> ScriptFrames {
-        ScriptFrames(Frames::new(SCREEN))
-    }
-
-    /// Draws a frame of `events` and one more to settle, giving what the last one drew.
-    fn run(&mut self, editor: &mut Editor, at: &ScriptRow, events: Vec<egui::Event>) -> Drawn {
-        editor.open_page(EditorPage::Script(at.clone()));
-        let mut drawn = Drawn::default();
-        for events in [events, Vec::new()] {
-            drawn = self.0.run(events, |ui| {
-                editor::shell::shortcuts(editor, ui.ctx());
-                script::show(editor, ui, at);
-            });
+fn a_talk_is_typed_line_by_line_with_a_sign_for_an_answer_a_topic_and_a_step() {
+    let hello = json!([{ "say": { "text": "Hello." } }]);
+    let talks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": hello } }] });
+    let list = "/when_talked_to/do";
+    let row = |at: &str| format!("/does/0{list}/1{at}");
+    for (typed, held) in [
+        (
+            vec![("Fine day.", true)],
+            vec![(row("/say/text"), json!("Fine day."))],
+        ),
+        (
+            vec![("> Who are you?", true), ("> Bye", true)],
+            vec![
+                (row("/choose/0/label"), json!("Who are you?")),
+                (row("/choose/1/label"), json!("Bye")),
+            ],
+        ),
+        (
+            vec![
+                ("# rumours", true),
+                ("> Heard the news?", true),
+                ("> No", true),
+            ],
+            vec![
+                (row("/go_to/topic"), json!("rumours")),
+                (
+                    "/topics/rumours/0/choose/0/label".to_owned(),
+                    json!("Heard the news?"),
+                ),
+                ("/topics/rumours/0/choose/1/label".to_owned(), json!("No")),
+            ],
+        ),
+        (
+            vec![("Press {inter", true), (" to go on.", true)],
+            vec![(
+                row("/say/text"),
+                json!("Press <key>interact</key> to go on."),
+            )],
+        ),
+        (
+            vec![("/", false), ("wait", true)],
+            vec![(row("/wait/seconds"), json!(1))],
+        ),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = support::game().npc("bram", 8.0, talks.clone());
+        let mut editor = support::open(game, &scratch);
+        let mut page = Page::of(&mut editor, "npc", "bram");
+        let add = shown_list(&page, list)
+            .add
+            .expect("the box a line is typed in");
+        page.click(&mut editor, add.center());
+        for (line, entered) in &typed {
+            page.type_text(&mut editor, line);
+            if *entered {
+                page.press(&mut editor, Key::Enter, Modifiers::NONE);
+            }
         }
-        drawn
+        let file = page.file(&mut editor);
+        for (at, value) in held {
+            assert_eq!(file.pointer(&at), Some(&value), "{typed:?}: {at} of {file}");
+        }
     }
+}
+
+#[test]
+fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let waits = json!({ "does": [{ "when_attacked": { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let mut editor = support::open(support::game().npc("guard", 8.0, waits), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "guard");
+    let row = shown_list(&page, "/when_attacked/do").rows[0].rect;
+    page.click(&mut editor, row.right_center() - ui::egui::vec2(120.0, 0.0));
+    let line = |page: &Page| {
+        let mut lines = page.formulas.iter();
+        let shown = lines.rfind(|line| line.pointer.ends_with("/wait/seconds"));
+        shown
+            .cloned()
+            .unwrap_or_else(|| panic!("the line of the wait shows: {:?}", page.drawn))
+    };
+    let seconds = |page: &Page, editor: &mut editor::app::Editor| {
+        let file = page.file(editor);
+        let seconds = file.pointer("/does/0/when_attacked/do/0/wait/seconds");
+        seconds.cloned().expect("the wait has its seconds")
+    };
+    let nothing = |_: &str| Vec::new();
+    let names = Names {
+        things: &nothing,
+        kept: None,
+        inputs: Vec::new(),
+    };
+    let tree = |typed: &str| formula::read(typed, &names).expect("it reads");
+    let type_over = |page: &mut Page, editor: &mut editor::app::Editor, typed: &str| {
+        let at = line(page).rect.center();
+        page.click(editor, at);
+        page.press(editor, Key::A, Modifiers::COMMAND);
+        page.type_text(editor, typed);
+    };
+
+    type_over(&mut page, &mut editor, "1 + lev");
+    assert_eq!(line(&page).offers, ["level(me)", "level(them)"]);
+    page.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let taken = line(&page);
+    assert_eq!(
+        (taken.text.as_str(), taken.typing),
+        ("1 + level(them)", true),
+        "the key that confirms takes the offer the arrows lit, and the line keeps the keys"
+    );
+    assert_eq!(
+        seconds(&page, &mut editor),
+        json!(1),
+        "nothing is written yet"
+    );
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let written = seconds(&page, &mut editor);
+    assert!(
+        alike(&written, &tree("1 + level(them)")),
+        "with no offer left to take, the key that confirms writes the line: {written}"
+    );
+
+    type_over(&mut page, &mut editor, "lev");
+    page.press(&mut editor, Key::Tab, Modifiers::NONE);
+    let taken = line(&page);
+    assert_eq!(
+        (taken.text.as_str(), taken.typing),
+        ("level(me)", true),
+        "the key that moves on takes the first offer"
+    );
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    let kept = seconds(&page, &mut editor);
+    assert!(
+        alike(&kept, &tree("1 + level(them)")),
+        "the key that cancels leaves what was written: {kept}"
+    );
+
+    type_over(&mut page, &mut editor, "level(");
+    assert_eq!(line(&page).offers, ["me", "them"], "who it can ask of");
+    let them = page.drawn.at("them");
+    page.click(&mut editor, them);
+    let taken = line(&page);
+    assert_eq!((taken.text.as_str(), taken.typing), ("level(them", true));
+
+    type_over(&mut page, &mut editor, "levle(me) + 1");
+    let mistaken = line(&page);
+    assert_eq!(mistaken.offers, ["level"], "{:?}", mistaken.wrong);
+    let right = page.drawn.at("level");
+    page.click(&mut editor, right);
+    let mended = line(&page);
+    assert_eq!(
+        (mended.text.as_str(), mended.wrong),
+        ("level(me) + 1", None)
+    );
+}
+
+/// The marks over whoever is talked to are picked from those the game has, by what each is called.
+#[test]
+fn the_marks_of_a_talk_are_picked_from_the_games_by_what_they_are_called() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let talks = json!({ "does": [{ "when_talked_to": {
+        "reach": 2.0, "marks": ["news"], "do": [{ "say": { "text": "Hello." } }],
+    } }] });
+    let mut editor = support::open(support::game().npc("bram", 8.0, talks), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let marks = "/does/0/when_talked_to/marks";
+    let place = PagePlace {
+        file: path("npc", "bram"),
+        pointer: marks.to_owned(),
+    };
+    editor.open_at(&place, false);
+    page.settle(&mut editor);
+    assert_eq!(said_in(&page, marks), ["News"]);
+
+    page.add_to(&mut editor, marks);
+    let second = |page: &Page| shown_list(page, marks).rows[1].clone();
+    let begun = second(&page).said;
+    page.click_on(&mut editor, &begun);
+    page.click_on(&mut editor, "Talking");
+
+    assert_eq!(second(&page).said, "Talking");
+    let file = page.file(&mut editor);
+    assert_eq!(file.pointer(marks), Some(&json!(["news", "talking"])));
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+/// A line at hand is styled, paused and answered from the boxes over and under its own.
+#[test]
+fn a_line_at_hand_wears_one_style_of_each_sort_holds_pauses_and_takes_an_answer() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let run = json!([{ "say": { "text": "Run, now." } }]);
+    let talks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": run } }] });
+    let mut editor = support::open(support::game().npc("bram", 8.0, talks), &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let list = "/when_talked_to/do";
+    let written = |page: &Page, editor: &mut editor::app::Editor| {
+        let file = page.file(editor);
+        let text = file.pointer(&format!("/does/0{list}/0/say/text"));
+        text.and_then(Value::as_str).expect("its words").to_owned()
+    };
+    let row = shown_list(&page, list).rows[0].rect;
+    page.click(&mut editor, row.right_center() - ui::egui::vec2(120.0, 0.0));
+    let words = page.drawn.at("Run, now.");
+    page.click(&mut editor, words);
+    page.press(&mut editor, Key::Home, Modifiers::NONE);
+    for _ in "Run".chars() {
+        page.press(&mut editor, Key::ArrowRight, Modifiers::SHIFT);
+    }
+    for (sort, worn, style, left) in [
+        ("Ink", "none", "Danger", "<danger>Run</danger>, now."),
+        (
+            "Voice",
+            "none",
+            "Slow",
+            "<danger><slow>Run</slow></danger>, now.",
+        ),
+        (
+            "Voice",
+            "Slow",
+            "Shout",
+            "<danger><shout>Run</shout></danger>, now.",
+        ),
+        ("Ink", "Danger", "Danger", "<shout>Run</shout>, now."),
+    ] {
+        let opens = page.drawn.following(sort, worn);
+        page.click(&mut editor, opens);
+        page.click_on(&mut editor, style);
+        assert_eq!(written(&page, &mut editor), left, "{sort}: {style}");
+    }
+
+    page.click_on(&mut editor, "Pause");
+    let paused = |seconds: &str| format!("<shout>Run</shout><pause>{seconds}</pause>, now.");
+    assert_eq!(written(&page, &mut editor), paused("0.5"));
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.type_text(&mut editor, "1.5");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(written(&page, &mut editor), paused("1.5"), "its length");
+
+    let words = page.drawn.at(&paused("1.5"));
+    page.click(&mut editor, words);
+    page.press(&mut editor, Key::End, Modifiers::NONE);
+    for _ in ", now.".chars() {
+        page.press(&mut editor, Key::ArrowLeft, Modifiers::NONE);
+    }
+    page.press(&mut editor, Key::Backspace, Modifiers::NONE);
+    page.click(&mut editor, ui::egui::pos2(4.0, 4.0));
+    assert_eq!(
+        written(&page, &mut editor),
+        "<shout>Run</shout>, now.",
+        "the key that takes a letter off takes the pause whole"
+    );
+
+    page.click_on(&mut editor, "Answer");
+    page.type_text(&mut editor, "Where?");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let file = page.file(&mut editor);
+    let answer = file.pointer(&format!("/does/0{list}/1/choose/0/label"));
+    assert_eq!(answer, Some(&json!("Where?")), "{file}");
+}
+
+/// A step is found by what it acts on, wherever it holds it: a thing where a formula could stand
+/// and one named a level down.
+#[test]
+fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let kind = json!({ "name": "fire", "icon": "icons/flame.png", "harmful": true });
+    let burning = json!({
+        "name": "Burning",
+        "icon": "icons/flame.png",
+        "kind": "fire",
+        "description": "It burns",
+    });
+    let game = caster()
+        .row("status_types", "fire", kind)
+        .row("status_effect", "burning", burning)
+        .vfx("burning_trail");
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "skill", "strike");
+    let list = "/when_used/do";
+    let add = shown_list(&page, list).add.expect("what adds a step");
+    page.click(&mut editor, add.center());
+    page.run(&mut editor, vec![ui::egui::Event::Text("burn".to_owned())]);
+    page.settle(&mut editor);
+    let drawn = page.drawn.0.iter();
+    let offered: Vec<&str> = drawn.filter_map(|(text, _)| text.lines().next()).collect();
+    for title in ["Give Burning", "Remove Burning"] {
+        assert!(offered.contains(&title), "{title}: {offered:?}");
+    }
+    let shown = |title: &&str| title.starts_with("Show ") && title.contains("urning");
+    assert!(offered.iter().any(shown), "its effect too: {offered:?}");
+
+    let removes = page.drawn.choice("Remove Burning");
+    page.click(&mut editor, removes);
+    let steps = page.file(&mut editor);
+    let steps = steps.pointer("/does/0/when_used/do").cloned();
+    let removes =
+        json!({ "remove": { "statuses": { "status": path("status_effect", "burning") } } });
+    assert_eq!(
+        steps,
+        Some(json!([removes])),
+        "written with the thing in place"
+    );
+}
+
+/// What is typed takes the step it names before any other that only holds it.
+#[test]
+fn a_steps_own_word_takes_that_step_first() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let waits = json!({ "does": [{ "when_attacked": { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let mut editor = support::open(support::game().npc("guard", 8.0, waits), &scratch);
+    let list = "/when_attacked/do";
+    for word in ["if", "take", "say"] {
+        let mut page = Page::of(&mut editor, "npc", "guard");
+        add_step(&mut page, &mut editor, list, word);
+        let rows = &shown_list(&page, list).rows;
+        let last = rows.last().and_then(|row| row.step.as_ref()?.kind.clone());
+        assert_eq!(last.as_deref(), Some(word), "{:?}", said_in(&page, list));
+    }
+}
+
+/// A move a step asks for says how many bodies play something of their own for it, and unfolded
+/// what each of them plays.
+#[test]
+fn a_move_a_step_asks_for_says_which_bodies_play_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let lunges = json!([{ "when_used": { "do": [{ "animate": { "move": "lunge" } }] } }]);
+    let game = caster()
+        .body("elf", 1.5)
+        .plays("elf", json!({ "lunge": "attack" }))
+        .edit("skill", "strike", |skill| skill["does"] = lunges);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "skill", "strike");
+    let step = shown_list(&page, "/when_used/do").rows[0].rect;
+    page.click(&mut editor, step.center());
+
+    let told = |page: &Page, part: &str| {
+        let mut drawn = page.drawn.0.iter();
+        drawn.find_map(|(text, _)| text.contains(part).then(|| text.clone()))
+    };
+    let plays = told(&page, "bodies play lunge").expect("who plays it");
+    assert!(plays.starts_with("1 of "), "{plays}");
+    assert!(plays.ends_with("The others play their attack."), "{plays}");
+    assert_eq!(told(&page, "Always →"), None, "folded");
+
+    page.click_on(&mut editor, "What each body plays");
+    assert!(told(&page, "Always → attack").is_some(), "{:?}", page.drawn);
+}
+
+/// The shape of what the row written with `word` holds, among the rows of the lists of what a
+/// thing does.
+fn shape_of(word: &str) -> Option<(&'static Value, &'static Value)> {
+    let root = schema::of_type::<Behaviour>();
+    let mut found = None;
+    walk(
+        root,
+        schema::resolve(root, root),
+        &mut HashSet::new(),
+        &mut |one| {
+            if found.is_none()
+                && let Some((written, shape)) = schema::only_field(one)
+                && written == word
+            {
+                found = Some(shape);
+            }
+        },
+    );
+    found.map(|shape| (root, shape))
+}
+
+/// Every shape `shape` holds, itself among them, each once.
+fn walk<'a>(
+    root: &'a Value,
+    shape: &'a Value,
+    seen: &mut HashSet<*const Value>,
+    see: &mut impl FnMut(&'a Value),
+) {
+    let shape = schema::resolve(root, shape);
+    if !seen.insert(std::ptr::from_ref(shape)) {
+        return;
+    }
+    see(shape);
+    for one in schema::alternatives(shape) {
+        walk(root, one, seen, see);
+    }
+    for (_, field) in schema::properties(shape) {
+        walk(root, field, seen, see);
+    }
+    match schema::kind(root, shape) {
+        SchemaKind::Array(items) | SchemaKind::Map(items) => walk(root, items, seen, see),
+        _ => {}
+    }
+}
+
+/// Whether `shape`, or a shape it is one of or holds a list of, has the field `named`: `a.b` a
+/// field of a field.
+fn has_field(root: &Value, shape: &Value, named: &str) -> bool {
+    let (first, rest) = named
+        .split_once('.')
+        .map_or((named, None), |(a, b)| (a, Some(b)));
+    let shape = schema::non_null(root, shape);
+    let own = schema::property(shape, first);
+    if !own.is_null() {
+        return rest.is_none_or(|rest| has_field(root, own, rest));
+    }
+    let among = schema::alternatives(shape).iter();
+    let items = match schema::kind(root, shape) {
+        SchemaKind::Array(items) => Some(items),
+        _ => None,
+    };
+    among.chain(items).any(|one| has_field(root, one, named))
+}
+
+#[test]
+fn every_row_reads_as_a_sentence_of_fields_its_kind_has() {
+    engine::systems::registry();
+    let known = Vocabulary::get();
+    let mut wrong = Vec::new();
+    for (words, said) in [
+        (known.step_names().collect::<Vec<_>>(), row::STEPS),
+        (known.trigger_names().collect(), row::HEADINGS),
+        (known.row_names().collect(), row::ROWS),
+    ] {
+        for word in &words {
+            if !said.iter().any(|said| said.word == *word) {
+                wrong.push(format!("{word} has no sentence"));
+            }
+        }
+        for said in said {
+            if !words.contains(&said.word) {
+                wrong.push(format!("{} is no word of the game", said.word));
+            }
+            if serde_json::from_str::<Value>(said.starts).is_err() {
+                wrong.push(format!("{} starts with what doesn't read", said.word));
+            }
+        }
+    }
+    for (word, field) in row::fields_named() {
+        match shape_of(word) {
+            Some((root, shape)) if has_field(root, shape, &field) => {}
+            Some(_) => wrong.push(format!("{word} has no {field}")),
+            None => wrong.push(format!("{word} is in no list")),
+        }
+    }
+    for said in row::BRANCHES {
+        let fields: Value = serde_json::from_str(said.starts).expect("its start reads");
+        let (root, shape) = shape_of(said.word).expect("its step");
+        for field in fields.as_object().expect("an object").keys() {
+            if !has_field(root, shape, field) {
+                wrong.push(format!("a row of {} has no {field}", said.word));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A tree of the word `variant` describes: what a fresh one holds, with a thing of the game
+/// wherever it names one, and for the words a fresh tree of which says nothing, one that does.
+fn sample(root: &Value, variant: &schema::SchemaVariant, nearby: Nearby) -> Value {
+    let said = match variant.tag.as_str() {
+        "about" => Some(json!({ "type": "about", "who": "them", "value": { "type": "level" } })),
+        "kept" => Some(json!({ "type": "kept", "kept": "target" })),
+        "input" => Some(json!({ "type": "input", "input": "amount" })),
+        "and" | "or" => Some(json!({ "type": variant.tag, "of": [true, false] })),
+        "count" => Some(json!({ "type": "count", "of": { "type": "kept", "kept": "target" } })),
+        _ => None,
+    };
+    if let Some(said) = said {
+        return said;
+    }
+    let mut tree = schema::variant_template(root, variant, nearby);
+    for (name, field) in schema::properties(variant.schema) {
+        let held = schema::non_null(root, field);
+        let listed = match schema::kind(root, held) {
+            SchemaKind::Array(items) => schema::table_of(schema::non_null(root, items)),
+            _ => None,
+        };
+        let within = schema::properties(held)
+            .into_iter()
+            .find_map(|(inner, shape)| {
+                Some((inner, schema::table_of(schema::non_null(root, shape))?))
+            });
+        if let Some(table) = schema::table_of(held) {
+            tree[name.as_str()] = json!(path(table, "sample"));
+        } else if let Some(table) = listed {
+            tree[name.as_str()] = json!([path(table, "sample")]);
+        } else if let Some((inner, table)) = within {
+            let mut block = serde_json::Map::new();
+            block.insert(inner.clone(), json!(path(table, "sample")));
+            tree[name.as_str()] = Value::Object(block);
+        }
+    }
+    tree
+}
+
+/// Whether two trees are the same, a whole number being the same however it is written.
+fn alike(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(name, held)| b.get(name).is_some_and(|other| alike(held, other)))
+        }
+        (a, b) => a == b,
+    }
+}
+
+#[test]
+fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let project = support::settled(&mut editor);
+    let things = |table: &str| vec![path(table, "sample")];
+    let names = Names {
+        things: &things,
+        kept: Some(vec!["target".to_owned()]),
+        inputs: vec!["amount".to_owned()],
+    };
+    let nearby = Nearby {
+        files: &project.files,
+        from: None,
+        loaded: project.content.as_ref(),
+    };
+    let root = schema::of_type::<Formula>();
+    let words = schema::tagged_variants(root, root);
+    let typed: Vec<&str> = formula::words_typed().collect();
+    let mut wrong = Vec::new();
+    for word in Vocabulary::get().word_names() {
+        if !typed.contains(&word) {
+            wrong.push(format!("{word} can't be typed"));
+            continue;
+        }
+        let Some(variant) = words.iter().find(|variant| variant.tag == word) else {
+            wrong.push(format!("{word} is in no formula"));
+            continue;
+        };
+        let tree = sample(root, variant, nearby);
+        let Some(line) = formula::typed(&tree, &names) else {
+            wrong.push(format!("{word} is typed as nothing: {tree}"));
+            continue;
+        };
+        match formula::read(&line, &names) {
+            Ok(read) if alike(&read, &tree) => {}
+            Ok(read) => wrong.push(format!("{word}: {line} reads as {read}, not {tree}")),
+            Err(refused) => wrong.push(format!("{word}: {line} is refused, {}", refused.said)),
+        }
+    }
+    for (line, tree) in [
+        (
+            "1 + 2 * 3",
+            "{\"type\":\"+\",\"a\":1,\"b\":{\"type\":\"*\",\"a\":2,\"b\":3}}",
+        ),
+        (
+            "(1 + 2) * 3",
+            "{\"type\":\"*\",\"a\":{\"type\":\"+\",\"a\":1,\"b\":2},\"b\":3}",
+        ),
+        ("12", "12"),
+        ("yes", "true"),
+    ] {
+        let tree: Value = serde_json::from_str(tree).expect("the tree reads");
+        match formula::read(line, &names) {
+            Ok(read) if alike(&read, &tree) => {}
+            Ok(read) => wrong.push(format!("{line} reads as {read}, not {tree}")),
+            Err(refused) => wrong.push(format!("{line} is refused, {}", refused.said)),
+        }
+    }
+    for (line, stretch) in [
+        ("1 + helth(them)", "helth"),
+        ("level >", ">"),
+        ("2 * (3", "(3"),
+    ] {
+        match formula::read(line, &names) {
+            Ok(read) => wrong.push(format!("{line} reads, as {read}")),
+            Err(refused) if line[refused.at.clone()].trim() != stretch => wrong.push(format!(
+                "{line} is wrong at {:?}, not at {stretch:?}",
+                &line[refused.at]
+            )),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_line_typed_with_a_brace_a_tag_and_a_contraction_is_said_as_typed() {
+    let plain = |text: &str| LinePart::Words {
+        text: text.to_owned(),
+        fx: Vec::new(),
+    };
+    let danger = |text: &str| LinePart::Words {
+        text: text.to_owned(),
+        fx: vec![TextFx::Ink(TextInk::Danger)],
+    };
+    for (typed, spans) in [
+        (
+            "Use { here <danger>now</danger>, don't wait",
+            vec![plain("Use { here "), danger("now"), plain(", don't wait")],
+        ),
+        (
+            "It's '{' they say'<danger>run</danger>",
+            vec![plain("It's '{' they say'"), danger("run")],
+        ),
+        (
+            "a < b > c, <b>bold</b>",
+            vec![plain("a < b > c, <b>bold</b>")],
+        ),
+        ("don'", vec![plain("don'")]),
+    ] {
+        let source = Line::typed(typed).source();
+        let read = Line::read(&source).unwrap_or_else(|wrong| {
+            panic!("{typed} is written as {source}, which doesn't read: {wrong}")
+        });
+        assert_eq!(read.0, spans, "{typed} as {source}");
+        assert_eq!(read.shown(), typed, "what the box shows of {source}");
+    }
+    let valued = Line::typed("Hello {name}, <slow>wait</slow><pause>0.5</pause>").source();
+    let read = Line::read(&valued).expect("it reads");
+    let named = read.0.iter().filter_map(|part| match part {
+        LinePart::Named { name, .. } => Some(name.as_str()),
+        _ => None,
+    });
+    assert_eq!(named.collect::<Vec<_>>(), ["name"], "{valued}");
 }

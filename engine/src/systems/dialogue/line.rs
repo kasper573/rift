@@ -34,11 +34,11 @@ struct LineRow {
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SpeakerRow {
-    /// A particular npc says it.
+    /// A particular creature says it.
     Npc {
-        /// The npc who says it.
+        /// The creature who says it.
         npc: NpcId,
-        /// The gesture the npc makes as it says the line.
+        /// The gesture it makes as it says the line.
         #[schemars(transform = SchemaMark::Blank.with("no gesture"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gesture: Option<GestureName>,

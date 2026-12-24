@@ -61,6 +61,28 @@ struct Rules {
     /// Whether its values hold only what differs from what they lie over, which says the rest.
     #[serde(rename = "x-over")]
     over: bool,
+    /// Whether its values are conditions a file states by itself, of one character or of the sky.
+    #[serde(rename = "x-condition")]
+    condition: bool,
+    #[serde(rename = "x-sky-condition")]
+    sky_condition: bool,
+}
+
+/// The conditions a value states by itself, of one character or of the sky, as it is walked.
+pub struct Conditions<'t> {
+    /// The tree a condition is lowered to, or why it has none.
+    tree: &'t (dyn Fn(&Value) -> Result<Value, String> + Sync),
+    /// The tree of each one found, by where the value states it.
+    pub found: BTreeMap<String, Value>,
+}
+
+impl<'t> Conditions<'t> {
+    pub fn lowered_by(tree: &'t (dyn Fn(&Value) -> Result<Value, String> + Sync)) -> Self {
+        Conditions {
+            tree,
+            found: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,9 +118,9 @@ impl Shape {
 
     /// `value`, a value of the shape as its type writes it, with every field the type left out
     /// there too, each number in the shortest text of its own width, and every set sorted by the
-    /// text of its entries.
-    pub fn whole(&self, value: &Value) -> Result<Value, Misshapen> {
-        self.whole_under(&[], Some(&self.root), value, "")
+    /// text of its entries. Every condition it states by itself is found into `conditions`.
+    pub fn whole(&self, value: &Value, conditions: &mut Conditions) -> Result<Value, Misshapen> {
+        self.whole_under(&[], Some(&self.root), value, "", conditions)
     }
 
     fn whole_under(
@@ -107,6 +129,7 @@ impl Shape {
         root: Option<&Rules>,
         value: &Value,
         pointer: &str,
+        conditions: &mut Conditions,
     ) -> Result<Value, Misshapen> {
         if is_hole(value) {
             return Ok(value.clone());
@@ -125,11 +148,16 @@ impl Shape {
             });
         applying.map_err(misshapen)?;
         if rules.iter().any(|rules| rules.over) {
+            self.find_stated(&rules, value, pointer, conditions)?;
             return Ok(value.clone());
         }
+        if states_condition(&rules, value) {
+            let tree = (conditions.tree)(value).map_err(misshapen)?;
+            conditions.found.insert(pointer.to_owned(), tree);
+        }
         match value {
-            Value::Object(fields) => self.whole_object(&rules, fields, pointer),
-            Value::Array(entries) => self.whole_list(&rules, entries, pointer),
+            Value::Object(fields) => self.whole_object(&rules, fields, pointer, conditions),
+            Value::Array(entries) => self.whole_list(&rules, entries, pointer, conditions),
             Value::Number(number) => {
                 let written = rules
                     .iter()
@@ -148,25 +176,79 @@ impl Shape {
         }
     }
 
+    /// Finds into `conditions` every condition stated in `value`, which `rules` hold and which is
+    /// written as it stands: one that holds only what differs from what it lies over.
+    fn find_stated(
+        &self,
+        rules: &[&Rules],
+        value: &Value,
+        pointer: &str,
+        conditions: &mut Conditions,
+    ) -> Result<(), Misshapen> {
+        let misshapen = |problem: String| Misshapen {
+            pointer: pointer.to_owned(),
+            problem,
+        };
+        if states_condition(rules, value) {
+            let tree = (conditions.tree)(value).map_err(misshapen)?;
+            conditions.found.insert(pointer.to_owned(), tree);
+            return Ok(());
+        }
+        let parts: Vec<(String, Vec<&Schema>, &Value)> = match value {
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(name, part)| {
+                    let declared: Vec<&Schema> = rules
+                        .iter()
+                        .filter_map(|rules| rules.properties.get(name))
+                        .collect();
+                    let schemas = if declared.is_empty() {
+                        of_any_name(rules)
+                    } else {
+                        declared
+                    };
+                    (format!("{pointer}/{}", escape(name)), schemas, part)
+                })
+                .collect(),
+            Value::Array(entries) => entries
+                .iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    let schemas = rules
+                        .iter()
+                        .filter_map(|rules| rules.prefix_items.get(index).or(rules.items.as_ref()))
+                        .collect();
+                    (format!("{pointer}/{index}"), schemas, part)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (at, schemas, part) in parts {
+            let mut held = Vec::new();
+            // What differs may be less than its type asks for, down to a null that takes a field
+            // off, so a part its shape doesn't hold is left as it stands.
+            let fits = schemas
+                .into_iter()
+                .all(|schema| self.applying_of(schema, part, &mut held).is_ok());
+            if fits {
+                self.find_stated(&held, part, &at, conditions)?;
+            }
+        }
+        Ok(())
+    }
+
     fn whole_object(
         &self,
         rules: &[&Rules],
         fields: &Map<String, Value>,
         pointer: &str,
+        conditions: &mut Conditions,
     ) -> Result<Value, Misshapen> {
         let mut declared: BTreeMap<&str, Vec<&Schema>> = BTreeMap::new();
         for (name, schema) in rules.iter().flat_map(|rules| &rules.properties) {
             declared.entry(name).or_default().push(schema);
         }
-        let of_any_name: Vec<&Schema> = rules
-            .iter()
-            .flat_map(|rules| {
-                rules
-                    .additional_properties
-                    .iter()
-                    .chain(rules.pattern_properties.values())
-            })
-            .collect();
+        let of_any_name = of_any_name(rules);
         let mut whole = Map::new();
         for (name, value) in fields {
             let schemas = declared.get(name.as_str()).unwrap_or(&of_any_name);
@@ -177,7 +259,10 @@ impl Shape {
                     problem: "is no field of its type".to_owned(),
                 });
             }
-            whole.insert(name.clone(), self.whole_under(schemas, None, value, &at)?);
+            whole.insert(
+                name.clone(),
+                self.whole_under(schemas, None, value, &at, conditions)?,
+            );
         }
         let is_map = rules.iter().any(|rules| rules.property_names.is_some());
         for (name, schemas) in declared {
@@ -191,7 +276,7 @@ impl Shape {
             })?;
             whole.insert(
                 name.to_owned(),
-                self.whole_under(&schemas, None, &left_out, &at)?,
+                self.whole_under(&schemas, None, &left_out, &at, conditions)?,
             );
         }
         Ok(Value::Object(whole))
@@ -202,6 +287,7 @@ impl Shape {
         rules: &[&Rules],
         entries: &[Value],
         pointer: &str,
+        conditions: &mut Conditions,
     ) -> Result<Value, Misshapen> {
         let mut whole = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
@@ -210,7 +296,7 @@ impl Shape {
                 .filter_map(|rules| rules.prefix_items.get(index).or(rules.items.as_ref()))
                 .collect();
             let at = format!("{pointer}/{index}");
-            whole.push(self.whole_under(&schemas, None, entry, &at)?);
+            whole.push(self.whole_under(&schemas, None, entry, &at, conditions)?);
         }
         if rules.iter().any(|rules| rules.unique_items) {
             whole.sort_by_cached_key(Value::to_string);
@@ -464,6 +550,25 @@ impl Types {
 
 /// Whether `value` stands for one a script leaves to one of its variables, which every shape takes
 /// in the place of a value of its own.
+/// What `rules` hold a field to whose name they don't declare.
+fn of_any_name<'s>(rules: &[&'s Rules]) -> Vec<&'s Schema> {
+    rules
+        .iter()
+        .flat_map(|rules| {
+            rules
+                .additional_properties
+                .iter()
+                .chain(rules.pattern_properties.values())
+        })
+        .collect()
+}
+
+/// Whether `value`, which `rules` hold, is a condition a file states by itself.
+fn states_condition(rules: &[&Rules], value: &Value) -> bool {
+    let marked = |rules: &&Rules| rules.condition || rules.sky_condition;
+    !value.is_null() && rules.iter().any(marked)
+}
+
 fn is_hole(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| fields.len() == 1)
         && matches!(Fill::<IgnoredAny>::deserialize(value), Ok(Fill::Var { .. }))

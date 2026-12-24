@@ -104,19 +104,22 @@ fn an_offer_the_bag_does_not_cover_is_never_handed_on() {
 
 #[test]
 fn the_loader_refuses_a_prompt_without_slots_and_an_offer_used_where_no_prompt_asks_for_one() {
-    let slotless = refused(|nodes| nodes["ask"]["slots"] = json!(0));
+    let slotless =
+        refused(|keeper| keeper["topics"]["ask"][0]["ask_for_items"]["slots"] = json!(0));
     assert_eq!(rules(&slotless), ["no slots"]);
 
-    for (unasked, leads) in [("fits", "sure"), ("take", "open")] {
-        let report = refused(|nodes| {
-            let node = nodes[unasked].take();
-            *nodes = json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": unasked },
-                "wrong": said("Nothing happens.", "end"),
-                "end": { "type": "items", "give": [{ "item": path("item", "pass") }] },
-            });
-            nodes[leads] = said("The key fits.", "end");
-            nodes[unasked] = node;
+    let fits = json!([{ "if": {
+        "holds": key_offered(),
+        "then": [said("The key fits.")],
+        "else": [said("Nothing happens.")],
+    } }]);
+    let take = json!([
+        { "take_offered": { "else": [said("Nothing happens.")] } },
+        said("The key fits."),
+    ]);
+    for (unasked, steps) in [("fits", fits), ("take", take)] {
+        let report = refused(|keeper| {
+            *keeper = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
         });
         assert_eq!(rules(&report), ["offered without a prompt"], "{unasked}");
     }
@@ -152,30 +155,32 @@ fn gate() -> Sim {
 }
 
 fn game(change: impl FnOnce(&mut Value)) -> Game {
-    let mut nodes = json!({
-        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
-        "hello": said("The lock is empty.", "ask"),
-        "ask": {
-            "type": "item_prompt",
-            "title": "The lock",
-            "text": "What fits?",
-            "slots": 2,
-            "submitted": "fits",
-            "closed": "left",
+    let mut keeper = json!({
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
+            said("The lock is empty."),
+            { "go_to": { "topic": "ask" } },
+        ] } }],
+        "topics": {
+            "ask": [
+                { "ask_for_items": {
+                    "title": "The lock",
+                    "text": "What fits?",
+                    "slots": 2,
+                    "else": [{ "give": { "item": path("item", "slip") } }],
+                } },
+                { "if": {
+                    "holds": key_offered(),
+                    "then": asks("The key fits.", json!([{ "label": "Turn it.", "do": [
+                        { "take_offered": { "else": [{ "go_to": { "topic": "wrong" } }] } },
+                        { "give": { "item": path("item", "pass") } },
+                    ] }])),
+                    "else": [{ "go_to": { "topic": "wrong" } }],
+                } },
+            ],
+            "wrong": [said("Nothing happens."), { "go_to": { "topic": "ask" } }],
         },
-        "fits": {
-            "type": "if",
-            "test": { "type": "at_least", "a": { "type": "offered", "item": path("item", "key") }, "b": 1 },
-            "yes": "sure",
-            "no": "wrong",
-        },
-        "sure": asks("The key fits.", json!([{ "label": "Turn it.", "to": "take" }])),
-        "take": { "type": "take_offer", "done": "open", "refused": "wrong" },
-        "open": { "type": "items", "give": [{ "item": path("item", "pass") }] },
-        "wrong": said("Nothing happens.", "ask"),
-        "left": { "type": "items", "give": [{ "item": path("item", "slip") }] },
     });
-    change(&mut nodes);
+    change(&mut keeper);
     Game::new()
         .area(
             "gate",
@@ -188,14 +193,13 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         .resource("pebble", 10)
         .resource("pass", 10)
         .resource("slip", 10)
-        .npc(
-            "keeper",
-            40.0,
-            json!([{ "type": "script", "script": path("script", "lock") }]),
-        )
-        .script("lock", "npc", nodes)
+        .npc("keeper", 40.0, keeper)
         .sfx("ui_refuse")
         .sfx("ui_close")
+}
+
+fn key_offered() -> Value {
+    json!({ "type": ">=", "a": { "type": "offered", "item": path("item", "key") }, "b": 1 })
 }
 
 fn refused(change: impl FnOnce(&mut Value)) -> LoadReport {

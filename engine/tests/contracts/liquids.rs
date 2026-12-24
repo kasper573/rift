@@ -259,7 +259,7 @@ fn pool(scene: Value, deep: f64, liquid: impl FnOnce(&mut Value)) -> Game {
         })
     });
     field(scene)
-        .npc("wolf", 100.0, json!([]))
+        .npc("wolf", 100.0, json!({}))
         .asset("icons/status.png", testkit::png(1, 1))
         .status(
             "burning",

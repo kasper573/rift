@@ -638,7 +638,7 @@ fn sound(world: &mut World, actor: Entity, sfx: SfxId) {
 
 /// The owners whose scripts an aspect event is raised for: what a status, an item, a mount or a
 /// passive skill gives while it holds.
-const ASPECTS: &[RunnerKind] = &[
+pub const ASPECTS: &[RunnerKind] = &[
     ITEM_RUNNER,
     SKILL_RUNNER,
     STATUS_EFFECT_RUNNER,

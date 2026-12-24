@@ -561,11 +561,11 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
 /// A yard with a player and a hostile dummy in it, and the statuses that hold each trait.
 fn yard() -> (Sim, Entity, Entity) {
     let resist = |damage: Option<&str>, by: Value| {
-        let mut node = json!({ "type": "resist", "by": by });
+        let mut row = json!({ "resist": { "by": by } });
         if let Some(damage) = damage {
-            node["damage"] = json!(path("damage_types", damage));
+            row["resist"]["damage"] = json!(path("damage_types", damage));
         }
-        node
+        row
     };
     let fire = Some("fire");
     let held: Vec<(&str, Value)> = vec![
@@ -579,59 +579,58 @@ fn yard() -> (Sim, Entity, Entity) {
         ("charm", resist(None, json!(0.05))),
         ("fireproof", resist(fire, json!("immune"))),
         ("icebound", resist(None, json!("immune"))),
-        ("enraged", json!({ "type": "empower", "by": 0.25 })),
+        ("enraged", json!({ "empower": { "by": 0.25 } })),
         (
             "pyromancy",
-            json!({ "type": "empower", "damage": path("damage_types", "fire"), "by": 0.5 }),
+            json!({ "empower": { "damage": path("damage_types", "fire"), "by": 0.5 } }),
         ),
         (
             "marked",
-            json!({
-                "type": "resist",
+            json!({ "resist": {
                 "damage": path("damage_types", "fire"),
                 "by": -0.5,
-                "when": {
-                    "type": "equal",
-                    "a": { "type": "event", "event": "attacker" },
-                    "b": { "type": "status_source" },
-                },
-            }),
+                "when": { "type": "==", "a": { "type": "them" }, "b": { "type": "giver" } },
+            } }),
         ),
         (
             "plated",
-            json!({ "type": "boost", "stat": "armor", "by": 50.0 }),
+            json!({ "boost": { "stat": "armor", "by": 50.0 } }),
         ),
         (
             "sundered",
-            json!({ "type": "boost", "stat": "armor", "by": -80.0 }),
+            json!({ "boost": { "stat": "armor", "by": -80.0 } }),
         ),
         (
             "honed",
-            json!({ "type": "boost", "stat": "armor_penetration", "by": 50.0 }),
+            json!({ "boost": { "stat": "armor_penetration", "by": 50.0 } }),
         ),
-        (
-            "fed",
-            json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
-        ),
+        ("fed", json!({ "boost": { "stat": "armor", "by": 1.0 } })),
         (
             "shelled",
-            json!({ "type": "shield", "by": { "type": "status_power" } }),
+            json!({ "shield": { "points": { "type": "own", "own": "power" } } }),
         ),
         (
             "shield_breaking",
-            json!({ "type": "empower", "by": 10.0, "to": "shields" }),
+            json!({ "empower": { "by": 10.0, "against": "shields" } }),
         ),
         (
             "soft_on_shields",
-            json!({ "type": "empower", "by": -20.0, "to": "shields" }),
+            json!({ "empower": { "by": -20.0, "against": "shields" } }),
         ),
         (
             "gap_finder",
-            json!({
-                "type": "empower",
+            json!({ "empower": {
                 "by": 0.25,
-                "when": { "type": "shielded", "actor": { "type": "event", "event": "target" } },
-            }),
+                "when": {
+                    "type": ">",
+                    "a": {
+                        "type": "about",
+                        "who": { "type": "them" },
+                        "value": { "type": "stat", "stat": "shield" },
+                    },
+                    "b": 0,
+                },
+            } }),
         ),
     ];
     let mut game = Game::new()
@@ -640,7 +639,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .asset("icons/status.png", testkit::png(1, 1))
         .row("damage_types", "fire", damage_type(false))
         .row("damage_types", "slashing", damage_type(true))
-        .npc("dummy", 10_000.0, json!([]))
+        .npc("dummy", 10_000.0, json!({}))
         .shader("damage_pop")
         .shader("immune_pop")
         .vfx("struck_weak")
@@ -649,92 +648,52 @@ fn yard() -> (Sim, Entity, Entity) {
         .vfx("defeated")
         .vfx("shield_absorbed")
         .sfx("ui_refuse");
-    for (name, node) in held {
-        let script = format!("{name}_held");
-        game = game.status(name, effect(&script)).script(
-            &script,
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hold" },
-                "hold": node,
-            }),
-        );
+    for (name, row) in held {
+        game = game.status(name, effect(json!({ "while_active": [row] })));
     }
+    let burns = |of: &str, amount: f32| json!({ "damage": { "type": path("damage_types", of), "amount": amount } });
+    let ticks =
+        |steps: Value| effect(json!({ "does": [{ "every": { "seconds": 1.0, "do": steps } }] }));
+    let back = |amount: Value| json!({ "damage": { "type": "none", "amount": amount } });
+    let struck = |steps: Value| json!({ "when_hit": { "do": steps } });
     let content = game
-        .status("burning", effect("burning_ticks"))
-        .script(
-            "burning_ticks",
-            "status_effect",
-            json!({
-                "every": { "type": "on", "event": "interval", "seconds": 1.0, "next": "burn" },
-                "burn": { "type": "damage", "of": path("damage_types", "fire"), "by": 4.0 },
-            }),
+        .status("burning", ticks(json!([burns("fire", 4.0)])))
+        .status(
+            "searing",
+            ticks(json!([burns("fire", 3.0), burns("slashing", 2.0)])),
         )
-        .status("searing", effect("searing_ticks"))
-        .script(
-            "searing_ticks",
-            "status_effect",
-            json!({
-                "every": { "type": "on", "event": "interval", "seconds": 1.0, "next": "burn" },
-                "burn": {
-                    "type": "damage",
-                    "of": path("damage_types", "fire"),
-                    "by": 3.0,
-                    "next": "cut",
-                },
-                "cut": { "type": "damage", "of": path("damage_types", "slashing"), "by": 2.0 },
-            }),
+        .status(
+            "leeching",
+            effect(json!({ "does": [{ "when_hitting": {
+                "by": path("damage_types", "fire"),
+                "do": [{ "apply": {
+                    "status": path("status_effect", "fed"),
+                    "for": "until_removed",
+                    "who": { "type": "me" },
+                } }],
+            } }] })),
         )
-        .status("leeching", effect("leeching_feeds"))
-        .script(
-            "leeching_feeds",
-            "status_effect",
-            json!({
-                "fed": {
-                    "type": "on",
-                    "event": "dealt",
-                    "damage": path("damage_types", "fire"),
-                    "next": "feed",
-                },
-                "feed": { "type": "apply_status", "effect": path("status_effect", "fed") },
-            }),
+        .status(
+            "counting",
+            effect(json!({ "does": [struck(json!([back(json!({ "type": "harm" }))]))] })),
         )
-        .status("counting", effect("counting_back"))
-        .script("counting_back", "status_effect", back_by("amount"))
-        .status("absorbing", effect("absorbing_back"))
-        .script("absorbing_back", "status_effect", back_by("absorbed"))
-        .status("stormshell", effect("stormshell_back"))
-        .script(
-            "stormshell_back",
-            "status_effect",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "hold" },
-                "hold": { "type": "shield", "by": 15.0 },
-                "hurt": { "type": "on", "event": "struck", "next": "broken" },
-                "broken": {
-                    "type": "if",
-                    "test": { "type": "event", "event": "broke_shield" },
-                    "yes": "back",
-                },
-                "back": {
-                    "type": "damage",
-                    "who": { "type": "event", "event": "attacker" },
-                    "by": 10.0,
-                },
-            }),
+        .status(
+            "absorbing",
+            effect(json!({ "does": [struck(json!([back(json!({ "type": "absorbed" }))]))] })),
         )
-        .status("thorned", effect("thorned_back"))
-        .script(
-            "thorned_back",
-            "status_effect",
-            json!({
-                "hurt": { "type": "on", "event": "struck", "next": "back" },
-                "back": {
-                    "type": "damage",
-                    "who": { "type": "event", "event": "attacker" },
-                    "by": 3.0,
-                },
-            }),
+        .status(
+            "stormshell",
+            effect(json!({
+                "while_active": [{ "shield": { "points": 15.0 } }],
+                "does": [struck(json!([{ "if": {
+                    "holds": { "type": "blow", "is": "shield" },
+                    "then": [back(json!(10.0))],
+                } }]))],
+            })),
+        )
+        .status(
+            "thorned",
+            effect(json!({ "does": [struck(json!([back(json!(3.0))]))] })),
         )
         .load();
     let mut sim = Sim::new(content);
@@ -762,28 +721,13 @@ fn yard() -> (Sim, Entity, Entity) {
     (sim, player, dummy)
 }
 
-/// A script that answers a blow struck with one back at whoever dealt it, of what the blow's
-/// `field` reads.
-fn back_by(field: &str) -> Value {
-    json!({
-        "hurt": { "type": "on", "event": "struck", "next": "back" },
-        "back": {
-            "type": "damage",
-            "who": { "type": "event", "event": "attacker" },
-            "by": { "type": "event", "event": field },
-        },
-    })
-}
-
 fn damage_type(armor: bool) -> Value {
     json!({ "name": "Damage", "icon": "icons/status.png", "armor": armor })
 }
 
-fn effect(script: &str) -> Value {
-    json!({
-        "name": "Effect",
-        "icon": "icons/status.png",
-        "kind": "debuff",
-        "scripts": [{ "script": path("script", script) }],
-    })
+fn effect(mut behaviour: Value) -> Value {
+    behaviour["name"] = json!("Effect");
+    behaviour["icon"] = json!("icons/status.png");
+    behaviour["kind"] = json!("debuff");
+    behaviour
 }

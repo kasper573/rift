@@ -18,6 +18,11 @@ fn skill(name: &str) -> Value {
     json!({ "name": name, "icon": "icons/hero.png", "points": [1] })
 }
 
+/// What makes a skill one that is used.
+fn used() -> Value {
+    json!([{ "when_used": { "do": [{ "heal": { "amount": 1 } }] } }])
+}
+
 #[test]
 fn a_category_picked_for_an_item_changes_nothing_else_and_leads_to_what_it_brings() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -61,13 +66,19 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
     slash["points"] = json!([1, 1, 2]);
     slash["power"] = json!([10.0, 12.0, 14.0]);
     slash["mana"] = json!([5.0, 5.0, 6.0]);
-    slash["scripts"] = json!([{ "script": path("script", "slash") }]);
-    let used = json!({ "used": { "type": "on", "event": "used" } });
-    let game = support::game()
-        .script("slash", "skill", used)
-        .row("skill", "slash", slash);
+    let blow = json!({ "damage": { "type": "none", "amount": 7.5 } });
+    slash["does"] = json!([{ "when_used": { "do": [blow] } }]);
+    let game = support::game().row("skill", "slash", slash);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", "slash");
+    let dealt = |page: &Page, rank: usize| {
+        let at = format!("/does/0/when_used/do/0/damage/amount/{rank}");
+        page.field(&at).value.clone()
+    };
+    for rank in 0..3 {
+        let said = dealt(&page, rank);
+        assert_eq!(said.as_deref(), Some("7.5"), "what its blow comes to");
+    }
 
     page.type_over(&mut editor, "12", "13");
     assert_eq!(page.file(&mut editor)["power"], json!([10.0, 13.0, 14.0]));
@@ -93,15 +104,13 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
 fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_reason() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut slash = skill("Slash");
-    slash["scripts"] = json!([{ "script": path("script", "slash") }]);
+    slash["does"] = used();
     slash["target"] = json!("enemy");
     let mut whirl = slash.clone();
     whirl["area"] = json!({ "circle": { "radius": 3.0 } });
     whirl["area_from"] = json!("self");
-    let used = json!({ "used": { "type": "on", "event": "used" } });
     let game = support::game()
         .plays("hero", json!({ "wind_up": "attack" }))
-        .script("slash", "skill", used)
         .row("skill", "whirl", whirl)
         .row("skill", "slash", slash);
     let mut editor = support::open(game, &scratch);
@@ -226,7 +235,6 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
     let brace = node(&page, "Brace");
     page.click(&mut editor, brace);
     page.add_to(&mut editor, "/tree/1/after");
-    page.click_on(&mut editor, "Choose…");
     page.pick(&mut editor, "Lunge");
     let tree = page.file(&mut editor)["tree"].clone();
     assert_eq!(tree[1]["after"][1]["skill"], path("skill", "lunge"));
@@ -332,7 +340,7 @@ fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_i
         "type": "thing",
         "at": { "x": taker.x, "y": taker.y },
         "use": { "title": "Stone", "reach": 2.0 },
-        "scripts": [{ "script": path("script", "stone") }],
+        "does": [{ "when_used": { "do": [{ "hand_in": { "quest": path("quest", "letter") } }] } }],
     });
     for (moment, with, stands, takes) in [
         ("just offered", giver, None, &person),
@@ -375,47 +383,30 @@ fn letter_between(giver: Pos<Meters>, taker: &Value) -> Game {
         "who": [{ "what": path("npc", "giver") }],
         "at": { "x": giver.x, "y": giver.y },
     });
-    let talks = |quest: Value| {
-        json!({
-            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "quest" },
-            "quest": quest,
-        })
-    };
-    let runs = |script: &str| json!([{ "type": "script", "script": path("script", script) }]);
+    let talks =
+        |step: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [step] } }] });
     let letter = path("quest", "letter");
     Game::new()
         .area(support::AREA, &Map::open(8, 8), json!([resident, taker]))
         .hero(support::AREA, 1.0, 1.0)
-        .script(
-            "giver_talk",
-            "npc",
-            talks(json!({ "type": "offer_quest", "quest": letter })),
+        .npc(
+            "giver",
+            40.0,
+            talks(json!({ "offer_quest": { "quest": letter } })),
         )
-        .script(
-            "taker_talk",
-            "npc",
-            talks(json!({ "type": "turn_in", "quest": letter })),
+        .npc(
+            "taker",
+            40.0,
+            talks(json!({ "hand_in": { "quest": letter } })),
         )
-        .script(
-            "stone",
-            "object",
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "next": "quest" },
-                "quest": { "type": "turn_in", "quest": letter },
-            }),
-        )
-        .npc("giver", 40.0, runs("giver_talk"))
-        .npc("taker", 40.0, runs("taker_talk"))
         .quest(
             "letter",
             json!({
-                "title": "A Letter",
+                "name": "A Letter",
                 "category": "Errands",
                 "blurb": "A letter",
-                "modules": [
-                    { "type": "task", "task": "read", "label": "Read the letter" },
-                    { "type": "hand_over", "text": "I read it." },
-                ],
+                "goals": [{ "task": { "task": "read", "label": "Read the letter" } }],
+                "hand_over": "I read it.",
             }),
         )
         .row(
@@ -547,4 +538,44 @@ fn a_role_added_to_the_settings_is_named_by_its_name() {
         page.field("/roles").stands.state(),
         FieldState::Set { .. } | FieldState::Changed { .. }
     ));
+}
+
+/// Whom a ware is sold to is typed on a line in its row, beside what it costs.
+#[test]
+fn who_may_buy_a_ware_is_typed_in_its_row_as_a_formula() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let ware = |only_for: Value| {
+        let price = json!([{ "item": path("item", "coin") }]);
+        json!({ "item": path("item", "ore"), "price": price, "requires": only_for })
+    };
+    let twice = json!({ "type": ">=", "a": { "type": "level" }, "b": 2 });
+    let sells = json!({ "name": "Stall", "sells": [ware(twice)] });
+    let game = support::game()
+        .resource("coin", 100)
+        .resource("ore", 100)
+        .row("shop", "stall", sells);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "shop", "stall");
+    let line = |page: &Page| {
+        let mut lines = page.formulas.iter();
+        let shown = lines.find(|line| line.pointer == "/sells/0/requires");
+        shown
+            .unwrap_or_else(|| panic!("a line: {:?}", page.drawn))
+            .clone()
+    };
+    let before = line(&page);
+    assert!(before.wrong.is_none(), "{:?}", before.wrong);
+
+    page.type_at(&mut editor, before.rect.center(), "level(me) >= 3");
+
+    assert_eq!(line(&page).text, "level(me) >= 3");
+    let written = page.file(&mut editor)["sells"][0]["requires"].clone();
+    assert!(written.is_object(), "{written}");
+    let at = line(&page).rect.center();
+    page.click(&mut editor, at);
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.press(&mut editor, Key::Backspace, Modifiers::NONE);
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let written = page.file(&mut editor)["sells"][0].clone();
+    assert!(written.get("requires").is_none(), "anyone again: {written}");
 }

@@ -4,6 +4,7 @@
 use editor::app::Editor;
 use editor::forms;
 use editor::row_form;
+use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
 use engine::core::content::SchemaMark;
 use engine::core::vfx::Stage;
@@ -14,7 +15,7 @@ use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
 use crate::appears::valley;
-use crate::page::Page;
+use crate::page::{Page, Sheet};
 use crate::support::{self, Frames, Window};
 
 const BASE: &str = "burning";
@@ -172,7 +173,7 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .prop("lamp", json!([]))
-        .npc("wolf", 10.0, json!([]))
+        .npc("wolf", 10.0, json!({}))
         .letters("low");
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "prop", "lamp");
@@ -224,7 +225,7 @@ fn a_value_that_cannot_be_stays_in_its_box_and_never_reaches_the_file() {
                 "stall",
                 json!({ "name": "Stall", "buys_back": 100 }),
             )
-            .npc("wolf", 10.0, json!([]))
+            .npc("wolf", 10.0, json!({}))
     };
     for (table, name, held, typed, why) in [
         ("shop", "stall", "100", "5.5", "a whole number"),
@@ -265,7 +266,7 @@ fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
         ("8", 8.0),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
-        let game = support::game().npc("wolf", 10.0, json!([]));
+        let game = support::game().npc("wolf", 10.0, json!({}));
         let mut editor = support::open(game, &scratch);
         let mut page = Page::of(&mut editor, "npc", "wolf");
 
@@ -306,6 +307,8 @@ fn a_long_page_leads_to_each_of_its_parts() {
 #[test]
 fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
+    let hostile = json!({ "set_attitude": { "attitude": "hostile" } });
+    let hunts = json!({ "does": [{ "when_started": { "do": [hostile] } }] });
     let game = statuses(json!({}))
         .item("ore", json!({ "category": "material" }))
         .prop("lamp", json!([]))
@@ -314,7 +317,8 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
         .shader("glow")
         .sword()
         .group("lamps", json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 0.0, "y": 0.0 } }]))
-        .memory("bribed", "never");
+        .memory("bribed", "never")
+        .routine("hunts", hunts);
     let mut editor = support::open(game, &scratch);
     let shapes = SchemaShapes::load();
     let mut opened = 0;
@@ -476,12 +480,12 @@ fn a_row_of_a_list_is_moved_copied_and_taken_away_by_the_keys() {
 #[test]
 fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_sight() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().npc("wolf", 10.0, json!([]));
+    let game = support::game().npc("wolf", 10.0, json!({}));
     let mut editor = support::open(game, &scratch);
     let window = egui::vec2(1000.0, 500.0);
     let mut page = Page::in_window(&mut editor, "npc", vec![path("npc", "wolf")], window);
     let top = |pointer: &str| page.field(pointer).rect.top();
-    let mut drawn = ["/name", "/stats/health", "/leash", "/attitude"];
+    let mut drawn = ["/size", "/stats/health", "/leash"];
     drawn.sort_by(|a, b| top(a).total_cmp(&top(b)));
     let mut reached: Vec<String> = Vec::new();
     for _ in 0..120 {
@@ -505,11 +509,10 @@ fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_si
         }
     }
     let place = |pointer: &str| reached.iter().position(|reached| reached == pointer);
-    let [name, health, leash, attitude] =
-        ["/name", "/stats/health", "/leash", "/attitude"].map(|pointer| {
-            place(pointer).unwrap_or_else(|| panic!("{pointer} is reached: {reached:?}"))
-        });
-    let mut down = [name, health, leash, attitude];
+    let [size, health, leash] = ["/size", "/stats/health", "/leash"].map(|pointer| {
+        place(pointer).unwrap_or_else(|| panic!("{pointer} is reached: {reached:?}"))
+    });
+    let mut down = [size, health, leash];
     down.sort_unstable();
     assert_eq!(drawn.map(|pointer| place(pointer).expect("reached")), down);
 }
@@ -570,11 +573,11 @@ impl<'a> Walk<'a> {
 
     fn of(&mut self, schema: &'a Value, at: &str) {
         let schema = schema::non_null(self.root, schema);
-        if self
+        let within = self
             .within
             .iter()
-            .any(|around| std::ptr::eq(*around, schema))
-        {
+            .any(|around| std::ptr::eq(*around, schema));
+        if within || self.is_drawn_apart(schema) {
             return;
         }
         self.within.push(schema);
@@ -622,6 +625,26 @@ impl<'a> Walk<'a> {
         self.within.pop();
     }
 
+    /// Whether `schema` is a vocabulary of what a thing does, or may be one: its steps are drawn
+    /// by the view of what it does and what it works out is typed as one line, neither as fields
+    /// of a page.
+    fn is_drawn_apart(&self, schema: &Value) -> bool {
+        let vocabularies: Vec<&Value> = ["Step", "Trigger", "WhileRow", "Formula"]
+            .iter()
+            .filter_map(|vocabulary| self.root.pointer(&format!("/$defs/{vocabulary}")))
+            .collect();
+        let alternatives = ["anyOf", "oneOf"]
+            .iter()
+            .filter_map(|among| schema.get(*among)?.as_array())
+            .flatten()
+            .map(|alternative| schema::resolve(self.root, alternative));
+        std::iter::once(schema).chain(alternatives).any(|held| {
+            vocabularies
+                .iter()
+                .any(|defined| std::ptr::eq(*defined, held))
+        })
+    }
+
     fn fields(&mut self, schema: &'a Value, at: &str) {
         let tag = schema::tag_of(schema).map(|(tag, _)| tag);
         let required = schema::required(schema);
@@ -654,42 +677,39 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// A wolf that leaves ore as it falls, a cub that takes its loot, and a stray with loot of its own.
+/// A wolf that leaves ore as it falls, a cub that takes its drops, and a stray with drops of its own.
 fn litter() -> Game {
-    let loot = |amount: u32| json!([{ "type": "loot", "items": [{ "item": path("item", "ore"), "count": amount }] }]);
+    let drops = |amount: u32| json!([{ "item": path("item", "ore"), "count": amount }]);
     let based = |name: &str| json!({ "based_on": path("npc", "wolf"), "name": name });
     let mut stray = based("Stray");
-    stray["modules"] = loot(3);
+    stray["drops"] = drops(3);
     support::game()
         .resource("ore", 10)
-        .npc("wolf", 10.0, loot(1))
+        .npc("wolf", 10.0, json!({ "drops": drops(1) }))
         .row("npc", "cub", based("Cub"))
         .row("npc", "stray", stray)
 }
 
 #[test]
-fn what_a_thing_does_follows_its_base_whole_until_its_first_change_makes_the_list_its_own() {
+fn a_list_under_a_creature_follows_its_base_whole_until_its_first_change_makes_the_list_its_own() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(litter(), &scratch);
     let mut page = Page::of(&mut editor, "npc", "cub");
-    for place in ["/modules", "/modules/0/items"] {
-        let stands = page.field(place).stands.clone();
-        let from =
-            matches!(stands.state(), FieldState::Inherited { from, .. } if from == "from wolf");
-        assert!(from, "{place}: {stands:?}");
-    }
+    let stands = page.field("/drops").stands.clone();
+    let from = matches!(stands.state(), FieldState::Inherited { from, .. } if from == "from wolf");
+    assert!(from, "{stands:?}");
     assert!(page.drawn.rect("Its own list").is_none());
 
-    page.click_on(&mut editor, "Item");
-    assert!(page.file(&mut editor)["modules"].is_array());
+    page.add_to(&mut editor, "/drops");
+    assert!(page.file(&mut editor)["drops"].is_array());
     assert!(
         page.drawn.rect("Its own list").is_some(),
         "{:?}",
         page.drawn
     );
-    page.mark(&mut editor, "/modules");
+    page.mark(&mut editor, "/drops");
     assert!(
-        page.file(&mut editor).get("modules").is_none(),
+        page.file(&mut editor).get("drops").is_none(),
         "it goes back whole"
     );
 }
@@ -704,16 +724,19 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     let under_the_head = |page: &Page| page.thing.fields.first().map(|field| field.rect.top());
     let stood = under_the_head(&page);
 
-    page.click_on(&mut editor, "Item");
+    page.add_to(&mut editor, "/drops");
 
     assert!(page.drawn.rect(said).is_some(), "{:?}", page.drawn);
-    let added = page.file(&mut editor)["modules"][0]["items"][1].clone();
+    let asks = |page: &Page| page.picker.as_ref().map(|picker| picker.pointer.clone());
+    let which = asks(&page);
+    assert_eq!(which.as_deref(), Some("/drops/1/item"), "it lands asking");
+    let added = page.file(&mut editor)["drops"][1].clone();
     assert!(
         added.get("item").is_none(),
         "{added}: only its maker knows which"
     );
     let needs = page.needs.clone().unwrap_or_default();
-    assert!(needs.contains("an item for Loot"), "{needs}");
+    assert!(needs.contains("an item"), "{needs}");
     assert_eq!(
         under_the_head(&page),
         stood,
@@ -721,23 +744,337 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     );
     editor.open_path(&path("npc", "wolf"));
     let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
-    let said = |(text, _): &&(String, egui::Rect)| text.contains("an item for Loot");
+    let said = |(text, _): &&(String, egui::Rect)| text.contains("Needs an item");
     assert_eq!(
         drawn.0.iter().filter(said).count(),
         1,
         "its window says so once: {drawn:?}"
     );
-    let loot = page
+    let drops = page
         .thing
         .lists
         .iter()
-        .find(|list| list.pointer.ends_with("/items"));
-    let grips = loot
-        .expect("the loot")
+        .find(|list| list.pointer == "/drops");
+    let grips = drops
+        .expect("the drops")
         .rows
         .iter()
         .filter(|row| row.marks.grip.is_some());
     assert_eq!(grips.count(), 0, "its order means nothing");
+
+    page.pick(&mut editor, "ore");
+    let item = page.file(&mut editor)["drops"][1]["item"].clone();
+    assert_eq!(item, json!(path("item", "ore")), "what is picked is it");
+
+    let mut page = Page::of(&mut editor, "npc", "stray");
+    page.add(&mut editor, "skills");
+    let which = asks(&page);
+    let first = Some("/skills/0/skill");
+    assert_eq!(which.as_deref(), first, "so does the first row of a part");
+    let skills = page.thing.lists.iter();
+    let mut skills = skills.filter(|list| list.pointer == "/skills");
+    let open = skills.next().and_then(|list| list.rows.first()?.open);
+    assert_eq!(open, Some(true), "a row of more than its thing lands open");
+}
+
+/// A number of a file is no measure to round: the game plays by every digit of it.
+#[test]
+fn a_number_is_said_as_its_file_writes_it_on_a_page_in_the_table_and_among_several() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let fast = |speed: f64| {
+        let stats = json!({ "max_health": 10.0, "damage": 6.0, "attack_speed": speed });
+        json!({ "stats": stats })
+    };
+    let game = support::game()
+        .npc("wolf", 10.0, fast(1.9000001))
+        .npc("boar", 10.0, fast(9.0));
+    let mut editor = support::open(game, &scratch);
+    let says = |page: &Page, at: &str| page.field(at).value.clone().unwrap_or_default();
+    let speed = "/stats/attack_speed";
+
+    let page = Page::of(&mut editor, "npc", "wolf");
+    assert_eq!(says(&page, speed), "1.9000001", "every digit of it");
+    let page = Page::of(&mut editor, "npc", "boar");
+    assert_eq!(says(&page, speed), "9", "a whole one without decimals");
+
+    let sheet = Sheet::of(&mut editor, "npc");
+    let (wolf, _) = sheet.named("wolf");
+    let cell = sheet.cell(&wolf, "Strength · Attack speed").0;
+    assert_eq!(cell, "1.9000001", "in the table");
+
+    let both = vec![path("npc", "wolf"), path("npc", "boar")];
+    let page = Page::at(&mut editor, "npc", both);
+    assert_eq!(says(&page, speed), "mixed · 1.9000001–9");
+}
+
+/// What a creature, a quest, a command and a routine are about stands on their pages from the
+/// start, under the names their kinds give and with their name in the head alone, and the rest
+/// is offered by name, in the order of the kind.
+#[test]
+fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_are_about() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let pup = json!({
+        "name": "Pup",
+        "look": { "body": path("body", "wolf") },
+        "stats": { "max_health": 12.0 },
+    });
+    let hunt = json!({
+        "name": "Hunt",
+        "blurb": "Thin them out.",
+        "goals": [
+            { "task": { "task": "read", "label": "Read it" } },
+            { "defeat": { "npc": path("npc", "pup"), "count": 1 } },
+        ],
+        "reward": { "xp": 4 },
+        "hand_over": "Done.",
+    });
+    let waits =
+        |heading: &str| json!({ "does": [{ heading: { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let game = support::game()
+        .npc("wolf", 10.0, json!({}))
+        .row("npc", "pup", pup)
+        .quest("hunt", hunt)
+        .row("command", "hello", waits("when_sent"))
+        .routine("hunts", waits("when_started"))
+        .edit_scene(support::AREA, |scene| {
+            let ground =
+                json!([{ "x": 1.0, "y": 1.0 }, { "x": 7.0, "y": 1.0 }, { "x": 7.0, "y": 7.0 }]);
+            let den = json!({
+                "type": "life",
+                "name": "The den",
+                "who": [{ "what": path("npc", "pup") }],
+                "outline": ground,
+                "count": 1,
+            });
+            scene.as_array_mut().expect("a scene").push(den);
+        });
+    let mut editor = support::open(game, &scratch);
+    let labelled = |page: &Page, at: &str| page.field(at).label.clone();
+    let stands = |page: &Page, at: &str| page.thing.fields.iter().any(|field| field.pointer == at);
+    let offered = |page: &Page| {
+        let add = page.thing.add.expect("what adds a part");
+        let beside = page.drawn.0.iter().filter(|(_, rect)| {
+            rect.left() > add.right() && (rect.center().y - add.center().y).abs() < 4.0
+        });
+        let names = beside.map(|(text, _)| text.as_str());
+        names.collect::<Vec<_>>().join(" · ")
+    };
+    let in_order = |rest: &str, names: &[&str]| {
+        let place = |name: &&str| rest.find(name).unwrap_or_else(|| panic!("{name}: {rest}"));
+        let places: Vec<usize> = names.iter().map(place).collect();
+        assert!(places.is_sorted(), "{names:?} in this order: {rest}");
+    };
+
+    let mut page = Page::of(&mut editor, "npc", "pup");
+    assert!(!stands(&page, "/name"), "its name stands in its head");
+    assert_eq!(labelled(&page, "/stats/max_health"), "Health");
+    let rows = ["/look", "/size", "/stats/max_health"];
+    let tops = rows.map(|at| page.field(at).rect.top());
+    assert!(tops.is_sorted(), "{rows:?} in this order: {tops:?}");
+    for tucked in ["/stats/damage", "/xp", "/leash"] {
+        assert!(!stands(&page, tucked), "{tucked} waits to be added");
+    }
+    let appears = |title: &str| {
+        let mut groups = page.thing.appears.iter();
+        let group = groups.find(|group| group.title == title);
+        let row = group.and_then(|group| group.rows.first());
+        row.map(|row| (row.name.clone(), row.note.clone()))
+    };
+    let lives = appears("Lives in").map(|(_, holder)| holder);
+    assert_eq!(lives.as_deref(), Some("The den"));
+    let wanted = appears("Wanted by").map(|(quest, _)| quest);
+    assert_eq!(wanted.as_deref(), Some("Hunt"));
+    in_order(
+        &offered(&page),
+        &[
+            "Strength",
+            "Skills",
+            "While alive",
+            "In its hands",
+            "Loot",
+            "Voice",
+            "Away at times",
+            "Leash",
+            "Nameplate",
+            "Climbs",
+        ],
+    );
+    page.add(&mut editor, "Strength");
+    assert!(stands(&page, "/stats/damage"), "its other numbers");
+    page.add(&mut editor, "Loot");
+    assert_eq!(labelled(&page, "/xp"), "Experience", "with what it leaves");
+    page.type_in(&mut editor, "/xp", "8");
+    let written = page.file(&mut editor);
+    assert_eq!(written["xp"], json!(8));
+    assert!(written.get("drops").is_none(), "{written}");
+    assert_eq!(
+        written["stats"],
+        json!({ "max_health": 12.0 }),
+        "nothing else"
+    );
+
+    let mut page = Page::of(&mut editor, "quest", "hunt");
+    assert!(!stands(&page, "/name"), "its name stands in its head");
+    let titles = [
+        ("/art", "Picture"),
+        ("/blurb", "Text"),
+        ("/reward/xp", "Experience"),
+        ("/category", "Category"),
+        ("/hand_over", "Words when handing in"),
+    ];
+    for (at, title) in titles {
+        assert_eq!(labelled(&page, at), title);
+    }
+    let tops = titles.map(|(at, _)| page.field(at).rect.top());
+    assert!(tops.is_sorted(), "in this order: {tops:?}");
+    let rest = offered(&page);
+    in_order(
+        &rest,
+        &[
+            "Given at the start",
+            "Also takes",
+            "Pick one",
+            "Hidden until",
+            "Refused unless",
+            "Every day",
+            "Time limit",
+            "Drops while on it",
+            "Shown on the card",
+            "Card",
+            "When accepted",
+            "When completed",
+            "When failed",
+        ],
+    );
+    assert!(
+        !rest.contains("While it lasts"),
+        "nothing of it lasts: {rest}"
+    );
+    let does = "What it does";
+    assert!(page.drawn.rect(does).is_none(), "silent until it does");
+    page.add(&mut editor, "When accepted");
+    assert!(page.drawn.rect(does).is_some(), "{:?}", page.drawn);
+
+    let page = Page::of(&mut editor, "command", "hello");
+    assert_eq!(labelled(&page, "/roles"), "Who may send it");
+    assert_eq!(page.field("/roles").value.as_deref(), Some("everyone"));
+    let rest = offered(&page);
+    in_order(&rest, &["Refused unless", "Wait between"]);
+    assert!(
+        !rest.contains("While it lasts"),
+        "nothing of it lasts: {rest}"
+    );
+
+    let page = Page::of(&mut editor, "routine", "hunts");
+    for stands in ["Asks for", "Input", "Topic"] {
+        assert!(
+            page.drawn.rect(stands).is_some(),
+            "{stands}: {:?}",
+            page.drawn
+        );
+    }
+    assert!(offered(&page).contains("While it lasts"));
+
+    let from_the_start = [
+        (
+            "npc",
+            &["/look", "/size", "/stats/max_health"][..],
+            &[
+                "How it fights",
+                "When talked to",
+                "When…",
+                "Where it appears",
+                "Lives nowhere yet",
+            ][..],
+        ),
+        (
+            "quest",
+            &["/art", "/blurb", "/goals", "/reward", "/category"],
+            &["Goal", "Item", "Where it appears", "Nobody offers it yet"],
+        ),
+        (
+            "command",
+            &["/roles", "/inputs"],
+            &["Input", "When sent", "Add step"],
+        ),
+        ("routine", &[], &["Asks for", "Input", "When…", "Topic"]),
+    ];
+    for (kind, fields, words) in from_the_start {
+        let made = rows::new_file(&mut editor, kind, "Fresh", None).expect("made");
+        let page = Page::at(&mut editor, kind, vec![made.clone()]);
+        let needs = editor::findings::needs(&mut editor, &made).unwrap_or_default();
+        match kind {
+            "npc" => assert!(needs.starts_with("Needs a look."), "{needs}"),
+            "quest" => assert!(
+                needs.starts_with("Needs a picture, a text and a goal."),
+                "{needs}"
+            ),
+            _ => {}
+        }
+        for at in fields {
+            assert!(stands(&page, at), "a new {kind} has {at}: {:?}", page.drawn);
+        }
+        for said in words {
+            let drawn = page.drawn.rect(said).is_some();
+            assert!(drawn, "a new {kind} says {said}: {:?}", page.drawn);
+        }
+    }
+}
+
+/// The headings of the quest log are the words its quests hold: one is picked from those in use, a
+/// new one is there once a quest holds it, and quests marked together are brought under one.
+#[test]
+fn a_quests_category_is_picked_from_the_headings_in_use_or_made_by_the_quest_that_takes_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let quest = |category: &str| {
+        json!({
+            "name": category,
+            "blurb": "Go.",
+            "category": category,
+            "goals": [{ "task": { "task": "read", "label": "Read it" } }],
+            "hand_over": "Done.",
+        })
+    };
+    let game = support::game()
+        .quest("nets", quest("Harbour Errands"))
+        .quest("tide", quest("Harbor Errands"))
+        .quest("pike", quest("Harbor Errands"));
+    let mut editor = support::open(game, &scratch);
+    let open = |page: &mut Page, editor: &mut Editor| {
+        let at = page.field("/category").rect;
+        page.click(editor, at.left_center() + egui::vec2(180.0, 0.0));
+        let picker = page.picker.as_ref().expect("the headings to pick from");
+        let names = picker.rows.iter().map(|row| row.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    let category = |editor: &mut Editor, name: &str| {
+        let file = crate::page::file_of(editor, &path("quest", name));
+        file["category"].clone()
+    };
+
+    let mut page = Page::of(&mut editor, "quest", "nets");
+    let headings = open(&mut page, &mut editor);
+    assert_eq!(headings, ["Harbor Errands", "Harbour Errands"]);
+    let counts = page.drawn.0.iter().filter(|(text, _)| text == "2");
+    assert_eq!(counts.count(), 1, "how many each has: {:?}", page.drawn);
+    page.pick(&mut editor, "Bounties");
+    assert_eq!(category(&mut editor, "nets"), json!("Bounties"));
+
+    let both = ["nets", "tide"].map(|name| path("quest", name));
+    let mut page = Page::at(&mut editor, "quest", both.to_vec());
+    let headings = open(&mut page, &mut editor);
+    assert!(
+        !headings.contains(&"Harbour Errands".to_owned()),
+        "gone with the quest that held it: {headings:?}"
+    );
+    page.pick(&mut editor, "harbor");
+    for name in ["nets", "tide", "pike"] {
+        assert_eq!(
+            category(&mut editor, name),
+            json!("Harbor Errands"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -782,4 +1119,55 @@ fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {
         let cap = format!("Cap {n}");
         assert!(page.drawn.seen(&cap).is_some(), "{cap}: {:?}", page.drawn);
     }
+}
+
+/// What an input is where whoever uses the routine leaves it out is filled in as they would fill
+/// it: a thing of its kind picked by name, a number typed on a line.
+#[test]
+fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let asks = json!({
+        "prey": { "label": "Hunts", "takes": "npc", "default": path("npc", "wolf") },
+        "fee": { "label": "Its fee", "default": 3 },
+    });
+    let hunts = json!({
+        "asks": asks,
+        "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }],
+    });
+    let game = support::game()
+        .npc("wolf", 10.0, json!({}))
+        .npc("boar", 10.0, json!({}))
+        .routine("hunts", hunts);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "routine", "hunts");
+    for card in ["prey", "fee"] {
+        if page.drawn.rect("When left out").is_none() || card == "fee" {
+            page.click_on(&mut editor, card);
+        }
+    }
+    let fee = |page: &Page| {
+        let mut lines = page.formulas.iter();
+        let shown = lines.find(|line| line.pointer == "/asks/fee/default");
+        shown
+            .unwrap_or_else(|| panic!("a line: {:?}", page.drawn))
+            .clone()
+    };
+    let prey = |page: &Page| {
+        page.formulas
+            .iter()
+            .any(|line| line.pointer == "/asks/prey/default")
+    };
+    assert!(!prey(&page), "a creature is picked, not typed");
+    page.type_at(&mut editor, fee(&page).rect.center(), "4");
+    let named = page.drawn.following("When left out", "wolf");
+    page.click(&mut editor, named);
+    page.pick(&mut editor, "boar");
+
+    let file = page.file(&mut editor);
+    assert_eq!(file["asks"]["fee"]["default"], json!(4), "{file}");
+    assert_eq!(
+        file["asks"]["prey"]["default"],
+        json!(path("npc", "boar")),
+        "{file}"
+    );
 }

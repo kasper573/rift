@@ -9,15 +9,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::appearance::{self, Appearance};
-use super::body::BodyDef;
 use super::look::{self, LookFraming, LookRefusal};
 use super::skeleton::LookOptionKey;
+use crate::core::content::id::nearest;
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances,
     ScriptFault,
 };
 use crate::systems::aim as effects;
+use crate::systems::class;
 use crate::systems::dialogue;
 use crate::systems::player::{RequestNeeds, player_requests};
 use crate::systems::window::{AnswerCount, OpenWindow, WindowStep, WindowSteps};
@@ -57,6 +58,9 @@ impl EffectDef for OpenLookChange {
         self.who.is_none()
     }
     crate::outputs!(CHANGED => changed, CLOSED => closed);
+    fn fails(&self) -> &'static [&'static str] {
+        &[CLOSED]
+    }
     fn pauses(&self) -> bool {
         true
     }
@@ -65,18 +69,26 @@ impl EffectDef for OpenLookChange {
     }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let content = cx.content;
-        let known = |key: &LookOptionKey| {
-            content.ids::<BodyDef>().any(|body| {
-                look::offered(body.get(content))
-                    .iter()
-                    .any(|option| option.key == *key)
-            })
-        };
-        if let Some(unknown) = self.opens.iter().chain(&self.first).find(|key| !known(key)) {
-            return Err(ScriptFault::new(
-                "unknown look option",
-                format!("a look option a body offers, got {}", unknown.as_str()),
-            ));
+        for body in class::bodies(content) {
+            let offered: Vec<String> = look::offered(body.get(content))
+                .iter()
+                .map(|option| option.key.as_str().to_owned())
+                .collect();
+            let lacked = (self.opens.iter().chain(&self.first))
+                .find(|key| !offered.iter().any(|name| name == key.as_str()));
+            if let Some(lacked) = lacked {
+                let nearest = nearest(&offered, lacked.as_str())
+                    .map(|name| format!(", such as {name}"))
+                    .unwrap_or_default();
+                return Err(ScriptFault::new(
+                    "unknown look option",
+                    format!(
+                        "a look option players choose on {}{nearest}, got {}",
+                        body.path(content),
+                        lacked.as_str()
+                    ),
+                ));
+            }
         }
         if let Some(first) = &self.first
             && !self.opens.is_empty()

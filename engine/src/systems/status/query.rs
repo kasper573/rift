@@ -179,7 +179,7 @@ fn status_of(cx: &Compiler, asked: &'static str) -> Result<StatusEffectId, Scrip
     effects::held_status(cx).ok_or_else(|| {
         ScriptFault::new(
             asked,
-            "the status whose script this is: only a status effect's script may leave it out",
+            "which status: only what a status effect itself does may leave it out",
         )
     })
 }

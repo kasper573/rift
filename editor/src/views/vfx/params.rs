@@ -1,5 +1,5 @@
 //! The parameters a vfx or shader row declares, and the one set of controls that fills them: the
-//! preview's knobs, a shader layer's fills, and a script's values for a vfx.
+//! preview's knobs, a shader layer's fills, and a step's values for a vfx.
 
 use engine::core::content::{
     ContentFile, InOrder, SchemaMark, fields_file, locate, serial, table_of,
@@ -412,7 +412,7 @@ pub fn param_fill(
         changed = FormChange::at(path);
     };
     let row = ui.horizontal(|ui| {
-        forms::label_column(ui).label(theme::muted(&spec.name).monospace().size(13.0));
+        forms::label_column(ui, cx.room).label(theme::muted(&spec.name).monospace().size(13.0));
         let beside = if bindable.is_empty() {
             VALUE_AND_RESET
         } else {

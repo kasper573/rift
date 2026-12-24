@@ -190,10 +190,11 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
 /// done on foot, ends there, so no client shows the rider casting on in the saddle.
 #[test]
 fn a_rider_called_onto_their_mount_by_a_cast_sits_at_once() {
-    let mut server = server_of(game().edit("script", "call_mare_used", |script| {
-        script["nodes"]["call"] =
-            json!({ "type": "animate", "move": "angle", "wait": "apex", "next": "seat" });
-        script["nodes"]["seat"] = json!({ "type": "mount", "mount": path("body", "mare") });
+    let mut server = server_of(game().edit("skill", "call_mare", |skill| {
+        skill["does"][0]["when_used"]["do"] = json!([
+            { "animate": { "move": "angle" } },
+            { "mount": { "mount": path("body", "mare") } },
+        ]);
     }));
     let wren = server.sign_in(1, "Wren", "village");
     stand(&mut server, wren, BEACH);
@@ -644,25 +645,16 @@ fn a_character_saved_where_no_walker_stands_signs_in_where_dying_would_send_them
 #[test]
 fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_near_everyone() {
     let watching = |game: Game, (npc, fliers): (&str, bool)| {
-        let script = format!("{npc}_watching");
         let seen = format!("seen_by_{npc}");
-        game.memory(&seen, "never")
-            .npc(
-                npc,
-                40.0,
-                json!([{ "type": "script", "script": path("script", &script) }]),
-            )
-            .script(
-                &script,
-                "npc",
-                json!({
-                    "came_near": {
-                        "type": "on", "event": "came_near", "within": 3.0, "by": "characters",
-                        "fliers": fliers, "next": "seen",
-                    },
-                    "seen": { "type": "remember", "memory": path("memories", &seen) },
-                }),
-            )
+        game.memory(&seen, "never").npc(
+            npc,
+            40.0,
+            json!({ "does": [{ "when_near": {
+                "within": 3.0, "who": "characters", "fliers": fliers, "do": [
+                    { "remember": { "memory": path("memories", &seen) } },
+                ],
+            } }] }),
+        )
     };
     let game = [("lookout", true), ("fisher", false)]
         .into_iter()
@@ -790,16 +782,12 @@ fn game() -> Game {
             "name": name,
             "icon": "icons/skill.png",
             "points": [1],
-            "scripts": [{ "script": path("script", &format!("{name}_used")) }],
+            "does": [{ "when_used": { "do": [{ "mount": { "mount": path("body", mount) } }] } }],
         });
         for (field, value) in fields.as_object().expect("a skill's fields") {
             row[field] = value.clone();
         }
-        let script = json!({
-            "used": { "type": "on", "event": "used", "next": "call" },
-            "call": { "type": "mount", "mount": path("body", mount) },
-        });
-        (row, script)
+        row
     };
     let casts = |skill: &str| json!({ "category": "material", "casts": path("skill", skill) });
     let liquid = LiquidSurface::from_fn(
@@ -844,7 +832,7 @@ fn game() -> Game {
         .sfx("ui_refuse")
         .shader("damage_pop")
         .vfx("defeated")
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .asset("icons/skill.png", testkit::png(1, 1))
         .edit_settings(|settings| {
             settings["lingers_for"] = json!(30.0);
@@ -862,15 +850,7 @@ fn game() -> Game {
                 "reach": 3.0,
                 "may": ["items"],
                 "barred": "step_off",
-                "scripts": [{ "script": path("script", "mare_ridden") }],
-            }),
-        )
-        .script(
-            "mare_ridden",
-            "mount",
-            json!({
-                "activated": { "type": "on", "event": "activated", "next": "quicken" },
-                "quicken": { "type": "boost", "stat": "movement_speed", "by": 4.0 },
+                "while_active": [{ "boost": { "stat": "movement_speed", "by": 4.0 } }],
             }),
         )
         .ridden(
@@ -931,15 +911,7 @@ fn game() -> Game {
             "tonic",
             json!({
                 "category": "material",
-                "scripts": [{ "script": path("script", "tonic_drunk") }],
-            }),
-        )
-        .script(
-            "tonic_drunk",
-            "item",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "drink" },
-                "drink": { "type": "items", "take": [{ "item": path("item", "tonic") }] },
+                "does": [{ "when_used": { "do": [{ "take": { "items": [{ "item": "this" }] } }] } }],
             }),
         );
     let game = [
@@ -961,42 +933,30 @@ fn game() -> Game {
         ),
     ]
     .into_iter()
-    .chain([(
+    .chain([
         json!({
             "name": "tide",
             "icon": "icons/skill.png",
             "target": "self",
             "points": [1],
-            "scripts": [{ "script": path("script", "tide_used") }],
+            "does": [{ "when_used": { "do": [{ "dismount": {} }] } }],
         }),
-        json!({
-            "used": { "type": "on", "event": "used", "next": "off" },
-            "off": { "type": "dismount" },
-        }),
-    )])
-    .chain([(
         json!({
             "name": "tow",
             "icon": "icons/skill.png",
             "target": "ally",
             "range": 20.0,
             "points": [1],
-            "scripts": [{ "script": path("script", "tow_used") }],
+            "does": [{ "when_used": { "do": [{ "move": {
+                "who": { "type": "them" },
+                "by": { "ground": { "speed": 20.0 } },
+                "to": { "type": "spot", "of": { "type": "me" } },
+            } }] } }],
         }),
-        json!({
-            "used": { "type": "on", "event": "used", "next": "haul" },
-            "haul": {
-                "type": "displace",
-                "who": { "type": "skill_targets" },
-                "by": { "travel": { "type": "ground", "speed": 20.0 } },
-                "to": { "type": "position" },
-            },
-        }),
-    )])
-    .fold(game, |game, (row, script)| {
+    ])
+    .fold(game, |game, row| {
         let name = row["name"].as_str().expect("a skill's name").to_owned();
         game.row("skill", &name, row)
-            .script(&format!("{name}_used"), "skill", script)
     });
     game.liquid("village", &liquid)
         .edit("liquid", testkit::POND, |pond| {

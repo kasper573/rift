@@ -1,14 +1,14 @@
 //! How areas and their objects own scripts, and what scripts may do with
 //! places.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::group::SceneOf;
-use super::prop::{self, PropDef};
+use super::prop::{self, PropDef, PropId};
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
@@ -16,14 +16,16 @@ use super::{AreaDef, AreaId, AreaObject, LaidModule};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, fields_file};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{
-    Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
-    RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
+    Behaving, Behaviour, Bind, EventDef, EventKind, Facts, Instances, Owner, OwnerRow, PlaceDef,
+    ReachDef, RunnerKind, RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
 };
+use crate::core::script::{DialogueCamera, Me};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
+use crate::systems::spawner::SpawnerAt;
 
 pub const AREA_RUNNER: RunnerKind = RunnerKind::new("area");
 /// Runs the scripts of a thing: one an area places, or a prop a script stood in the world, whose
@@ -176,17 +178,24 @@ impl OwnerRow {
 
 /// Registers the owners of the area's scripts, and what scripts say of places.
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    super::steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(AREA_RUNNER, RunnerSpec::at(area_site, area_name))
-        .runner(OBJECT_RUNNER, RunnerSpec::at(object_site, object_name))
+        .runner(
+            OBJECT_RUNNER,
+            RunnerSpec::at(object_site, object_name)
+                .acting_as(Me::Owner)
+                .seen_from(DialogueCamera::Participants),
+        )
         .event::<Started>("started")
-        .place::<Place>()
-        .binder(bind);
+        .place::<Place>();
+    // Before the area's things, which do what their props do unless a prop's steps failed.
+    super::prop::scripting(vocabulary);
+    vocabulary.binder(bind);
     super::object::scripting(vocabulary);
     super::warp::scripting(vocabulary);
     super::transition::scripting(vocabulary);
-    super::prop::scripting(vocabulary);
     super::spawned::scripting(vocabulary);
     super::sky::script(vocabulary);
     super::vfx::scripting(vocabulary);
@@ -348,7 +357,7 @@ fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
 fn object_site(content: &Content, row: OwnerRow) -> ScriptSite {
     match row.object {
         Some(_) => area_site(content, row),
-        None => prop::scripts_site(content, row),
+        None => prop::does_site(content, row),
     }
 }
 
@@ -365,54 +374,73 @@ fn area_name(content: &Content, row: OwnerRow) -> Option<String> {
 }
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+    let sound_props: HashSet<PropId> = (loading.rows::<PropDef>(content).into_iter())
+        .map(|(prop, _)| prop)
+        .collect();
     for (id, _) in loading.rows::<AreaDef>(content) {
         let key = id.path(content);
         let placed = super::placed(content, id);
-        let scene = scene_file(key);
-        let own = placed
-            .iter()
-            .filter_map(|placed| match &placed.module {
-                LaidModule::Script(script) => Some((
-                    ScriptSite {
-                        file: scene.clone(),
-                        pointer: placed.origin.clone(),
-                    },
-                    script,
-                )),
-                _ => None,
-            })
-            .collect();
-        bind.bind(content, OwnerRow::of_area(id), owner_label(key, None), own);
-        for (index, object) in super::objects(placed) {
-            let name = object
-                .name
-                .as_deref()
-                .or(object.title())
-                .unwrap_or("object");
-            let (file, pointer) = match object.look.filter(|_| !object.runs_its_own) {
-                Some(prop) => (fields_file(prop.path(content)), String::new()),
-                None => placed[index as usize].site(content, SceneOf::Area(id)),
-            };
-            let modules = object
-                .scripts
-                .iter()
-                .enumerate()
-                .map(|(at, module)| {
-                    (
-                        ScriptSite {
+        let whole_area = |site: ScriptSite| Behaving {
+            content,
+            row: OwnerRow::of_area(id),
+            site,
+            label: owner_label(key, None),
+            identity: id.identity(content).to_owned(),
+            inputs: BTreeMap::new(),
+            facts: Facts::default(),
+        };
+        for (index, laid) in placed.iter().enumerate() {
+            let (file, pointer) = laid.site(content, SceneOf::Area(id));
+            match &laid.module {
+                LaidModule::Does(behaviour) => {
+                    bind.behave(&whole_area(ScriptSite { file, pointer }), behaviour);
+                }
+                LaidModule::Rounds(rounds) => {
+                    let life = SpawnerAt(index as u32 - 1);
+                    for (round, steps) in rounds.iter().enumerate() {
+                        let site = ScriptSite {
                             file: file.clone(),
-                            pointer: format!("{pointer}/scripts/{at}"),
+                            pointer: format!("{pointer}/waves/rounds/{round}"),
+                        };
+                        let does = steps.headings(life, round as u32 + 1);
+                        let behaviour = Behaviour {
+                            does,
+                            ..Behaviour::default()
+                        };
+                        bind.behave(&whole_area(site), &behaviour);
+                    }
+                }
+                LaidModule::Object(object) => {
+                    let name = object
+                        .name
+                        .as_deref()
+                        .or(object.title())
+                        .unwrap_or("object");
+                    let look = object.look.filter(|_| !object.does_its_own);
+                    // What a prop says wrongly is told of the prop, once.
+                    if look.is_some_and(|prop| !sound_props.contains(&prop)) {
+                        continue;
+                    }
+                    let called = object.name.as_deref().unwrap_or(&laid.origin);
+                    let behaving = Behaving {
+                        content,
+                        row: OwnerRow::of_object(id, index as u32),
+                        site: match look {
+                            Some(prop) => ScriptSite {
+                                file: fields_file(prop.path(content)),
+                                pointer: String::new(),
+                            },
+                            None => ScriptSite { file, pointer },
                         },
-                        module,
-                    )
-                })
-                .collect();
-            bind.bind(
-                content,
-                OwnerRow::of_object(id, index),
-                owner_label(key, Some(name)),
-                modules,
-            );
+                        label: owner_label(key, Some(name)),
+                        identity: format!("{}#{called}", id.identity(content)),
+                        inputs: BTreeMap::new(),
+                        facts: Facts::default(),
+                    };
+                    bind.behave(&behaving, &object.behaviour);
+                }
+                _ => {}
+            }
         }
     }
 }

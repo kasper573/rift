@@ -513,6 +513,7 @@ impl LayerList<'_> {
             open: Some(open),
             marked: false,
             marks,
+            step: None,
         };
         (row, changed)
     }

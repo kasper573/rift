@@ -138,7 +138,7 @@ impl Mention {
             Mention::Quest(quest) => {
                 let def = quest.get(content);
                 ShownMention {
-                    name: def.title.clone(),
+                    name: def.name.clone(),
                     icon: def.icon(content).clone(),
                     color: quest::card::style_of(content, quest).ground.from,
                     hint: None,

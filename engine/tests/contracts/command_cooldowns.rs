@@ -133,17 +133,14 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
 /// A camp to stray from, a dummy to fight, and two commands that send their sender home by a
 /// skill nobody knows: `/home` at any time, and `/rest` out of combat, every ten minutes.
 fn game() -> Game {
-    let homeward = json!({
-        "runs_on": "command",
-        "nodes": {
-            "sent": { "type": "on", "event": "invoked", "next": "home" },
-            "home": { "type": "use_skill", "skill": path("skill", "homeward"), "lent": true },
-        },
-    });
+    let sent = |step: serde_json::Value| json!([{ "when_sent": { "do": [step] } }]);
+    let homeward = sent(json!({
+        "use_skill": { "skill": path("skill", "homeward"), "lent": true },
+    }));
     Game::new()
         .area("camp", &Map::open(12, 12), json!([]))
         .hero("camp", SPAWN.x, SPAWN.y)
-        .npc("dummy", 100.0, json!([]))
+        .npc("dummy", 100.0, json!({}))
         .sfx("ui_refuse")
         .shader("damage_pop")
         .asset("icons/skill.png", testkit::png(1, 1))
@@ -156,48 +153,25 @@ fn game() -> Game {
                 "icon": "icons/skill.png",
                 "target": "self",
                 "points": [0],
-                "scripts": [{ "script": path("script", "homeward_used") }],
+                "does": [{ "when_used": { "do": [
+                    { "send_to": { "to": "arrival", "who": { "type": "me" } } },
+                ] } }],
             }),
         )
-        .script(
-            "homeward_used",
-            "skill",
-            json!({
-                "used": { "type": "on", "event": "used", "next": "back" },
-                "back": { "type": "return_to_spawn" },
-            }),
-        )
-        .row("script", "home", homeward.clone())
-        .row("script", "rest", homeward)
-        .row(
-            "command",
-            "home",
-            json!({ "script": path("script", "home") }),
-        )
+        .row("command", "home", json!({ "does": homeward.clone() }))
         .row(
             "command",
             "rest",
             json!({
-                "script": path("script", "rest"),
+                "does": homeward,
                 "requires": { "type": "not", "of": { "type": "in_combat" } },
                 "cooldown": 600.0,
             }),
         )
         .row(
-            "script",
-            "list",
-            json!({
-                "runs_on": "command",
-                "nodes": {
-                    "sent": { "type": "on", "event": "invoked", "next": "list" },
-                    "list": { "type": "list_commands" },
-                },
-            }),
-        )
-        .row(
             "command",
             "commands",
-            json!({ "script": path("script", "list") }),
+            json!({ "does": sent(json!({ "list_commands": {} })) }),
         )
 }
 

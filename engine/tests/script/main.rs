@@ -1,4 +1,11 @@
+mod behaving;
 mod behaviour;
 mod compile;
 mod flow;
 mod game;
+mod limits;
+mod lists;
+mod nodes;
+mod saved;
+mod steps;
+mod words;

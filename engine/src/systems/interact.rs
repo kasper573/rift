@@ -10,6 +10,8 @@ use strum::IntoStaticStr;
 use crate::core::content::id::nearest;
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
 use crate::core::render::Pointed;
+use crate::core::script::Them;
+use crate::core::script::steps::headings;
 use crate::core::script::{
     EventDef, EventKind, Instances, Procedure, RunnerKind, ScriptEvent, Vocabulary,
 };
@@ -17,6 +19,7 @@ use crate::core::script::{Scripts, owner_site};
 use crate::core::units::Meters;
 use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::area::script::owner_of;
+use crate::systems::area::steps::only;
 use crate::systems::attention::{AttentionId, AttentionMark, Marks};
 use crate::systems::combat::Attitude;
 use crate::systems::interface::CursorShape;
@@ -64,7 +67,7 @@ impl From<UseVerb> for Verb {
     }
 }
 
-/// How a thing is used and what is read over it. What then happens is its scripts' to say.
+/// How a thing is used and what is read over it. What then happens is for what it does to say.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
@@ -355,8 +358,27 @@ impl EventDef for Interacted {
     }
 }
 
+headings! {
+    WhenTalkedTo {
+        verb: Option<Verb>,
+        reach: Option<Meters>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        marks: Vec<MarkWord>,
+        news: Option<bool>,
+    }
+        them |_owner| Them::Subject;
+        answers |held, at| only(at.owner, &[NPC_RUNNER], Interacted {
+            verb: held.verb,
+            reach: held.reach,
+            marks: held.marks.clone(),
+            news: held.news.unwrap_or(false),
+        });
+}
+
 pub fn scripting(vocabulary: &mut Vocabulary) {
-    vocabulary.event::<Interacted>("interacted");
+    vocabulary
+        .event::<Interacted>("interacted")
+        .trigger::<WhenTalkedTo>("when_talked_to");
 }
 
 /// A thing is used as its own use says, so a script of one that answers says none of it, and one no
@@ -378,7 +400,7 @@ pub fn check_used(loading: &mut Loading) {
                 ContentProblem::new(
                     "a use said twice",
                     heard.label.to_owned(),
-                    "a script that leaves the verb, the reach and the marks to the thing's own use",
+                    "a heading that leaves the verb, the reach and the marks to the thing's own use",
                 ),
             );
         }

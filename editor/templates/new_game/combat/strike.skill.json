@@ -5,9 +5,26 @@
     "attack"
   ],
   "basic_attack": true,
-  "scripts": [
+  "does": [
     {
-      "script": "combat/strike_used.script.json"
+      "when_used": {
+        "do": [
+          {
+            "animate": {
+              "move": "attack"
+            }
+          },
+          {
+            "damage": {
+              "type": "slashing",
+              "amount": {
+                "type": "stat",
+                "stat": "damage"
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }

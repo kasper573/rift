@@ -4,8 +4,8 @@
 use editor::app::Editor;
 use editor::row_form;
 use editor::shown::{
-    self, ShownField, ShownPastedName, ShownPicker, ShownPreview, ShownSeveral, ShownSkillTree,
-    ShownTable, ShownThing,
+    self, ShownField, ShownFormula, ShownPastedName, ShownPicker, ShownPreview, ShownSeveral,
+    ShownSkillTree, ShownTable, ShownThing,
 };
 use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
@@ -25,6 +25,8 @@ pub struct Page {
     pub several: Option<ShownSeveral>,
     pub picker: Option<ShownPicker>,
     pub tree: Option<ShownSkillTree>,
+    /// The lines formulas are typed on that show.
+    pub formulas: Vec<ShownFormula>,
     /// What the page says its thing still needs.
     pub needs: Option<String>,
     pub drawn: Drawn,
@@ -81,6 +83,7 @@ impl Page {
             several: None,
             picker: None,
             tree: None,
+            formulas: Vec::new(),
             needs: None,
             drawn: Drawn::default(),
         };
@@ -108,6 +111,7 @@ impl Page {
         self.several = pass.several;
         self.picker = pass.picker;
         self.tree = pass.skill_tree;
+        self.formulas = pass.formulas;
         self.needs = pass.needs;
     }
 

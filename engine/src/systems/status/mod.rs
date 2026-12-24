@@ -2,6 +2,7 @@ pub mod aspect;
 pub mod effects;
 pub mod query;
 pub mod status_type;
+pub mod steps;
 pub mod traits;
 pub mod widget;
 
@@ -15,6 +16,8 @@ pub use traits::{Attempt, Ban, ConditionId, Exemption, HeldTrait, Share, Trait, 
 
 use std::borrow::Cow;
 
+use self::aspect::Activated;
+use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use bevy_app::App;
@@ -30,7 +33,8 @@ use crate::core::content::{
     Content, ContentFile, ContentId, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::Rgb;
-use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow, listed_scripts};
+use crate::core::script::steps::behaving;
+use crate::core::script::{BehavingRow, Behaviour, RunnerKind};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
@@ -69,9 +73,9 @@ pub fn check_vfx(loading: &mut Loading) {
     }
 }
 
+behaving! {
 /// A state an actor or an object of an area carries for a while or until it is taken off: the row
-/// says how it looks and sounds coming, staying and going, and its script says what it does while
-/// it holds.
+/// says how it looks and sounds coming, staying and going, and what it does while it holds.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusEffectDef {
@@ -128,9 +132,7 @@ pub struct StatusEffectDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub end_sound: Option<SfxId>,
-    /// The scripts that say what it does while it holds.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scripts: Vec<ScriptModule>,
+}
 }
 
 /// The kinds of status one is: in a file the word of one, or a list of several.
@@ -597,11 +599,11 @@ impl NamedContent for StatusEffectDef {
     }
 }
 
-impl ScriptedRow for StatusEffectDef {
+impl BehavingRow for StatusEffectDef {
     const OWNER: RunnerKind = STATUS_EFFECT_RUNNER;
 
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        listed_scripts(&self.scripts)
+    fn behaviour(&self) -> Behaviour {
+        StatusEffectDef::behaviour(self)
     }
 }
 
@@ -641,15 +643,17 @@ messages! {
 pub const STATUS_EFFECT_RUNNER: RunnerKind = RunnerKind::new("status_effect");
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
+    steps::scripting(vocabulary);
     query::scripting(vocabulary);
     vocabulary
         .runner(
             STATUS_EFFECT_RUNNER,
             RunnerSpec::named_row::<StatusEffectDef>()
-                .stateless()
-                .starting_with_world(),
+                .starting_with_world()
+                .acting_as(Me::Subject)
+                .lasting_from::<Activated>(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<StatusEffectDef>(loading, content))
+        .binder(|loading, content, bind| bind.behave_table::<StatusEffectDef>(loading, content))
         .event::<aspect::Activated>("activated")
         .event::<aspect::Deactivated>("deactivated")
         .event::<aspect::Interval>("interval")

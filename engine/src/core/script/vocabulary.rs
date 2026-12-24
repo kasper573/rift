@@ -1,5 +1,5 @@
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use bevy_ecs::prelude::*;
@@ -9,16 +9,21 @@ use serde::de::DeserializeOwned;
 
 use super::bind::Binder;
 use super::event::Run;
+use super::formula::WordDef;
 use super::kinds::{Kinds, Slot};
+use super::lower::FallsOn;
+use super::routine::{TAKEN_BY_ALL, Taken};
+use super::steps::{RowDef, StepDef, TriggerDef};
 use super::{
-    BoxEnding, DialogueView, EffectDef, EventDef, FlowKey, GlobalPlayerId, PlaceDef, QueryDef,
-    RunnerKind, RunnerSpec, WordsDef,
+    BoxEnding, DialogueView, EffectDef, EventDef, Expr, FlowKey, GlobalPlayerId, PlaceDef,
+    QueryDef, RunnerKind, RunnerSpec, VariableType, WordsDef,
 };
+use crate::core::content::ContentFile;
 
 /// Everything the features of a game add to scripting: the effects, queries and events scripts are
 /// written with, the kinds of thing that own scripts, and how scripts reach the players and the
 /// dialogue window of the game. Each feature registers its own beside its mechanic, and the
-/// engine installs the result once, as serde and schemars, which read and describe script files,
+/// engine installs the result once, as serde and schemars, which read and describe files,
 /// take no context to find it in.
 pub struct Vocabulary {
     pub(super) effects: Kinds<dyn EffectDef>,
@@ -27,11 +32,28 @@ pub struct Vocabulary {
     pub(super) lines: Slot<dyn WordsDef>,
     pub(super) labels: Slot<dyn WordsDef>,
     pub(super) places: Slot<dyn PlaceDef>,
+    pub(super) steps: Kinds<dyn StepDef>,
+    pub(super) triggers: Kinds<dyn TriggerDef>,
+    pub(super) rows: Kinds<dyn RowDef>,
+    pub(super) words: Kinds<dyn WordDef>,
+    /// What each step says of itself apart from any list, by the word it is written with.
+    step_facts: HashMap<&'static str, StepFacts>,
+    /// The kinds of owner each lasting row is for, by the word it is written with.
+    row_owners: HashMap<&'static str, &'static [RunnerKind]>,
+    /// The words of formulas that ask something of someone.
+    asking: HashSet<&'static str>,
+    taken: Vec<Taken>,
+    people: Option<PeopleHost>,
     runners: Vec<(RunnerKind, RunnerSpec)>,
     players: Option<PlayerHost>,
     dialogue: Option<DialogueHost>,
     binders: Vec<Binder>,
     extensions: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+}
+
+struct StepFacts {
+    owners: &'static [RunnerKind],
+    falls_on: Option<FallsOn>,
 }
 
 /// How scripts find the players of the game.
@@ -43,6 +65,17 @@ pub struct PlayerHost {
     pub global: fn(&World, &str) -> Option<GlobalPlayerId>,
     /// The player whose character the actor is.
     pub global_of: fn(&World, Entity) -> Option<GlobalPlayerId>,
+}
+
+/// How what a thing does names the people in it.
+#[derive(Clone, Copy)]
+pub struct PeopleHost {
+    /// Whoever the flow is about.
+    pub subject: fn() -> Expr,
+    /// Whatever the flow is of, where it has a body.
+    pub owner: fn() -> Expr,
+    pub is_subject: fn(&Expr) -> bool,
+    pub is_owner: fn(&Expr) -> bool,
 }
 
 /// How a script's dialogue is shown to its subject and closed again.
@@ -79,6 +112,15 @@ impl Vocabulary {
             lines: Slot::default(),
             labels: Slot::default(),
             places: Slot::default(),
+            steps: Kinds::default(),
+            triggers: Kinds::default(),
+            rows: Kinds::default(),
+            words: Kinds::default(),
+            step_facts: HashMap::new(),
+            row_owners: HashMap::new(),
+            asking: HashSet::new(),
+            taken: TAKEN_BY_ALL.to_vec(),
+            people: None,
             runners: Vec::new(),
             players: None,
             dialogue: None,
@@ -86,6 +128,8 @@ impl Vocabulary {
             extensions: HashMap::new(),
         };
         vocabulary.event::<Run>("run");
+        super::formula::words(&mut vocabulary);
+        super::order::steps(&mut vocabulary);
         vocabulary.runner(
             RunnerKind::ANY,
             RunnerSpec::at(super::bind::any_site, |_, _| None),
@@ -135,6 +179,98 @@ impl Vocabulary {
                 held.downcast_ref()
             },
         );
+        self
+    }
+
+    /// A step lists do, written under `name`.
+    pub fn step<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    where
+        C: StepDef + Serialize + DeserializeOwned + JsonSchema,
+    {
+        let facts = StepFacts {
+            owners: C::owners(),
+            falls_on: C::falls_on(),
+        };
+        self.step_facts.insert(name, facts);
+        self.steps.add::<C>(
+            name,
+            |held| Box::new(held),
+            |held| {
+                let held: &dyn Any = held;
+                held.downcast_ref()
+            },
+        );
+        self
+    }
+
+    /// A heading steps stand under, written under `name`.
+    pub fn trigger<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    where
+        C: TriggerDef + Serialize + DeserializeOwned + JsonSchema,
+    {
+        self.triggers.add::<C>(
+            name,
+            |held| Box::new(held),
+            |held| {
+                let held: &dyn Any = held;
+                held.downcast_ref()
+            },
+        );
+        self
+    }
+
+    /// A row that holds for as long as its owner's state lasts, written under `name`.
+    pub fn row<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    where
+        C: RowDef + Serialize + DeserializeOwned + JsonSchema,
+    {
+        self.row_owners.insert(name, C::owners());
+        self.rows.add::<C>(
+            name,
+            |held| Box::new(held),
+            |held| {
+                let held: &dyn Any = held;
+                held.downcast_ref()
+            },
+        );
+        self
+    }
+
+    /// A word of formulas, written with the type `name`.
+    pub fn word<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    where
+        C: WordDef + Serialize + DeserializeOwned + JsonSchema,
+    {
+        if C::asks_someone() {
+            self.asking.insert(name);
+        }
+        self.words.add::<C>(
+            name,
+            |held| Box::new(held),
+            |held| {
+                let held: &dyn Any = held;
+                held.downcast_ref()
+            },
+        );
+        self
+    }
+
+    /// The word an input says it takes a file of `Row` with.
+    pub fn takes<Row: ContentFile>(&mut self, word: &'static str) -> &mut Vocabulary {
+        self.taken.push(Taken {
+            word,
+            ty: VariableType::Row,
+            table: Some(Row::TABLE),
+        });
+        self
+    }
+
+    pub(super) fn taken(&self) -> impl Iterator<Item = &Taken> {
+        self.taken.iter()
+    }
+
+    pub fn people(&mut self, people: PeopleHost) -> &mut Vocabulary {
+        self.people = Some(people);
         self
     }
 
@@ -233,19 +369,55 @@ impl Vocabulary {
         self.runners().find(|kind| kind.name() == name)
     }
 
-    pub fn effect_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.effects.names()
+    pub fn step_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.steps.names()
     }
 
-    pub fn query_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.queries.names()
+    pub fn trigger_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.triggers.names()
     }
 
-    pub fn event_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.events.names()
+    pub fn row_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.rows.names()
     }
 
-    pub(super) fn spec(&self, kind: RunnerKind) -> &RunnerSpec {
+    pub fn word_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.words.names()
+    }
+
+    /// The kinds of owner the step written as `word` is for; every kind when it names none.
+    pub fn step_owners(&self, word: &str) -> &'static [RunnerKind] {
+        self.step_facts(word).owners
+    }
+
+    /// Whom the step written as `word` falls on while it names nobody: nobody, where it is about
+    /// no one.
+    pub fn falls_on(&self, word: &str) -> Option<FallsOn> {
+        self.step_facts(word).falls_on
+    }
+
+    /// The kinds of owner the lasting row written as `word` is for; every kind something lasts
+    /// on when it names none.
+    pub fn row_owners(&self, word: &str) -> &'static [RunnerKind] {
+        (self.row_owners.get(word)).unwrap_or_else(|| panic!("no lasting row is written as {word}"))
+    }
+
+    /// Whether the word of formulas written as `word` asks something of someone.
+    pub fn asks_someone(&self, word: &str) -> bool {
+        self.asking.contains(word)
+    }
+
+    fn step_facts(&self, word: &str) -> &StepFacts {
+        (self.step_facts.get(word)).unwrap_or_else(|| panic!("no step is written as {word}"))
+    }
+
+    pub(super) fn people_host(&self) -> &PeopleHost {
+        self.people
+            .as_ref()
+            .expect("a feature registers how people are named")
+    }
+
+    pub fn spec(&self, kind: RunnerKind) -> &RunnerSpec {
         self.runners
             .iter()
             .find(|(known, _)| *known == kind)

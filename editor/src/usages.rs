@@ -199,17 +199,6 @@ impl ContentUsages {
     pub(crate) fn of_media(&self, path: &str) -> &[ContentUsage] {
         self.media.get(path).map_or(&[], Vec::as_slice)
     }
-
-    pub(crate) fn files_naming(&self, path: &str) -> Vec<(String, Vec<String>)> {
-        let mut by_file: Vec<(String, Vec<String>)> = Vec::new();
-        for usage in self.of_content(path) {
-            match by_file.iter_mut().find(|(file, _)| *file == usage.file) {
-                Some((_, pointers)) => pointers.push(usage.pointer.clone()),
-                None => by_file.push((usage.file.clone(), vec![usage.pointer.clone()])),
-            }
-        }
-        by_file
-    }
 }
 
 /// Whether the file at `path` is a model, which names its pictures inside it.

@@ -37,6 +37,9 @@ impl EffectDef for Mount {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let (mount, refused) = (self.mount, self.refused.clone());
@@ -97,6 +100,9 @@ impl EffectDef for Dismount {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, REFUSED => refused);
+    fn fails(&self) -> &'static [&'static str] {
+        &[REFUSED]
+    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let refused = self.refused.clone();
