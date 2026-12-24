@@ -48,6 +48,7 @@ use self::outline::{Act, Draft, ListLook, Outline};
 pub(crate) use self::ranks::RankCasters;
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::rows_told;
+use crate::day;
 use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -485,6 +486,7 @@ pub(crate) struct NamesHere<Things> {
     things: Things,
     kept: Option<Vec<String>>,
     inputs: Vec<String>,
+    times: Vec<String>,
 }
 
 impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
@@ -493,6 +495,7 @@ impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
             things: &self.things,
             kept: self.kept.clone(),
             inputs: self.inputs.clone(),
+            times: self.times.clone(),
         }
     }
 }
@@ -508,6 +511,7 @@ pub(crate) fn typed_as(project: &Project, value: &Value) -> Option<String> {
         things: &|table| project.names_of(table),
         kept: None,
         inputs: Vec::new(),
+        times: Vec::new(),
     };
     formula::typed(value, &names)
 }
@@ -520,6 +524,8 @@ pub(crate) fn names_here<'a>(
 ) -> NamesHere<impl Fn(&str) -> Vec<String> + use<'a>> {
     let project = cx.project;
     let (kept, inputs) = match (known, cx.row_key.as_deref()) {
+        // The sky is the same for everyone, so a condition of it has nothing kept to ask of.
+        _ if cx.of_the_sky => (Some(Vec::new()), Vec::new()),
         (true, Some(key)) => (kept_in(cx, key), inputs_of(cx, key)),
         _ => (None, Vec::new()),
     };
@@ -527,6 +533,7 @@ pub(crate) fn names_here<'a>(
         things: move |table: &str| project.names_of(table),
         kept,
         inputs,
+        times: day::times_of_the_game(project),
     }
 }
 

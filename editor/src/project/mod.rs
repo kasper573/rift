@@ -424,6 +424,9 @@ impl EditRefusal {
             nearest,
             ..
         } = &self.problem;
+        if self.problem.expects_in_a_sentence() {
+            return expected.clone();
+        }
         let nearest = nearest.as_ref();
         let nearest = nearest.map_or_else(String::new, |nearest| format!(" (nearest {nearest})"));
         format!("{rule}: {found}, where there must be {expected}{nearest}")

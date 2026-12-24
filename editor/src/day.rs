@@ -167,6 +167,14 @@ fn added_time(times: &[TimeOfDay]) -> TimeOfDay {
     }
 }
 
+/// What the game's settings call its times of day.
+pub(crate) fn times_of_the_game(project: &Project) -> Vec<String> {
+    let settings = project.settings().ok();
+    let day = settings.and_then(|settings| settings.daylight.clone());
+    let times = day.map(|day| day.times).unwrap_or_default();
+    times.into_iter().map(|time| time.name.0).collect()
+}
+
 /// One of the game's times of day, picked among them by their marks and hours.
 pub(crate) fn pick_time(
     ui: &mut Ui,

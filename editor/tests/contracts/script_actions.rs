@@ -398,6 +398,7 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
         things: &nothing,
         kept: None,
         inputs: Vec::new(),
+        times: Vec::new(),
     };
     let tree = |typed: &str| formula::read(typed, &names).expect("it reads");
     let type_over = |page: &mut Page, editor: &mut editor::app::Editor, typed: &str| {
@@ -876,6 +877,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         things: &things,
         kept: Some(vec!["target".to_owned()]),
         inputs: vec!["amount".to_owned()],
+        times: vec!["Night".to_owned()],
     };
     let nearby = Nearby {
         files: &project.files,
@@ -938,6 +940,14 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
             )),
             Err(_) => {}
         }
+    }
+    let (_, offers) = formula::offers("nig", 3, &names);
+    if !offers.iter().any(|offer| offer.text == "during(Night)") {
+        wrong.push("a time of day begun is not offered".to_owned());
+    }
+    let bare = formula::read("night", &names).err();
+    if bare.and_then(|wrong| wrong.nearest).as_deref() != Some("during(Night)") {
+        wrong.push("a time of day by itself doesn't say how it is asked for".to_owned());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

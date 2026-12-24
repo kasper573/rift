@@ -10,14 +10,14 @@ use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
 use ui::glyph::Mark;
 use ui::input::NumberField;
-use ui::{chip, controls, form, menu};
+use ui::{chip, controls, face, form, menu};
 
 use super::area_parts::{self, Part};
 use super::camera::OrbitCamera;
 use super::pins::{self, PinHit};
 use super::{area_fields, view_key};
 use crate::app::Editor;
-use crate::forms::{self, FormChange};
+use crate::forms::{self, FormChange, FormCx};
 
 /// Whether the game's settings name the area at `bundle` as the one character select shows.
 pub fn is_named(editor: &Editor, bundle: &str) -> bool {
@@ -199,7 +199,7 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                 taken = menu::refused(cross, kept).clicked();
             },
             |ui| {
-                if controls::primary(ui, "Set the view from here").clicked() {
+                if controls::marked_primary(ui, Mark::Camera, "Set the view from here").clicked() {
                     asked = Some(Asked::SetView);
                 }
                 if controls::marked(ui, Mark::Eye, "Look through it").clicked() {
@@ -232,57 +232,19 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                         changed |= FormChange::at("/overlook/fov");
                     }
                 });
-                ui.separator();
-                ui.label(ui::theme::muted("Character slots"));
+                form::divider(ui, "Character slots");
                 for (index, slot) in edited.slots.iter_mut().enumerate() {
-                    let path = format!("/overlook/slots/{index}");
                     let is_open = slot_open == Some(index);
                     let stays = (index != last).then_some(ONLY_THE_LAST).or(last_stays);
-                    ui.horizontal(|ui| {
-                        let chip = chip::mode_marked(
-                            ui,
-                            pins::SLOT_ICON,
-                            (index + 1).to_string(),
-                            is_open,
-                        );
-                        let pose = match slot.pose.as_ref() {
-                            "idle" => String::new(),
-                            pose => format!(" · {pose}"),
-                        };
-                        let faces = format!("faces {}°{pose}", slot.facing.0);
-                        let faces = egui::Label::new(ui::theme::muted(faces))
-                            .selectable(false)
-                            .sense(egui::Sense::click());
-                        let row = chip.union(ui.add(faces));
-                        let row = match stays {
-                            Some(why) => row.on_hover_text(why),
-                            None => row,
-                        };
-                        if row.clicked() {
-                            asked = Some(Asked::Open(index));
-                        }
-                        if stays.is_none() && controls::remove(ui, "the last slot").clicked() {
-                            asked = Some(Asked::RemoveLast);
-                        }
-                    });
-                    if is_open {
-                        for (words, value, name) in [
-                            ("Facing", &mut slot.facing.0, "facing"),
-                            ("View", &mut slot.view.0, "view"),
-                        ] {
-                            form::kv(ui, words, |ui| {
-                                ui.push_id(name, |ui| {
-                                    if NumberField::new(value).unit("°").width(96.0).show(ui) {
-                                        changed |= FormChange::at(&format!("{path}/{name}"));
-                                    }
-                                });
-                            });
-                        }
-                        form::kv(ui, "Pose", |ui| {
-                            changed |=
-                                forms::of_type(ui, cx, &mut slot.pose, &format!("{path}/pose"));
-                        });
-                    }
+                    let path = format!("/overlook/slots/{index}");
+                    let pressed = if is_open {
+                        let (set, pressed) = open_slot_row(ui, cx, (index, slot), stays, &path);
+                        changed |= set;
+                        pressed
+                    } else {
+                        slot_row(ui, (index, slot), stays)
+                    };
+                    asked = pressed.or(asked);
                 }
                 if controls::marked(ui, Mark::Plus, "Another slot").clicked() {
                     asked = Some(Asked::Another);
@@ -310,6 +272,90 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if taken {
         area_parts::take_part(editor, bundle, Part::CharacterSelect);
     }
+}
+
+/// The row of a slot: its number, which way its character faces and how it holds itself.
+fn slot_row(
+    ui: &mut Ui,
+    (index, slot): (usize, &CharacterPlace),
+    stays: Option<&'static str>,
+) -> Option<Asked> {
+    ui.horizontal(|ui| {
+        let chip = slot_chip(ui, index, false);
+        let pose = match slot.pose.as_ref() {
+            "idle" => String::new(),
+            pose => format!(" · {pose}"),
+        };
+        let faces = face::small_faint(format!("faces {}°{pose}", slot.facing.0));
+        let faces = egui::Label::new(faces).selectable(false);
+        let row = chip.union(ui.add(faces.sense(egui::Sense::click())));
+        let row = match stays {
+            Some(why) => row.on_hover_text(why),
+            None => row,
+        };
+        let removed = stays.is_none() && removes_last(ui);
+        (removed.then_some(Asked::RemoveLast)).or(row.clicked().then_some(Asked::Open(index)))
+    })
+    .inner
+}
+
+/// The slot that is open, framed: its facing, its pose and the side it is seen from in its row.
+fn open_slot_row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (index, slot): (usize, &mut CharacterPlace),
+    stays: Option<&'static str>,
+    path: &str,
+) -> (FormChange, Option<Asked>) {
+    let mut changed = FormChange::default();
+    let mut asked = None;
+    let degrees = |ui: &mut Ui, value: &mut Degrees, name: &str| {
+        let shown = ui.push_id(name, |ui| {
+            NumberField::new(&mut value.0)
+                .unit("°")
+                .width(DEGREES)
+                .show(ui)
+        });
+        if shown.inner {
+            FormChange::at(&format!("{path}/{name}"))
+        } else {
+            FormChange::default()
+        }
+    };
+    ui::panel::tile_across(ui, true, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal(|ui| {
+            let chip = slot_chip(ui, index, true);
+            if let Some(why) = stays {
+                chip.on_hover_text(why);
+            }
+            ui.label(face::small_faint("faces"));
+            changed |= degrees(ui, &mut slot.facing, "facing");
+            ui.label(face::small_faint("pose"));
+            changed |= forms::of_type(ui, cx, &mut slot.pose, &format!("{path}/pose"));
+        });
+        ui.horizontal(|ui| {
+            ui.label(face::small_faint("View"));
+            changed |= degrees(ui, &mut slot.view, "view");
+            if stays.is_none() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    asked = removes_last(ui).then_some(Asked::RemoveLast);
+                });
+            }
+        });
+    });
+    (changed, asked)
+}
+
+/// How wide the box of an angle of a slot stands.
+const DEGREES: f32 = 52.0;
+
+fn slot_chip(ui: &mut Ui, index: usize, open: bool) -> egui::Response {
+    chip::mode_marked(ui, pins::SLOT_ICON, (index + 1).to_string(), open)
+}
+
+fn removes_last(ui: &mut Ui) -> bool {
+    controls::remove(ui, "the last slot").clicked()
 }
 
 /// What a press on the card asks for.

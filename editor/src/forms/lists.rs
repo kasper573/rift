@@ -1210,10 +1210,15 @@ pub(super) struct AskedFirst {
     /// The fields that lead to the name of the thing in the entry: none where the entry is the
     /// name itself.
     within: Vec<String>,
-    pub table: String,
+    tables: Vec<String>,
 }
 
 impl AskedFirst {
+    /// The kinds of thing it may be.
+    pub fn tables(&self) -> Vec<&str> {
+        self.tables.iter().map(String::as_str).collect()
+    }
+
     /// The entry `fresh` as one of the thing at `key`.
     pub fn answered(&self, mut fresh: Value, key: String) -> Value {
         let mut named = &mut fresh;
@@ -1232,17 +1237,19 @@ impl AskedFirst {
 /// it is one, as it can't wait for it, nor is the nearest any better a guess than another. A row
 /// that names a thing among its fields lands and waits for it there, but for the page of what every
 /// thing of a kind starts from, where no row can. One that names it only within a part it can't be
-/// without has no place of its own to wait in, so it asks. Nothing where an entry names no thing.
+/// without has no place of its own to wait in, and one that names a thing of either of two kinds
+/// can't say which it waits for, so they ask. Nothing where an entry names no thing.
 pub(super) fn asked_first(cx: &FormCx, item_of: &Value) -> Option<AskedFirst> {
     let item = schema::resolve(cx.root, item_of);
     if let Some(table) = schema::table_of(item) {
         return Some(AskedFirst {
             within: Vec::new(),
-            table: table.to_owned(),
+            tables: vec![table.to_owned()],
         });
     }
     let asked = named_within(cx.root, item)?;
-    (cx.starts.is_some() || asked.within.len() > 1).then_some(asked)
+    let asks = cx.starts.is_some() || asked.within.len() > 1 || asked.tables.len() > 1;
+    asks.then_some(asked)
 }
 
 /// The box of `entry`, an entry of `item_of` just added at `row`, that waits for the thing the
@@ -1258,7 +1265,7 @@ pub(super) fn waiting_box(
         return None;
     }
     let asked = named_within(root, item)?;
-    let [field] = asked.within.as_slice() else {
+    let ([field], [_]) = (asked.within.as_slice(), asked.tables.as_slice()) else {
         return None;
     };
     let waits = entry.get(field).is_none();
@@ -1275,14 +1282,15 @@ fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
         .map(|(name, field)| (name, schema::resolve(root, schema::non_null(root, field))))
         .collect();
     let own = fields.iter().find_map(|(name, field)| {
-        Some(AskedFirst {
+        let tables = tables_of(root, field);
+        (!tables.is_empty()).then(|| AskedFirst {
             within: vec![(*name).clone()],
-            table: schema::table_of(field)?.to_owned(),
+            tables,
         })
     });
     own.or_else(|| {
         let parts = fields.iter().filter(|(_, field)| {
-            schema::table_of(field).is_none()
+            tables_of(root, field).is_empty()
                 && matches!(schema::kind(root, field), SchemaKind::Object)
         });
         parts.into_iter().find_map(|(name, field)| {
@@ -1291,6 +1299,17 @@ fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
             Some(asked)
         })
     })
+}
+
+/// The kinds of thing `field` names one of: none where it may be anything else.
+fn tables_of(root: &Value, field: &Value) -> Vec<String> {
+    let table = |field: &Value| schema::table_of(field).map(str::to_owned);
+    if let Some(one) = table(field) {
+        return vec![one];
+    }
+    let kinds = schema::alternatives(field).iter();
+    let kinds = kinds.map(|kind| table(schema::resolve(root, kind)));
+    kinds.collect::<Option<_>>().unwrap_or_default()
 }
 
 /// A new entry of the list at `path`, `held` its entries now, once it is `wanted`: at once, or,
@@ -1307,7 +1326,7 @@ pub(super) fn fresh_once_asked(
         return wanted.then(|| fresh_item(cx, item_of, held, path));
     };
     let added = format!("{path}/{}", held.len());
-    let picked = picker::asked_at(ui, cx, adder, &asked.table, &added, wanted)?;
+    let picked = picker::asked_at(ui, cx, adder, &asked.tables(), &added, wanted)?;
     Some(asked.answered(fresh_item(cx, item_of, held, path), picked))
 }
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use engine::core::content::name_of;
+use engine::core::content::{SchemaMark, name_of};
 use engine::core::script::{Formula, Vocabulary};
 use serde_json::{Map, Value};
 use winnow::ascii::multispace0;
@@ -25,6 +25,8 @@ pub struct Names<'a> {
     pub kept: Option<Vec<String>>,
     /// What is typed or filled in for whatever the line belongs to.
     pub inputs: Vec<String>,
+    /// The game's times of day.
+    pub times: Vec<String>,
 }
 
 /// Why a line doesn't read, and the stretch of it that is wrong.
@@ -81,6 +83,7 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
     if begun.is_empty() && matches!(asked, Asked::Anything) {
         return (stretch, Vec::new());
     }
+    let anywhere = matches!(asked, Asked::Anything);
     let mut offered = match asked {
         Asked::Said(said) => said
             .into_iter()
@@ -107,8 +110,25 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
             offered
         }
         Asked::Anything => anything(words, names),
+        Asked::Time => {
+            let offer = |time: &String| Offer {
+                text: name_typed(time),
+                means: "A time of day".to_owned(),
+            };
+            names.times.iter().map(offer).collect()
+        }
     };
-    offered.retain(|offer| offer.text.to_lowercase().starts_with(&begun) && offer.text != begun);
+    offered.retain(|offer| {
+        let asks_by_name = offer.text.trim_start_matches('"');
+        asks_by_name.to_lowercase().starts_with(&begun) && offer.text != begun
+    });
+    if anywhere {
+        let begins = |time: &&String| time.to_lowercase().starts_with(&begun);
+        offered.extend(names.times.iter().filter(begins).map(|time| Offer {
+            text: during(time),
+            means: "While it is that time of day".to_owned(),
+        }));
+    }
     offered.truncate(MOST_OFFERS);
     (stretch, offered)
 }
@@ -901,7 +921,9 @@ impl Reading<'_> {
         let mut known = self.words.every_typed();
         known.extend(self.names.kept.iter().flatten().cloned());
         known.extend(self.names.inputs.iter().cloned());
-        let nearest = nearest(name, known.iter().map(String::as_str));
+        let time = nearest(name, self.names.times.iter().map(String::as_str));
+        let nearest = (time.map(|time| during(&time)))
+            .or_else(|| nearest(name, known.iter().map(String::as_str)));
         Wrong {
             at: at.clone(),
             said: format!("There is no word {name}"),
@@ -1296,6 +1318,11 @@ fn nearest<'a>(typed: &str, known: impl Iterator<Item = &'a str>) -> Option<Stri
         .map(|(_, known)| known.to_owned())
 }
 
+/// That it is the time of day `time`, as it is typed.
+fn during(time: &str) -> String {
+    format!("during({})", name_typed(time))
+}
+
 /// Whether `name` can be typed as it is: a word with no space in it.
 fn is_word(name: &str) -> bool {
     let mut letters = name.chars();
@@ -1560,6 +1587,8 @@ enum Asked {
     Thing(String),
     /// One of these words.
     Said(Vec<String>),
+    /// One of the game's times of day.
+    Time,
 }
 
 /// What the place right after `before` asks for: the words of an `is`, or what the value of a
@@ -1662,6 +1691,9 @@ fn asked_in(word: &str, place: usize, words: &Words) -> Asked {
     }
     if let Some(table) = schema::table_of(shape) {
         return Asked::Thing(table.to_owned());
+    }
+    if SchemaMark::TimeOfDay.is_on(shape) {
+        return Asked::Time;
     }
     match schema::kind(root, shape) {
         SchemaKind::Enum(said) => Asked::Said(said),

@@ -89,6 +89,8 @@ pub struct FormCx<'a> {
     /// Whether the fields being drawn are those of a step or a heading, which an outline draws
     /// the lists of.
     in_outline: bool,
+    /// Whether what is drawn is a condition of the sky.
+    pub(crate) of_the_sky: bool,
     /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
     follows: Option<String>,
     /// The place of the field being drawn, and what its page calls it.
@@ -222,6 +224,7 @@ impl<'a> FormCx<'a> {
             in_a_cell: false,
             within: 0,
             in_outline: false,
+            of_the_sky: false,
             follows: None,
             named: None,
             empty: None,
@@ -1289,7 +1292,7 @@ pub(crate) fn add_part(
             continue;
         };
         let first = part.first_entry();
-        let answer = picker::asked_at(ui, cx, opener, &asks.table, &first, picked);
+        let answer = picker::asked_at(ui, cx, opener, &asks.tables(), &first, picked);
         if let Some((key, entries)) = answer.zip(part.fresh.as_array()) {
             let entries = entries.iter().cloned();
             let whole = entries.map(|entry| asks.answered(entry, key.clone()));

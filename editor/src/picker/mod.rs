@@ -313,17 +313,17 @@ pub(crate) fn row_added(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -
     picked.then_some(pick.key)
 }
 
-/// Asks at `opener` which thing of `table` the entry being added at `path` is of, from the frame
+/// Asks at `opener` which thing of `tables` the entry being added at `path` is of, from the frame
 /// after `ask` says to: the file picked, when one just was.
 pub(crate) fn asked_at(
     ui: &mut Ui,
     cx: &mut FormCx,
     opener: &egui::Response,
-    table: &str,
+    tables: &[&str],
     path: &str,
     ask: bool,
 ) -> Option<String> {
-    let source = RowSource::table(table, path).asking();
+    let source = RowSource::tables(tables, path).asking();
     asked_of(ui, cx, opener, &source, path, ask).map(|picked| picked.key)
 }
 

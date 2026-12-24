@@ -156,6 +156,16 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
         drawn.rect("nobody yet").is_some(),
         "a new round says nobody is in it: {drawn:?}"
     );
+    for events in support::click(drawn.at("Creature")) {
+        frame(events);
+    }
+    drawn = frame(Vec::new());
+    assert!(
+        drawn.rect("1 × wolf · 1 step").is_none() && drawn.rect("share").is_none(),
+        "nobody joins before it is said who: {drawn:?}"
+    );
+    frame(support::key(Key::Escape, Modifiers::NONE));
+    drawn = frame(Vec::new());
     for press in ["until a step wakes it", "At random", "again and again"] {
         for events in support::click(drawn.at(press)) {
             frame(events);

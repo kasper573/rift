@@ -41,7 +41,9 @@ pub(super) fn plain(
         return of_shape(ui, cx, schema, value, path);
     }
     ui.vertical(|ui| {
+        let around = std::mem::replace(&mut cx.of_the_sky, true);
         let changed = of_shape(ui, cx, schema, value, path);
+        cx.of_the_sky = around;
         if let Ok(when) = cx.project.reader().from_json::<SkyCondition>(value) {
             day::strip(ui, cx, &when);
         }

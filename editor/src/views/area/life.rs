@@ -49,7 +49,7 @@ pub(super) fn fields(
             let path = format!("{path}{}", field!(Life, waves));
             in_rounds(ui, cx, waves, life.name.as_deref(), &path)
         }
-        None => forms::of_type_only(ui, cx, life, path, &[field!(Life, who)]).is_some(),
+        None => who_lives(ui, cx, life, path).is_some(),
     };
     if !next {
         changed |= where_they_live(ui, cx, life, path, ground);
@@ -81,6 +81,32 @@ pub(super) fn fields(
     if changed {
         keep_rounds(life, &before, ground);
     }
+    changed
+}
+
+/// Who lives by a life without rounds.
+fn who_lives(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> FormChange {
+    ui.label("Who");
+    let alone = life.who.len() == 1;
+    // One who stands says when by itself, beside where.
+    let by_the_sky = life.at.is_none();
+    let own = OwnEntries {
+        look: OwnLook::Open,
+        draws: &mut |ui, cx, entry, at| {
+            forms::as_type(ui, cx, entry, at.path, |ui, cx, share| {
+                let beside = if alone {
+                    Beside::Nothing
+                } else {
+                    Beside::Share
+                };
+                a_share(ui, cx, share, at, (beside, by_the_sky))
+            })
+        },
+        beside_adder: None,
+    };
+    let who = field!(Life, who);
+    let changed = forms::list_in(ui, cx, life, (path, who), own);
+    ui.add_space(4.0);
     changed
 }
 
@@ -147,8 +173,12 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
         look: OwnLook::Open,
         draws: &mut |ui, cx, entry, at| {
             forms::as_type(ui, cx, entry, at.path, |ui, cx, share| {
-                let beside = alone.then_some(&how_many as DrawsCount);
-                a_share(ui, cx, share, at, beside)
+                let beside = if alone {
+                    Beside::HowMany(&how_many)
+                } else {
+                    Beside::Share
+                };
+                a_share(ui, cx, share, at, (beside, true))
             })
         },
         beside_adder: Some(&mut |ui, cx| {
@@ -178,25 +208,38 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
     changed
 }
 
-type DrawsCount<'d> = &'d dyn Fn(&mut Ui, &mut FormCx) -> FormChange;
+/// What stands beside one of those who live by a life or come in a round.
+enum Beside<'d> {
+    /// How many come, for the only one of a round.
+    HowMany(&'d dyn Fn(&mut Ui, &mut FormCx) -> FormChange),
+    /// Its share among the others.
+    Share,
+    Nothing,
+}
 
-/// One of those who come in a round: which creature, `how_many` of it where it comes alone, else
-/// its share among the others, and the sky it comes under.
+/// One of those who live by a life or come in a round: which creature, what stands `beside` it,
+/// and, where they may come and go `by_the_sky`, the sky it is out under.
 fn a_share(
     ui: &mut Ui,
     cx: &mut FormCx,
     share: &mut LifeShare,
     at: EntryAt,
-    how_many: Option<DrawsCount>,
+    (beside, by_the_sky): (Beside, bool),
 ) -> FormChange {
     let path = at.path;
     let mut changed = FormChange::default();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let beside = if how_many.is_some() { "×" } else { "share" };
-        let words = face::small_faint(beside);
-        let count = if how_many.is_some() { ENDLESS } else { COUNT };
-        let taken = count + left_of(ui, words.clone());
+        let (words, width) = match beside {
+            Beside::HowMany(_) => ("×", ENDLESS),
+            Beside::Share => ("share", COUNT),
+            Beside::Nothing => ("", 0.0),
+        };
+        let words = face::small_faint(words);
+        let taken = match beside {
+            Beside::Nothing => 0.0,
+            _ => width + left_of(ui, words.clone()),
+        };
         let size = egui::vec2(
             (ui.available_width() - taken).max(0.0),
             controls::CONTROL_HEIGHT,
@@ -220,10 +263,14 @@ fn a_share(
             }
             forms::error_line(ui, cx, &at);
         });
-        ui.label(words);
-        changed |= match how_many {
-            Some(how_many) => how_many(ui, cx),
-            None => {
+        changed |= match beside {
+            Beside::Nothing => FormChange::default(),
+            Beside::HowMany(how_many) => {
+                ui.label(words);
+                how_many(ui, cx)
+            }
+            Beside::Share => {
+                ui.label(words);
                 let shares = Cell::new(Some(share.share));
                 let of = format!("{path}{}", field!(LifeShare, share));
                 let changed = count_box(ui, cx, ("Share", &of), &shares, ("1", COUNT));
@@ -232,7 +279,7 @@ fn a_share(
             }
         };
     });
-    if share.when.is_some() || at.at_hand {
+    if share.when.is_some() || by_the_sky && at.at_hand {
         ui.horizontal_top(|ui| {
             ui.label(face::small_faint("only when"));
             ui.vertical(|ui| {
@@ -341,6 +388,7 @@ fn where_they_live(
 ) -> bool {
     let now = Where::of(life);
     let mut to = now;
+    ui.label("Where");
     for row in [&[Where::Here, Where::Outline][..], &[Where::Everywhere]] {
         ui.horizontal(|ui| {
             for &place in row {
@@ -593,6 +641,7 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
         ComesBack::After(_) | ComesBack::Never => "For this life only",
     };
     form::hint(ui, whose);
+    forms::error_line(ui, cx, &format!("{path}{}", field!(Life, respawn)));
     life.respawn != before
 }
 

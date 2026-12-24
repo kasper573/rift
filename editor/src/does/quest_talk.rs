@@ -49,6 +49,7 @@ pub(crate) fn write(
         things: &things,
         kept: None,
         inputs: Vec::new(),
+        times: Vec::new(),
     };
     let talked = TalkedQuest {
         path: quest,

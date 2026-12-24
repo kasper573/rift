@@ -97,6 +97,8 @@ const NOTHING_TEACHES: CantTry = CantTry::Because("Nothing teaches it yet");
 const OUT_OF_REACH: CantTry = CantTry::Because("No level of its class can learn it");
 const GONE: CantTry = CantTry::Because("The game doesn't have it yet");
 const OWN_COPY: CantTry = CantTry::Because("It is only ever entered as a party's own copy");
+const SELECT: CantTry =
+    CantTry::Because("Players see it behind character select and never enter it");
 const NO_GROUND: CantTry = CantTry::Because("It has no ground to stand on yet");
 const NOT_HELD: CantTry = CantTry::Because("Whoever you play as can't have it");
 
@@ -273,10 +275,13 @@ pub fn tried(
         }
         AreaDef::TABLE => {
             let area = content.by_path::<AreaDef>(path).ok_or(GONE)?;
+            let settings = content.built::<GameSettings>();
+            if settings.interface.character_select_area == Some(area) {
+                return Err(SELECT);
+            }
             if !shared(content, area) {
                 return Err(OWN_COPY);
             }
-            let settings = content.built::<GameSettings>();
             let start = if settings.start.area == area {
                 settings.start
             } else {

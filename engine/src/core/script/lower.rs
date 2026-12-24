@@ -1018,7 +1018,7 @@ impl<'a> Lowering<'a> {
                 .push((topic, name.to_owned(), site));
             return local();
         }
-        self.wrong("nothing kept", format!("nothing is kept as {name} here"))
+        self.wrong("nothing kept", format!("Nothing is kept as {name} here."))
     }
 
     /// What a line says where it names `name`: a value kept here, or an input.
@@ -1031,7 +1031,7 @@ impl<'a> Lowering<'a> {
             (false, false) if self.here.topic.is_some() => self.kept(name),
             (false, false) => self.wrong(
                 "nothing called",
-                format!("nothing is kept as {name} here, and nothing is given by that name"),
+                format!("Nothing is kept as {name} here, and nothing is given by that name."),
             ),
         }
     }

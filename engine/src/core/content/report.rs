@@ -40,6 +40,13 @@ pub enum Weight {
     Flaw,
 }
 
+impl ContentProblem {
+    /// Whether what must be there is told as a sentence of its own, which says it all.
+    pub fn expects_in_a_sentence(&self) -> bool {
+        self.expected.ends_with('.')
+    }
+}
+
 impl Weight {
     /// Whether the game waits only for its maker to give what it still lacks.
     pub fn is_lacking(self) -> bool {

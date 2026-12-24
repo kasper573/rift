@@ -224,14 +224,19 @@ pub(crate) fn draw_pins(
             (frame.labels).chip(at + Vec2::new(8.0, -10.0), name, Color32::WHITE);
         }
     }
-    for (slot, place) in slots(frame).iter().enumerate() {
+    let slots = slots(frame);
+    let chips = slot_rects(frame, &slots);
+    for ((slot, place), chip) in slots.iter().enumerate().zip(chips) {
         let at = canvas.to_screen(place.at);
         let lit = picked == Some(PinHit::Slot(slot));
         let way = place.facing.radians().heading();
         let tip = canvas.to_screen(place.at + way * 0.8);
         painter.line_segment([at, tip], EStroke::new(1.5, SLOT_INK));
         painter.circle_filled(at, 2.5, SLOT_INK);
-        slot_chip(painter, slot_rect(at), slot + 1, lit);
+        if chip != slot_rect(at) {
+            painter.line_segment([at, chip.center_bottom()], EStroke::new(1.0, SLOT_INK));
+        }
+        slot_chip(painter, chip, slot + 1, lit);
     }
 }
 
@@ -263,6 +268,22 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32, lit: bool) {
         painter.circle_stroke(at, 8.0, EStroke::new(1.5, color));
     }
 }
+
+/// The chip of each of `slots`, one that would lie on another standing over it instead.
+fn slot_rects(frame: &AreaFrame, slots: &[CharacterPlace]) -> Vec<egui::Rect> {
+    let mut chips: Vec<egui::Rect> = Vec::new();
+    for place in slots {
+        let mut chip = slot_rect(frame.canvas.to_screen(place.at));
+        while let Some(under) = chips.iter().find(|under| under.intersects(chip)) {
+            let up = under.top() - CHIPS_APART - chip.bottom();
+            chip = chip.translate(Vec2::new(0.0, up));
+        }
+        chips.push(chip);
+    }
+    chips
+}
+
+const CHIPS_APART: f32 = 2.0;
 
 /// The chip of a slot over the ground at `at`.
 fn slot_rect(at: Pos2) -> egui::Rect {
@@ -332,10 +353,8 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
             (hit_at(arrival.at), pin)
         });
     let slots = slots(frame);
-    let slots = (slots.iter().enumerate()).map(|(slot, place)| {
-        let chip = slot_rect(frame.canvas.to_screen(place.at));
-        (chip, PinHit::Slot(slot))
-    });
+    let chips = slot_rects(frame, &slots).into_iter().enumerate();
+    let slots = chips.map(|(slot, chip)| (chip, PinHit::Slot(slot)));
     arrivals.chain(slots).collect()
 }
 

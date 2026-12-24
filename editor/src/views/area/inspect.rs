@@ -790,6 +790,9 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                 .module(node)
                 .map(|module| super::shapes::label(module, reader.as_ref(), names.as_ref()))
                 .unwrap_or_default();
+            let group = (node.rsplit_once("/children/"))
+                .and_then(|(group, _)| nodes::node(read.nodes(), group))
+                .and_then(|group| group.name().map(str::to_owned));
             changed = module_inspector(
                 ui,
                 &mut cx,
@@ -797,6 +800,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                 ModuleSpot {
                     bundle: &bundle,
                     node,
+                    group: group.as_deref(),
                 },
                 &mut inspected,
                 &mut out,
@@ -894,7 +898,11 @@ pub(super) fn act_on_module(
     node: &str,
     action: FormAction,
 ) -> Result<(), String> {
-    let spot = ModuleSpot { bundle, node };
+    let spot = ModuleSpot {
+        bundle,
+        node,
+        group: None,
+    };
     match action {
         FormAction::NewRow { table, path, name } => {
             let made = Made::Thing {
@@ -920,6 +928,8 @@ pub(super) fn act_on_module(
 struct ModuleSpot<'a> {
     bundle: &'a str,
     node: &'a str,
+    /// What the group it stands in is called.
+    group: Option<&'a str>,
 }
 
 /// What is made or brought in from where a module of a scene names it.
@@ -936,7 +946,7 @@ enum Made<'a> {
 
 /// Makes `made` and has the module at `spot` name it at `path` of its form, as one step.
 fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Result<(), String> {
-    let ModuleSpot { bundle, node } = spot;
+    let ModuleSpot { bundle, node, .. } = spot;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let read = nodes::bundle_of(editor, bundle)
         .ok_or_else(|| format!("{} doesn't read", file_title(bundle)))?;
@@ -1013,7 +1023,7 @@ fn module_inspector(
     inspected: &mut Inspected,
     out: &mut Followups,
 ) -> bool {
-    let ModuleSpot { bundle, node } = spot;
+    let ModuleSpot { bundle, node, .. } = spot;
     let path = file_pointer(bundle, node);
     let reader = cx.project.reader();
     let Some(module) = inspected.module(node) else {
@@ -1056,7 +1066,9 @@ fn module_inspector(
         let called = life.name.as_deref().unwrap_or(&lives);
         sheet::section(ui, &ui::words::clip(called, LONGEST_HEAD));
         let area = forms::name_of_thing(cx.project, bundle);
-        ui.label(theme::muted(format!("Life in {area}")).size(12.5));
+        let within = spot.group.map(|group| format!(" › {group}"));
+        let stands = format!("Life in {area}{}", within.unwrap_or_default());
+        ui.add(egui::Label::new(theme::muted(stands).size(12.5)).truncate());
     } else {
         module_head(ui, pictured, kind, (&name, &shown_kind));
     }
@@ -1094,8 +1106,8 @@ fn module_inspector(
         }
     }
     ui.add_space(4.0);
-    let in_rounds = matches!(&*module, AreaModule::Life(life) if life.waves.is_some());
-    if !in_rounds && !matches!(module, AreaModule::Group(_)) {
+    let lives = matches!(module, AreaModule::Life(_));
+    if !lives && !matches!(module, AreaModule::Group(_)) {
         sheet::section(ui, "This one");
     }
     let mut fields = |ui: &mut Ui| {
@@ -1126,7 +1138,7 @@ fn module_inspector(
             );
         }
     };
-    if in_rounds {
+    if lives {
         fields(ui);
     } else {
         panel::tile_across(ui, false, fields);

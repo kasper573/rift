@@ -299,24 +299,28 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
     width /= each;
     height /= each;
     let mut changed = false;
-    form::kv(ui, "Size", |ui| {
-        let gap = ui.spacing().item_spacing.x;
-        let side_width = ((ui.available_width() - TIMES - 2.0 * gap) / 2.0).min(WIDEST_SIDE);
-        for (nth, side) in [&mut width, &mut height].into_iter().enumerate() {
-            if nth > 0 {
-                ui.add_sized(
-                    egui::vec2(TIMES, ui.spacing().interact_size.y),
-                    egui::Label::new("×"),
-                );
+    // What players see behind character select is composed in its view, not entered.
+    let composed = area_select::is_named(editor, bundle);
+    ui.add_enabled_ui(!composed, |ui| {
+        form::kv(ui, "Size", |ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let side_width = ((ui.available_width() - TIMES - 2.0 * gap) / 2.0).min(WIDEST_SIDE);
+            for (nth, side) in [&mut width, &mut height].into_iter().enumerate() {
+                if nth > 0 {
+                    ui.add_sized(
+                        egui::vec2(TIMES, ui.spacing().interact_size.y),
+                        egui::Label::new("×"),
+                    );
+                }
+                ui.push_id(nth, |ui| {
+                    changed |= NumberField::new(side)
+                        .range(ground::MIN_SIDE.div_ceil(each)..=ground::MAX_SIDE / each)
+                        .unit(unit)
+                        .width(side_width)
+                        .show(ui);
+                });
             }
-            ui.push_id(nth, |ui| {
-                changed |= NumberField::new(side)
-                    .range(ground::MIN_SIDE.div_ceil(each)..=ground::MAX_SIDE / each)
-                    .unit(unit)
-                    .width(side_width)
-                    .show(ui);
-            });
-        }
+        })
     });
     if changed {
         let size = GroundSize {
