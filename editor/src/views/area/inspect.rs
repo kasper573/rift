@@ -40,7 +40,7 @@ use super::draw::CardInHand;
 use super::handles::Fitting;
 use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
 use super::lay::RIVER_WIDTH;
-use super::life::{from_npc, woken_by};
+use super::life::from_npc;
 use super::nodes::SceneBundle;
 use super::over::{Whole, fields_over, typed_over};
 use super::warps::LeadsTo;
@@ -972,6 +972,37 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
     Ok(())
 }
 
+/// The most letters of a name a heading of the panel has room for.
+const LONGEST_HEAD: usize = 32;
+
+/// The head of the panel of a module: its picture, or the badge of its `kind`, and what it and its
+/// kind are called.
+fn module_head(
+    ui: &mut Ui,
+    pictured: Option<egui::TextureId>,
+    kind: AreaModuleKind,
+    (name, shown_kind): (&str, &str),
+) {
+    ui.horizontal(|ui| {
+        match pictured {
+            Some(picture) => {
+                let (art, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
+                let whole = crate::thumbs::FULL_UV;
+                ui.painter_at(art)
+                    .image(picture, art, whole, egui::Color32::WHITE);
+            }
+            None => widgets::badge(ui, Badge::of_module(kind)),
+        }
+        let room = left_beside(ui, shown_kind);
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(egui::Label::new(theme::strong(name)).truncate());
+        });
+        ui.label(theme::muted(shown_kind).size(12.5));
+    });
+}
+
 /// The card of the module at `node` of what is inspected of the area or the saved group at `bundle`:
 /// its fields as the game reads them, and what its kind adds.
 fn module_inspector(
@@ -1020,24 +1051,15 @@ fn module_inspector(
     let pictured = (page.as_deref())
         .filter(|page| table_of(page) == Some(PropDef::TABLE))
         .and_then(|prop| cx.state.renders.props.thumbnail(prop));
-    ui.horizontal(|ui| {
-        match pictured {
-            Some(picture) => {
-                let (art, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
-                let whole = crate::thumbs::FULL_UV;
-                ui.painter_at(art)
-                    .image(picture, art, whole, egui::Color32::WHITE);
-            }
-            None => widgets::badge(ui, Badge::of_module(kind)),
-        }
-        let room = left_beside(ui, &shown_kind);
-        ui.scope(|ui| {
-            ui.set_max_width(room);
-            ui.add(egui::Label::new(theme::strong(&name)).truncate());
-        });
-        ui.label(theme::muted(&shown_kind).size(12.5));
-    });
+    if let AreaModule::Life(life) = &*module {
+        let lives = super::shapes::kind_label(module, reader.as_ref(), cx.project);
+        let called = life.name.as_deref().unwrap_or(&lives);
+        sheet::section(ui, &ui::words::clip(called, LONGEST_HEAD));
+        let area = forms::name_of_thing(cx.project, bundle);
+        ui.label(theme::muted(format!("Life in {area}")).size(12.5));
+    } else {
+        module_head(ui, pictured, kind, (&name, &shown_kind));
+    }
     if let AreaModule::Place(place) = &*module {
         let pieces = place.outlines.len();
         let pieces = (pieces > 1).then(|| format!("{pieces} pieces"));
@@ -1072,10 +1094,11 @@ fn module_inspector(
         }
     }
     ui.add_space(4.0);
-    if !matches!(module, AreaModule::Group(_)) {
+    let in_rounds = matches!(&*module, AreaModule::Life(life) if life.waves.is_some());
+    if !in_rounds && !matches!(module, AreaModule::Group(_)) {
         sheet::section(ui, "This one");
     }
-    panel::tile_across(ui, false, |ui| {
+    let mut fields = |ui: &mut Ui| {
         ui.add_space(4.0);
         let area = cx.project.read::<AreaDef>(bundle).ok();
         let ground = area.as_ref().map(|area| area.size.bounds());
@@ -1102,7 +1125,12 @@ fn module_inspector(
                 node,
             );
         }
-    });
+    };
+    if in_rounds {
+        fields(ui);
+    } else {
+        panel::tile_across(ui, false, fields);
+    }
     changed |= kind_changed;
     if module.behaviour().is_some() {
         ui.add_space(4.0);
@@ -1120,7 +1148,6 @@ fn module_inspector(
             changed |= copy_card::show(ui, cx, copy, out, node, &path, picked);
         }
         AreaModule::Life(life) => {
-            woken_by(ui, cx, life);
             let standing = super::shapes::standing(life);
             if let Some(npc) = standing.and_then(|(npc, _)| reader.path_of(npc)) {
                 from_npc(ui, cx, npc);

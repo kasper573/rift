@@ -25,6 +25,8 @@ pub(crate) fn call(kind: TypeId, shape: &mut Value) {
         life(shape);
     } else if kind == TypeId::of::<LifeWaves>() {
         rounds::<LifeWaves>(shape, "");
+    } else if kind == TypeId::of::<LifeRound>() {
+        round::<LifeRound>(shape, "");
     } else if kind == TypeId::of::<AreaPlace>() {
         place(shape);
     } else if kind == TypeId::of::<Building>() {
@@ -83,25 +85,38 @@ fn rounds<T>(shape: &mut Value, waves: &str) {
     name::<T>(shape, waves, field!(LifeWaves, waits), "Waits to be woken");
     name::<T>(shape, waves, field!(LifeWaves, pause), "Pause between");
     name::<T>(shape, waves, field!(LifeWaves, again), "When all are done");
+    let ticked = [
+        (field!(LifeWaves, waits), "until a step wakes it"),
+        (field!(LifeWaves, again), "again and again"),
+    ];
+    for (field, says) in ticked {
+        let mark = SchemaMark::Ticked;
+        let found = schema::mark_field(shape, waves, &field[1..], mark, says.into());
+        assert!(found, "no field {field} in the rounds");
+    }
     let order = concat_path(waves, field!(LifeWaves, order));
     word::<T>(shape, &order, "listed", "In order");
     word::<T>(shape, &order, "random", "At random");
-    let round = concat_path(waves, field!(LifeWaves, rounds));
-    name::<T>(shape, &round, field!(LifeRound, count), "How many");
-    name::<T>(shape, &round, field!(LifeRound, at_once), "At once");
+    round::<T>(shape, &concat_path(waves, field!(LifeWaves, rounds)));
+}
+
+/// The words of the round that lies at `round` of the shape of a `T`.
+fn round<T>(shape: &mut Value, round: &str) {
+    name::<T>(shape, round, field!(LifeRound, count), "How many");
+    name::<T>(shape, round, field!(LifeRound, at_once), "At once");
     name::<T>(
         shape,
-        &round,
+        round,
         field!(LifeRound, when_started),
         "When it begins",
     );
     name::<T>(
         shape,
-        &round,
+        round,
         field!(LifeRound, when_cleared),
         "When cleared",
     );
-    let who = concat_path(&round, field!(LifeRound, who));
+    let who = concat_path(round, field!(LifeRound, who));
     name::<T>(shape, &who, field!(LifeShare, when), "Only when");
 }
 

@@ -140,9 +140,7 @@ impl PickSource for RowSource {
     }
 
     fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew> {
-        let [table] = self.tables.as_slice() else {
-            return None;
-        };
+        let table = self.tables.first()?;
         let takes = |shape: &Value, at: &Value| {
             let of = |at: &Value| {
                 let either = schema::row_or_word(shape, at).map(|(table, _)| table);

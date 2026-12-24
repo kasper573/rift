@@ -89,6 +89,35 @@ pub(crate) fn row_keys(ui: &Ui, list: Id, index: usize, count: usize) -> Option<
     }
 }
 
+/// Draws an entry of a list, which may be an edit of it.
+type DrawsEntry<'d> = &'d mut dyn FnMut(&mut Ui, &mut FormCx, &mut Value, EntryAt) -> FormChange;
+
+type DrawsBeside<'d> = &'d mut dyn FnMut(&mut Ui, &mut FormCx) -> FormChange;
+
+/// Where an entry a view draws stands.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryAt<'p> {
+    pub path: &'p str,
+    /// Whether it is the one opened of those that stand straight on the page.
+    pub at_hand: bool,
+}
+
+/// How a view draws the entries of a list itself, in place of the form of their type.
+pub(crate) struct OwnEntries<'d> {
+    pub look: OwnLook,
+    pub draws: DrawsEntry<'d>,
+    /// What stands at the right of the button that adds one.
+    pub beside_adder: Option<DrawsBeside<'d>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnLook {
+    /// On a card that folds to a line and is moved by its title.
+    Card,
+    /// Straight on the page, opened where it is pressed. The last one can't be taken away.
+    Open,
+}
+
 /// The entries of `list`, each of the type `item_of` describes, and the button that adds one.
 pub(super) fn items(
     ui: &mut Ui,
@@ -97,6 +126,18 @@ pub(super) fn items(
     item_of: &Value,
     list: &mut Value,
     path: &str,
+) -> FormChange {
+    items_as(ui, cx, (list_of, item_of), list, path, None)
+}
+
+/// The entries of `list` as [`items`] shows them, drawn as `own` says where a view draws them.
+pub(super) fn items_as(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (list_of, item_of): (&Value, &Value),
+    list: &mut Value,
+    path: &str,
+    mut own: Option<OwnEntries>,
 ) -> FormChange {
     let item = schema::resolve(cx.root, item_of);
     if !list.is_array() {
@@ -154,11 +195,34 @@ pub(super) fn items(
             edit: did,
             open,
             marks,
-        } = match look {
-            ItemLook::Card => {
+        } = match (&mut own, look) {
+            (Some(own), _) if own.look == OwnLook::Open => {
+                open_row(ui, cx, own.draws, entry, &entry_path, &place, &mut changed)
+            }
+            (Some(own), _) => {
+                let draws: DrawsEntry = &mut *own.draws;
+                entry_card(
+                    ui,
+                    cx,
+                    (item, Some(draws)),
+                    entry,
+                    &entry_path,
+                    &place,
+                    &mut changed,
+                )
+            }
+            (None, ItemLook::Card) => {
                 match keyed_line(ui, cx, item, entry, &entry_path, &place, &mut changed) {
                     Some(line) => line,
-                    None => entry_card(ui, cx, item, entry, &entry_path, &place, &mut changed),
+                    None => entry_card(
+                        ui,
+                        cx,
+                        (item, None),
+                        entry,
+                        &entry_path,
+                        &place,
+                        &mut changed,
+                    ),
                 }
             }
             _ => entry_row(
@@ -191,7 +255,18 @@ pub(super) fn items(
         edit = Some(ListEdit::Move(from, to));
     }
     let addable = may_add(cx, item, held, path);
-    let adder = list_row::adder(ui, addable, &schema::title(&noun))
+    let beside = own.and_then(|own| own.beside_adder);
+    let adder = ui.horizontal(|ui| {
+        let adder = list_row::adder(ui, addable, &schema::title(&noun));
+        if let Some(beside) = beside {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                changed |= beside(ui, cx);
+            });
+        }
+        adder
+    });
+    let adder = adder
+        .inner
         .on_disabled_hover_text(format!("Every {noun} there is is listed"));
     if probed {
         let heading = path.rsplit('/').find(|part| part.parse::<usize>().is_err());
@@ -831,7 +906,7 @@ fn in_a_cell(
 fn entry_card(
     ui: &mut Ui,
     cx: &mut FormCx,
-    item: &Value,
+    (item, own): (&Value, Option<DrawsEntry>),
     entry: &mut Value,
     path: &str,
     place: &RowPlace,
@@ -844,13 +919,21 @@ fn entry_card(
         |variant| schema::title(&variant.tag),
     );
     let about = kind.and_then(|variant| schema::description(variant.schema));
-    let own = cx.lines.get(path).cloned();
-    let sentence = own.unwrap_or_else(|| sentence(cx, item, entry));
+    let line = cx.lines.get(path).cloned();
+    let sentence = line.unwrap_or_else(|| sentence(cx, item, entry));
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
     let mut edit = None;
     let mut asked = None;
     let mut stand = RowMarks::default();
+    let moved_by_title = own.is_some();
+    let title_at = place.id.with(place.index).with("title at");
+    if moved_by_title
+        && place.ordered
+        && let Some(title) = ui.data(|data| data.get_temp(title_at))
+    {
+        controls::carried_by(ui, title, place.id, place.index);
+    }
     let shown = FoldCard {
         id: place.id.with(place.index),
         title: &title,
@@ -864,14 +947,30 @@ fn entry_card(
     }
     .show(
         ui,
-        |ui| edit = marks(ui, place, &mut stand),
+        |ui| {
+            edit = if moved_by_title {
+                removal(ui, place, &mut stand)
+            } else {
+                marks(ui, place, &mut stand)
+            }
+        },
         |ui| {
             error_line(ui, cx, path);
-            *changed |= entry_fields(ui, cx, item, entry, path);
+            *changed |= match own {
+                Some(draws) => {
+                    let at_hand = false;
+                    draws(ui, cx, entry, EntryAt { path, at_hand })
+                }
+                None => entry_fields(ui, cx, item, entry, path),
+            };
             asked = crate::does::in_entry(ui, cx, path);
         },
     );
     edit = edit.or(asked);
+    if moved_by_title {
+        ui.data_mut(|data| data.insert_temp(title_at, shown.head));
+        stand.grip = place.ordered.then_some(shown.head);
+    }
     if shown.turned {
         cx.state.turn(&folds, open);
     }
@@ -920,13 +1019,57 @@ fn marks(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEdit
     if copy.on_hover_text(&said).clicked() {
         edit = Some(ListEdit::Copy(place.index));
     }
+    edit.or(removal(ui, place, stand))
+}
+
+fn removal(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEdit> {
     let remove = controls::remove(ui, &format!("Remove {}", place.name));
     stand.remove = Some(remove.rect);
-    if remove.clicked() {
-        edit = Some(ListEdit::Remove(place.index));
-    }
-    edit
+    (remove.clicked()).then_some(ListEdit::Remove(place.index))
 }
+
+/// An entry a view draws straight on the page: at hand once it is pressed, with a cross at its end
+/// unless it is the only one.
+fn open_row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    draws: DrawsEntry,
+    entry: &mut Value,
+    path: &str,
+    place: &RowPlace,
+    changed: &mut FormChange,
+) -> EntryShown {
+    let mut stand = RowMarks::default();
+    let mut edit = None;
+    let shown = ui.horizontal_top(|ui| {
+        let at_hand = list_row::marked(ui, place.id) == Some(place.index);
+        let removable = place.count > 1;
+        let room = ui.available_width() - if removable { REMOVES } else { 0.0 };
+        let size = egui::vec2(room, controls::CONTROL_HEIGHT);
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(room);
+            *changed |= draws(ui, cx, entry, EntryAt { path, at_hand });
+            error_line(ui, cx, path);
+        });
+        if removable {
+            edit = removal(ui, place, &mut stand);
+        }
+    });
+    let rect = shown.response.rect;
+    let pressed = ui.input(|input| input.pointer.primary_pressed());
+    if pressed && ui.rect_contains_pointer(rect) {
+        list_row::mark(ui, place.id, Some(place.index));
+    }
+    EntryShown {
+        rect,
+        edit,
+        open: None,
+        marks: stand,
+    }
+}
+
+/// The room of the cross at the end of a row a view draws, and before it.
+const REMOVES: f32 = 28.0;
 
 /// What the keys do to a card, whose title has them: confirming folds it, as pressing it does.
 fn card_keys(ui: &Ui, place: &RowPlace) -> Option<ListEdit> {

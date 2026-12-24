@@ -126,6 +126,8 @@ pub enum SchemaMark {
     Table,
     /// The name of one of the game's times of day.
     TimeOfDay,
+    /// What a yes or no says beside the box ticked for yes, in place of its two answers.
+    Ticked,
     /// The key of a paint of a body.
     Tint,
     /// The unit of a number, as it holds it.
@@ -183,6 +185,7 @@ impl SchemaMark {
                 | SchemaMark::Start
                 | SchemaMark::Steps
                 | SchemaMark::Tabled
+                | SchemaMark::Ticked
                 | SchemaMark::Unordered
                 | SchemaMark::Usage
         )

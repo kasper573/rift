@@ -165,7 +165,7 @@ fn of_shape(
         SchemaKind::Text => text(ui, cx, value, path),
         SchemaKind::Integer => number(ui, cx, schema, value, path, true),
         SchemaKind::Number => number(ui, cx, schema, value, path, false),
-        SchemaKind::Boolean => boolean(ui, cx, schema::usual(field), value, path),
+        SchemaKind::Boolean => boolean(ui, cx, field, value, path),
         SchemaKind::Null | SchemaKind::Any => {
             control::refusal(ui, "Its kind doesn't say what this holds");
             FormChange::default()
@@ -300,6 +300,7 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
         SchemaKind::Integer | SchemaKind::Number => {
             Some((blank as f32 * 7.0 + 24.0).clamp(NUMBER, REFERENCE))
         }
+        SchemaKind::Boolean if SchemaMark::Ticked.is_on(field) => None,
         SchemaKind::Boolean => Some(side_by_side(["No", "Yes"].into_iter())),
         SchemaKind::Enum(words) if words.len() > SIDE_BY_SIDE => Some(CHOICE),
         SchemaKind::Enum(words) => {
@@ -626,15 +627,27 @@ pub fn metres(value: f64) -> String {
     words::with_minus((value * 1000.0).round() / 1000.0)
 }
 
-/// A yes or no, showing the `usual` answer faintly while it has none of its own.
+/// A yes or no, showing its usual answer faintly while it has none of its own.
 fn boolean(
     ui: &mut Ui,
     cx: &mut FormCx,
-    usual: Option<&Value>,
+    field: &Value,
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let stands = standing_in(ui, value, usual);
+    let stands = standing_in(ui, value, schema::usual(field));
+    if let Some(says) = SchemaMark::Ticked.text_on(field) {
+        let mut on = stands.and_then(Value::as_bool).unwrap_or_default();
+        let tick = controls::check(ui, &mut on, says);
+        if std::mem::take(&mut cx.autofocus) {
+            tick.request_focus();
+        }
+        if !tick.changed() {
+            return FormChange::default();
+        }
+        *value = on.then_some(true).into();
+        return FormChange::at(path);
+    }
     let picked = stands.and_then(Value::as_bool).map(usize::from);
     let answers = ["No", "Yes"].map(|title| Choice { title, about: None });
     let (response, pressed) = control::sides(ui, &cx.name_at(path), &answers, picked);
@@ -708,7 +721,7 @@ pub(super) fn one_of(
     let name = cx.name_at(path);
     let (response, pressed) = ui
         .push_id(path, |ui| {
-            let needed = side_by_side(choices.iter().map(|choice| choice.title));
+            let needed = control::sides_width(ui, choices);
             if choices.len() <= SIDE_BY_SIDE && needed <= ui.available_width() {
                 return control::sides(ui, &name, choices, picked);
             }

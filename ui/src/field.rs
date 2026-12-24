@@ -359,6 +359,24 @@ pub struct Choice<'a> {
     pub about: Option<&'a str>,
 }
 
+/// The width the `choices` of a field take side by side.
+pub fn sides_width(ui: &Ui, choices: &[Choice]) -> f32 {
+    let wide = |choice: &Choice| side_words(ui, choice, ink::INK2).size().x + SIDE_MARGINS;
+    choices.iter().map(wide).sum()
+}
+
+fn side_words(ui: &Ui, choice: &Choice, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    egui::WidgetText::from(face::body(choice.title).color(ink)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    )
+}
+
+/// The room beside the words of one of a few choices side by side.
+const SIDE_MARGINS: f32 = 16.0;
+
 /// The few `choices` of a field side by side, the one at `picked` pressed in: which was pressed
 /// now. `name` is what the whole is called.
 pub fn sides(
@@ -381,13 +399,8 @@ pub fn sides(
             let choice = &choices[index];
             let on = picked == Some(index);
             let ink = if on { ink::RUBRIC } else { ink::INK2 };
-            let text = egui::WidgetText::from(face::body(choice.title).color(ink)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Body,
-            );
-            let size = Vec2::new(text.size().x + 20.0, CONTROL_HEIGHT);
+            let text = side_words(ui, choice, ink);
+            let size = Vec2::new(text.size().x + SIDE_MARGINS, CONTROL_HEIGHT);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             response.widget_info(|| {
                 let said = format!("{name}: {}", choice.title);

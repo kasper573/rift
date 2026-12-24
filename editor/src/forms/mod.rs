@@ -33,7 +33,7 @@ use ui::{controls, face, form, input, menu, panel, sheet, theme};
 
 use self::lists::AskedFirst;
 pub(crate) use self::lists::ListEdit;
-pub(crate) use self::lists::{entry_of, sentence_in};
+pub(crate) use self::lists::{EntryAt, OwnEntries, OwnLook, entry_of, sentence_in};
 pub(crate) use self::numbered::{NumberedAct, NumberedRow, NumberedTable, Numbers};
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at};
 pub(crate) use self::stacks::{read as read_stacks, said as said_stacks};
@@ -2268,6 +2268,80 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
     path: &str,
     hidden: &[&str],
 ) -> FormChange {
+    let hidden: Vec<&str> = hidden
+        .iter()
+        .map(|pointer| pointer.trim_start_matches('/'))
+        .collect();
+    as_shaped(ui, cx, typed, path, |ui, cx, shape, json| {
+        if hidden.is_empty() {
+            value(ui, cx, shape, json, path)
+        } else {
+            object_without(ui, cx, shape, json, path, &hidden)
+        }
+    })
+}
+
+/// The control of what `typed` holds at `field`, a pointer into it, without its label, and why it
+/// is refused under it. `empty` is what it says while it holds nothing.
+pub(crate) fn control_in<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    (path, field): (&str, &str),
+    empty: &str,
+) -> FormChange {
+    let name = field.trim_start_matches('/');
+    let at = format!("{path}{field}");
+    as_shaped(ui, cx, typed, path, |ui, cx, shape, json| {
+        let mut held = json.get(name).cloned().unwrap_or(Value::Null);
+        cx.says_while_empty(Some(empty.to_owned()));
+        let top = ui.cursor().min;
+        let changed = value(ui, cx, schema::property(shape, name), &mut held, &at);
+        cx.says_while_empty(None);
+        let drawn = egui::Rect::from_min_max(top, ui.min_rect().max.max(top));
+        cx.drawn(ui, &at, drawn);
+        error_line(ui, cx, &at);
+        if changed.is_some()
+            && let Some(object) = json.as_object_mut()
+        {
+            put(object, name, held);
+        }
+        changed
+    })
+}
+
+/// The list `typed` holds at `field`, a pointer into it, straight where it stands with no card
+/// round it, its entries drawn as `own` says.
+pub(crate) fn list_in<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    (path, field): (&str, &str),
+    own: OwnEntries,
+) -> FormChange {
+    let name = field.trim_start_matches('/');
+    let at = format!("{path}{field}");
+    as_shaped(ui, cx, typed, path, |ui, cx, shape, json| {
+        let list_of = schema::non_null(cx.root, schema::property(shape, name));
+        let (SchemaKind::Array(item_of), Some(object)) =
+            (schema::kind(cx.root, list_of), json.as_object_mut())
+        else {
+            return FormChange::default();
+        };
+        let list = object.entry(name).or_insert(Value::Null);
+        error_line(ui, cx, &at);
+        lists::items_as(ui, cx, (list_of, item_of), list, &at, Some(own))
+    })
+}
+
+/// `typed` edited as the JSON its files hold, by an editor that is given its shape.
+fn as_shaped<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &'static Value, &mut Value) -> FormChange,
+) -> FormChange {
     let reader = cx.project.reader();
     let in_scope = || reader.scope().clone();
     let Ok(mut json) = with_content(in_scope(), || json_of(typed)).0 else {
@@ -2279,15 +2353,7 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
         return FormChange::default();
     };
     let root = std::mem::replace(&mut cx.root, shape);
-    let hidden: Vec<&str> = hidden
-        .iter()
-        .map(|pointer| pointer.trim_start_matches('/'))
-        .collect();
-    let changed = if hidden.is_empty() {
-        value(ui, cx, shape, &mut json, path)
-    } else {
-        object_without(ui, cx, shape, &mut json, path, &hidden)
-    };
+    let changed = edit(ui, cx, shape, &mut json);
     cx.root = root;
     if !changed.is_some() {
         return changed;

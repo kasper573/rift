@@ -5,6 +5,7 @@ use engine::core::content::ContentFile;
 use engine::core::math::Rgb;
 use engine::core::units::Degrees;
 use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::spawner::Schedule;
 use serde_json::json;
 use testkit::{Map, path};
 use ui::egui::{self, Key, Modifiers};
@@ -155,12 +156,24 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
         drawn.rect("nobody yet").is_some(),
         "a new round says nobody is in it: {drawn:?}"
     );
+    for press in ["until a step wakes it", "At random", "again and again"] {
+        for events in support::click(drawn.at(press)) {
+            frame(events);
+        }
+        drawn = frame(Vec::new());
+    }
     let scene = support::scene(&editor, &area());
     let Some(AreaModule::Life(life)) = scene[0].as_module() else {
         panic!("a life");
     };
-    let rounds = life.waves.as_ref().map(|waves| waves.rounds.len());
-    assert_eq!(rounds, Some(2), "a new round is kept while nobody is in it");
+    let waves = life.waves.as_ref().expect("its rounds");
+    let rounds = waves.rounds.len();
+    assert_eq!(rounds, 2, "a new round is kept while nobody is in it");
+    assert_eq!(
+        (waves.waits, waves.order, waves.again),
+        (true, Schedule::Random, true),
+        "each is set where the panel says it"
+    );
 }
 
 /// Things of different kinds selected together show what all of them have, and an edit reaches each.

@@ -28,7 +28,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of};
+use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of, table_of};
 use ui::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
@@ -167,6 +167,26 @@ pub(crate) trait PickSource {
 pub fn row(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &mut String, path: &str) -> bool {
     let mut pick = PickedKey::new(table, key.as_str());
     let changed = field(ui, cx, &RowSource::table(table, path), &mut pick, path);
+    if changed {
+        *key = pick.key;
+    }
+    changed
+}
+
+/// The same where the value may be of any of several `tables`, a new one made here being of the
+/// first.
+pub(crate) fn row_of_either(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    tables: &[&str],
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let table = table_of(key)
+        .or(tables.first().copied())
+        .unwrap_or_default();
+    let mut pick = PickedKey::new(table, key.as_str());
+    let changed = field(ui, cx, &RowSource::tables(tables, path), &mut pick, path);
     if changed {
         *key = pick.key;
     }

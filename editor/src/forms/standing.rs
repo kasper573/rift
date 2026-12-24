@@ -349,9 +349,11 @@ impl FieldOf<'_> {
         marked(root, self.schema, SchemaMark::OfBase)
     }
 
-    /// Whether what holds it can be without it.
+    /// Whether what holds it can be without it. A box ticked for yes is taken off by its tick.
     pub fn may_go(&self, root: &Value) -> bool {
-        self.may_lack(root) && !marked(root, self.schema, SchemaMark::Kept)
+        self.may_lack(root)
+            && !marked(root, self.schema, SchemaMark::Kept)
+            && !SchemaMark::Ticked.is_on(self.schema)
     }
 
     /// Whether a thing may state none of it where nothing under the thing has one.

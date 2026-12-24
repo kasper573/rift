@@ -331,7 +331,8 @@ fn told_of(
     ));
     let height = high(0.0, 0.0);
     if height.abs() >= 0.05 {
-        what.push_str(&format!(" · {height:+.1} m"));
+        let height = ui::words::with_minus(format_args!("{height:+.1}"));
+        what.push_str(&format!(" · {height} m"));
     }
     if let Some(surface) = area.footstep_at(ground) {
         what.push_str(&format!(" · {}", names.called(surface.path(content))));

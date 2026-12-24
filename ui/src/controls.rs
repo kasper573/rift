@@ -918,6 +918,15 @@ pub fn drag_handle(ui: &mut Ui, list: egui::Id, index: usize) -> Response {
     })
 }
 
+/// Has the row at `index` of the list `list` carried by all of `rect`, which is laid under what is
+/// pressed there.
+pub fn carried_by(ui: &Ui, rect: Rect, list: egui::Id, index: usize) {
+    let grip = ui.interact(rect, list.with(index).with("carried by"), Sense::drag());
+    if grip.drag_started() {
+        drag::carry(ui.ctx(), CarriedRow { list, index });
+    }
+}
+
 /// Where the row carried by its handle through the list `list` would land among `rows`, each
 /// the place it holds in the list and where it is drawn, in the order drawn: a line is drawn
 /// there, and once the row is let go, the place it came from and the place it takes.

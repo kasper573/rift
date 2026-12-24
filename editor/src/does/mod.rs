@@ -797,8 +797,15 @@ fn own_lists(
         }
     }
     if !absent.is_empty() {
-        let button = list_row::adder(ui, true, "When…");
-        egui::Popup::menu(&button).show(|ui| {
+        let offers: Vec<String> = (absent.iter())
+            .map(|(_, title)| title.to_lowercase())
+            .collect();
+        let button = ui.horizontal(|ui| {
+            let button = list_row::adder(ui, true, "When…");
+            ui.label(face::small_faint(offers.join(" · ")));
+            button
+        });
+        egui::Popup::menu(&button.inner).show(|ui| {
             for (name, title) in absent {
                 if ui::menu::entry(ui, title).clicked() {
                     waiting.lists.push(name.to_owned());

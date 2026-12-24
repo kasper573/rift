@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use engine::core::content::{Content, ContentFile, table_of};
@@ -8,25 +9,25 @@ use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::actor::Pose;
 use engine::systems::area::life::{
-    ComesBack, Life, LifeKind, LifeRound, LifeShare, LifeWaves, RoundCount,
+    ComesBack, EndlessRound, Life, LifeKind, LifeRound, LifeShare, LifeWaves, RoundCount,
 };
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::spawner::{Stocked, WakeLife};
 use engine::systems::stat::StatKind;
-use ui::chip;
 use ui::egui::{self, Ui};
 use ui::form;
 use ui::input::InputField;
-use ui::sheet;
-use ui::theme;
+use ui::{chip, controls, face, sheet, theme};
 
 use super::draw::box_outline;
 use super::{nodes, shapes};
 use crate::does;
-use crate::forms::{self, FormAction, FormCx};
+use crate::forms::{self, EntryAt, FormAction, FormChange, FormCx, OwnEntries, OwnLook, Standing};
 use crate::landing::PagePlace;
+use crate::picker;
 use crate::project::Project;
 use crate::project::files::content_holding;
 use crate::scene_graph::node_pointer;
@@ -46,16 +47,10 @@ pub(super) fn fields(
     let mut changed = match &mut life.waves {
         Some(waves) => {
             let path = format!("{path}{}", field!(Life, waves));
-            let rounds = field!(LifeWaves, rounds);
-            for (at, round) in waves.rounds.iter().enumerate() {
-                let line = said_round(cx.project, round);
-                cx.lines.insert(format!("{path}{rounds}/{at}"), line);
-            }
-            forms::of_type(ui, cx, waves, &path)
+            in_rounds(ui, cx, waves, life.name.as_deref(), &path)
         }
-        None => forms::of_type_only(ui, cx, life, path, &[field!(Life, who)]),
-    }
-    .is_some();
+        None => forms::of_type_only(ui, cx, life, path, &[field!(Life, who)]).is_some(),
+    };
     if !next {
         changed |= where_they_live(ui, cx, life, path, ground);
     }
@@ -87,6 +82,230 @@ pub(super) fn fields(
         keep_rounds(life, &before, ground);
     }
     changed
+}
+
+/// The rounds of the life called `name`: what holds for all of them, then a card for each.
+fn in_rounds(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    waves: &mut LifeWaves,
+    name: Option<&str>,
+    path: &str,
+) -> bool {
+    let mut changed = forms::of_type_only(ui, cx, waves, path, &[field!(LifeWaves, waits)]);
+    if waves.waits {
+        woken_by(ui, cx, name);
+    }
+    for settled in [
+        field!(LifeWaves, pause),
+        field!(LifeWaves, order),
+        field!(LifeWaves, again),
+    ] {
+        changed |= forms::of_type_only(ui, cx, waves, path, &[settled]);
+    }
+    ui.add_space(4.0);
+    let rounds = field!(LifeWaves, rounds);
+    for (at, round) in waves.rounds.iter().enumerate() {
+        let line = said_round(cx.project, round);
+        cx.lines.insert(format!("{path}{rounds}/{at}"), line);
+    }
+    let own = OwnEntries {
+        look: OwnLook::Card,
+        draws: &mut |ui, cx, entry, at| {
+            forms::as_type(ui, cx, entry, at.path, |ui, cx, round| {
+                a_round(ui, cx, round, at.path)
+            })
+        },
+        beside_adder: None,
+    };
+    changed |= forms::list_in(ui, cx, waves, (path, rounds), own);
+    ui.add_space(4.0);
+    changed.is_some()
+}
+
+/// Who comes in a round and how many of them, and what happens as it begins and once it is
+/// cleared.
+fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> FormChange {
+    let count_at = format!("{path}{}", field!(LifeRound, count));
+    let at_once_at = format!("{path}{}", field!(LifeRound, at_once));
+    let count = Cell::new(match round.count {
+        RoundCount::Of(count) => Some(count),
+        RoundCount::Without(EndlessRound::Endless) => None,
+    });
+    let at_once = Cell::new(round.at_once);
+    let alone = round.who.len() == 1;
+    let how_many = |ui: &mut Ui, cx: &mut FormCx| {
+        count_box(
+            ui,
+            cx,
+            ("How many", &count_at),
+            &count,
+            ("endless", ENDLESS),
+        )
+    };
+    let own = OwnEntries {
+        look: OwnLook::Open,
+        draws: &mut |ui, cx, entry, at| {
+            forms::as_type(ui, cx, entry, at.path, |ui, cx, share| {
+                let beside = alone.then_some(&how_many as DrawsCount);
+                a_share(ui, cx, share, at, beside)
+            })
+        },
+        beside_adder: Some(&mut |ui, cx| {
+            let mut changed = count_box(ui, cx, ("At once", &at_once_at), &at_once, ("all", COUNT));
+            ui.label(face::small_faint("at once"));
+            if !alone {
+                changed |= how_many(ui, cx);
+                ui.label(face::small_faint("×"));
+            }
+            changed
+        }),
+    };
+    let mut changed = forms::list_in(ui, cx, round, (path, field!(LifeRound, who)), own);
+    round.count = match count.get() {
+        Some(count) => RoundCount::Of(count),
+        None => RoundCount::Without(EndlessRound::Endless),
+    };
+    round.at_once = at_once.get();
+    for at in [&count_at, &at_once_at] {
+        forms::error_line(ui, cx, at);
+    }
+    let does = [
+        field!(LifeRound, when_started),
+        field!(LifeRound, when_cleared),
+    ];
+    changed |= forms::of_type_only(ui, cx, round, path, &does);
+    changed
+}
+
+type DrawsCount<'d> = &'d dyn Fn(&mut Ui, &mut FormCx) -> FormChange;
+
+/// One of those who come in a round: which creature, `how_many` of it where it comes alone, else
+/// its share among the others, and the sky it comes under.
+fn a_share(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    share: &mut LifeShare,
+    at: EntryAt,
+    how_many: Option<DrawsCount>,
+) -> FormChange {
+    let path = at.path;
+    let mut changed = FormChange::default();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let beside = if how_many.is_some() { "×" } else { "share" };
+        let words = face::small_faint(beside);
+        let count = if how_many.is_some() { ENDLESS } else { COUNT };
+        let taken = count + left_of(ui, words.clone());
+        let size = egui::vec2(
+            (ui.available_width() - taken).max(0.0),
+            controls::CONTROL_HEIGHT,
+        );
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(size.x);
+            let at = format!("{path}{}", field!(LifeShare, what));
+            let reader = cx.project.reader();
+            let mut key = match share.what {
+                LifeKind::Npc(npc) => reader.path_of(npc),
+                LifeKind::Prop(prop) => reader.path_of(prop),
+            }
+            .unwrap_or_default()
+            .to_owned();
+            let tables = [NpcDef::TABLE, PropDef::TABLE];
+            if picker::row_of_either(ui, cx, &tables, &mut key, &at)
+                && let Ok(what) = reader.from_json(&key.into())
+            {
+                share.what = what;
+                changed |= FormChange::at(&at);
+            }
+            forms::error_line(ui, cx, &at);
+        });
+        ui.label(words);
+        changed |= match how_many {
+            Some(how_many) => how_many(ui, cx),
+            None => {
+                let shares = Cell::new(Some(share.share));
+                let of = format!("{path}{}", field!(LifeShare, share));
+                let changed = count_box(ui, cx, ("Share", &of), &shares, ("1", COUNT));
+                share.share = shares.get().unwrap_or(1);
+                changed
+            }
+        };
+    });
+    if share.when.is_some() || at.at_hand {
+        ui.horizontal_top(|ui| {
+            ui.label(face::small_faint("only when"));
+            ui.vertical(|ui| {
+                let when = (path, field!(LifeShare, when));
+                changed |= forms::control_in(ui, cx, share, when, "always");
+            });
+        });
+    }
+    changed
+}
+
+/// The room `words` take in a line, with the gap on each side of them.
+fn left_of(ui: &Ui, words: egui::RichText) -> f32 {
+    let galley = egui::WidgetText::from(words).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    galley.size().x + 2.0 * ui.spacing().item_spacing.x
+}
+
+/// How wide the box of a count stands.
+const COUNT: f32 = 48.0;
+/// How wide the box of a count stands that may read *endless*.
+const ENDLESS: f32 = 64.0;
+
+/// The box of a count from 1 up, called `name`, which holds none while it reads `empty`.
+fn count_box(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (name, path): (&str, &str),
+    count: &Cell<Option<u32>>,
+    (empty, width): (&str, f32),
+) -> FormChange {
+    let held = count.get().map(|count| count.to_string());
+    let id = egui::Id::new(("count", cx.row_key.as_deref().unwrap_or_default(), path));
+    let mut drawn = egui::Rect::NOTHING;
+    let typed = forms::boxed(
+        ui,
+        cx,
+        id,
+        held.as_deref().unwrap_or_default(),
+        path,
+        |ui, draft| {
+            let response = InputField::new(draft).hint(empty).width(width).show(ui);
+            drawn = response.rect;
+            response
+        },
+    );
+    let told = (name, &Standing::Set { off: false }, path);
+    let said = held.unwrap_or_else(|| empty.to_owned());
+    forms::tell_shown(ui, cx, told, Some(said), drawn);
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    let now = match typed.trim() {
+        none if none.is_empty() || none == empty => None,
+        number => match number.parse() {
+            Ok(number) if number > 0 => Some(number),
+            _ => {
+                cx.state
+                    .refuse(path, typed, "must be a whole number from 1 up".to_owned());
+                return FormChange::default();
+            }
+        },
+    };
+    cx.state.accept(path);
+    if now == count.get() {
+        return FormChange::default();
+    }
+    count.set(now);
+    FormChange::at(path)
 }
 
 /// A round in a line: *6 × Vault Leech · 1 step*.
@@ -405,29 +624,27 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     }
 }
 
-/// Says what wakes `life` by its name, each thing a way to the step that does: the line of a life
-/// that waits to be woken.
-pub(super) fn woken_by(ui: &mut Ui, cx: &mut FormCx, life: &Life) {
-    if !life.waves.as_ref().is_some_and(|waves| waves.waits) {
-        return;
-    }
-    let wakers = match (&cx.content, &life.name) {
+/// Says what wakes the life called `name`, each thing a way to the step that does: the line of a
+/// life that waits to be woken.
+fn woken_by(ui: &mut Ui, cx: &mut FormCx, name: Option<&str>) {
+    let wakers = match (&cx.content, name) {
         (Some(content), Some(name)) => wakers(content, name),
         _ => BTreeMap::new(),
     };
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if wakers.is_empty() {
-            ui.label(theme::muted("Nothing wakes this yet"));
-            return;
-        }
-        ui.label(theme::muted("Woken by"));
-        for (waker, step) in wakers {
-            let shown = format!("{} →", waker.told(cx.project));
-            if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
-                cx.actions.push(FormAction::OpenPlace(step));
+    if wakers.is_empty() {
+        ui.label(theme::muted("Nothing wakes this yet"));
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        forms::label_column(ui, cx.room).label("Woken by");
+        ui.vertical(|ui| {
+            for (waker, step) in wakers {
+                let shown = format!("{} →", waker.told(cx.project));
+                if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
+                    cx.actions.push(FormAction::OpenPlace(step));
+                }
             }
-        }
+        });
     });
 }
 
