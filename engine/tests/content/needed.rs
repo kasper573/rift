@@ -379,6 +379,15 @@ fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             1,
         ),
         (
+            "an if without what it asks, done where the step before it fails",
+            step(json!({ "take": {
+                "items": [{ "item": path("item", "pelt") }],
+                "else": [{ "if": {} }],
+            } })),
+            at("/take/else/0/if/holds"),
+            2,
+        ),
+        (
             "a line without its words",
             step(json!({ "say": { "text": "" } })),
             at("/say"),
@@ -425,7 +434,7 @@ fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
         ),
     ];
     for (case, does, pointer, left) in cases {
-        let game = game().npc("warden", 5.0, does);
+        let game = game().resource("pelt", 1).npc("warden", 5.0, does);
         let made = load_making(
             game.registry(),
             Arc::new(game.folder()),

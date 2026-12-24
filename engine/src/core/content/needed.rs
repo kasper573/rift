@@ -283,7 +283,7 @@ impl<'s> LineTypes<'s> {
                 }
             }
             Value::Array(held) => {
-                let Some(items) = schema.get("items").and_then(schema_of) else {
+                let Some(items) = self.items(schema) else {
                     return;
                 };
                 for (at, item) in held.iter().enumerate() {
@@ -353,30 +353,40 @@ impl<'s> LineTypes<'s> {
         }
     }
 
+    /// What a line of a list of the type `schema` is, the list being all of the type or one of
+    /// those it leaves open.
+    fn items(&self, schema: &'s Schema) -> Option<&'s Schema> {
+        let own = schema.get("items").and_then(schema_of);
+        own.or_else(|| choices(schema).find_map(|one| self.items(Seen::of(one, self.root).schema)))
+    }
+
     /// The one type among those `schema` leaves open that `held` says it is of.
     fn variant(&self, schema: &'s Schema, held: &Map<String, Value>) -> Option<&'s Schema> {
-        ["oneOf", "anyOf"]
-            .into_iter()
-            .filter_map(|choices| schema.get(choices)?.as_array())
-            .flatten()
-            .filter_map(schema_of)
-            .find_map(|choice| {
-                let seen = Seen::of(choice, self.root);
-                let mut fixed = seen
-                    .marks
-                    .iter()
-                    .filter_map(|passed| passed.get("properties")?.as_object())
-                    .flatten()
-                    .filter_map(|(name, property)| Some((name, property.get("const")?)))
-                    .peekable();
-                let named = fixed.peek().is_some()
-                    && fixed.all(|(name, only)| held.get(name) == Some(only));
-                if named || keyed_by(seen.schema, held) {
-                    return Some(seen.schema);
-                }
-                self.variant(seen.schema, held)
-            })
+        choices(schema).find_map(|choice| {
+            let seen = Seen::of(choice, self.root);
+            let mut fixed = seen
+                .marks
+                .iter()
+                .filter_map(|passed| passed.get("properties")?.as_object())
+                .flatten()
+                .filter_map(|(name, property)| Some((name, property.get("const")?)))
+                .peekable();
+            let named =
+                fixed.peek().is_some() && fixed.all(|(name, only)| held.get(name) == Some(only));
+            if named || keyed_by(seen.schema, held) {
+                return Some(seen.schema);
+            }
+            self.variant(seen.schema, held)
+        })
     }
+}
+
+/// The types `schema` leaves open.
+fn choices(schema: &Schema) -> impl Iterator<Item = &Schema> {
+    let open = ["oneOf", "anyOf"].into_iter();
+    open.filter_map(|choices| schema.get(choices)?.as_array())
+        .flatten()
+        .filter_map(schema_of)
 }
 
 /// Whether `schema` is the row that goes by its one key, the only one `held` has: a row of

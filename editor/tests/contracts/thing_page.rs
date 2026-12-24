@@ -386,6 +386,68 @@ fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
     assert_eq!(page.file(&mut editor), before, "one step brings it back");
 }
 
+/// Only the way it fights changes hands: the new one takes over what both ask for, and says what
+/// it lacks where the one before had nothing to give.
+#[test]
+fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_routines() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let stands = json!({ "set_attitude": { "attitude": "hostile" } });
+    let near = json!({ "type": "nearest", "among": "characters", "within": { "type": "input", "input": "sight" } });
+    let attack = json!({ "attack": { "target": near, "within": 5, "priority": 5 } });
+    let sight = json!({ "label": "Sight" });
+    let tether = json!({ "label": "Tether", "default": 20 });
+    let starts = |steps: Value| json!([{ "when_started": { "do": steps } }]);
+    let answers = json!({ "attack": { "target": { "type": "them" }, "within": 5, "priority": 8 } });
+    let shares = |routine: &str| json!({ "routine": path("routine", routine) });
+    let sees =
+        |routine: &str| json!({ "routine": path("routine", routine), "with": { "sight": 8 } });
+    let game = support::game()
+        .routine(
+            "hunts",
+            json!({ "asks": { "sight": sight, "tether": tether }, "does": starts(json!([stands, attack])) }),
+        )
+        .routine(
+            "guards",
+            json!({ "asks": { "sight": sight }, "does": starts(json!([stands, attack])) }),
+        )
+        .routine("idles", json!({ "does": starts(json!([stands])) }))
+        .routine("reacts", json!({ "does": [{ "when_attacked": { "do": [answers] } }] }))
+        .npc("wolf", 10.0, json!({ "routines": [sees("hunts"), shares("reacts")] }));
+    let mut editor = support::open(game, &scratch);
+    let narrow = egui::vec2(620.0, 3000.0);
+    let mut page = Page::in_window(&mut editor, "npc", vec![path("npc", "wolf")], narrow);
+
+    let label = page.drawn.rect("How it fights").expect("its label");
+    let second = page.drawn.rect("Tether").expect("the second input");
+    let first = page.drawn.rect("Sight").expect("the first input");
+    assert!(second.top() > first.bottom(), "no room beside the first");
+    for (text, rect) in &page.drawn.0 {
+        assert!(
+            *rect == label || !rect.intersects(label),
+            "{text:?} lies on the label: {:?}",
+            page.drawn
+        );
+    }
+
+    let mut fights = "Hunts";
+    for (way, held) in [
+        ("Guards", sees("guards")),
+        ("Idles", shares("idles")),
+        ("Guards", shares("guards")),
+    ] {
+        let now = page.drawn.following("How it fights", fights);
+        page.click(&mut editor, now);
+        let picked = page.drawn.choice(way);
+        page.click(&mut editor, picked);
+        assert_eq!(support::refused(&mut editor), None, "{way}");
+        let file = page.file(&mut editor);
+        assert_eq!(file["routines"], json!([shares("reacts"), held]), "{way}");
+        fights = way;
+    }
+    let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
+    assert!(needs.contains("sight"), "{needs}");
+}
+
 /// A shader draws only in the place it is built for, so its page plays an effect's alone.
 #[test]
 fn a_shaders_page_plays_it_where_it_draws_an_effect_and_says_where_any_other_shows() {

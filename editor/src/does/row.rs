@@ -967,11 +967,11 @@ pub const ANSWERS: &str = "choose";
 pub const BRANCHES_ON: &str = "if";
 pub const OFFERS: &str = "offer_quest";
 pub const HANDS_IN: &str = "hand_in";
-/// The steps a routine holds that a creature fights by, the headings it fights from, the step
-/// that has it use its skills, the one that attacks, and the one that says how it stands to
-/// players with the field that says so.
-pub const FIGHTS_WITH: &[&str] = &["set_attitude", "attack"];
-pub const FIGHTS_FROM: &[&str] = &["when_started", "when_attacked", "when_near"];
+/// The headings of a routine a creature fights from, the one among them that only answers an
+/// attack, the step that has it use its skills, the one that attacks, and the one that says how
+/// it stands to players with the field that says so.
+pub const FIGHTS_FROM: &[&str] = &["when_started", ANSWERS_ATTACKS, "when_near"];
+pub const ANSWERS_ATTACKS: &str = "when_attacked";
 pub const USES_SKILLS: &str = "use_skills";
 pub const ATTACKS: &str = "attack";
 pub const ATTITUDE: (&str, &str) = ("set_attitude", "attitude");

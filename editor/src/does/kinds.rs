@@ -18,7 +18,7 @@ use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::egui::{self, Id, Ui};
-use ui::field::Beside;
+use ui::field::{Beside, FieldRoom};
 use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, list_row, words};
 
@@ -128,22 +128,28 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
         let headings = laid.get(headings).and_then(Value::as_array);
         let mut fights = Vec::new();
         let mut all = Vec::new();
+        let mut is_way = false;
         for heading in headings.into_iter().flatten() {
             let Some((word, body)) = keyed(heading) else {
                 continue;
             };
             if row::FIGHTS_FROM.contains(&word.as_str()) {
-                steps_in(body, &mut fights);
+                let mut held = Vec::new();
+                steps_in(body, &mut held);
+                // What only answers an attack, and says nothing of how the creature stands, goes
+                // beside whichever way it fights.
+                let begins = word != row::ANSWERS_ATTACKS;
+                is_way |= held
+                    .iter()
+                    .any(|(step, _)| *step == row::ATTITUDE.0 || (begins && *step == row::ATTACKS));
+                fights.append(&mut held);
             }
             steps_in(body, &mut all);
         }
         if all.iter().any(|(word, _)| *word == row::USES_SKILLS) {
             found.use_skills.push(path.clone());
         }
-        if !fights
-            .iter()
-            .any(|(word, _)| row::FIGHTS_WITH.contains(word))
-        {
+        if !is_way {
             continue;
         }
         let (stands, attitude) = row::ATTITUDE;
@@ -218,9 +224,9 @@ fn has_skills(value: &Value) -> bool {
 
 /// How the creature of the page fights: the routine it does so by, picked among those that
 /// fight, each with what it does in a line and how many share it, and with what it asks for on
-/// the same line. Picking one takes the place of the one before, and a creature with skills is
-/// given the routine that uses them when it has none. Tells which row of the list of routines
-/// stands on this line.
+/// the same line. Picking one takes the place of the one before with what that one was filled in
+/// with, where it asks for the same, and a creature with skills is given the routine that uses
+/// them when it has none. Tells which row of the list of routines stands on this line.
 pub(super) fn fights(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -247,9 +253,7 @@ pub(super) fn fights(
     let list = format!("/{}", locate::escape(routines));
     let mut picked: Option<Way> = None;
     let top = ui.cursor().min;
-    ui.horizontal_wrapped(|ui| {
-        let mut label = forms::label_column(ui, cx.room);
-        label.label(face::secondary(HOW_IT_FIGHTS));
+    beside_label(ui, cx.room, HOW_IT_FIGHTS, |ui| {
         let button = controls::dropdown(ui, face::body(said));
         egui::Popup::from_toggle_button_response(&button)
             .id(Id::new(("how it fights", outline.key)))
@@ -338,11 +342,16 @@ pub(super) fn fights(
     }
     match way {
         Way::None | Way::New => return (changed, at_row),
-        Way::Shared(path) => outline.acts.push(Act::Insert {
-            list: list.clone(),
-            at: left,
-            row: sharing(names, &path),
-        }),
+        Way::Shared(path) => {
+            let before = at_row.and_then(|row| value.get(routines)?.get(row));
+            let mut row = before.cloned().unwrap_or_else(|| sharing(names, &path));
+            super::outline::share_instead(cx, &mut row, (names.as_str(), with), &path);
+            outline.acts.push(Act::Insert {
+                list: list.clone(),
+                at: left,
+                row,
+            });
+        }
     }
     if let Some(uses) = uses {
         outline.acts.push(Act::Insert {
@@ -354,6 +363,15 @@ pub(super) fn fights(
     (changed, at_row)
 }
 
+/// A line of the page under `label`, whose values go on under the first of them where they don't
+/// fit beside each other.
+fn beside_label(ui: &mut Ui, room: FieldRoom, label: &str, values: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        forms::label_column(ui, room).label(face::secondary(label));
+        ui.horizontal_wrapped(values);
+    });
+}
+
 /// What is picked in the list of the ways a creature fights.
 enum Way {
     New,
@@ -363,7 +381,7 @@ enum Way {
 
 const HOW_IT_FIGHTS: &str = "How it fights";
 const NEW_WAY: (&str, &str) = ("New way to fight…", "Its page opens in the next tab.");
-const DOESNT_FIGHT: (&str, &str) = ("Doesn't fight", "Never fights.");
+const DOESNT_FIGHT: (&str, &str) = ("Doesn't fight", "Starts no fight.");
 const WAYS_WIDTH: f32 = 320.0;
 
 /// Under the skills of the creature `value`, at `at` of its page, while nothing has it use

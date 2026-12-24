@@ -1172,7 +1172,10 @@ fn topics(
                     .filter(|waiting| **waiting == topic)
                     .for_each(|waiting| waiting.clone_from(&renamed));
             }
-            (false, true, _) => outline.acts.push(Act::Take { at }),
+            (false, true, _) => outline.acts.push(Act::TakeTopic {
+                within: format!("/{}", locate::escape(name)),
+                topic,
+            }),
             (false, false, Some(renamed)) => outline.acts.push(Act::Rename {
                 within: format!("/{}", locate::escape(name)),
                 from: topic,

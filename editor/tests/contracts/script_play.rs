@@ -93,11 +93,12 @@ impl Played {
 #[test]
 fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
+    let good = json!({ "say": { "text": "<danger>Good</danger><pause>2</pause>." } });
     let steps = json!([
         { "say": { "text": "One." } },
         { "say": { "text": "Two." } },
         { "choose": [
-            { "label": "Yes", "do": [{ "say": { "text": "<danger>Good</danger><pause>2</pause>." } }] },
+            { "label": "Yes", "do": [{ "if": { "holds": true, "then": [good] } }] },
             { "label": "No", "do": [{ "say": { "text": "Bad." } }] },
         ] },
     ]);
@@ -172,6 +173,13 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
         played.said(),
         Some(("bram", "One.", vec![])),
         "from the top again"
+    );
+    played.game_key(&mut editor, InputAction::Advance);
+    played.game_key(&mut editor, InputAction::Choice1);
+    assert_eq!(
+        played.said(),
+        Some(("bram", "Good.", vec![])),
+        "the game's keys play on, whatever was stepped before"
     );
     played.press(&mut editor, Key::Escape, Modifiers::NONE);
     assert_eq!(played.said(), None, "the key that cancels ends the play");

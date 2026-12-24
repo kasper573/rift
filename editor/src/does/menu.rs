@@ -632,10 +632,9 @@ fn typed_in(ui: &mut Ui, id: Id, hint: &str) -> String {
     typed.trim().to_owned()
 }
 
-/// The lines of a menu that hold `typed`, those that make a thing first and the others under
-/// their groups where `grouped`, what is called most like it first: the line pressed, by its place
-/// among `lines`. The key that confirms takes the first line that makes nothing, and the first of
-/// all where every line makes.
+/// The lines of a menu that hold `typed`, under their groups where `grouped`, what is called most
+/// like it first and those that make a thing last: the line pressed, by its place among `lines`.
+/// The key that confirms takes the first that can be added.
 fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> Option<usize> {
     let typed = &typed.to_lowercase();
     let among = |wanted: &dyn Fn(&Line) -> bool| -> Vec<usize> {
@@ -650,8 +649,7 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
     let all = [None];
     let each = Group::ALL.map(Some);
     let headed: &[Option<Group>] = if grouped { &each } else { &all };
-    let mut parts = vec![("", among(&|line| line.makes.is_some()))];
-    let mut groups: Vec<(&str, Vec<usize>)> = (headed.iter())
+    let mut parts: Vec<(&str, Vec<usize>)> = (headed.iter())
         .map(|group| {
             let within = |line: &Line| {
                 line.makes.is_none() && group.is_none_or(|group| line.said.group == group)
@@ -661,17 +659,13 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
         .collect();
     if !typed.is_empty() {
         let nearest = |at: Option<&usize>| at.map(|at| lines[*at].farness(typed));
-        groups.sort_by_key(|(_, within)| nearest(within.first()));
+        parts.sort_by_key(|(_, within)| nearest(within.first()));
     }
-    parts.extend(groups);
+    let making = if grouped { "New" } else { "" };
+    parts.push((making, among(&|line| line.makes.is_some())));
     parts.retain(|(_, within)| !within.is_empty());
-    let addable = || {
-        let shown = parts.iter().flat_map(|(_, within)| within).copied();
-        shown.filter(|at| lines[*at].grey.is_none())
-    };
-    let first = addable()
-        .find(|at| lines[*at].makes.is_none())
-        .or_else(|| addable().next());
+    let mut shown = parts.iter().flat_map(|(_, within)| within).copied();
+    let first = shown.find(|at| lines[*at].grey.is_none());
     let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
     let mut picked = None;
     let mut groups: Vec<ShownMenuGroup> = Vec::new();

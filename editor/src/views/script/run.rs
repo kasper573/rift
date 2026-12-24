@@ -221,7 +221,6 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     let run = editor.views.script.run_of(owner);
     let playing = run.is_some_and(ScriptRun::plays);
     let choosing = run.is_some_and(ScriptRun::choosing);
-    let stepped = run.is_some_and(|run| run.stepped);
     let mut ask = None;
     ui.add_enabled_ui(!events.is_empty(), |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -258,7 +257,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     match asked {
         Some(PlayAsk::PlayOrStop) if playing => editor.views.script.run = None,
         Some(PlayAsk::PlayOrStop) => start(editor, owner, &setup, false),
-        Some(PlayAsk::Restart) => start(editor, owner, &setup, stepped),
+        Some(PlayAsk::Restart) => start(editor, owner, &setup, false),
         Some(PlayAsk::Step) if playing => {
             if let Some(run) = editor.views.script.run_of_mut(owner) {
                 run.step_on();
@@ -433,6 +432,10 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
     ui.data_mut(|data| data.insert_temp(id, height));
     if before != Some(height) || starts {
         shown.response.scroll_to_me(None);
+    }
+    // Whoever goes on in the talk itself plays it as the game does, whatever was stepped before.
+    if went.is_some() {
+        run.set_step(false);
     }
     match went {
         Some(TalkKey::GoOn) if typed.is_some() => run.show_whole(),
@@ -1181,8 +1184,10 @@ impl ScriptRun {
     /// What it says of where it stands, in a line.
     fn said(&self) -> String {
         match &self.state {
-            ScriptRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),
             ScriptRunState::Ended => "Played to its end".to_owned(),
+            ScriptRunState::Dialogue => String::new(),
+            _ if self.stepped => "Waits for the next Step".to_owned(),
+            ScriptRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),
             _ => String::new(),
         }
     }

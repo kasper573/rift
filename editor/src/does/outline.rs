@@ -3,7 +3,7 @@
 //! place or another list, copied and taken away; a routine a thing shares is one row.
 
 use engine::core::content::{ContentFile, fields_file, locate};
-use engine::core::script::{RoutineDef, Scripts, Takes, VariableType};
+use engine::core::script::{Ask, RoutineDef, Scripts, Takes, VariableType};
 use engine::systems::shop::OpensShop;
 use engine::systems::status::effects::Applies;
 use serde_json::{Map, Value};
@@ -62,6 +62,11 @@ pub(super) enum Act {
         within: String,
         from: String,
         to: String,
+    },
+    /// Takes the topic `topic` out of the map at `within`, and out of every step that goes to it.
+    TakeTopic {
+        within: String,
+        topic: String,
     },
 }
 
@@ -1299,7 +1304,14 @@ impl<'a> Outline<'a> {
                 for (name, lines) in std::mem::take(held) {
                     held.insert(if name == from { to.clone() } else { name }, lines);
                 }
-                retopic(value, &from, &to);
+                retopic(value, &from, Some(&to));
+                Some(map)
+            }
+            Act::TakeTopic { within: map, topic } => {
+                let held = value.pointer_mut(&within(&map)?)?.as_object_mut()?;
+                held.shift_remove(&topic)?;
+                retopic(value, &topic, None);
+                self.at_hand = None;
                 Some(map)
             }
         }
@@ -1331,8 +1343,8 @@ fn depth_of(list: &str) -> usize {
     places.count().saturating_sub(1)
 }
 
-/// Has every step that goes to the topic `from` go to `to`.
-fn retopic(value: &mut Value, from: &str, to: &str) {
+/// Has every step that goes to the topic `from` go to `to`, or nowhere yet.
+fn retopic(value: &mut Value, from: &str, to: Option<&str>) {
     match value {
         Value::Array(each) => each.iter_mut().for_each(|one| retopic(one, from, to)),
         Value::Object(fields) => {
@@ -1340,11 +1352,15 @@ fn retopic(value: &mut Value, from: &str, to: &str) {
             for (name, held) in fields.iter_mut() {
                 match held {
                     Value::Object(body) if goes && name == row::GOES_TO => {
-                        for named in body.values_mut() {
-                            if named.as_str() == Some(from) {
+                        body.retain(|_, named| {
+                            if named.as_str() != Some(from) {
+                                return true;
+                            }
+                            if let Some(to) = to {
                                 *named = Value::String(to.to_owned());
                             }
-                        }
+                            to.is_some()
+                        });
                     }
                     held => retopic(held, from, to),
                 }
@@ -1685,6 +1701,35 @@ pub(super) fn routine_fields<'a>(
     Some((names, with))
 }
 
+/// Has the row `used` share `routine` in place of the one it shares, `names` and `with` being its
+/// fields: what it is filled in with stays where the new one asks for the same.
+pub(super) fn share_instead(
+    cx: &FormCx,
+    used: &mut Value,
+    (names, with): (&str, Option<(&str, &Value)>),
+    routine: &str,
+) {
+    let Some(used) = used.as_object_mut() else {
+        return;
+    };
+    let before = used.get(names).and_then(Value::as_str).unwrap_or_default();
+    let before = cx.project.read::<RoutineDef>(before).ok();
+    let now = cx.project.read::<RoutineDef>(routine).ok();
+    if let Some((with, _)) = with
+        && let Some(filled) = used.get_mut(with).and_then(Value::as_object_mut)
+    {
+        filled.retain(|input, _| {
+            let takes = |ask: Option<&Ask>| ask.map(|ask| ask.takes);
+            let was = takes(before.as_ref().and_then(|before| before.asks.get(input)));
+            was.is_some() && was == takes(now.as_ref().and_then(|now| now.asks.get(input)))
+        });
+        if filled.is_empty() {
+            used.shift_remove(with);
+        }
+    }
+    used.insert(names.to_owned(), Value::String(routine.to_owned()));
+}
+
 /// What the `routine` a thing shares at `at` asks for, each under its label with the box this
 /// thing fills it in, in the row `used` holds.
 pub(super) fn asked(
@@ -1699,14 +1744,36 @@ pub(super) fn asked(
         return changed;
     };
     for (input, ask) in &asks.asks {
-        ui.label(face::secondary(ask.label.as_str()));
+        let label = egui::WidgetText::from(face::secondary(ask.label.as_str()));
+        let label = label.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        let width = match ask.takes.table() {
+            Some(_) => ROUTINE_WIDTH,
+            None => INPUT_WIDTH,
+        };
+        let needs = label.size().x + ui.spacing().item_spacing.x + width;
+        let begins_line = ui.cursor().left() <= ui.max_rect().left();
+        if !begins_line && ui.available_size_before_wrap().x < needs {
+            ui.end_row();
+            ui.set_row_height(controls::CONTROL_HEIGHT);
+        }
+        ui.label(label);
         let input_at = format!("{at}/{}/{}", locate::escape(with), locate::escape(input));
         let mut held = used
             .get(with)
             .and_then(|with| with.get(input.as_str()))
             .cloned()
             .unwrap_or(Value::Null);
-        let edited = handed(ui, cx, &ask.takes, filled, &mut held, &input_at);
+        let edited = ui
+            .scope(|ui| {
+                ui.set_max_width(width.min(ui.available_width()));
+                handed(ui, cx, &ask.takes, filled, &mut held, &input_at)
+            })
+            .inner;
         if edited.is_some()
             && let Some(used) = used.as_object_mut()
         {
@@ -1796,9 +1863,7 @@ pub(super) fn routines(
                 })
                 .inner;
             if picked {
-                if let Some(held) = used.as_object_mut() {
-                    held.insert((*names).clone(), Value::String(routine.clone()));
-                }
+                share_instead(cx, used, (names.as_str(), with), &routine);
                 changed |= FormChange::at(&names_at);
             }
             if let Some(with) = with {

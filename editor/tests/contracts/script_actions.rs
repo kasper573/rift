@@ -374,6 +374,49 @@ fn a_talk_is_typed_line_by_line_with_a_sign_for_an_answer_a_topic_and_a_step() {
 }
 
 #[test]
+fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let goes = |topic: &str| json!({ "go_to": { "topic": topic } });
+    let says = |text: &str| json!({ "say": { "text": text } });
+    let asks = json!({ "choose": [
+        { "label": "News?", "do": [goes("rumours")] },
+        { "label": "Bye", "do": [goes("bye")] },
+    ] });
+    let talks = json!({
+        "does": [{ "when_talked_to": { "reach": 2.0, "do": [says("Hello."), asks] } }],
+        "topics": { "bye": [says("Bye.")], "rumours": [{ "wait": { "seconds": 1 } }, goes("bye")] },
+    });
+    let game = support::game().npc("bram", 8.0, talks);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let before = page.file(&mut editor);
+
+    let heading = page.drawn.rect("# bye").expect("the topic's heading");
+    let line = shown_list(&page, "/topics/bye").rows[0].rect;
+    let cross = ui::egui::pos2(line.right() - 8.0, heading.center().y);
+    page.click(&mut editor, cross);
+
+    assert_eq!(support::refused(&mut editor), None);
+    let file = page.file(&mut editor);
+    let mut left = before.clone();
+    left["topics"]
+        .as_object_mut()
+        .expect("topics")
+        .remove("bye");
+    left["topics"]["rumours"][1] = json!({ "go_to": {} });
+    left["does"][0]["when_talked_to"]["do"][1]["choose"][1]["do"][0] = json!({ "go_to": {} });
+    assert_eq!(file, left);
+    let gone_to = shown_list(&page, "/topics/rumours").rows[1].step.as_ref();
+    let lacks = gone_to.and_then(|step| step.lacks.as_deref());
+    assert_eq!(lacks, Some("a topic"));
+    let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
+    assert!(needs.contains("a topic"), "{needs}");
+
+    editor.undo();
+    assert_eq!(page.file(&mut editor), before, "one step brings all back");
+}
+
+#[test]
 fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed() {
     let scratch = tempfile::tempdir().expect("scratch");
     let waits = json!({ "does": [{ "when_attacked": { "do": [{ "wait": { "seconds": 1 } }] } }] });
@@ -661,13 +704,25 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
     }
 }
 
-/// What is typed takes the step it names before any other that only holds it.
+/// What is typed takes the step it names before any other that only holds it, and that step stands
+/// above whatever could be made by the name typed.
 #[test]
 fn a_steps_own_word_takes_that_step_first() {
     let scratch = tempfile::tempdir().expect("scratch");
     let waits = json!({ "does": [{ "when_attacked": { "do": [{ "wait": { "seconds": 1 } }] } }] });
-    let mut editor = support::open(support::game().npc("guard", 8.0, waits), &scratch);
+    let game = support::game().npc("guard", 8.0, waits).vfx("drift");
+    let mut editor = support::open(game, &scratch);
     let list = "/when_attacked/do";
+    let mut page = Page::of(&mut editor, "npc", "guard");
+    let add = shown_list(&page, list).add.expect("what adds a step");
+    page.click(&mut editor, add.center());
+    page.type_text(&mut editor, "drif");
+    let drawn = page.drawn.0.iter();
+    let titles: Vec<&str> = drawn.filter_map(|(text, _)| text.lines().next()).collect();
+    let place = |wanted: &str| titles.iter().position(|title| *title == wanted);
+    let (acts, makes) = (place("Show Drift"), place("New effect “drif”"));
+    assert!(acts.is_some() && acts < makes, "{titles:?}");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
     for word in ["if", "take", "say"] {
         let mut page = Page::of(&mut editor, "npc", "guard");
         add_step(&mut page, &mut editor, list, word);
