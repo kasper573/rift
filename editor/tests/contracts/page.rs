@@ -6,6 +6,7 @@ use editor::row_form;
 use editor::shown::{
     self, ShownField, ShownPicker, ShownSeveral, ShownSkillTree, ShownTable, ShownThing,
 };
+use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
 use engine::core::content::{SETTINGS_FILE, fields_file};
 use serde_json::Value;
@@ -330,6 +331,79 @@ impl Sheet {
     pub fn type_over(&mut self, editor: &mut Editor, text: &str, then: Key) {
         self.send(editor, egui::Event::Text(text.to_owned()));
         self.press(editor, then, Modifiers::NONE);
+    }
+}
+
+/// A page of the editor's window drawn tall enough to show all of itself.
+pub struct TallPage {
+    frames: Frames,
+    pub thing: ShownThing,
+    pub picker: Option<ShownPicker>,
+    pub drawn: Drawn,
+}
+
+impl TallPage {
+    pub fn of(editor: &mut Editor, page: EditorPage) -> TallPage {
+        editor.open_page(page);
+        let mut page = TallPage {
+            frames: Frames::new(egui::vec2(1500.0, 9000.0)),
+            thing: ShownThing::default(),
+            picker: None,
+            drawn: Drawn::default(),
+        };
+        page.settle(editor);
+        page
+    }
+
+    pub fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
+        let mut pass = shown::ShownPass::default();
+        self.drawn = self.frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
+            editor::shell::show(editor, ui.ctx());
+            pass = shown::pass(ui.ctx());
+        });
+        self.thing = pass.thing.unwrap_or_default();
+        self.picker = pass.picker;
+    }
+
+    pub fn settle(&mut self, editor: &mut Editor) {
+        for _ in 0..3 {
+            self.run(editor, Vec::new());
+        }
+        support::files(editor);
+        self.run(editor, Vec::new());
+    }
+
+    pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
+        for events in click(at) {
+            self.run(editor, events);
+        }
+        self.settle(editor);
+    }
+
+    /// Types `text` in the box at `at`, over what it holds.
+    pub fn type_at(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
+        self.click(editor, at);
+        self.press(editor, Key::A, Modifiers::COMMAND);
+        self.run(editor, vec![egui::Event::Text(text.to_owned())]);
+        self.press(editor, Key::Enter, Modifiers::NONE);
+    }
+
+    pub fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {
+        self.run(editor, key(pressed, held));
+        self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle(editor);
+    }
+
+    pub fn click_on(&mut self, editor: &mut Editor, text: &str) {
+        self.click(editor, self.drawn.at(text));
+    }
+
+    pub fn field(&self, pointer: &str) -> &ShownField {
+        let mut fields = self.thing.fields.iter();
+        fields
+            .find(|field| field.pointer == pointer)
+            .unwrap_or_else(|| panic!("the page shows {pointer}"))
     }
 }
 

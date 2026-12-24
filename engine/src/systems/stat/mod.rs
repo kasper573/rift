@@ -405,6 +405,15 @@ pub fn effective_all(world: &World, entity: Entity) -> Stats {
     )
 }
 
+/// What `base` of a stat comes to under `boosts` of it.
+pub fn boosted(base: f32, boosts: impl IntoIterator<Item = BoostBy>) -> f32 {
+    let mut boosted = Boosted::default();
+    for by in boosts {
+        boosted.take(by);
+    }
+    boosted.of(base)
+}
+
 /// The boosts of one stat, summed kind by kind.
 #[derive(Clone, Copy, Default)]
 struct Boosted {

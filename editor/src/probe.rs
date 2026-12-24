@@ -15,13 +15,14 @@ use engine::core::units::{HourOfDay, Meters, Seconds, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged,
-    EditorDrawing, EditorDrop, EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow,
-    EditorFieldState, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
-    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
-    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing, EditorPicker,
+    self, DrawnUi, EditorAppearance, EditorAppearsGroup, EditorBasedOn, EditorCard,
+    EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup,
+    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
+    EditorGhostWater, EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard,
+    EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace, EditorLookPaste,
+    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard, EditorModelChange,
+    EditorModelChoice, EditorModelChoiceShown, EditorModelFile, EditorModelFiles, EditorModelSaid,
+    EditorMoment, EditorNaming, EditorNarrowing, EditorOpenAppearance, EditorPicker,
     EditorPickerRow, EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery,
     EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
     EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot,
@@ -29,8 +30,8 @@ use engine::systems::probe::{
     EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
     EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing, EditorTimeline,
     EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree, EditorTreeRow,
-    EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
-    ProbeInterfacePlugin, ReadsUi,
+    EditorTrees, EditorTryThis, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput,
+    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -40,8 +41,8 @@ use crate::forms::Standing;
 use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::shown::{
-    ShownField, ShownModelCard, ShownModelState, ShownPicker, ShownPickerRow, ShownSkillTree,
-    ShownStrip, ShownTable, ShownThing, ShownTimeline,
+    ShownAppears, ShownField, ShownModelCard, ShownModelState, ShownPicker, ShownPickerRow,
+    ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -573,6 +574,45 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
             })
             .collect(),
         starts: thing.starts,
+        appears: thing
+            .appears
+            .into_iter()
+            .map(|group| editor_appears(ctx, group))
+            .collect(),
+        try_this: thing.tries.map(|tries| EditorTryThis {
+            rect: at(tries.rect),
+            refused: tries.refused,
+        }),
+    }
+}
+
+fn editor_appears(ctx: &egui::Context, group: ShownAppears) -> EditorAppearsGroup {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    EditorAppearsGroup {
+        title: group.title,
+        said: group.none,
+        rows: (group.rows.into_iter())
+            .map(|row| EditorAppearance {
+                path: row.path,
+                name: row.name,
+                note: row.note,
+                rect: in_sight(ctx, row.rect),
+                open: row.open.map(|open| EditorOpenAppearance {
+                    pick: at(open.pick),
+                    count: open.count.map(|(count, _)| count),
+                    count_box: open.count.map(|(_, rect)| at(rect)),
+                    chance: open.chance.map(|(chance, _)| chance),
+                    chance_box: open.chance.map(|(_, rect)| at(rect)),
+                    remove: at(open.remove),
+                }),
+            })
+            .collect(),
+        adds: (group.adds.into_iter())
+            .map(|(label, rect)| EditorLineButton {
+                label: label.to_owned(),
+                rect: in_sight(ctx, rect),
+            })
+            .collect(),
     }
 }
 

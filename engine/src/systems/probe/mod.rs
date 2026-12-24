@@ -7,22 +7,23 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing,
-    EditorDrop, EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow,
-    EditorFieldState, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
-    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorListChip, EditorListShown, EditorLookPaste, EditorMarkedPlace,
-    EditorMenu, EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice,
-    EditorModelChoiceShown, EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment,
-    EditorNaming, EditorNarrowing, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay,
-    EditorPreview, EditorProblem, EditorRegion, EditorRegionShown, EditorSaved, EditorScenery,
-    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
-    EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot,
-    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
+    EditorAppearance, EditorAppearsGroup, EditorBasedOn, EditorCard, EditorCatalogue,
+    EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup, EditorField,
+    EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion, EditorGhostWater,
+    EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry,
+    EditorLine, EditorLineButton, EditorLinePlace, EditorListChip, EditorListShown,
+    EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard,
+    EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
+    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
+    EditorOpenAppearance, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorPreview,
+    EditorProblem, EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
     EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
     EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing, EditorTimeline,
     EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTopBar, EditorTree,
-    EditorTreeRow, EditorTrees, EditorWrittenText,
+    EditorTreeRow, EditorTrees, EditorTryThis, EditorWrittenText,
 };
 
 pub use frames::{

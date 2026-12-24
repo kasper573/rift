@@ -2,7 +2,6 @@
 
 use editor::app::Editor;
 use editor::project::ContentEdit;
-use editor::shown::{self, ShownField, ShownThing};
 use editor::tabs::EditorPage;
 use engine::core::content::SETTINGS_FILE;
 use engine::systems::input::map::InputAction;
@@ -12,63 +11,8 @@ use testkit::{path, png};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
-use crate::support::{self, Drawn, Frames, click, key};
-
-/// A page of the editor's window drawn tall enough to show all of itself.
-struct TallPage {
-    frames: Frames,
-    thing: ShownThing,
-    drawn: Drawn,
-}
-
-impl TallPage {
-    fn of(editor: &mut Editor, page: EditorPage) -> TallPage {
-        editor.open_page(page);
-        let mut page = TallPage {
-            frames: Frames::new(egui::vec2(1500.0, 9000.0)),
-            thing: ShownThing::default(),
-            drawn: Drawn::default(),
-        };
-        page.settle(editor);
-        page
-    }
-
-    fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
-        let mut thing = ShownThing::default();
-        self.drawn = self.frames.run(events, |ui| {
-            shown::begin(ui.ctx(), true, Vec::new());
-            editor::shell::show(editor, ui.ctx());
-            thing = shown::pass(ui.ctx()).thing.unwrap_or_default();
-        });
-        self.thing = thing;
-    }
-
-    fn settle(&mut self, editor: &mut Editor) {
-        for _ in 0..3 {
-            self.run(editor, Vec::new());
-        }
-        support::files(editor);
-        self.run(editor, Vec::new());
-    }
-
-    fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
-        for events in click(at) {
-            self.run(editor, events);
-        }
-        self.settle(editor);
-    }
-
-    fn click_on(&mut self, editor: &mut Editor, text: &str) {
-        self.click(editor, self.drawn.at(text));
-    }
-
-    fn field(&self, pointer: &str) -> &ShownField {
-        let mut fields = self.thing.fields.iter();
-        fields
-            .find(|field| field.pointer == pointer)
-            .unwrap_or_else(|| panic!("the page shows {pointer}"))
-    }
-}
+use crate::page::TallPage;
+use crate::support::{self, key};
 
 fn states(editor: &mut Editor, file: &str) -> Value {
     let held = support::files(editor).json(file).expect("the file reads");

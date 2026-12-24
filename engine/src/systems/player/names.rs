@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::test_character::TestCharacterDef;
 use crate::core::content::{Content, RowCheck, SchemaMark};
+use crate::systems::command::input::SEPARATOR;
 use crate::systems::npc::NpcDef;
 
 /// What a game asks of a character's name.
@@ -78,6 +79,25 @@ pub enum CharacterNameRefusal {
 /// The name a player typed as it is kept: without the space around it.
 pub fn trimmed(name: &str) -> &str {
     name.trim()
+}
+
+/// Whether a command line can name a player called `name`, which it types as one of its parts.
+pub fn typeable(name: &str) -> bool {
+    !name.is_empty() && trimmed(name) == name && !name.contains(SEPARATOR)
+}
+
+/// A name for a character made after something called `called`, whose own name is under no rule of
+/// a character's: its words without what parts them on a command line, as many as there is room for.
+pub fn named_after(rules: &CharacterNameRules, called: &str) -> String {
+    let parts = called.split(SEPARATOR).map(trimmed);
+    let words: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    fitted(rules, &words.join(" ")).to_owned()
+}
+
+/// As much of `name` as `rules` leave a name room for.
+pub fn fitted<'n>(rules: &CharacterNameRules, name: &'n str) -> &'n str {
+    let past = name.grapheme_indices(true).nth(rules.max as usize);
+    past.map_or(name, |(end, _)| name[..end].trim_end())
 }
 
 /// Whether `typed` is `name` typed again, as a reader would take it.

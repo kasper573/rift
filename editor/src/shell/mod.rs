@@ -29,8 +29,9 @@ use crate::play;
 use crate::project::Project;
 use crate::shown::{self, ShownLine, ShownPlaceLeft, ShownTab};
 use crate::tabs::{EditorPage, TabsClosed, page_in_front};
+use crate::try_this;
 use crate::user::PanelWidth;
-use crate::views::{self, script::keys::ScriptKeys};
+use crate::views::script::keys::ScriptKeys;
 
 /// Tells of the region `ui` is about to draw in, which walking the regions reaches: what is drawn
 /// next is what the keys go on to from there.
@@ -175,7 +176,7 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
             EditorKey::Smaller => resize_text(editor, -1),
             EditorKey::PlayFromStart => play::start(editor, None),
             EditorKey::StopPlay => play::stop(editor),
-            EditorKey::PlayHere => views::play_here(editor),
+            EditorKey::PlayHere => try_this::act(editor),
             _ => {}
         }
     }

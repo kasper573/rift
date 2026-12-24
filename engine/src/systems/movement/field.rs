@@ -1925,29 +1925,22 @@ fn pulled(start: (f64, f64), gates: &[Gate], end: (f64, f64)) -> Vec<(f64, f64)>
     corners
 }
 
-/// The chunks `ring` chunks from `home`, as a square ring round it.
+/// The chunks `ring` chunks from `home`, as a square ring round it. A point any distance off has a
+/// home at most at the end of the numbers chunks go by, past which there are none.
 fn ring_of(home: WalkChunkAt, ring: i32) -> Vec<WalkChunkAt> {
     if ring == 0 {
         return vec![home];
     }
-    let mut chunks = Vec::with_capacity(8 * ring as usize);
-    for along in -ring..=ring {
-        for (column, row) in [(along, -ring), (along, ring)] {
-            chunks.push(WalkChunkAt {
-                column: home.column + column,
-                row: home.row + row,
-            });
-        }
-    }
-    for along in 1 - ring..ring {
-        for (column, row) in [(-ring, along), (ring, along)] {
-            chunks.push(WalkChunkAt {
-                column: home.column + column,
-                row: home.row + row,
-            });
-        }
-    }
-    chunks
+    let rows = (-ring..=ring).flat_map(|along| [(along, -ring), (along, ring)]);
+    let columns = (1 - ring..ring).flat_map(|along| [(-ring, along), (ring, along)]);
+    rows.chain(columns)
+        .filter_map(|(column, row)| {
+            Some(WalkChunkAt {
+                column: home.column.checked_add(column)?,
+                row: home.row.checked_add(row)?,
+            })
+        })
+        .collect()
 }
 
 fn bit(words: &[u64], index: usize) -> bool {

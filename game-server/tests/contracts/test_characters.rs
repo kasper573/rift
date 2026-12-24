@@ -10,6 +10,7 @@ use engine::systems::launch::{TEST_CHARACTER_ROUTE, fake_token};
 use engine::systems::player::ClientId;
 use engine::systems::player::characters::{CharacterId, CharacterInWorld, OnlineCharacters};
 use engine::systems::player::standing::StandingCharacter;
+use engine::systems::staging::STAGING_ROUTE;
 use game_server::asking::Auth;
 use game_server::test_characters::{TestAsked, TestCharacters, routes};
 use serde_json::{Value, json};
@@ -50,8 +51,13 @@ async fn a_server_that_hands_out_no_test_characters_has_no_place_to_post_one_or_
     let closed = routes(None, Auth::Fake, content);
     let (status, _) = post(closed.clone(), json!({ "test_character": hero() })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = ask(closed, "wren").await;
+    let (status, _) = ask(closed.clone(), "wren").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let staging = Request::post(STAGING_ROUTE)
+        .header("Authorization", fake_token("wren"))
+        .body(Body::from("{}"))
+        .expect("a request");
+    assert_eq!(answered(closed, staging).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -183,6 +189,51 @@ async fn a_posted_character_is_held_to_what_a_file_is() {
             "missing file",
         ),
         ("a field it has not", "admin", json!(true), "unknown field"),
+        (
+            "a skill of no tree of its class",
+            "skills",
+            json!({ (path("skill", "smite")): 1 }),
+            "not in the tree",
+        ),
+        (
+            "a bar past its slots",
+            "bar",
+            json!(vec![path("item", "coin"); 500]),
+            "bar too full",
+        ),
+        (
+            "worn, though it is no equipment",
+            "wears",
+            json!([path("item", "coin")]),
+            "not equipment",
+        ),
+        (
+            "a status past all strength",
+            "statuses",
+            json!([{ "status": path("status_effect", "burning"), "power": 1e39 }]),
+            "out of range",
+        ),
+        (
+            "one status over and over",
+            "statuses",
+            json!(vec![
+                json!({ "status": path("status_effect", "burning") });
+                5000
+            ]),
+            "status twice",
+        ),
+        (
+            "a name that fills every screen",
+            "name",
+            json!("W".repeat(100_000)),
+            "too long",
+        ),
+        (
+            "no name a command could reach it by",
+            "name",
+            json!(""),
+            "no command can type",
+        ),
     ] {
         let mut asked = hero();
         asked[field] = value;
@@ -192,11 +243,19 @@ async fn a_posted_character_is_held_to_what_a_file_is() {
         }
     }
     assert!(slipped.is_empty(), "{slipped:#?}");
-    let (status, said) = server
-        .post(json!({ "test_character": hero(), "start": vault }))
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(said.contains("starts in an instance"), "{said}");
+    let village = |x: f64| json!({ "area": path("area", "village"), "x": x, "y": 3.0 });
+    let nowhere = json!({ "area": path("area", "nowhere"), "x": 3.0, "y": 3.0 });
+    for (what, start, rule) in [
+        ("an instance", vault, "starts in an instance"),
+        ("off the ground", village(300.0), "not walkable"),
+        ("past every number", village(1e300), "not walkable"),
+        ("no area of the game", nowhere, "missing file"),
+    ] {
+        let asked = json!({ "test_character": hero(), "start": start });
+        let (status, said) = server.post(asked).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {said}");
+        assert!(said.contains(rule), "{what}: {said}");
+    }
     assert!(server.characters.take(&account()).is_none());
 }
 
@@ -371,6 +430,22 @@ fn game() -> Game {
                 "cooldown": 600.0,
                 "scripts": [{ "script": path("script", "mends") }],
             }),
+        )
+        .row(
+            "skill",
+            "smite",
+            json!({
+                "name": "Smite",
+                "icon": "icons/hero.png",
+                "target": "self",
+                "points": [1],
+                "cooldown": 600.0,
+                "scripts": [{ "script": path("script", "mends") }],
+            }),
+        )
+        .status(
+            "burning",
+            json!({ "name": "Burning", "icon": "icons/hero.png", "kind": "debuff" }),
         )
         .script(
             "mends",

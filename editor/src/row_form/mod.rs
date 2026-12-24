@@ -1,12 +1,12 @@
 //! The page of a thing: what stands at its head, its fields, its modules and what it could have
 //! besides, drawn from its kind over what is laid for it.
 
+pub(crate) mod appears;
 mod built;
 mod grounds;
 mod head;
 mod modules;
 pub mod preview;
-pub mod quests;
 mod reads;
 pub mod rows;
 pub mod scripts;
@@ -153,6 +153,8 @@ fn show_fields_after(
             page::show(editor, ui, key);
         }
         row_form(editor, ui, table, key);
+        let heading = appears::show(editor, ui, key);
+        editor.form.headings.extend(heading);
     });
 }
 

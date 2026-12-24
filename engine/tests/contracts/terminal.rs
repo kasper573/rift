@@ -11,7 +11,10 @@ use engine::core::net::auth::TokenClaims;
 use engine::core::units::{MeterPos, Storey, StoreyPos};
 use engine::systems::account::{AccountIdentity, RoleWord};
 use engine::systems::chat::{ChatChannel, ChatEmbed, ChatEmbedKind, ChatLocation, ChatSpeaker};
+use engine::systems::class::ClassDef;
 use engine::systems::input::map::InputMap;
+use engine::systems::launch::TestCharacterRequest;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::terminal::draft::ChatDraft;
 use engine::systems::terminal::history::{InField, SentLines};
@@ -198,6 +201,48 @@ fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
         [(path("command", "join").as_str(), "wrong type")],
         "{refused}"
     );
+}
+
+/// One no command can name would be out of reach of whoever keeps order.
+#[test]
+fn whoever_brings_a_character_of_their_own_making_can_be_named_in_a_command() {
+    let content = game().load();
+    let hero = content
+        .by_path::<ClassDef>(&path("class", "hero"))
+        .expect("the class");
+    let mut out_of_reach = Vec::new();
+    for (name, let_in) in [
+        ("Wren", true),
+        ("Wren the 2nd", true),
+        ("", false),
+        ("  ", false),
+        ("Wren ", false),
+        ("Wren, 2", false),
+    ] {
+        let posted = TestCharacterRequest {
+            test_character: TestCharacterDef {
+                name: name.to_owned(),
+                ..TestCharacterDef::beginning(&content, hero)
+            },
+            start: None,
+        };
+        let join_as = match posted.staged(&content) {
+            Ok(join_as) => join_as,
+            Err(refused) => {
+                assert!(!let_in, "{name:?}: {refused}");
+                continue;
+            }
+        };
+        let mut sim = serving(content.clone(), "camp");
+        sim.join(1);
+        let brought = sim.join_as(2, join_as);
+        send(&mut sim, 1, &format!("/give potion, 1, {name}"));
+        sim.tick();
+        if sim.count(brought, "potion") != 1 {
+            out_of_reach.push((name, lines(&mut sim, 1).pop()));
+        }
+    }
+    assert!(out_of_reach.is_empty(), "{out_of_reach:#?}");
 }
 
 #[test]

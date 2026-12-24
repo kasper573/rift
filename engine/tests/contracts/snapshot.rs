@@ -29,6 +29,7 @@ use engine::systems::player::snapshot::{
     SnapshotQuest, SnapshotRecord, SnapshotShop, SnapshotSkill, SnapshotSlot, SnapshotStatus,
 };
 use engine::systems::player::standing::{GameNames, StandingCharacter};
+use engine::systems::player::test_character::{StartsUnder, TestCharacterDef};
 use engine::systems::player::{CharacterState, ClientId, SpawnPoint, SpawnPolicy, SpawnRules, Xp};
 use engine::systems::quest::{QuestDef, QuestLog, QuestResult};
 use engine::systems::shop::{Sale, ShopDef, ShopLedger};
@@ -520,6 +521,52 @@ fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become(
             BagEntry::of(1, ItemStack::new(id(&now, "tusk"), 1)),
         ]
     );
+}
+
+/// A character of a client's own making may say a status has less than no time left.
+#[test]
+fn a_status_a_character_is_brought_under_with_no_time_left_does_nothing_for_it() {
+    for left in [0.0, -5.0, f32::MIN] {
+        let mut sim = returning_to("forest");
+        let content = sim.world.resource::<Content>().clone();
+        let start = Place::ground(sim.id::<AreaDef>("forest"), Pos::new(4.0, 4.0));
+        let brought = |statuses| TestCharacterRequest {
+            test_character: TestCharacterDef {
+                statuses,
+                ..TestCharacterDef::beginning(&content, id::<ClassDef>(&content, "hero"))
+            },
+            start: Some(start),
+        };
+        let over = ["blessed", "armored"].map(|name| StartsUnder {
+            status: id(&content, name),
+            power: 7.0,
+            left: Some(Seconds(left)),
+        });
+        let plain = brought(Vec::new()).staged(&content).expect("taken");
+        let under = brought(over.to_vec()).staged(&content).expect("taken");
+        let (plain, under) = (sim.join_as(1, plain), sim.join_as(2, under));
+        let stats = |sim: &Sim, character| {
+            [
+                StatKind::Armor,
+                StatKind::MovementSpeed,
+                StatKind::MaxHealth,
+            ]
+            .map(|kind| stat::effective(&sim.world, character, kind))
+        };
+
+        sim.tick();
+        for name in ["blessed", "armored"] {
+            assert!(
+                !status::has(&sim.world, under, id(&content, name)),
+                "{name} with {left} s left"
+            );
+        }
+        assert_eq!(stats(&sim, under), stats(&sim, plain), "{left} s left");
+        sim.run(5.0);
+        assert_eq!(sim.count(under, "mark"), 0, "{left} s left: applied");
+        assert_eq!(sim.count(under, "beat"), 0, "{left} s left: its interval");
+        assert_eq!(stats(&sim, under), stats(&sim, plain), "{left} s left");
+    }
 }
 
 /// Everything `character` is, as it would cross to another world.

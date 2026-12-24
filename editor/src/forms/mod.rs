@@ -50,6 +50,7 @@ pub(crate) use self::values::{number_box, text_of};
 use crate::landing::{PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
+use crate::row_form::appears::AppearsShown;
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::thumbs;
@@ -382,6 +383,8 @@ pub struct FormState {
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
     terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
+    /// Where the thing whose page is in front appears, and what was put there from its page.
+    pub(crate) appears: AppearsShown,
 }
 
 /// A step made at an adder, which the game has yet to load with.

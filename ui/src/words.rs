@@ -72,10 +72,18 @@ pub fn article(word: &str) -> &'static str {
 }
 
 pub fn join_and(items: &[String]) -> String {
+    joined(items, "and")
+}
+
+pub fn join_or(items: &[String]) -> String {
+    joined(items, "or")
+}
+
+fn joined(items: &[String], last_by: &str) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+        [head @ .., last] => format!("{} {last_by} {last}", head.join(", ")),
     }
 }
 

@@ -25,6 +25,7 @@ use crate::row_form;
 use crate::shown;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
+use crate::try_this;
 use crate::views::{
     area, body as body_view, character, class, item, npc, prop, script, spreadsheet, vfx,
 };
@@ -210,6 +211,8 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
     let menu = ThingMenu::of(&project.files.index(), file);
     let uses = row_form::usages::count(editor, file);
     let keyed = page_in_front(editor).is_some_and(|page| page.takes_keys());
+    try_this::why_not(editor, ui, file);
+    try_this::button(editor, ui, file);
     let used = controls::button(ui, format!("Used by {}", words::thousands(uses)));
     row_form::usages::used_by(editor, &used, file);
     let more = controls::tool(ui, Mark::More, "What can be done to it", true);

@@ -241,7 +241,7 @@ impl EditorKey {
             Larger => "larger text",
             Smaller => "smaller text",
             PlayFromStart => "play from its own start",
-            PlayHere => "play here",
+            PlayHere => "try this: the page's thing, or an area where the pointer is",
             StopPlay => "stop playing",
             Rename => "rename what is marked",
             New => "make a new one, of the list that is open",

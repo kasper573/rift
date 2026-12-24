@@ -2,7 +2,7 @@
 //! page beside the fields of its type.
 
 mod levels;
-mod tree;
+pub(crate) mod tree;
 
 pub(crate) use tree::out_of_place;
 

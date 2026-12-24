@@ -1,4 +1,5 @@
 pub mod app;
+mod appears;
 pub mod body_names;
 pub mod budget;
 pub mod busy;
@@ -45,6 +46,7 @@ pub mod templates;
 pub mod thing_menu;
 pub mod thumbs;
 pub mod tree;
+pub mod try_this;
 pub mod typed_keys;
 pub mod unused;
 mod usages;

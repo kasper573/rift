@@ -52,6 +52,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             "Select nodes in the scene or on the stage, or arm a kind in the catalogue, to see \
              them here.",
         );
+        row_form::appears::show(editor, ui, &bundle);
         return;
     }
     let Some(area) = read(editor, &bundle) else {

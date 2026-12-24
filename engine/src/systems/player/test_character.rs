@@ -1,9 +1,10 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
+use super::names;
 use super::snapshot::{
     AtInitialSpawn, BagEntry, CharacterSnapshot, CharacterStart, MemoryValue, QuestState,
     SavedLook, SnapshotMemory, SnapshotQuest, SnapshotSkill, SnapshotSlot, SnapshotStatus, learned,
@@ -388,6 +389,14 @@ impl TestCharacterDef {
         }
     }
 
+    /// A new character of `class`, as a player of it begins, called what the class is.
+    pub fn beginning(content: &Content, class: ClassId) -> TestCharacterDef {
+        let rules = &content.built::<GameSettings>().names;
+        let name = names::named_after(rules, &class.get(content).name);
+        let snapshot = CharacterSnapshot::of_class(content, &name, class);
+        TestCharacterDef::of(snapshot, content)
+    }
+
     /// `snapshot`, of the game `content` holds, as a character a designer tries that game as: as far
     /// along, and without what only a save tells of it.
     pub fn of(snapshot: CharacterSnapshot, content: &Content) -> TestCharacterDef {
@@ -454,10 +463,7 @@ impl TestCharacterDef {
 
     /// Leaves out what the game `content` holds refuses of the character, saying what: a problem
     /// with something no character can be without when that is what is wrong.
-    pub(super) fn leave_out_refused(
-        &mut self,
-        content: &Content,
-    ) -> Result<Vec<String>, ContentProblem> {
+    pub fn leave_out_refused(&mut self, content: &Content) -> Result<Vec<String>, ContentProblem> {
         let mut left_out = Vec::new();
         while let Some(refused) = self
             .problems(content, true)
@@ -529,6 +535,7 @@ impl TestCharacterDef {
                 self.known_areas.push(start);
                 !known
             }
+            "statuses" => take(&mut self.statuses, index, 0),
             "start" => self.start.take().is_some(),
             _ => false,
         }
@@ -551,6 +558,7 @@ impl TestCharacterDef {
     pub fn problems(&self, content: &Content, thorough: bool) -> RowCheck {
         let mut check = RowCheck::default();
         self.stats.check_base("/stats", &mut check);
+        check_name(content, self, &mut check);
         check_start(content, self, thorough, &mut check);
         check_bag(content, self, &mut check);
         check_worn(content, self, &mut check);
@@ -559,6 +567,7 @@ impl TestCharacterDef {
         check_bar(content, self, &mut check);
         check_quests(content, self, &mut check);
         check_memories(content, self, &mut check);
+        check_statuses(content, self, &mut check);
         check
     }
 }
@@ -600,6 +609,40 @@ fn check_start(
             start.area.path(content),
             "the known areas to include the start's area",
         );
+    }
+}
+
+fn check_name(content: &Content, character: &TestCharacterDef, check: &mut RowCheck) {
+    let rules = &content.built::<GameSettings>().names;
+    if names::fitted(rules, &character.name).len() < character.name.len() {
+        check.error(
+            "/name",
+            "name too long",
+            format!("a name of {} bytes", character.name.len()),
+            format!("at most {} letters, as for any character", rules.max),
+        );
+    }
+    if !names::typeable(&character.name) {
+        check.error(
+            "/name",
+            "name no command can type",
+            format!("{:?}", names::fitted(rules, &character.name)),
+            "a name with no comma, and no space before or after it",
+        );
+    }
+}
+
+fn check_statuses(content: &Content, character: &TestCharacterDef, check: &mut RowCheck) {
+    let mut held = HashSet::new();
+    for (index, under) in character.statuses.iter().enumerate() {
+        if !held.insert(under.status) {
+            check.error(
+                format!("/statuses/{index}"),
+                "status twice",
+                under.status.path(content),
+                "each status once",
+            );
+        }
     }
 }
 

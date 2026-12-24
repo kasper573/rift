@@ -165,8 +165,9 @@ impl Editor {
         }
         self.form.landing.at(place.clone());
         let thing = content_holding(&place.file).unwrap_or(&place.file);
-        if place.file == scene_file(thing) {
-            problems::select_node(self, thing, &scene_graph::node_pointer(&place.pointer));
+        let node = scene_graph::node_pointer(&place.pointer);
+        if place.file == scene_file(thing) && !node.is_empty() {
+            problems::select_node(self, thing, &node);
             return;
         }
         row_form::unfold_to(self, thing, &place.pointer);

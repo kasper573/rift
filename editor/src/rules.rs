@@ -125,6 +125,12 @@ fn push(edit: &mut ContentEdit, project: &Project, table: &str, row: Value) -> O
     })
 }
 
+/// The row of `Row` that goes by `word`, as the rules hold it now.
+pub(crate) fn read<Row: ContentFile>(project: &Project, word: &str) -> Option<Worded<Row>> {
+    let place = place(project, Row::TABLE, word)?;
+    project.value_at(&place.file, &place.pointer)
+}
+
 /// Where the rules list the row of `table` that goes by `word`: nowhere for a type whose things
 /// are files.
 pub(crate) fn place(project: &Project, table: &str, word: &str) -> Option<PagePlace> {
@@ -339,18 +345,27 @@ pub(crate) fn write<Row: ContentFile>(editor: &mut Editor, word: &str, fields: &
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let Ok(Value::Object(told)) = project.reader().to_json(fields) else {
-        return;
-    };
     let name = name_of(project, Row::TABLE, word);
     let mut edit = ContentEdit::new(format!("Edit {name}"));
-    let written = with_row(&mut edit, project, Row::TABLE, word, |row| {
-        row.retain(|key, _| key == word_key() || key == id_key());
-        row.extend(told);
-    });
-    if written.is_ok() {
+    if state(&mut edit, project, word, fields).is_ok() {
         editor.apply(edit);
     }
+}
+
+/// Writes into `edit` that the row that goes by `word` states `fields`, its word staying as it is.
+pub(crate) fn state<Row: ContentFile>(
+    edit: &mut ContentEdit,
+    project: &Project,
+    word: &str,
+    fields: &Row,
+) -> Result<(), String> {
+    let Value::Object(told) = project.reader().to_json(fields)? else {
+        return Err("the rules don't read".to_owned());
+    };
+    with_row(edit, project, Row::TABLE, word, |row| {
+        row.retain(|key, _| key == word_key() || key == id_key());
+        row.extend(told);
+    })
 }
 
 /// Takes the row at `path` out of its table.

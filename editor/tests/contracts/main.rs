@@ -1,4 +1,5 @@
 mod acts;
+mod appears;
 mod area_actions;
 mod area_panel;
 mod area_words;
@@ -55,5 +56,6 @@ mod tabs;
 mod terrain_tools;
 mod thing_page;
 mod thumbnails;
+mod try_this;
 mod unused;
 mod watch;

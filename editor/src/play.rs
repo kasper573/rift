@@ -19,7 +19,6 @@ use engine::systems::launch::{
     SERVER_ENV_PREFIX, ServerConfig, ServerReady, TEST_CHARACTER_ROUTE, TestCharacterRequest,
     fake_token,
 };
-use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::standing::{CarriedCharacter, GameNames, StandingCharacter};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorPlay;
@@ -31,7 +30,7 @@ use ui::glyph::Mark;
 use ui::{face, menu, sheet, words};
 
 use crate::app::{Editor, content_version};
-use crate::findings;
+use crate::findings::{self, Finding};
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -40,7 +39,8 @@ use crate::names::title_of_file;
 use crate::output_log::OutputLine;
 use crate::project::history::{EditHistory, StepVersion};
 use crate::project::{EditRefusal, PlayableCheck, ProjectFiles, problem_place};
-use crate::tabs::shown_path;
+use crate::tabs::{page_in_front, shown_path};
+use crate::try_this::{self, CantTry, KnownTry, Trying};
 
 const SERVER: &str = "game-server";
 const CLIENT: &str = "game-client";
@@ -52,18 +52,39 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 #[derive(Default)]
 pub struct PlayTest {
     pub running: Option<RunningPlayTest>,
-    /// Where the last play was asked to start, by the names of the game it was asked of.
-    last_start: Option<PlayStart>,
+    /// What the last play was asked for, by the names of the game it was asked of.
+    last_from: PlayFrom,
     /// The folder of the game's server and client: that of the editor where none is given.
     pub programs: Option<PathBuf>,
     /// Whether the last play ended with its server gone, and who was played with it.
     lost: bool,
+    /// Whether the thing whose page is in front can be tried.
+    pub(crate) known_try: Option<KnownTry>,
+}
+
+/// What a play begins from.
+#[derive(Clone, Default)]
+enum PlayFrom {
+    /// The start of who is played.
+    #[default]
+    Start,
+    Place(PlayStart),
+    /// The nearest ground to stand on.
+    Near(PlayStart),
+    /// Ready to try the thing at the path.
+    Thing(String),
 }
 
 /// A place a play starts at, written by the paths of the game it was picked in, which any later
 /// load of the game reads.
 #[derive(Clone)]
 struct PlayStart(String);
+
+impl PlayFrom {
+    fn picked(editor: &Editor, place: Option<Place>) -> PlayFrom {
+        PlayStart::picked(editor, place).map_or(PlayFrom::Start, PlayFrom::Place)
+    }
+}
 
 impl PlayStart {
     fn picked(editor: &Editor, place: Option<Place>) -> Option<PlayStart> {
@@ -367,21 +388,36 @@ fn join(editor: &mut Editor, ports: ServerReady) -> Result<(), String> {
 /// Plays the game as its files are, from `start`, where that is given, in place of the start of
 /// who is played. A play under way starts again, who is played standing where they stood.
 pub fn start(editor: &mut Editor, start: Option<Place>) {
-    let start = PlayStart::picked(editor, start);
+    let start = PlayFrom::picked(editor, start);
     begin(editor, start, PlayedBy::Same);
 }
 
 /// Plays as the test character at `path`, or as a new character of the first class.
 pub(crate) fn play_as(editor: &mut Editor, path: Option<String>, place: Option<Place>) {
+    if let Some(path) = &path {
+        let used = &mut editor.form.last_used;
+        used.used(TestCharacterDef::TABLE, path);
+    }
     editor.remember(|game| game.play_as = path);
-    let start = PlayStart::picked(editor, place);
+    let start = PlayFrom::picked(editor, place);
     begin(editor, start, PlayedBy::Picked);
 }
 
-/// Plays again from where the last play was started.
+/// Plays as whoever is picked, made ready to try the thing at `path`: nothing of it is written.
+pub(crate) fn try_out(editor: &mut Editor, path: &str) {
+    begin(editor, PlayFrom::Thing(path.to_owned()), PlayedBy::Picked);
+}
+
+/// Plays as whoever is picked from the ground nearest `place`.
+pub(crate) fn try_near(editor: &mut Editor, place: Place) {
+    let near = PlayStart::picked(editor, Some(place)).map_or(PlayFrom::Start, PlayFrom::Near);
+    begin(editor, near, PlayedBy::Picked);
+}
+
+/// Plays again as the last play was asked for.
 pub(crate) fn again(editor: &mut Editor) {
-    let start = editor.play.last_start.clone();
-    begin(editor, start, PlayedBy::Same);
+    let from = editor.play.last_from.clone();
+    begin(editor, from, PlayedBy::Same);
 }
 
 pub fn stop(editor: &mut Editor) {
@@ -401,30 +437,35 @@ enum PlayedBy {
     Picked,
 }
 
-fn begin(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
+fn begin(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
     if is_stopped(editor) {
         return;
     }
     editor.when_written("Getting the game ready", move |editor| {
-        ready(editor, start, by)
+        ready(editor, from, by)
     });
 }
 
-/// Whether something stops the game, telling what: nothing plays any of it then.
+/// Whether something stops the game, telling what and opening it: nothing plays any of it then.
 pub(crate) fn is_stopped(editor: &mut Editor) -> bool {
-    let stopping = stopping(editor);
-    let stopped = stopping.is_some();
-    if let Some(stopping) = stopping {
-        editor.tell_with(stopping, true, vec![MessageAction::ShowProblems]);
+    let stopping = findings::stopping(editor);
+    let Some(first) = stopping.first() else {
+        return false;
+    };
+    let in_front = page_in_front(editor).and_then(|page| page.file());
+    if in_front.as_deref() != Some(first.thing.as_str()) {
+        findings::go_to(editor, first);
     }
-    stopped
+    let said = stopped_by(first, stopping.len());
+    editor.tell_with(said, true, vec![MessageAction::ShowProblems]);
+    true
 }
 
-/// Why the game can't start: the first thing that stops it with what it needs, and how many more do.
-fn stopping(editor: &mut Editor) -> Option<String> {
-    let stopping = findings::stopping(editor);
-    let first = stopping.first()?.sentence();
-    Some(match stopping.len() - 1 {
+/// Why the game can't start: the `first` thing that stops it with what it needs, and how many of
+/// the `count` that do are more.
+fn stopped_by(first: &Finding, count: usize) -> String {
+    let first = first.sentence();
+    match count - 1 {
         0 => format!("The game doesn't start: {first}"),
         more => format!(
             "The game doesn't start: {first}, and {} the game too",
@@ -433,12 +474,12 @@ fn stopping(editor: &mut Editor) -> Option<String> {
                 more => format!("{more} more things stop"),
             }
         ),
-    })
+    }
 }
 
-/// Starts playing from `start` once the game is found whole enough to be played, the editor
+/// Starts playing from what `from` says once the game is found whole enough to be played, the editor
 /// waiting for that.
-fn ready(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
+fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
     let Some(project) = &editor.project else {
         return;
     };
@@ -453,7 +494,7 @@ fn ready(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
         history: project.history.clone(),
         folder: editor.play.programs.clone().unwrap_or_else(next_to_editor),
         character: current_character(editor),
-        start: start.clone(),
+        from: from.clone(),
         standing: editor
             .play
             .running
@@ -462,7 +503,7 @@ fn ready(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
             .and_then(|running| Some((running.ports?.http, running.on.names.clone()))),
         lost: editor.play.lost,
     };
-    editor.play.last_start = start;
+    editor.play.last_from = from;
     editor.run_busy(
         "Checking the game can be played",
         move |_| asked.ready(),
@@ -491,7 +532,7 @@ struct PlayAsked {
     history: EditHistory,
     folder: PathBuf,
     character: Option<String>,
-    start: Option<PlayStart>,
+    from: PlayFrom,
     /// Where the play under way answers how its character stands, and what its game calls things.
     standing: Option<(u16, Arc<GameNames>)>,
     lost: bool,
@@ -510,12 +551,26 @@ impl PlayAsked {
             return Err(NotReady::Otherwise(problem));
         }
         let content = self.check.run().map_err(NotReady::Game)?;
-        let start = self
-            .start
-            .map(|start| start.in_game(&content))
-            .transpose()
-            .map_err(NotReady::Otherwise)?;
         let fresh = picked(&content, self.character.as_deref()).map_err(NotReady::Otherwise)?;
+        let (fresh, start) = match self.from {
+            PlayFrom::Start => (fresh, None),
+            PlayFrom::Place(place) => {
+                let start = place.in_game(&content).map_err(NotReady::Otherwise)?;
+                (fresh, Some(start))
+            }
+            PlayFrom::Near(place) => {
+                let place = place.in_game(&content).map_err(NotReady::Otherwise)?;
+                let near = try_this::stand_near(&content, place)
+                    .ok_or_else(|| NotReady::Otherwise("there is no ground to stand on".into()))?;
+                (fresh, Some(near))
+            }
+            PlayFrom::Thing(path) => {
+                let tried = try_this::tried(&content, &path, fresh);
+                let Trying { character, start } =
+                    tried.map_err(|CantTry(said)| NotReady::Otherwise(said.to_owned()))?;
+                (character, start)
+            }
+        };
         let mut begins = PlayBegins {
             carried: None,
             fresh: written(&content, fresh, start).map_err(NotReady::Otherwise)?,
@@ -552,7 +607,7 @@ impl PlayAsked {
 }
 
 /// The test character at `path` in the game, or a new character of its first class.
-fn picked(content: &Content, path: Option<&str>) -> Result<TestCharacterDef, String> {
+pub(crate) fn picked(content: &Content, path: Option<&str>) -> Result<TestCharacterDef, String> {
     if let Some(path) = path {
         return content
             .by_path::<TestCharacterDef>(path)
@@ -563,8 +618,7 @@ fn picked(content: &Content, path: Option<&str>) -> Result<TestCharacterDef, Str
         .ids::<ClassDef>()
         .next()
         .ok_or("the game has no class to play as")?;
-    let snapshot = CharacterSnapshot::of_class(content, &class.get(content).name, class);
-    Ok(TestCharacterDef::of(snapshot, content))
+    Ok(TestCharacterDef::beginning(content, class))
 }
 
 fn written(
@@ -699,15 +753,17 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
         {
             start(editor, None);
         }
+        let who = controls::tool(ui, Mark::CaretDown, WHO, !stopping);
         if controls::marked_danger(ui, Mark::Stop, "Stop")
             .on_hover_text(format!("Stop playing ({})", EditorKey::StopPlay.name()))
             .clicked()
         {
             stop(editor);
         }
+        play_as_menu(editor, &who);
         return;
     }
-    let (play, arrow) = ui
+    let (play, who) = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let play = controls::marked_primary(ui, Mark::Play, "Play").on_hover_text(format!(
@@ -715,56 +771,110 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
                 played_name(editor),
                 EditorKey::PlayFromStart.name()
             ));
-            let arrow = controls::tool(ui, Mark::CaretDown, "Who to play as", true);
-            (play, arrow)
+            let who = controls::tool(ui, Mark::CaretDown, WHO, true);
+            (play, who)
         })
         .inner;
     if play.clicked() {
         start(editor, None);
     }
-    let mut picked = None;
-    let mut edit = false;
-    egui::Popup::menu(&arrow).width(280.0).show(|ui| {
-        let current = current_character(editor);
-        let characters = test_characters(editor);
-        sheet::section(ui, "Play as");
-        let first = egui::Button::selectable(current.is_none(), first_class(editor))
-            .right_text(face::small_faint("level 1"));
-        if ui
-            .add(first)
-            .on_hover_text("A new character, where the game starts them")
-            .clicked()
-        {
-            picked = Some(None);
-        }
-        for character in characters {
-            let row = egui::Button::selectable(
-                current.as_ref() == Some(&character.key),
-                title_of_file(&character.key),
-            )
-            .right_text(face::small_faint(format!("level {}", character.level)));
-            let starts = format!("Starts in {}", shown_path(&character.area));
-            if ui.add(row).on_hover_text(starts).clicked() {
-                picked = Some(Some(character.key));
+    play_as_menu(editor, &who);
+}
+
+const WHO: &str = "Who to play as";
+const MENU: f32 = 280.0;
+const MENU_TALLEST: f32 = 420.0;
+
+/// What was picked of who to play as.
+enum PlayAs {
+    FirstClass,
+    Character(String),
+    New,
+}
+
+/// The list *Play*'s arrow `opener` opens: the first class at the game's start, the test
+/// characters played as last, all of them once asked for, and what makes one more.
+fn play_as_menu(editor: &mut Editor, opener: &egui::Response) {
+    let all = opener.id.with("all characters");
+    let shown = egui::Popup::menu(opener)
+        .width(MENU)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let picked = who_to_play_as(editor, ui, all);
+            if picked.is_some() {
+                ui.close();
             }
-        }
-        ui.separator();
-        let label = if current.is_some() {
-            "Edit the character…"
+            picked
+        });
+    let Some(shown) = shown else {
+        opener.ctx.data_mut(|data| data.remove::<bool>(all));
+        return;
+    };
+    match shown.inner {
+        Some(PlayAs::FirstClass) => play_as(editor, None, None),
+        Some(PlayAs::Character(path)) => play_as(editor, Some(path), None),
+        Some(PlayAs::New) => lists::new_file(editor, TestCharacterDef::TABLE),
+        None => {}
+    }
+}
+
+fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs> {
+    let current = current_character(editor);
+    let characters = test_characters(editor);
+    let mut picked = None;
+    sheet::section(ui, "Play as");
+    let first = egui::Button::selectable(current.is_none(), first_class(editor))
+        .right_text(face::small_faint("level 1"));
+    let first = ui.add(first);
+    if first
+        .on_hover_text("A new character, where the game starts them")
+        .clicked()
+    {
+        picked = Some(PlayAs::FirstClass);
+    }
+    let shows_all = ui.data(|data| data.get_temp(all)).unwrap_or(false);
+    let used = editor.form.last_used.of(TestCharacterDef::TABLE);
+    let last: Vec<&TestCharacter> = if shows_all {
+        characters.iter().collect()
+    } else {
+        let found = used.iter();
+        found
+            .filter_map(|path| characters.iter().find(|known| known.key == *path))
+            .collect()
+    };
+    if !last.is_empty() {
+        let title = if shows_all {
+            "All of them"
         } else {
-            "New test character"
+            "Used last"
         };
-        edit = menu::entry(ui, label).clicked();
-        if edit {
-            ui.close();
+        sheet::section(ui, title);
+        let rows = egui::ScrollArea::vertical().max_height(MENU_TALLEST);
+        rows.show(ui, |ui| {
+            for character in last {
+                let row = egui::Button::selectable(
+                    current.as_ref() == Some(&character.key),
+                    title_of_file(&character.key),
+                )
+                .right_text(face::small_faint(format!("level {}", character.level)));
+                let starts = format!("Starts in {}", shown_path(&character.area));
+                if ui.add(row).on_hover_text(starts).clicked() {
+                    picked = Some(PlayAs::Character(character.key.clone()));
+                }
+            }
+        });
+    }
+    ui.separator();
+    if !shows_all && !characters.is_empty() {
+        let label = format!("All {}…", characters.len());
+        if menu::entry(ui, label).clicked() {
+            ui.data_mut(|data| data.insert_temp(all, true));
         }
-    });
-    if let Some(character) = picked {
-        play_as(editor, character, None);
     }
-    if edit {
-        edit_test_characters(editor);
+    if menu::entry(ui, "+ New test character").clicked() {
+        picked = Some(PlayAs::New);
     }
+    picked
 }
 
 /// How many edits the game being played lacks: those that brought its files from how it started on
@@ -904,14 +1014,6 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
         .collect();
     characters.sort_by(|a, b| a.key.cmp(&b.key));
     characters
-}
-
-/// Opens the picked test character, or makes one in the game folder when there is none.
-pub(crate) fn edit_test_characters(editor: &mut Editor) {
-    match current_character(editor) {
-        Some(key) => editor.open_row(TestCharacterDef::TABLE, &key),
-        None => lists::new_file(editor, TestCharacterDef::TABLE),
-    }
 }
 
 /// The test character picked to play as: none where that is a new character of the first class.

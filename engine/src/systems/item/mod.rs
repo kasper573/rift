@@ -1402,6 +1402,16 @@ impl ItemDef {
         }
     }
 
+    /// The skills it says it teaches: none where it teaches its category's.
+    pub fn own_skills(&self) -> Option<&[SkillId]> {
+        self.skills.as_deref()
+    }
+
+    /// Has it teach `skills` in place of its category's, or its category's again.
+    pub fn teach(&mut self, skills: Option<Vec<SkillId>>) {
+        self.skills = skills;
+    }
+
     /// How the item is worn, when it is equipment.
     pub fn wear<'a>(&'a self, content: &'a Content) -> Option<Wear<'a>> {
         self.wear_as(self.of_category(content)?)

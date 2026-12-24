@@ -1,4 +1,3 @@
-use engine::core::audio::playback::SfxDef;
 use engine::core::content::{Content, ContentFile, MODULES};
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
@@ -35,7 +34,6 @@ use ui::theme;
 
 use super::built;
 use super::grounds::{self, PreviewLight};
-use super::quests::quest_parties_sections;
 use super::reads;
 use super::styles;
 use crate::app::Editor;
@@ -108,7 +106,6 @@ pub(crate) fn is_shown(table: &str) -> bool {
             | WayDef::TABLE
             | BuildingDef::TABLE
             | TerrainDef::TABLE
-            | SfxDef::TABLE
     )
 }
 
@@ -122,10 +119,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, &loaded),
         SkillDef::TABLE => return show_skill(editor, ui, &loaded),
-        SfxDef::TABLE => {
-            super::usages::places(editor, ui, key);
-            return;
-        }
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, &loaded),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, &loaded),
         MaterialDef::TABLE
@@ -142,9 +135,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         playing: state.playing,
     };
     draw_preview(editor, ui, table, (key, &loaded), &pose);
-    if table == QuestDef::TABLE {
-        quest_parties_sections(editor, ui, key);
-    }
     if table == TestCharacterDef::TABLE {
         character::preview_extras(editor, ui, key);
     }

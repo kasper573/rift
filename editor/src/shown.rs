@@ -115,6 +115,45 @@ pub struct ShownThing {
     pub lists: Vec<ShownList>,
     /// For the page of what every thing of a kind starts from, how many there are.
     pub starts: Option<usize>,
+    pub appears: Vec<ShownAppears>,
+    pub tries: Option<ShownTry>,
+}
+
+/// A heading of where a thing appears, with what stands under it and the buttons that add to it.
+#[derive(Clone)]
+pub struct ShownAppears {
+    pub title: String,
+    /// What it says while nothing stands under it.
+    pub none: Option<String>,
+    pub rows: Vec<ShownAppearance>,
+    pub adds: Vec<(&'static str, Rect)>,
+}
+
+#[derive(Clone)]
+pub struct ShownAppearance {
+    pub path: String,
+    pub name: String,
+    pub note: String,
+    /// Where its name is pressed, which opens its page.
+    pub rect: Rect,
+    /// For a row just added, the boxes it is open for change with.
+    pub open: Option<ShownOpenAppearance>,
+}
+
+#[derive(Clone)]
+pub struct ShownOpenAppearance {
+    pub pick: Rect,
+    pub count: Option<(u32, Rect)>,
+    pub chance: Option<(f32, Rect)>,
+    pub remove: Rect,
+}
+
+/// The button that tries a thing in the game.
+#[derive(Clone)]
+pub struct ShownTry {
+    pub rect: Rect,
+    /// Why it can't be tried, when it can't.
+    pub refused: Option<String>,
 }
 
 #[derive(Clone)]

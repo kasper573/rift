@@ -108,7 +108,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
             pick(ui, id, Some(then));
         }
         Some(TreeAct::Remove(node)) => {
-            remove(&mut tree, node);
+            remove_node(&mut tree, node);
             write(&tree, place);
             pick(ui, id, None);
         }
@@ -122,7 +122,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
             cx.state.status = vec!["the tree teaches it already".to_owned()];
             pick(ui, id, Some(there));
         } else {
-            tree.0.push(fresh(&tree, skill, &path));
+            add_node(&mut tree, skill, &path);
             write(&tree, place);
             cx.state.adding_at(place, place);
             pick(ui, id, Some(tree.0.len() - 1));
@@ -164,8 +164,8 @@ fn skill_name(cx: &FormCx, reader: &FolderReader, skill: SkillId) -> String {
     name_of_thing(cx.project, path)
 }
 
-/// A node of `skill`, whose file is at `path`, in the first free cell.
-fn fresh(tree: &SkillTree, skill: SkillId, path: &str) -> SkillNode {
+/// Adds a node of `skill`, whose file is at `path`, in the first free cell.
+pub(crate) fn add_node(tree: &mut SkillTree, skill: SkillId, path: &str) {
     let taken = tree.0.iter().map(|node| node.key.0.clone()).collect();
     let cells =
         (0..).map(|index: u32| TreeCell([(index % ACROSS) as f32, (index / ACROSS) as f32]));
@@ -173,7 +173,7 @@ fn fresh(tree: &SkillTree, skill: SkillId, path: &str) -> SkillNode {
         let mut nodes = tree.0.iter();
         !nodes.any(|node| node.at.point().overlaps(cell.point()))
     });
-    SkillNode {
+    let node = SkillNode {
         key: NodeKey::from(rows::free_name(
             &skill
                 .made_as()
@@ -185,7 +185,8 @@ fn fresh(tree: &SkillTree, skill: SkillId, path: &str) -> SkillNode {
         after: Vec::new(),
         level: None,
         requires: None,
-    }
+    };
+    tree.0.push(node);
 }
 
 /// Why the skill at `skill` can't stand at `path` of the class at `class`: a tree teaches a skill
@@ -261,7 +262,7 @@ fn comes_after(tree: &mut SkillTree, first: usize, then: usize) -> Result<(), &'
 }
 
 /// Takes `node` out of `tree`, and the need of every other node for it.
-fn remove(tree: &mut SkillTree, node: usize) {
+pub(crate) fn remove_node(tree: &mut SkillTree, node: usize) {
     let gone = tree.0.remove(node);
     for other in &mut tree.0 {
         other.after.retain(|first| first.skill != gone.skill);

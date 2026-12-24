@@ -68,7 +68,7 @@ pub struct LastUsed(BTreeMap<String, Vec<String>>);
 impl LastUsed {
     const KEPT: usize = 5;
 
-    fn of(&self, kind: &str) -> &[String] {
+    pub(crate) fn of(&self, kind: &str) -> &[String] {
         self.0.get(kind).map_or(&[], Vec::as_slice)
     }
 
@@ -244,22 +244,34 @@ pub(crate) fn asked_at(
     path: &str,
     ask: bool,
 ) -> Option<String> {
-    let id = ui.id().with(path).with("picker");
     let source = RowSource::table(table, path).asking();
-    let held = PickedKey::new(table, "");
+    asked_of(ui, cx, opener, &source, path, ask).map(|picked| picked.key)
+}
+
+/// Asks the same of what `source` offers.
+pub(crate) fn asked_of(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    opener: &egui::Response,
+    source: &dyn PickSource,
+    path: &str,
+    ask: bool,
+) -> Option<PickedKey> {
+    let id = ui.id().with(path).with("picker");
+    let held = PickedKey::new(source.kind(), "");
     let shown = egui::Popup::from_response(opener)
         .id(id)
         .open_memory(None)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(WIDTH)
-        .show(|ui| choose(ui, cx, &source, &held, path, id));
+        .show(|ui| choose(ui, cx, source, &held, path, id));
     // Opened after it was drawn, the list first shows in the next frame: the press or the key
     // that asked is neither a press outside it nor its answer.
     if ask {
         egui::Popup::open_id(ui.ctx(), id);
     }
     match shown?.inner? {
-        Chosen::Pick(picked) => Some(picked.key),
+        Chosen::Pick(picked) => Some(picked),
         Chosen::New(_) => None,
     }
 }
