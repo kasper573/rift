@@ -55,15 +55,12 @@ pub(super) fn show(
                             .selectable(false)
                             .sense(egui::Sense::click());
                         let pressed = ui.add(words);
-                        egui::Popup::menu(&pressed)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .width(WIDTH)
-                            .show(|ui| {
-                                if let Some(changed) = form.show(ui, Some(filter)) {
-                                    *filter = changed;
-                                    ui.close();
-                                }
-                            });
+                        menu::card(&pressed, WIDTH).as_menu().show(|ui| {
+                            if let Some(changed) = form.show(ui, Some(filter)) {
+                                *filter = changed;
+                                ui.close();
+                            }
+                        });
                         let cross = controls::remove(ui, &format!("Take off {said}"));
                         if cross.clicked() {
                             removed = Some(index);
@@ -75,15 +72,12 @@ pub(super) fn show(
             told.push((said, chip.inner.0, chip.inner.1));
         }
         let add = controls::marked(ui, Mark::Plus, "Filter");
-        egui::Popup::menu(&add)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(WIDTH)
-            .show(|ui| {
-                if let Some(made) = form.show(ui, None) {
-                    view.filters.push(made);
-                    ui.close();
-                }
-            });
+        menu::card(&add, WIDTH).as_menu().show(|ui| {
+            if let Some(made) = form.show(ui, None) {
+                view.filters.push(made);
+                ui.close();
+            }
+        });
         shown::table(ui.ctx(), |shown| {
             shown.filters = told;
             shown.add_filter = Some(add.rect);

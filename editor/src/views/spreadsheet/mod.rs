@@ -1099,7 +1099,7 @@ fn opened(
                     .inner
             })
         });
-    let listed = egui::Popup::is_any_open(ui.ctx());
+    let listed = ui::menu::any_open(ui.ctx());
     if let Some(open) = &mut editor.views.spreadsheet.view_or_default(table).opened {
         open.is_list |= fresh && listed;
     }
@@ -1113,7 +1113,7 @@ fn opened(
             .ctx()
             .pointer_interact_pos()
             .is_some_and(|at| !area.response.rect.contains(at))
-        && !egui::Popup::is_any_open(ui.ctx());
+        && !ui::menu::any_open(ui.ctx());
     match edit {
         CellEdit::Committed(value) => {
             let of_marked = range.filter(|range| {
@@ -1163,7 +1163,7 @@ fn edit_opened(
     if column.id == USED_BY {
         return names::used_by(editor, ui, row);
     }
-    let popup_open = egui::Popup::is_any_open(ui.ctx());
+    let popup_open = ui::menu::any_open(ui.ctx());
     // Taken, or the table under it would answer the same key and let go of the cell.
     if !popup_open && ui.input_mut(|input| EditorKey::Cancel.consume(input)) {
         return CellEdit::Cancelled;
@@ -1269,7 +1269,7 @@ fn pick_word(ui: &mut Ui, words: &[(String, String)], held: Option<&str>) -> Cel
 
 /// Whether the keys pressed now are the table's to answer.
 fn keyboard_free(ui: &Ui, grid: egui::Id) -> bool {
-    ui.memory(|memory| memory.has_focus(grid)) && !egui::Popup::is_any_open(ui.ctx())
+    ui.memory(|memory| memory.has_focus(grid)) && !ui::menu::any_open(ui.ctx())
 }
 
 /// Keeps the keyboard on the table while something in it is marked and nothing is typed, so the

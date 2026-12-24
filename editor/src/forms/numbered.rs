@@ -209,6 +209,7 @@ impl NumberedTable<'_> {
                 let from = match &row.stands {
                     Standing::Inherited { from, .. } => Some(from.as_str()),
                     Standing::Changed { back } => Some(back.as_str()),
+                    Standing::Needed => Some("the game waits for it"),
                     _ => None,
                 };
                 let words = row.beside.as_deref().or(from).or(row.about.as_deref());
@@ -350,7 +351,7 @@ impl NumberedTable<'_> {
                 typed = true;
             }
             if ui.clip_rect().intersects(place) {
-                let stands = if inherited {
+                let stands = if inherited || row.stands == Standing::Needed {
                     row.stands.clone()
                 } else if repeats {
                     Standing::Inherited {
@@ -373,6 +374,11 @@ impl NumberedTable<'_> {
                 report(ui, cx, (&row.label, &stands, &at), said, &shown);
             }
         }
+        let boxes = Vec2::new(
+            (CELL + BETWEEN) * self.steps as f32 - BETWEEN,
+            controls::CONTROL_HEIGHT,
+        );
+        cx.drawn(ui, &row.at, Rect::from_min_size(top, boxes));
         typed
     }
 }

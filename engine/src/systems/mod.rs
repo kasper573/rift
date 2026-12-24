@@ -898,6 +898,24 @@ pub fn load_making(
     )
 }
 
+/// Loads a game for whoever is making it as far as it reads, where [`load_making`] refuses it:
+/// without each thing something is wrong with, and without whatever names one.
+pub fn load_around(
+    folder: std::sync::Arc<dyn ContentFolder>,
+    outcome: &str,
+    purpose: LoadPurpose,
+    spare: SpareDefault,
+) -> Result<Content, LoadReport> {
+    crate::core::content::load_around(
+        registry(),
+        folder,
+        crate::core::content::version::build(),
+        outcome,
+        purpose,
+        spare,
+    )
+}
+
 /// Puts `content`, loaded from `synced`, into a client's world, and has the assets the sync changed
 /// read again.
 pub fn install_content(world: &mut World, synced: SyncedContent, content: Content) {
@@ -1017,7 +1035,7 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, quest::check_all)
         .hook(LoadStep::Settings, command::check_all)
         .hook(LoadStep::Across, area::script::check_places)
-        .hook(LoadStep::Across, area::object::check_watched)
+        .hook(LoadStep::Whole, area::object::check_watched)
         .hook(LoadStep::Across, area::meant::check_said)
         .hook(LoadStep::Across, area::sky::check_times)
         .hook(LoadStep::Across, spawner::check_heard)

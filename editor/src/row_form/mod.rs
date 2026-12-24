@@ -37,7 +37,7 @@ use engine::{field, field_names};
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Rect, Ui};
-use ui::glyph::Mark;
+use ui::glyph::{self, Mark};
 use ui::legend::{self, LegendEntry};
 use ui::{face, panel, theme, words};
 
@@ -129,11 +129,36 @@ fn show_row_after(
     first: impl FnOnce(&mut Editor, &mut Ui),
 ) {
     if editor.fields_json(key).is_none() {
-        ui.label(theme::muted(format!("{} is gone", fields_file(key))));
+        unread(editor, ui, key);
         return;
     }
     head::show(editor, ui, table, key);
     show_fields_after(editor, ui, table, key, first);
+}
+
+/// What the page of the thing at `key` says while its file gives no fields: what keeps the file
+/// from being read, with what would mend it, or that the file is gone.
+fn unread(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let file = fields_file(key);
+    let project = editor.project.as_ref();
+    if !project.is_some_and(|project| project.files.contains(&file)) {
+        ui.label(theme::muted(format!("{file} is gone")));
+        return;
+    }
+    let Some(found) = findings::of_thing(editor, key) else {
+        ui.label(theme::muted(format!("{file} can't be read")));
+        return;
+    };
+    let said = format!("{}.", found.sentence());
+    ui.horizontal_wrapped(|ui| {
+        glyph::show(ui, Mark::Warning, 16.0, theme::DANGER);
+        ui.label(face::body(&said));
+    });
+    if let Some(mend) = &found.mend
+        && controls::button(ui, mend.label()).clicked()
+    {
+        findings::mend(editor, mend);
+    }
 }
 
 /// The fields of the thing at `key`, under a head drawn already.
@@ -157,6 +182,10 @@ fn show_fields_after(
         row_form(editor, ui, table, key);
         let heading = appears::show(editor, ui, key);
         editor.form.headings.extend(heading);
+        let form = &mut editor.form;
+        for heading in &form.headings {
+            form.landing.headed(ui, key, &heading.title, heading.rect);
+        }
     });
 }
 

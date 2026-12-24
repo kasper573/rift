@@ -99,7 +99,8 @@ pub fn valley() -> Game {
                 "hello": said("Bring me pelts.", "offer"),
                 "offer": { "type": "offer_quest", "quest": path("quest", "hunt"), "accepted": "hand" },
                 "hand": { "type": "turn_in", "quest": path("quest", "hunt"), "done": "shop" },
-                "shop": { "type": "open_shop", "shop": path("shop", "furs"), "closed": "craft" },
+                "shop": { "type": "open_shop", "shop": path("shop", "furs"), "closed": "stall" },
+                "stall": { "type": "open_shop", "shop": path("shop", "stall"), "closed": "craft" },
                 "craft": {
                     "type": "open_crafting", "title": "Furs",
                     "from": [{ "type": "book", "book": path("recipe_book", "furs") }],

@@ -107,6 +107,100 @@ pub fn at<R>(
         .map(|shown| shown.inner)
 }
 
+/// A card under the button `opener`, `width` wide, for work that takes more than one pick: a
+/// press on the button opens and closes it.
+pub fn card(opener: &Response, width: f32) -> Card<'_> {
+    Card {
+        opener,
+        width,
+        as_menu: false,
+    }
+}
+
+pub struct Card<'r> {
+    opener: &'r Response,
+    width: f32,
+    as_menu: bool,
+}
+
+impl Card<'_> {
+    /// Lays the card out as a menu is: its entries as wide as the card, close under the button.
+    pub fn as_menu(mut self) -> Self {
+        self.as_menu = true;
+        self
+    }
+
+    /// Draws the card while it is open. A list opened from inside it belongs to it: the card
+    /// stays while one is open and when a row of it is picked. It goes with a press outside it,
+    /// with Escape once no list of it is open, and when what it holds closes it.
+    pub fn show<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let Card {
+            opener,
+            width,
+            as_menu,
+        } = self;
+        let gui = &opener.ctx;
+        let id = egui::Popup::default_response_id(opener);
+        let pass = gui.cumulative_pass_nr();
+        let slot = Id::new(OPEN_CARD);
+        let held = gui.data(|data| data.get_temp::<OpenCard>(slot));
+        let was_open = held.is_some_and(|card| card.id == id && card.shown + 1 >= pass);
+        if was_open == opener.clicked() {
+            if was_open {
+                gui.data_mut(|data| data.remove::<OpenCard>(slot));
+            }
+            return None;
+        }
+        // Egui keeps one popup open, and whatever else would open takes a press outside the
+        // card, which closes it: a popup open over the card is a list of the card's.
+        let listed = egui::Popup::is_any_open(gui);
+        gui.data_mut(|data| data.insert_temp(slot, OpenCard { id, shown: pass }));
+        let mut popup = egui::Popup::from_response(opener)
+            .id(id)
+            .open(true)
+            .close_behavior(PopupCloseBehavior::IgnoreClicks)
+            .width(width);
+        if as_menu {
+            popup = popup
+                .kind(PopupKind::Menu)
+                .layout(Layout::top_down_justified(Align::Min))
+                .style(menu_style)
+                .gap(0.0);
+        }
+        let shown = popup.show(add)?;
+        let escape = gui.input(|input| input.key_pressed(Key::Escape));
+        let outside = was_open && !listed && shown.response.clicked_elsewhere();
+        let asked = !escape && shown.response.should_close();
+        if outside || asked || (escape && !listed) {
+            gui.data_mut(|data| data.remove::<OpenCard>(slot));
+        }
+        Some(shown.inner)
+    }
+}
+
+/// The card that is open, and the pass it was last drawn in: one that is no longer drawn is not
+/// open when its place comes back.
+#[derive(Clone, Copy)]
+struct OpenCard {
+    id: Id,
+    shown: u64,
+}
+
+const OPEN_CARD: &str = "the open card";
+
+/// Whether a menu, a list to choose from or a card is open.
+pub fn any_open(gui: &Context) -> bool {
+    let pass = gui.cumulative_pass_nr();
+    let card = gui.data(|data| data.get_temp::<OpenCard>(Id::new(OPEN_CARD)));
+    egui::Popup::is_any_open(gui) || card.is_some_and(|card| card.shown + 1 >= pass)
+}
+
+/// Closes every menu, list to choose from and card.
+pub fn close_all(gui: &Context) {
+    egui::Popup::close_all(gui);
+    gui.data_mut(|data| data.remove::<OpenCard>(Id::new(OPEN_CARD)));
+}
+
 /// An open menu's "Move up" and "Move down" entries for the entry at `index` of `count`: the two
 /// indices to swap, once one is picked.
 pub fn move_entries(ui: &mut Ui, index: usize, count: usize) -> Option<(usize, usize)> {

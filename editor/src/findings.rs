@@ -10,11 +10,12 @@ use engine::core::content::{
     AssetKind, ContentProblem, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, RULES_FILE,
     SETTINGS, SETTINGS_FILE, SchemaMark, Weight, fields_file, name_of, table_of,
 };
-use engine::systems::registry;
+use engine::systems::{crafting, quest, registry, shop};
 use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
+use crate::appears;
 use crate::forms::put_at;
 use crate::landing::PagePlace;
 use crate::lists::one_of_kind;
@@ -22,11 +23,11 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, RowSelection, UNFINISHED};
+use crate::project::{ContentEdit, Project, RowSelection};
+use crate::row_form;
 use crate::rows::shown_name;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
-use crate::tabs::EditorPage;
 use crate::templates;
 use crate::views::area::problems::{self, Problem};
 
@@ -40,6 +41,11 @@ pub struct Finding {
     pub fields: Vec<String>,
     /// What is wrong, to follow the name: *needs a category and a look*.
     pub said: String,
+    /// What is wrong as a sentence that names the thing itself, where `said` doesn't read after
+    /// its name.
+    alone: Option<String>,
+    /// The heading of its page that what mends it stands under, where no field of the thing does.
+    pub heading: Option<&'static str>,
     pub mend: Option<Mend>,
     first: Problem,
 }
@@ -77,7 +83,8 @@ impl Mend {
 impl Finding {
     /// What is wrong, as a sentence of its own.
     pub fn sentence(&self) -> String {
-        format!("{} {}", self.name, self.said)
+        let after_its_name = || format!("{} {}", self.name, self.said);
+        self.alone.clone().unwrap_or_else(after_its_name)
     }
 
     /// What is wrong, under the name of the thing.
@@ -90,49 +97,61 @@ impl Finding {
     }
 }
 
-/// Every thing that stops the game, by name.
+/// Every thing that stops the game, by name: what a server refuses the game for.
 pub fn stopping(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor.project.as_ref().map(errors_that_stop);
+    let found = editor.project.as_ref().map(what_stops);
     findings(editor, found.unwrap_or_default())
 }
 
-/// Every thing worth a look that stops nothing, by name.
+/// Every thing worth a look that stops nothing, by name: what is wrong in the world the game's
+/// files make, and what the loader warns of.
 pub fn to_look_at(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor
-        .project
-        .as_ref()
-        .map(|project| worth_a_look(project).cloned().collect());
+    let found = editor.project.as_ref().map(worth_a_look);
     findings(editor, found.unwrap_or_default())
+}
+
+/// What stops the game in the thing at `path`, where something does.
+pub fn of_thing(editor: &mut Editor, path: &str) -> Option<Finding> {
+    let project = editor.project.as_ref()?;
+    let mut errors = errors_that_stop(project);
+    errors.retain(|error| thing_of(project, error, Weighs::Stops) == path);
+    finding(editor, path.to_owned(), &errors, Weighs::Stops)
 }
 
 /// How many things stop the game, and how many are worth a look.
 pub fn counts(project: &Project) -> (usize, usize) {
-    fn things<'e>(project: &Project, errors: impl Iterator<Item = &'e LoadError>) -> usize {
-        let things = errors.map(|error| thing_of(project, error));
+    let things = |found: &[(LoadError, Weighs)]| {
+        let things = (found.iter()).map(|(error, weighs)| thing_of(project, error, *weighs));
         things.collect::<std::collections::BTreeSet<_>>().len()
-    }
-    let stops = errors_that_stop(project);
-    (
-        things(project, stops.iter()),
-        things(project, worth_a_look(project)),
-    )
+    };
+    (things(&what_stops(project)), things(&worth_a_look(project)))
 }
 
-fn worth_a_look(project: &Project) -> impl Iterator<Item = &LoadError> {
-    let found = project.flaws.iter().chain(project.hints.iter());
-    found.chain(project.unfinished.iter())
+/// What a finding does to the game.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Weighs {
+    /// A server refuses the game for it.
+    Stops,
+    /// The game starts with it: something is wrong in the world its files make.
+    Flawed,
+    /// The game starts with it: the loader, or the editor, warns of it.
+    Hints,
 }
 
 /// Opens where the first of what `finding` tells is.
 pub fn go_to(editor: &mut Editor, finding: &Finding) {
-    if finding.thing == SETTINGS_FILE {
-        editor.open_page(EditorPage::Game);
-        return;
-    }
     let place = PagePlace {
         file: finding.first.file.clone(),
         pointer: finding.first.pointer.clone(),
     };
+    if let Some(heading) = finding.heading {
+        editor.open_under(&place, heading);
+        return;
+    }
+    if finding.thing == SETTINGS_FILE {
+        editor.open_at(&place, false);
+        return;
+    }
     match finding.first.bundle() {
         Some(_) => problems::go_to(editor, &finding.first),
         None => editor.open_at(&place, false),
@@ -220,7 +239,7 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
     let index = project.files.index();
     let listed = errors_that_stop(project)
         .iter()
-        .filter(|error| thing_of(project, error) == thing)
+        .filter(|error| thing_of(project, error, Weighs::Stops) == thing)
         .find_map(|error| table_wanted(error, missing));
     let options: Vec<String> = match (listed, table_of(missing)) {
         (Some(table), _) => {
@@ -260,7 +279,8 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for error in errors_that_stop(project) {
-        if thing_of(project, &error) == thing && names_missing(&error).as_deref() == Some(missing) {
+        let within = thing_of(project, &error, Weighs::Stops) == thing;
+        if within && names_missing(&error).as_deref() == Some(missing) {
             let pointers = places.entry(error.file.clone()).or_default();
             pointers.push(error.at.pointer().to_owned());
         }
@@ -279,6 +299,7 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
     editor.try_apply(edit)
 }
 
+/// What the game is refused for and what its things lack.
 fn errors_that_stop(project: &Project) -> Vec<LoadError> {
     let mut found: Vec<LoadError> = Vec::new();
     let refused = project.report.iter().flat_map(|report| &report.errors);
@@ -290,8 +311,26 @@ fn errors_that_stop(project: &Project) -> Vec<LoadError> {
     found
 }
 
-/// What `error` is about: the content or the row of the rules it is in, or its file itself.
-fn thing_of(project: &Project, error: &LoadError) -> String {
+fn what_stops(project: &Project) -> Vec<(LoadError, Weighs)> {
+    let stops = errors_that_stop(project).into_iter();
+    stops.map(|error| (error, Weighs::Stops)).collect()
+}
+
+/// What the game starts with that is worth a look: what is wrong in the world its files make,
+/// then what the loader and the editor warn of.
+fn worth_a_look(project: &Project) -> Vec<(LoadError, Weighs)> {
+    let flaws = project
+        .flaws
+        .iter()
+        .map(|flaw| (flaw.clone(), Weighs::Flawed));
+    let hints = project.warnings.iter().chain(project.hints.iter());
+    let hints = hints.map(|hint| (hint.clone(), Weighs::Hints));
+    flaws.chain(hints).collect()
+}
+
+/// What `error` is about: the content or the row of the rules it is in, or its file itself. A hint
+/// about a media file is about the thing that names the file, where one does.
+fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> String {
     if error.file == RULES_FILE
         && let Some((row, _)) = rules::split(project, error.at.pointer())
     {
@@ -300,7 +339,7 @@ fn thing_of(project: &Project, error: &LoadError) -> String {
     let file = error.file.as_str();
     let named_by = || {
         let naming = project.usages.of_media(file).first();
-        naming.filter(|_| error.problem.rule == UNFINISHED)
+        naming.filter(|_| weighs == Weighs::Hints)
     };
     match content_holding(file) {
         Some(thing) => thing.to_owned(),
@@ -320,24 +359,31 @@ fn place_in_thing<'e>(project: &Project, error: &'e LoadError) -> &'e str {
     row.flatten().map_or(pointer, |(_, within)| within)
 }
 
-fn findings(editor: &mut Editor, errors: Vec<LoadError>) -> Vec<Finding> {
+/// One finding a thing of what was `found`, told as the first found of the thing weighs.
+fn findings(editor: &mut Editor, found: Vec<(LoadError, Weighs)>) -> Vec<Finding> {
     let Some(project) = &editor.project else {
         return Vec::new();
     };
-    let mut things: BTreeMap<String, Vec<LoadError>> = BTreeMap::new();
-    for error in errors {
-        let thing = thing_of(project, &error);
-        things.entry(thing).or_default().push(error);
+    let mut things: BTreeMap<String, (Weighs, Vec<LoadError>)> = BTreeMap::new();
+    for (error, weighs) in found {
+        let thing = thing_of(project, &error, weighs);
+        let (_, errors) = things.entry(thing).or_insert((weighs, Vec::new()));
+        errors.push(error);
     }
     let mut found: Vec<Finding> = things
         .into_iter()
-        .filter_map(|(thing, errors)| finding(editor, thing, &errors))
+        .filter_map(|(thing, (weighs, errors))| finding(editor, thing, &errors, weighs))
         .collect();
     found.sort_by_cached_key(|finding| finding.name.to_lowercase());
     found
 }
 
-fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<Finding> {
+fn finding(
+    editor: &mut Editor,
+    thing: String,
+    errors: &[LoadError],
+    weighs: Weighs,
+) -> Option<Finding> {
     let default_of = registry().default_of(&thing);
     let name = match default_of {
         Some(SETTINGS) => "What every game's settings start from".to_owned(),
@@ -356,9 +402,22 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         name: name.clone(),
         fields,
         said,
+        alone: None,
+        heading: None,
         mend,
         first: Problem::of(error),
     };
+    if weighs == Weighs::Hints {
+        let project = editor.project.as_ref()?;
+        let said = hinted(project, &thing, errors);
+        if first.problem.rule == problems::DOOR_HINT {
+            return Some(Finding {
+                alone: Some(words::capitalised(&said)),
+                ..told(Vec::new(), said, None, first)
+            });
+        }
+        return Some(told(fields_of(errors), said, None, first));
+    }
     if let Some(broken) = of_rule(INVALID_JSON) {
         let good = editor.project.as_ref()?.last_loaded(&broken.file).is_some();
         let why = unreadable(editor.project.as_ref()?, broken);
@@ -428,9 +487,46 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         };
         return Some(told(fields, said, Some(mend), lacking));
     }
+    let unreached: Vec<Unreached> = errors.iter().filter_map(Unreached::of).collect();
+    if unreached.len() == errors.len() {
+        let kind = table_of(&thing).map(one_of_kind).unwrap_or_default();
+        let lives_nowhere = [Unreached::OfferedNowhere, Unreached::TakenBackNowhere];
+        let [offer, take_back] = if unreached.iter().any(|how| lives_nowhere.contains(how)) {
+            appears::quest_parties(project, &thing)
+        } else {
+            Default::default()
+        };
+        let says = unreached.iter().map(|unreached| {
+            let who = match unreached {
+                Unreached::OfferedNowhere => offer.as_slice(),
+                _ => take_back.as_slice(),
+            };
+            unreached.says(&kind, &name, who)
+        });
+        let (under, alone): (Vec<String>, Vec<String>) = says.unzip();
+        let alone = alone.first().map(|first| {
+            let rest = under.iter().skip(1);
+            let said: Vec<&str> = [first]
+                .into_iter()
+                .chain(rest)
+                .map(String::as_str)
+                .collect();
+            words::capitalised(&said.join(", and "))
+        });
+        return Some(Finding {
+            alone,
+            heading: Some(row_form::appears::TITLE),
+            ..told(
+                vec![row_form::appears::TITLE.to_lowercase()],
+                under.join(", and "),
+                None,
+                first,
+            )
+        });
+    }
     let gaps: Vec<&LoadError> = errors
         .iter()
-        .filter(|error| error.problem.weight.is_lacking())
+        .filter(|error| error.problem.weight.is_lacking() && Unreached::of(error).is_none())
         .collect();
     if let Some(lacking) = gaps.first() {
         let lacks: Vec<(String, String)> = gaps
@@ -444,15 +540,6 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
             None,
             lacking,
         ));
-    }
-    if errors.iter().all(|error| error.problem.rule == UNFINISHED) {
-        let said = match errors.len() {
-            1 => "has a model another program saved: its page asks what to make of it".to_owned(),
-            more => format!(
-                "has {more} models another program saved: its page asks what to make of them"
-            ),
-        };
-        return Some(told(vec!["the model".to_owned()], said, None, first));
     }
     if let Some((error, missing)) = errors
         .iter()
@@ -476,22 +563,108 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         1 => ". One more thing is wrong with it".to_owned(),
         more => format!(". {more} more things are wrong with it"),
     };
-    if let Some(hint) = of_rule(problems::DOOR_HINT) {
-        let said = format!("{}{others}", hint.problem.found);
-        return Some(told(Vec::new(), said, None, hint));
-    }
     let problem = Problem::of(first);
+    let expected = &first.problem.expected;
+    let fields = fields_of(errors);
+    // Where all the loader found is the thing itself, the field it is told at says what it has.
+    let found = match fields.first() {
+        Some(field) if first.problem.found == thing => with_article(field),
+        _ => in_names(project, &first.problem.found),
+    };
+    let said = format!("has {found}, where there must be {expected}{others}");
+    let mend = problem.movable().then_some(Mend::MoveThere(problem));
+    Some(told(fields, said, mend, first))
+}
+
+/// How no player comes to a thing the game holds: a quest, a shop or a recipe book.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unreached {
+    NeverOffered,
+    NeverTakenBack,
+    OfferedNowhere,
+    TakenBackNowhere,
+    NeverOpened,
+}
+
+impl Unreached {
+    fn of(error: &LoadError) -> Option<Unreached> {
+        Some(match error.problem.rule {
+            quest::NEVER_OFFERED => Unreached::NeverOffered,
+            quest::NEVER_TURNED_IN => Unreached::NeverTakenBack,
+            quest::OFFERED_NOWHERE => Unreached::OfferedNowhere,
+            quest::TURNED_IN_NOWHERE => Unreached::TakenBackNowhere,
+            rule if rule == shop::NEVER_OPENED || rule == crafting::NEVER_OPENED => {
+                Unreached::NeverOpened
+            }
+            _ => return None,
+        })
+    }
+
+    /// What it says under the name of the thing, one of `kind`, and in a sentence that says the
+    /// `name`: `who` are those that do it and live nowhere.
+    fn says(self, kind: &str, name: &str, who: &[String]) -> (String, String) {
+        let nowhere = |does: &str, back: &str| {
+            let (who, s, and) = match who {
+                [] => ("whoever".to_owned(), "s", ""),
+                [one] => (one.clone(), "s", " and"),
+                who => (words::join_and(who), "", " and"),
+            };
+            let said = |what: &str| format!("{who} {does}{s} {what}{back}{and} live{s} nowhere");
+            (said("it"), said(name))
+        };
+        match self {
+            Unreached::NeverOffered => (
+                format!("nobody offers this {kind}"),
+                format!("nobody offers {name}"),
+            ),
+            Unreached::NeverTakenBack => (
+                "nobody takes it back".to_owned(),
+                format!("nobody takes {name} back"),
+            ),
+            Unreached::OfferedNowhere => nowhere("offer", ""),
+            Unreached::TakenBackNowhere => nowhere("take", " back"),
+            Unreached::NeverOpened => (
+                format!("nobody opens this {kind}"),
+                format!("nobody opens {name}"),
+            ),
+        }
+    }
+}
+
+/// The fields `errors` are about, in words.
+fn fields_of(errors: &[LoadError]) -> Vec<String> {
     let mut fields: Vec<String> = errors
         .iter()
         .map(|error| Problem::of(error).field())
         .filter(|field| !field.is_empty())
         .collect();
     fields.dedup();
-    let expected = &first.problem.expected;
-    let found = in_names(project, &first.problem.found);
-    let said = format!("has {found}, where there must be {expected}{others}");
-    let mend = problem.movable().then_some(Mend::MoveThere(problem));
-    Some(told(fields, said, mend, first))
+    fields
+}
+
+/// What the first of the hints `errors` says of `thing`: the rule by its short name, and what was
+/// found, or what would do where all that was found is a thing of the game.
+fn hinted(project: &Project, thing: &str, errors: &[LoadError]) -> String {
+    let Some(first) = errors.first().map(|error| &error.problem) else {
+        return String::new();
+    };
+    let others = match errors.len() - 1 {
+        0 => String::new(),
+        1 => ". One more thing is worth a look in it".to_owned(),
+        more => format!(". {more} more things are worth a look in it"),
+    };
+    if first.rule == problems::DOOR_HINT {
+        return format!("{}{others}", first.found);
+    }
+    let about = match &first.found {
+        found if found == thing => format!("wants {}", first.expected),
+        found if project.files.index().is_content(found) => {
+            let named = in_names(project, found);
+            format!("{named}, where {} would do", first.expected)
+        }
+        found => in_names(project, found),
+    };
+    format!("{}: {about}{others}", first.rule)
 }
 
 /// `said`, of the loader, with each thing it tells by its path called by its name.
@@ -769,15 +942,10 @@ fn in_words(pointer: &str) -> String {
 pub fn needs(editor: &mut Editor, path: &str) -> Option<String> {
     let project = editor.project.as_ref()?;
     let file = fields_file(path);
-    let errors: Vec<LoadError> = project
-        .gaps
-        .iter()
-        .chain(project.report.iter().flat_map(|report| &report.errors))
-        .filter(|error| error.problem.weight.is_lacking())
-        .filter(|error| error.file == file || error.file == path)
-        .cloned()
-        .collect();
-    let found = finding(editor, path.to_owned(), &errors)?;
+    let mut errors = errors_that_stop(project);
+    errors.retain(|error| error.problem.weight.is_lacking() && Unreached::of(error).is_none());
+    errors.retain(|error| error.file == file || error.file == path);
+    let found = finding(editor, path.to_owned(), &errors, Weighs::Stops)?;
     Some(needs_line(&found.under_its_name(), found.fields.len()))
 }
 

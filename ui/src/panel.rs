@@ -181,7 +181,7 @@ pub fn body<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// popup is open everything is drawn, since they close once their widget goes undrawn.
 pub fn in_view<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let width = ui.available_width();
-    let busy = ui.memory(|memory| memory.focused().is_some()) || egui::Popup::is_any_open(ui.ctx());
+    let busy = ui.memory(|memory| memory.focused().is_some()) || crate::menu::any_open(ui.ctx());
     let held = ui.data(|data| data.get_temp::<(f32, Vec2)>(id));
     if let Some((drawn_at, size)) = held
         && drawn_at == width

@@ -1,8 +1,14 @@
 use std::path::{Component, Path, PathBuf};
 
 use editor::app::Editor;
+use editor::findings;
+use editor::tabs::{EditorPage, page_in_front};
 use editor::user::{EditorSettings, TextSize, UserFolder};
+use engine::core::content::SETTINGS_FILE;
 use engine::core::work::Work;
+use engine::systems::npc::NpcDef;
+use serde_json::json;
+use testkit::path;
 
 use crate::support::{self, game_folder};
 
@@ -39,6 +45,57 @@ fn a_game_opens_by_any_path_to_its_folder_whatever_the_folder_is_called() {
             std::fs::canonicalize(&folder).expect("the folder exists")
         );
     }
+}
+
+/// A game opens though something is wrong with a thing of it: without the thing, which is listed
+/// as what stops the game, so it can be mended where it is made.
+#[test]
+fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let broken = json!({ "runs_on": "npc", "nodes": { "on": { "type": "no_such_node" } } });
+    let runs = json!([{ "type": "script", "script": path("script", "broken") }]);
+    support::game()
+        .row("script", "broken", broken)
+        .npc("guard", 10.0, runs)
+        .write_to(&scratch.path().join("game"));
+
+    let mut editor = support::start(&scratch);
+
+    let project = editor.project.as_mut().expect("the game opens");
+    project.settle();
+    let content = project.content.as_ref().expect("what reads of it");
+    let guard = content.by_path::<NpcDef>(&path("npc", "guard"));
+    assert!(guard.is_some(), "who runs the script stands without it");
+    let stopping = findings::stopping(&mut editor);
+    let things: Vec<&str> = stopping.iter().map(|found| found.thing.as_str()).collect();
+    assert_eq!(things, [path("script", "broken")], "{stopping:?}");
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let sign = json!({ "prop": path("prop", "gone"), "reach": 3.0 });
+    support::game()
+        .edit_settings(|settings| settings["absence_sign"] = sign)
+        .write_to(&scratch.path().join("game"));
+
+    let mut editor = support::start(&scratch);
+
+    let project = editor.project.as_mut().expect("the game opens");
+    project.settle();
+    assert!(
+        project.content.is_some(),
+        "it reads with the starter's value"
+    );
+    let stopping = findings::stopping(&mut editor);
+    let [wrong] = stopping.as_slice() else {
+        panic!("what is wrong in the game's settings alone: {stopping:?}");
+    };
+    findings::go_to(&mut editor, wrong);
+    assert_eq!(page_in_front(&editor), Some(EditorPage::Game));
+    let (place, _) = editor.form.landing.marked().expect("a place");
+    assert_eq!(
+        (place.file.as_str(), place.pointer.as_str()),
+        (SETTINGS_FILE, "/absence_sign/prop"),
+        "its line opens the settings at the field"
+    );
 }
 
 /// Settings no editor can read are kept beside, and the editor starts as if it had none.

@@ -1,4 +1,8 @@
-use engine::core::content::{ErrorPlace, RULES_FILE, SETTINGS_FILE, fields_file};
+use std::sync::Arc;
+
+use engine::core::content::{
+    ErrorPlace, LoadPurpose, RULES_FILE, SETTINGS_FILE, fields_file, load_making, version,
+};
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
 use testkit::{Declared, Game, Map, path};
@@ -169,6 +173,43 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
             .row("skill", "thing", row);
         refuses(case, game, &path("skill", "thing"), rule);
     }
+
+    let unstated = || {
+        let power =
+            json!({ "type": "skill_stat", "skill": path("skill", "strike"), "stat": "power" });
+        let strikes = json!({
+            "used": { "type": "on", "event": "used", "next": "hit" },
+            "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": power },
+        });
+        armed()
+            .script("strike", "skill", strikes)
+            .edit("skill", "strike", |strike| {
+                strike.as_object_mut().expect("fields").remove("power");
+            })
+    };
+    let strike = path("skill", "strike");
+    refuses("a power its steps read", unstated(), &strike, "needed");
+    let game = unstated();
+    let made = load_making(
+        game.registry(),
+        Arc::new(game.folder()),
+        version::build(),
+        "the game did not load",
+        LoadPurpose::Check,
+        None,
+        |_| None,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    let lacks: Vec<(&str, &str)> = made
+        .gaps()
+        .iter()
+        .map(|gap| (gap.file.as_str(), gap.at.pointer()))
+        .collect();
+    assert_eq!(
+        lacks,
+        [(fields_file(&strike).as_str(), "/power")],
+        "the power is still to be stated, and whoever makes the game works on it meanwhile"
+    );
 }
 
 #[test]

@@ -284,7 +284,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .into_iter()
             .chain(shown.covers.iter().copied().map(at))
             .collect(),
-        menu_open: egui::Popup::is_any_open(ctx),
+        menu_open: ui::menu::any_open(ctx),
         regions: shown
             .regions
             .iter()

@@ -20,7 +20,7 @@ mod wait;
 pub use art::{
     BoxedNode, box_glb, boxes_glb, glb, glb_naming_image, glb_of, glb_with_image_inside,
     library_glb, named_boxes_glb, pixels_png, plain_png, png, pose_glb, rig, rig_glb, roof_glb,
-    skin_glb, skin_glb_at, wav,
+    skin_glb, skin_glb_at, wav, wav_over_full,
 };
 pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};

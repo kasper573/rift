@@ -361,10 +361,14 @@ fn marked(root: &Value, schema: &Value, mark: SchemaMark) -> bool {
 }
 
 pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) -> Standing {
-    match (&cx.several, &cx.starts) {
+    let stands = match (&cx.several, &cx.starts) {
         (Some(several), _) => standing_of_several(cx, several, field, path),
         (None, Some(starts)) => starts.standing(cx, field, value, path),
         (None, None) => stands(cx, cx.laid.as_deref(), field, value, path),
+    };
+    match stands {
+        Standing::Empty if cx.waited_for(path) => Standing::Needed,
+        stands => stands,
     }
 }
 
@@ -460,32 +464,47 @@ pub(crate) fn worded_in(
         Value::Number(number) => number.as_f64()?.to_string(),
         Value::Bool(true) => "yes".to_owned(),
         Value::Bool(false) => "no".to_owned(),
-        Value::String(text) if let Some(table) = schema::table_of(schema) => {
-            name_in(project, table, text)
+        Value::String(text) => {
+            let named = named_in(project, root, schema, text);
+            named.unwrap_or_else(|| words::clip(text, WORDED))
         }
-        Value::String(text) if let Some((table, words)) = schema::row_or_word(root, schema) => {
-            let called = words.into_iter().find(|(word, _)| word == text);
-            called.map_or_else(|| name_in(project, table, text), |(_, called)| called)
-        }
-        Value::String(text)
-            if SchemaMark::Asset.is_on(schema) || SchemaMark::AssetFolder.is_on(schema) =>
-        {
-            title_of_file(text)
-        }
-        Value::String(text) => match schema::kind(root, schema) {
-            SchemaKind::Enum(_) => schema::called(root, schema, text),
-            SchemaKind::Choice(shapes) => {
-                let shape = shapes.iter().find(|shape| schema::fits(root, shape, value));
-                let said = shape.and_then(|shape| worded_in(project, root, shape, value));
-                said.unwrap_or_else(|| words::clip(text, WORDED))
-            }
-            _ => words::clip(text, WORDED),
-        },
         Value::Array(_) if let Some(shape) = schema::stacks_of(root, schema) => {
             super::said_stacks(project, &shape, value)
         }
         _ => return None,
     })
+}
+
+/// What `text` stands for, where `schema` of `root` has it name something: a thing or a row of
+/// the rules by its name, a file by its title, one of a type's words by what the type calls it.
+pub(crate) fn named_in(
+    project: &Project,
+    root: &Value,
+    schema: &Value,
+    text: &str,
+) -> Option<String> {
+    let schema = schema::non_null(root, schema);
+    if let Some(table) = schema::table_of(schema) {
+        return Some(name_in(project, table, text));
+    }
+    if let Some((table, words)) = schema::row_or_word(root, schema) {
+        let called = words.into_iter().find(|(word, _)| word == text);
+        return Some(called.map_or_else(|| name_in(project, table, text), |(_, called)| called));
+    }
+    if SchemaMark::Asset.is_on(schema) || SchemaMark::AssetFolder.is_on(schema) {
+        return Some(title_of_file(text));
+    }
+    match schema::kind(root, schema) {
+        SchemaKind::Enum(_) => Some(schema::called(root, schema, text)),
+        SchemaKind::Choice(shapes) => {
+            let value = Value::from(text);
+            let shape = shapes
+                .iter()
+                .find(|shape| schema::fits(root, shape, &value))?;
+            named_in(project, root, shape, text)
+        }
+        _ => None,
+    }
 }
 
 /// What the thing of `table` that references name `key` is called, a file by its path or a row of

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use engine::core::content::{ContentFile, fields_file, table_of};
 use engine::systems::actor::body::BodyDef;
 use engine::systems::registry;
-use ui::egui::{self, Label, Rect, Sense, Ui, Vec2};
+use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::{chip, controls, ends, face, menu, theme, words};
 
@@ -28,6 +28,7 @@ use crate::views::world;
 use crate::{lists, naming, schema, try_this};
 
 const PICTURE: f32 = 58.0;
+const NEEDS: f32 = 18.0;
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     shown::thing(ui.ctx(), |thing| {
@@ -78,13 +79,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             });
         });
     });
-    if let Some(needs) = findings::needs(editor, key) {
-        ui.horizontal_top(|ui| {
-            glyph::show(ui, Mark::Warning, 16.0, theme::DANGER);
-            ui.add(Label::new(face::small(&needs).color(theme::DANGER)).wrap());
-        });
-        shown::needs(ui.ctx(), needs);
-    }
+    needs(editor, ui, key);
     let inherits = inherits(editor, key);
     if let Some(inherits) = &inherits {
         ui.label(face::small_faint(inherits));
@@ -94,6 +89,25 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         thing.inherits = inherits;
     });
     ui.add_space(6.0);
+}
+
+/// What the thing at `key` still needs, in a line whose place is kept while it needs nothing: the
+/// check that finds what it needs ends a while after the edit, and the page under the line must
+/// not move then.
+fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let size = egui::vec2(ui.available_width(), NEEDS);
+    let (line, _) = ui.allocate_exact_size(size, Sense::hover());
+    let Some(needs) = findings::needs(editor, key) else {
+        return;
+    };
+    let within = egui::UiBuilder::new()
+        .max_rect(line)
+        .layout(Layout::left_to_right(Align::Center));
+    let mut inside = ui.new_child(within);
+    glyph::show(&mut inside, Mark::Warning, 16.0, theme::DANGER);
+    let said = Label::new(face::small(&needs).color(theme::DANGER)).truncate();
+    inside.add(said).on_hover_text(needs.as_str());
+    shown::needs(ui.ctx(), needs);
 }
 
 /// The head of the page of what every thing of `table` starts from, the default file at `key`.

@@ -144,7 +144,7 @@ pub(crate) fn read_beside<Row: ContentFile>(
                     if only_lacks(&errors) {
                         form::hint(ui, "It shows here once it has what it needs.");
                     } else {
-                        crate::widgets::unreadable(ui, key, &errors);
+                        crate::widgets::unreadable(editor, ui, key);
                     }
                 });
             None
@@ -155,7 +155,7 @@ pub(crate) fn read_beside<Row: ContentFile>(
 /// Stands in for the view of the thing at `key`, which doesn't read for `errors`.
 pub(crate) fn unread(editor: &mut Editor, ui: &mut Ui, key: &str, errors: &[LoadError]) {
     let Some(table) = table_of(key).filter(|_| only_lacks(errors)) else {
-        crate::widgets::unreadable(ui, key, errors);
+        crate::widgets::unreadable(editor, ui, key);
         return;
     };
     egui::Frame::new()

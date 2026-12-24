@@ -41,52 +41,138 @@ pub fn load_making(
     spare: SpareDefault,
 ) -> Result<Content, LoadReport> {
     let told = Told { build, outcome };
-    let load =
-        |folder, earlier| load_folder(registry, folder, told, purpose, earlier, Stance::Making);
-    let mut first = match load(folder.clone(), earlier.clone()) {
-        Ok(content) => return Ok(content),
-        Err(kept) if kept.gapped.is_empty() || !kept.report.errors.is_empty() => {
-            return Err(held(*kept, &[]));
-        }
-        Err(kept) => kept,
+    let making = Making {
+        registry,
+        told,
+        purpose,
+        earlier,
+        spare,
+        faults: Faults::Refuse,
     };
-    let gaps = first.gaps.clone();
-    let mut folder = folder;
-    let whole = whole_defaults(registry, &folder, &gaps, spare);
-    if !whole.is_empty() {
-        let completed: Arc<dyn ContentFolder> =
-            Arc::new(PatchedFolder::over(folder.clone(), whole));
-        match load(completed.clone(), earlier.clone()) {
-            Ok(content) => return Ok(still_lacking(&content, &gaps, |_| false)),
-            Err(kept) if kept.report.errors.is_empty() && !kept.gapped.is_empty() => {
-                folder = completed;
-                first = kept;
-            }
-            // The spare may name what only the game it is from has: then nothing is taken from it.
-            Err(_) => {}
-        }
-    }
-    let mut standing = StandingIn::new(registry, folder, earlier.clone(), &first);
-    let mut kept = first;
-    standing.stand_in(kept.gapped.iter().cloned().collect());
-    // Each turn stands in for a file more or takes more out of one, so what the game holds bounds
-    // the turns.
-    while standing.settle() {
-        kept = match load(Arc::new(standing.folder.clone()), earlier.clone()) {
-            Ok(content) => {
-                let stood_in = |error: &LoadError| standing.stands_in_for(error);
-                return Ok(still_lacking(&content, &gaps, stood_in));
+    making.load(folder)
+}
+
+/// Loads the game in `folder` as far as it reads, where [`load_making`] refuses it: without each
+/// thing something is wrong with, and without whatever names one, so its maker can open it and
+/// mend them. Refused still where what is wrong is no thing of the game's, as where its settings
+/// don't read.
+pub fn load_around(
+    registry: &'static ContentRegistry,
+    folder: Arc<dyn ContentFolder>,
+    build: &str,
+    outcome: &str,
+    purpose: LoadPurpose,
+    spare: SpareDefault,
+) -> Result<Content, LoadReport> {
+    let told = Told { build, outcome };
+    let making = Making {
+        registry,
+        told,
+        purpose,
+        earlier: None,
+        spare,
+        faults: Faults::Around,
+    };
+    making.load(folder)
+}
+
+/// How a load for whoever makes a game takes what is wrong with a thing of it, beyond what the
+/// thing lacks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Faults {
+    /// The game doesn't load.
+    Refuse,
+    /// The game is read without the thing.
+    Around,
+}
+
+struct Making<'t> {
+    registry: &'static ContentRegistry,
+    told: Told<'t>,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+    spare: SpareDefault,
+    faults: Faults,
+}
+
+impl Making<'_> {
+    fn load(&self, folder: Arc<dyn ContentFolder>) -> Result<Content, LoadReport> {
+        let around = self.faults == Faults::Around;
+        let read = |folder, stance| {
+            let earlier = self.earlier.clone();
+            load_folder(
+                self.registry,
+                folder,
+                self.told,
+                self.purpose,
+                earlier,
+                stance,
+            )
+        };
+        let load = |folder| read(folder, Stance::StoodIn);
+        let mut first = match read(folder.clone(), Stance::Making) {
+            Ok(content) => return Ok(content),
+            Err(kept) if !around && (kept.gapped.is_empty() || !kept.report.errors.is_empty()) => {
+                return Err(held(*kept, &[]));
             }
             Err(kept) => kept,
         };
+        let gaps = first.gaps.clone();
+        let mut folder = folder;
+        let whole = whole_defaults(self.registry, &folder, &gaps, self.spare);
+        if !whole.is_empty() {
+            let defaults: Vec<String> = whole.keys().cloned().collect();
+            let completed: Arc<dyn ContentFolder> =
+                Arc::new(PatchedFolder::over(folder.clone(), whole));
+            match load(completed.clone()) {
+                Ok(content) => return Ok(still_lacking(&content, &gaps, |_| false)),
+                // The spare may name what only the game it is from has: then nothing is taken
+                // from it.
+                Err(kept)
+                    if kept
+                        .report
+                        .errors
+                        .iter()
+                        .any(|error| defaults.contains(&error.file)) => {}
+                Err(kept)
+                    if around || (kept.report.errors.is_empty() && !kept.gapped.is_empty()) =>
+                {
+                    folder = completed;
+                    first = kept;
+                }
+                Err(_) => {}
+            }
+        }
+        let mut standing = StandingIn::new(self.registry, folder, self.earlier.clone(), &first);
+        standing.around = around;
+        let mut kept = first;
         let faulty = standing.answer(&kept.gapped, &kept.report.errors);
         standing.stand_in(faulty);
+        if around {
+            standing.settings_without(&kept);
+        }
+        // Each turn stands in for a file more or takes more out of one, so what the game holds
+        // bounds the turns.
+        while standing.settle() {
+            kept = match load(Arc::new(standing.folder.clone())) {
+                Ok(content) => {
+                    let stood_in = |error: &LoadError| standing.stands_in_for(error);
+                    return Ok(still_lacking(&content, &gaps, stood_in));
+                }
+                Err(kept) => kept,
+            };
+            let faulty = standing.answer(&kept.gapped, &kept.report.errors);
+            standing.stand_in(faulty);
+            if around {
+                standing.settings_without(&kept);
+            }
+        }
+        // A file nothing stands in for is there, and lacks only what is told of it.
+        kept.report
+            .errors
+            .retain(|error| !standing.stands_in_for(error));
+        Err(held(*kept, &gaps))
     }
-    // A file nothing stands in for is there, and lacks only what is told of it.
-    kept.report
-        .errors
-        .retain(|error| !standing.stands_in_for(error));
-    Err(held(*kept, &gaps))
 }
 
 /// `content`, read with something else in place of what lacks `gaps`, as that of a game that lacks
@@ -96,13 +182,13 @@ fn still_lacking(
     gaps: &[LoadError],
     stands_in: impl Fn(&LoadError) -> bool,
 ) -> Content {
-    let mut gaps = gaps.to_vec();
-    for told in content.gaps().iter().filter(|told| !stands_in(told)) {
-        if !gaps.contains(told) {
-            gaps.push(told.clone());
-        }
-    }
-    content.with_gaps(gaps)
+    let place = |gap: &LoadError| (gap.file.clone(), gap.at.pointer().to_owned());
+    let known: HashSet<(String, String)> = gaps.iter().map(place).collect();
+    let beside = content.gaps().iter();
+    let beside = beside.filter(|told| !stands_in(told) && !known.contains(&place(told)));
+    let mut lacking: Vec<LoadError> = gaps.iter().chain(beside).cloned().collect();
+    lacking.sort_by_key(place);
+    content.with_gaps(lacking)
 }
 
 /// The bytes of another default file of a type, where there is one.
@@ -157,6 +243,9 @@ struct StandingIn {
     naming: HashSet<FileKey>,
     /// What the folder as it stands holds, once asked for.
     listed: Option<(Listing, ContentScope)>,
+    /// Whether the game is read without a thing something is wrong with, as it is without one
+    /// that lacks a value.
+    around: bool,
 }
 
 impl StandingIn {
@@ -191,6 +280,7 @@ impl StandingIn {
             changed: false,
             naming: HashSet::new(),
             listed: None,
+            around: false,
         }
     }
 
@@ -365,8 +455,9 @@ impl StandingIn {
 
     /// Has the files read without what names one left out read without what `errors` find wrong with
     /// the rest of them too: a list that lost its last can break a rule of its type by being empty.
-    /// Gives those of them nothing less than the whole of answers for, the `gapped`, and whatever
-    /// else is wrong with what stands in for a file.
+    /// Gives those of them nothing less than the whole of answers for, the `gapped`, whatever
+    /// else is wrong with what stands in for a file, and each file as its folder holds it that
+    /// something is wrong with, where the game is read around those.
     fn answer(&mut self, gapped: &HashSet<FileKey>, errors: &[LoadError]) -> Vec<FileKey> {
         let mut faulty = gapped.clone();
         let mut wrong: BTreeMap<(FileKey, &str), BTreeSet<String>> = BTreeMap::new();
@@ -374,7 +465,13 @@ impl StandingIn {
             let Some(file) = self.thing_of(error) else {
                 continue;
             };
-            if !self.touched.contains(&file) || faulty.contains(&file) {
+            if faulty.contains(&file) {
+                continue;
+            }
+            if !self.touched.contains(&file) {
+                if self.around {
+                    faulty.insert(file);
+                }
                 continue;
             }
             match self
@@ -397,6 +494,29 @@ impl StandingIn {
             }
         }
         faulty.into_iter().collect()
+    }
+
+    /// Has the game's settings read without what `kept` tells is wrong with them or lacking in
+    /// them, each time the least of them that is there, so that what the starter's settings state
+    /// stands in for it. Settings that don't read at all are left: nothing else states which
+    /// version of the shapes the game's files are in.
+    fn settings_without(&mut self, kept: &KeptFrom) {
+        let Some(whole) = self.json(SETTINGS_FILE) else {
+            return;
+        };
+        let told = kept.report.errors.iter().chain(&kept.gaps);
+        let cuts: BTreeSet<&str> = told
+            .filter(|error| error.file == SETTINGS_FILE)
+            .map(|error| least_there(&whole, error.at.pointer()))
+            .filter(|cut| !cut.is_empty())
+            .collect();
+        if cuts.is_empty() {
+            return;
+        }
+        let without = WithoutLines::of(&whole, cuts);
+        self.patch(SETTINGS_FILE, &without.value);
+        self.touched.insert((SETTINGS, SETTINGS_FILE.to_owned()));
+        self.changed = true;
     }
 
     /// Takes out of `file` whatever names a file left out: the least that leaves a file its type

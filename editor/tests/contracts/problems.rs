@@ -10,6 +10,7 @@ use engine::core::content::{ContentScope, default_file};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers};
+use ui::field::FieldState;
 
 use crate::page::Page;
 use crate::support::{self, Window, of_table};
@@ -93,6 +94,17 @@ fn a_file_that_stopped_reading_is_put_back_as_it_last_read() {
         finding.said, "can't be read: a comma is missing in line 2",
         "{finding:?}"
     );
+    let page = Page::of(&mut editor, "npc", "orc");
+    for said in [
+        format!("{}.", finding.sentence()).as_str(),
+        "Put back the last good one",
+    ] {
+        assert!(
+            page.drawn.rect(said).is_some(),
+            "its page says {said}: {:?}",
+            page.drawn
+        );
+    }
     press(&mut editor, &finding);
 
     assert_eq!(changed(&mut editor, &before), [""; 0]);
@@ -243,12 +255,150 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
 }
 
 #[test]
+fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_leads() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let strike = path("skill", "strike");
+    let power = json!({ "type": "skill_stat", "skill": strike, "stat": "power" });
+    let strikes = json!({
+        "used": { "type": "on", "event": "used", "next": "hit" },
+        "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": power },
+    });
+    let game = support::game()
+        .sword()
+        .script("strike", "skill", strikes)
+        .edit("skill", "strike", |strike| {
+            strike.as_object_mut().expect("fields").remove("power");
+        });
+    let mut editor = support::open_as_is(game, &scratch);
+
+    let finding = only(&mut editor);
+    assert_eq!(finding.sentence(), "Strike needs a power");
+    findings::go_to(&mut editor, &finding);
+    assert_eq!(
+        page_in_front(&editor).and_then(|page| page.file()),
+        Some(strike)
+    );
+    let mut page = Page::of(&mut editor, "skill", "strike");
+    let power = |page: &Page| page.field("/power/0").stands.state() == FieldState::Needed;
+    assert!(power(&page), "the box its line leads to is marked");
+    let needs = page.needs.clone().unwrap_or_default();
+    assert!(needs.contains("a power"), "{needs}");
+
+    page.type_in(&mut editor, "/power/0", "2");
+    whole(&mut editor);
+    page.settle(&mut editor);
+    assert!(!power(&page) && page.needs.is_none());
+}
+
+#[test]
+fn what_no_player_comes_to_stops_the_game_and_is_mended_where_it_appears() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let hunt = path("quest", "hunt");
+    let talk = json!({
+        "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "offer" },
+        "offer": { "type": "offer_quest", "quest": hunt, "accepted": "hand" },
+        "hand": { "type": "turn_in", "quest": hunt },
+    });
+    let quest = |title: &str| {
+        json!({ "title": title, "blurb": "Thin them out.", "modules": [
+            { "type": "task", "task": "thinned", "label": "Thin them out" },
+            { "type": "hand_over", "text": "Well done." },
+        ] })
+    };
+    let game = support::game()
+        .quest("errand", quest("Errand"))
+        .quest("hunt", quest("The Hunt"))
+        .script("smith_talk", "npc", talk)
+        .npc(
+            "smith",
+            8.0,
+            json!([{ "type": "script", "script": path("script", "smith_talk") }]),
+        )
+        .edit("npc", "smith", |smith| smith["name"] = json!("Smith"));
+    let mut editor = support::open_as_is(game, &scratch);
+
+    support::files(&mut editor);
+    let said = |editor: &mut Editor| -> Vec<(String, String)> {
+        let stopping = findings::stopping(editor);
+        let said = stopping.iter();
+        said.map(|found| (found.name.clone(), found.under_its_name()))
+            .collect()
+    };
+    let unoffered = (
+        "Errand".to_owned(),
+        "Nobody offers this quest, and nobody takes it back.".to_owned(),
+    );
+    let nowhere = "Smith offers it and lives nowhere, and Smith takes it back and lives nowhere.";
+    assert_eq!(
+        said(&mut editor),
+        [
+            unoffered.clone(),
+            ("The Hunt".to_owned(), nowhere.to_owned())
+        ]
+    );
+    let errand = findings::stopping(&mut editor).remove(0);
+    assert_eq!(
+        errand.sentence(),
+        "Nobody offers Errand, and nobody takes it back"
+    );
+
+    findings::go_to(&mut editor, &errand);
+    assert_eq!(
+        page_in_front(&editor).and_then(|page| page.file()),
+        Some(path("quest", "errand"))
+    );
+    let page = Page::of(&mut editor, "quest", "errand");
+    let (_, marked) = editor.form.landing.marked().expect("a place");
+    assert!(
+        marked.is_some(),
+        "the page comes to where the quest appears"
+    );
+    assert_eq!(
+        page.needs, None,
+        "the line under its name is for what it lacks itself"
+    );
+
+    let scene = format!("{}/scene.json", support::area());
+    let lives = json!([{ "type": "life", "who": [{ "what": path("npc", "smith") }], "at": { "x": 4.0, "y": 4.0 } }]);
+    write_outside(
+        &mut editor,
+        &scene,
+        &serde_json::to_vec(&lives).expect("json"),
+    );
+    support::files(&mut editor);
+    assert_eq!(
+        said(&mut editor),
+        [unoffered],
+        "who offers it lives somewhere"
+    );
+}
+
+#[test]
 fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let mut window = Window::new(1600.0);
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.any(|text| text == "No problems"), "{drawn:?}");
+
+    let puff = path("effect", "puff");
+    write_outside(&mut editor, &puff, br#"{ "lasts": 1.0, "layers": [] }"#);
+    support::files(&mut editor);
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text == "1 to look at"), "{drawn:?}");
+    let hints = findings::to_look_at(&mut editor);
+    let hinted: Vec<(&str, &str)> = hints
+        .iter()
+        .map(|hint| (hint.thing.as_str(), hint.said.as_str()))
+        .collect();
+    assert_eq!(
+        hinted,
+        [(
+            puff.as_str(),
+            "nothing drawn: has no layers, so it draws nothing"
+        )],
+        "what the loader warns of stops nothing and is to look at"
+    );
 
     let orc = path("npc", "orc");
     let lacking = json!({ "name": "Orc" });

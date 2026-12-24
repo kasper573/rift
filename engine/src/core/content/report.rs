@@ -29,8 +29,8 @@ pub enum Weight {
     /// The game doesn't load, and no edit may bring it.
     #[default]
     Refused,
-    /// The game doesn't start for want of a value that is still to be stated, though it can be
-    /// worked on.
+    /// The game doesn't start for want of something that is still to be made, a value to be
+    /// stated or a way for players to come to the thing, though it can be worked on.
     Gap,
     /// The game doesn't start for want of more of what is there already, which does as it is for
     /// whoever works on it.
@@ -152,7 +152,7 @@ impl ContentProblem {
         }
     }
 
-    /// The problem as a value still to be stated.
+    /// The problem as something still to be made.
     pub fn gap(self) -> ContentProblem {
         ContentProblem {
             weight: Weight::Gap,

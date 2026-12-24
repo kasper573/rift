@@ -92,15 +92,10 @@ fn keys(editor: &mut Editor, ui: &Ui, page: &EditorPage) {
     }
 }
 
-/// What the page's thing lacks before the game can start, while it lacks something.
+/// What a thing being named will lack before the game can start, where it will lack something.
 fn needs(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
-    let needs = match page {
-        EditorPage::New { .. } => naming::needs(editor),
-        page => page
-            .row()
-            .and_then(|(_, path)| findings::needs(editor, &path)),
-    };
-    let Some(needs) = needs else {
+    let new = matches!(page, EditorPage::New { .. });
+    let Some(needs) = new.then(|| naming::needs(editor)).flatten() else {
         return;
     };
     let shown = egui::Panel::top("page needs")
@@ -146,6 +141,7 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                         if let Some(file) = &file {
                             kind_of(editor, ui, file);
                         }
+                        lacks(editor, ui, page);
                         let project = editor.project.as_ref();
                         if let Some(said) = project
                             .filter(|_| *page == EditorPage::Game)
@@ -163,6 +159,19 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             });
         });
     panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
+}
+
+/// What the page's thing lacks before the game can start, beside its name: the check that finds
+/// it ends a while after the edit, and nothing of the page may move then.
+fn lacks(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    let row = page.row();
+    let Some(needs) = row.and_then(|(_, path)| findings::needs(editor, &path)) else {
+        return;
+    };
+    glyph::show(ui, Mark::Warning, 16.0, ink::RUBRIC);
+    ui.add(egui::Label::new(face::body(&needs)).truncate())
+        .on_hover_text(needs.as_str());
+    shown::needs(ui.ctx(), needs);
 }
 
 /// The header while the thing's name is typed in it.

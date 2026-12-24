@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use engine::core::content::{
-    Content, FolderReader, LoadPurpose, LoadReport, load, load_making, version,
+    Content, FolderReader, LoadError, LoadPurpose, LoadReport, load, load_around, load_making,
+    version,
 };
 use engine::core::script::ScriptDef;
+use engine::systems::GameSettings;
 use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
-use engine::systems::quest::QuestDef;
+use engine::systems::quest::{NEVER_OFFERED, NEVER_TURNED_IN, QuestDef};
 use serde_json::{Value, json};
 use testkit::{Game, Map, path, png};
 
@@ -119,6 +121,114 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
         ],
         "a line of a list lacks a value as a thing does: {hunt}"
     );
+}
+
+/// Whoever makes a game opens it though something is wrong with a thing of it: the game is read
+/// without the thing, and what names the thing without the line that does.
+#[test]
+fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
+    let broken = json!({ "runs_on": "npc", "nodes": { "on": { "type": "no_such_node" } } });
+    let runs = json!([{ "type": "script", "script": path("script", "broken") }]);
+    let guarded = game()
+        .row("script", "broken", broken)
+        .npc("guard", 10.0, runs);
+    let refused = load_making(
+        guarded.registry(),
+        Arc::new(guarded.folder()),
+        version::build(),
+        "the game did not load",
+        LoadPurpose::Check,
+        None,
+        |_| None,
+    );
+    assert!(refused.is_err(), "it is told what is wrong with it");
+
+    let around = load_around(
+        guarded.registry(),
+        Arc::new(guarded.folder()),
+        version::build(),
+        "the game did not load",
+        LoadPurpose::Check,
+        |_| None,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    let script = around.by_path::<ScriptDef>(&path("script", "broken"));
+    assert!(script.is_none(), "the script something is wrong with");
+    let guard = around
+        .by_path::<NpcDef>(&path("npc", "guard"))
+        .expect("who runs it");
+    assert!(guard.get(&around).modules.is_empty(), "less the line");
+
+    let sign = json!({ "prop": path("prop", "gone"), "reach": 3.0 });
+    let signed = game().edit_settings(|settings| settings["absence_sign"] = sign);
+    let around = load_around(
+        signed.registry(),
+        Arc::new(signed.folder()),
+        version::build(),
+        "the game did not load",
+        LoadPurpose::Check,
+        |_| None,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    assert!(
+        around.built::<GameSettings>().absence_sign.is_none(),
+        "what is wrong in the game's settings is no thing to leave out: what its starter states stands in"
+    );
+}
+
+/// A quest nobody offers keeps a game from being played and not from being worked on: there it is
+/// still to be made, as a value a thing lacks is. Nothing is told of it while something stands in
+/// the place of what lacks a value, since whoever offers it may be what was left out.
+#[test]
+fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
+    let game = Game::new()
+        .area("start", &Map::of(&["........"; 8]), json!([]))
+        .hero("start", 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .quest(
+            "errand",
+            json!({ "title": "Errand", "blurb": "Run it.", "modules": [
+                { "type": "task", "task": "run", "label": "Run it" },
+                { "type": "hand_over", "text": "Done." },
+            ] }),
+        );
+    let rules = |told: &[LoadError]| -> Vec<&'static str> {
+        told.iter().map(|error| error.problem.rule).collect()
+    };
+    let unreached = [NEVER_OFFERED, NEVER_TURNED_IN];
+    let held = load(
+        game.registry(),
+        Arc::new(game.folder()),
+        version::build(),
+        "the server did not start",
+        LoadPurpose::Play,
+    );
+    let held = held.err().expect("nothing plays it");
+    assert_eq!(rules(&held.errors), unreached, "{held}");
+
+    let made = |game: &Game| {
+        load_making(
+            game.registry(),
+            Arc::new(game.folder()),
+            version::build(),
+            "the game did not load",
+            LoadPurpose::Check,
+            None,
+            |_| None,
+        )
+        .unwrap_or_else(|report| panic!("{report}"))
+    };
+    let read = made(&game);
+    assert_eq!(rules(read.gaps()), unreached);
+    assert!(!read.stands_in(), "it is read as its files state it");
+
+    let lacking = game.npc("orc", 10.0, json!([])).edit("npc", "orc", |orc| {
+        orc.as_object_mut().expect("fields").remove("look");
+    });
+    let read = made(&lacking);
+    assert_eq!(rules(read.gaps()), ["needed"]);
+    assert!(read.stands_in(), "something stands in for the orc");
 }
 
 /// Neither a server nor anything else that plays a game starts on one that lacks a value, whatever

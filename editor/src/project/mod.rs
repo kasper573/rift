@@ -40,9 +40,9 @@ use engine::core::content::files::with_fields;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
-    FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NEEDED,
-    NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, WrittenFiles, fields_file,
-    identified, parent_of, table_of,
+    FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings,
+    MISSING_FILE, NEEDED, NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight,
+    WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -507,6 +507,9 @@ pub struct Project {
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
     pub flaws: Arc<[LoadError]>,
+    /// What the last load that held the game to every rule warns of: what it costs or leaves
+    /// unseen, which stops nothing.
+    pub warnings: Arc<[LoadError]>,
     /// What the editor itself finds worth a look in the game as that load found it, which no
     /// rule of the game's holds it to: a door players can't see, an area with no way back.
     pub hints: Arc<[LoadError]>,
@@ -617,6 +620,8 @@ struct Loaded {
     vouched: Option<Arc<Vouched>>,
     /// What it found wrong that the game loads with, when it held the files to every rule.
     flaws: Option<Arc<[LoadError]>>,
+    /// What it warns of, when it held the files to every rule.
+    warnings: Option<Arc<[LoadError]>>,
     /// What the editor finds worth a look besides, when it held the files to every rule.
     hints: Option<Arc<[LoadError]>>,
     unfinished: Arc<[LoadError]>,
@@ -690,6 +695,7 @@ impl Project {
             content: None,
             report: None,
             flaws: Arc::default(),
+            warnings: Arc::default(),
             hints: Arc::default(),
             unfinished: Arc::default(),
             gaps: Arc::default(),
@@ -801,8 +807,8 @@ impl Project {
             .unwrap_or_else(|| reader.listed_again(folder, &changed))
     }
 
-    /// What finds, on any thread, what keeps the game from being played as it is now, though it
-    /// loads to be worked on: quests and shops out of a character's reach.
+    /// What reads the game as it is now as a server does, on any thread: the game a play starts
+    /// on, or what keeps it from being played.
     pub(crate) fn playable(&self) -> PlayableCheck {
         PlayableCheck(self.files.clone())
     }
@@ -846,18 +852,15 @@ impl Project {
 
     /// Loads the files as they stand to be worked on at once, trusting them as play does, and holds
     /// them to every rule meanwhile: the problems found come in as they would from any load, while
-    /// the content worked on stays the one already loaded.
+    /// the content worked on stays the one already loaded. A game something is wrong with opens
+    /// without the things it is wrong with, so they can be mended here.
     fn open_load(&mut self) {
         self.loading = None;
         self.stale = false;
         self.unverified = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
-        match Loaded::of(
-            &self.files,
-            opening,
-            None,
-            (self.content.as_ref(), &self.clips),
-        ) {
+        let read = |how: Read| Loaded::of(&self.files, opening, None, (None, &self.clips), how);
+        match read(Read::Whole) {
             Ok(loaded) => {
                 self.report = None;
                 self.gaps = loaded.gaps.clone();
@@ -866,7 +869,16 @@ impl Project {
                 self.verifying = Some(self.files.revision());
                 self.begin_load();
             }
-            Err(report) => self.report = Some(Arc::new(report)),
+            Err(report) => {
+                let around = read(Read::AroundFaults);
+                self.report = Some(Arc::new(report));
+                if let Ok(loaded) = around {
+                    self.gaps = loaded.gaps.clone();
+                    self.unfinished = loaded.unfinished.clone();
+                    self.install(loaded);
+                    self.begin_load();
+                }
+            }
         }
     }
 
@@ -965,7 +977,7 @@ impl Project {
         match outcome {
             Ok(loaded) if verified => {
                 self.report = None;
-                self.keep_found(&loaded);
+                self.take_found(&loaded);
                 self.keep_rows(&loaded);
                 if self.flaws.is_empty() && self.gaps.is_empty() {
                     self.content = self.content.as_ref().map(Content::passed_thorough);
@@ -977,7 +989,7 @@ impl Project {
                     self.unverified = None;
                 }
                 self.report = None;
-                self.keep_found(&loaded);
+                self.take_found(&loaded);
                 self.install(loaded);
             }
             Err(_) if self.stale => {}
@@ -1003,11 +1015,13 @@ impl Project {
         }
     }
 
-    /// Keeps what `loaded` found wrong that the game loads with, where it held the files to
-    /// every rule.
-    fn keep_found(&mut self, loaded: &Loaded) {
+    /// Takes what `loaded` found of the game that it loads with, where it held it to every rule.
+    fn take_found(&mut self, loaded: &Loaded) {
         if let Some(flaws) = &loaded.flaws {
             self.flaws = flaws.clone();
+        }
+        if let Some(warnings) = &loaded.warnings {
+            self.warnings = warnings.clone();
         }
         if let Some(hints) = &loaded.hints {
             self.hints = hints.clone();
@@ -1645,6 +1659,7 @@ impl Project {
                     (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
                     (earlier.as_ref(), &clips),
+                    Read::Whole,
                 )
             });
             let _ = sender.send(outcome);
@@ -1674,9 +1689,10 @@ impl Project {
 
     /// Has the reads of the files take their rows from the content `loaded` holds, when it was
     /// loaded from the files as they stand, so no view reads again what a load just read. Where
-    /// something is lacking the content holds others in its place, which are no reads of the files.
+    /// something stands in for a thing the content holds others in its place, which are no reads
+    /// of the files.
     fn keep_rows(&self, loaded: &Loaded) {
-        if loaded.revision == self.files.revision() && loaded.gaps.is_empty() {
+        if loaded.revision == self.files.revision() && !loaded.content.stands_in() {
             self.typed.loaded(&self.files, loaded.content.clone());
         }
     }
@@ -2101,6 +2117,15 @@ enum Beside {
     Views,
 }
 
+/// How much is read of a game something is wrong with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// Nothing: it is told what is wrong with it.
+    Whole,
+    /// All but the things something is wrong with, and what names them.
+    AroundFaults,
+}
+
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
     /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
@@ -2111,11 +2136,12 @@ impl Loaded {
         (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         (earlier, clips): (Option<&Content>, &HeldClips),
+        read: Read,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
         let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
-            || load_for(files, purpose, earlier.cloned()),
+            || load_for(files, purpose, earlier.cloned(), read),
             || {
                 let started = Instant::now();
                 (
@@ -2165,6 +2191,8 @@ impl Loaded {
         Ok(Loaded {
             clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
+            warnings: (purpose == LoadPurpose::Check)
+                .then(|| content.built::<LoadWarnings>().0.as_slice().into()),
             hints: (purpose == LoadPurpose::Check)
                 .then(|| crate::views::area::problems::door_hints(&content).into()),
             unfinished: unfinished_models(&content),
@@ -2183,7 +2211,7 @@ impl Loaded {
 }
 
 /// The rule a model another program saved breaks until it is taken in.
-pub(crate) const UNFINISHED: &str = "unfinished model";
+const UNFINISHED: &str = "unfinished model";
 
 fn unfinished_models(content: &Content) -> Arc<[LoadError]> {
     let models = content.built::<media::GltfInfos>().0.iter();
@@ -2623,7 +2651,7 @@ pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
 }
 
 pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
-    load_for(files, LoadPurpose::Check, None)
+    load_for(files, LoadPurpose::Check, None, Read::Whole)
 }
 
 /// The files loaded for `purpose`, and how long it took.
@@ -2631,12 +2659,17 @@ fn load_for(
     files: &ProjectFiles,
     purpose: LoadPurpose,
     earlier: Option<Content>,
+    read: Read,
 ) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
     let spare = crate::templates::starters_default;
-    systems::load_making(folder, "the folder did not load", purpose, earlier, spare)
-        .map(|content| (content, started.elapsed()))
+    let outcome = "the folder did not load";
+    let loaded = match read {
+        Read::Whole => systems::load_making(folder, outcome, purpose, earlier, spare),
+        Read::AroundFaults => systems::load_around(folder, outcome, purpose, spare),
+    };
+    loaded.map(|content| (content, started.elapsed()))
 }
 
 /// Whether `error` is a value or a file its thing still lacks that nothing else can give: an edit

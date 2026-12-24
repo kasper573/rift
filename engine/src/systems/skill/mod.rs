@@ -1603,14 +1603,14 @@ pub fn check_all(loading: &mut Loading) {
                 check.error(pointer, "no area", id.path(&content), "an area beside it");
             }
         }
-        for read in may_do.reaching::<ReadsStat>() {
-            let needed = matches!(read.stat, SkillStat::Power | SkillStat::Duration);
-            if read.skill == id && needed && !def.states(read.stat) {
-                check.error(
-                    format!("/{}", read.stat.key()),
-                    "needed",
-                    "nothing",
-                    "a number, as the skill's scripts read it",
+        for stat in [SkillStat::Power, SkillStat::Duration] {
+            let mut reads = may_do.reaching::<ReadsStat>();
+            if reads.any(|read| read.skill == id && read.stat == stat) && !def.states(stat) {
+                let key = stat.key();
+                check.gap(
+                    format!("/{key}"),
+                    format!("{} has no {key}", def.name),
+                    format!("a {key}, since its steps read it"),
                 );
             }
         }

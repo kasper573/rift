@@ -1177,9 +1177,13 @@ macro_rules! trade_events {
 
 trade_events!(Bought, Sold);
 
-/// What a whole game must do with its shops: open every one.
+/// The rule a shop breaks that no script opens.
+pub const NEVER_OPENED: &str = "never opened";
+
+/// What a whole game must do with its shops: open every one. Each is still to be made in a game
+/// that is worked on.
 pub fn check_reached(loading: &mut Loading) {
-    if loading.making() {
+    if !loading.read_whole() {
         return;
     }
     let content = loading.content();
@@ -1195,10 +1199,11 @@ pub fn check_reached(loading: &mut Loading) {
                 id,
                 "",
                 ContentProblem::new(
-                    "never opened",
+                    NEVER_OPENED,
                     format!("shop/{}", id.path(&content)),
                     "a script that may reach open_shop for it",
-                ),
+                )
+                .gap(),
             );
         }
     }

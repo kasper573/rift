@@ -225,7 +225,7 @@ fn text_box(editor: &mut Editor, ui: &mut Ui, room: Rect, field: Id) -> egui::Re
         egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search everything")
     });
     if std::mem::take(&mut editor.search.focus) {
-        egui::Popup::close_all(ui.ctx());
+        ui::menu::close_all(ui.ctx());
         let before = ui.memory(|memory| memory.focused());
         if let Some(before) = before.filter(|before| *before != field) {
             editor.search.came_from = Some(before);

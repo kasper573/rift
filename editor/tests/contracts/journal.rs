@@ -8,7 +8,7 @@ use editor::doc::SceneEdit;
 use editor::project::ContentEdit;
 use editor::rows;
 use editor::views::area::nodes::{self, SceneTree};
-use engine::core::content::fields_file;
+use engine::core::content::{SETTINGS_FILE, fields_file};
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
 use testkit::path;
@@ -41,7 +41,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
     }));
     delete(&mut editor, &path("npc", "goblin"));
     let said = words(&editor);
-    assert_eq!(said[0], "orc · Health 10 → 12");
+    assert_eq!(said[0], "orc · Starts with health 10 → 12");
     assert!(said[1].ends_with(" added"), "{said:?}");
     assert_eq!(
         said[2..],
@@ -70,6 +70,44 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
     assert_same(&bytes_under(&game), &left);
     editor.close_project();
     assert_eq!(words(&support::start(&scratch)), said);
+}
+
+/// A step is told as the page of its thing would say it: a field by what the page calls it, what
+/// a value names by its name, and a list whose rows hold more than a value each as the one field
+/// it is.
+#[test]
+fn a_step_names_the_field_it_changed_as_its_page_does_and_a_list_as_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let time = |name: &str, from: f32| json!({ "name": name, "from": from, "color": [0, 0, 0], "icon": "icons/time.png" });
+    support::game()
+        .rarity("fine", json!({ "name": "Fine steel" }))
+        .resource("ore", 10)
+        .asset("icons/time.png", testkit::png(1, 1))
+        .edit_settings(|settings| {
+            settings["daylight"] = json!({
+                "day_length": 1200.0, "start": 12.0,
+                "times": [time("Day", 6.0), time("Dusk", 18.0)],
+            });
+        })
+        .write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    set(&mut editor, SETTINGS_FILE, |settings| {
+        settings["daylight"]["start"] = json!(13.0);
+    });
+    set(&mut editor, SETTINGS_FILE, |settings| {
+        settings["daylight"]["times"][1]["from"] = json!(19);
+    });
+    set(&mut editor, &path("item", "ore"), |ore| {
+        ore["rarity"] = json!("fine");
+    });
+    assert_eq!(
+        words(&editor),
+        [
+            "The game · A new world starts at 12 → 13",
+            "The game · Times of day",
+            "ore · Rarity plain → Fine steel",
+        ]
+    );
 }
 
 #[test]

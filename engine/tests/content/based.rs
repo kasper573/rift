@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engine::core::content::{
-    FolderReader, Layer, LoadReport, MemoryFolder, SchemaMark, content_path, fields_file,
+    FieldsFile, FolderReader, Layer, LoadReport, MemoryFolder, SchemaMark, content_path,
+    fields_file,
 };
 use engine::systems::combat::Attitude;
 use engine::systems::item::ItemDef;
@@ -10,7 +11,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use engine::systems::stat::StatKind;
 use serde_json::{Map, Value, json};
-use testkit::{Game, path};
+use testkit::{GEAR, Game, path};
 
 use crate::support::game;
 
@@ -361,6 +362,36 @@ fn a_thing_is_written_back_as_what_it_says_itself_and_what_was_changed() {
             "held": [], "leash": 12.0, "climbs": null,
         }),
         "a value back at its type's own neutral one is said over a base that says another"
+    );
+
+    let club = path("item", "club");
+    let sfx = path("sound", "item");
+    let game = wolves(json!({}))
+        .row(
+            "sounds",
+            "clang",
+            json!({ "pick_up": sfx, "trade": sfx, "drop": sfx }),
+        )
+        .edit("categories", GEAR, |gear| gear["sounds"] = json!("clang"))
+        .edit("item", "club", |club| {
+            club.as_object_mut().expect("fields").remove("sounds");
+        });
+    let reader = FolderReader::new(game.registry(), Arc::new(game.folder()));
+    let mut laid = reader.laid_json(&club).expect("the club");
+    assert!(laid.get("sounds").is_none(), "it sounds as its category");
+    let under = reader.laid(&club).expect("the club").under;
+    assert!(
+        under.get("sounds").is_none(),
+        "what its type's default says for things of another sort doesn't lie under it"
+    );
+    laid["sounds"] = json!("quiet");
+    let Some(FieldsFile::Holds(stated)) = reader.stating(&club, &laid) else {
+        panic!("the club is written");
+    };
+    let stated: Value = serde_json::from_slice(&stated).expect("json");
+    assert_eq!(
+        stated["sounds"], "quiet",
+        "what its type's default says for things of another sort is said where it is picked"
     );
 }
 

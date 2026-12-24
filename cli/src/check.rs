@@ -85,7 +85,7 @@ fn tell(timings: Option<&Path>) {
 fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
     let loaded = timeline::time("check: game loaded", || {
-        folder::load(game, "check", LoadPurpose::Check).and_then(Content::held)
+        folder::load(game, "check", LoadPurpose::Check)
     });
     let content = match loaded {
         Ok(content) => content,
@@ -100,6 +100,13 @@ fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
         .iter()
         .map(ToString::to_string)
         .collect();
+    let content = match content.held() {
+        Ok(content) => content,
+        Err(report) => {
+            out.push(format!("does not load:\n{report}"));
+            return (warnings, out);
+        }
+    };
     timeline::time("check: shaders", || check_shaders(&content, &mut out));
     let rewritten = as_the_editor_writes(game, content);
     for file in &rewritten.unwritten {

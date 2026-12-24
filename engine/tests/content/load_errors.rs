@@ -847,7 +847,42 @@ fn a_file_that_did_not_load_is_reported_alone() {
         "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "shop" },
         "shop": { "type": "open_shop", "shop": path("shop", "wares") },
     });
-    let cases: [(&str, Game, &str); 6] = [
+    let waves = json!({
+        "done": { "type": "on", "event": "rounds_over", "life": "waves", "next": "reward" },
+        "reward": { "type": "wake_life", "life": "reward" },
+    });
+    let round = json!({ "who": [{ "what": path("npc", "leech") }], "count": 1 });
+    let cases: [(&str, Game, &str); 7] = [
+        (
+            "an area hearing the rounds of a life it places, the first class naming a skill",
+            game()
+                .row("skill", "broken", json!({ "name": "Broken", "icon": 3 }))
+                .edit("class", "hero", |hero| {
+                    hero["tree"] = json!([
+                        {
+                            "key": "broken",
+                            "skill": path("skill", "broken"),
+                            "at": [0.0, -0.428571],
+                        },
+                    ]);
+                })
+                .npc("leech", 10.0, json!([]))
+                .area(
+                    "vault",
+                    &Map::open(20, 20),
+                    json!([
+                        { "type": "script", "script": path("script", "waves") },
+                        { "type": "life", "name": "waves", "waves": { "rounds": [round] } },
+                        {
+                            "type": "life",
+                            "name": "reward",
+                            "waves": { "waits": true, "rounds": [round] },
+                        },
+                    ]),
+                )
+                .script("waves", "area", waves),
+            "broken.skill.json",
+        ),
         (
             "a class tree naming a skill",
             game()

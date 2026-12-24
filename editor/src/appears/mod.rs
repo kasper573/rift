@@ -819,6 +819,18 @@ fn recipe_book(naming: &Naming) -> Vec<AppearsGroup> {
     ]
 }
 
+/// Who offers the quest at `path` and who takes it back, each by the name its link goes by.
+pub(crate) fn quest_parties(project: &Project, path: &str) -> [Vec<String>; 2] {
+    let named = |group: &AppearsGroup| -> Vec<String> {
+        let places = group.places.iter();
+        places.map(|place| place.name.clone()).collect()
+    };
+    match quest(&Naming::of(project, path)).as_slice() {
+        [offered, handed] => [named(offered), named(handed)],
+        _ => Default::default(),
+    }
+}
+
 fn quest(naming: &Naming) -> Vec<AppearsGroup> {
     let id = naming
         .content

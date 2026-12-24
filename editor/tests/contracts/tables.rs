@@ -219,6 +219,38 @@ fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
     assert_eq!(file["class"], path("class", "rogue"));
 }
 
+/// The card a filter is made in holds the list of what to filter by: opening that list and picking
+/// from it leaves the card open, so a filter is made on any column.
+#[test]
+fn a_filter_is_made_on_the_column_picked_in_its_card() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().equipment("charm", json!({})), &scratch);
+    let mut sheet = Sheet::of(&mut editor, "item");
+    let [first, second] = [0, 1].map(|at| sheet.shown.columns[at].1.clone());
+    let add = sheet.shown.add_filter.expect("what adds a filter");
+    sheet.click(&mut editor, add.center());
+    let open = |sheet: &Sheet| {
+        let said = sheet.drawn.0.iter();
+        said.filter(|(text, _)| text == "Filter").count() == 2
+    };
+    assert!(open(&sheet), "the card is open: {:?}", sheet.drawn);
+
+    let column = sheet.drawn.at(&first);
+    sheet.click(&mut editor, column);
+    let other = sheet.drawn.at(&second);
+    sheet.click(&mut editor, other);
+    assert!(open(&sheet), "the card stays: {:?}", sheet.drawn);
+
+    let set = sheet.drawn.at("is set");
+    sheet.click(&mut editor, set);
+    let filter = sheet.drawn.at("Filter");
+    sheet.click(&mut editor, filter);
+    let filters: Vec<&str> = (sheet.shown.filters.iter())
+        .map(|(said, ..)| said.as_str())
+        .collect();
+    assert_eq!(filters, [format!("{second} is set")]);
+}
+
 #[test]
 fn a_cell_that_holds_a_thing_or_a_word_is_typed_as_either() {
     let scratch = tempfile::tempdir().expect("scratch");

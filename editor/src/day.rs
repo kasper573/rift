@@ -19,7 +19,7 @@ use serde_json::Value;
 use ui::egui::{self, Id, Sense, Ui, UiBuilder};
 use ui::input::{InputField, NumberField};
 use ui::timespans::Timespan;
-use ui::{chip, controls, day_strip, draft, form, list_row, theme};
+use ui::{chip, controls, day_strip, draft, form, list_row, menu, theme};
 
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::picker;
@@ -116,29 +116,26 @@ fn look(ui: &mut Ui, cx: &mut FormCx, time: &mut TimeOfDay, path: &str, changed:
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Its picture, its colour and how slowly it comes on");
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(LOOK)
-        .show(|ui| {
-            let mut file = time.icon.path();
-            form::kv(ui, "Picture", |ui| {
-                let at = format!("{path}/icon");
-                if picker::asset_of(ui, cx, AssetKind::Image, &mut file, &at) {
-                    time.icon = ImageRef::new(file);
-                    *changed = FormChange::at(path);
-                }
-            });
-            form::kv(ui, "Colour", |ui| {
-                *changed |= forms::of_type(ui, cx, &mut time.color, &format!("{path}/color"));
-            });
-            form::kv(ui, "Comes on over", |ui| {
-                let eases = NumberField::new(&mut time.eases.0);
-                if eases.range(DAY).unit("h").width(HOUR).show(ui) {
-                    *changed = FormChange::at(path);
-                }
-            });
-            followers(ui, cx, &time.name);
+    menu::card(&response, LOOK).show(|ui| {
+        let mut file = time.icon.path();
+        form::kv(ui, "Picture", |ui| {
+            let at = format!("{path}/icon");
+            if picker::asset_of(ui, cx, AssetKind::Image, &mut file, &at) {
+                time.icon = ImageRef::new(file);
+                *changed = FormChange::at(path);
+            }
         });
+        form::kv(ui, "Colour", |ui| {
+            *changed |= forms::of_type(ui, cx, &mut time.color, &format!("{path}/color"));
+        });
+        form::kv(ui, "Comes on over", |ui| {
+            let eases = NumberField::new(&mut time.eases.0);
+            if eases.range(DAY).unit("h").width(HOUR).show(ui) {
+                *changed = FormChange::at(path);
+            }
+        });
+        followers(ui, cx, &time.name);
+    });
 }
 
 const LOOK: f32 = 320.0;

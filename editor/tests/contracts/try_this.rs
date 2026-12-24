@@ -123,6 +123,14 @@ fn game() -> Game {
             "wren",
             json!({ "name": "Wren", "class": path("class", "hero") }),
         )
+        .row(
+            "shop",
+            "booth",
+            json!({
+                "mark": testkit::mark("sign"), "buys_back": 12, "name": "Booth",
+                "sells": [{ "item": path("item", "ore"), "price": [] }],
+            }),
+        )
 }
 
 fn try_it(content: &Content, table: &str, name: &str) -> Trying {
@@ -139,7 +147,7 @@ fn newcomer(content: &Content) -> TestCharacterDef {
 /// Whoever is played holds what is tried, by its kind, and the server takes them as they are.
 #[test]
 fn whoever_tries_a_thing_is_made_ready_for_it() {
-    let content = game().remove(&path("shop", "stall")).load();
+    let content = game().remove(&path("shop", "booth")).load();
     let content = &content;
     let item = |name: &str| {
         content
@@ -274,7 +282,7 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         ("npc", "dire_wolf", Some("It stands nowhere yet")),
         ("npc", "toad", Some("It waits for rain ≥ 0.3")),
         ("npc", "ghost", Some("It is away at every time of day")),
-        ("shop", "stall", Some("Nobody offers it yet")),
+        ("shop", "booth", Some("Nobody offers it yet")),
         ("skill", "forgotten", Some("Nothing teaches it yet")),
     ] {
         let page = TallPage::of(&mut editor, EditorPage::for_row(table, &path(table, name)));
@@ -303,6 +311,9 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         assert!(!page.drawn.any(|text| text == cap), "{key}");
     }
 
+    // A shop nobody opens stops the game, which is told before anything else.
+    support::delete(&mut editor, vec![path("shop", "booth")]);
+    support::settled(&mut editor);
     let mut page = TallPage::of(
         &mut editor,
         EditorPage::for_row("npc", &path("npc", "dire_wolf")),

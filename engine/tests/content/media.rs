@@ -1,6 +1,7 @@
+use engine::core::content::LoadWarnings;
 use engine::core::content::gltf::externalize;
 use serde_json::json;
-use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, path, png, wav};
+use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, path, png, wav, wav_over_full};
 
 /// The rule and file of every error the game is refused for.
 fn refusals(game: Game) -> Vec<(&'static str, String)> {
@@ -64,6 +65,25 @@ fn a_models_images_are_png_files_beside_it_that_the_game_holds_never_kept_inside
         externalized = externalized.file(&part, bytes);
     }
     externalized.load();
+}
+
+#[test]
+fn a_clip_louder_than_full_is_warned_of_by_every_load_that_holds_it() {
+    let boomed = || Game::new().clip("boom", wav_over_full());
+    let clip = format!("{}.wav", path("sound", "boom"));
+    let first = boomed().load();
+    let again = boomed()
+        .try_load_after(&boomed())
+        .unwrap_or_else(|report| panic!("{report}"));
+    for (case, content) in [("checked whole", first), ("as it was checked", again)] {
+        let warned: Vec<(&str, &str)> = content
+            .built::<LoadWarnings>()
+            .0
+            .iter()
+            .map(|warning| (warning.problem.rule, warning.file.as_str()))
+            .collect();
+        assert_eq!(warned, [("too loud", clip.as_str())], "{case}");
+    }
 }
 
 #[test]

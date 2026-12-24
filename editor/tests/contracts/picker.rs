@@ -64,6 +64,37 @@ fn open_picker(page: &mut Page, editor: &mut Editor, says: &str) -> ShownPicker 
     page.picker.clone().expect("the list is open")
 }
 
+/// A list opens on what the field holds, however far down that is, and what makes a new thing
+/// stays in sight over it.
+#[test]
+fn what_makes_a_new_thing_is_in_sight_wherever_the_list_opens() {
+    let many = (1..=20).fold(smithy(), |game, at| {
+        game.rarity(&format!("r{at:02}"), json!({}))
+    });
+    let game = many.edit("item", "ore", |ore| ore["rarity"] = json!("r20"));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "item", "ore");
+    open_picker(&mut page, &mut editor, "r20");
+    for _ in 0..3 {
+        page.settle(&mut editor);
+    }
+    let open = page.picker.clone().expect("the list stays open");
+
+    let names: Vec<&str> = open.rows.iter().map(|row| row.name.as_str()).collect();
+    let held = open.rows.iter().find(|row| row.lit);
+    let held = held.unwrap_or_else(|| panic!("the list comes to what the field holds: {names:?}"));
+    assert_eq!(held.name, "r20");
+    let new = open.new.as_ref().expect("what makes a new one");
+    assert!(
+        open.rect.contains_rect(new.rect) && new.rect.bottom() <= held.rect.top(),
+        "{:?} over {:?} in {:?}",
+        new.rect,
+        held.rect,
+        open.rect
+    );
+}
+
 #[test]
 fn a_picker_puts_what_was_used_first_and_what_does_not_fit_last_with_why_and_offers_no_default() {
     let status = |name: &str| {

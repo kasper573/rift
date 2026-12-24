@@ -30,7 +30,7 @@ use crate::tabs::shown_path;
 use crate::usages::ContentUsages;
 use crate::{lists, play, rules};
 
-const TITLE: &str = "Where it appears";
+pub(crate) const TITLE: &str = "Where it appears";
 const WORN: &str = "Worn by you";
 const ROW: f32 = 26.0;
 const ICON: f32 = 18.0;

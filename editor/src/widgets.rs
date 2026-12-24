@@ -1,4 +1,4 @@
-use engine::core::content::{ContentFile, LoadError};
+use engine::core::content::ContentFile;
 use engine::core::script::RunnerKind;
 use engine::systems::actor::BodyDef;
 use engine::systems::area::AREA_RUNNER;
@@ -26,11 +26,12 @@ use engine::systems::status::StatusEffectDef;
 use ui::egui;
 use ui::egui::{Color32, FontId, Rect, Response, RichText, Sense, Ui, Vec2};
 use ui::glyph;
-use ui::{ink, theme};
+use ui::ink;
 
+use crate::app::Editor;
+use crate::findings;
 use crate::icons::{self, IconTone, KindFamily, KindIcon};
 use crate::keymap::EditorKey;
-use crate::tabs::shown_path;
 
 pub(crate) fn shortcut_button<'a>(
     label: impl Into<egui::WidgetText>,
@@ -169,25 +170,17 @@ fn paint_badge(painter: &egui::Painter, rect: Rect, badge: Badge) {
     );
 }
 
-/// Why the content file at `path` can't be shown: the errors that keep the game from reading it,
-/// each where it is in the file.
-pub fn unreadable(ui: &mut Ui, path: &str, errors: &[LoadError]) {
-    ui.horizontal(|ui| {
+/// Says why the thing at `key` can't be shown, in the sentence the list of problems says of it.
+pub fn unreadable(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let said = match findings::of_thing(editor, key) {
+        Some(found) => format!("{}.", found.sentence()),
+        None => format!("{} doesn't read.", editor.name_of(key)),
+    };
+    ui.horizontal_top(|ui| {
         glyph::alert(ui.painter(), ui.cursor().min + Vec2::new(8.0, 9.0), 7.0);
         ui.add_space(20.0);
-        ui.label(RichText::new(format!("{} doesn't read", shown_path(path))).strong());
+        ui.add(egui::Label::new(RichText::new(said).strong()).wrap());
     });
-    for error in errors {
-        ui.label(
-            RichText::new(format!(
-                "{} · {}",
-                shown_path(&error.at.location(&error.file)),
-                error.problem
-            ))
-            .color(theme::MUTED)
-            .size(12.5),
-        );
-    }
 }
 
 /// The gutter every tab's content keeps from the tab body's edge, so views line up.

@@ -12,10 +12,11 @@ use ui::words;
 use super::files::{content_holding, fields_in};
 use super::history::EditStep;
 use super::{Project, laid_path};
+use crate::forms::named_in;
 use crate::lists::{self, LISTS, ListedThings};
 use crate::moves::{PathMove, file_name};
 use crate::names::{in_words, title_of_file};
-use crate::schema;
+use crate::schema::{self, SchemaKind};
 
 /// What `step`, the last that stands in `project`, did: what the edit was called where nothing
 /// plainer can be told from its files.
@@ -126,8 +127,19 @@ fn fields_told(
     let mut name = String::new();
     for path in changed {
         let (was, now) = (before.laid_json(path)?, after.laid_json(path)?);
+        let root = match *path {
+            SETTINGS_FILE => &project.shapes.settings,
+            path => (project.shapes).shape_of(table_of(path).unwrap_or_default()),
+        };
+        let whole = Told {
+            project,
+            after,
+            root,
+            schema: root,
+            field: "",
+        };
         let mut changes = Vec::new();
-        differences(after, (&was, &now), "", &mut changes);
+        differences(&whole, (&was, &now), &mut changes);
         if changes.is_empty() {
             return None;
         }
@@ -144,16 +156,18 @@ fn fields_told(
         told.extend(changes);
     }
     if let [_] = changed {
-        return Some(match &told[..] {
-            [one] => format!("{name} · {}", one.said()),
-            [first, rest @ ..] if rest.iter().all(|change| change == first) => {
+        let mut fields: Vec<String> = Vec::new();
+        for change in &told {
+            if !fields.contains(&change.field) {
+                fields.push(change.field.clone());
+            }
+        }
+        return Some(match (&told[..], &fields[..]) {
+            ([first, rest @ ..], _) if rest.iter().all(|change| change == first) => {
                 format!("{name} · {}", first.said())
             }
-            many if fields_of(many).len() <= 3 => {
-                let fields = fields_of(many);
-                format!("{name} · {}", words::join_and(&fields))
-            }
-            many => format!("{name} · {} values", many.len()),
+            (_, few) if few.len() <= 3 => format!("{name} · {}", words::join_and(few)),
+            (_, many) => format!("{name} · {} values", many.len()),
         });
     }
     let (first, rest) = told.split_first()?;
@@ -167,19 +181,8 @@ fn fields_told(
     })
 }
 
-/// The fields `changes` are of, each once.
-fn fields_of(changes: &[FieldChange]) -> Vec<String> {
-    let mut fields: Vec<String> = Vec::new();
-    for change in changes {
-        if !fields.contains(&change.field) {
-            fields.push(change.field.clone());
-        }
-    }
-    fields
-}
-
-/// A field of a thing that changed: its name in words, and the values it went from and to where
-/// they read in a line.
+/// A field of a thing that changed: what its page calls it, and the values it went from and to
+/// where they read in a line.
 #[derive(PartialEq)]
 struct FieldChange {
     field: String,
@@ -196,44 +199,117 @@ impl FieldChange {
     }
 }
 
-/// Every value `now` holds otherwise than `was` does, each at the deepest place that tells them
-/// apart.
-fn differences(
-    after: &FolderReader,
-    (was, now): (&Value, &Value),
-    field: &str,
-    found: &mut Vec<FieldChange>,
-) {
+/// A value of a thing as its change is told: what describes it within the shape `root` of its
+/// type, and what its page calls the field it is or is in.
+#[derive(Clone, Copy)]
+struct Told<'t> {
+    project: &'t Project,
+    after: &'t FolderReader,
+    root: &'t Value,
+    schema: &'t Value,
+    field: &'t str,
+}
+
+impl Told<'_> {
+    /// What holds under `name` in it, where it holds `value`: a field by what its type calls it
+    /// on a page, an entry kept under a word or a thing by the name of that.
+    fn held<'t>(&'t self, name: &'t str, label: &'t mut String, value: &Value) -> Told<'t> {
+        let shape = schema::settle(self.root, schema::non_null(self.root, self.schema), value);
+        let field = match schema::kind(self.root, shape) {
+            SchemaKind::Map(entries) => {
+                let named = thing_named(self.after, name);
+                *label = named.unwrap_or_else(|| schema::title(name));
+                entries
+            }
+            _ => {
+                let field = schema::property(shape, name);
+                *label = schema::label(name, field);
+                field
+            }
+        };
+        Told {
+            schema: field,
+            field: label.as_str(),
+            ..*self
+        }
+    }
+
+    /// `value` of it as a line shows it: what stands for something by the name its page says.
+    fn shown(&self, value: &Value) -> Option<String> {
+        let text = value.as_str();
+        let named = text.and_then(|text| named_in(self.project, self.root, self.schema, text));
+        named.or_else(|| shown(self.after, value))
+    }
+}
+
+/// Every field `now` holds otherwise than `was` does, each at the deepest place its page shows
+/// as one: a list whose entries hold more than a value each is one field, whatever changed in
+/// it, and so is a list of numbers more than one of which changed.
+fn differences(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldChange>) {
+    let one_each = |list: &[Value]| !list.iter().any(|held| held.is_array() || held.is_object());
     match (was, now) {
-        (was, now) if was == now => {}
+        (was, now) if alike(was, now) => {}
         (Value::Object(was), Value::Object(now)) => {
-            for (name, value) in now {
+            let gone = was.iter().filter(|(name, _)| !now.contains_key(*name));
+            let gone = gone.map(|(name, value)| (name, value, &Value::Null));
+            let held = now.iter().map(|(name, value)| {
                 let before = was.get(name).unwrap_or(&Value::Null);
-                differences(after, (before, value), name, found);
-            }
-            for (name, value) in was {
-                if !now.contains_key(name) {
-                    differences(after, (value, &Value::Null), name, found);
-                }
+                (name, before, value)
+            });
+            for (name, before, value) in held.chain(gone) {
+                let shaped = if value.is_null() { before } else { value };
+                let mut label = String::new();
+                let field = told.held(name, &mut label, shaped);
+                differences(&field, (before, value), found);
             }
         }
-        (Value::Array(was), Value::Array(now)) if was.len() == now.len() && !as_one(was, now) => {
+        (Value::Array(was), Value::Array(now))
+            if was.len() == now.len() && one_each(was) && one_each(now) && !as_one(was, now) =>
+        {
             for (was, now) in was.iter().zip(now) {
-                differences(after, (was, now), field, found);
+                differences(told, (was, now), found);
             }
         }
-        (was, now) => found.push(FieldChange {
-            field: thing_named(after, field).unwrap_or_else(|| schema::title(field)),
-            old: shown(after, was),
-            new: shown(after, now),
+        (Value::Array(_), Value::Array(_)) => found.push(FieldChange {
+            field: told.field.to_owned(),
+            old: None,
+            new: None,
         }),
+        (was, now) => found.push(FieldChange {
+            field: told.field.to_owned(),
+            old: told.shown(was),
+            new: told.shown(now),
+        }),
+    }
+}
+
+/// Whether two values read alike, a number however it is written.
+fn alike(one: &Value, other: &Value) -> bool {
+    match (one, other) {
+        (Value::Number(one), Value::Number(other)) => {
+            one == other || one.as_f64() == other.as_f64()
+        }
+        (Value::Array(one), Value::Array(other)) => {
+            one.len() == other.len() && one.iter().zip(other).all(|(one, other)| alike(one, other))
+        }
+        (Value::Object(one), Value::Object(other)) => {
+            one.len() == other.len()
+                && one
+                    .iter()
+                    .all(|(name, one)| other.get(name).is_some_and(|other| alike(one, other)))
+        }
+        (one, other) => one == other,
     }
 }
 
 /// Whether two lists of numbers differ in more than one, and so as one value: a colour, a spot.
 fn as_one(was: &[Value], now: &[Value]) -> bool {
     let numbers = |list: &[Value]| list.iter().all(Value::is_number);
-    let unlike = was.iter().zip(now).filter(|(was, now)| was != now).count();
+    let unlike = was
+        .iter()
+        .zip(now)
+        .filter(|(was, now)| !alike(was, now))
+        .count();
     numbers(was) && numbers(now) && unlike > 1
 }
 

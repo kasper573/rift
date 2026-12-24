@@ -92,9 +92,9 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .unwrap_or_default();
     panel::told_below(ui, editor, "shader code", |editor, ui| match &read {
         Ok(def) => code_pane(editor, ui, def, key, &file, &current),
-        Err(errors) => {
+        Err(_) => {
             sheet::section(ui, &format!("code · {file}"));
-            widgets::unreadable(ui, key, errors);
+            widgets::unreadable(editor, ui, key);
         }
     });
     row_form::page_beside(editor, ui, VfxShaderDef::TABLE, key);

@@ -40,7 +40,7 @@ pub(crate) use self::numbered::{NumberedAct, NumberedRow, NumberedTable, Numbers
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
 pub(crate) use self::stacks::{read as read_stacks, said as said_stacks};
 pub(crate) use self::standing::{
-    Beneath, FieldOf, LaidFields, Standing, name_in, name_of_thing, names_like, standing,
+    Beneath, FieldOf, LaidFields, Standing, name_in, name_of_thing, named_in, names_like, standing,
     thing_called, worded, worded_in,
 };
 pub(crate) use self::starts::StartsFrom;
@@ -320,6 +320,16 @@ impl<'a> FormCx<'a> {
     pub(crate) fn turn_card(&mut self, path: &str, open: bool) {
         let folds = self.folds_at(path);
         self.state.turn(&folds, open);
+    }
+
+    /// Whether the game as it last loaded waits for a value at `path` of the row: one that a rule
+    /// across files asks of it, as a skill's steps ask for its power.
+    pub(crate) fn waited_for(&self, path: &str) -> bool {
+        let Some(file) = self.row_key.as_deref().map(fields_file) else {
+            return false;
+        };
+        let mut gaps = self.project.gaps.iter();
+        gaps.any(|gap| gap.file == file && gap.at.pointer() == path)
     }
 
     /// What is wrong with the value at `path`.

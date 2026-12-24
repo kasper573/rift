@@ -59,7 +59,8 @@ pub struct LaidThing {
     pub fields: Value,
     /// Which of its files states each.
     pub from: Sources,
-    /// Its fields as they would be laid without its own file, and which of the others states each.
+    /// What lies under its own file: the others laid over one another, without what the default
+    /// says for things of another sort, and which of them states each.
     pub under: Value,
     pub under_from: Sources,
     /// Every value of `fields` a file states whole, by pointer.
@@ -669,14 +670,15 @@ impl FolderReader {
                 })
             })
             .collect();
-        let (values, groups) = match (&layers.value, laying.laid()) {
+        let (lower, lines) = layers.lower_with_lines(laying);
+        let (values, groups, under) = match (&layers.value, laying.laid()) {
             (Value::Object(laid), true) => {
                 let lays = laying.lays();
-                (lays.values(laid), lays.groups_in(laid))
+                let under = lays.reaching(lower, laid);
+                (lays.values(laid), lays.groups_in(laid), under)
             }
-            _ => Default::default(),
+            _ => (Vec::new(), Vec::new(), lower),
         };
-        let (under, lines) = layers.lower_with_lines(laying);
         Some(LaidThing {
             under: Value::Object(under.value),
             under_from: under.from,

@@ -1116,9 +1116,12 @@ pub(super) struct Told<'t> {
 pub(super) enum Stance {
     /// As anyone who plays it: whatever it lacks stops it.
     Held,
-    /// As whoever makes it: what it lacks is told apart from what is wrong with it, and nothing in
-    /// it need be within a player's reach yet.
+    /// As whoever makes it: what it lacks is told apart from what is wrong with it.
     Making,
+    /// As whoever makes it, with something else read in the place of what lacks a value: whether
+    /// a player comes to each thing isn't asked of it, since what leads to one may be what was
+    /// left out.
+    StoodIn,
 }
 
 /// What kept a game from loading.
@@ -1276,6 +1279,10 @@ pub struct LoadFlaws(pub Option<LoadReport>);
 /// Every value a game loaded to be worked on still lacks, each of which keeps it from being played.
 pub(super) struct LoadGaps(pub Vec<LoadError>);
 
+/// Built into content read with something else in the place of what a thing of the game lacks or
+/// has wrong.
+struct StandsIn;
+
 /// Built into content the loader made: the folder it was loaded from, which tells what each file
 /// states of its own.
 struct LoadedFrom(Arc<dyn ContentFolder>);
@@ -1305,7 +1312,13 @@ impl Content {
     /// This content as that of a game that still lacks `gaps`, read with something else in place
     /// of what lacks them.
     pub(super) fn with_gaps(&self, gaps: Vec<LoadError>) -> Content {
-        self.with_built(LoadGaps(gaps))
+        self.with_built(LoadGaps(gaps)).with_built(StandsIn)
+    }
+
+    /// Whether the game was read with something else in the place of what a thing of it lacks or
+    /// has wrong: what this content holds is then not all what the game's files state.
+    pub fn stands_in(&self) -> bool {
+        self.has_built::<StandsIn>()
     }
 
     /// The content as a game is held to it: refused for the flaws it loaded with.
@@ -1527,9 +1540,16 @@ impl Loading {
         self.purpose == LoadPurpose::Check
     }
 
-    /// Whether the game is loaded to be worked on, so what a player can't come to yet is no fault.
+    /// Whether the game is loaded to be worked on, so what it still lacks is told apart from
+    /// what is wrong with it.
     pub fn making(&self) -> bool {
-        self.stance == Stance::Making
+        self.stance != Stance::Held
+    }
+
+    /// Whether the game is read as its files stand, with nothing else in the place of a part of
+    /// it: only then can it be told what no player comes to.
+    pub fn read_whole(&self) -> bool {
+        self.stance != Stance::StoodIn
     }
 
     /// Whether the load holds the row at `path` of `table` to the thorough checks that rest only

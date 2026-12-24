@@ -564,6 +564,39 @@ impl Lays {
         }
     }
 
+    /// What of `lower`, the files under a thing's own laid over one another, lies under the thing
+    /// laid as `thing`: all but what the default file says for things of another sort.
+    pub fn reaching(&self, lower: Laid, thing: &Map<String, Value>) -> Laid {
+        let Laid {
+            mut value,
+            mut from,
+        } = lower;
+        self.keep_reaching(&mut value, thing, "", &mut from);
+        Laid { value, from }
+    }
+
+    fn keep_reaching(
+        &self,
+        lower: &mut Map<String, Value>,
+        thing: &Map<String, Value>,
+        pointer: &str,
+        from: &mut Sources,
+    ) {
+        for (key, field) in &self.fields {
+            let at = under(pointer, key);
+            if from.of(&at) == Layer::Default && field.passed_over(thing) {
+                if lower.remove(key).is_some() {
+                    from.forget(&at);
+                }
+            } else if let Some(group) = &field.group
+                && let Some(Value::Object(below)) = lower.get_mut(key)
+                && let Some(Value::Object(held)) = thing.get(key)
+            {
+                group.keep_reaching(below, held, &at, from);
+            }
+        }
+    }
+
     /// Whether `value` lacks a value only a thing can state, in it or in a group it can't be
     /// without.
     fn lacks_essential(&self, value: &Map<String, Value>) -> bool {
@@ -587,7 +620,7 @@ impl Lays {
     /// What a thing states of its own for it to be laid as `after`, where `own` is what it states
     /// now, `lower` what is laid under it, and `before`, where it reads, how the two are laid now:
     /// it goes on stating all it states, even what is stated alike under it, and states what
-    /// changed.
+    /// changed, a value its default has only for things of another sort among it.
     pub fn own_after(
         &self,
         own: &Map<String, Value>,
@@ -659,10 +692,12 @@ impl Lays {
                 (Some(after), Some(_)) => {
                     result.insert(key.clone(), after.clone());
                 }
-                (Some(after), None) => {
-                    let inherited = was.or(below).is_some_and(|under| alike(under, after));
-                    if !inherited {
-                        result.insert(key.clone(), after.clone());
+                (Some(said), None) => {
+                    // What the default says for things of another sort doesn't lie under this one.
+                    let reaches = !field.is_some_and(|field| field.passed_over(after));
+                    let under = was.or(below.filter(|_| reaches));
+                    if !under.is_some_and(|under| alike(under, said)) {
+                        result.insert(key.clone(), said.clone());
                     }
                 }
                 (None, Some(stated)) if was.is_none() => {

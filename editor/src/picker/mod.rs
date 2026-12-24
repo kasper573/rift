@@ -623,21 +623,23 @@ pub(crate) fn choose(
         .max_height(LIST_HEIGHT)
         .auto_shrink([false, true])
         .id_salt(id.with("list"));
+    // What makes a new thing stands over the list, in sight wherever the list is scrolled to.
+    let over = usize::from(matches!(list.lines.first(), Some(Line::New)));
+    let label = new.as_ref().map(|new| new.label.as_str());
+    let label = label.unwrap_or_default();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(ui, LINE, list.lines.len(), |ui, shown| {
+        for index in 0..over {
+            drawing.line(ui, cx, (index, &list.lines[index]), label);
+        }
+        area.show_rows(ui, LINE, list.lines.len() - over, |ui, shown| {
             let top = ui.cursor().top();
             for index in shown.clone() {
-                let label = new.as_ref().map(|new| new.label.as_str());
-                drawing.line(
-                    ui,
-                    cx,
-                    (index, &list.lines[index]),
-                    label.unwrap_or_default(),
-                );
+                let index = index + over;
+                drawing.line(ui, cx, (index, &list.lines[index]), label);
             }
             let brought = lit.filter(|_| up || down || menu::opened_afresh(ui, id.with("lit")));
-            if let Some(lit) = brought {
+            if let Some(lit) = brought.and_then(|lit| lit.checked_sub(over)) {
                 let y = top + (lit as f32 - shown.start as f32) * LINE;
                 let line = Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + LINE);
                 ui.scroll_to_rect(line, None);

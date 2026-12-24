@@ -290,7 +290,7 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
             }
             // The menu the picture is of would stand over what the scene shows next.
             for mut window in &mut windows {
-                egui::Popup::close_all(window.get_mut());
+                ui::menu::close_all(window.get_mut());
             }
             scenes::open(&mut editor, &shot.rest);
         },
@@ -557,7 +557,7 @@ impl Editor {
     ) {
         self.start.opening = None;
         match opened {
-            Ok((project, _)) if project.report.is_some() => {
+            Ok((project, _)) if project.content.is_none() => {
                 self.say_opened(folder, &project);
                 self.settings.opened(folder);
                 self.save_settings();
@@ -634,7 +634,11 @@ impl Editor {
 
     fn say_opened(&mut self, folder: &Path, project: &Project) {
         match (&project.report, project.last_load) {
-            (Some(report), _) => self.say(format!(
+            (Some(_), Some(_)) => self.say(format!(
+                "Opened {} without what stops the game: Problems lists it",
+                folder.display()
+            )),
+            (Some(report), None) => self.say(format!(
                 "{} did not load: {} errors",
                 folder.display(),
                 report.errors.len()

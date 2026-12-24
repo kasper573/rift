@@ -6,6 +6,7 @@ use super::asset::AssetKind;
 use super::gltf::{self, GltfImage, GltfInfo};
 use super::load::{FileHash, FileHashes, Loading};
 use super::report::{ContentProblem, ErrorPlace};
+use crate::core::derived::{self, DerivedKey};
 use crate::core::units::Seconds;
 
 pub struct ImageSizes(pub HashMap<String, (u32, u32)>);
@@ -88,6 +89,22 @@ pub fn check_media(loading: &mut Loading) {
     let mut sizes = HashMap::new();
     let mut models = HashMap::new();
     for (path, result) in checked {
+        let heard = match &result {
+            Ok(Decoded::Sound { peak, .. }) => Some(*peak),
+            Ok(Decoded::Plain) if AssetKind::of(&path) == Some(AssetKind::Audio) => Some(None),
+            _ => None,
+        };
+        let peak = heard.and_then(|found| loudest(hashes.get(&path), found));
+        if let Some(peak) = peak.filter(|peak| *peak > FULL) {
+            loading.file_warning(
+                path.clone(),
+                ContentProblem::new(
+                    "too loud",
+                    format!("{:.1} dB above full at its loudest", 20.0 * peak.log10()),
+                    "a clip no louder than full",
+                ),
+            );
+        }
         match result {
             Ok(Decoded::Image(size)) => {
                 sizes.insert(path, size);
@@ -98,16 +115,6 @@ pub fn check_media(loading: &mut Loading) {
                 }
                 models.insert(path, *info);
             }
-            Ok(Decoded::Sound {
-                peak: Some(peak), ..
-            }) if peak > FULL => loading.file_warning(
-                path,
-                ContentProblem::new(
-                    "too loud",
-                    format!("{:.1} dB above full at its loudest", 20.0 * peak.log10()),
-                    "a clip no louder than full",
-                ),
-            ),
             Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
             Err(problem) => loading.file_error(
                 path,
@@ -122,6 +129,34 @@ pub fn check_media(loading: &mut Loading) {
 
 /// The loudest a clip may be without its waves being cut, with room for how a sample rounds.
 const FULL: f32 = 1.001;
+
+/// How loud the clip that hashes to `hashed` is at its loudest: as `found` where the load decoded
+/// it whole, else as this build found it when it last decoded a clip holding the same. A load
+/// that trusts a clip reads only how long it is, and tells of one too loud all the same.
+fn loudest(hashed: Option<&FileHash>, found: Option<f32>) -> Option<f32> {
+    static PEAKS: LazyLock<Mutex<HashMap<String, Option<f32>>>> = LazyLock::new(Mutex::default);
+    let (Some(FileHash { hash, .. }), Ok(mut peaks)) = (hashed, PEAKS.lock()) else {
+        return found;
+    };
+    let key = || DerivedKey::of("loud clip", [hash.as_bytes()]);
+    let store = derived::store();
+    let known = peaks.get(hash).copied();
+    let peak = match (found, known) {
+        (None, Some(known)) => known,
+        (None, None) => store.and_then(|store| serde_json::from_slice(&store.read(&key())?).ok()),
+        (Some(peak), _) => {
+            if peak > FULL
+                && known != Some(Some(peak))
+                && let (Some(store), Ok(bytes)) = (store, serde_json::to_vec(&peak))
+            {
+                store.write(&key(), &bytes);
+            }
+            Some(peak)
+        }
+    };
+    peaks.insert(hash.clone(), peak);
+    peak
+}
 
 /// What a model's images must be: PNG files that the game holds, never kept inside it,
 /// so each is read at its own pace and only when the model is drawn.

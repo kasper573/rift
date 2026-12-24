@@ -2122,7 +2122,9 @@ fn build_all(loading: &mut Loading) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
     let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
-    let mut stood: Vec<Vec<Flattened>> = areas.iter().map(|_| Vec::new()).collect();
+    // An area that can't be built still places what its scene lays, which the rules about what
+    // an area holds judge it by.
+    let mut stood: Vec<Vec<Flattened>> = content.built::<PlacedModules>().0.clone();
     let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);

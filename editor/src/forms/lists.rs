@@ -715,17 +715,14 @@ fn asked(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &
     let button = control_text(ui, words, said.is_none());
     let button = button.on_hover_text(words);
     let mut changed = FormChange::default();
-    egui::Popup::from_toggle_button_response(&button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .width(ASKING)
-        .show(|ui| {
-            ui.set_width(ASKING);
-            changed = super::value(ui, cx, field, value, path);
-            if !value.is_null() && controls::faded(ui, "Take it off").clicked() {
-                *value = Value::Null;
-                changed = FormChange::at(path);
-            }
-        });
+    ui::menu::card(&button, ASKING).show(|ui| {
+        ui.set_width(ASKING);
+        changed = super::value(ui, cx, field, value, path);
+        if !value.is_null() && controls::faded(ui, "Take it off").clicked() {
+            *value = Value::Null;
+            changed = FormChange::at(path);
+        }
+    });
     changed
 }
 

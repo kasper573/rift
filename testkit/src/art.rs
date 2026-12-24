@@ -419,6 +419,23 @@ pub fn wav() -> Vec<u8> {
     wav_of(&[0; 8])
 }
 
+/// A WAV a moment long whose waves go half as high again as full.
+pub fn wav_over_full() -> Vec<u8> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut bytes = Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(&mut bytes, spec).expect("a wav header");
+    for _ in 0..8 {
+        writer.write_sample(1.5_f32).expect("a wav sample");
+    }
+    writer.finalize().expect("a wav");
+    bytes.into_inner()
+}
+
 /// A WAV of `samples`, a moment long.
 pub(crate) fn wav_of(samples: &[i16]) -> Vec<u8> {
     const RATE: u32 = 8000;

@@ -480,6 +480,9 @@ fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_si
     let mut editor = support::open(game, &scratch);
     let window = egui::vec2(1000.0, 500.0);
     let mut page = Page::in_window(&mut editor, "npc", vec![path("npc", "wolf")], window);
+    let top = |pointer: &str| page.field(pointer).rect.top();
+    let mut drawn = ["/name", "/stats/health", "/leash", "/attitude"];
+    drawn.sort_by(|a, b| top(a).total_cmp(&top(b)));
     let mut reached: Vec<String> = Vec::new();
     for _ in 0..120 {
         page.press(&mut editor, Key::Tab, Modifiers::NONE);
@@ -508,10 +511,6 @@ fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_si
         });
     let mut down = [name, health, leash, attitude];
     down.sort_unstable();
-    // Those scrolled out above are all cut off at the same top.
-    let foot = |pointer: &str| page.field(pointer).rect.bottom();
-    let mut drawn = ["/name", "/stats/health", "/leash", "/attitude"];
-    drawn.sort_by(|a, b| foot(a).total_cmp(&foot(b)));
     assert_eq!(drawn.map(|pointer| place(pointer).expect("reached")), down);
 }
 
@@ -702,6 +701,8 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     let mut page = Page::of(&mut editor, "npc", "wolf");
     let said = "Cub takes this row too. Stray has a list of its own.";
     assert!(page.drawn.rect(said).is_none());
+    let under_the_head = |page: &Page| page.thing.fields.first().map(|field| field.rect.top());
+    let stood = under_the_head(&page);
 
     page.click_on(&mut editor, "Item");
 
@@ -713,6 +714,11 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     );
     let needs = page.needs.clone().unwrap_or_default();
     assert!(needs.contains("an item for Loot"), "{needs}");
+    assert_eq!(
+        under_the_head(&page),
+        stood,
+        "the line that says so has its place kept, so nothing under it moves when it comes"
+    );
     editor.open_path(&path("npc", "wolf"));
     let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
     let said = |(text, _): &&(String, egui::Rect)| text.contains("an item for Loot");

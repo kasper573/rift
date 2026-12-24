@@ -53,9 +53,17 @@ fn parts(editor: &mut Editor, ui: &mut Ui) -> Option<ProblemStep> {
         part.show(editor, ui, &stopping, &mut done);
     }
     if !to_look_at.is_empty() {
+        let refused = editor
+            .project
+            .as_ref()
+            .is_some_and(|project| !project.loads());
         let part = ProblemPart {
             title: "To look at",
-            about: "Hints. They stop nothing.",
+            about: if refused {
+                "Hints, as the game was when it last loaded. They stop nothing."
+            } else {
+                "Hints. They stop nothing."
+            },
             color: ink::OCHRE,
             stops: false,
         };

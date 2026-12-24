@@ -1489,10 +1489,19 @@ pub fn check_all(loading: &mut Loading) {
     }
 }
 
+/// The rule a quest breaks that no script offers.
+pub const NEVER_OFFERED: &str = "never offered";
+/// The rule a quest breaks that no script takes back.
+pub const NEVER_TURNED_IN: &str = "never turned in";
+/// The rule a quest breaks that only those who stand in no area offer.
+pub const OFFERED_NOWHERE: &str = "offered nowhere";
+/// The rule a quest breaks that only those who stand in no area take back.
+pub const TURNED_IN_NOWHERE: &str = "turned in nowhere";
+
 /// What a whole game must do with its quests: offer and take back every one, from an owner
-/// placed somewhere.
+/// placed somewhere. Each is still to be made in a game that is worked on.
 pub fn check_reached(loading: &mut Loading) {
-    if loading.making() {
+    if !loading.read_whole() {
         return;
     }
     let content = loading.content();
@@ -1527,20 +1536,22 @@ fn check_parties(loading: &mut Loading, scripts: &Scripts, parties: &Parties) {
                 id,
                 "",
                 ContentProblem::new(
-                    "never offered",
+                    NEVER_OFFERED,
                     key,
                     "a script that may reach offer_quest or accept_quest for it",
-                ),
+                )
+                .gap(),
             );
         } else if !givers {
             loading.row_error(
                 id,
                 "",
                 ContentProblem::new(
-                    "lives nowhere",
+                    OFFERED_NOWHERE,
                     key,
                     "an owner placed in an area that may offer it",
-                ),
+                )
+                .gap(),
             );
         }
         if !turned_in.contains(&id) {
@@ -1548,20 +1559,22 @@ fn check_parties(loading: &mut Loading, scripts: &Scripts, parties: &Parties) {
                 id,
                 "",
                 ContentProblem::new(
-                    "never turned in",
+                    NEVER_TURNED_IN,
                     key,
                     "a script that may reach turn_in for it",
-                ),
+                )
+                .gap(),
             );
         } else if !turn_ins {
             loading.row_error(
                 id,
                 "",
                 ContentProblem::new(
-                    "lives nowhere",
+                    TURNED_IN_NOWHERE,
                     key,
                     "an owner placed in an area that may turn it in",
-                ),
+                )
+                .gap(),
             );
         }
     }
