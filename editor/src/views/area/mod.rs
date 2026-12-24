@@ -79,6 +79,7 @@ use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey};
 use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::systems::actor::Pose;
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
 use engine::systems::actor::stance;
@@ -91,7 +92,7 @@ use engine::systems::area::{
     self, AreaDef, AreaId, AreaModule, AreaModuleKind, LaidModule, Picture, Pictured, Thing,
     Weather,
 };
-use engine::systems::npc::{NpcDef, absence};
+use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
 use engine::systems::spawner::Stocked;
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
@@ -195,6 +196,7 @@ pub struct AreaViewState {
     pub readout: status::Readout,
     /// How the camera was turned and tilted before the map button looked straight down.
     pub looked_from: Option<(Radians, Radians)>,
+    under_pointer: Option<TakesKeys>,
     pub drag: Option<AreaDrag>,
     /// What the last press on the stage found under the pointer, for the drag it may start.
     pub(crate) press: Option<StagePress>,
@@ -270,7 +272,25 @@ pub struct CameraLook {
     pub pitch: Option<Degrees>,
 }
 
+/// The parts of the page that answer the same keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TakesKeys {
+    SceneList,
+    Stage,
+}
+
 impl AreaViewState {
+    /// Whether `part` has the keys this frame: it is under the pointer, or it was clicked last and
+    /// the pointer is over neither, so a key is never answered twice.
+    pub(super) fn takes_keys(&mut self, part: TakesKeys, hovered: bool, focused: bool) -> bool {
+        if hovered {
+            self.under_pointer = Some(part);
+        } else if self.under_pointer == Some(part) {
+            self.under_pointer = None;
+        }
+        hovered || focused && self.under_pointer.is_none()
+    }
+
     /// Whether an edit made here is still on its way into the files: a stroke whose ground is
     /// still being read, or a flood still spreading.
     pub fn laying(&self) -> bool {
@@ -552,7 +572,9 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     if response.clicked() || response.drag_started() {
         response.request_focus();
     }
-    let keys = (response.hovered() || response.has_focus()) && !ui.ctx().text_edit_focused();
+    let view = editor.views.area.view_mut(view_key);
+    let keys = view.takes_keys(TakesKeys::Stage, response.hovered(), response.has_focus())
+        && !ui.ctx().text_edit_focused();
     let frame = AreaFrame {
         snapshot,
         canvas,
@@ -927,6 +949,17 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     if let Some(person) = height_import::person(editor, view_key, frame) {
         cast = cast.iter().cloned().chain([person]).collect();
     }
+    let creatures = draw::ghost_creatures(editor, view_key, frame);
+    if !creatures.is_empty() {
+        let known = |npc: NpcId| {
+            let path = frame.reader.path_of(npc)?;
+            frame.content.by_path::<NpcDef>(path)
+        };
+        let ghosts = creatures.into_iter().filter_map(|(npc, at, facing, pose)| {
+            Some(standing(frame, known(npc)?, at, facing, pose).actor)
+        });
+        cast = cast.iter().cloned().chain(ghosts).collect();
+    }
     let ghost = tools::ghost(editor, view_key, frame);
     if !frame.behind && !ground_edited(editor, &frame.bundle) {
         editor.views.area.view_mut(view_key).written = None;
@@ -1242,7 +1275,7 @@ struct Standing {
 /// shows, over the ground it draws its places from.
 fn cast_spots(frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
     let content = &frame.content;
-    let figure = |npc: engine::systems::npc::NpcId| {
+    let figure = |npc: NpcId| {
         let npc = frame
             .reader
             .path_of(npc)
@@ -1320,41 +1353,13 @@ fn stand_spot(
 ) -> CastMade {
     let content = &frame.content;
     let area = frame.area();
-    let resolve = |npc: engine::systems::npc::NpcId| {
+    let resolve = |npc: NpcId| {
         frame
             .reader
             .path_of(npc)
             .and_then(|npc| content.by_path::<NpcDef>(npc))
     };
-    let stand = |npc: engine::systems::npc::NpcId, at: Pos<Meters>, facing: Degrees, pose| {
-        let def = npc.get(content);
-        let model = ActorModel::get(content, def.appearance(content).body);
-        let ground = area.heights.height_at(at);
-        let body = model.hitbox();
-        let hands = held::listed(content, model.hands().len(), &def.held).hands;
-        let stance = stance::of_hands(content, &hands);
-        let clip = StageClip::played(
-            model.rig(),
-            model.standing_clip(stance, &Motion::Action(Action::Idle), pose),
-        );
-        Standing {
-            middle: DVec3::new(at.x, ground.0 + body.height.0 / 2.0, at.y),
-            extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
-            actor: StandingActor {
-                body: model.dressed(&look(content, &def.appearance(content), &BTreeMap::new())),
-                clip: Some(clip),
-                place: WorldPlace {
-                    rotation: facing_rotation(facing.radians()),
-                    ..WorldPlace::at(at, ground)
-                },
-                held: None,
-                crossed: Vec::new(),
-                props: super::stage::props(content, model, model.hands(), &hands),
-                layers: None,
-                shows: AlwaysShows::of(model),
-            },
-        }
-    };
+    let stand = |npc, at, facing, pose| standing(frame, npc, at, facing, pose);
     let stand_prop = |placed: PropPlacement| Ghost {
         prop: placed.prop,
         place: (area.snap_surfaces).stand((&area.heights, &area.liquid), &placed),
@@ -1414,7 +1419,7 @@ fn stand_spot(
                         npc,
                         at,
                         Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32),
-                        engine::systems::actor::Pose::Idle,
+                        Pose::Idle,
                     )
                 })),
                 Some(&PreviewPlace {
@@ -1427,6 +1432,44 @@ fn stand_spot(
                 None => CastMade::Nothing,
             }
         }
+    }
+}
+
+/// The creature `npc` as it stands at `at` with nothing to do.
+fn standing(
+    frame: &AreaFrame,
+    npc: NpcId,
+    at: Pos<Meters>,
+    facing: Degrees,
+    pose: Pose,
+) -> Standing {
+    let (content, area) = (&frame.content, frame.area());
+    let def = npc.get(content);
+    let model = ActorModel::get(content, def.appearance(content).body);
+    let ground = area.heights.height_at(at);
+    let body = model.hitbox();
+    let hands = held::listed(content, model.hands().len(), &def.held).hands;
+    let stance = stance::of_hands(content, &hands);
+    let clip = StageClip::played(
+        model.rig(),
+        model.standing_clip(stance, &Motion::Action(Action::Idle), pose),
+    );
+    Standing {
+        middle: DVec3::new(at.x, ground.0 + body.height.0 / 2.0, at.y),
+        extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
+        actor: StandingActor {
+            body: model.dressed(&look(content, &def.appearance(content), &BTreeMap::new())),
+            clip: Some(clip),
+            place: WorldPlace {
+                rotation: facing_rotation(facing.radians()),
+                ..WorldPlace::at(at, ground)
+            },
+            held: None,
+            crossed: Vec::new(),
+            props: super::stage::props(content, model, model.hands(), &hands),
+            layers: None,
+            shows: AlwaysShows::of(model),
+        },
     }
 }
 

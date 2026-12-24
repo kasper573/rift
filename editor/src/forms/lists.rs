@@ -175,8 +175,8 @@ pub(super) fn items(
         drawn.push((index, rect));
         if probed {
             told.push(ShownListRow {
+                said: said_of(cx, item, entry, &entry_path),
                 pointer: entry_path,
-                said: said_of(cx, item, entry),
                 rect: rect.intersect(ui.clip_rect()),
                 open,
                 marked: list_row::marked(ui, id) == Some(index),
@@ -391,8 +391,11 @@ struct EntryShown {
     marks: RowMarks,
 }
 
-/// What an entry of a list holds, in a sentence.
-fn said_of(cx: &FormCx, item: &Value, entry: &Value) -> String {
+/// What the entry of a list at `path` holds, in a sentence.
+fn said_of(cx: &FormCx, item: &Value, entry: &Value, path: &str) -> String {
+    if let Some(line) = cx.lines.get(path) {
+        return line.clone();
+    }
     let kind = TypeTag::of_json(entry).map(|tag| schema::title(&tag));
     let said = super::worded(cx, item, entry).unwrap_or_else(|| sentence(cx, item, entry));
     let said = Some(said).filter(|said| !said.is_empty());

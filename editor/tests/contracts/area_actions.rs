@@ -132,26 +132,36 @@ fn copied_rows_are_laid_in_the_order_the_scene_lists_them_each_under_a_name_free
 }
 
 #[test]
-fn ctrl_g_over_the_scene_graph_groups_the_selection() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = editor_with_a_door(&scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let over_the_panel = vec![egui::Event::PointerMoved(egui::pos2(150.0, 400.0))];
-    support::area_frames(&mut frames, &mut editor, &area(), over_the_panel.clone());
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
-    support::area_frames(&mut frames, &mut editor, &area(), over_the_panel);
-
+fn ctrl_g_groups_the_selection_once_wherever_the_pointer_is() {
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
-    let ctrl_g = [egui::Event::ModifiersChanged(ctrl)]
-        .into_iter()
-        .chain(key(egui::Key::G, ctrl))
-        .collect();
-    support::area_frames(&mut frames, &mut editor, &area(), ctrl_g);
+    let (over_the_list, over_the_stage) = (egui::pos2(150.0, 400.0), egui::pos2(800.0, 300.0));
+    for pointer in [over_the_list, over_the_stage] {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = editor_with_a_door(&scratch);
+        let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+        let mut frame = |events: Vec<egui::Event>| {
+            support::area_frames(&mut frames, &mut editor, &area(), events)
+        };
+        frame(Vec::new());
+        for events in support::click(frame(Vec::new()).leftmost("barn-doors")) {
+            frame(events);
+        }
+        frame(vec![egui::Event::PointerMoved(pointer)]);
+        let ctrl_g = [egui::Event::ModifiersChanged(ctrl)]
+            .into_iter()
+            .chain(key(egui::Key::G, ctrl))
+            .collect();
+        frame(ctrl_g);
 
-    let scene = support::scene(&editor, &area());
-    assert_eq!(scene.len(), 1);
-    assert!(nodes::is_group(&scene[0]));
-    assert_eq!(scene[0].children().len(), 1);
+        let scene = support::scene(&editor, &area());
+        assert_eq!(scene.len(), 1);
+        assert!(
+            nodes::is_group(&scene[0]),
+            "with the pointer at {pointer:?}"
+        );
+        let held = support::names(scene[0].children());
+        assert_eq!(held, ["barn-doors"], "with the pointer at {pointer:?}");
+    }
 }
 
 /// Opening an area's page, holding a card over it, looking at it another way and closing it

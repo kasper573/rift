@@ -1080,6 +1080,9 @@ fn module_inspector(
         let area = cx.project.read::<AreaDef>(bundle).ok();
         let ground = area.as_ref().map(|area| area.size.bounds());
         let before = module.clone();
+        if let AreaModule::Building(building) = &mut *module {
+            changed |= storeys_row(ui, cx, building, &path);
+        }
         changed |= module_fields(ui, cx, module, &path, Drawn::Standing { ground });
         if changed {
             settle(cx, module, &before, bundle);
@@ -1123,36 +1126,8 @@ fn module_inspector(
                 from_npc(ui, cx, npc);
             }
         }
-        AreaModule::Building(building) => {
+        AreaModule::Building(_) => {
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::muted(format!(
-                    "{} storey{}",
-                    building.storeys.len(),
-                    ui::words::plural(building.storeys.len())
-                )));
-                let storeys = if controls::button(ui, "Add a storey")
-                    .on_hover_text("with the outline of the one below")
-                    .clicked()
-                {
-                    Some(building.add_storey())
-                } else if building.storeys.len() > 1
-                    && controls::button(ui, "Remove the top storey")
-                        .on_hover_text("with all that stands on it")
-                        .clicked()
-                {
-                    Some(building.remove_storey(building.storeys.len() - 1))
-                } else {
-                    None
-                };
-                match storeys {
-                    Some(Ok(())) => changed = true,
-                    Some(Err(why)) => {
-                        cx.state.errors.insert(path.clone(), why);
-                    }
-                    None => {}
-                }
-            });
             if room.is_none() && controls::button(ui, "Go inside").clicked() {
                 out.go_inside = true;
             }
@@ -1340,6 +1315,32 @@ struct OpeningShown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Only when", transform = SchemaMark::Blank.with("when its kind does"))]
     when: Option<SkyCondition>,
+}
+
+/// How many storeys a building has, with one more or one less at its top.
+fn storeys_row(ui: &mut Ui, cx: &mut FormCx, building: &mut Building, path: &str) -> bool {
+    let count = building.storeys.len();
+    let mut changed = None;
+    form::kv(ui, "Storeys", |ui| {
+        let less = controls::tool(ui, Mark::Minus, "Remove the top storey", count > 1)
+            .on_hover_text("with all that stands on it");
+        ui.label(count.to_string());
+        let more = controls::tool(ui, Mark::Plus, "Add a storey", true)
+            .on_hover_text("with the outline of the one below");
+        if less.clicked() {
+            changed = Some(building.remove_storey(count - 1));
+        } else if more.clicked() {
+            changed = Some(building.add_storey());
+        }
+    });
+    match changed {
+        Some(Ok(())) => true,
+        Some(Err(why)) => {
+            cx.state.errors.insert(path.to_owned(), why);
+            false
+        }
+        None => false,
+    }
 }
 
 /// The pieces the engine works out of `module` that are left out, each put back at a click:

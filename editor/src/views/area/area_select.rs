@@ -8,12 +8,13 @@ use engine::systems::area::{AreaDef, AreaId};
 use ui::egui::{self, Ui};
 use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
+use ui::glyph::Mark;
 use ui::input::NumberField;
-use ui::{controls, form, menu};
+use ui::{chip, controls, form, menu};
 
 use super::area_parts::{self, Part};
 use super::camera::OrbitCamera;
-use super::pins::PinHit;
+use super::pins::{self, PinHit};
 use super::{area_fields, view_key};
 use crate::app::Editor;
 use crate::forms::{self, FormChange};
@@ -201,7 +202,7 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                 if controls::primary(ui, "Set the view from here").clicked() {
                     asked = Some(Asked::SetView);
                 }
-                if controls::button(ui, "Look through it").clicked() {
+                if controls::marked(ui, Mark::Eye, "Look through it").clicked() {
                     asked = Some(Asked::LookThrough);
                 }
                 for (words, value, unit, path) in [
@@ -236,29 +237,32 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                 for (index, slot) in edited.slots.iter_mut().enumerate() {
                     let path = format!("/overlook/slots/{index}");
                     let is_open = slot_open == Some(index);
+                    let stays = (index != last).then_some(ONLY_THE_LAST).or(last_stays);
                     ui.horizontal(|ui| {
+                        let chip = chip::mode_marked(
+                            ui,
+                            pins::SLOT_ICON,
+                            (index + 1).to_string(),
+                            is_open,
+                        );
                         let pose = match slot.pose.as_ref() {
                             "idle" => String::new(),
                             pose => format!(" · {pose}"),
                         };
-                        let said = format!("{} · faces {}°{pose}", index + 1, slot.facing.0);
-                        if ui.selectable_label(is_open, said).clicked() {
+                        let faces = format!("faces {}°{pose}", slot.facing.0);
+                        let faces = egui::Label::new(ui::theme::muted(faces))
+                            .selectable(false)
+                            .sense(egui::Sense::click());
+                        let row = chip.union(ui.add(faces));
+                        let row = match stays {
+                            Some(why) => row.on_hover_text(why),
+                            None => row,
+                        };
+                        if row.clicked() {
                             asked = Some(Asked::Open(index));
                         }
-                        if index == last {
-                            let cross = ui
-                                .add_enabled_ui(last_stays.is_none(), |ui| {
-                                    controls::remove(ui, "the last slot")
-                                })
-                                .inner;
-                            if menu::refused(cross, last_stays).clicked() {
-                                asked = Some(Asked::RemoveLast);
-                            }
-                        } else {
-                            let cross = ui
-                                .add_enabled_ui(false, |ui| controls::remove(ui, "this slot"))
-                                .inner;
-                            menu::refused(cross, Some(ONLY_THE_LAST));
+                        if stays.is_none() && controls::remove(ui, "the last slot").clicked() {
+                            asked = Some(Asked::RemoveLast);
                         }
                     });
                     if is_open {
@@ -280,7 +284,7 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                         });
                     }
                 }
-                if controls::button(ui, "+ Another slot").clicked() {
+                if controls::marked(ui, Mark::Plus, "Another slot").clicked() {
                     asked = Some(Asked::Another);
                 }
             },

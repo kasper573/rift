@@ -540,6 +540,7 @@ fn folders_of(snapshot: &AreaSnapshot, shelf: Shelf) -> Vec<String> {
     let mut folders: Vec<String> = paths
         .iter()
         .map(|path| parent_of(path).to_owned())
+        .filter(|folder| !folder.is_empty() && !rows::is_starters_folder(folder))
         .collect();
     folders.sort();
     folders.dedup();

@@ -17,6 +17,7 @@ use engine::systems::area::character_select::CharacterPlace;
 use engine::systems::area::{AreaDef, AreaId, AreaModule, check_place};
 use ui::egui;
 use ui::egui::{Color32, Pos2, Stroke as EStroke, Vec2};
+use ui::glyph::{Icon, phosphor};
 use ui::theme;
 
 use super::{AreaFrame, AreaSnapshot, nodes, warps};
@@ -226,22 +227,18 @@ pub(crate) fn draw_pins(
     for (slot, place) in slots(frame).iter().enumerate() {
         let at = canvas.to_screen(place.at);
         let lit = picked == Some(PinHit::Slot(slot));
-        pin(painter, at, SLOT_INK, lit);
-        painter.text(
-            at + Vec2::new(0.0, -14.0),
-            egui::Align2::CENTER_CENTER,
-            (slot + 1).to_string(),
-            egui::FontId::proportional(13.0),
-            Color32::WHITE,
-        );
         let way = place.facing.radians().heading();
         let tip = canvas.to_screen(place.at + way * 0.8);
         painter.line_segment([at, tip], EStroke::new(1.5, SLOT_INK));
+        painter.circle_filled(at, 2.5, SLOT_INK);
+        slot_chip(painter, slot_rect(at), slot + 1, lit);
     }
 }
 
 const START_INK: Color32 = Color32::from_rgb(120, 255, 160);
 const ARRIVAL_INK: Color32 = Color32::from_rgb(255, 190, 90);
+/// The sign of a slot a character waits in.
+pub(super) const SLOT_ICON: Icon = Icon::regular(phosphor::USER);
 const SLOT_INK: Color32 = Color32::from_rgb(150, 200, 255);
 
 /// The slots characters wait in, where the area pictured is the character select screen's.
@@ -265,6 +262,35 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32, lit: bool) {
     if lit {
         painter.circle_stroke(at, 8.0, EStroke::new(1.5, color));
     }
+}
+
+/// The chip of a slot over the ground at `at`.
+fn slot_rect(at: Pos2) -> egui::Rect {
+    egui::Rect::from_center_size(at + Vec2::new(0.0, -16.0), Vec2::new(36.0, 20.0))
+}
+
+fn slot_chip(painter: &egui::Painter, rect: egui::Rect, number: usize, lit: bool) {
+    let (fill, ink) = if lit {
+        (ui::ink::INK, ui::ink::LIGHT)
+    } else {
+        (ui::ink::LIGHT, ui::ink::INK)
+    };
+    painter.rect(
+        rect,
+        3.0,
+        fill,
+        EStroke::new(1.0, theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let icon = egui::Rect::from_center_size(rect.center() - Vec2::new(8.0, 0.0), Vec2::splat(13.0));
+    SLOT_ICON.paint(painter, icon, ink);
+    painter.text(
+        rect.center() + Vec2::new(7.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        number.to_string(),
+        egui::FontId::proportional(12.5),
+        ink,
+    );
 }
 
 /// A pin with a flag, for where the game starts.
@@ -306,8 +332,10 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
             (hit_at(arrival.at), pin)
         });
     let slots = slots(frame);
-    let slots =
-        (slots.iter().enumerate()).map(|(slot, place)| (hit_at(place.at), PinHit::Slot(slot)));
+    let slots = (slots.iter().enumerate()).map(|(slot, place)| {
+        let chip = slot_rect(frame.canvas.to_screen(place.at));
+        (chip, PinHit::Slot(slot))
+    });
     arrivals.chain(slots).collect()
 }
 

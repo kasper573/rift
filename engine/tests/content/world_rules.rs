@@ -166,7 +166,7 @@ fn what_a_life_says_wrong_is_told_where_it_says_it() {
         (
             json!({ "outline": all, "waves": { "rounds": [{ "who": wolf, "count": "endless" }] } }),
             "/waves/rounds/0/at_once",
-            "How many at a time?",
+            "how many are there at a time",
         ),
         (
             json!({ "outline": all, "waves": { "rounds": [{ "who": wolf, "count": 2, "at_once": 3 }] } }),

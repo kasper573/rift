@@ -8,6 +8,7 @@ use engine::core::ground::Air;
 use engine::core::math::Rgb;
 use engine::core::units::{Celsius, Degrees, Seconds, Stops};
 use engine::core::vfx::ShaderUse;
+use engine::field;
 use engine::systems::area::lighting::Sun;
 use engine::systems::area::{AreaDef, AreaLight, MadeGround};
 use engine::systems::area_instance::{
@@ -238,7 +239,11 @@ pub(super) fn light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &s
         .show(
             ui,
             |_| {},
-            |ui| changed = forms::of_type(ui, cx, &mut shown, "/light"),
+            |ui| {
+                let sun = [field!(LightShown, sun)];
+                changed = forms::of_type_only(ui, cx, &mut shown, "/light", &sun);
+                changed |= forms::of_type_without(ui, cx, &mut shown, "/light", &sun);
+            },
         )
         .turned;
         changed

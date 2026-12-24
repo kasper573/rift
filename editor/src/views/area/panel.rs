@@ -11,7 +11,7 @@ use ui::glyph::Mark;
 use super::kinds::Armed;
 use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::scene_tree::{self, SceneAction, SceneKept, SceneSource};
-use super::{AreaSnapshot, catalogue, nodes, placement, select, shown_hours};
+use super::{AreaSnapshot, TakesKeys, catalogue, nodes, placement, select, shown_hours};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -39,6 +39,8 @@ pub struct ScenePanel {
 /// What the scene graph does while the list panel shows something else: what another part of
 /// the view asked of it.
 pub fn unshown(editor: &mut Editor, view_key: &str) {
+    let view = editor.views.area.view_mut(view_key);
+    view.takes_keys(TakesKeys::SceneList, false, false);
     if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
         && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
     {
@@ -245,7 +247,10 @@ fn scene_graph(
     if let Some(action) = response.action {
         act(editor, view_key, snapshot, action);
     }
-    if (response.focused || hovered) && !ui.ctx().text_edit_focused() {
+    let view = editor.views.area.view_mut(view_key);
+    if view.takes_keys(TakesKeys::SceneList, hovered, response.focused)
+        && !ui.ctx().text_edit_focused()
+    {
         let marked = Marked {
             rows: marked,
             patch,
@@ -298,10 +303,7 @@ pub(super) fn act(
         editor.warn(reason);
         return;
     }
-    let begin_rename = |editor: &mut Editor, id: &str| {
-        let label = AreaSnapshot::for_view(editor, view_key)
-            .and_then(|fresh| fresh.scene_node(id).map(|node| fresh.node_label(node)))
-            .unwrap_or_default();
+    let begin_rename = |editor: &mut Editor, id: &str, label: String| {
         editor
             .views
             .area
@@ -311,7 +313,10 @@ pub(super) fn act(
             .begin_rename(id, &label);
     };
     match action {
-        SceneAction::Rename(id) => begin_rename(editor, &id),
+        SceneAction::Rename(id) => {
+            let label = (snapshot.scene_node(&id)).map(|node| snapshot.node_label(node));
+            begin_rename(editor, &id, label.unwrap_or_default());
+        }
         SceneAction::GoTo(nodes) => go_to(editor, view_key, snapshot, &nodes),
         SceneAction::Open(row) => open(editor, view_key, snapshot, &row),
         SceneAction::OpenSavedGroup(id) => {
@@ -334,7 +339,9 @@ pub(super) fn act(
         SceneAction::MoveTo(ids) => move_to_dialog(editor, snapshot, ids),
         SceneAction::Group(ids) => {
             if let Some((id, step)) = scene_tree::group(editor, snapshot, &ids) {
-                begin_rename(editor, &id);
+                let label = nodes::bundle_of(editor, &snapshot.bundle)
+                    .and_then(|made| nodes::node(made.nodes(), &id)?.name().map(str::to_owned));
+                begin_rename(editor, &id, label.unwrap_or_default());
                 editor.views.area.view_mut(view_key).scene.grouped = Some((id, step));
             }
         }

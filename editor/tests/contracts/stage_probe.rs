@@ -179,6 +179,20 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         "what Ctrl would take away, by its scene row"
     );
 
+    let wolf = Armed::File(path("npc", "wolf"));
+    editor.views.area.ensure_view(&area()).drawing.arm(wolf);
+    let hovering = vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::PointerMoved(on_screen),
+    ];
+    probed(&mut frames, &mut editor, hovering);
+    let asked = editor.views.area.viewports.asked().last().expect("asked");
+    assert_eq!(
+        asked.cast.len(),
+        1,
+        "a creature in hand stands at the pointer"
+    );
+
     let pond = Armed::File(path("liquid", POND));
     editor.views.area.ensure_view(&area()).drawing.arm(pond);
     let over_the_hollow = vec![
@@ -454,6 +468,7 @@ fn field() -> Game {
         .pond()
         .ground(support::AREA, &hollowed)
         .prop("barrel", box_footprint(1.0, 1.0))
+        .npc("wolf", 10.0, json!({}))
         .row(
             "way",
             "lane",

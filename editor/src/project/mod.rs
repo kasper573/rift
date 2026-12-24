@@ -1106,8 +1106,8 @@ impl Project {
     }
 
     /// Refuses `scene` when a node it made or changed breaks a rule a module keeps alone that the
-    /// last load didn't already find there: what the rest of the folder makes of it, the load
-    /// after the edit finds.
+    /// last load didn't already find there. What it still lacks is left for its maker to give later,
+    /// and what the rest of the folder makes of it, the load after the edit finds.
     fn check_scene(&self, scene: &SceneChange) -> Result<(), Box<EditRefusal>> {
         let file = scene_file(&scene.bundle);
         let known: HashSet<(&str, &str)> = self
@@ -1119,6 +1119,7 @@ impl Project {
             .collect();
         let introduced: Vec<RowError> = scene_files::problems(scene)
             .into_iter()
+            .filter(|error| !error.problem.weight.is_lacking())
             .filter(|error| !known.contains(&(error.pointer.as_str(), error.problem.rule)))
             .collect();
         match introduced.first() {

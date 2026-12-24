@@ -100,7 +100,7 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
 }
 
 /// What happens as a round begins and once it is cleared is offered until it is there, and stands
-/// under its heading from then on.
+/// under its heading from then on; a round more is there at a press, before it says who comes.
 #[test]
 fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
     let scene = json!([{
@@ -147,6 +147,20 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
         drawn.rect("When…").is_none(),
         "nothing is left to offer: {drawn:?}"
     );
+    for events in support::click(drawn.at("Round")) {
+        frame(events);
+    }
+    drawn = frame(Vec::new());
+    assert!(
+        drawn.rect("nobody yet").is_some(),
+        "a new round says nobody is in it: {drawn:?}"
+    );
+    let scene = support::scene(&editor, &area());
+    let Some(AreaModule::Life(life)) = scene[0].as_module() else {
+        panic!("a life");
+    };
+    let rounds = life.waves.as_ref().map(|waves| waves.rounds.len());
+    assert_eq!(rounds, Some(2), "a new round is kept while nobody is in it");
 }
 
 /// Things of different kinds selected together show what all of them have, and an edit reaches each.

@@ -631,7 +631,7 @@ impl Life {
 
     fn check_who(&self, at: &str, who: &[LifeShare], cx: &mut RowCheck) {
         if who.is_empty() {
-            cx.error(at, "nobody", "nobody", "Who lives here?");
+            cx.gap(at, "nobody", "a creature, or what is harvested");
         }
         if self.at.is_some() && who.len() > 1 {
             cx.error(
@@ -672,9 +672,8 @@ impl Life {
             );
         }
         if waves.waits && self.name.is_none() {
-            cx.error(
+            cx.gap(
                 format!("{pointer}/name"),
-                "waits without a name",
                 "a life nothing can wake",
                 "a name the area's steps wake it by",
             );
@@ -689,11 +688,10 @@ impl Life {
                 cx.at_least(format!("{at}/count"), count, 1, "in all");
             }
             match (round.at_once, round.count.of()) {
-                (None, None) => cx.error(
+                (None, None) => cx.gap(
                     format!("{at}/at_once"),
-                    "endless without a number at once",
                     "an endless round",
-                    "How many at a time?",
+                    "how many are there at a time",
                 ),
                 (Some(at_once), count) => {
                     cx.at_least(format!("{at}/at_once"), at_once, 1, "at a time");

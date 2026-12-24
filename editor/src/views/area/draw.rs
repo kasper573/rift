@@ -11,9 +11,14 @@ use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, Storey};
+use engine::systems::actor::Pose;
 use engine::systems::area::group::{self, GroupCopy};
+use engine::systems::area::life::{LifeKind, LifeShare};
+use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{Area, AreaModule, AreaPlace};
+use engine::systems::area::{Area, AreaModule, AreaPlace, Life};
+use engine::systems::build::WallRun;
+use engine::systems::npc::NpcId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
@@ -867,6 +872,8 @@ pub struct GhostSaid {
     pub amount: Option<f64>,
     /// The outlines of what the gesture would lay, on the screen.
     pub outlines: Vec<Vec<egui::Pos2>>,
+    /// The upright faces of the walls it would lay, on the screen.
+    pub faces: Vec<[egui::Pos2; 4]>,
     /// The level a liquid would stand at and how deep it would be at the pointer.
     pub water: Option<(Meters, Meters)>,
 }
@@ -874,7 +881,8 @@ pub struct GhostSaid {
 impl GhostSaid {
     /// The box round everything the ghost shows, in the window's points.
     pub fn bounds(&self) -> Option<egui::Rect> {
-        let mut points = self.outlines.iter().flatten();
+        let corners = self.faces.iter().flatten();
+        let mut points = self.outlines.iter().flatten().chain(corners);
         let first = *points.next()?;
         Some(
             points.fold(egui::Rect::from_min_max(first, first), |bounds, at| {
@@ -904,6 +912,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
             takes: Vec::new(),
             amount: Some(view.brush.radius.0 * 2.0),
             outlines: Vec::new(),
+            faces: Vec::new(),
             water: None,
         });
     }
@@ -936,6 +945,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
                     .collect(),
                 amount,
                 outlines: ghost_outlines(frame, &lays.changes),
+                faces: ghost_faces(frame, &lays.changes),
                 water,
             }
         }
@@ -947,6 +957,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
             takes: Vec::new(),
             amount,
             outlines: gesture_outline(frame, &kind, &gesture),
+            faces: Vec::new(),
             water,
         },
     })
@@ -982,6 +993,13 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         rim_mark(editor, painter, view_key, frame, ink);
     }
     let stroke = EStroke::new(1.5, ink);
+    for face in &said.faces {
+        painter.add(egui::Shape::convex_polygon(
+            face.to_vec(),
+            ink.gamma_multiply(0.45),
+            EStroke::new(1.0, ink.gamma_multiply(0.8)),
+        ));
+    }
     for outline in &said.outlines {
         if said.refused {
             ui::paint::dashed_line(painter, outline, stroke, 6.0, 4.0);
@@ -1180,45 +1198,152 @@ fn rim_mark(
 }
 
 /// The props the card in hand would stand under the pointer, for the viewport to show each
-/// where it would land: the thing a card lays, the mark of a door, and the things of a group.
+/// where it would land: the thing a card lays, what is harvested, the mark of a door, and the
+/// things of a group.
 pub(super) fn ghost_props(
     editor: &Editor,
     view_key: &str,
     frame: &AreaFrame,
-) -> Vec<engine::systems::area::prop::PropPlacement> {
-    let Some(Ok(lays)) = would_lay(editor, view_key, frame) else {
-        return Vec::new();
-    };
+) -> Vec<PropPlacement> {
+    let modules = ghost_modules(editor, view_key, frame);
     let mut placed = Vec::new();
-    let mut take = |module: &AreaModule| {
-        if let AreaModule::Thing(thing) = module {
-            placed.extend(thing.placed());
-        }
-    };
-    for change in &lays.changes {
-        match change {
-            DrawnChange::Add(AreaModule::Group(copy)) => {
-                let parts = copy_parts(frame, copy, &lays.changes).unwrap_or_default();
-                for part in parts.iter().take(MOST_GHOSTS) {
-                    take(&part.module);
-                }
-            }
-            DrawnChange::Add(module) => take(module),
-            DrawnChange::AddNodes(added) => {
-                for module in nodes::modules(added).iter().take(MOST_GHOSTS) {
-                    take(&module.module);
-                }
-            }
-            DrawnChange::Door(plan) => {
-                for module in nodes::modules(std::slice::from_ref(&plan.here)) {
-                    take(&module.module);
-                }
-            }
+    for module in &modules {
+        match module {
+            AreaModule::Thing(thing) => placed.extend(thing.placed()),
+            AreaModule::Life(life) => placed.extend(harvested(life)),
             _ => {}
         }
     }
     placed
 }
+
+/// What the one of `life` stands as where it is harvested rather than a creature.
+fn harvested(life: &Life) -> Option<PropPlacement> {
+    let [
+        LifeShare {
+            what: LifeKind::Prop(prop),
+            ..
+        },
+    ] = life.who.as_slice()
+    else {
+        return None;
+    };
+    Some(PropPlacement {
+        prop: *prop,
+        at: life.at?,
+        yaw: life.facing,
+        scale: 1.0,
+        rise: Meters::default(),
+    })
+}
+
+/// The creatures the card in hand would stand under the pointer, each with the way it faces and
+/// its pose.
+pub(super) fn ghost_creatures(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+) -> Vec<(NpcId, Pos<Meters>, Degrees, Pose)> {
+    (ghost_modules(editor, view_key, frame).iter())
+        .filter_map(|module| match module {
+            AreaModule::Life(life) => {
+                let (npc, at) = shapes::standing(life)?;
+                Some((npc, at, life.facing, life.pose))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the card in hand would lay where the pointer is, the parts of a group each by itself.
+fn ghost_modules(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<AreaModule> {
+    let Some(Ok(lays)) = would_lay(editor, view_key, frame) else {
+        return Vec::new();
+    };
+    let mut held = Vec::new();
+    let mut take = |parts: &[SceneModule]| {
+        held.extend(
+            parts
+                .iter()
+                .take(MOST_GHOSTS)
+                .map(|part| part.module.clone()),
+        );
+    };
+    for change in &lays.changes {
+        match change {
+            DrawnChange::Add(AreaModule::Group(copy)) => {
+                take(&copy_parts(frame, copy, &lays.changes).unwrap_or_default());
+            }
+            DrawnChange::Add(module) => take(&[SceneModule {
+                pointer: String::new(),
+                module: module.clone(),
+            }]),
+            DrawnChange::AddNodes(added) => take(&nodes::modules(added)),
+            DrawnChange::Door(plan) => take(&nodes::modules(std::slice::from_ref(&plan.here))),
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The faces of the walls `changes` lay, on the screen, as high and as thick as they stand.
+fn ghost_faces(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<[egui::Pos2; 4]> {
+    let mut faces = Vec::new();
+    for change in changes {
+        match change {
+            DrawnChange::Add(AreaModule::Wall(run))
+            | DrawnChange::Set(_, AreaModule::Wall(run)) => {
+                wall_faces(frame, run, &mut faces);
+            }
+            _ => {}
+        }
+    }
+    faces
+}
+
+fn wall_faces(frame: &AreaFrame, run: &WallRun, faces: &mut Vec<[egui::Pos2; 4]>) {
+    let Some(def) = loaded(&frame.content, &frame.reader, run.wall) else {
+        return;
+    };
+    let canvas = &frame.canvas;
+    let half = def.thick.0 / 2.0;
+    let mut upright = |from: Pos<Meters>, to: Pos<Meters>| {
+        faces.push([
+            canvas.to_screen(from),
+            canvas.to_screen(to),
+            canvas.lifted(to, def.height),
+            canvas.lifted(from, def.height),
+        ]);
+    };
+    for pair in run.points.windows(2) {
+        let along = pair[1] - pair[0];
+        let length = along.x.hypot(along.y);
+        if length <= 0.0 {
+            continue;
+        }
+        let side = Offset::new(-along.y / length * half, along.x / length * half);
+        let steps = (length / FACE_LENGTH.0).ceil().clamp(1.0, MOST_FACES) as u32;
+        let at = |step: u32| pair[0] + along * (f64::from(step) / f64::from(steps));
+        for step in 0..steps {
+            upright(at(step) + side, at(step + 1) + side);
+            upright(at(step) - side, at(step + 1) - side);
+        }
+        upright(pair[0] - side, pair[0] + side);
+        upright(pair[1] - side, pair[1] + side);
+    }
+    faces.retain(|face| {
+        face.iter()
+            .all(|corner| canvas.screen.expand(OFF_SCREEN).contains(*corner))
+    });
+}
+
+/// How long the faces of a wall's ghost are at most, so they follow the ground, and how many of
+/// them stand along one line of it at most.
+const FACE_LENGTH: Meters = Meters(2.0);
+const MOST_FACES: f64 = 64.0;
+/// How far off the stage a face of a wall's ghost may reach and still be drawn: a corner behind
+/// the camera lies far beyond it.
+const OFF_SCREEN: f32 = 4000.0;
 
 /// How many things of a group stand as ghosts under the pointer: the rest show by their
 /// outlines alone.

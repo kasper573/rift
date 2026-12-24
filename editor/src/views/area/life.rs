@@ -101,6 +101,7 @@ fn said_round(project: &Project, round: &LifeRound) -> String {
         .collect();
     let who = who.join(", ");
     let many = match round.count {
+        _ if who.is_empty() => "nobody yet".to_owned(),
         RoundCount::Of(count) => format!("{count} × {who}"),
         RoundCount::Without(_) => format!("endless {who}"),
     };

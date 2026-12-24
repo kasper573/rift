@@ -274,6 +274,8 @@ fn place_and_light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &st
 /// How wide the sign between the two sides of a size stands, and each side at its widest.
 const TIMES: f32 = 12.0;
 const WIDEST_SIDE: f32 = 96.0;
+const KILOMETRE: u32 = 1000;
+const LONG_SIDE: u32 = 100_000;
 
 fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
     let asked = editor
@@ -287,6 +289,15 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
         mut width,
         mut height,
     } = asked;
+    // A side too long to show in metres is told in kilometres, where it is a whole number of them.
+    let long = |side: u32| side >= LONG_SIDE && side.is_multiple_of(KILOMETRE);
+    let (each, unit) = if long(width) && long(height) {
+        (KILOMETRE, "km")
+    } else {
+        (1, "m")
+    };
+    width /= each;
+    height /= each;
     let mut changed = false;
     form::kv(ui, "Size", |ui| {
         let gap = ui.spacing().item_spacing.x;
@@ -300,15 +311,19 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
             }
             ui.push_id(nth, |ui| {
                 changed |= NumberField::new(side)
-                    .range(ground::MIN_SIDE..=ground::MAX_SIDE)
-                    .unit("m")
+                    .range(ground::MIN_SIDE.div_ceil(each)..=ground::MAX_SIDE / each)
+                    .unit(unit)
                     .width(side_width)
                     .show(ui);
             });
         }
     });
     if changed {
-        area_size::resize(editor, bundle, GroundSize { width, height });
+        let size = GroundSize {
+            width: width * each,
+            height: height * each,
+        };
+        area_size::resize(editor, bundle, size);
     }
 }
 
