@@ -18,7 +18,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, RowCheck, SchemaMark, id, serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NEEDED, RowCheck, SchemaMark, id,
+    serial,
 };
 use crate::core::math::Rng;
 use crate::core::script::steps::behaving;
@@ -286,18 +287,14 @@ impl ContentFile for RecipeBookDef {
                 check,
                 format!("{at}/makes"),
                 &recipe.makes,
-                ContentProblem::new("nothing made", "no items made", "at least one item made"),
+                ContentProblem::new(NEEDED, "no items made", "at least one item made").gap(),
                 "made item listed twice",
             );
             check_stacks(
                 check,
                 format!("{at}/from"),
                 &recipe.from,
-                ContentProblem::new(
-                    "nothing to make it from",
-                    "no materials",
-                    "at least one material",
-                ),
+                ContentProblem::new(NEEDED, "no materials", "at least one material").gap(),
                 "material listed twice",
             );
             check.at_least(format!("{at}/takes"), recipe.takes.0, 0.0, "seconds");

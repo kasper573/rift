@@ -796,9 +796,10 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 editor.warn(error);
             }
         }
-        FormAction::NewWayToFight { path } => {
-            let pointer = forms::plain_pointer(&path);
-            if let Err(error) = crate::does::new_way_to_fight(editor, key, &pointer) {
+        FormAction::NewWayToFight { list, out, uses } => {
+            let list = forms::plain_pointer(&list);
+            let made = crate::does::new_way_to_fight(editor, key, (&list, &out), uses.as_deref());
+            if let Err(error) = made {
                 editor.warn(error);
             }
         }

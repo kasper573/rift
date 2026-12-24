@@ -510,9 +510,9 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             "made twice",
             recipe("sword", json!([of("plank", 4), of("ingot", 1)])),
         ),
-        ("nothing to make it from", recipe("strap", json!([]))),
+        ("needed", recipe("strap", json!([]))),
         (
-            "nothing made",
+            "needed",
             json!({ "key": "added", "makes": [], "from": [of("blade", 1)], "takes": 0.1 }),
         ),
         (

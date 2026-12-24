@@ -347,6 +347,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .map(|line| EditorTalkLine {
                 pointer: line.pointer,
                 text: line.text,
+                pauses: line.pauses.into_iter().map(at).collect(),
             })
             .collect(),
         player: shown.player.map(|player| EditorBehaviourPlayer {
@@ -363,6 +364,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             conversation: player.conversation.map(|conversation| EditorConversation {
                 speaker: conversation.speaker,
                 line: conversation.line,
+                typing: conversation.typing,
                 answers: conversation.answers,
                 has_keys: conversation.has_keys,
             }),

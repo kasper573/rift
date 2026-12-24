@@ -16,6 +16,7 @@ use super::effects::{
 use super::query::{HasStatus, StatusSource};
 use super::traits::{Ban, Exemption, MightTo};
 use super::{StatusCategory, StatusEffectDef, StatusEffectId, StatusFilter, StatusTypeId};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{headings, plain_steps};
 use crate::core::script::{
@@ -143,6 +144,7 @@ impl JsonSchema for LastsFor {
 #[serde(deny_unknown_fields)]
 pub struct ApplyStep {
     pub status: Named<StatusEffectDef>,
+    #[schemars(transform = SchemaMark::Lacked.with("a time"))]
     pub r#for: LastsFor,
     pub power: Option<Formula>,
     pub then: Option<Steps>,
@@ -299,6 +301,7 @@ impl BoostedStat {
 #[serde(deny_unknown_fields)]
 pub struct BoostRow {
     pub stat: BoostedStat,
+    #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
     pub by: Formula,
     pub share: Option<bool>,
     pub when: Option<Formula>,
@@ -435,6 +438,7 @@ pub struct EmpowerRow {
     pub damage: Option<DamageTypeId>,
     pub skills: Option<SkillTypeId>,
     pub against: Option<EmpowerAgainst>,
+    #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
     pub by: Formula,
     pub when: Option<Formula>,
     pub id: Option<String>,

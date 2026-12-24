@@ -12,6 +12,7 @@ use super::node::{Assignment, MAX_REPEAT, MAX_WAIT, Node, Target};
 use super::routine::{Handed, RoutineId};
 use super::steps::{KeptName, StepDef, Steps, Topic};
 use super::vocabulary::Vocabulary;
+use crate::core::content::SchemaMark;
 use crate::core::units::Seconds;
 
 pub(super) fn steps(vocabulary: &mut Vocabulary) {
@@ -30,6 +31,7 @@ pub(super) fn steps(vocabulary: &mut Vocabulary) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IfStep {
+    #[schemars(transform = SchemaMark::Lacked.with("a condition"))]
     holds: Formula,
     then: Option<Steps>,
     r#else: Option<Steps>,
@@ -278,6 +280,7 @@ impl StepDef for RunStep {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GoToStep {
+    #[schemars(transform = SchemaMark::Lacked.with("a topic"))]
     topic: Topic,
 }
 

@@ -17,6 +17,7 @@ use crate::keymap::EditorKey;
 use crate::rows;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownMenu, ShownMenuGroup, ShownMenuRow};
+use crate::tabs::shown_path;
 
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 420.0;
@@ -440,12 +441,13 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
         };
         let mut called_so = false;
         let mut like_others = false;
+        let mut lines_of_step: Vec<(Line, String)> = Vec::new();
         for path in cx.project.names_of(&held.table) {
             let name = forms::name_in(cx.project, &held.table, &path);
             let found = name.to_lowercase();
             called_so |= found == sought;
             like_others |= found.contains(&sought);
-            if !found.contains(&sought) || lines.len() >= MOST_THINGS {
+            if !found.contains(&sought) || lines.len() + lines_of_step.len() >= MOST_THINGS {
                 continue;
             }
             let Some(fresh) = fresh(said).and_then(|fresh| held.naming(said, fresh, &path)) else {
@@ -454,15 +456,25 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
             let says = fresh
                 .get(said.word)
                 .and_then(|body| held.said(cx, said, shape, body));
-            lines.push(Line {
+            let line = Line {
                 said,
                 title: says.unwrap_or_else(|| format!("{} · {name}", said.title)),
                 about: said.about.to_owned(),
                 grey: None,
                 fresh,
                 makes: None,
-            });
+            };
+            lines_of_step.push((line, path));
         }
+        let titles: Vec<String> = (lines_of_step.iter())
+            .map(|(line, _)| line.title.clone())
+            .collect();
+        lines.extend(lines_of_step.into_iter().map(|(mut line, path)| {
+            if titles.iter().filter(|title| **title == line.title).count() > 1 {
+                line.about = format!("{} · {}", shown_path(&path), line.about);
+            }
+            line
+        }));
         if called_so || row::ACTS_ON_WHAT_IS.contains(&said.word) {
             continue;
         }

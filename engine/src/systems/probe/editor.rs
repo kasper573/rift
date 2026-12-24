@@ -980,6 +980,9 @@ pub struct EditorWrongStretch {
 pub struct EditorTalkLine {
     pub pointer: String,
     pub text: String,
+    /// Where the mark of each pause in it stands, in the order they come.
+    #[schemars(with = "Vec<RectSchema>")]
+    pub pauses: Vec<Rect<WindowPx>>,
 }
 
 /// The play of what the thing on a page does.
@@ -1009,6 +1012,9 @@ pub struct EditorPlayerButton {
 pub struct EditorConversation {
     pub speaker: String,
     pub line: String,
+    /// Whether the line still types out: the key that goes on shows it whole first, and the
+    /// answers wait for it.
+    pub typing: bool,
     pub answers: Vec<String>,
     /// Whether it has the keys, so that the game's own go on in it.
     pub has_keys: bool,

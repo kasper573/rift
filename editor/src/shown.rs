@@ -307,6 +307,8 @@ pub struct ShownFormula {
 pub struct ShownTalkLine {
     pub pointer: String,
     pub text: String,
+    /// Where the mark of each pause in it stands.
+    pub pauses: Vec<Rect>,
 }
 
 /// The play of what the thing on the page does.
@@ -331,6 +333,8 @@ pub struct ShownPlayerButton {
 pub struct ShownConversation {
     pub speaker: String,
     pub line: String,
+    /// Whether the line still types out.
+    pub typing: bool,
     pub answers: Vec<String>,
     pub has_keys: bool,
 }

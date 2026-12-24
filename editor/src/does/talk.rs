@@ -873,7 +873,8 @@ pub(crate) fn line(
     let text = now(ui);
     let styled = styles(ui, box_id, &text);
     let named = values_named(cx, &text);
-    let typed_in = ui.memory(|memory| memory.has_focus(box_id));
+    let typed_in = ui.memory(|memory| memory.has_focus(box_id)) && !just_pressed(ui, box_id);
+    let mut pauses = Vec::new();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
         let job = lettered(text.as_str(), wrap, typed_in);
         ui.fonts_mut(|fonts| fonts.layout_job(job))
@@ -883,14 +884,25 @@ pub(crate) fn line(
             take_mark(ui, box_id, draft);
         }
         let going_on = GoingOn::begin(ui, box_id);
-        let response = ui.add(
-            TextEdit::multiline(draft)
-                .id(box_id)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .lock_focus(going_on.holds_keys())
-                .layouter(&mut layouter),
-        );
+        let shown = TextEdit::multiline(draft)
+            .id(box_id)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .lock_focus(going_on.holds_keys())
+            .layouter(&mut layouter)
+            .show(ui);
+        let at_letter = |at: usize| {
+            let letter = shown.galley.pos_from_cursor(egui::text::CCursor::new(at));
+            letter.translate(shown.galley_pos.to_vec2())
+        };
+        pauses = (cells(draft).iter())
+            .filter(|cell| matches!(cell.is, CellIs::Pause(_)))
+            .map(|cell| at_letter(cell.at.start).union(at_letter(cell.at.end)))
+            .collect();
+        let response = shown.response.response;
+        if response.gained_focus() && ui.input(|input| input.pointer.any_down()) {
+            ui.data_mut(|data| data.insert_temp(pressed_id(box_id), f64::INFINITY));
+        }
         if asked {
             response.request_focus();
         }
@@ -915,12 +927,40 @@ pub(crate) fn line(
             ShownTalkLine {
                 pointer: at.to_owned(),
                 text,
+                pauses,
             },
         );
     }
     let written = Line::typed(&styled.or(paused).or(typed)?).source();
     cx.state.accept(at);
     (written != source).then_some(written)
+}
+
+/// Whether the press that gave the box `id` the keys may go on: until a second one would no longer
+/// be of the same click, what is shown under the pointer must stay where it was pressed.
+fn just_pressed(ui: &Ui, id: Id) -> bool {
+    let pressed = pressed_id(id);
+    let Some(until) = ui.data(|data| data.get_temp::<f64>(pressed)) else {
+        return false;
+    };
+    let now = ui.input(|input| input.time);
+    if ui.input(|input| input.pointer.any_released()) {
+        let again = ui
+            .ctx()
+            .options(|options| options.input_options.max_double_click_delay);
+        ui.data_mut(|data| data.insert_temp(pressed, now + again));
+        ui.ctx().request_repaint_after_secs(again as f32);
+        return true;
+    }
+    if now <= until {
+        return true;
+    }
+    ui.data_mut(|data| data.remove::<f64>(pressed));
+    false
+}
+
+fn pressed_id(id: Id) -> Id {
+    id.with("pressed")
 }
 
 /// The characters marked in the box `id`, or where its caret stands, as it had the keys last: a

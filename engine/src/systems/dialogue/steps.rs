@@ -70,6 +70,7 @@ impl From<SaidBy> for SaidByRow {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SayStep {
+    #[schemars(transform = SchemaMark::Lacked.with("its words"))]
     pub text: ScriptText,
     #[schemars(title = "Speaker")]
     #[schemars(transform = SchemaMark::Blank.with("whose talk it is"))]

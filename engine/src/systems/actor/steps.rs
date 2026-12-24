@@ -13,6 +13,7 @@ use super::playing::{Animate, INTERRUPTED, Motion, SetPose, SetStance, Wait};
 use super::query::{Distance, IsNpc, Present, Subject, Target, Walking};
 use super::skeleton::{GestureName, LookOptionKey, MoveName};
 use super::stance::StanceId;
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps};
 use crate::core::script::{
@@ -55,6 +56,7 @@ const ATTACK: &str = "attack";
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimateStep {
+    #[schemars(transform = SchemaMark::Lacked.with("a move or a gesture"))]
     pub r#move: Option<MoveName>,
     pub gesture: Option<GestureName>,
     pub rate: Option<PlaybackRate>,

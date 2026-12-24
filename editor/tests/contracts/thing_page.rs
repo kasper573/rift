@@ -348,6 +348,43 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     );
 }
 
+/// A way to fight made from a creature's page takes the place of the one it had, as one step.
+#[test]
+fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let hostile = json!({ "set_attitude": { "attitude": "hostile" } });
+    let hunts = json!({ "does": [{ "when_started": { "do": [hostile] } }] });
+    let shares = |routine: &str| json!({ "routine": path("routine", routine) });
+    let wolf = json!({ "routines": [shares("barks"), shares("hunts")] });
+    let barks = json!({ "does": [{ "when_told": { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let game = support::game()
+        .routine("hunts", hunts)
+        .routine("barks", barks)
+        .npc("wolf", 10.0, wolf);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    let before = page.file(&mut editor);
+    let way = page.drawn.following("How it fights", "Hunts");
+    page.click(&mut editor, way);
+    let new = page.drawn.choice("New way to fight…");
+    page.click(&mut editor, new);
+    assert_eq!(support::refused(&mut editor), None);
+    let file = page.file(&mut editor);
+    let routines = file["routines"].as_array().expect("its routines").clone();
+    let [kept, made] = routines.as_slice() else {
+        panic!("one in place of the other: {file}");
+    };
+    assert_eq!(*kept, shares("barks"));
+    assert!(*made != shares("hunts"), "{file}");
+    assert!(
+        page.drawn.rect("Doesn't fight").is_none(),
+        "{:?}",
+        page.drawn
+    );
+    editor.undo();
+    assert_eq!(page.file(&mut editor), before, "one step brings it back");
+}
+
 /// A shader draws only in the place it is built for, so its page plays an effect's alone.
 #[test]
 fn a_shaders_page_plays_it_where_it_draws_an_effect_and_says_where_any_other_shows() {
@@ -952,7 +989,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     page.add(&mut editor, "When accepted");
     assert!(page.drawn.rect(does).is_some(), "{:?}", page.drawn);
 
-    let page = Page::of(&mut editor, "command", "hello");
+    let mut page = Page::of(&mut editor, "command", "hello");
     assert_eq!(labelled(&page, "/roles"), "Who may send it");
     assert_eq!(page.field("/roles").value.as_deref(), Some("everyone"));
     let rest = offered(&page);
@@ -961,6 +998,23 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         !rest.contains("While it lasts"),
         "nothing of it lasts: {rest}"
     );
+
+    page.add_to(&mut editor, "/inputs");
+    let input = (page.thing.lists.iter())
+        .find(|list| list.pointer == "/inputs")
+        .and_then(|list| list.rows.last())
+        .expect("the new input");
+    let input = input.rect.left_center() + egui::vec2(40.0, 0.0);
+    page.click(&mut editor, input);
+    page.click(&mut editor, page.field("/inputs/0/takes").rect.center());
+    for (takes, can) in [
+        ("Whole number", true),
+        ("Sound", false),
+        ("Condition", false),
+    ] {
+        let offered = page.drawn.rect(takes).is_some();
+        assert_eq!(offered, can, "a player types {takes}: {:?}", page.drawn);
+    }
 
     let page = Page::of(&mut editor, "routine", "hunts");
     for stands in ["Asks for", "Input", "Topic"] {
@@ -1148,7 +1202,11 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     });
     let game = support::game()
         .npc("wolf", 10.0, json!({}))
-        .npc("boar", 10.0, json!({}))
+        .npc(
+            "boar",
+            10.0,
+            json!({ "routines": [{ "routine": path("routine", "hunts") }] }),
+        )
         .routine("hunts", hunts);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "routine", "hunts");
@@ -1181,5 +1239,14 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
         file["asks"]["prey"]["default"],
         json!(path("npc", "boar")),
         "{file}"
+    );
+
+    page.type_over(&mut editor, "new input", "leash");
+    let file = page.file(&mut editor);
+    assert!(file["asks"].get("leash").is_some(), "{file}");
+    let needs = editor::findings::needs(&mut editor, &path("npc", "boar"));
+    assert!(
+        needs.is_some_and(|needs| needs.contains("leash")),
+        "who shares it is told to say it"
     );
 }

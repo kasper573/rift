@@ -291,6 +291,11 @@ fn what_a_recipe_takes_and_makes_is_typed_as_it_is_said_and_no_two_recipes_are_o
 
     page.type_over(&mut editor, "1 ore", "1 ingot");
     support::settled(&mut editor);
+
+    page.add_to(&mut editor, "/recipes");
+    let recipes = page.file(&mut editor)["recipes"].clone();
+    let recipes = recipes.as_array().expect("recipes");
+    assert_eq!(recipes.len(), 3, "a recipe is there before it is filled in");
 }
 
 #[test]

@@ -97,7 +97,7 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
         { "say": { "text": "One." } },
         { "say": { "text": "Two." } },
         { "choose": [
-            { "label": "Yes", "do": [{ "say": { "text": "Good." } }] },
+            { "label": "Yes", "do": [{ "say": { "text": "<danger>Good</danger><pause>2</pause>." } }] },
             { "label": "No", "do": [{ "say": { "text": "Bad." } }] },
         ] },
     ]);
@@ -157,7 +157,15 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
         "a press on a button leaves the keys with the talk"
     );
     played.game_key(&mut editor, InputAction::Choice1);
-    assert_eq!(played.said(), Some(("bram", "Good.", vec![])));
+    for typing in [true, false] {
+        let talk = played.player.conversation.as_ref();
+        let types = talk.map(|talk| talk.typing);
+        assert_eq!(types, Some(typing), "a pause is waited out, or skipped");
+        assert_eq!(played.said(), Some(("bram", "Good.", vec![])));
+        if typing {
+            played.game_key(&mut editor, InputAction::Advance);
+        }
+    }
 
     played.click(&mut editor, "Restart");
     assert_eq!(

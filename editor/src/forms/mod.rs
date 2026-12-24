@@ -288,6 +288,12 @@ impl<'a> FormCx<'a> {
         self
     }
 
+    /// Whether a probe is told of what the form draws: a page, or the panel of what stands in a
+    /// scene.
+    pub(crate) fn is_told(&self, ui: &Ui) -> bool {
+        (self.is_page || self.placed.is_some()) && shown::probed(ui.ctx())
+    }
+
     /// What the field being drawn says while it is empty, taken by the control that says it.
     pub(crate) fn said_while_empty(&mut self) -> Option<String> {
         self.empty.take()
@@ -731,9 +737,12 @@ pub enum FormAction {
         row: Value,
         names_at: String,
     },
-    /// Makes a routine a creature fights by, and has the routine named at `path` be it.
+    /// Makes a routine a creature fights by, and has the creature share it in place of the
+    /// routines at `out` of its list at `list`, with `uses` after it.
     NewWayToFight {
-        path: String,
+        list: String,
+        out: Vec<usize>,
+        uses: Option<String>,
     },
     /// Has the thing's file no longer state the value at `pointer`, so what lies under shows.
     BackToInherited {
@@ -2095,7 +2104,7 @@ pub(crate) fn report(
     shown: &FieldShown,
 ) {
     cx.drawn(ui, path, shown.rect);
-    if cx.is_page && shown::probed(ui.ctx()) {
+    if cx.is_told(ui) {
         let in_sight = |mark: &egui::Rect| ui.clip_rect().intersects(*mark);
         let followed = match (&cx.follows, stands) {
             (Some(from), Standing::Set { off }) => Standing::Inherited {

@@ -201,6 +201,35 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
     );
 }
 
+/// What a skill is aimed at is one character it can ask something of, and those its area takes in
+/// are several.
+#[test]
+fn a_skill_asks_something_of_whom_it_is_aimed_at_only_where_that_is_one() {
+    let theirs = |stat: &str| {
+        let value = json!({ "type": "stat", "stat": stat });
+        json!({ "type": "about", "who": { "type": "them" }, "value": value })
+    };
+    let hurt = json!({ "type": "<=", "a": theirs("health"), "b": theirs("max_health") });
+    let asks = json!({ "if": { "holds": hurt, "then": [{ "wait": { "seconds": 1 } }] } });
+    let aimed = |fields: Value| {
+        let mut row = json!({
+            "name": "Finish",
+            "icon": "icons/strike.png",
+            "does": [{ "when_used": { "do": [asks.clone()] } }],
+        });
+        merge(&mut row, fields);
+        armed().row("skill", "finish", row)
+    };
+    for target in ["enemy", "ally", "self"] {
+        if let Err(report) = aimed(json!({ "target": target })).try_load() {
+            panic!("aimed at {target}: {report}");
+        }
+    }
+    let area = json!({ "target": "enemy", "area": { "circle": { "radius": 2.0 } } });
+    let finish = path("skill", "finish");
+    refuses("those in an area", aimed(area), &finish, "wrong type");
+}
+
 #[test]
 fn a_skill_is_told_it_does_nothing_only_where_it_is_never_used_and_holds_nothing() {
     let told = |behaviour: Value| {

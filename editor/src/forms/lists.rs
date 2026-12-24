@@ -139,7 +139,7 @@ pub(super) fn items(
     let count = held.len();
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut told: Vec<ShownListRow> = Vec::new();
-    let probed = cx.is_page && shown::probed(ui.ctx());
+    let probed = cx.is_told(ui);
     for (index, entry) in held.iter_mut().enumerate() {
         let entry_path = format!("{path}/{index}");
         let place = RowPlace {
@@ -359,7 +359,7 @@ pub(super) fn names_of_things(
             changed = true;
         }
     });
-    if cx.is_page && shown::probed(ui.ctx()) {
+    if cx.is_told(ui) {
         let heading = path.rsplit('/').next().unwrap_or_default();
         shown::list(
             ui.ctx(),
@@ -1377,7 +1377,7 @@ fn by_thing(
         cx.come_to(&at);
         changed = FormChange::at(path);
     }
-    if cx.is_page && shown::probed(ui.ctx()) {
+    if cx.is_told(ui) {
         let heading = path.rsplit('/').next().unwrap_or_default();
         shown::list(
             ui.ctx(),

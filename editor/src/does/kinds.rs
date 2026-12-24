@@ -6,6 +6,7 @@ use engine::core::content::{ContentFile, locate, name_of};
 use engine::core::script::{Ask, RoutineDef, Takes};
 use engine::systems::GameSettings;
 use engine::systems::actor::{BodySize, LookRow};
+use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::npc::absence::AbsenceSpan;
 use engine::systems::npc::{NpcDef, NpcSkill};
@@ -315,22 +316,26 @@ pub(super) fn fights(
         Some(Way::None) if now.is_none() => return (changed, at_row),
         Some(way) => way,
     };
-    for (at, path) in attached.iter().enumerate().rev() {
-        if way_at(path).is_some() {
-            outline.acts.push(Act::Remove {
-                list: list.clone(),
-                at,
-            });
-            left -= 1;
-        }
+    let out: Vec<usize> = (0..attached.len())
+        .filter(|at| way_at(&attached[*at]).is_some())
+        .collect();
+    if let Way::New = way {
+        cx.actions.push(FormAction::NewWayToFight {
+            list: format!("{}{list}", outline.path),
+            out,
+            uses: uses.cloned(),
+        });
+        return (changed, at_row);
+    }
+    for at in out.into_iter().rev() {
+        outline.acts.push(Act::Remove {
+            list: list.clone(),
+            at,
+        });
+        left -= 1;
     }
     match way {
-        Way::None => return (changed, at_row),
-        Way::New => {
-            let path = format!("{}{list}/{left}/{}", outline.path, locate::escape(names));
-            cx.actions.push(FormAction::NewWayToFight { path });
-            return (changed, at_row);
-        }
+        Way::None | Way::New => return (changed, at_row),
         Way::Shared(path) => outline.acts.push(Act::Insert {
             list: list.clone(),
             at: left,
@@ -531,25 +536,45 @@ fn skill_of(row: &Value) -> Option<&str> {
 }
 
 /// Makes a routine a creature fights by, one that has it hostile from the moment it appears,
-/// and has the creature at `key` share it as the routine named at `pointer`. Its page opens in
-/// the next tab.
+/// and has the creature at `key` share it, in its list of routines at `list`, in place of those
+/// at `out`, with the routine `uses` after it. Its page opens in the next tab.
 pub(crate) fn new_way_to_fight(
     editor: &mut Editor,
     key: &str,
-    pointer: &str,
+    (list, out): (&str, &[usize]),
+    uses: Option<&str>,
 ) -> Result<(), String> {
-    let place = (key.to_owned(), pointer.to_owned());
-    let routine = rows::new_thing_into(editor, RoutineDef::TABLE, "Way to fight", &[place])?;
     let fights = fresh_way(editor.shapes.shape_of(RoutineDef::TABLE))
         .ok_or("A routine holds no steps a creature fights by")?;
     let reader = editor.reader().ok_or("no folder is open")?;
     let fights: RoutineDef = reader
         .from_json(&fights)
         .map_err(|error| error.to_string())?;
+    let creature = editor.shapes.shape_of(NpcDef::TABLE).clone();
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut edit = ContentEdit::new("New way to fight").merging();
+    let laid = (project.laid_json(key)).ok_or("the creature doesn't read")?;
+    let mut fields = (*laid).clone();
+    let field = list.trim_start_matches('/');
+    let (names, _) = (Parts::of(&creature, schema::resolve(&creature, &creature)).routines)
+        .and_then(|(_, field)| super::outline::routine_fields(&creature, field))
+        .ok_or("a creature shares no routines")?;
+    let mut edit = ContentEdit::new("New way to fight");
+    let routine = rows::make_thing(&mut edit, project, RoutineDef::TABLE, "Way to fight")?;
     edit.write_content(project, &routine, &fights)?;
-    editor.try_apply(edit)
+    let mut shared: Vec<Value> = (fields.get(field).and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(at, _)| !out.contains(at))
+        .map(|(_, row)| row.clone())
+        .collect();
+    shared.push(sharing(names, &routine));
+    shared.extend(uses.map(|uses| sharing(names, uses)));
+    forms::put_at(&mut fields, list, Some(Value::Array(shared)));
+    edit.write_laid(project, key, &fields);
+    editor.try_apply(edit)?;
+    rows::show_made(editor, RoutineDef::TABLE, &routine);
+    Ok(())
 }
 
 /// What a routine holds that makes it a way to fight and no more, `shape` being what a routine
@@ -604,6 +629,16 @@ pub(crate) fn taken_at(cx: &FormCx, path: &str) -> Option<Takes> {
         Some(stated) => cx.project.reader().from_json(stated).ok(),
         None => Some(Takes::NUMBER),
     }
+}
+
+/// Whether `word` can stand at `path`: an input of a command takes only what a command line can
+/// type.
+pub(crate) fn can_stand(cx: &FormCx, path: &str, word: &str) -> bool {
+    let pointer = forms::plain_pointer(path);
+    let typed = cx.row_table.as_deref() == Some(TerminalCommandDef::TABLE)
+        && pointer.starts_with(field!(TerminalCommandDef, inputs))
+        && pointer.ends_with(field!(CommandInputDef, takes));
+    !typed || Takes::named(word).is_some_and(|takes| InputKind::of(takes).is_some())
 }
 
 /// A quest's fields in the order its page shows them, the words it hands in with tucked away

@@ -662,7 +662,10 @@ fn standing_in<'v>(ui: &mut Ui, value: &'v Value, usual: Option<&'v Value>) -> O
 /// One of the words `field` lists.
 fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &str) -> FormChange {
     let schema = schema::non_null(cx.root, field);
-    let words = schema::words_of(cx.root, schema);
+    let mut words = schema::words_of(cx.root, schema);
+    words.retain(|(word, _)| {
+        value.as_str() == Some(word.as_str()) || crate::does::can_stand(cx, path, word)
+    });
     let titles: Vec<String> = words
         .iter()
         .map(|(word, _)| schema::called(cx.root, schema, word))

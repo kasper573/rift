@@ -20,6 +20,7 @@ use super::{
     ValueType, VarValue, Variable, VariableType, valid_node_name,
 };
 use crate::core::content::id::nearest;
+use crate::core::content::locate::escape;
 use crate::core::content::{Content, NEEDED};
 
 /// Who *me* is to the behaviour of an owner of some kind.
@@ -1266,10 +1267,10 @@ impl<'a> Lowering<'a> {
         let mut inputs = BTreeMap::new();
         for (name, ask) in &def.asks {
             let Some(handed) = with.get(name).or(ask.default.as_ref()) else {
-                self.fault(
-                    "missing value",
-                    format!("{path} asks for {name}: {}", ask.label),
-                );
+                let here = self.here.pointer.clone();
+                self.here.pointer = format!("{here}/with/{}", escape(name));
+                self.lacks(format!("{name}, which its routine asks for"));
+                self.here.pointer = here;
                 continue;
             };
             let given = self.filled(name, ask.takes, handed, filling);

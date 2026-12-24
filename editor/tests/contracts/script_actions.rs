@@ -540,17 +540,27 @@ fn a_line_at_hand_wears_one_style_of_each_sort_holds_pauses_and_takes_an_answer(
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(written(&page, &mut editor), paused("1.5"), "its length");
 
-    let words = page.drawn.at(&paused("1.5"));
+    let words = page.drawn.rect(&paused("1.5")).expect("the line");
+    page.click(&mut editor, words.right_center() - ui::egui::vec2(1.0, 0.0));
+    page.type_text(&mut editor, "!");
+    page.click(&mut editor, ui::egui::pos2(4.0, 4.0));
+    assert_eq!(
+        written(&page, &mut editor),
+        format!("{}!", paused("1.5")),
+        "a click lands where it was pressed, whatever it brings in sight"
+    );
+
+    let words = page.drawn.at(&format!("{}!", paused("1.5")));
     page.click(&mut editor, words);
     page.press(&mut editor, Key::End, Modifiers::NONE);
-    for _ in ", now.".chars() {
+    for _ in ", now.!".chars() {
         page.press(&mut editor, Key::ArrowLeft, Modifiers::NONE);
     }
     page.press(&mut editor, Key::Backspace, Modifiers::NONE);
     page.click(&mut editor, ui::egui::pos2(4.0, 4.0));
     assert_eq!(
         written(&page, &mut editor),
-        "<shout>Run</shout>, now.",
+        "<shout>Run</shout>, now.!",
         "the key that takes a letter off takes the pause whole"
     );
 
@@ -574,10 +584,14 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
         "kind": "fire",
         "description": "It burns",
     });
+    let mut soaked = burning.clone();
+    soaked["name"] = json!("Soaked");
     let game = caster()
         .row("status_types", "fire", kind)
         .row("status_effect", "burning", burning)
-        .vfx("burning_trail");
+        .vfx("burning_trail")
+        .row("status_effect", "drizzle", soaked.clone())
+        .row("status_effect", "flood", soaked);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", "strike");
     let list = "/when_used/do";
@@ -604,6 +618,16 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
         Some(json!([removes])),
         "written with the thing in place"
     );
+
+    let add = shown_list(&page, list).add.expect("what adds a step");
+    page.click(&mut editor, add.center());
+    page.type_text(&mut editor, "soak");
+    for file in ["drizzle", "flood"] {
+        let file = path("status_effect", file);
+        let told = format!("Give Soaked\n{} · ", file.trim_end_matches(".json"));
+        let is = |text: &str| text.starts_with(&told);
+        assert!(page.drawn.any(is), "which of one name: {:?}", page.drawn);
+    }
 }
 
 /// What is typed takes the step it names before any other that only holds it.

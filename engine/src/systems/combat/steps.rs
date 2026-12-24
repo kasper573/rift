@@ -12,6 +12,7 @@ use serde_with::skip_serializing_none;
 use super::damage_type::{DamageTypeDef, DamageTypeId};
 use super::effects::{Damage, DamageOf, DamageSource, Fully, Heal, HealBy};
 use super::query::{Hostile, InCombat};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::{
     After, Arrow, Expr, FallsOn, Formula, Lowering, Mixed, StepDef, Vocabulary, Who, read_mixed,
@@ -83,6 +84,7 @@ impl JsonSchema for BlowType {
 #[serde(deny_unknown_fields)]
 pub struct DamageStep {
     pub takes: Option<Vital>,
+    #[schemars(transform = SchemaMark::Lacked.with("a type, or no type"))]
     pub r#type: Option<BlowType>,
     pub by_weapon: Option<bool>,
     pub amount: Formula,

@@ -13,7 +13,7 @@ use crate::systems::mention::Mention;
 use crate::systems::requirement::Describers;
 use crate::systems::skill;
 use crate::systems::skill::SkillId;
-use crate::systems::skill::{ReadsStat, SkillStat};
+use crate::systems::skill::{ReadsStat, SkillStat, Targeting};
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SkillRank {
@@ -98,6 +98,13 @@ impl QueryDef for SkillTargets {
         Some(ValueType::Actors)
     }
 
+    fn value_type(&self, cx: &Compiler) -> ValueType {
+        match skill_of(cx).map(|skill| skill.targeting(cx.content)) {
+            Ok(Targeting::Caster | Targeting::Single { .. }) => ValueType::Actor,
+            _ => ValueType::Actors,
+        }
+    }
+
     fn reads_subject(&self) -> bool {
         true
     }
@@ -107,9 +114,12 @@ impl QueryDef for SkillTargets {
     }
 
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
-        Ok({
-            let skill = skill_of(cx)?;
-            Box::new(move |world, cx| Value::Actors(skill::targets(world, cx, skill)))
+        let skill = skill_of(cx)?;
+        Ok(match self.value_type(cx) {
+            ValueType::Actor => Box::new(move |world, cx| {
+                Value::Actor(skill::targets(world, cx, skill).first().copied())
+            }),
+            _ => Box::new(move |world, cx| Value::Actors(skill::targets(world, cx, skill))),
         })
     }
 }

@@ -40,7 +40,7 @@ use ui::egui::{self, Id, Ui};
 use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
-pub(crate) use self::kinds::{heading_at, new_way_to_fight, taken_at, terms_of};
+pub(crate) use self::kinds::{can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, ListLook, Outline};
@@ -583,6 +583,25 @@ struct Waiting {
     topics: Vec<String>,
     /// The lists that stand in a field of their own, by its name.
     lists: Vec<String>,
+    /// The part added since the page was last drawn, still to be brought in sight.
+    came: Option<CamePart>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CamePart {
+    Heading,
+    Lasting,
+}
+
+impl Waiting {
+    /// Brings `part` in sight, drawn from `top` to where the page now stands, where it just came.
+    fn bring(&mut self, ui: &Ui, part: CamePart, top: egui::Pos2) {
+        if self.came == Some(part) {
+            self.came = None;
+            let end = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+            ui.scroll_to_rect(egui::Rect::from_min_max(top, end), None);
+        }
+    }
 }
 
 fn waiting_id(cx: &FormCx, path: &str) -> Id {
@@ -667,12 +686,14 @@ pub(crate) fn show(
                 SchemaKind::Array(items) => schema::resolve(root, items),
                 _ => &Value::Null,
             };
+            let top = ui.cursor().min;
             let mut taken_off = false;
             sheet::section_with(ui, owner.lasting_heading(), |ui| {
                 taken_off = controls::remove(ui, "Remove these rows").clicked();
             });
             let look = ListLook::lasting();
             changed |= outline.list(ui, cx, rows, value.get_mut(name), &at, &look);
+            waiting.bring(ui, CamePart::Lasting, top);
             if taken_off {
                 outline.acts.push(Act::Take { at });
                 waiting.lasting = false;
@@ -718,6 +739,7 @@ pub(crate) fn show(
         if let Some(heading) = picked {
             let at = format!("/{}", locate::escape(name));
             waiting.headings.push(Draft::new(&at, heading));
+            waiting.came = Some(CamePart::Heading);
         }
     }
     if let Some((name, field)) = parts.topics {
@@ -854,11 +876,16 @@ fn headings(
         }
     }
     let mut stand = Vec::new();
-    for mut heading in std::mem::take(&mut waiting.headings) {
+    let mut drawn = std::mem::take(&mut waiting.headings).into_iter().peekable();
+    while let Some(mut heading) = drawn.next() {
+        let top = ui.cursor().min;
         let index = written + stand.len();
         let before = outline.acts.len();
         let at = (list_at.as_str(), index);
         let shown = heading_shown(ui, cx, outline, owner, rows, &mut heading.row, at, false);
+        if drawn.peek().is_none() {
+            waiting.bring(ui, CamePart::Heading, top);
+        }
         let row_at = format!("{list_at}/{index}");
         if outline.make_within(ui, &row_at, &mut heading.row, before) || shown.removed {
             continue;
@@ -1163,8 +1190,12 @@ pub(crate) fn add(ui: &Ui, cx: &FormCx, shape: &Value, value: &Value, path: &str
         Some(row) => {
             let list = format!("/{}", locate::escape(&kind.field));
             waiting.headings.push(Draft::new(&list, row));
+            waiting.came = Some(CamePart::Heading);
         }
-        None => waiting.lasting = true,
+        None => {
+            waiting.lasting = true;
+            waiting.came = Some(CamePart::Lasting);
+        }
     }
     ui.data_mut(|data| data.insert_temp(at, waiting));
 }

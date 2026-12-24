@@ -1,7 +1,7 @@
 //! A row as a sentence: how each step, heading and lasting row reads in words, with its values
 //! standing in the sentence where the words name them.
 
-use engine::core::content::table_of;
+use engine::core::content::{SchemaMark, table_of};
 use engine::core::script::{FallsOn, Vocabulary};
 use engine::systems::dialogue::text::ScriptText;
 use serde_json::Value;
@@ -943,16 +943,6 @@ const HELD_AS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// What a row lacks is called, where that is not its field's name.
-const NEEDS: &[(&str, &str, &str)] = &[
-    ("apply", "for", "a time"),
-    ("if", "holds", "a condition"),
-    ("say", "text", "its words"),
-    ("go_to", "topic", "a topic"),
-    ("damage", "type", "a type, or no type"),
-    ("animate", "move", "a move or a gesture"),
-];
-
 /// The step a skill starts with a value typed, that value, and what is typed: a blow as strong as
 /// whoever casts it, times the skill's own power.
 pub const STARTS_ON_A_SKILL: (&str, &str, &str) = ("damage", "amount", "damage(me) * power");
@@ -1069,7 +1059,7 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
     for (word, field, _, _) in SAID_AS {
         named.push((*word, (*field).to_owned()));
     }
-    for (word, field, _) in NEEDS.iter().chain(LISTS) {
+    for (word, field, _) in LISTS {
         named.push((*word, (*field).to_owned()));
     }
     named.push((STRONG_AS_ITS_SKILL.0, STRONG_AS_ITS_SKILL.1.to_owned()));
@@ -1183,16 +1173,14 @@ pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, them: bool) ->
     let mut laid = Laid::default();
     laying.lay(reads, shape, body, "", &mut laid.pieces);
     laying.lay(beside, shape, body, "", &mut laid.beside);
-    laid.needs = laying
-        .needs
-        .or_else(|| lacked(cx.root, said.word, shape, body));
+    laid.needs = laying.needs.or_else(|| lacked(cx.root, shape, body));
     laid.named = laying.named;
     laid
 }
 
-/// What the row `body` written with `word`, of the shape `shape`, can't be without and hasn't,
+/// What the row `body`, of the shape `shape`, can't be without and hasn't,
 /// in words: a value it must state, or a step in a list it must hold.
-pub fn lacked(root: &Value, word: &str, shape: &Value, body: &Value) -> Option<String> {
+pub fn lacked(root: &Value, shape: &Value, body: &Value) -> Option<String> {
     let shape = schema::non_null(root, shape);
     schema::required(shape).into_iter().find_map(|field| {
         let steps = matches!(
@@ -1203,7 +1191,7 @@ pub fn lacked(root: &Value, word: &str, shape: &Value, body: &Value) -> Option<S
             Some(Value::Array(rows)) if steps => rows.is_empty().then(|| "a step".to_owned()),
             None if steps => Some("a step".to_owned()),
             Some(held) if !names_nothing(held) => None,
-            _ => Some(needed_words(word, field)),
+            _ => Some(needed_words(field, schema::property(shape, field))),
         }
     })
 }
@@ -1212,17 +1200,15 @@ fn names_nothing(value: &Value) -> bool {
     value.is_null() || value.as_str() == Some("")
 }
 
-fn needed_words(word: &str, field: &str) -> String {
-    NEEDS
-        .iter()
-        .find(|(step, needed, _)| *step == word && *needed == field)
-        .map_or_else(
-            || {
-                let name = field.replace('_', " ");
-                format!("{} {name}", ui::words::article(&name))
-            },
-            |(_, _, words)| (*words).to_owned(),
-        )
+/// What a row that lacks its value `field`, of the shape `shape`, is said to need.
+fn needed_words(field: &str, shape: &Value) -> String {
+    SchemaMark::Lacked.text_on(shape).map_or_else(
+        || {
+            let name = field.replace('_', " ");
+            format!("{} {name}", ui::words::article(&name))
+        },
+        str::to_owned,
+    )
 }
 
 struct Laying<'a, 'c> {
@@ -1357,7 +1343,7 @@ impl<'c> Laying<'_, 'c> {
                 None => (NEEDED_BOX.to_owned(), Look::Needed),
             };
             if look == Look::Needed && self.needs.is_none() {
-                self.needs = Some(needed_words(self.word, field));
+                self.needs = Some(needed_words(field, held_shape));
             }
             into.push(Piece::Value {
                 at,

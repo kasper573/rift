@@ -12,6 +12,7 @@ use engine::core::script::{
     EventKind, FlowKey, FlowSteering, FlowTrace, Instances, LoweredOwners, Owner, OwnerRow, Pause,
     Reach, RunnerKind, Scripts, TraceStep, Value as ScriptValue, ValueType,
 };
+use engine::core::text::{self, StyledLine, TextLook, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::systems::area::{
@@ -35,6 +36,7 @@ use engine::systems::quest::{
 use engine::systems::reach::ReachIntent;
 use engine::systems::skill::SKILL_RUNNER;
 use engine::systems::skill::casting::{self, CastWay, Casting};
+use engine::systems::window::WindowStep;
 use engine::systems::{self, GameSettings, TICK_HZ};
 use ui::egui::{self, RichText, Ui};
 use ui::glyph::Mark;
@@ -120,6 +122,8 @@ pub struct ScriptRun {
     pub conversation: Option<Conversation>,
     /// The line of the conversation on show.
     line: usize,
+    /// How far the line on show has typed out.
+    typing: Option<LineTyping>,
     /// Whether the conversation on show was given the keys.
     has_keys: bool,
     /// Whether it goes a row at a time.
@@ -128,6 +132,16 @@ pub struct ScriptRun {
     endless: bool,
     /// The game's time it has yet to play through, in seconds.
     owed: f32,
+}
+
+/// A line of a conversation as it types out.
+#[derive(Clone, Copy)]
+struct LineTyping {
+    of: (WindowStep, usize),
+    /// The seconds of the window it began at.
+    since: f64,
+    /// Whether it was asked for whole.
+    whole: bool,
 }
 
 /// A thing whose flows can be run: what it is called, the owner the game knows it as, and the
@@ -238,10 +252,6 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
         });
     });
     ui.add_space(4.0);
-    ui.add_enabled_ui(!playing, |ui| {
-        starts_from(editor, ui, owner, (&events, &procedures), &mut setup);
-    });
-    editor.views.script.set_setup(owner, setup.clone());
     if let Some(ask) = ask {
         editor.views.script.ask(owner, ask, pass);
     }
@@ -276,11 +286,16 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     for notice in notices.into_iter().flatten() {
         ui.add(egui::Label::new(theme::muted(notice).size(12.5)).wrap());
     }
+    conversation_box(editor, ui, owner);
+    ui.add_enabled_ui(!playing, |ui| {
+        starts_from(editor, ui, owner, (&events, &procedures), &mut setup);
+    });
+    editor.views.script.set_setup(owner, setup);
 }
 
 /// The conversation the play of `owner` is in, as the game shows it: a line at a time, and the
 /// answers once the last one shows. While it has the keys, the game's own go on in it.
-pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
+fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
     let Some(run) = editor.views.script.run_of_mut(owner) else {
         return;
     };
@@ -291,7 +306,8 @@ pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
     // The talk has the keys from its first line on, and again whenever nothing else has them: a
     // press on a button of the play leaves them with nothing.
     let free = ui.memory(|memory| memory.focused().is_none());
-    if free || !run.has_keys {
+    let starts = !run.has_keys;
+    if free || starts {
         run.has_keys = true;
         ui.memory_mut(|memory| memory.request_focus(id));
     }
@@ -308,7 +324,14 @@ pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
     }
     let content = run.world().resource::<Content>().clone();
     let keys = run.inputs.key_names();
-    let choosing = run.choosing();
+    let styled = (conversation.lines.get(run.line))
+        .map(|line| line.text.styled(&content))
+        .unwrap_or_default();
+    let typed = run.typed_of(&conversation, &styled, ui.input(|input| input.time));
+    if typed.is_some() {
+        ui.ctx().request_repaint();
+    }
+    let choosing = run.choosing() && typed.is_none();
     let mut went: Option<TalkKey> = None;
     if has_keys {
         let pressed = |action: InputAction| {
@@ -339,8 +362,8 @@ pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
             if let Some(who) = dialogue::speaker_name(run.world(), run.subject, line.by) {
                 ui.label(RichText::new(who).size(15.0).strong().color(theme::TEXT));
             }
-            let text = line.text.words(&content, &keys);
-            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(theme::TEXT)).wrap());
+            let look = TextLook::new(13.5, theme::TEXT);
+            text::show(ui, run.world(), &styled, look, typed);
         }
         ui.add_space(6.0);
         if choosing {
@@ -368,7 +391,13 @@ pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
                 if let Some(cap) = run.inputs.cap(InputAction::Advance).filter(|_| has_keys) {
                     controls::key_hint(ui, &cap);
                 }
-                let word = if last { "end the talk" } else { "next line" };
+                let word = if typed.is_some() {
+                    "whole line"
+                } else if last {
+                    "end the talk"
+                } else {
+                    "next line"
+                };
                 let on = egui::Button::new(theme::muted(word).size(12.5)).frame(false);
                 if ui.add(on).clicked() {
                     went = Some(TalkKey::GoOn);
@@ -394,11 +423,19 @@ pub fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
             .map(|(speaker, line, answers)| ShownConversation {
                 speaker,
                 line,
-                answers,
+                typing: typed.is_some(),
+                answers: if typed.is_some() { Vec::new() } else { answers },
                 has_keys,
             });
     });
+    let height = rect.height();
+    let before: Option<f32> = ui.data(|data| data.get_temp(id));
+    ui.data_mut(|data| data.insert_temp(id, height));
+    if before != Some(height) || starts {
+        shown.response.scroll_to_me(None);
+    }
     match went {
+        Some(TalkKey::GoOn) if typed.is_some() => run.show_whole(),
         Some(TalkKey::GoOn) => run.next_line(),
         Some(TalkKey::Answer(index)) => {
             run.pick(index);
@@ -903,12 +940,13 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         let joined = live::join(&mut world, snapshot, place, ClientId(CLIENT))?;
         (joined, None)
     };
+    let inputs = InputMap::new(&content);
+    world.insert_resource(inputs.key_names());
     let (conn, subject) = (joined.conn, joined.actor);
     stand_as(&mut world, subject, &content, setup);
     systems::from_client(&mut world, conn, AreaDrawn);
     live::tick(&mut world);
     let world_owner = locate_owner(&mut world, owner, area_id, at)?;
-    let inputs = InputMap::new(&content);
     let mut run = ScriptRun {
         of: owner.clone(),
         generation,
@@ -926,6 +964,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         inputs,
         conversation: None,
         line: 0,
+        typing: None,
         has_keys: false,
         stepped: false,
         endless: false,
@@ -1081,6 +1120,35 @@ impl ScriptRun {
                 .unwrap_or_default(),
             answers,
         ))
+    }
+
+    /// How many letters of the line on show, `styled` of `conversation`, are typed out `now`, the
+    /// window's seconds, at the pace of the game: none once it is whole.
+    fn typed_of(
+        &mut self,
+        conversation: &Conversation,
+        styled: &StyledLine,
+        now: f64,
+    ) -> Option<usize> {
+        let of = (conversation.step, self.line);
+        let typing = self.typing.filter(|typing| typing.of == of);
+        let typing = typing.unwrap_or(LineTyping {
+            of,
+            since: now,
+            whole: false,
+        });
+        self.typing = Some(typing);
+        let pace = self.world().resource::<Typing>().pace_for(None);
+        let typed = Duration::from_secs_f64((now - typing.since).max(0.0));
+        let shows = !typing.whole && typed < text::reveal_duration(&styled.pieces, pace);
+        shows.then(|| text::revealed(&styled.pieces, pace, typed))
+    }
+
+    /// Has the line on show stand whole at once.
+    fn show_whole(&mut self) {
+        if let Some(typing) = &mut self.typing {
+            typing.whole = true;
+        }
     }
 
     /// The line of the conversation on show among those of its box, and how many the box has.
@@ -1318,6 +1386,7 @@ impl ScriptRun {
             self.line = 0;
         }
         if self.conversation.is_none() {
+            self.typing = None;
             self.has_keys = false;
         }
         let now = self.world().resource::<bevy::time::Time>().elapsed();

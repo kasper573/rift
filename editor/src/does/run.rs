@@ -114,7 +114,6 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         }
     }
     run::panel(editor, ui, owner, shared.as_deref());
-    run::conversation_box(editor, ui, owner);
     let play = editor.views.script.run_of(owner);
     let talks = play.is_some_and(|play| play.conversation.is_some());
     if !talks
