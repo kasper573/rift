@@ -785,6 +785,8 @@ pub struct EditorListShown {
     pub filter: String,
     /// Whether it shows only what nothing in the game leads to.
     pub only_unused: bool,
+    /// Whether it shows only what lacks something the game doesn't start without.
+    pub only_lacking: bool,
     /// The folders its rows stand in groups by.
     pub groups: Vec<String>,
     #[schemars(with = "RectSchema")]
@@ -1092,12 +1094,12 @@ pub struct EditorPlace {
     pub pointer: String,
 }
 
-/// What the page in front marks: the place it was opened at.
+/// What the page in front marks: the place it was opened at, once the page has come to it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorMarkedPlace {
     pub place: EditorPlace,
-    /// Where the window shows the mark: nowhere for a place the page selects instead, such as a
-    /// step of what a thing does or a thing in the world.
+    /// Where the window shows the mark: nowhere for a thing in the world, which the page selects
+    /// instead.
     #[schemars(with = "Option<RectSchema>")]
     pub rect: Option<Rect<WindowPx>>,
 }

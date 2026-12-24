@@ -201,7 +201,7 @@ pub fn fields(ui: &mut Ui, hitbox: Capsule) -> Option<Capsule> {
         ("height · m", &mut edited.height, HITBOX_HEIGHTS),
     ] {
         form::kv(ui, label, |ui| {
-            NumberField::new(&mut value.0).range(range).show(ui);
+            NumberField::new(label, &mut value.0).range(range).show(ui);
         });
     }
     form::hint(

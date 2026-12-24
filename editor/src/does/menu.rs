@@ -31,6 +31,15 @@ pub(super) struct Line<'a> {
     fresh: Value,
     /// The thing it makes for its row to act on.
     makes: Option<Made>,
+    on: Option<On>,
+}
+
+/// The thing a line has its step hold.
+struct On {
+    /// What it is called, in small letters.
+    name: String,
+    /// Whether the step's own sentence says it: it is no more than one of the step's values else.
+    said: bool,
 }
 
 /// A thing a line of the menu makes: of which kind, called what, and where its row names it.
@@ -51,8 +60,10 @@ impl Line<'_> {
 
     /// How near what it is called is to `sought`, typed in small letters, the nearest least: the
     /// step's own word or name, one that begins so, one with a word that does, one that holds it
-    /// anywhere, and one that only what is said of it does.
-    fn farness(&self, sought: &str) -> usize {
+    /// anywhere, and one that only what is said of it does. Of those as near, a step about the
+    /// thing named comes before one that only holds it, and the thing called just that before one
+    /// whose name goes on.
+    fn farness(&self, sought: &str) -> (usize, bool, bool) {
         let named = [self.said.word.replace('_', " "), self.title.to_lowercase()];
         let any = |near: &dyn Fn(&str) -> bool| named.iter().any(|name| near(name));
         let begins_a_word = |name: &str| name.split(' ').any(|word| word.starts_with(sought));
@@ -63,7 +74,12 @@ impl Line<'_> {
             any(&|name| name.contains(sought)),
         ];
         let place = nearness.iter().position(|near| *near);
-        place.unwrap_or(nearness.len())
+        let held = self.on.as_ref();
+        (
+            place.unwrap_or(nearness.len()),
+            held.is_some_and(|on| !on.said),
+            held.is_some_and(|on| on.name != sought),
+        )
     }
 }
 
@@ -111,6 +127,7 @@ pub(super) fn steps(
                     grey: None,
                     fresh: fresh_on(cx, owner, said)?,
                     makes: None,
+                    on: None,
                 })
             })
             .collect();
@@ -178,6 +195,7 @@ pub(super) fn lasting(
                     grey: None,
                     fresh: fresh(said)?,
                     makes: None,
+                    on: None,
                 })
             })
             .collect();
@@ -221,6 +239,7 @@ pub(super) fn heading_lines(
             grey: there.then(|| "It has this heading already".to_owned()),
             fresh,
             makes: None,
+            on: None,
         })
     });
     lines.collect()
@@ -458,6 +477,10 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
                 .and_then(|body| held.said(cx, said, shape, body));
             let line = Line {
                 said,
+                on: Some(On {
+                    name: found,
+                    said: says.is_some(),
+                }),
                 title: says.unwrap_or_else(|| format!("{} · {name}", said.title)),
                 about: said.about.to_owned(),
                 grey: None,
@@ -493,6 +516,7 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
                 name: typed.to_owned(),
                 names_at: held.place_in(said),
             }),
+            on: None,
         };
         making.push((line, like_others));
     }

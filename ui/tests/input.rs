@@ -4,6 +4,8 @@ use ui::input::{NumberField, OptionalNumberField, SliderField};
 struct Typing {
     ctx: Context,
     field: Rect,
+    /// Whether a line stands above the field.
+    line_above: bool,
 }
 
 impl Typing {
@@ -13,6 +15,7 @@ impl Typing {
         Self {
             ctx,
             field: Rect::NOTHING,
+            line_above: false,
         }
     }
 
@@ -35,7 +38,10 @@ impl Typing {
             let Some((values, range)) = once.take() else {
                 return;
             };
-            let number = NumberField::of(values);
+            if self.line_above {
+                ui.label("A line");
+            }
+            let number = NumberField::of("number", values);
             let number = match range {
                 Some(range) => number.range(range),
                 None => number,
@@ -48,13 +54,15 @@ impl Typing {
         taken
     }
 
-    /// The field clicked into, all of it selected, `text` typed over it and `then` pressed.
+    /// The field clicked into, all of it selected, `text` typed over it and `then` pressed, once
+    /// a line came to stand above it where `line_comes`.
     fn types<const K: usize>(
         &mut self,
         values: [&mut f32; K],
         range: Option<std::ops::RangeInclusive<f32>>,
         text: &str,
         then: Key,
+        line_comes: bool,
     ) -> bool {
         let mut held: Vec<f32> = values.iter().map(|value| **value).collect();
         let mut frame = |typing: &mut Self, events: Vec<Event>| {
@@ -74,6 +82,10 @@ impl Typing {
         frame(self, vec![click(false)]);
         frame(self, vec![key(Key::A, Modifiers::COMMAND)]);
         frame(self, vec![Event::Text(text.to_owned())]);
+        if line_comes {
+            self.line_above = true;
+            frame(self, Vec::new());
+        }
         let taken = frame(self, vec![key(then, Modifiers::NONE)]);
         for (value, typed) in values.into_iter().zip(held) {
             *value = typed;
@@ -129,17 +141,19 @@ fn a_number_field_takes_what_is_typed_only_once_it_reads_and_is_confirmed() {
         taken,
     } in cases
     {
-        let mut values = start.to_vec();
-        let took = match values.as_mut_slice() {
-            [x] => Typing::new().types([x], range, text, then),
-            [x, y] => Typing::new().types([x, y], range, text, then),
-            _ => unreachable!("cases hold one number or two"),
-        };
-        assert_eq!(
-            (values.as_slice(), took),
-            (expected, taken),
-            "typing {text:?} then {then:?} over {start:?}"
-        );
+        for line_comes in [false, true] {
+            let (mut values, range) = (start.to_vec(), range.clone());
+            let took = match values.as_mut_slice() {
+                [x] => Typing::new().types([x], range, text, then, line_comes),
+                [x, y] => Typing::new().types([x, y], range, text, then, line_comes),
+                _ => unreachable!("cases hold one number or two"),
+            };
+            assert_eq!(
+                (values.as_slice(), took),
+                (expected, taken),
+                "typing {text:?} then {then:?} over {start:?}, a line coming above: {line_comes}"
+            );
+        }
     }
 }
 
@@ -156,7 +170,7 @@ fn a_number_of_grouped_thousands_shows_them_and_reads_them_typed_so_or_plain() {
         };
         let mut field = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
-            NumberField::new(across).grouped().show(ui);
+            NumberField::new("across", across).grouped().show(ui);
             field = ui.min_rect();
         });
         output.textures_delta.clear();
@@ -203,7 +217,7 @@ fn a_number_field_that_widens_shows_numbers_longer_than_its_width_whole() {
     let mut field = Rect::NOTHING;
     let output = ctx.run_ui(input, |ui| {
         ui.horizontal(|ui| {
-            NumberField::of([&mut east, &mut south])
+            NumberField::of("spot", [&mut east, &mut south])
                 .unit("m")
                 .width(64.0)
                 .widening()
@@ -251,7 +265,7 @@ fn an_optional_number_follows_each_key_and_keeps_what_does_not_read_yet() {
     let ctx = Context::default();
     ui::apply(&ctx);
     let mut value: Option<f64> = None;
-    let mut frame = |events: Vec<Event>| {
+    let mut frame = |events: Vec<Event>, line_above: bool| {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
             events,
@@ -259,32 +273,38 @@ fn an_optional_number_follows_each_key_and_keeps_what_does_not_read_yet() {
         };
         let mut field = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
-            OptionalNumberField::new(&mut value).unit("m").show(ui);
+            if line_above {
+                ui.label("A line");
+            }
+            OptionalNumberField::new("number", &mut value)
+                .unit("m")
+                .show(ui);
             field = ui.min_rect();
         });
         output.textures_delta.clear();
         (value, field.center())
     };
-    let (_, at) = frame(Vec::new());
+    let (_, at) = frame(Vec::new(), false);
     let click = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,
         pressed,
         modifiers: Modifiers::NONE,
     };
-    frame(vec![Event::PointerMoved(at), click(true)]);
-    frame(vec![click(false)]);
-    for (typed, expected) in [
-        ("-", None),
-        ("3", Some(-3.0)),
-        (".", Some(-3.0)),
-        ("5", Some(-3.5)),
+    frame(vec![Event::PointerMoved(at), click(true)], false);
+    frame(vec![click(false)], false);
+    // A line comes to stand above the field as it is typed in.
+    for (typed, expected, line_above) in [
+        ("-", None, false),
+        ("3", Some(-3.0), false),
+        (".", Some(-3.0), true),
+        ("5", Some(-3.5), true),
     ] {
-        let (value, _) = frame(vec![Event::Text(typed.to_owned())]);
+        let (value, _) = frame(vec![Event::Text(typed.to_owned())], line_above);
         assert_eq!(value, expected, "after {typed:?}");
     }
-    frame(vec![key(Key::A, Modifiers::COMMAND)]);
-    let (value, _) = frame(vec![key(Key::Backspace, Modifiers::NONE)]);
+    frame(vec![key(Key::A, Modifiers::COMMAND)], true);
+    let (value, _) = frame(vec![key(Key::Backspace, Modifiers::NONE)], true);
     assert_eq!(value, None, "an empty field is no number");
 }
 
@@ -301,7 +321,7 @@ fn a_slider_keeps_a_value_outside_its_range_until_slid_then_takes_a_plain_one() 
         let mut moved = false;
         let mut slider = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
-            moved = SliderField::new(value, 0.0..=1.0).show(ui);
+            moved = SliderField::new("share", value, 0.0..=1.0).show(ui);
             let room = ui.min_rect();
             slider = Rect::from_min_size(
                 room.min,

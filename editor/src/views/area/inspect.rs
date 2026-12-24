@@ -154,7 +154,7 @@ fn armed_card(
         let view = editor.views.area.view_mut(view_key);
         form::kv(ui, "Facing", |ui| {
             let mut turn = view.drawing.set.turn.0;
-            if NumberField::new(&mut turn)
+            if NumberField::new("facing", &mut turn)
                 .range(-360.0..=360.0)
                 .unit("°")
                 .width(64.0)
@@ -228,7 +228,7 @@ fn amount_row(
             let mut value = amount.at(view.drawing.set.notches);
             let before = value;
             let range = amount.least..=amount.most;
-            if NumberField::new(&mut value)
+            if NumberField::new("amount", &mut value)
                 .range(range)
                 .width(72.0)
                 .show(ui)
@@ -279,13 +279,13 @@ fn click_lays_row(
         let (mut wide, mut deep) = (size.width, size.height);
         let reach = 0.5..=4096.0;
         let set = if deep > 0.0 {
-            NumberField::of([&mut wide, &mut deep])
+            NumberField::of("a click lays", [&mut wide, &mut deep])
                 .range(reach)
                 .unit("m")
                 .width(96.0)
                 .show(ui)
         } else {
-            NumberField::new(&mut wide)
+            NumberField::new("a click lays", &mut wide)
                 .range(reach)
                 .unit("m")
                 .width(72.0)
@@ -348,7 +348,7 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
                     .set
                     .click_lays
                     .map_or(RIVER_WIDTH.0, |size| size.width);
-                if NumberField::new(&mut width)
+                if NumberField::new("river width", &mut width)
                     .range(0.5..=256.0)
                     .unit("m")
                     .width(72.0)
@@ -374,7 +374,7 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
 /// A height a brush stops at: empty for none.
 fn stop_field(ui: &mut Ui, stop: &mut Option<Meters>) {
     let mut typed = stop.map(|stop| stop.0);
-    if OptionalNumberField::new(&mut typed)
+    if OptionalNumberField::new("stops at", &mut typed)
         .unit("m")
         .width(72.0)
         .show(ui)
@@ -389,7 +389,7 @@ fn stop_field(ui: &mut Ui, stop: &mut Option<Meters>) {
 /// A slope a brush paints only above: empty for any.
 fn steepness_field(ui: &mut Ui, steeper: &mut Option<Degrees>) {
     let mut typed = steeper.map(|slope| slope.0);
-    if OptionalNumberField::new(&mut typed)
+    if OptionalNumberField::new("steeper than", &mut typed)
         .range(0.0..=89.0)
         .unit("°")
         .width(72.0)
@@ -1441,12 +1441,10 @@ fn climbs_row(ui: &mut Ui, way: &mut Way) -> bool {
             if nth > 0 {
                 ui.label("to");
             }
-            ui.push_id(nth, |ui| {
-                changed |= NumberField::new(end)
-                    .range(1..=MAX_STOREYS)
-                    .width(48.0)
-                    .show(ui);
-            });
+            changed |= NumberField::new(("storey", nth), end)
+                .range(1..=MAX_STOREYS)
+                .width(48.0)
+                .show(ui);
         }
     });
     if changed {

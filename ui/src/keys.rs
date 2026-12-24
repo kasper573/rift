@@ -8,6 +8,14 @@ pub const CONFIRM: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key
 /// Leaves without taking it.
 pub const CANCEL: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
 
+/// Takes away what is held.
+pub const DELETE: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::NONE, Key::Delete),
+    KeyboardShortcut::new(Modifiers::NONE, Key::Backspace),
+];
+/// Makes another like what is held.
+pub const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+
 pub fn pressed(input: &InputState, key: KeyboardShortcut) -> bool {
     went_down(input, key.logical_key, |held| {
         held.matches_exact(key.modifiers)

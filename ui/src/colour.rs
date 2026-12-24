@@ -164,7 +164,9 @@ fn typed_exactly(ui: &mut Ui, id: Id, rgba: &mut [u8; 4], clears: bool) {
         if clears {
             ui.label(face::small("Solid"));
             let mut solid = (f32::from(rgba[3]) / 2.55).round();
-            let field = NumberField::new(&mut solid).range(0.0..=100.0).unit("%");
+            let field = NumberField::new((id, "solid"), &mut solid)
+                .range(0.0..=100.0)
+                .unit("%");
             if field.width(SOLID).show(ui) {
                 rgba[3] = (solid * 2.55).round() as u8;
             }

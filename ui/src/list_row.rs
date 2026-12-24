@@ -107,14 +107,11 @@ impl ListRow<'_> {
         if itself.clicked() {
             itself.request_focus();
         }
-        let within = crate::keys::focused(ui.ctx()).is_some_and(|focused| {
-            focused.layer_id == ui.layer_id()
-                && rect.expand(1.0).contains_rect(focused.rect)
-                && focused.rect.width() > 0.0
-        });
+        let within = typed_within(ui, rect);
         if itself.has_focus() || within {
             mark(ui, self.list, Some(self.index));
         }
+        hold_within(ui, self.list, self.index, rect);
         if itself.has_focus() {
             let filter = EventFilter {
                 vertical_arrows: true,
@@ -180,6 +177,102 @@ pub fn mark(ui: &Ui, list: Id, index: Option<usize>) {
             data.remove_temp::<usize>(id);
         }
     });
+    let held = held(ui).filter(|held| held.list == list);
+    match index {
+        Some(index) if held.is_none_or(|held| held.index != index) => {
+            keep(ui, Some(HeldRow::of(ui, list, index)));
+        }
+        None if held.is_some() => keep(ui, None),
+        _ => {}
+    }
+}
+
+/// Of the rows marked on a page, the one its keys are about while nothing has the keyboard.
+#[derive(Clone, Copy)]
+struct HeldRow {
+    list: Id,
+    index: usize,
+    /// The pass it was drawn in last.
+    drawn: u64,
+    /// The pass a box of it last had the keyboard in.
+    typed: Option<u64>,
+}
+
+impl HeldRow {
+    fn of(ui: &Ui, list: Id, index: usize) -> HeldRow {
+        HeldRow {
+            list,
+            index,
+            drawn: ui.ctx().cumulative_pass_nr(),
+            typed: None,
+        }
+    }
+}
+
+fn held_id() -> Id {
+    Id::new("row held")
+}
+
+fn held(ui: &Ui) -> Option<HeldRow> {
+    ui.data(|data| data.get_temp::<Option<HeldRow>>(held_id()))
+        .flatten()
+}
+
+fn keep(ui: &Ui, held: Option<HeldRow>) {
+    ui.data_mut(|data| data.insert_temp(held_id(), held));
+}
+
+/// Whether a box within `rect` has the keyboard.
+fn typed_within(ui: &Ui, rect: Rect) -> bool {
+    crate::keys::focused(ui.ctx()).is_some_and(|focused| {
+        focused.layer_id == ui.layer_id()
+            && rect.expand(1.0).contains_rect(focused.rect)
+            && focused.rect.width() > 0.0
+    })
+}
+
+/// Has the row at `index` of `list` be the one held where a box within `rect`, which is the row's,
+/// has the keyboard, and no row set in under it holds that box itself.
+pub fn hold_within(ui: &Ui, list: Id, index: usize, rect: Rect) {
+    let now = ui.ctx().cumulative_pass_nr();
+    let taken = held(ui).is_some_and(|held| held.typed == Some(now));
+    if !taken && typed_within(ui, rect) {
+        let row = HeldRow::of(ui, list, index);
+        let typed = Some(row.drawn);
+        keep(ui, Some(HeldRow { typed, ..row }));
+    }
+}
+
+/// Whether the row at `index` of `list` is the one held.
+pub fn is_held(ui: &Ui, list: Id, index: usize) -> bool {
+    held(ui).is_some_and(|held| held.list == list && held.index == index)
+}
+
+/// Whether what the keys take away or copy is the row at `index` of `list`, marked as held, though
+/// nothing has the keyboard. Leaving a box of the row gives the keyboard to its `head`, where it
+/// has one beside what is typed in.
+pub fn answers(ui: &Ui, list: Id, index: usize, head: Option<Id>) -> bool {
+    let now = ui.ctx().cumulative_pass_nr();
+    let row = match held(ui) {
+        Some(held) if held.list == list && held.index == index => HeldRow { drawn: now, ..held },
+        Some(held) if held.drawn + 1 >= now => return false,
+        _ if marked(ui, list) == Some(index) => HeldRow::of(ui, list, index),
+        _ => return false,
+    };
+    keep(ui, Some(row));
+    let free = ui.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none());
+    if !free || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
+        return false;
+    }
+    let pressed = |key| ui.input(|input| crate::keys::pressed(input, key));
+    if let Some(head) = head
+        && row.typed.is_some_and(|typed| typed + 1 >= now)
+        && pressed(crate::keys::CANCEL)
+    {
+        ui.memory_mut(|memory| memory.request_focus(head));
+        return false;
+    }
+    pressed(crate::keys::DUPLICATE) || crate::keys::DELETE.into_iter().any(pressed)
 }
 
 /// Gives the row at `index` of the list `list` the keyboard, as pressing it would.

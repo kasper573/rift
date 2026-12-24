@@ -3,14 +3,14 @@ use std::collections::BTreeSet;
 use editor::app::Editor;
 use editor::lists::{self, EditorSection, LISTS, ListedThings};
 use editor::moves;
-use editor::project::MovedOutside;
 use editor::project::watch::FolderChange;
+use editor::project::{ContentEdit, MovedOutside};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::thing_menu::ThingAction;
 use editor::tree::TreeRow;
 use editor::views::area::nodes;
-use engine::core::content::{SETTINGS, default_file, table_of};
+use engine::core::content::{SETTINGS, default_file, fields_file, table_of};
 use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -203,6 +203,30 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
     window.press(&mut editor, Key::Escape, Modifiers::NONE);
     window.click(&mut editor, "Not used");
     assert_eq!(names(&everything(&mut editor)), ["Snarl"]);
+    window.click(&mut editor, "Not used ×");
+
+    window.click(&mut editor, "Lacks something");
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text == "Everything here has all it needs."));
+    let goblin = path("npc", "goblin");
+    let taken = |editor: &mut Editor, name: Option<&str>| {
+        let files = support::files(editor).clone();
+        let mut edit = ContentEdit::new("Name");
+        edit.update_json(&files, &fields_file(&goblin), |fields| {
+            let fields = fields.as_object_mut()?;
+            match name {
+                Some(name) => fields.insert("name".to_owned(), json!(name)),
+                None => fields.shift_remove("name"),
+            };
+            Some(())
+        })
+        .expect("the goblin is there");
+        assert!(editor.apply(edit));
+        support::settled(editor);
+        everything(editor).len()
+    };
+    assert_eq!(taken(&mut editor, None), 1);
+    assert_eq!(taken(&mut editor, Some("Goblin")), 0);
 
     show_kind(&mut editor, "quest");
     let drawn = window.frame(&mut editor, Vec::new());

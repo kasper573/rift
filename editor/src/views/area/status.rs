@@ -150,7 +150,7 @@ fn selected(
                     } else {
                         ui.label(theme::muted(name));
                     }
-                    if NumberField::of([&mut x, &mut y])
+                    if NumberField::of(("corner", nth), [&mut x, &mut y])
                         .unit("m")
                         .width(64.0)
                         .show(ui)
@@ -171,7 +171,7 @@ fn selected(
         && let Some(bounds) = shapes::bounds(module, None)
     {
         let (mut wide, mut deep) = (bounds.size.width, bounds.size.height);
-        if NumberField::of([&mut wide, &mut deep])
+        if NumberField::of("size", [&mut wide, &mut deep])
             .unit("m")
             .width(56.0)
             .widening()
@@ -185,7 +185,7 @@ fn selected(
     }
     if let Some(at) = spot_of(module) {
         let (mut x, mut y) = (at.x, at.y);
-        if NumberField::of([&mut x, &mut y])
+        if NumberField::of("place", [&mut x, &mut y])
             .unit("m")
             .width(64.0)
             .widening()

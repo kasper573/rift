@@ -34,6 +34,8 @@ pub struct PageLanding {
     /// The heading of the page it was opened under, where the place is the file as a whole.
     heading: Option<&'static str>,
     nearest: Option<DrawnPart>,
+    /// Whether the page has shown or selected anything at the place.
+    found: bool,
     arrived: bool,
 }
 
@@ -98,10 +100,16 @@ impl PageLanding {
         *self = PageLanding::default();
     }
 
-    /// The place the page was opened at, and where the window shows what is marked there: nowhere
-    /// for a thing in the world, which its page selects instead, or what is out of sight.
+    /// The place the page was opened at, whether or not the page has come to it.
+    pub fn place(&self) -> Option<&PagePlace> {
+        self.place.as_ref()
+    }
+
+    /// The place the page came to, and where the window shows what is marked there: nowhere for a
+    /// thing in the world, which its page selects instead. None as long as the page has nothing to
+    /// show for the place it was opened at.
     pub fn marked(&self) -> Option<(&PagePlace, Option<Rect>)> {
-        let place = self.place.as_ref()?;
+        let place = self.place.as_ref().filter(|_| self.found)?;
         Some((place, self.nearest.as_ref().map(|part| part.rect)))
     }
 
@@ -130,6 +138,7 @@ impl PageLanding {
     fn come_to(&mut self, ui: &Ui, depth: usize, rect: Rect) {
         let pass = ui.ctx().cumulative_pass_nr();
         let last = self.nearest.take();
+        self.found = true;
         if let Some(last) = last.as_ref().filter(|last| last.pass == pass)
             && last.depth >= depth
         {
@@ -161,20 +170,9 @@ impl PageLanding {
         ui.ctx().request_repaint();
     }
 
-    /// Tells that the part of `file` at `path`, which its page selects itself, shows in `rect`: in
-    /// none while it is out of sight.
-    pub fn selected(&mut self, ctx: &egui::Context, file: &str, path: &str, rect: Option<Rect>) {
-        let of_place = self.place.as_ref().is_some_and(|place| {
-            fields_file(file) == place.file && leads_to(path, &unescape(&place.pointer))
-        });
-        if of_place {
-            self.nearest = rect.map(|rect| DrawnPart {
-                pass: ctx.cumulative_pass_nr(),
-                depth: path.len(),
-                rect,
-                still: 0,
-            });
-        }
+    /// Tells that the page selected what is at the place, as it does a thing in the world.
+    fn selected(&mut self) {
+        self.found = true;
     }
 
     /// Lets go of the place once the designer goes on: a press anywhere after the page came to it.
@@ -223,6 +221,7 @@ impl Editor {
         let node = scene_graph::node_pointer(&place.pointer);
         if place.file == scene_file(thing) && !node.is_empty() {
             problems::select_node(self, thing, &node);
+            self.form.landing.selected();
             return;
         }
         row_form::unfold_to(self, thing, &place.pointer);

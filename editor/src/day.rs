@@ -61,7 +61,7 @@ pub(crate) fn times(
                 }
             }
             ui.label(theme::muted("from"));
-            let number = NumberField::new(&mut times[at].from.0);
+            let number = NumberField::new((path, at, "from"), &mut times[at].from.0);
             if number.range(DAY).unit("h").width(HOUR).show(ui) {
                 changed = FormChange::at(path);
             }
@@ -128,7 +128,7 @@ fn look(ui: &mut Ui, cx: &mut FormCx, time: &mut TimeOfDay, path: &str, changed:
             *changed |= forms::of_type(ui, cx, &mut time.color, &format!("{path}/color"));
         });
         form::kv(ui, "Comes on over", |ui| {
-            let eases = NumberField::new(&mut time.eases.0);
+            let eases = NumberField::new((path, "eases"), &mut time.eases.0);
             if eases.range(DAY).unit("h").width(HOUR).show(ui) {
                 *changed = FormChange::at(path);
             }

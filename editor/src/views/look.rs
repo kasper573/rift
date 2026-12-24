@@ -587,7 +587,7 @@ fn sized(ui: &mut Ui, look: &mut LookDef, over: Option<&(LookId, LaidLook)>, edi
         ui.end_row();
     }
     ui.label("Size");
-    if NumberField::new(&mut typed)
+    if NumberField::new("size", &mut typed)
         .range(0.1..=10.0)
         .unit("×")
         .show(ui)

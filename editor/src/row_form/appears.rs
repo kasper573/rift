@@ -390,7 +390,7 @@ fn open_row(
             let mut note: Vec<String> = Vec::new();
             let count = now.count.as_mut().map(|count| {
                 let rect = number(ui, |ui| {
-                    NumberField::new(count)
+                    NumberField::new("count", count)
                         .range(1..=u32::MAX)
                         .width(NUMBER)
                         .show(ui)
@@ -401,7 +401,7 @@ fn open_row(
             });
             let chance = now.chance.as_mut().map(|chance| {
                 let rect = number(ui, |ui| {
-                    let field = NumberField::new(&mut chance.0).range(0.01..=100.0);
+                    let field = NumberField::new("chance", &mut chance.0).range(0.01..=100.0);
                     field.unit("%").width(NUMBER).show(ui)
                 });
                 let about = match about_one_in(*chance) {
@@ -416,7 +416,7 @@ fn open_row(
             if let Some(rank) = &mut now.rank {
                 ui.label(face::small_faint(AT_RANK));
                 let mut at = u32::from(rank.0);
-                NumberField::new(&mut at)
+                NumberField::new("rank", &mut at)
                     .range(1..=99)
                     .width(NUMBER)
                     .show(ui);
@@ -433,7 +433,7 @@ fn open_row(
                 let rect = number(ui, |ui| {
                     let current = seconds.map(|seconds| seconds.to_string());
                     let current = current.unwrap_or_default();
-                    let typed = typed(ui, ui.next_auto_id().with(FOR), &current, |ui, draft| {
+                    let typed = typed(ui, ui.id().with(FOR), &current, |ui, draft| {
                         InputField::new(draft).unit("s").width(NUMBER).show(ui)
                     });
                     let Typed::Committed(typed) = typed else {

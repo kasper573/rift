@@ -1,7 +1,7 @@
 //! What is wrong with the game, thing by thing, in a designer's words: one sentence a thing, told
 //! from what the loader finds, and what would mend it where one thing would.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::files::default_file;
 use engine::core::content::needed::DEFAULT;
@@ -133,7 +133,7 @@ pub fn of_thing(editor: &mut Editor, path: &str) -> Option<Finding> {
 pub fn counts(project: &Project) -> (usize, usize) {
     let things = |found: &[(LoadError, Weighs)]| {
         let things = (found.iter()).map(|(error, weighs)| thing_of(project, error, *weighs));
-        things.collect::<std::collections::BTreeSet<_>>().len()
+        things.collect::<BTreeSet<_>>().len()
     };
     (things(&what_stops(project)), things(&worth_a_look(project)))
 }
@@ -1051,12 +1051,24 @@ fn in_words(pointer: &str) -> String {
     steps.join(" ")
 }
 
+/// The things that wait for a value only the designer can say.
+pub(crate) fn lacking(project: &Project) -> BTreeSet<String> {
+    let lacks = what_lacks(project);
+    let things = (lacks.iter()).map(|error| thing_of(project, error, Weighs::Stops));
+    things.collect()
+}
+
+fn what_lacks(project: &Project) -> Vec<LoadError> {
+    let mut errors = errors_that_stop(project);
+    errors.retain(|error| error.problem.weight.is_lacking() && Unreached::of(error).is_none());
+    errors
+}
+
 /// What the thing at `path` still needs, as its page says it: nothing when it is whole.
 pub fn needs(editor: &mut Editor, path: &str) -> Option<String> {
     let project = editor.project.as_ref()?;
     let file = fields_file(path);
-    let mut errors = errors_that_stop(project);
-    errors.retain(|error| error.problem.weight.is_lacking() && Unreached::of(error).is_none());
+    let mut errors = what_lacks(project);
     errors.retain(|error| error.file == file || error.file == path);
     let found = finding(editor, path.to_owned(), &errors, Weighs::Stops)?;
     Some(needs_line(&found.under_its_name(), found.fields.len()))

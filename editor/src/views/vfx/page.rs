@@ -1248,7 +1248,7 @@ fn settable(
                 });
             }
             let spec = ParamSpec::of_vfx(name, *held);
-            if param_control(ui, &spec, held) {
+            if param_control(ui, &at, &spec, held) {
                 changed = FormChange::at(&at);
             }
             let said = match users.as_slice() {

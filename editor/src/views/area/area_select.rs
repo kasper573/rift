@@ -215,15 +215,17 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                     ),
                 ] {
                     form::kv(ui, words, |ui| {
-                        ui.push_id(path, |ui| {
-                            if NumberField::new(value).unit(unit).width(96.0).show(ui) {
-                                changed |= FormChange::at(&format!("/overlook/{path}"));
-                            }
-                        });
+                        if NumberField::new(path, value)
+                            .unit(unit)
+                            .width(96.0)
+                            .show(ui)
+                        {
+                            changed |= FormChange::at(&format!("/overlook/{path}"));
+                        }
                     });
                 }
                 form::kv(ui, "View angle", |ui| {
-                    if NumberField::new(&mut edited.fov.0)
+                    if NumberField::new("fov", &mut edited.fov.0)
                         .range(1.0..=170.0)
                         .unit("°")
                         .width(96.0)
@@ -310,13 +312,11 @@ fn open_slot_row(
     let mut changed = FormChange::default();
     let mut asked = None;
     let degrees = |ui: &mut Ui, value: &mut Degrees, name: &str| {
-        let shown = ui.push_id(name, |ui| {
-            NumberField::new(&mut value.0)
-                .unit("°")
-                .width(DEGREES)
-                .show(ui)
-        });
-        if shown.inner {
+        let turned = NumberField::new((path, name), &mut value.0)
+            .unit("°")
+            .width(DEGREES)
+            .show(ui);
+        if turned {
             FormChange::at(&format!("{path}/{name}"))
         } else {
             FormChange::default()

@@ -312,11 +312,8 @@ impl EditorKey {
             TryIt => press(plain, Key::F8),
             Rename => press(plain, Key::F2),
             New => press(command, Key::N),
-            Duplicate => press(command, Key::D),
-            Delete => Binding::Press(vec![
-                KeyboardShortcut::new(plain, Key::Delete),
-                KeyboardShortcut::new(plain, Key::Backspace),
-            ]),
+            Duplicate => Binding::Press(vec![ui::keys::DUPLICATE]),
+            Delete => Binding::Press(ui::keys::DELETE.to_vec()),
             Confirm => Binding::Press(vec![ui::keys::CONFIRM]),
             NewLine => press(Modifiers::SHIFT, Key::Enter),
             OpenInNewTab => press(command, Key::Enter),

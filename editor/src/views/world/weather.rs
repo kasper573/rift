@@ -143,13 +143,13 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
         );
         let about = "Where it blows toward, clockwise from north, and its force from 0 to 1.";
         let did = value_row(left, cx, ("Wind", about), &path, said, |ui| {
-            let turned = NumberField::new(&mut spell.wind.direction.0)
+            let turned = NumberField::new((&path, "direction"), &mut spell.wind.direction.0)
                 .range(0.0..=360.0)
                 .unit("°")
                 .width(BOX)
                 .show(ui);
             ui.label(theme::muted("force"));
-            let blown = NumberField::new(&mut spell.wind.strength)
+            let blown = NumberField::new((&path, "force"), &mut spell.wind.strength)
                 .range(0.0..=1.0)
                 .width(BOX)
                 .show(ui);
@@ -180,7 +180,7 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
             let path = format!("{at}{field}");
             let said = value.to_string();
             let did = value_row(ui, cx, (label, about), &path, said, |ui| {
-                SliderField::new(value, 0.0..=1.0).show(ui)
+                SliderField::new(&path, value, 0.0..=1.0).show(ui)
             });
             touched(path, did);
         }
@@ -209,7 +209,7 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
                 value.to_string()
             };
             let did = value_row(ui, cx, (label, about), &path, said, |ui| {
-                NumberField::new(value)
+                NumberField::new(&path, value)
                     .range(0.0..=most)
                     .width(BOX)
                     .show(ui)
@@ -250,12 +250,12 @@ fn lasts_row(ui: &mut Ui, cx: &mut FormCx, lasts: &mut Option<SpellLength>, path
         match lasts {
             Some(length) => {
                 let (mut least, mut most) = (minutes(length.shortest), minutes(length.longest));
-                changed |= NumberField::new(&mut least)
+                changed |= NumberField::new((path, "least"), &mut least)
                     .range(0.0..=MOST_MINUTES)
                     .width(BOX)
                     .show(ui);
                 ui.label(theme::muted("to"));
-                changed |= NumberField::new(&mut most)
+                changed |= NumberField::new((path, "most"), &mut most)
                     .range(0.0..=MOST_MINUTES)
                     .unit("min")
                     .width(BOX + 24.0)
@@ -424,7 +424,7 @@ fn only_where(
         }
         .show(ui, |ui| {
             let (_, range) = bound.starts();
-            typed = NumberField::new(&mut value).range(range).show(ui);
+            typed = NumberField::new(&at, &mut value).range(range).show(ui);
         });
         let stands = Standing::Set { off: true };
         let told = (bound.title(), &stands, at.as_str());
@@ -524,7 +524,7 @@ fn follows(
                     changed.get_or_insert(format!("{row_at}{}", field!(NextSpell, spell)));
                 }
                 ui.label(theme::muted("share"));
-                let shared = NumberField::new(&mut next.share)
+                let shared = NumberField::new((&row_at, "share"), &mut next.share)
                     .range(0.0..=1000.0)
                     .width(BOX)
                     .show(ui);

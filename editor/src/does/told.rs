@@ -2,11 +2,11 @@
 
 use engine::core::content::table_of;
 use engine::core::script::RunnerKind;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use ui::words;
 
 use super::row::{self, Said};
-use super::{Held, Owner, Rows, held, keyed, rows_of, shape_of};
+use super::{Held, Owner, Parts, Rows, held, keyed, outline, rows_of, shape_of};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 
@@ -52,6 +52,87 @@ pub(crate) fn rows_told(
         _ => return None,
     };
     (!told.is_empty()).then_some(told)
+}
+
+/// What was done to the topics of a thing of the shape `root` between `was` and `now`, where that
+/// is all that was done to it, but for the steps that go to them.
+pub(crate) fn topic_step(root: &Value, was: &Value, now: &Value) -> Option<String> {
+    let (field, _) = Parts::of(root, root).topics?;
+    let none = Map::new();
+    let topics = |thing: &'_ Value| thing.get(field).and_then(Value::as_object).cloned();
+    let (before, after) = (topics(was), topics(now));
+    let (before, after) = (before.unwrap_or(none.clone()), after.unwrap_or(none));
+    let gone: Vec<&String> = before
+        .keys()
+        .filter(|name| !after.contains_key(*name))
+        .collect();
+    let came: Vec<&String> = after
+        .keys()
+        .filter(|name| !before.contains_key(*name))
+        .collect();
+    let (said, was, now) = match (&gone[..], &came[..]) {
+        ([from], [to]) => {
+            let mut renamed = was.clone();
+            let held = renamed.get_mut(field)?.as_object_mut()?;
+            let lines = held.shift_remove(*from)?;
+            held.insert((*to).clone(), lines);
+            outline::retopic(&mut renamed, from, Some(to));
+            (format!("# {from} renamed to # {to}"), renamed, now.clone())
+        }
+        ([], [added]) => {
+            let without = without_topic(now, field, added);
+            (format!("# {added} added"), without_empty(was), without)
+        }
+        ([gone], []) => {
+            let mut without = was.clone();
+            let held = without.get_mut(field)?.as_object_mut()?;
+            held.shift_remove(*gone)?;
+            outline::retopic(&mut without, gone, None);
+            let said = format!("# {gone} removed");
+            (said, without_empty(&without), without_empty(now))
+        }
+        _ => return None,
+    };
+    (was == now).then_some(said)
+}
+
+/// The thing `value` with neither the topic `topic` nor a step that goes to it.
+fn without_topic(value: &Value, field: &str, topic: &str) -> Value {
+    fn take_steps(value: &mut Value, topic: &str) {
+        match value {
+            Value::Array(rows) => {
+                rows.retain(|row| !outline::topics_of(row).any(|to| to == topic));
+                rows.iter_mut().for_each(|row| take_steps(row, topic));
+            }
+            Value::Object(fields) => fields.values_mut().for_each(|held| take_steps(held, topic)),
+            _ => {}
+        }
+    }
+    let mut value = value.clone();
+    if let Some(topics) = value.get_mut(field).and_then(Value::as_object_mut) {
+        topics.shift_remove(topic);
+    }
+    take_steps(&mut value, topic);
+    without_empty(&value)
+}
+
+/// `value` without the lists and the objects in it that hold nothing.
+fn without_empty(value: &Value) -> Value {
+    let holds = |value: &Value| match value {
+        Value::Array(rows) => !rows.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    };
+    match value {
+        Value::Array(rows) => rows.iter().map(without_empty).collect(),
+        Value::Object(fields) => {
+            let held = fields
+                .iter()
+                .map(|(name, held)| (name.clone(), without_empty(held)));
+            Value::Object(held.filter(|(_, held)| holds(held)).collect())
+        }
+        value => value.clone(),
+    }
 }
 
 /// A change to the rows of a list, each as its page says it.

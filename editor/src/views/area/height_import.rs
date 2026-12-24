@@ -409,7 +409,7 @@ fn fields(ui: &mut Ui, import: &mut HeightImport, area: &AreaDef) -> bool {
     let settings = &mut import.settings;
     let level = |ui: &mut Ui, name: &str, value: &mut f64, range| {
         form::kv(ui, name, |ui| {
-            (NumberField::new(value).range(range).unit("m"))
+            (NumberField::new(name, value).range(range).unit("m"))
                 .width(120.0)
                 .show(ui);
         });

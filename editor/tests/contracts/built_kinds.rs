@@ -759,7 +759,7 @@ fn a_click_on_a_part_of_a_building_in_its_picture_opens_its_row() {
     for events in support::click(ui::egui::pos2(400.0, 240.0)) {
         show(&mut editor, events);
     }
-    let (place, _) = editor.form.landing.marked().expect("a row opened");
+    let place = editor.form.landing.place().expect("a row opened");
     assert_eq!(place.file, fields_file(&house));
     assert_eq!(place.pointer, "/walls/1", "its upper storey faces the view");
 

@@ -35,7 +35,12 @@ pub(crate) fn sfx_tune_field(name: &str) -> Option<&'static SfxTuneField> {
 
 /// A value fixed or drawn at random from a span, each end on a slider within `range`. Values
 /// outside it that the file already holds stay as they are until moved.
-pub(crate) fn scalar(ui: &mut Ui, scalar: &mut SfxScalar, range: &RangeInclusive<f32>) -> bool {
+pub(crate) fn scalar(
+    ui: &mut Ui,
+    name: &str,
+    scalar: &mut SfxScalar,
+    range: &RangeInclusive<f32>,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         let random = matches!(scalar, SfxScalar::Random(_));
@@ -49,15 +54,15 @@ pub(crate) fn scalar(ui: &mut Ui, scalar: &mut SfxScalar, range: &RangeInclusive
             changed = true;
         }
         if let SfxScalar::Fixed(value) = scalar {
-            changed |= slider(ui, value, range);
+            changed |= slider(ui, (name, "fixed"), value, range);
         }
     });
     if let SfxScalar::Random([least, most]) = scalar {
-        if end(ui, "Lowest", least, range) {
+        if end(ui, (name, "Lowest"), least, range) {
             *most = most.max(*least);
             changed = true;
         }
-        if end(ui, "Highest", most, range) {
+        if end(ui, (name, "Highest"), most, range) {
             *least = least.min(*most);
             changed = true;
         }
@@ -66,20 +71,25 @@ pub(crate) fn scalar(ui: &mut Ui, scalar: &mut SfxScalar, range: &RangeInclusive
 }
 
 /// One end of a span, on a line of its own.
-fn end(ui: &mut Ui, word: &str, value: &mut f32, range: &RangeInclusive<f32>) -> bool {
+fn end(
+    ui: &mut Ui,
+    (name, word): (&str, &str),
+    value: &mut f32,
+    range: &RangeInclusive<f32>,
+) -> bool {
     ui.horizontal(|ui| {
         let size = Vec2::new(END_WORDS, controls::CONTROL_HEIGHT);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(END_WORDS);
             ui.label(theme::muted(word));
         });
-        slider(ui, value, range)
+        slider(ui, (name, word), value, range)
     })
     .inner
 }
 
-fn slider(ui: &mut Ui, value: &mut f32, range: &RangeInclusive<f32>) -> bool {
-    SliderField::new(value, range.clone()).show(ui)
+fn slider(ui: &mut Ui, name: (&str, &str), value: &mut f32, range: &RangeInclusive<f32>) -> bool {
+    SliderField::new(name, value, range.clone()).show(ui)
 }
 
 fn middle(scalar: &SfxScalar) -> f32 {

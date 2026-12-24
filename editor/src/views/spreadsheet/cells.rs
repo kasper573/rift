@@ -31,7 +31,7 @@ pub(super) fn tune(
         return CellEdit::Cancelled;
     };
     let mut sound = (*sound).clone();
-    if tune::scalar(ui, (field.of)(&mut sound), &field.range) {
+    if tune::scalar(ui, field.name, (field.of)(&mut sound), &field.range) {
         let label = format!("Edit {} of {}", field.name, editor.name_of(&row.key));
         editor.write_content_as(ContentEdit::new(label).merging(), &row.key, &sound);
     }

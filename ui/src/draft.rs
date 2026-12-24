@@ -1,6 +1,6 @@
 //! Text drafts: what a field is typed into while it has focus, taken or dropped when it lets go.
 
-use egui::{Id, Response, Ui};
+use egui::{Id, Response, Ui, UiBuilder};
 
 use crate::keys;
 
@@ -20,7 +20,7 @@ pub fn typed(
     input: impl FnOnce(&mut Ui, &mut String) -> Response,
 ) -> Typed {
     let mut draft = draft_of(ui, id).unwrap_or_else(|| current.to_owned());
-    let response = input(ui, &mut draft);
+    let response = in_box(ui, id, |ui| input(ui, &mut draft));
     let cancelled = ui.input(|i| keys::pressed(i, keys::CANCEL));
     if response.has_focus() && !cancelled {
         set_draft(ui, id, &draft);
@@ -47,6 +47,15 @@ pub fn drafted(
         Typed::Committed(text) => Some(text),
         Typed::Pending | Typed::Cancelled => None,
     }
+}
+
+/// The box `input` draws for the draft `id`.
+///
+/// It goes by the draft's name and not by how many widgets stand before it: one that came above it
+/// while it is typed in would else take the keyboard from it, and what is typed with it.
+pub fn in_box(ui: &mut Ui, id: Id, input: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let named = UiBuilder::new().id(id.with("box of the draft"));
+    ui.scope_builder(named, input).inner
 }
 
 pub fn draft_of(ui: &Ui, id: Id) -> Option<String> {

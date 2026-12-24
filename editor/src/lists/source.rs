@@ -14,6 +14,7 @@ use ui::theme;
 use ui::words;
 
 use super::{EditorList, ListPanel, ListedThings, PAGES, list_of_kind};
+use crate::findings;
 use crate::icons::{self, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::moves::{file_name, fixed_place};
@@ -72,6 +73,8 @@ pub(super) struct ListRows<'a> {
     listed: u64,
     needle: String,
     only_unused: bool,
+    /// The things that lack something, where only they are listed.
+    only: Option<BTreeSet<String>>,
     made_groups: BTreeSet<String>,
     problems: HashMap<String, String>,
     copied: usize,
@@ -116,6 +119,7 @@ impl<'a> ListRows<'a> {
             listed: 0,
             needle: panel.filter.trim().to_lowercase(),
             only_unused: panel.only_unused,
+            only: panel.only_lacking.then(|| findings::lacking(project)),
             made_groups: state
                 .map(|state| {
                     (state.made_groups.iter())
@@ -165,6 +169,7 @@ impl<'a> ListRows<'a> {
             self.project.generation,
             &self.needle,
             self.only_unused,
+            &self.only,
             &self.made_groups,
         )
             .hash(&mut hasher);
@@ -281,6 +286,7 @@ impl<'a> ListRows<'a> {
             || name.contains(&self.needle)
             || file_name(path).to_lowercase().contains(&self.needle))
             && (!self.only_unused || unused.row(path).is_some() || unused.has_asset(path))
+            && (self.only.as_ref()).is_none_or(|only| only.contains(path))
     }
 
     /// What the row of `id` is called: the name players read, or its file's.
@@ -692,7 +698,7 @@ impl TreeSource for ListRows<'_> {
     }
 
     fn narrowed(&self) -> bool {
-        !self.needle.is_empty() || self.only_unused
+        !self.needle.is_empty() || self.only_unused || self.only.is_some()
     }
 
     fn carried(&self, ids: &[String]) -> Option<Dragged> {

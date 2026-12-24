@@ -15,7 +15,7 @@ use strum::VariantArray;
 use ui::chip;
 use ui::controls;
 use ui::draft::{clear_draft, draft_of, set_draft};
-use ui::egui::{self, Ui};
+use ui::egui::{self, AsId, Ui};
 use ui::face;
 use ui::form;
 use ui::glyph::{self, Mark};
@@ -331,7 +331,12 @@ fn taken_as(code: &str, from: &str, to: &str) -> String {
 
 /// One knob for a parameter's value, by its kind: a checkbox, a slider within the range or a
 /// number field without one, or a color button. Says whether it moved.
-pub(crate) fn param_control(ui: &mut Ui, spec: &ParamSpec, value: &mut ParamValue) -> bool {
+pub(crate) fn param_control(
+    ui: &mut Ui,
+    name: impl AsId,
+    spec: &ParamSpec,
+    value: &mut ParamValue,
+) -> bool {
     match spec.kind {
         ParamKind::Bool => {
             let mut flag = matches!(value, ParamValue::Bool(true));
@@ -346,8 +351,10 @@ pub(crate) fn param_control(ui: &mut Ui, spec: &ParamSpec, value: &mut ParamValu
                 _ => 1.0,
             };
             let moved = match spec.range {
-                Some((min, max)) => SliderField::new(&mut amount, min..=max).show(ui),
-                None => NumberField::new(&mut amount).width(BOUND_WIDTH).show(ui),
+                Some((min, max)) => SliderField::new(name, &mut amount, min..=max).show(ui),
+                None => NumberField::new(name, &mut amount)
+                    .width(BOUND_WIDTH)
+                    .show(ui),
             };
             if moved {
                 *value = ParamValue::Number(tidy(f64::from(amount)) as f32);
@@ -438,7 +445,7 @@ pub fn param_fill(
                 if other.is_none() {
                     ui.style_mut().visuals.override_text_color = Some(theme::MUTED);
                 }
-                if param_control(ui, spec, &mut value) {
+                if param_control(ui, path, spec, &mut value) {
                     set(fills, Some(filling(value, other.as_ref())));
                 }
             }
@@ -672,7 +679,10 @@ fn number_param_fields(
         ] {
             ui.label(theme::faint(bound).size(12.0));
             let mut amount = held.unwrap_or_default();
-            if NumberField::new(&mut amount).width(BOUND_WIDTH).show(ui) {
+            if NumberField::new((path, bound), &mut amount)
+                .width(BOUND_WIDTH)
+                .show(ui)
+            {
                 *held = Some(tidy(f64::from(amount)) as f32);
                 changed |= FormChange::at(&format!("{path}{at}"));
             }
@@ -684,8 +694,12 @@ fn number_param_fields(
             _ => 0.0,
         };
         let moved = match range {
-            Some((min, max)) => SliderField::new(&mut amount, min..=max).show(ui),
-            None => NumberField::new(&mut amount).width(BOUND_WIDTH).show(ui),
+            Some((min, max)) => {
+                SliderField::new((path, "default"), &mut amount, min..=max).show(ui)
+            }
+            None => NumberField::new((path, "default"), &mut amount)
+                .width(BOUND_WIDTH)
+                .show(ui),
         };
         if moved {
             param.default = ParamValue::Number(tidy(f64::from(amount)) as f32);

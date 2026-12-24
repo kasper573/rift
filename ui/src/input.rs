@@ -2,9 +2,9 @@ use std::fmt::Display;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 
-use egui::{Id, KeyboardShortcut, Response, TextEdit, Ui};
+use egui::{AsId, Id, KeyboardShortcut, Response, TextEdit, Ui};
 
-use crate::draft::{Typed, clear_draft, draft_of, set_draft, typed};
+use crate::draft::{Typed, clear_draft, draft_of, in_box, set_draft, typed};
 use crate::keys::KeyCap;
 use crate::{controls, keys, menu, theme, words};
 
@@ -151,21 +151,26 @@ pub fn caret(ctx: &egui::Context, id: Id) -> Option<usize> {
 
 /// A number within `range` on a slider, beside the field it can be typed into exactly.
 pub struct SliderField<'v> {
+    name: Id,
     value: &'v mut f32,
     range: RangeInclusive<f32>,
 }
 
 impl<'v> SliderField<'v> {
-    pub fn new(value: &'v mut f32, range: RangeInclusive<f32>) -> Self {
-        Self { value, range }
+    pub fn new(name: impl AsId, value: &'v mut f32, range: RangeInclusive<f32>) -> Self {
+        Self {
+            name: Id::new(name),
+            value,
+            range,
+        }
     }
 
     /// Whether the number moved.
     pub fn show(self, ui: &mut Ui) -> bool {
-        let Self { value, range } = self;
+        let Self { name, value, range } = self;
         ui.horizontal(|ui| {
             let slid = controls::slider(ui, value, range.clone()).changed();
-            let typed = NumberField::new(value)
+            let typed = NumberField::new(name, value)
                 .range(range)
                 .width(SLIDER_FIELD_WIDTH)
                 .show(ui);
@@ -177,8 +182,10 @@ impl<'v> SliderField<'v> {
 
 /// Numbers typed in an [`InputField`], `, ` between them, taken on Enter or when the field loses
 /// focus. One past the range is taken as the nearest it allows; text that doesn't read as the
-/// numbers is dropped.
+/// numbers is dropped. Its name tells it from every other field of the page: what is typed stays
+/// with it as widgets come and go before it.
 pub struct NumberField<'v, N, const K: usize> {
+    name: Id,
     values: [&'v mut N; K],
     range: Option<RangeInclusive<N>>,
     unit: Option<&'v str>,
@@ -188,8 +195,8 @@ pub struct NumberField<'v, N, const K: usize> {
 }
 
 impl<'v, N> NumberField<'v, N, 1> {
-    pub fn new(value: &'v mut N) -> Self {
-        Self::of([value])
+    pub fn new(name: impl AsId, value: &'v mut N) -> Self {
+        Self::of(name, [value])
     }
 
     /// Shows its number in thousands, *10,000*, and takes one typed so.
@@ -200,8 +207,9 @@ impl<'v, N> NumberField<'v, N, 1> {
 }
 
 impl<'v, N, const K: usize> NumberField<'v, N, K> {
-    pub fn of(values: [&'v mut N; K]) -> Self {
+    pub fn of(name: impl AsId, values: [&'v mut N; K]) -> Self {
         Self {
+            name: Id::new(name),
             values,
             range: None,
             unit: None,
@@ -238,6 +246,7 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
     /// Whether new numbers were taken.
     pub fn show(self, ui: &mut Ui) -> bool {
         let Self {
+            name,
             values,
             range,
             unit,
@@ -245,7 +254,7 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
             widening,
             grouped,
         } = self;
-        let id = ui.next_auto_id().with("number");
+        let id = ui.id().with(name);
         let written = |value: &&mut N| {
             if grouped {
                 words::grouped(value)
@@ -301,8 +310,9 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
 /// A number typed in an [`InputField`], or none while the field is empty: taken with every key it
 /// reads as a number after, for what shows it as it is typed. What doesn't read as one yet, such
 /// as a lone minus sign, stays in the field and leaves the number as it was, and one past the
-/// range is taken as the nearest it allows.
+/// range is taken as the nearest it allows. Its name is as a [`NumberField`]'s.
 pub struct OptionalNumberField<'v, N> {
+    name: Id,
     value: &'v mut Option<N>,
     range: Option<RangeInclusive<N>>,
     unit: Option<&'v str>,
@@ -310,8 +320,9 @@ pub struct OptionalNumberField<'v, N> {
 }
 
 impl<'v, N> OptionalNumberField<'v, N> {
-    pub fn new(value: &'v mut Option<N>) -> Self {
+    pub fn new(name: impl AsId, value: &'v mut Option<N>) -> Self {
         Self {
+            name: Id::new(name),
             value,
             range: None,
             unit: None,
@@ -339,18 +350,19 @@ impl<N: Copy + PartialOrd + Display + FromStr> OptionalNumberField<'_, N> {
     /// Whether another number, or none, was taken.
     pub fn show(self, ui: &mut Ui) -> bool {
         let Self {
+            name,
             value,
             range,
             unit,
             width,
         } = self;
-        let id = ui.next_auto_id().with("optional number");
+        let id = ui.id().with(name);
         let current = value.map_or_else(String::new, words::with_minus);
         let mut draft = draft_of(ui, id).unwrap_or(current);
         let mut field = InputField::new(&mut draft);
         field.unit = unit;
         field.width = width;
-        let response = field.show(ui);
+        let response = in_box(ui, id, |ui| field.show(ui));
         if response.has_focus() {
             set_draft(ui, id, &draft);
         } else {

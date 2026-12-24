@@ -215,7 +215,9 @@ fn level(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) -> Fo
     .show(ui, |ui| {
         let mut typed = reached;
         let of = format!("of {levels}");
-        let number = NumberField::new(&mut typed).range(1..=levels).unit(&of);
+        let number = NumberField::new("level", &mut typed)
+            .range(1..=levels)
+            .unit(&of);
         if number.show(ui)
             && let Some(class) = &class
         {
@@ -322,7 +324,9 @@ fn quest(ui: &mut Ui, cx: &mut FormCx, key: &str, entry: &mut Value, path: &str)
             ui.horizontal(|ui| {
                 let mut done = told.progress.get(index).copied().unwrap_or(0);
                 let of = format!("of {}", goal.max);
-                let number = NumberField::new(&mut done).range(0..=goal.max).unit(&of);
+                let number = NumberField::new((path, index), &mut done)
+                    .range(0..=goal.max)
+                    .unit(&of);
                 if number.width(GOAL).show(ui) {
                     told.progress.resize(goals.len(), 0);
                     told.progress[index] = done;
@@ -499,7 +503,7 @@ fn memory(ui: &mut Ui, cx: &mut FormCx, key: &str, entry: &mut Value, path: &str
                 Some(MemoryValue::Num(number)) => number as i64,
                 _ => 0,
             };
-            let typed = NumberField::new(&mut count).width(MEMORY).show(ui);
+            let typed = NumberField::new(path, &mut count).width(MEMORY).show(ui);
             typed.then_some(MemoryValue::Int(count))
         }
         _ => {
@@ -508,7 +512,7 @@ fn memory(ui: &mut Ui, cx: &mut FormCx, key: &str, entry: &mut Value, path: &str
                 Some(MemoryValue::Num(number)) => number,
                 _ => 0.0,
             };
-            let typed = NumberField::new(&mut number).width(MEMORY).show(ui);
+            let typed = NumberField::new(path, &mut number).width(MEMORY).show(ui);
             typed.then_some(MemoryValue::Num(number))
         }
     };

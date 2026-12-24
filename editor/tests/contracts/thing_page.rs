@@ -17,7 +17,7 @@ use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
 use crate::appears::valley;
-use crate::page::{Page, Sheet, TallPage};
+use crate::page::{Page, Sheet, TallPage, file_of};
 use crate::support::{self, Frames, Window};
 
 const BASE: &str = "burning";
@@ -587,6 +587,75 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.any(|text| text.starts_with("Needs ")), "{drawn:?}");
     assert_eq!(said(&drawn), stood);
+}
+
+#[test]
+fn what_is_typed_while_the_edit_before_it_is_still_checked_is_kept() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .resource("ore", 10)
+        .row("skill", "bite", json!({ "name": "Bite" }))
+        .routine(
+            "fights",
+            json!({ "does": [{ "when_near": { "within": 5.0, "do": [{ "use_skills": {} }] } }] }),
+        )
+        .npc(
+            "wolf",
+            10.0,
+            json!({
+                "skills": [{ "skill": path("skill", "bite") }],
+                "routines": [{ "routine": path("routine", "fights") }],
+                "drops": [{}],
+            }),
+        );
+    let mut editor = support::open_as_is(game, &scratch);
+    let mut window = Window::tall();
+    let wolf = path("npc", "wolf");
+    editor.open_path(&wolf);
+    let told = window.told(&mut editor);
+    let fields = told.thing.expect("the page").fields;
+    let at = |pointer: &str| {
+        let field = fields.iter().find(|field| field.pointer == pointer);
+        field.expect("a box of the row").rect.center()
+    };
+    window.click_at(
+        &mut editor,
+        at("/drops/0/count"),
+        egui::PointerButton::Primary,
+    );
+    window.press(&mut editor, Key::A, Modifiers::COMMAND);
+    window.type_text(&mut editor, "2");
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert!(
+        editor
+            .project
+            .as_ref()
+            .is_some_and(|project| project.loading())
+    );
+    window.click_at(
+        &mut editor,
+        at("/drops/0/chance"),
+        egui::PointerButton::Primary,
+    );
+    window.type_text(&mut editor, "25");
+
+    // The page comes to say above the box that nothing uses the skills.
+    let files = support::files(&mut editor).clone();
+    let mut edit = ContentEdit::new("Take the routine");
+    edit.update_json(&files, &fields_file(&wolf), |fields| {
+        fields.as_object_mut()?.shift_remove("routines");
+        Some(())
+    })
+    .expect("the wolf is there");
+    let _ = editor.try_apply(edit);
+    support::files(&mut editor);
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.rect("Nothing uses these skills").is_some());
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+    support::files(&mut editor);
+    let row = file_of(&mut editor, &wolf)["drops"][0].clone();
+    assert_eq!(row, json!({ "count": 2, "chance": 25.0 }));
 }
 
 #[test]

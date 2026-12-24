@@ -41,6 +41,7 @@ const NARROW: f32 = 1100.0;
 const GRID_FROM: f32 = 400.0;
 const CARD: f32 = 104.0;
 const NOT_USED: &str = "Not used";
+const LACKS: &str = "Lacks something";
 
 pub(crate) fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW
@@ -237,19 +238,31 @@ fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
                 new_in_open_list(editor);
             }
         }
+        if matches!(list.holds, ListedThings::Kind(_)) {
+            let only = &mut editor.lists.only_lacking;
+            narrows(
+                ui,
+                only,
+                LACKS,
+                "Only what needs a value before the game can start",
+            );
+        }
         if matches!(list.holds, ListedThings::Kind(_) | ListedThings::Media(_)) {
-            let on = editor.lists.only_unused;
-            let label = if on { "Not used ×" } else { NOT_USED };
-            let unused =
-                chip::toggle(ui, label, on).on_hover_text("Only what nothing in the game leads to");
-            shown::list_head(ui.ctx(), |head| {
-                head.chips.push((NOT_USED, on, unused.rect))
-            });
-            if unused.clicked() {
-                editor.lists.only_unused = !on;
-            }
+            let only = &mut editor.lists.only_unused;
+            narrows(ui, only, NOT_USED, "Only what nothing in the game leads to");
         }
     });
+}
+
+/// What has the list show `only` a part of it, called `name`, or all of it again.
+fn narrows(ui: &mut Ui, only: &mut bool, name: &'static str, about: &str) {
+    let on = *only;
+    let cross = if on { " ×" } else { "" };
+    let pressed = chip::toggle(ui, &format!("{name}{cross}"), on).on_hover_text(about);
+    shown::list_head(ui.ctx(), |head| head.chips.push((name, on, pressed.rect)));
+    if pressed.clicked() {
+        *only = !on;
+    }
 }
 
 pub(crate) fn new_in_open_list(editor: &mut Editor) {
@@ -345,6 +358,7 @@ fn rows_of(
     };
     let named = names.of(project);
     let filter = lists.filter.trim().to_owned();
+    let (lacking, unused) = (lists.only_lacking, lists.only_unused);
     let folded = lists.state(list).folded.clone();
     let mut rows = ListRows::new(project, lists, list, named).with_pictures(
         ui.ctx(),
@@ -370,7 +384,11 @@ fn rows_of(
     if rows.finds_none() {
         said_in_place(ui, |ui| {
             if filter.is_empty() {
-                ui.label("Everything here is used.");
+                ui.label(match (lacking, unused) {
+                    (true, true) => "Everything here that is not used has all it needs.",
+                    (true, false) => "Everything here has all it needs.",
+                    (false, _) => "Everything here is used.",
+                });
             } else {
                 ui.label(format!("Nothing here is called '{filter}'."));
                 search_all = controls::button(ui, "Search everything for it →").clicked();
@@ -693,6 +711,7 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
         count: list.count(&project.files.index()),
         filter: editor.lists.filter.trim().to_owned(),
         only_unused: editor.lists.only_unused,
+        only_lacking: editor.lists.only_lacking,
         groups: rows.groups().into_iter().collect(),
         title_rect: at(head.title),
         filter_rect: at(head.filter),

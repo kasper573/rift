@@ -373,6 +373,152 @@ fn a_talk_is_typed_line_by_line_with_a_sign_for_an_answer_a_topic_and_a_step() {
     }
 }
 
+/// The words of each step of the history.
+fn steps_told(editor: &editor::app::Editor) -> Vec<String> {
+    let project = editor.project.as_ref().expect("a project");
+    let steps = project.history.steps().iter();
+    steps.map(|step| step.words.clone()).collect()
+}
+
+#[test]
+fn a_topic_added_or_renamed_in_a_talk_is_one_step_told_as_that() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let says = |text: &str| json!({ "say": { "text": text } });
+    let answers = json!({ "choose": [{ "label": "Any news?" }] });
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": [says("Hello."), answers] } }]);
+    let game = support::game().npc("bram", 8.0, json!({ "does": talks }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let add = shown_list(&page, "/when_talked_to/do").add;
+    page.click(
+        &mut editor,
+        add.expect("the box a line is typed in").center(),
+    );
+    for typed in ["# rumours", "The well is dry."] {
+        page.type_text(&mut editor, typed);
+        page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    }
+    let file = page.file(&mut editor);
+    assert_eq!(file["topics"]["rumours"], json!([says("The well is dry.")]));
+    let goes_to = file.pointer("/does/0/when_talked_to/do/2/go_to/topic");
+    assert_eq!(goes_to, Some(&json!("rumours")), "{file}");
+    assert_eq!(steps_told(&editor), ["bram · # rumours added"]);
+
+    page.type_over(&mut editor, "rumours", "news");
+    let file = page.file(&mut editor);
+    let goes_to = file.pointer("/does/0/when_talked_to/do/2/go_to/topic");
+    assert_eq!(goes_to, Some(&json!("news")), "{file}");
+    assert_eq!(
+        steps_told(&editor)[1..],
+        ["bram · # rumours renamed to # news"]
+    );
+}
+
+#[test]
+fn what_is_open_and_folded_goes_with_its_row_when_the_row_is_moved_and_moved_back() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let says = |text: &str| json!([{ "say": { "text": text } }]);
+    let answer = |label: &str| json!({ "label": label, "do": says(label) });
+    let answers = json!({ "choose": [answer("One"), answer("Two"), answer("Three")] });
+    let answers = json!([{ "say": { "text": "Hello." } }, answers]);
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": answers } }]);
+    let skills = json!([
+        { "skill": path("skill", "strike"), "rank": 1 },
+        { "skill": path("skill", "bash"), "rank": 1 },
+    ]);
+    let bash = json!({ "name": "Bash", "icon": "icons/flame.png", "types": ["fire"] });
+    let game = caster().row("skill", "bash", bash).npc(
+        "bram",
+        8.0,
+        json!({ "does": talks, "skills": skills }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let open = |page: &Page, list: &str| -> Vec<(String, bool)> {
+        let rows = shown_list(page, list).rows.iter();
+        let called = |said: &str| said.split(" · ").next().unwrap_or_default().to_owned();
+        rows.map(|row| (called(&row.said), row.open == Some(true)))
+            .collect()
+    };
+    let above_first = |page: &Page, list: &str, from: usize| {
+        let rows = &shown_list(page, list).rows;
+        let grip = rows[from].marks.grip.expect("a grip").center();
+        (grip, rows[0].rect.center_top() + ui::egui::vec2(0.0, 2.0))
+    };
+    for (list, turned, moved) in [("/skills", 1, 1), ("/choose", 0, 2)] {
+        let title = &shown_list(&page, list).rows[turned];
+        let at = match list {
+            "/skills" => title.rect.left_top() + ui::egui::vec2(60.0, 16.0),
+            _ => {
+                let folds = page.drawn.0.iter().filter(|(text, rect)| {
+                    text == ui::glyph::Mark::CaretDown.icon().glyph
+                        && title.rect.contains(rect.center())
+                });
+                folds.map(|(_, rect)| rect.center()).next().expect("a fold")
+            }
+        };
+        page.click(&mut editor, at);
+        let before = open(&page, list);
+        assert_ne!(
+            before[0].1, before[1].1,
+            "one of them was turned: {before:?}"
+        );
+
+        let (from, to) = above_first(&page, list, moved);
+        page.drag(&mut editor, from, to, Modifiers::NONE);
+        let mut after = before.clone();
+        after[..=moved].rotate_right(1);
+        assert_eq!(open(&page, list), after, "{list}");
+
+        editor.undo();
+        page.settle(&mut editor);
+        assert_eq!(open(&page, list), before, "{list} undone");
+    }
+}
+
+#[test]
+fn delete_after_leaving_a_box_takes_away_the_row_it_is_of_and_never_the_thing() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let lines = ["One.", "Two.", "Three."].map(|text| json!({ "say": { "text": text } }));
+    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": lines } }]);
+    let game = support::game().resource("ore", 10).npc(
+        "bram",
+        8.0,
+        json!({
+            "does": talks,
+            "drops": [{ "item": path("item", "ore"), "count": 7 }],
+        }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let bram = path("npc", "bram");
+    editor.open_path(&bram);
+    let mut window = support::Window::tall();
+    let left = |editor: &mut editor::app::Editor| {
+        let file = file_of(editor, &bram);
+        let lines = file.pointer("/does/0/when_talked_to/do").cloned();
+        let lines = lines.and_then(|lines| Some(lines.as_array()?.len()));
+        let drops = file["drops"].as_array().map_or(0, Vec::len);
+        (lines.unwrap_or_default(), drops)
+    };
+    window.click(&mut editor, "Two.");
+    window.type_text(&mut editor, "Well, ");
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+    window.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(left(&mut editor), (2, 1), "the line is gone");
+    window.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(left(&mut editor), (1, 1), "and then the one after it");
+
+    window.click(&mut editor, "7");
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+    window.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(
+        left(&mut editor),
+        (1, 0),
+        "a row left by a second Escape too"
+    );
+}
+
 #[test]
 fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -411,6 +557,7 @@ fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
     assert_eq!(lacks, Some("a topic"));
     let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
     assert!(needs.contains("a topic"), "{needs}");
+    assert_eq!(steps_told(&editor), ["bram · # bye removed"]);
 
     editor.undo();
     assert_eq!(page.file(&mut editor), before, "one step brings all back");
@@ -674,6 +821,16 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
     }
     let shown = |title: &&str| title.starts_with("Show ") && title.contains("urning");
     assert!(offered.iter().any(shown), "its effect too: {offered:?}");
+
+    let trail = |title: &str| {
+        let mut said = offered.iter().filter(|said| said.contains("urning"));
+        said.position(|said| said.starts_with(title))
+    };
+    let (shows, moves) = (trail("Show "), trail("Move · "));
+    assert!(
+        moves.is_some() && shows < moves,
+        "a step about it is first: {offered:?}"
+    );
 
     let removes = page.drawn.choice("Remove Burning");
     page.click(&mut editor, removes);

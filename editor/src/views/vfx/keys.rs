@@ -299,7 +299,9 @@ fn opened(
         let choice = curve.lets_choose(held);
         let row = ui.horizontal(|ui| {
             let mut share = tidy(*at * 100.0);
-            let field = NumberField::new(&mut share).range(0.0..=100.0).unit("%");
+            let field = NumberField::new((curve.path, index), &mut share)
+                .range(0.0..=100.0)
+                .unit("%");
             if field.width(MOMENT).show(ui) {
                 moved = Some((index, share / 100.0));
             }

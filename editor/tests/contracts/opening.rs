@@ -90,7 +90,7 @@ fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it()
     };
     findings::go_to(&mut editor, wrong);
     assert_eq!(page_in_front(&editor), Some(EditorPage::Game));
-    let (place, _) = editor.form.landing.marked().expect("a place");
+    let place = editor.form.landing.place().expect("a place");
     assert_eq!(
         (place.file.as_str(), place.pointer.as_str()),
         (SETTINGS_FILE, "/absence_sign/prop"),

@@ -464,7 +464,11 @@ fn pointer(
         ui.vertical(|ui| {
             ui.label(face::small_faint("Click the spot that does the pointing."));
             let [x, y] = &mut cursor.point;
-            if NumberField::of([x, y]).unit("px").width(110.0).show(ui) {
+            if NumberField::of((at, "point"), [x, y])
+                .unit("px")
+                .width(110.0)
+                .show(ui)
+            {
                 changed = FormChange::at(at);
             }
         });

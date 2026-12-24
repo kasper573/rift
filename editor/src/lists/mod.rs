@@ -349,6 +349,7 @@ pub struct ListPanel {
     scene: bool,
     pub filter: String,
     pub only_unused: bool,
+    pub only_lacking: bool,
     /// The list last open in each section, by its title.
     last_open: HashMap<EditorSection, &'static str>,
     lists: HashMap<&'static str, ListState>,
@@ -430,6 +431,7 @@ pub fn show_list(editor: &mut Editor, list: &'static EditorList) {
     if before != list {
         panel.filter.clear();
         panel.only_unused = false;
+        panel.only_lacking = false;
     }
     panel.last_open.insert(list.section, list.title);
 }
@@ -501,6 +503,7 @@ pub fn reveal(editor: &mut Editor, path: &str) {
     show_list(editor, list);
     editor.lists.filter.clear();
     editor.lists.only_unused = false;
+    editor.lists.only_lacking = false;
     editor.lists.state(list).tree.reveal(path);
 }
 

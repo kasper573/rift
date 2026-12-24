@@ -256,7 +256,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             facing_field(ui, &mut views.facing);
             ui.label(face::small("People on it"));
             let mut crowd = views.crowd as f32;
-            if NumberField::new(&mut crowd)
+            if NumberField::new("crowd", &mut crowd)
                 .range(0.0..=MOST_ACTORS as f32)
                 .width(FIELD_WIDTH)
                 .show(ui)
@@ -323,7 +323,9 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             "looping"
         }));
         let mut moment = (view.playhead.0 * 100.0).round() / 100.0;
-        let field = NumberField::new(&mut moment).range(0.0..=lasts.0).unit("s");
+        let field = NumberField::new("playhead", &mut moment)
+            .range(0.0..=lasts.0)
+            .unit("s");
         if field.width(FIELD_WIDTH).show(ui) {
             view.seek(Seconds(moment));
         }
@@ -339,7 +341,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             let mut value = held.unwrap_or(spec.default);
             ui.horizontal(|ui| {
                 ui.label(theme::muted(&spec.name).monospace().size(12.5));
-                if param_control(ui, spec, &mut value) {
+                if param_control(ui, &spec.name, spec, &mut value) {
                     tried.insert(spec.name.clone(), value);
                 }
             });
@@ -372,7 +374,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
 }
 
 fn facing_field(ui: &mut Ui, facing: &mut Degrees) {
-    NumberField::new(&mut facing.0)
+    NumberField::new("facing", &mut facing.0)
         .range(0.0..=360.0)
         .unit("°")
         .width(FIELD_WIDTH)
@@ -417,7 +419,7 @@ fn shape_fields(ui: &mut Ui, shape: &mut Shape) {
     }
     let metres = |ui: &mut Ui, label: &str, value: &mut Meters| {
         ui.label(theme::faint(label).size(12.0));
-        NumberField::new(&mut value.0)
+        NumberField::new(label, &mut value.0)
             .range(0.1..=12.0)
             .width(FIELD_WIDTH)
             .show(ui);
@@ -430,7 +432,7 @@ fn shape_fields(ui: &mut Ui, shape: &mut Shape) {
         }
         Shape::Cone { angle, length } => {
             ui.label(theme::faint("angle").size(12.0));
-            NumberField::new(&mut angle.0)
+            NumberField::new("angle", &mut angle.0)
                 .range(5.0..=360.0)
                 .unit("°")
                 .width(FIELD_WIDTH)

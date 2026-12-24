@@ -470,7 +470,7 @@ fn hour_row(ui: &mut Ui, day: &mut DayPreview, cycle: &DayCycle) {
         .horizontal(|ui| {
             let slider = controls::slider(ui, &mut typed, 0.0..=24.0);
             let changed = slider.changed()
-                | NumberField::new(&mut typed)
+                | NumberField::new("hour", &mut typed)
                     .range(0.0..=24.0)
                     .unit("h")
                     .width(HOUR_WIDTH)

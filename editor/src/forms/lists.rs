@@ -485,6 +485,15 @@ struct RowPlace {
     ordered: bool,
 }
 
+impl RowPlace {
+    /// Whether the keys are about the row though nothing has the keyboard, which a row that
+    /// `takes` it gets as a box of it is left.
+    fn answers(&self, ui: &Ui, cx: &FormCx, takes: bool) -> bool {
+        let head = takes.then(|| self.id.with(self.index));
+        cx.row_answers(ui, self.id, self.index, head)
+    }
+}
+
 /// How an entry of a list is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ItemLook {
@@ -693,10 +702,11 @@ fn entry_row(
         }
         error_line(ui, cx, entry_path);
     });
+    let keys = shown.keys || place.answers(ui, cx, true);
     let edit = match shown.act {
         Some(RowAct::Copy) => Some(ListEdit::Copy(place.index)),
         Some(RowAct::Remove) => Some(ListEdit::Remove(place.index)),
-        None if shown.keys => row_keys(ui, place.id, place.index, place.count),
+        None if keys => row_keys(ui, place.id, place.index, place.count),
         None => None,
     };
     EntryShown {
@@ -780,10 +790,11 @@ fn keyed_line(
         });
         error_line(ui, cx, entry_path);
     });
+    let keys = shown.keys || place.answers(ui, cx, true);
     let edit = match shown.act {
         Some(RowAct::Copy) => Some(ListEdit::Copy(place.index)),
         Some(RowAct::Remove) => Some(ListEdit::Remove(place.index)),
-        None if shown.keys => row_keys(ui, place.id, place.index, place.count),
+        None if keys => row_keys(ui, place.id, place.index, place.count),
         None => None,
     };
     Some(EntryShown {
@@ -942,7 +953,7 @@ fn entry_card(
         state: FieldState::Set { off: false },
         said: None,
         open,
-        marked: false,
+        marked: cx.is_page && list_row::is_held(ui, place.id, place.index),
         room: cx.room,
     }
     .show(
@@ -974,8 +985,14 @@ fn entry_card(
     if shown.turned {
         cx.state.turn(&folds, open);
     }
+    if open {
+        list_row::hold_within(ui, place.id, place.index, shown.rect);
+    }
+    let answers = place.answers(ui, cx, false);
     let head = place.id.with(place.index).with("head");
-    if ui.memory(|memory| memory.has_focus(head)) {
+    if answers {
+        edit = edit.or_else(|| card_keys(ui, place));
+    } else if ui.memory(|memory| memory.has_focus(head)) {
         let filter = egui::EventFilter {
             vertical_arrows: true,
             ..egui::EventFilter::default()

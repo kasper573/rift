@@ -7,7 +7,7 @@ use engine::core::script::{Ask, RoutineDef, Scripts, Takes, VariableType};
 use engine::systems::shop::OpensShop;
 use engine::systems::status::effects::Applies;
 use serde_json::{Map, Value};
-use ui::egui::{self, Id, Margin, Rect, Sense, Stroke, Ui};
+use ui::egui::{self, Id, Margin, Rect, Sense, Stroke, Ui, pos2};
 use ui::glyph::{self, Icon, Mark};
 use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{controls, ends, face, field, ink, words};
@@ -251,6 +251,8 @@ pub(super) struct Outline<'a> {
     /// Every list drawn: how many rows it holds, where it ends, and what its rows are.
     ends: Vec<(String, usize, Option<Rect>, RowsLook)>,
     keyed: Option<Keyed>,
+    /// The row the keys take away: they are about the next one after.
+    removed_by_key: Option<(String, usize)>,
     /// The row a play of the page is at.
     running: Option<String>,
     told: Vec<ShownList>,
@@ -304,6 +306,7 @@ impl<'a> Outline<'a> {
             drawn: Vec::new(),
             ends: Vec::new(),
             keyed: None,
+            removed_by_key: None,
             running: super::run::running_row(ui, key),
             told: Vec::new(),
             drafts: ui
@@ -329,13 +332,7 @@ impl<'a> Outline<'a> {
     /// Whether `row` goes to a topic the file doesn't hold yet: the game takes no step that names
     /// one, so the row waits for the topic's first step.
     fn awaits_topic(&self, row: &Value) -> bool {
-        let goes_to = keyed(row).filter(|(word, _)| word.as_str() == row::GOES_TO);
-        let held = goes_to.and_then(|(_, body)| body.as_object());
-        let mut named = held.into_iter().flat_map(|held| held.values());
-        named.any(|name| {
-            let waits = |topic: &String| Some(topic.as_str()) == name.as_str();
-            self.waiting_topics.iter().any(waits)
-        })
+        topics_of(row).any(|name| self.waiting_topics.iter().any(|topic| topic == name))
     }
 
     /// Has the row at hand and the box typed in stay with the row drawn at `from`, which its file
@@ -613,11 +610,11 @@ impl<'a> Outline<'a> {
             && !menu::has_row_of_its_own(&word)
         {
             let within = look.within(RowsLook::Branches(word.clone()));
-            return ui
-                .indent(self.list_id(&body_at), |ui| {
-                    self.list(ui, cx, items, Some(body), &body_at, &within)
-                })
-                .inner;
+            let rows = ui.indent(self.list_id(&body_at), |ui| {
+                self.list(ui, cx, items, Some(body), &body_at, &within)
+            });
+            cx.drawn(ui, &format!("{}{pointer}", self.path), rows.response.rect);
+            return rows.inner;
         }
         let laid = row::lay(cx, said, shape, body, look.them);
         let id = self.list_id(list);
@@ -728,7 +725,11 @@ impl<'a> Outline<'a> {
         if let Some(refused) = refused.as_ref().filter(|_| !open) {
             field::refusal(ui, refused);
         }
-        cx.drawn(ui, &body_path, shown.rect);
+        // A place names the row, or something its step holds.
+        cx.drawn(ui, &format!("{}{pointer}", self.path), shown.rect);
+        if branch.is_none() {
+            cx.drawn(ui, &body_path, shown.rect);
+        }
         let mut changed = FormChange::default();
         match shown.act {
             Some(RowAct::Copy) => self.acts.push(Act::Copy {
@@ -741,7 +742,7 @@ impl<'a> Outline<'a> {
             }),
             None => {}
         }
-        if shown.keys {
+        if shown.keys || cx.row_answers(ui, id, index, Some(id.with(index))) {
             self.keys(ui, id, (list, index), &look.rows);
         }
         if done.turned {
@@ -808,7 +809,10 @@ impl<'a> Outline<'a> {
             let talk = matches!(look.rows, RowsLook::Steps { talk: true });
             let line = (talk && word == row::SAYS).then_some((list, index));
             let of = (word.as_str(), said, follows, line);
+            let top = ui.cursor().min;
             changed |= self.at_hand_fields(ui, cx, of, shape, body, &body_at, &lists);
+            let fields = Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().top()));
+            list_row::hold_within(ui, id, index, fields);
         }
         if folded {
             return changed;
@@ -976,6 +980,7 @@ impl<'a> Outline<'a> {
                 at: index,
             });
         } else if pressed(EditorKey::Delete) {
+            self.removed_by_key = Some((list.to_owned(), index));
             self.acts.push(Act::Remove {
                 list: list.to_owned(),
                 at: index,
@@ -1021,8 +1026,16 @@ impl<'a> Outline<'a> {
                 changed |= FormChange::at(&format!("{}{at}", self.path));
             }
         }
+        changed |= self.go_to_made(ui, value);
         if changed.is_some() {
             cx.state.went_through();
+        }
+        if let Some((list, index)) = self.removed_by_key.take() {
+            let left = value.pointer(&list).and_then(Value::as_array);
+            match left.map_or(0, Vec::len) {
+                0 => self.lands = self.around(&list),
+                left => self.lands = Some((list, index.min(left - 1))),
+            }
         }
         if let Some((list, index)) = self.lands.take() {
             self.hand_to(ui, &list, index);
@@ -1044,6 +1057,35 @@ impl<'a> Outline<'a> {
                 data.remove_temp::<(String, usize)>(id);
             }
         });
+        changed
+    }
+
+    /// Writes each step that waited for its topic together with the first line of that topic: one
+    /// act made both.
+    fn go_to_made(&mut self, ui: &Ui, value: &mut Value) -> FormChange {
+        let Some(topics) = self.topics.clone() else {
+            return FormChange::default();
+        };
+        let mut changed = FormChange::default();
+        let mut drafts = std::mem::take(&mut self.drafts);
+        for draft in drafts.iter_mut().filter(|draft| draft.sent.is_none()) {
+            let made = |topic: &str| value.pointer(&talk::topic_at(&topics, topic)).is_some();
+            let within = draft.list.rsplit_once('/').map(|(within, _)| within);
+            let stands = within.is_some_and(|within| value.pointer(within).is_some());
+            if !stands || !topics_of(&draft.row).any(made) {
+                continue;
+            }
+            let list = draft.list.clone();
+            let count = self.rows_in(&list).unwrap_or_default();
+            let at = draft.at.unwrap_or(count).min(count);
+            if let Some(row) = draft.send(count)
+                && let Some(at) = self.make(ui, (value, ""), Act::Land { list, at, row })
+            {
+                changed |= FormChange::at(&format!("{}{at}", self.path));
+            }
+        }
+        drafts.append(&mut self.drafts);
+        self.drafts = drafts;
         changed
     }
 
@@ -1343,8 +1385,16 @@ fn depth_of(list: &str) -> usize {
     places.count().saturating_sub(1)
 }
 
+/// The topics the step `row` goes to.
+pub(super) fn topics_of(row: &Value) -> impl Iterator<Item = &str> {
+    let goes_to = keyed(row).filter(|(word, _)| word.as_str() == row::GOES_TO);
+    let held = goes_to.and_then(|(_, body)| body.as_object());
+    let named = held.into_iter().flat_map(|held| held.values());
+    named.filter_map(Value::as_str)
+}
+
 /// Has every step that goes to the topic `from` go to `to`, or nowhere yet.
-fn retopic(value: &mut Value, from: &str, to: Option<&str>) {
+pub(super) fn retopic(value: &mut Value, from: &str, to: Option<&str>) {
     match value {
         Value::Array(each) => each.iter_mut().for_each(|one| retopic(one, from, to)),
         Value::Object(fields) => {

@@ -678,7 +678,7 @@ fn starts_from(
             for key in listed(near, &setup.bag, content.table::<ItemDef>().paths()) {
                 ui.horizontal(|ui| {
                     let mut count = setup.bag.get(&key).copied().unwrap_or(0);
-                    let changed = NumberField::new(&mut count)
+                    let changed = NumberField::new(("play-bag", &key), &mut count)
                         .range(0..=999)
                         .width(COUNT_WIDTH)
                         .show(ui);
@@ -804,7 +804,9 @@ fn memory_box(
                 ScriptValue::Int(int) => int,
                 _ => 0,
             };
-            let changed = NumberField::new(&mut count).width(COUNT_WIDTH).show(ui);
+            let changed = NumberField::new(("play-memory", key), &mut count)
+                .width(COUNT_WIDTH)
+                .show(ui);
             changed.then_some(ScriptValue::Int(count))
         }
         (_, value) => {
@@ -812,7 +814,9 @@ fn memory_box(
                 ScriptValue::Num(number) => number,
                 _ => 0.0,
             };
-            let changed = NumberField::new(&mut number).width(COUNT_WIDTH).show(ui);
+            let changed = NumberField::new(("play-memory", key), &mut number)
+                .width(COUNT_WIDTH)
+                .show(ui);
             changed.then_some(ScriptValue::Num(number))
         }
     }

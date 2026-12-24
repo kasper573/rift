@@ -139,6 +139,9 @@ fn fields_told(
             SETTINGS_FILE => &project.shapes.settings,
             path => (project.shapes).shape_of(table_of(path).unwrap_or_default()),
         };
+        if let ([_], Some(said)) = (changed, does::topic_step(root, &was, &now)) {
+            return Some(format!("{} · {said}", name_of(path, &now)));
+        }
         let whole = Told {
             project,
             after,

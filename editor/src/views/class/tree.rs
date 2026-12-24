@@ -167,7 +167,7 @@ fn pick(ui: &Ui, id: Id, node: Option<usize>) {
 
 /// The node the page was opened at.
 fn sought(cx: &FormCx, count: usize) -> Option<usize> {
-    let (place, _) = cx.state.landing.marked()?;
+    let place = cx.state.landing.place()?;
     let within = place.pointer.strip_prefix(field!(ClassDef, tree))?;
     let node: usize = within.strip_prefix('/')?.split('/').next()?.parse().ok()?;
     (node < count).then_some(node)

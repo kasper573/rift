@@ -411,7 +411,7 @@ pub(crate) fn fields(
             };
             changed |= row.show(ui, cx, object, |ui, cx, held| {
                 forms::as_type::<SfxScalar>(ui, cx, held, &path, |ui, _, scalar| {
-                    if tune::scalar(ui, scalar, &tuned.range) {
+                    if tune::scalar(ui, tuned.name, scalar, &tuned.range) {
                         FormChange::at(&path)
                     } else {
                         FormChange::default()

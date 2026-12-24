@@ -2,6 +2,7 @@
 //! a row of its own with where its value comes from, and each part and list on a card.
 
 mod choices;
+mod followed;
 pub(crate) mod lists;
 mod numbered;
 mod several;
@@ -31,6 +32,7 @@ use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
 use ui::{controls, face, form, input, menu, panel, sheet, theme};
 
+use self::followed::FollowedRows;
 use self::lists::AskedFirst;
 pub(crate) use self::lists::ListEdit;
 pub(crate) use self::lists::{EntryAt, OwnEntries, OwnLook, entry_of, sentence_in};
@@ -131,7 +133,8 @@ impl<'a> FormCx<'a> {
     /// Has the row just added at `row` land open, with the list of the thing it waits for open at
     /// its box `waits`: a row that is of a thing is not left closed and empty.
     pub(crate) fn open_waiting(&mut self, row: &str, waits: String) {
-        self.state.unfolded.insert(self.folds_at(row));
+        let key = self.row_key.as_deref().unwrap_or_default();
+        self.state.followed.open_added(key, row);
         self.state.waits = self.row_key.clone().map(|thing| (thing, waits));
     }
 
@@ -173,7 +176,7 @@ impl<'a> FormCx<'a> {
 
     /// The place within what the row's file holds at `path` that the page was opened at.
     pub(crate) fn landed_under(&self, path: &str) -> Option<String> {
-        let (place, _) = self.state.landing.marked()?;
+        let place = self.state.landing.place()?;
         let ours = self.row_key.as_deref().map(fields_file)?;
         let within = place.pointer.strip_prefix(path)?;
         (place.file == ours).then(|| within.to_owned())
@@ -320,6 +323,12 @@ impl<'a> FormCx<'a> {
         self.state.accept(path);
     }
 
+    /// Whether what the keys take away or copy is the row at `index` of `list`, though nothing has
+    /// the keyboard: on the page of a thing, where they would else be about the thing.
+    pub(crate) fn row_answers(&self, ui: &Ui, list: Id, index: usize, head: Option<Id>) -> bool {
+        self.is_page && ui::list_row::answers(ui, list, index, head)
+    }
+
     /// Whether the card of the entry at `path` is open: one stays folded until it is opened.
     pub(crate) fn entry_open(&self, path: &str) -> bool {
         self.state.unfolded.contains(&self.folds_at(path))
@@ -418,6 +427,7 @@ pub struct FormState {
     committed: Option<(String, String)>,
     pub folded: HashSet<String>,
     pub unfolded: HashSet<String>,
+    followed: FollowedRows,
     pub status: Vec<String>,
     /// The files the change a form of the settings makes brings into the game.
     pub(crate) brings: Vec<(String, FileBytes)>,
@@ -585,6 +595,15 @@ impl FormState {
         let undrawn = |refused: &mut AddRefused| !refused.sight.was_drawn();
         let refused = self.add_refused.take_if(undrawn)?;
         Some(format!("{}: refused · {}", refused.label, refused.reason))
+    }
+
+    /// Has the cards and rows open and folded of the thing at `key` go with their rows, where the
+    /// files at `revision` have the thing as `now`.
+    pub(crate) fn follow_rows(&mut self, key: &str, now: &Value, revision: u64) {
+        let kept = [&mut self.folded, &mut self.unfolded];
+        for added in self.followed.follow((key, now), revision, kept) {
+            self.unfolded.insert(format!("{key}{added}"));
+        }
     }
 
     /// Keeps the step `made` as the last one made in the form.

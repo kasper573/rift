@@ -294,13 +294,13 @@ impl Lines {
         self.line(ui, "Hitbox", said, |lines, ui| {
             let mut sized = hitbox;
             let from = ui.label(face::small_faint("radius"));
-            NumberField::new(&mut sized.radius.0)
+            NumberField::new("hitbox radius", &mut sized.radius.0)
                 .range(HITBOX_RADII)
                 .unit("m")
                 .width(NUMBER)
                 .show(ui);
             ui.label(face::small_faint("height"));
-            NumberField::new(&mut sized.height.0)
+            NumberField::new("hitbox height", &mut sized.height.0)
                 .range(HITBOX_HEIGHTS)
                 .unit("m")
                 .width(NUMBER)
@@ -324,7 +324,7 @@ impl Lines {
         self.line(ui, "Hit", format!("{:.0} ms", hit.0), |lines, ui| {
             let mut at = hit.0;
             let from = ui.label(face::small_faint("the blow lands at"));
-            NumberField::new(&mut at)
+            NumberField::new("hit", &mut at)
                 .range(0.0..=length.0)
                 .unit("ms")
                 .width(NUMBER)

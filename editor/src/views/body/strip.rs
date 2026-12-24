@@ -28,7 +28,7 @@ use crate::views::returned;
 const NUMBER: f32 = 84.0;
 
 /// A moment marked on a clip.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MarkOf {
     Hit,
     Step(usize),
@@ -186,7 +186,7 @@ fn buttons(
         ui.end_row();
         ui.label(face::small_faint("Playhead"));
         let mut typed = at.0.round();
-        if NumberField::new(&mut typed)
+        if NumberField::new("playhead", &mut typed)
             .range(0.0..=clip.length.millis().0)
             .unit("ms")
             .width(NUMBER)
@@ -474,7 +474,7 @@ fn table(
                 let own = !matches!(of, MarkOf::Sound(index) if marks.sounds[index].at.is_none());
                 ui.horizontal(|ui| {
                     let mut typed = at.0.round();
-                    let field = NumberField::new(&mut typed)
+                    let field = NumberField::new(of, &mut typed)
                         .range(0.0..=length.0)
                         .unit("ms");
                     if field.show(ui) {
@@ -516,7 +516,7 @@ fn table(
             ui.label("Pace");
             ui.horizontal(|ui| {
                 let mut pace = marks.pace.map_or(0.0, |pace| pace.0.0);
-                if NumberField::new(&mut pace)
+                if NumberField::new("pace", &mut pace)
                     .range(0.0..=30.0)
                     .unit("m/s")
                     .width(NUMBER)

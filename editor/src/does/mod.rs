@@ -47,7 +47,7 @@ pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, ListLook, Outline};
 pub(crate) use self::ranks::RankCasters;
 pub(crate) use self::strength::StatusGivers;
-pub(crate) use self::told::rows_told;
+pub(crate) use self::told::{rows_told, topic_step};
 use crate::day;
 use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
 use crate::project::Project;

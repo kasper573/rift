@@ -159,7 +159,7 @@ fn page(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     let mut view = std::mem::take(&mut editor.views.text);
-    let landed = editor.form.landing.marked().and_then(|(place, _)| {
+    let landed = editor.form.landing.place().and_then(|place| {
         let ours = place.file == fields_file(key);
         ours.then(|| place.pointer.clone())
     });

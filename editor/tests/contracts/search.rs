@@ -274,11 +274,26 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
             pointer: "/does/0/when_talked_to/do/1/choose/0/do/0".to_owned()
         }
     );
+    let mut window = Window::new(1600.0);
     search::follow(&mut editor, burn.clone(), false);
+    assert!(editor.form.landing.marked().is_none(), "not there yet");
+    for _ in 0..8 {
+        window.frame(&mut editor, Vec::new());
+    }
     assert_eq!(
         page_in_front(&editor),
         Some(EditorPage::for_row("npc", &baker))
     );
+    let (marked, rect) = editor.form.landing.marked().expect("the step is marked");
+    assert_eq!(*marked, place(burn));
+    let marked_at = marked.pointer.clone();
+    let lists = window.told(&mut editor).thing.expect("the page").lists;
+    let mut rows = lists.iter().flat_map(|list| &list.rows);
+    let step = rows
+        .find(|row| row.pointer.starts_with(&marked_at))
+        .expect("its row");
+    assert!(step.rect.is_positive(), "in sight: {}", step.rect);
+    assert_eq!(rect, Some(step.rect));
 
     let stands = of_sort(&mut editor, AnswerSort::Rows, "oven thing");
     let scene = scene_file(&support::area());
@@ -306,7 +321,6 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
         }
     );
     search::follow(&mut editor, runs.clone(), false);
-    let mut window = Window::new(1600.0);
     window.frame(&mut editor, Vec::new());
     let (_, rect) = editor.form.landing.marked().expect("a place");
     assert!(rect.is_some(), "the routine it runs is marked");

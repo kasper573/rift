@@ -428,13 +428,13 @@ fn numbers(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
             Some(Chosen::Hitbox) | None => {
                 let mut sized = row.hitbox;
                 ui.label(face::small_faint("Hitbox: radius"));
-                NumberField::new(&mut sized.radius.0)
+                NumberField::new("hitbox radius", &mut sized.radius.0)
                     .range(HITBOX_RADII)
                     .unit("m")
                     .width(NUMBER)
                     .show(ui);
                 ui.label(face::small_faint("height"));
-                NumberField::new(&mut sized.height.0)
+                NumberField::new("hitbox height", &mut sized.height.0)
                     .range(HITBOX_HEIGHTS)
                     .unit("m")
                     .width(NUMBER)
@@ -468,7 +468,7 @@ fn handle_numbers(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef, of
 /// How far something is from its joint, typed as three numbers; whether they changed.
 pub(crate) fn offset_field(ui: &mut Ui, offset: &mut LocalOffset) -> bool {
     let [x, y, z] = &mut offset.0;
-    NumberField::of([&mut x.0, &mut y.0, &mut z.0])
+    NumberField::of("offset", [&mut x.0, &mut y.0, &mut z.0])
         .unit("m")
         .show(ui)
 }
@@ -476,7 +476,7 @@ pub(crate) fn offset_field(ui: &mut Ui, offset: &mut LocalOffset) -> bool {
 /// How something is turned from its joint, typed as three numbers; whether they changed.
 pub(crate) fn turn_field(ui: &mut Ui, turn: &mut LocalTurn) -> bool {
     let [x, y, z] = &mut turn.0;
-    NumberField::of([&mut x.0, &mut y.0, &mut z.0])
+    NumberField::of("turn", [&mut x.0, &mut y.0, &mut z.0])
         .range(-180.0..=180.0)
         .unit("°")
         .show(ui)

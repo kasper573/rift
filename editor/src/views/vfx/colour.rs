@@ -48,13 +48,16 @@ pub(super) fn colour(
         }
         let mut solid = (held.alpha * 100.0).round();
         ui.label(face::small("Solid"));
-        let field = NumberField::new(&mut solid).range(0.0..=100.0).unit("%");
+        let field = NumberField::new((path, "solid"), &mut solid)
+            .range(0.0..=100.0)
+            .unit("%");
         if field.width(SHARE).show(ui) {
             held.alpha = solid / 100.0;
             changed = true;
         }
         ui.label(face::small("Brightness"));
-        let field = NumberField::new(&mut held.brightness).range(0.0..=MOST_BRIGHT);
+        let field =
+            NumberField::new((path, "brightness"), &mut held.brightness).range(0.0..=MOST_BRIGHT);
         changed |= field.width(SHARE).show(ui);
         menu::button(ui, "…", |ui| {
             if held.named().is_none() && menu::entry(ui, LET_CHOOSE).clicked() {
