@@ -237,7 +237,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         if in_area {
             ui.separator();
             row(ui, "Set the game's start here", None, MenuAction::SetStart);
-            if frame.nodes().is_empty() {
+            if selected.is_empty() {
                 row(
                     ui,
                     "Start ground from a heightmap…",
@@ -270,7 +270,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         }
         MenuAction::PasteHere => super::select::paste_here(editor, view_key, frame, spot),
         MenuAction::SetStart => pins::set_spawn(editor, &frame.bundle, spot),
-        MenuAction::ImportHeights => super::heights::ask(editor, &frame.bundle),
+        MenuAction::ImportHeights => super::height_import::ask(editor, &frame.bundle, Some(ground)),
     }
 }
 

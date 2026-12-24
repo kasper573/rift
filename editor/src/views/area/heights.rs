@@ -5,207 +5,26 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use engine::core::content::{Bundle, ContentFile};
+use engine::core::content::{Bundle, Content, ContentFile, FolderReader};
 use engine::core::ground::{
     self, GroundHeight, GroundSize, Level, LiquidLevel, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::units::{Degrees, GROUND_ORIGIN, Meters};
 use engine::systems::area::{AreaDef, AreaModule};
 use image::{DynamicImage, ImageFormat};
-use ui::controls;
-use ui::dialog;
-use ui::egui;
-use ui::form;
-use ui::input::NumberField;
-use ui::theme;
+use rayon::prelude::*;
 
 use super::{nodes, placement, shapes};
 use crate::app::Editor;
-use crate::modal::ModalDialog;
 use crate::tabs::file_title;
 
 /// The most heights a picture holds before its slopes show as steps.
 const FEW_HEIGHTS: usize = 256;
 /// The share of too steep ground past which a designer is told of it.
 const STEEP_SHARE: f64 = 0.25;
-/// How many points across and down the picture its slopes are asked at.
-const STEEP_POINTS: usize = 96;
-/// How far a level typed may lie from ground level.
-const FARTHEST_LEVEL: f64 = 100_000.0;
-
-pub fn ask(editor: &mut Editor, bundle: &str) {
-    if let Some(picture) = picked() {
-        editor
-            .dialogs
-            .push(ModalDialog::ImportHeights(ImportHeightsDialog {
-                bundle: bundle.to_owned(),
-                picture,
-                settings: HeightSettings::default(),
-                reviewed: None,
-                error: None,
-            }));
-    }
-}
-
-pub struct ImportHeightsDialog {
-    bundle: String,
-    picture: Result<HeightPicture, HeightNote>,
-    settings: HeightSettings,
-    /// What the settings last looked at come to, kept while they stand: working it out reads
-    /// the ground under the whole picture.
-    reviewed: Option<(HeightSettings, Result<HeightReview, String>)>,
-    error: Option<String>,
-}
-
-pub(crate) fn dialog(
-    editor: &mut Editor,
-    ctx: &egui::Context,
-    mut asked: ImportHeightsDialog,
-) -> Option<ImportHeightsDialog> {
-    if let Ok(picture) = &asked.picture
-        && asked
-            .reviewed
-            .as_ref()
-            .is_none_or(|(settings, _)| *settings != asked.settings)
-    {
-        let reviewed = review(editor, &asked.bundle, picture, &asked.settings);
-        asked.reviewed = Some((asked.settings, reviewed));
-    }
-    let mut answer = None;
-    let mut choose = false;
-    dialog::card(ctx, "import heights", 480.0, |ui| {
-        dialog::title(ui, "Import heights");
-        let settings = &mut asked.settings;
-        let reviewed = asked.reviewed.as_ref().map(|(_, reviewed)| reviewed);
-        let review = reviewed.and_then(|reviewed| reviewed.as_ref().ok());
-        form::kv(ui, "Picture", |ui| {
-            ui.vertical(|ui| {
-                if let Ok(picture) = &asked.picture {
-                    ui.label(&picture.name);
-                    ui.label(theme::muted(format!(
-                        "{} × {}, {}-bit · {} heights",
-                        picture.width,
-                        picture.height,
-                        picture.depth.bits(),
-                        picture.heights
-                    )));
-                }
-                choose = controls::button(ui, "Choose…").clicked();
-            });
-        });
-        if let Err(refusal) = &asked.picture {
-            ui.colored_label(theme::DANGER, refusal.says());
-        } else {
-            form::kv(ui, "Metres per pixel", |ui| {
-                NumberField::new(&mut settings.metres_per_pixel.0)
-                    .range(0.01..=1000.0)
-                    .unit("m")
-                    .width(120.0)
-                    .show(ui);
-            });
-            if let Some(review) = review {
-                let odd = review
-                    .notes
-                    .iter()
-                    .find(|note| matches!(note, HeightNote::OddSize { .. }));
-                let covers = odd.map_or_else(
-                    || {
-                        format!(
-                            "covers {} × {} m",
-                            metres(review.covers.width),
-                            metres(review.covers.height)
-                        )
-                    },
-                    HeightNote::says,
-                );
-                ui.label(theme::muted(&covers));
-            }
-            for (name, level) in [
-                ("Black is", &mut settings.black),
-                ("White is", &mut settings.white),
-            ] {
-                form::kv(ui, name, |ui| {
-                    NumberField::new(&mut level.0)
-                        .range(-FARTHEST_LEVEL..=FARTHEST_LEVEL)
-                        .unit("m")
-                        .width(120.0)
-                        .show(ui);
-                });
-            }
-            if let Some(review) = review {
-                ui.label(theme::muted(format!(
-                    "your picture uses {} to {} m",
-                    metres(review.uses.0.0),
-                    metres(review.uses.1.0)
-                )));
-                if !review.fills {
-                    form::kv(ui, "Where", |ui| {
-                        for (name, at) in [("x", &mut settings.at.x), ("y", &mut settings.at.y)] {
-                            ui.label(name);
-                            NumberField::new(at)
-                                .range(-FARTHEST_LEVEL..=FARTHEST_LEVEL)
-                                .unit("m")
-                                .width(100.0)
-                                .show(ui);
-                        }
-                    });
-                    ui.label(theme::muted(format!(
-                        "{} things move with the ground.",
-                        review.things
-                    )));
-                }
-                if review.over_water {
-                    controls::toggle(ui, "Move water with the ground", &mut settings.move_water);
-                }
-                for note in &review.notes {
-                    match note {
-                        HeightNote::OddSize { .. } => {}
-                        HeightNote::EightBit { .. } => {
-                            ui.colored_label(theme::DANGER, note.says());
-                            controls::toggle(ui, "Use it anyway", &mut settings.use_it_anyway);
-                        }
-                        note => {
-                            ui.colored_label(theme::DANGER, note.says());
-                        }
-                    }
-                }
-            }
-            if let Some(Err(error)) = reviewed {
-                ui.colored_label(theme::DANGER, error);
-            }
-        }
-        if let Some(error) = &asked.error {
-            ui.colored_label(theme::DANGER, error);
-        }
-        ui.add_space(8.0);
-        let goes_on = review
-            .is_some_and(|review| !review.notes.iter().any(|note| note.stops(&asked.settings)));
-        answer = dialog::AnswerRow::new("Import", crate::modal::CANCEL)
-            .enabled(goes_on)
-            .show(ui);
-    });
-    if choose && let Some(picture) = picked() {
-        asked.picture = picture;
-        asked.reviewed = None;
-        asked.error = None;
-    }
-    match answer {
-        Some(dialog::Answer::Cancel) => return None,
-        None => return Some(asked),
-        Some(dialog::Answer::Confirm) => {}
-    }
-    let Ok(picture) = &asked.picture else {
-        return Some(asked);
-    };
-    match import(editor, &asked.bundle, picture, &asked.settings) {
-        Ok(()) => None,
-        Err(why) => {
-            asked.error = Some(why);
-            Some(asked)
-        }
-    }
-}
+/// The most points across and down the picture its slopes are asked at.
+const STEEP_POINTS: f64 = 1024.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MetresPerPixel(pub f64);
@@ -243,7 +62,7 @@ pub enum SampleDepth {
 }
 
 impl SampleDepth {
-    fn bits(self) -> u8 {
+    pub fn bits(self) -> u8 {
         match self {
             SampleDepth::Eight => 8,
             SampleDepth::Sixteen => 16,
@@ -260,11 +79,35 @@ pub struct HeightPicture {
     depth: SampleDepth,
     /// Row by row from the top left, black 0 and white [`u16::MAX`] at either depth.
     values: Arc<[u16]>,
-    /// How many different values it holds.
+    /// How many different values it holds, and the lowest and the highest of them.
     heights: usize,
+    reaches: (u16, u16),
 }
 
 impl HeightPicture {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// How many pixels it is across and down.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// How many different heights it holds.
+    pub fn heights(&self) -> usize {
+        self.heights
+    }
+
+    pub fn depth(&self) -> SampleDepth {
+        self.depth
+    }
+
+    /// How light it is at a pixel, black 0.
+    pub fn light_at(&self, column: u32, row: u32) -> u8 {
+        (self.values[(row * self.width + column) as usize] >> 8) as u8
+    }
+
     /// The picture `bytes` of the file at `file` hold, where it can be a heightmap.
     pub fn read(file: &Path, bytes: &[u8]) -> Result<HeightPicture, HeightNote> {
         let name = file
@@ -312,6 +155,8 @@ impl HeightPicture {
         for &value in &values {
             held[usize::from(value)] = true;
         }
+        let lowest = held.iter().position(|&held| held).unwrap_or(0);
+        let highest = held.iter().rposition(|&held| held).unwrap_or(0);
         let heights = held.into_iter().filter(|&held| held).count();
         if heights == 1 {
             return Err(HeightNote::Flat { name });
@@ -326,6 +171,7 @@ impl HeightPicture {
             depth,
             values: values.into(),
             heights,
+            reaches: (lowest as u16, highest as u16),
         })
     }
 
@@ -462,15 +308,95 @@ impl HeightNote {
 /// What an import would do.
 #[derive(Clone, Debug)]
 pub struct HeightReview {
+    pub extent: HeightExtent,
+    /// How steep the steepest of the ground it lays is, and the share of it bodies can't climb.
+    pub steepest: Degrees,
+    pub too_steep: f64,
+    /// How many placed things stand where the ground changes.
+    pub things: usize,
+    pub over_water: bool,
+    pub notes: Vec<HeightNote>,
+}
+
+/// What is known of an import from its settings alone.
+#[derive(Clone, Debug)]
+pub struct HeightExtent {
     pub covers: Size<Meters>,
     /// Whether the area is empty, and so takes the picture's size.
     pub fills: bool,
     /// The lowest and the highest the picture's own pixels come to.
     pub uses: (Meters, Meters),
-    /// How many placed things stand where the ground changes.
-    pub things: usize,
-    pub over_water: bool,
     pub notes: Vec<HeightNote>,
+}
+
+impl HeightExtent {
+    pub fn of(area: &AreaDef, picture: &HeightPicture, settings: &HeightSettings) -> HeightExtent {
+        let laying = Laying::of(area, picture, settings);
+        let covers = laying.covers;
+        let level = |value: u16| laying.level(f64::from(value) / f64::from(u16::MAX));
+        let mut notes = Vec::new();
+        if settings.white.0 <= settings.black.0 {
+            notes.push(HeightNote::WhiteNotAboveBlack);
+        }
+        let heights = picture.heights;
+        match picture.depth {
+            SampleDepth::Eight => notes.push(HeightNote::EightBit { heights }),
+            SampleDepth::Sixteen if heights <= FEW_HEIGHTS => {
+                notes.push(HeightNote::FewHeights { heights })
+            }
+            SampleDepth::Sixteen => {}
+        }
+        if laying.fills
+            && (covers.width != f64::from(laying.size.width)
+                || covers.height != f64::from(laying.size.height))
+        {
+            notes.push(HeightNote::OddSize {
+                covers,
+                becomes: laying.size,
+            });
+        }
+        if laying.ground().is_none() {
+            notes.push(HeightNote::Outside);
+        }
+        HeightExtent {
+            covers,
+            fills: laying.fills,
+            uses: (level(picture.reaches.0), level(picture.reaches.1)),
+            notes,
+        }
+    }
+}
+
+impl HeightReview {
+    /// What laying `picture` on `area`, as `reader` reads it, would do to the game of `content`.
+    pub fn of(
+        area: &AreaDef,
+        (content, reader): (&Content, &FolderReader),
+        picture: &HeightPicture,
+        settings: &HeightSettings,
+    ) -> HeightReview {
+        let extent = HeightExtent::of(area, picture, settings);
+        let mut review = HeightReview {
+            notes: extent.notes.clone(),
+            extent,
+            steepest: Degrees(0.0),
+            too_steep: 0.0,
+            things: 0,
+            over_water: false,
+        };
+        let laying = Laying::of(area, picture, settings);
+        if let Some((ground, block)) = laying.ground() {
+            (review.steepest, review.too_steep) = laying.steepness(ground, area.steepest_walk);
+            if review.too_steep > STEEP_SHARE {
+                review.notes.push(HeightNote::TooSteep {
+                    share: review.too_steep,
+                });
+            }
+            review.things = things_within((content, reader), area, ground);
+            review.over_water = lies_over_liquid(&area.resized(laying.size), block);
+        }
+        review
+    }
 }
 
 pub fn review(
@@ -480,85 +406,28 @@ pub fn review(
     settings: &HeightSettings,
 ) -> Result<HeightReview, String> {
     let area = read_area(editor, bundle)?;
-    let laying = Laying::of(&area, picture, settings);
-    let (darkest, lightest) = picture
-        .values
-        .iter()
-        .fold((u16::MAX, 0), |(low, high), &value| {
-            (low.min(value), high.max(value))
-        });
-    let level = |value: u16| laying.level(f64::from(value) / f64::from(u16::MAX));
-    let mut notes = Vec::new();
-    if settings.white.0 <= settings.black.0 {
-        notes.push(HeightNote::WhiteNotAboveBlack);
-    }
-    match picture.depth {
-        SampleDepth::Eight => notes.push(HeightNote::EightBit {
-            heights: picture.heights,
-        }),
-        SampleDepth::Sixteen if picture.heights <= FEW_HEIGHTS => {
-            notes.push(HeightNote::FewHeights {
-                heights: picture.heights,
-            })
-        }
-        SampleDepth::Sixteen => {}
-    }
-    let covers = laying.covers;
-    if laying.fills
-        && (covers.width != f64::from(laying.size.width)
-            || covers.height != f64::from(laying.size.height))
-    {
-        notes.push(HeightNote::OddSize {
-            covers,
-            becomes: laying.size,
-        });
-    }
-    let (mut things, mut over_water) = (0, false);
-    match laying.ground() {
-        Some((ground, block)) => {
-            let share = laying.steep_share(ground, f64::from(area.steepest_walk.0));
-            if share > STEEP_SHARE {
-                notes.push(HeightNote::TooSteep { share });
-            }
-            things = things_within(editor, &area, ground);
-            over_water = lies_over_liquid(&area.resized(laying.size), block);
-        }
-        None => notes.push(HeightNote::Outside),
-    }
-    Ok(HeightReview {
-        covers,
-        fills: laying.fills,
-        uses: (level(darkest), level(lightest)),
-        things,
-        over_water,
-        notes,
-    })
+    let (Some(content), Some(reader)) = (editor.loaded(), editor.reader()) else {
+        return Err("The folder does not load.".to_owned());
+    };
+    let of = (&content, reader.as_ref());
+    Ok(HeightReview::of(&area, of, picture, settings))
 }
 
-/// Writes the ground of `picture` into the area at `bundle` as one step: its heights, its size
-/// where it was empty, the limits they need, and its liquid where that moves with the ground.
-pub fn import(
-    editor: &mut Editor,
-    bundle: &str,
-    picture: &HeightPicture,
-    settings: &HeightSettings,
-) -> Result<(), String> {
-    let review = review(editor, bundle, picture, settings)?;
-    if let Some(note) = review.notes.iter().find(|note| note.stops(settings)) {
-        return Err(note.says());
-    }
-    let before = read_area(editor, bundle)?;
-    let laying = Laying::of(&before, picture, settings);
-    let (_, block) = laying.ground().ok_or_else(|| HeightNote::Outside.says())?;
-    let mut area = if laying.size == before.size {
-        (*before).clone()
+/// `area` with the ground of `picture` in it: its heights, its size where it was empty, the
+/// limits they need, and its liquid where that moves with the ground. None where the picture
+/// misses the area.
+pub fn laid(area: &AreaDef, picture: &HeightPicture, settings: &HeightSettings) -> Option<AreaDef> {
+    let laying = Laying::of(area, picture, settings);
+    let (_, block) = laying.ground()?;
+    let mut area = if laying.size == area.size {
+        area.clone()
     } else {
-        before.resized(laying.size)
+        area.resized(laying.size)
     };
     area.relief.lowest.0 = area.relief.lowest.0.min(settings.black.0);
     area.relief.highest.0 = area.relief.highest.0.max(settings.white.0);
-    let moved =
-        (settings.move_water && review.over_water).then(|| block.moved_liquid(&area, &laying));
+    let moved = (settings.move_water && lies_over_liquid(&area, block))
+        .then(|| block.moved_liquid(&area, &laying));
     area.heights
         .put_block(0, block.first, block.columns, block.rows, |column, row| {
             Some(GroundHeight::of(laying.height_of(column, row)))
@@ -573,6 +442,31 @@ pub fn import(
                 moved[block.index(column, row)].map(LiquidLevel::of)
             });
     }
+    Some(area)
+}
+
+/// The ground of `area` that `picture` changes.
+pub fn ground_of(
+    area: &AreaDef,
+    picture: &HeightPicture,
+    settings: &HeightSettings,
+) -> Option<Rect<Meters>> {
+    Some(Laying::of(area, picture, settings).ground()?.0)
+}
+
+/// Writes the ground of `picture` into the area at `bundle` as one step.
+pub fn import(
+    editor: &mut Editor,
+    bundle: &str,
+    picture: &HeightPicture,
+    settings: &HeightSettings,
+) -> Result<(), String> {
+    let before = read_area(editor, bundle)?;
+    let extent = HeightExtent::of(&before, picture, settings);
+    if let Some(note) = extent.notes.iter().find(|note| note.stops(settings)) {
+        return Err(note.says());
+    }
+    let area = laid(&before, picture, settings).ok_or_else(|| HeightNote::Outside.says())?;
     let label = format!("Import heights into {}", editor.name_of(bundle));
     write_ground(editor, &label, bundle, &area)
 }
@@ -683,26 +577,34 @@ impl<'a> Laying<'a> {
         Some((ground, block))
     }
 
-    /// The share of `ground` steeper than `steepest` degrees, asked over a metre each way.
-    fn steep_share(&self, ground: Rect<Meters>, steepest: f64) -> f64 {
-        let step_x = ground.size.width / STEEP_POINTS as f64;
-        let step_y = ground.size.height / STEEP_POINTS as f64;
-        let mut steep = 0;
-        for row in 0..STEEP_POINTS {
-            for column in 0..STEEP_POINTS {
-                let at: Pos<Meters> = Pos::new(
-                    ground.min_x() + (column as f64 + 0.5) * step_x,
-                    ground.min_y() + (row as f64 + 0.5) * step_y,
-                );
-                let high = |dx: f64, dy: f64| self.height_at(Pos::new(at.x + dx, at.y + dy)).0;
-                let fall =
-                    (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
-                if fall.atan().to_degrees() > steepest {
-                    steep += 1;
-                }
-            }
-        }
-        f64::from(steep) / (STEEP_POINTS * STEEP_POINTS) as f64
+    /// How steep the steepest of `ground` is, and the share of it steeper than `steepest`, asked
+    /// over a metre each way.
+    fn steepness(&self, ground: Rect<Meters>, steepest: Degrees) -> (Degrees, f64) {
+        let points = |side: f64| {
+            let samples = (side * f64::from(SAMPLES_PER_METER)).ceil();
+            samples.clamp(1.0, STEEP_POINTS) as u32
+        };
+        let (columns, rows) = (points(ground.size.width), points(ground.size.height));
+        let step_x = ground.size.width / f64::from(columns);
+        let step_y = ground.size.height / f64::from(rows);
+        let slope = |column: u32, row: u32| {
+            let x = ground.min_x() + (f64::from(column) + 0.5) * step_x;
+            let y = ground.min_y() + (f64::from(row) + 0.5) * step_y;
+            let high = |dx: f64, dy: f64| self.height_at(Pos::new(x + dx, y + dy)).0;
+            let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
+            Degrees(fall.atan().to_degrees() as f32)
+        };
+        let (most, steep) = (0..rows)
+            .into_par_iter()
+            .map(|row| {
+                (0..columns).fold((0.0f32, 0u32), |(most, steep), column| {
+                    let slope = slope(column, row).0;
+                    (most.max(slope), steep + u32::from(slope > steepest.0))
+                })
+            })
+            .reduce(|| (0.0, 0), |a, b| (a.0.max(b.0), a.1 + b.1));
+        let share = f64::from(steep) / (f64::from(columns) * f64::from(rows));
+        (Degrees(most), share)
     }
 }
 
@@ -761,14 +663,15 @@ fn lies_over_liquid(area: &AreaDef, block: SampleBlock) -> bool {
     })
 }
 
-fn things_within(editor: &Editor, area: &AreaDef, ground: Rect<Meters>) -> usize {
-    let (Some(content), Some(reader)) = (editor.loaded(), editor.reader()) else {
-        return 0;
-    };
+fn things_within(
+    (content, reader): (&Content, &FolderReader),
+    area: &AreaDef,
+    ground: Rect<Meters>,
+) -> usize {
     nodes::modules(&area.scene)
         .iter()
         .filter_map(|module| match &module.module {
-            AreaModule::Group(copy) => placement::copy_covers(&content, &reader, copy),
+            AreaModule::Group(copy) => placement::copy_covers(content, reader, copy),
             module => shapes::bounds(module, None),
         })
         .filter(|bounds| ground.contains(bounds.center()))
@@ -800,7 +703,7 @@ fn is_part_of_ground(file: &Path) -> bool {
 }
 
 /// The picture picked in the system's file dialog, as it reads: none where none was picked.
-fn picked() -> Option<Result<HeightPicture, HeightNote>> {
+pub(super) fn picked() -> Option<Result<HeightPicture, HeightNote>> {
     let dialog = rfd::FileDialog::new()
         .set_title("Import heights")
         .add_filter("PNG pictures", &["png"]);
@@ -814,6 +717,6 @@ fn picked() -> Option<Result<HeightPicture, HeightNote>> {
     })
 }
 
-fn metres(value: f64) -> String {
+pub(super) fn metres(value: f64) -> String {
     format!("{}", (value * 10.0).round() / 10.0)
 }

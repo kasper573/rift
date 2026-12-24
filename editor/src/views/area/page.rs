@@ -7,7 +7,9 @@ use ui::egui::{self, Rect as ERect, Ui};
 use ui::panel::Edge;
 use ui::theme;
 
-use super::{AreaSnapshot, catalogue, inspect, nodes, panel, status, strip, view_key};
+use super::{
+    AreaSnapshot, catalogue, height_import, inspect, nodes, panel, status, strip, view_key,
+};
 use crate::app::Editor;
 use crate::shell;
 
@@ -28,6 +30,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if !editor.lists.shows_scene() {
         panel::unshown(editor, &view_key);
     }
+    height_import::advance(editor, ui.ctx(), &view_key);
+    let importing = height_import::holds(editor, &view_key);
     let column = ui::panel::resizable(
         ui,
         egui::Id::new("area panel"),
@@ -37,7 +41,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         |ui| {
             ui::panel::rest(ui, |ui| {
                 shell::region(ui, EditorRegion::Panel, ui.max_rect());
-                ui::panel::scrolled(ui, |ui| inspect::sidebar(editor, ui, &view_key));
+                if importing {
+                    height_import::panel(editor, ui, &view_key);
+                } else {
+                    ui::panel::scrolled(ui, |ui| inspect::sidebar(editor, ui, &view_key));
+                }
             });
         },
     );
@@ -54,15 +62,17 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
     };
-    let under = bare("area catalogue", catalogue::height(ui), true).show(ui, |ui| {
-        ui::panel::rest(ui, |ui| {
-            shell::region(ui, EditorRegion::Catalogue, ui.max_rect());
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(8, catalogue::MARGIN as i8))
-                .show(ui, |ui| shelves(editor, ui, &view_key));
+    if !importing {
+        let under = bare("area catalogue", catalogue::height(ui), true).show(ui, |ui| {
+            ui::panel::rest(ui, |ui| {
+                shell::region(ui, EditorRegion::Catalogue, ui.max_rect());
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(8, catalogue::MARGIN as i8))
+                    .show(ui, |ui| shelves(editor, ui, &view_key));
+            });
         });
-    });
-    ui::panel::divide(ui, under.response.rect, Edge::Top);
+        ui::panel::divide(ui, under.response.rect, Edge::Top);
+    }
     let readout = bare("area readout", status::HEIGHT, true)
         .show(ui, |ui| ui.max_rect())
         .inner;
@@ -87,7 +97,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 /// The scene list of an area or a saved group, in the shell's list panel.
 pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     editor.views.area.ensure_view(bundle);
-    panel::show(editor, ui, &view_key(bundle));
+    let view_key = view_key(bundle);
+    if height_import::holds(editor, &view_key) {
+        ui.disable();
+    }
+    panel::show(editor, ui, &view_key);
 }
 
 /// Whether the area or the saved group of the view may yet show as it stands: it is being read, or

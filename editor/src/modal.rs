@@ -11,7 +11,6 @@ pub enum ModalDialog {
     SaveForReuse(SaveForReuseDialog),
     PickRow(PickRowDialog),
     Import(crate::import::ImportDialog),
-    ImportHeights(crate::views::area::heights::ImportHeightsDialog),
 }
 
 pub struct PickRowDialog {

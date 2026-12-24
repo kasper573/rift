@@ -11,7 +11,7 @@ use ui::{chip, controls, theme};
 
 use super::kinds::Kind;
 use super::show::{self, ShowTick};
-use super::{AreaSnapshot, Inside, catalogue, hour};
+use super::{AreaSnapshot, Inside, catalogue, height_import, hour};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownControl};
@@ -184,7 +184,9 @@ fn shown_over(
         show::menu(editor, ui, view_key)
     });
     told(ui, "Show", &opened.response, !ticks.is_empty());
-    show::lists(editor, ui, row, view_key, snapshot);
+    if !height_import::holds(editor, view_key) {
+        show::lists(editor, ui, row, view_key, snapshot);
+    }
 }
 
 /// The map button: looks straight down, and pressed again, back to the view before.

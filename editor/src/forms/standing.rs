@@ -365,6 +365,10 @@ fn marked(root: &Value, schema: &Value, mark: SchemaMark) -> bool {
 }
 
 pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) -> Standing {
+    if cx.mixed.contains(path) {
+        let said = "mixed".to_owned();
+        return Standing::Mixed { said };
+    }
     let stands = match (&cx.several, &cx.starts) {
         (Some(several), _) => standing_of_several(cx, several, field, path),
         (None, Some(starts)) => starts.standing(cx, field, value, path),

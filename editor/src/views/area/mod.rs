@@ -17,6 +17,7 @@ pub mod enclose;
 pub mod flags;
 mod ground_shares;
 pub mod handles;
+pub mod height_import;
 pub mod heights;
 pub mod hour;
 pub mod inspect;
@@ -217,6 +218,8 @@ pub struct AreaViewState {
     pub picks_back_to: bool,
     /// The piece the engine worked out that is selected, in place of anything placed.
     pub worked: Option<automatic::Worked>,
+    /// The height picture being laid, which holds the stage until it is imported or cancelled.
+    pub height_import: Option<height_import::HeightImport>,
     /// The pin picked, in place of anything placed.
     pub(crate) pin: Option<pins::PinHit>,
     pub panel: area_fields::PanelState,
@@ -570,7 +573,12 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     let overlays_began = Instant::now();
     overlay_bounds(&painter, &frame);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
-    tools::input(editor, ui, &painter, view_key, &frame);
+    let importing = height_import::holds(editor, view_key);
+    if importing {
+        height_import::input(editor, ui, view_key, &frame);
+    } else {
+        tools::input(editor, ui, &painter, view_key, &frame);
+    }
     let overlays_began = Instant::now();
     if is_area {
         editor.views.area.active = Some(bundle.clone());
@@ -600,15 +608,19 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     overlay_modules(editor, &painter, view_key, &frame);
     automatic::overlay(&painter, editor, view_key, &frame);
     placement::overlay_part(&painter, editor, view_key, &frame);
-    if is_area {
-        pins::draw_pins(editor, &painter, view_key, &frame);
-        area_size::draw_cut(editor, &painter, view_key, &frame);
+    if importing {
+        height_import::overlay(editor, ui, &painter, view_key, &frame);
+    } else {
+        if is_area {
+            pins::draw_pins(editor, &painter, view_key, &frame);
+            area_size::draw_cut(editor, &painter, view_key, &frame);
+        }
+        tools::overlay(editor, &painter, view_key, &frame);
     }
-    tools::overlay(editor, &painter, view_key, &frame);
     frame.labels.draw(&painter);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
     status::tell(editor, view_key, &frame);
-    if frame.keys {
+    if frame.keys && !importing {
         tools::keys(editor, ui, view_key, &frame);
         if !frame.response.hovered() && !editor.views.area.view(view_key).draws() {
             cross(&painter, rect);
@@ -910,7 +922,10 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         (rect.width() * pixels_per_point).round().max(1.0) as u32,
         (rect.height() * pixels_per_point).round().max(1.0) as u32,
     ];
-    let (cast, stood) = cast(editor, view_key, frame);
+    let (mut cast, stood) = cast(editor, view_key, frame);
+    if let Some(person) = height_import::person(editor, view_key, frame) {
+        cast = cast.iter().cloned().chain([person]).collect();
+    }
     let ghost = tools::ghost(editor, view_key, frame);
     if !frame.behind && !ground_edited(editor, &frame.bundle) {
         editor.views.area.view_mut(view_key).written = None;
@@ -1572,6 +1587,19 @@ struct Mapped {
     sky_followers: OnceLock<Vec<usize>>,
 }
 
+impl Mapped {
+    fn of(work: Work, content: Content, doc: &Arc<SceneDoc>) -> Mapped {
+        Mapped {
+            work,
+            content,
+            footings: Derived::of(doc),
+            placed: OnceLock::new(),
+            placing: AtomicBool::new(false),
+            sky_followers: OnceLock::new(),
+        }
+    }
+}
+
 /// The modules that take room on the map, filed by the room they take, and the heights between
 /// which their bodies stand.
 struct Placed {
@@ -1625,8 +1653,19 @@ impl AreaSnapshot {
     /// The snapshot of an open view, made again when the files, the content or the view's flags
     /// change. Its picture is drawn again only when the content or what's hidden changes, and its
     /// scene read again only when its own file changes, so a change to the scene shows without
-    /// waiting for the folder to load again.
+    /// waiting for the folder to load again. While a height picture is being laid it stands on the
+    /// ground of that.
     pub(crate) fn for_view(editor: &mut Editor, view_key: &str) -> Option<Self> {
+        let mut snapshot = Self::as_loaded(editor, view_key)?;
+        let laying = &mut editor.views.area.view_mut(view_key).height_import;
+        if let Some(parts) = laying.as_mut().and_then(|laying| laying.stands(&snapshot)) {
+            snapshot.parts = parts;
+        }
+        Some(snapshot)
+    }
+
+    /// The snapshot of an open view on the ground its area loaded with.
+    fn as_loaded(editor: &mut Editor, view_key: &str) -> Option<Self> {
         let project = editor.project.as_ref()?;
         let content = project.content.clone()?;
         let generation = project.generation;
@@ -1715,6 +1754,21 @@ impl AreaSnapshot {
         let names = editor.shown_names();
         let parts = SnapshotParts::read(editor, &content, bundle, names, doc, None)?;
         Some(Self::from_parts(content, bundle.to_owned(), parts, false))
+    }
+
+    /// What a view of this shows once its scene stands in `picture` instead.
+    fn standing_on(&self, picture: Arc<Picture>) -> SnapshotParts {
+        SnapshotParts {
+            made: brush::next_revision(),
+            copy_bounds: Arc::new(placement::copy_bounds(&picture.placed)),
+            picture,
+            mapped: Arc::new(Mapped::of(
+                self.mapped.work.clone(),
+                self.content.clone(),
+                &self.doc,
+            )),
+            ..self.parts.clone()
+        }
     }
 
     fn from_parts(content: Content, bundle: String, parts: SnapshotParts, behind: bool) -> Self {
@@ -2189,14 +2243,7 @@ impl SnapshotParts {
             .filter(|drawn| Arc::ptr_eq(&drawn.doc, &doc) && Arc::ptr_eq(&drawn.picture, &picture))
         {
             Some(drawn) => drawn.mapped.clone(),
-            None => Arc::new(Mapped {
-                work: editor.work.clone(),
-                content: content.clone(),
-                footings: Derived::of(&doc),
-                placed: OnceLock::new(),
-                placing: AtomicBool::new(false),
-                sky_followers: OnceLock::new(),
-            }),
+            None => Arc::new(Mapped::of(editor.work.clone(), content.clone(), &doc)),
         };
         Some(SnapshotParts {
             made: brush::next_revision(),

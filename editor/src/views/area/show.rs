@@ -150,7 +150,9 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
                 .position(|(_, _, reach)| reach.holds(&walk, at));
             match held {
                 Some(part) => parts[part].0 += 1,
-                None if parts.len() < MOST_PARTS => parts.push((1, at, walk.reach(at, whole))),
+                None if parts.len() < MOST_PARTS => {
+                    parts.push((1, at, walk.reach_around(at, whole)))
+                }
                 None => {}
             }
         }

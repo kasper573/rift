@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use engine::core::content::{AssetKind, ContentFile, FolderReader, SchemaMark, table_of};
+use engine::core::geometry::boxed;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Rect, Rng, Size};
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
@@ -14,10 +16,12 @@ use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, LaidModule, Thing,
+    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, GroupCopy, LaidModule, Life,
+    Thing,
 };
 use engine::systems::build::{
-    Building, BuildingDef, BuildingPartition, BuildingStairs, FloorDef, FloorId, WallDef,
+    Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId, WallDef,
+    WallRun,
 };
 use engine::systems::interact::ThingUse;
 use engine::systems::way::{Way, WayDef};
@@ -42,7 +46,7 @@ use super::over::{Whole, fields_over, typed_over};
 use super::warps::LeadsTo;
 use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
-use crate::forms::{self, Beneath, FormAction, FormCx};
+use crate::forms::{self, Beneath, FormAction, FormCx, PageTerms};
 use crate::keymap::EditorKey;
 use crate::names::{Naming, owner_called};
 use crate::picker;
@@ -51,6 +55,8 @@ use crate::row_form;
 use crate::tabs::file_title;
 use crate::widgets::{self, Badge};
 use crate::{rows, schema};
+
+const MIN_SLIDER: f32 = 60.0;
 
 /// The page's panel: the piece worked out that is selected, what is selected, the card in hand,
 /// or else the area's own.
@@ -195,10 +201,12 @@ fn amount_row(
             let mut across = (view.brush.radius.0 * 2.0) as f32;
             let widest = (LARGEST_RADIUS.0 * 2.0) as f32;
             let narrowest = (SMALLEST_RADIUS.0 * 2.0) as f32;
+            let words = |across: f32| format!("{} m across", forms::metres(f64::from(across)));
+            ui.spacing_mut().slider_width = room_beside(ui, &words(widest));
             if controls::doubling_slider(ui, &mut across, narrowest..=widest).changed() {
                 view.brush.radius = Meters(f64::from(across) / 2.0);
             }
-            ui.label(format!("{} m across", forms::metres(f64::from(across))));
+            ui.label(words(across));
         } else {
             let mut value = amount.at(view.drawing.set.notches);
             let before = value;
@@ -212,9 +220,30 @@ fn amount_row(
                 view.drawing.set.notches = amount.kept(amount.notches_for(value));
             }
         }
-        controls::key_hint_text(ui, &EditorKey::Less.cap(), "less");
-        controls::key_hint_text(ui, &EditorKey::More.cap(), "more");
+        if !kind.strokes() {
+            less_and_more(ui);
+        }
     });
+    if kind.strokes() {
+        form::kv(ui, "", less_and_more);
+    }
+}
+
+/// What the row has left for a slider with `words` after it.
+fn room_beside(ui: &Ui, words: &str) -> f32 {
+    let galley = egui::WidgetText::from(words).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let taken = galley.size().x + ui.spacing().item_spacing.x;
+    (ui.available_width() - taken).clamp(MIN_SLIDER, ui.spacing().slider_width)
+}
+
+fn less_and_more(ui: &mut Ui) {
+    controls::key_hint_text(ui, &EditorKey::Less.cap(), "less");
+    controls::key_hint_text(ui, &EditorKey::More.cap(), "more");
 }
 
 /// *A click lays*: the size a click of the card gives what has an extent.
@@ -1464,9 +1493,26 @@ fn module_fields(
             Drawn::Standing { ground } => super::life::fields(ui, cx, life, path, ground, false),
             Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
         },
-        AreaModule::Place(place) => typed_over(ui, cx, place, under, path, hidden),
+        AreaModule::Place(place) => {
+            let around = cx.terms.clone();
+            if place
+                .outlines
+                .iter()
+                .any(|outline| boxed(outline).is_none())
+            {
+                let mut terms = PageTerms::default();
+                let fog = format!("{path}{}", field!(AreaPlace, fog));
+                terms.barred_within.insert(fog, FOG_NEEDS_BOXES.to_owned());
+                cx.terms = Arc::new(terms);
+            }
+            let changed = typed_over(ui, cx, place, under, path, hidden);
+            cx.terms = around;
+            changed
+        }
     }
 }
+
+const FOG_NEEDS_BOXES: &str = "Fog takes boxes only, and this outline isn't one";
 
 /// The fields of `module` its panel leaves out: what the stage sets or another row of the panel,
 /// and what it can't have as it stands.
@@ -1688,9 +1734,9 @@ const BEHAVIOUR: &[&str] = &[
     field!(Behaviour, heard_as),
 ];
 
-/// The fields several selected things of one kind have, as one form: a value they all have stands
-/// plain, one they differ in is told as mixed, and an edit reaches every one of them. Things of
-/// different kinds share none.
+/// The fields several selected things share, as one form: a value they all have stands plain, one
+/// they differ in is told as mixed, and an edit reaches every one of them. Things of different
+/// kinds share what each kind has alike.
 fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: &str) -> bool {
     let mut alone_in_each = Vec::new();
     for (_, module) in &inspected.modules {
@@ -1712,29 +1758,46 @@ fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: 
     let hidden: Vec<&str> = (NEVER_SHARED.iter().copied())
         .chain(apart.map(|(name, _)| *name))
         .collect();
-    macro_rules! of_kind {
-        ($kind:ident) => {{
-            let mut alike = Vec::new();
-            for (_, module) in &mut inspected.modules {
-                match module {
-                    AreaModule::$kind(one) => alike.push(one),
-                    _ => return false,
-                }
-            }
-            shared_over(ui, cx, alike, &alone, (path, &hidden))
-        }};
-    }
-    match inspected.modules.first().map(|(_, module)| module.kind()) {
-        Some(AreaModuleKind::Thing) => of_kind!(Thing),
-        Some(AreaModuleKind::Life) => of_kind!(Life),
-        Some(AreaModuleKind::Place) => of_kind!(Place),
-        Some(AreaModuleKind::Wall) => of_kind!(Wall),
-        Some(AreaModuleKind::Floor) => of_kind!(Floor),
-        Some(AreaModuleKind::Way) => of_kind!(Way),
-        Some(AreaModuleKind::Building) => of_kind!(Building),
-        Some(AreaModuleKind::Group) => of_kind!(Group),
+    let kinds: BTreeSet<AreaModuleKind> = (inspected.modules.iter())
+        .map(|(_, module)| module.kind())
+        .collect();
+    let hidden = [hidden, unshared(cx, &kinds)].concat();
+    let asked = (path, hidden.as_slice());
+    let modules = inspected.modules.iter_mut().map(|(_, module)| module);
+    let several: Vec<&mut AreaModule> = modules.collect();
+    match kinds.first() {
+        Some(AreaModuleKind::Thing) => shared_over::<Thing>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Life) => shared_over::<Life>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Place) => shared_over::<AreaPlace>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Wall) => shared_over::<WallRun>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Floor) => shared_over::<Floor>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Way) => shared_over::<Way>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Building) => shared_over::<Building>(ui, cx, several, &alone, asked),
+        Some(AreaModuleKind::Group) => shared_over::<GroupCopy>(ui, cx, several, &alone, asked),
         None => false,
     }
+}
+
+/// What tells `kinds` apart in a scene, and the fields one of them has and another hasn't alike.
+fn unshared<'a>(cx: &FormCx<'a>, kinds: &BTreeSet<AreaModuleKind>) -> Vec<&'a str> {
+    let shapes = cx.shapes;
+    let variants = shapes.scene_variants();
+    let fields: Vec<Vec<(&'a String, &'a Value)>> = (variants.iter())
+        .filter(|variant| kinds.iter().any(|kind| variant.tag == <&str>::from(*kind)))
+        .map(|variant| schema::properties(variant.schema))
+        .collect();
+    let tells = |name: &String| variants.iter().any(|variant| variant.field == *name);
+    let in_all = |name: &String, shape: &Value| {
+        (fields.iter()).all(|fields| {
+            let mut fields = fields.iter();
+            fields.any(|(other, of)| *other == name && schema::alike(of, shape))
+        })
+    };
+    let every = fields.iter().flatten();
+    every
+        .filter(|(name, shape)| tells(name) || !in_all(name, shape))
+        .map(|(name, _)| name.as_str())
+        .collect()
 }
 
 /// What a panel never shows of a placed thing: where it lies, its seeds and keys, and what only
@@ -1758,11 +1821,12 @@ const NEVER_SHARED: &[&str] = &[
     "heard_as",
 ];
 
-/// The fields of `several` things of one type as one form, at `path`: whether any changed.
+/// The fields of `several` things as one form at `path`, the first of them a `T`: whether any
+/// changed.
 fn shared_over<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
     ui: &mut Ui,
     cx: &mut FormCx,
-    several: Vec<&mut T>,
+    several: Vec<&mut AreaModule>,
     alone: &[Whole],
     (path, hidden): (&str, &[&str]),
 ) -> bool {
@@ -1791,11 +1855,22 @@ fn shared_over<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
             }
         }
     }
+    // What can't be said of all of them stays as each has it.
+    let shown = |name: &String| !hidden.contains(&name.as_str());
+    alike.retain(|name, _| shown(name));
+    mixed.retain(|name, _| shown(name));
+    // A value of its own is told as mixed. What holds others shows as the first has it.
+    let (groups, plain): (serde_json::Map<_, _>, serde_json::Map<_, _>) =
+        (mixed.into_iter()).partition(|(_, value)| value.is_object() || value.is_array());
     let beneath = [Beneath {
         whose: format!("mixed among the {}", others.len() + 1),
-        fields: mixed,
+        fields: groups,
     }];
-    let Some(said) = fields_over::<T>(ui, cx, &alike, (&beneath, alone), path, hidden) else {
+    let apart = plain.keys().map(|name| format!("{path}/{name}")).collect();
+    let around = std::mem::replace(&mut cx.mixed, apart);
+    let said = fields_over::<T>(ui, cx, &alike, (&beneath, alone), path, hidden);
+    cx.mixed = around;
+    let Some(said) = said else {
         return false;
     };
     let mut changed = false;

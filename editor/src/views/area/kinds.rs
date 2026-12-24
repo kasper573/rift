@@ -15,7 +15,8 @@ use engine::systems::area::prop::{PropDef, PropId, PropStance};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::script::OBJECT_RUNNER;
 use engine::systems::area::{
-    self, AreaDef, AreaId, AreaModule, GroupDef, LifeKind, TerrainDef, TerrainId, WeatherDef,
+    self, AreaDef, AreaId, AreaModule, AreaPlace, GroupDef, LifeKind, TerrainDef, TerrainId,
+    WeatherDef,
 };
 use engine::systems::build::{BuildingDef, BuildingId, FloorDef, FloorId, WallDef, WallId};
 use engine::systems::liquid::{LiquidDef, LiquidId};
@@ -108,19 +109,7 @@ impl Armed {
                             .map(|path| Armed::Harvest(path.to_owned())),
                     })
             }
-            AreaModule::Place(place) => Some(Armed::Ready(if place.scatter.is_some() {
-                ReadyCard::Scatter
-            } else if place.fog.is_some() {
-                ReadyCard::Fog
-            } else if !place.sounds.is_empty() {
-                ReadyCard::Sound
-            } else if !place.behaviour().is_empty() {
-                ReadyCard::Trigger
-            } else if place.safe {
-                ReadyCard::SafeGround
-            } else {
-                ReadyCard::PlaceName
-            })),
+            AreaModule::Place(place) => Some(Armed::Ready(ReadyCard::of(place))),
             AreaModule::Building(building) => file(reader, building.building),
             AreaModule::Floor(floor) => file(reader, floor.floor),
             AreaModule::Wall(run) => file(reader, run.wall),
@@ -147,6 +136,23 @@ pub enum ReadyCard {
 }
 
 impl ReadyCard {
+    /// The card that lays such a place.
+    pub fn of(place: &AreaPlace) -> Self {
+        if place.scatter.is_some() {
+            ReadyCard::Scatter
+        } else if place.fog.is_some() {
+            ReadyCard::Fog
+        } else if !place.sounds.is_empty() {
+            ReadyCard::Sound
+        } else if !place.behaviour().is_empty() {
+            ReadyCard::Trigger
+        } else if place.safe {
+            ReadyCard::SafeGround
+        } else {
+            ReadyCard::PlaceName
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             ReadyCard::Spot => "Spot to click",

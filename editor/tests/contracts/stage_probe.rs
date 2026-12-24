@@ -314,6 +314,40 @@ fn the_strip_over_a_stage_stands_whole_however_narrow_the_stage_is() {
 
 /// The key that goes to the search of the cards marks what it held, so that what is typed next is
 /// searched for alone.
+/// Where the ground about the stage is walked is told in the time that ground takes, however far
+/// the area reaches past it.
+#[test]
+fn a_vast_area_tells_of_the_ground_about_its_stage() {
+    let walled = |row: usize| match row {
+        0 | 1 => ".".repeat(18),
+        2 | 17 => format!("..{}", "#".repeat(16)),
+        _ => format!("..#{}#", ".".repeat(14)),
+    };
+    let walled: Vec<String> = (0..18).map(walled).collect();
+    let walled = Map::of(&walled.iter().map(String::as_str).collect::<Vec<_>>());
+    let size = GroundSize {
+        width: 1_000_000,
+        height: 1_000_000,
+    };
+    let game = support::game().area_of_size(support::AREA, size, &walled, json!([]));
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let view = editor.views.area.ensure_view(&area());
+    view.camera.look_at(Pos::new(10.0, 10.0));
+    view.set_shown(ShowTick::Walk, true);
+    let said = loop {
+        let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let mut texts = drawn.0.into_iter().map(|(text, _)| text);
+        if let Some(said) = texts.find(|text| text.contains("not joined")) {
+            break said;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(said, "2 parts not joined", "the walled ground and the rest");
+}
+
 #[test]
 fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
     let scratch = tempfile::tempdir().expect("a scratch folder");

@@ -17,7 +17,7 @@ use ui::input::NumberField;
 use ui::{controls, form, menu, theme};
 
 use super::area_start::{self, StartAs};
-use super::{area_parts, area_places, area_select, area_size, heights};
+use super::{area_parts, area_places, area_select, area_size, height_import};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
 use crate::landing::PagePlace;
@@ -61,12 +61,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     };
     head(editor, ui, &bundle);
     shown_as(editor, ui, &bundle);
-    fields(editor, ui, &bundle, &area);
+    name(editor, ui, &bundle, &area);
     size(editor, ui, &bundle, &area);
+    weather(editor, ui, &bundle, &area);
+    place_and_light(editor, ui, view_key, &bundle);
     if area_start::untouched(&area) {
         start_as(editor, ui, &bundle);
     }
-    place_and_light(editor, ui, view_key, &bundle);
     ui.add_space(8.0);
     area_select::card(editor, ui, &bundle);
     area_places::sound_card(editor, ui, &bundle);
@@ -179,7 +180,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         thing_menu::act(editor, bundle, action);
     }
     if import {
-        heights::ask(editor, bundle);
+        height_import::ask(editor, bundle, None);
     }
 }
 
@@ -210,21 +211,37 @@ fn shown_as(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
 }
 
-/// The name and the weather.
-fn fields(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &Arc<AreaDef>) {
-    let mut edited = (**area).clone();
-    let changed = area_form(editor, bundle, |cx| {
+fn name(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &Arc<AreaDef>) {
+    row(editor, bundle, area, |cx, edited| {
         let mut changed = FormChange::default();
         form::kv(ui, "Name", |ui| {
-            changed |= forms::of_type(ui, cx, &mut edited.name, "/name");
+            changed = forms::of_type(ui, cx, &mut edited.name, "/name");
         });
+        changed
+    });
+}
+
+fn weather(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &Arc<AreaDef>) {
+    row(editor, bundle, area, |cx, edited| {
+        let mut changed = FormChange::default();
         form::kv(ui, "Weather", |ui| {
             if picker::content(ui, cx, &mut edited.weather, "/weather") {
-                changed |= FormChange::at("/weather");
+                changed = FormChange::at("/weather");
             }
         });
         changed
     });
+}
+
+/// Draws a row of the area's own with `draw`, and writes the area as it leaves it.
+fn row(
+    editor: &mut Editor,
+    bundle: &str,
+    area: &Arc<AreaDef>,
+    draw: impl FnOnce(&mut FormCx, &mut AreaDef) -> FormChange,
+) {
+    let mut edited = (**area).clone();
+    let changed = area_form(editor, bundle, |cx| draw(cx, &mut edited));
     if let Some(label) = changed.and_then(|changed| changed.label(&editor.name_of(bundle))) {
         editor.write_area_fields(&label, bundle, Arc::new(edited));
     }

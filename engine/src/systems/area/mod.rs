@@ -1673,17 +1673,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
-    let (ground, mut flattening) = match pictured {
+    let (ground, flattening) = match pictured {
         Pictured::Area(id) => {
-            let def = content.table::<AreaDef>().get(id)?;
-            let terrains = def.terrains.in_order();
-            let onto = def.flattened_onto(&terrains);
-            let flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut errors);
-            let ground = def.ground(
-                content,
-                flattening.modules.iter().map(|placed| &placed.module),
-            );
-            (ground, flattening)
+            return picture_of(content, content.table::<AreaDef>().get(id)?, kept);
         }
         Pictured::Group(id) => {
             let size = GROUP_STAGE;
@@ -1873,6 +1865,30 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             (ground, flattening)
         }
     };
+    stood_on(content, ground, flattening)
+}
+
+/// The picture of `def` as an area of `content`, though it need not be one that loaded, drawing
+/// the module nodes `kept`.
+pub fn picture_of(content: &Content, def: &AreaDef, kept: Kept) -> Option<Picture> {
+    let keep: &dyn Fn(&[&str]) -> bool = match kept {
+        Kept::All => &|_| true,
+        Kept::Only(keep) => keep,
+    };
+    let terrains = def.terrains.in_order();
+    let onto = def.flattened_onto(&terrains);
+    let flattening = group::flatten_kept(content, &def.scene, onto, keep, &mut Vec::new());
+    let laid = flattening.modules.iter().map(|placed| &placed.module);
+    let ground = def.ground(content, laid);
+    stood_on(content, ground, flattening)
+}
+
+/// The picture of what is flattened, standing on `ground`.
+fn stood_on(
+    content: &Content,
+    ground: Ground,
+    mut flattening: group::Flattening,
+) -> Option<Picture> {
     flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
     stand_from_ground(&ground.heights, &mut flattening.modules);
     let decks = laid::LaidDecks::of(content, &ground, &flattening.modules);

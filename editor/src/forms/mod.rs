@@ -99,6 +99,8 @@ pub struct FormCx<'a> {
     begins: Option<Value>,
     /// The module of a scene the form is of, and where it is in the scene's file.
     pub(crate) placed: Option<(String, Value)>,
+    /// The values several things the form is of hold apart, by pointer.
+    pub(crate) mixed: HashSet<String>,
     report: Option<&'a LoadReport>,
     load_errors: HashMap<String, String>,
 }
@@ -223,6 +225,7 @@ impl<'a> FormCx<'a> {
             empty: None,
             begins: None,
             placed: None,
+            mixed: HashSet::new(),
             report: project.report.as_deref(),
             load_errors: HashMap::new(),
         }
@@ -1131,6 +1134,7 @@ impl Holding {
                 | Standing::Changed { .. }
                 | Standing::Lacking { .. }
                 | Standing::EachItsOwn { .. }
+                | Standing::Mixed { .. }
         );
         part && !has && !told && !SchemaMark::Ready.is_on(field.schema)
     }
@@ -1205,7 +1209,9 @@ fn absent_part(
             None => title,
         },
         about: about(cx.root, field.schema).map(str::to_owned),
-        barred: terms.barred.get(field.name).cloned(),
+        barred: (terms.barred.get(field.name))
+            .or_else(|| cx.terms.barred_within.get(&path))
+            .cloned(),
         fresh,
         others: schema::words_of(cx.root, held)
             .into_iter()

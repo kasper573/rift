@@ -2,17 +2,25 @@ use std::io::Cursor;
 use std::path::Path;
 
 use editor::app::Editor;
+use editor::tabs::EditorPage;
+use editor::views::area::camera::AreaCanvas;
+use editor::views::area::height_import;
 use editor::views::area::heights::{
     HeightNote, HeightPicture, HeightSettings, MetresPerPixel, import, review,
 };
+use editor::views::area::show::ShowTick;
+use editor::views::area::view_key;
+use engine::core::content::ContentFile;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::area::AreaDef;
 use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, LumaA, Rgb};
-use testkit::HEIGHTS;
+use serde_json::json;
+use testkit::{HEIGHTS, Map};
+use ui::egui;
 
-use crate::support::{self, area};
+use crate::support::{self, Drawn, Window, area};
 
 #[test]
 fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
@@ -20,6 +28,8 @@ fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
     a_picture_that_cannot_be_heights_is_refused_by_name();
     what_is_doubted_is_said();
     a_picture_laid_on_a_shaped_area_moves_its_water_when_asked();
+    a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled();
+    an_empty_area_stands_as_wide_as_the_picture_before_it_is();
 }
 
 fn an_empty_area_takes_the_pictures_size() {
@@ -189,7 +199,7 @@ fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
         ..HeightSettings::default()
     };
     let reviewed = review(&editor, &area(), &picture, &settings).expect("an area");
-    assert!(!reviewed.fills && reviewed.over_water);
+    assert!(!reviewed.extent.fills && reviewed.over_water);
     import(&mut editor, &area(), &picture, &settings).expect("the picture imports");
     assert_eq!(
         support::refused(&mut editor),
@@ -204,6 +214,115 @@ fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
     }
     editor.undo();
     assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
+    let size = GroundSize {
+        width: 64,
+        height: 64,
+    };
+    let ground = Heightfield::from_fn(size, HEIGHTS, |_, _| Meters(1.0));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .area(support::AREA, &Map::open(64, 64), json!([]))
+        .ground(support::AREA, &ground);
+    let mut editor = support::open(game, &scratch);
+    let before = files(&mut editor, &scratch);
+    let middle = Pos::new(GROUND_ORIGIN.x + 32.0, GROUND_ORIGIN.y + 32.0);
+    let mut window = Window::new(1400.0);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    window.frame(&mut editor, Vec::new());
+
+    let begin = |editor: &mut Editor, window: &mut Window| {
+        let raised = read(ImageBuffer::from_fn(33, 33, |x, _| {
+            Luma([if x == 0 { 0 } else { u16::MAX / 10 }])
+        }));
+        height_import::begin(editor, &area(), Ok(raised), Some(middle));
+        stands_at(editor, window, middle, 5.0)
+    };
+    let drawn = begin(&mut editor, &mut window);
+    assert_eq!(files(&mut editor, &scratch), before, "nothing is written");
+    for said in [
+        "Import heights",
+        "New ground: a preview",
+        "Drag it on the stage",
+    ] {
+        assert!(
+            drawn.any(|text| text.eq_ignore_ascii_case(said)),
+            "{drawn:?}"
+        );
+    }
+    let shows_walk = |editor: &Editor| {
+        let view = editor.views.area.view(&view_key(&area()));
+        view.show.contains(&ShowTick::Walk)
+    };
+    assert!(shows_walk(&editor), "where bodies walk shows by itself");
+    let asked = editor.views.area.viewports.asked().last().expect("asked");
+    assert_eq!(asked.cast.len(), 1, "a person stands there for scale");
+
+    window.press(&mut editor, egui::Key::Escape, egui::Modifiers::NONE);
+    stands_at(&mut editor, &mut window, middle, 1.0);
+    assert!(!shows_walk(&editor), "the stage shows what it did before");
+    assert_eq!(files(&mut editor, &scratch), before, "nothing was written");
+
+    begin(&mut editor, &mut window);
+    let told = window.told(&mut editor).stage;
+    let stage = told.expect("the stage is told").rect;
+    let asked = editor.views.area.viewports.asked().last().expect("asked");
+    let canvas = AreaCanvas::new(stage, asked.camera, asked.picture.area.clone());
+    let off = Pos::new(middle.x + 12.0, middle.y);
+    let on_stage = |at| canvas.lifted(at, Meters(0.0));
+    for events in support::drag(on_stage(middle), on_stage(off)) {
+        window.frame(&mut editor, events);
+    }
+    stands_at(
+        &mut editor,
+        &mut window,
+        Pos::new(middle.x - 6.0, middle.y),
+        1.0,
+    );
+    window.click(&mut editor, "Import");
+    support::settled(&mut editor);
+    let laid = terrain(&editor).heights;
+    let far = Pos::new(middle.x + 18.0, middle.y);
+    assert_eq!(
+        laid.height_at(far),
+        Meters(5.0),
+        "it lies where it was dragged"
+    );
+    editor.undo();
+    assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+fn an_empty_area_stands_as_wide_as_the_picture_before_it_is() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let before = files(&mut editor, &scratch);
+    let mut window = Window::new(1400.0);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    window.frame(&mut editor, Vec::new());
+    height_import::begin(&mut editor, &area(), Ok(read(ramp(65, 33))), None);
+    let drawn = stands_at(&mut editor, &mut window, Pos::new(31.5, 8.0), 50.0);
+    assert!(
+        !drawn.any(|text| text == "Drag it on the stage"),
+        "it fills the area: {drawn:?}"
+    );
+    let asked = editor.views.area.viewports.asked().last().expect("asked");
+    assert_eq!(asked.picture.area.size, Size::new(32.0, 16.0));
+    assert_eq!(files(&mut editor, &scratch), before, "nothing is written");
+}
+
+/// Draws the window until the ground on its stage is `height` high at `at`.
+fn stands_at(editor: &mut Editor, window: &mut Window, at: Pos<Meters>, height: f64) -> Drawn {
+    loop {
+        let drawn = window.frame(editor, Vec::new());
+        let asked = editor.views.area.viewports.asked().last();
+        let found = asked.map(|asked| asked.picture.area.heights.height_at(at).0);
+        if found.is_some_and(|found| (found - height).abs() < 0.05) {
+            return drawn;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// Every file of the game as it lies on disk.

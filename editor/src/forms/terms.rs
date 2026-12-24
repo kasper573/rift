@@ -54,6 +54,8 @@ pub(crate) struct PageTerms {
     pub said: HashMap<&'static str, String>,
     /// Why a field can't be added now.
     pub barred: HashMap<&'static str, String>,
+    /// Why a field of what stands within the thing can't be added now, by its pointer.
+    pub barred_within: HashMap<String, String>,
     /// What holds while a field isn't added.
     pub holds: HashMap<&'static str, String>,
     /// What a field takes from another thing while the thing states none, and whose it is.

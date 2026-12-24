@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use super::camera::AreaCanvas;
 use super::draw::box_outline;
+use super::kinds::ReadyCard;
 use super::{nodes, warps};
 use engine::core::geometry::boxed;
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -9,7 +10,9 @@ use engine::core::units::{Degrees, Meters};
 use engine::systems::area::prop::Footprint;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::soundscape::SoundOver;
-use engine::systems::area::{AreaModule, LaidModule, Life, LifeKind, LifeShare, sixteenth};
+use engine::systems::area::{
+    AreaModule, AreaPlace, LaidModule, Life, LifeKind, LifeShare, sixteenth,
+};
 use engine::systems::build::{Floor, WallRun};
 use engine::systems::movement::field;
 use engine::systems::npc::NpcId;
@@ -169,13 +172,20 @@ pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths, names: &impl
         },
         AreaModule::Life(life) => life_names(life, paths, names),
         AreaModule::Place(_) if warps::is_door(module, paths) => "Door".to_owned(),
-        AreaModule::Place(place) if place.scatter.is_some() => "Scatter".to_owned(),
-        AreaModule::Place(_) => "Place".to_owned(),
+        AreaModule::Place(place) => what_a_place_is(place).to_owned(),
         AreaModule::Group(copy) => named(paths.path_of(copy.based_on)),
         AreaModule::Wall(run) => named(paths.path_of(run.wall)),
         AreaModule::Floor(floor) => named(paths.path_of(floor.floor)),
         AreaModule::Way(way) => named(paths.path_of(way.way)),
         AreaModule::Building(building) => named(paths.path_of(building.building)),
+    }
+}
+
+/// What a place without a name goes by: what it was laid to be.
+fn what_a_place_is(place: &AreaPlace) -> &'static str {
+    match ReadyCard::of(place) {
+        ReadyCard::PlaceName => "Place",
+        card => card.title(),
     }
 }
 

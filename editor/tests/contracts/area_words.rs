@@ -3,6 +3,7 @@ use editor::project::RowSelection;
 use editor::views::area::scene_tree;
 use engine::core::content::ContentFile;
 use engine::core::math::Rgb;
+use engine::core::units::Degrees;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
 use testkit::{Map, path};
@@ -62,6 +63,7 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
                 "Everywhere in the area",
                 "Comes back after",
                 "Facing",
+                "Creature",
             ],
             &["Respawn", "More", "Count", "At", "Outline"],
         ),
@@ -87,6 +89,85 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             );
         }
     }
+}
+
+/// Things of different kinds selected together show what all of them have, and an edit reaches each.
+#[test]
+fn what_different_kinds_share_is_edited_as_one() {
+    let scene = json!([
+        { "type": "thing", "at": { "x": 2.0, "y": 2.0 }, "turn": 90.0, "scale": 2.0, "use": {} },
+        { "type": "group", "based_on": path("group", "stall"), "at": { "x": 5.0, "y": 5.0 } },
+    ]);
+    let post = json!([{ "type": "thing", "at": { "x": 0.0, "y": 0.0 }, "use": {} }]);
+    let game = support::game()
+        .group("stall", post)
+        .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    let both = vec!["/0".to_owned(), "/1".to_owned()];
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), both);
+    let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::area_frames(&mut frames, editor, &area(), events)
+    };
+    frame(&mut editor, Vec::new());
+    let drawn = frame(&mut editor, Vec::new());
+    assert!(
+        drawn.rect("mixed").is_some(),
+        "they face two ways: {drawn:?}"
+    );
+    assert!(drawn.rect("Size").is_none(), "a group has none: {drawn:?}");
+    for events in support::click(drawn.following("Facing", "mixed")) {
+        frame(&mut editor, events);
+    }
+    frame(
+        &mut editor,
+        support::key(egui::Key::A, egui::Modifiers::COMMAND),
+    );
+    let let_go = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+    frame(&mut editor, vec![let_go]);
+    frame(&mut editor, vec![egui::Event::Text("45".to_owned())]);
+    frame(
+        &mut editor,
+        support::key(egui::Key::Enter, egui::Modifiers::NONE),
+    );
+    assert_eq!(support::refused(&mut editor), None);
+    let scene = support::scene(&editor, &area());
+    let (Some(AreaModule::Thing(thing)), Some(AreaModule::Group(copy))) =
+        (scene[0].as_module(), scene[1].as_module())
+    else {
+        panic!("the scene holds a thing and a copy");
+    };
+    let turned = (thing.turn, copy.turn);
+    assert_eq!(
+        turned,
+        (Degrees(45.0), Degrees(45.0)),
+        "{}",
+        support::told(&editor)
+    );
+    assert_eq!(thing.scale, 2.0, "what they don't share stays");
+}
+
+#[test]
+fn a_place_that_is_no_box_says_why_it_takes_no_fog() {
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let slope = json!([corner(1.0, 1.0), corner(6.0, 1.0), corner(1.0, 6.0)]);
+    let scene = json!([{ "type": "place", "safe": true, "outlines": [slope] }]);
+    let game = support::game().area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut frame =
+        |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
+    frame(Vec::new());
+    let opener = frame(Vec::new()).nth("Add", 0);
+    for events in support::click(opener) {
+        frame(events);
+    }
+    let offered = frame(Vec::new());
+    let barred = offered.any(|text| text.starts_with("Fog\nFog takes boxes only"));
+    assert!(barred, "{offered:?}");
 }
 
 /// What is added to a thing whose kind has none of it is whole at once: the game takes it as it

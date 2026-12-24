@@ -24,7 +24,7 @@ use crate::widgets;
 
 use crate::tabs::shown_path;
 use crate::templates;
-use crate::views::area::{heights, reuse};
+use crate::views::area::reuse;
 use ui::input::InputField;
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
@@ -142,9 +142,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
     match dialog {
         ModalDialog::NewGame(dialog) => new_game(editor, ctx, dialog),
         ModalDialog::Import(dialog) => crate::import::dialog(editor, ctx, dialog),
-        ModalDialog::ImportHeights(dialog) => {
-            heights::dialog(editor, ctx, dialog).map(ModalDialog::ImportHeights)
-        }
         ModalDialog::SaveForReuse(dialog) => {
             reuse::save_for_reuse_dialog(editor, ctx, dialog).map(ModalDialog::SaveForReuse)
         }

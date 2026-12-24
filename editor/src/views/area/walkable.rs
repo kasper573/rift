@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::{Area, WalkReach};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
@@ -251,11 +251,16 @@ fn steep_squares(area: &Area, rect: Rect<Meters>) -> Vec<(Rect<Meters>, Degrees)
     let square = STEEP_SQUARE.0;
     let across = (rect.size.width / square).round() as u32;
     let down = (rect.size.height / square).round() as u32;
+    let bounds = area.size.bounds();
     let mut steep = Vec::new();
     for row in 0..down {
         for column in 0..across {
             let corner =
                 rect.origin + Offset::new(f64::from(column) * square, f64::from(row) * square);
+            let within = Rect::new(corner, Size::new(square, square)).intersection(&bounds);
+            let Some(within) = within else {
+                continue;
+            };
             let [low_left, low_right, high_left, high_right] = [
                 corner,
                 corner + Offset::new(square, 0.0),
@@ -273,10 +278,7 @@ fn steep_squares(area: &Area, rect: Rect<Meters>) -> Vec<(Rect<Meters>, Degrees)
             .fold(0.0, f64::max);
             let slope = rise.atan().to_degrees() as f32;
             if slope > area.max_slope.0 {
-                steep.push((
-                    Rect::new(corner, Size::new(square, square)),
-                    Degrees(slope - area.max_slope.0),
-                ));
+                steep.push((within, Degrees(slope - area.max_slope.0)));
             }
         }
     }

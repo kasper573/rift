@@ -112,6 +112,7 @@ pub struct Life {
 /// One kind of creature or harvest of a life or a round, as likely as its share among the others.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Creature")]
 pub struct LifeShare {
     /// The creature that lives here, or what is harvested here.
     pub what: LifeKind,

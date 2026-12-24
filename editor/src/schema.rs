@@ -914,6 +914,18 @@ pub fn properties(schema: &Value) -> Vec<(&String, &Value)> {
         .unwrap_or_default()
 }
 
+/// Whether two fields hold the same, however each is described.
+pub(crate) fn alike(one: &Value, other: &Value) -> bool {
+    let undescribed = |field: &Value| {
+        let mut field = field.clone();
+        if let Some(said) = field.as_object_mut() {
+            said.remove("description");
+        }
+        field
+    };
+    undescribed(one) == undescribed(other)
+}
+
 pub fn required(schema: &Value) -> Vec<&str> {
     schema
         .get("required")

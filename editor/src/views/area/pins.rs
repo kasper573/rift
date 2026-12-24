@@ -21,6 +21,7 @@ use ui::theme;
 
 use super::{AreaFrame, AreaSnapshot, nodes, warps};
 use crate::app::{Editor, PlacePick};
+use crate::forms::metres;
 use crate::names::{Naming, owner_called};
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, scene_kept_in};
@@ -367,13 +368,16 @@ pub(crate) fn move_pin(
         editor.warn("They would walk straight back out");
         return;
     }
+    let label = format!(
+        "Move where doors lead in {} to {}, {}",
+        editor.name_of(&frame.bundle),
+        metres(at.x),
+        metres(at.y)
+    );
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let mut edit = ContentEdit::new(format!(
-        "Move arrival in {} to {}, {}",
-        frame.bundle, at.x, at.y
-    ));
+    let mut edit = ContentEdit::new(label);
     if let Err(error) = edit.update_at(project, file, pointer, |place: &mut Place| place.at = at) {
         editor.warn(error);
         return;
@@ -397,6 +401,12 @@ pub(crate) fn move_slot(editor: &mut Editor, frame: &AreaFrame, slot: usize, at:
 }
 
 pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
+    let label = format!(
+        "Set the game's start to {} {}, {}",
+        editor.name_of(area_key),
+        metres(at.x),
+        metres(at.y)
+    );
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -408,10 +418,7 @@ pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     };
     let mut settings = (*settings).clone();
     settings.start = Place::ground(area, at);
-    let mut edit = ContentEdit::new(format!(
-        "Set the initial spawn to {area_key} {}, {}",
-        at.x, at.y
-    ));
+    let mut edit = ContentEdit::new(label);
     if let Err(error) = edit.write_settings(project, &settings) {
         editor.warn(error);
         return;
