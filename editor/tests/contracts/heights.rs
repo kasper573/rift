@@ -30,6 +30,7 @@ fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
     a_picture_laid_on_a_shaped_area_moves_its_water_when_asked();
     the_ground_a_way_shapes_counts_among_the_slopes_of_new_ground();
     a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled();
+    an_import_begun_before_the_area_shows_lies_in_its_middle_and_leaves_it_as_it_opens();
     an_empty_area_stands_as_wide_as_the_picture_before_it_is();
     the_person_for_scale_stands_where_a_house_does_not_hide_it();
 }
@@ -349,6 +350,39 @@ fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {
     assert_eq!(files(&mut editor, &scratch), before, "one undo");
 }
 
+fn an_import_begun_before_the_area_shows_lies_in_its_middle_and_leaves_it_as_it_opens() {
+    let size = GroundSize {
+        width: 64,
+        height: 64,
+    };
+    let ground = Heightfield::from_fn(size, HEIGHTS, |_, _| Meters(1.0));
+    let game = || {
+        support::game()
+            .area(support::AREA, &Map::open(64, 64), json!([]))
+            .ground(support::AREA, &ground)
+    };
+    let looks_at = |editor: &Editor| {
+        let asked = editor.views.area.viewports.asked().last().expect("asked");
+        asked.camera
+    };
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut opened = support::open(game(), &scratch);
+    opened.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    let middle = Pos::new(GROUND_ORIGIN.x + 32.0, GROUND_ORIGIN.y + 32.0);
+    stands_at(&mut opened, &mut Window::new(1400.0), middle, 1.0);
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game(), &scratch);
+    let mut window = Window::new(1400.0);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    let raised = ImageBuffer::from_fn(33, 33, |_, y| Luma([if y == 0 { 0 } else { u16::MAX }]));
+    height_import::begin(&mut editor, &area(), Ok(read(raised)), None);
+    stands_at(&mut editor, &mut window, middle, 50.0);
+    window.press(&mut editor, egui::Key::Escape, egui::Modifiers::NONE);
+    stands_at(&mut editor, &mut window, middle, 1.0);
+    assert_eq!(looks_at(&editor), looks_at(&opened));
+}
+
 fn the_person_for_scale_stands_where_a_house_does_not_hide_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let middle = Pos::new(GROUND_ORIGIN.x + 32.0, GROUND_ORIGIN.y + 32.0);
@@ -408,14 +442,15 @@ fn an_empty_area_stands_as_wide_as_the_picture_before_it_is() {
     assert_eq!(files(&mut editor, &scratch), before, "nothing is written");
 }
 
-/// Draws the window until the ground on its stage is `height` high at `at`.
+/// Draws the window until the ground on its stage is `height` high at `at`, and once more, since
+/// what stands over the stage shows a frame after the ground it tells of.
 fn stands_at(editor: &mut Editor, window: &mut Window, at: Pos<Meters>, height: f64) -> Drawn {
     loop {
-        let drawn = window.frame(editor, Vec::new());
+        window.frame(editor, Vec::new());
         let asked = editor.views.area.viewports.asked().last();
         let found = asked.map(|asked| asked.picture.area.heights.height_at(at).0);
         if found.is_some_and(|found| (found - height).abs() < 0.05) {
-            return drawn;
+            return window.frame(editor, Vec::new());
         }
         std::thread::yield_now();
     }

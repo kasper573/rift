@@ -48,6 +48,10 @@ pub struct HeightImport {
     picture: Result<Arc<HeightPicture>, HeightNote>,
     thumbnail: Option<TextureHandle>,
     settings: HeightSettings,
+    /// Where it was asked to lie about, or else about what the stage looks at.
+    about: Option<Pos<Meters>>,
+    /// Whether a picture lies somewhere yet, which the next one then lies at too.
+    lies: bool,
     /// The ground as last worked out, which stands until the next one is.
     preview: Option<Preview>,
     working: Option<Task<Preview>>,
@@ -97,7 +101,8 @@ struct Grabbed {
 
 /// What the view was like before, for a cancel to leave it so.
 struct Before {
-    camera: OrbitCamera,
+    /// None until the stage first looks at the area: an import may begin while it is still read.
+    camera: Option<OrbitCamera>,
     walk: bool,
 }
 
@@ -121,7 +126,7 @@ pub fn begin(
     view.leave();
     view.yield_to_placed();
     let before = Before {
-        camera: view.camera,
+        camera: None,
         walk: view.show.contains(&ShowTick::Walk),
     };
     view.set_shown(ShowTick::Walk, true);
@@ -129,6 +134,8 @@ pub fn begin(
         picture: Err(HeightNote::Outside),
         thumbnail: None,
         settings: HeightSettings::default(),
+        about: at,
+        lies: false,
         preview: None,
         working: None,
         grabbed: None,
@@ -137,7 +144,7 @@ pub fn begin(
         refused: None,
         written: None,
     };
-    import.take(picture, at.unwrap_or(view.camera.target));
+    import.take(picture);
     view.height_import = Some(import);
 }
 
@@ -183,9 +190,18 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
     let read = area_fields::read(editor, &bundle);
     let work = editor.work.clone();
     let view = editor.views.area.view_mut(view_key);
+    let (fitted, camera) = (view.fitted, view.camera);
     let Some(import) = &mut view.height_import else {
         return;
     };
+    if import.before.camera.is_none() {
+        if !fitted {
+            ctx.request_repaint();
+            return;
+        }
+        import.before.camera = Some(camera);
+    }
+    import.lie_about(camera.target);
     if let Some(preview) = import.working.as_mut().and_then(check_ready) {
         import.working = None;
         let size = |preview: &Preview| preview.picture.as_ref().map(|laid| laid.area.size);
@@ -244,18 +260,23 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
 }
 
 impl HeightImport {
-    /// Lays `picture`, about `at` where no other lay before it.
-    fn take(&mut self, picture: Result<HeightPicture, HeightNote>, at: Pos<Meters>) {
-        let first = self.picture.is_err();
+    fn take(&mut self, picture: Result<HeightPicture, HeightNote>) {
         self.picture = picture.map(Arc::new);
         self.thumbnail = None;
         self.refused = None;
-        if let (Ok(picture), true) = (&self.picture, first) {
-            let (width, height) = picture.size();
-            let half = |pixels: u32| f64::from(pixels - 1) * self.settings.metres_per_pixel.0 / 2.0;
-            let corner = Pos::new(at.x - half(width), at.y - half(height));
-            self.settings.at = crate::views::snap(corner, false);
-        }
+    }
+
+    /// Lays the first picture about where it was asked to lie, or else about `looked_at`.
+    fn lie_about(&mut self, looked_at: Pos<Meters>) {
+        let (Ok(picture), false) = (&self.picture, self.lies) else {
+            return;
+        };
+        let at = self.about.unwrap_or(looked_at);
+        let (width, height) = picture.size();
+        let half = |pixels: u32| f64::from(pixels - 1) * self.settings.metres_per_pixel.0 / 2.0;
+        let corner = Pos::new(at.x - half(width), at.y - half(height));
+        self.settings.at = crate::views::snap(corner, false);
+        self.lies = true;
     }
 
     /// What the view of `base` shows while the ground is laid on it: none until it is worked out.
@@ -271,7 +292,9 @@ impl HeightImport {
 fn cancel(editor: &mut Editor, view_key: &str) {
     let view = editor.views.area.view_mut(view_key);
     if let Some(import) = view.height_import.take() {
-        view.camera = import.before.camera;
+        if let Some(camera) = import.before.camera {
+            view.camera = camera;
+        }
         view.set_shown(ShowTick::Walk, import.before.walk);
     }
 }
@@ -325,9 +348,8 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     });
     if choose && let Some(picture) = heights::picked() {
         let view = editor.views.area.view_mut(view_key);
-        let at = view.camera.target;
         if let Some(import) = &mut view.height_import {
-            import.take(picture, at);
+            import.take(picture);
         }
     }
 }
