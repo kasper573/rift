@@ -6,6 +6,7 @@ use engine::core::content::{ContentFile, locate, name_of};
 use engine::core::script::{Ask, ChoiceReveal, RoutineDef, Takes};
 use engine::systems::GameSettings;
 use engine::systems::actor::{BodySize, LookRow};
+use engine::systems::build::FloorDef;
 use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::dialogue::steps::SayStep;
@@ -44,12 +45,28 @@ pub(crate) fn terms_of(
     match table {
         NpcDef::TABLE => creature_terms(project, key, value, laid),
         QuestDef::TABLE => quest_terms(),
+        FloorDef::TABLE => floor_terms(project, key),
         TerminalCommandDef::TABLE => PageTerms {
             first: field_names!(TerminalCommandDef, roles, inputs, requires, cooldown),
             ..PageTerms::default()
         },
         _ => PageTerms::default(),
     }
+}
+
+/// What lies under a slab is none of a floor that is the ground itself.
+fn floor_terms(project: &Project, key: &str) -> PageTerms {
+    let mut terms = PageTerms::default();
+    if project
+        .read::<FloorDef>(key)
+        .is_ok_and(|floor| !floor.is_slab())
+    {
+        for of_a_slab in field_names!(FloorDef, ground, posts) {
+            let why = "only for a floor made of a material".to_owned();
+            terms.barred.insert(*of_a_slab, why);
+        }
+    }
+    terms
 }
 
 /// How the command of the page is typed in chat: its name, then what it asks for, what may be

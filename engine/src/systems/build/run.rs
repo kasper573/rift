@@ -108,7 +108,11 @@ impl WallRun {
                     }
                 }
                 WallLook::Pieces(pieces) => {
+                    let stood = work.props.len();
                     stand_pieces(on, work, &pieces, &stretch, &|_| level);
+                    for piece in &mut work.props[stood..] {
+                        piece.worked_out = true;
+                    }
                 }
             }
             if def.stops.stops_feet() {

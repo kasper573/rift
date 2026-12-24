@@ -47,6 +47,7 @@ pub mod show;
 mod shown_hours;
 pub mod status;
 pub mod strip;
+mod taken_out;
 pub mod tools;
 pub mod viewport;
 pub mod walkable;
@@ -161,6 +162,8 @@ pub enum AreaAction {
     ReturnDoor(String),
     /// Turns the scatter at this row into the things it strews.
     MakeSeparate(String),
+    /// Takes the top storey off the building at this row, with what stands on it.
+    RemoveTopStorey(String),
 }
 
 /// The building a stage is inside of, by where it is written in the scene, and the storey of
@@ -2413,19 +2416,21 @@ fn flagged_rows(editor: &Editor, bundle: &str) -> SceneRows {
         .unwrap_or_default()
 }
 
+/// How high the model of `prop` stands, in metres: none of a prop without one.
+fn model_height(content: &Content, prop: PropId) -> Option<f64> {
+    let infos = content.built::<GltfInfos>();
+    let bounds = infos
+        .0
+        .get(&prop.get(content).model.as_ref()?.path())?
+        .bounds;
+    Some(f64::from(bounds.max.y - bounds.min.y))
+}
+
 /// How tall a module stands over the ground, for picking it by its body: one who stands somewhere by
 /// the hitbox of its npc, a thing that is used by its prop; nothing for the flat ones, nor for props, which the
 /// picture itself picks.
 fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule) -> f64 {
-    let model_height = |prop: &str| {
-        let prop = content.by_path::<PropDef>(prop)?;
-        let bounds = content
-            .built::<GltfInfos>()
-            .0
-            .get(&prop.get(content).model.as_ref()?.path())?
-            .bounds;
-        Some(f64::from(bounds.max.y - bounds.min.y))
-    };
+    let height_of = |prop: &str| model_height(content, content.by_path::<PropDef>(prop)?);
     match module {
         AreaModule::Thing(Thing {
             used: Some(_),
@@ -2433,7 +2438,7 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             ..
         }) => prop
             .and_then(|prop| reader.path_of(prop))
-            .and_then(model_height)
+            .and_then(height_of)
             .unwrap_or(0.0),
         AreaModule::Life(life) => shapes::standing(life)
             .and_then(|(npc, _)| reader.path_of(npc))
@@ -2671,7 +2676,9 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::Copy => select::copy_selection(editor, frame),
         AreaAction::Duplicate => select::duplicate_selection(editor, frame),
         AreaAction::Delete => {
-            if !handles::remove_piece(editor, frame) {
+            if !taken_out::picked(editor, &view_key(&frame.bundle), frame)
+                && !handles::remove_piece(editor, frame)
+            {
                 select::delete_selection(editor, frame);
             }
         }
@@ -2688,6 +2695,9 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),
         AreaAction::MakeSeparate(node) => {
             automatic::make_separate(editor, frame, &node);
+        }
+        AreaAction::RemoveTopStorey(node) => {
+            tools::change_amount(editor, frame, &[node], false);
         }
     }
 }

@@ -50,6 +50,8 @@ pub struct Gesture {
     pub points: Vec<Pos<Meters>>,
     /// The storey what is laid stands on: that of what is under the pointer.
     pub storey: Storey,
+    /// The storey worked on as the button went down, where steps have their first end.
+    pub from_storey: Storey,
     /// Shift: add to what stands.
     pub adds: bool,
     /// Ctrl: take away what the card in hand lays.
@@ -78,6 +80,7 @@ impl Gesture {
             shape,
             points,
             storey: Storey::GROUND,
+            from_storey: Storey::GROUND,
             adds: false,
             take_away: false,
             unsnapped: false,
@@ -100,6 +103,7 @@ impl Gesture {
     /// The same on `storey`.
     pub fn on(mut self, storey: Storey) -> Gesture {
         self.storey = storey;
+        self.from_storey = storey;
         self
     }
 
@@ -341,6 +345,8 @@ pub fn loaded<'a, Row: ContentFile>(
 #[derive(Clone, Default)]
 pub struct Drawing {
     armed: Option<Armed>,
+    /// Where the button went down, and the storey worked on then.
+    down: Option<(Pos<Meters>, Storey)>,
     press: Option<Pos<Meters>>,
     stroke: Vec<Pos<Meters>>,
     pub set: CardSet,
@@ -388,6 +394,7 @@ impl Drawing {
     pub fn drop_gesture(&mut self) -> bool {
         let held = self.press.is_some();
         self.press = None;
+        self.down = None;
         self.stroke.clear();
         held
     }
@@ -491,10 +498,23 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     let primary = egui::PointerButton::Primary;
     let steps = is_steps(frame, &kind);
     let confirmed = frame.keys && ui.input(|input| EditorKey::Confirm.pressed(input));
-    let drawing = &mut editor.views.area.view_mut(view_key).drawing;
+    let view = editor.views.area.view_mut(view_key);
+    let storey = view.storey();
+    let drawing = &mut view.drawing;
     let mut laid = None;
+    // The storey may change between the button going down and the pointer moving far enough for a
+    // drag, and the ground under where it went down with it.
+    if response.contains_pointer() && ui.input(|input| input.pointer.primary_pressed()) {
+        drawing.down = frame.press_ground(ui).map(|ground| (ground, storey));
+    }
+    let down = drawing.down;
+    if !ui.input(|input| input.pointer.primary_down()) {
+        drawing.down = None;
+    }
     if response.drag_started_by(primary)
-        && let Some(ground) = frame.press_ground(ui)
+        && let Some(ground) = down
+            .map(|(ground, _)| ground)
+            .or_else(|| frame.press_ground(ui))
     {
         drawing.press = Some(at(ground));
         drawing.stroke = vec![at(ground)];
@@ -529,28 +549,30 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     let Some(gesture) = laid else {
         return;
     };
-    let gesture = made_on(editor, view_key, frame, gesture, held);
+    let down = down.map(|(_, storey)| storey);
+    let gesture = made_on(editor, view_key, frame, gesture, (down, held));
     lay(editor, view_key, frame, &armed, &kind, &gesture);
     ui.ctx().request_repaint();
 }
 
 /// `gesture` as it is made on the frame's stage with `held` down: on the storey of what is under
-/// its first point, the screen running the way the camera looks at the ground.
+/// its first point, begun on the storey the button went down on where it is `down`, the screen
+/// running the way the camera looks at the ground.
 fn made_on(
     editor: &Editor,
     view_key: &str,
     frame: &AreaFrame,
     gesture: Gesture,
-    held: Held,
+    (down, held): (Option<Storey>, Held),
 ) -> Gesture {
     let view = editor.views.area.view(view_key);
-    let storey = match (&view.inside, gesture.points.first()) {
-        (Some(inside), _) => inside.storey,
-        (None, Some(at)) => storey_under(frame, *at).max(view.drawing.storey),
-        (None, None) => view.drawing.storey,
+    let on = |worked_on: Storey| match (&view.inside, gesture.points.first()) {
+        (None, Some(at)) => storey_under(frame, *at).max(worked_on),
+        _ => worked_on,
     };
     Gesture {
-        storey,
+        storey: on(view.storey()),
+        from_storey: on(down.unwrap_or(view.storey())),
         adds: held.adds,
         take_away: held.take_away,
         unsnapped: held.unsnapped,
@@ -641,6 +663,10 @@ pub fn lay(
             let folder = goes_into(frame, &card, inside.as_deref());
             let applied = apply(editor, &frame.bundle, lays.changes, &label, &folder);
             if applied {
+                // What was picked inside is named by its place in a list the edit may have changed.
+                if let Some(view) = editor.views.area.views.get_mut(view_key) {
+                    view.pick_inside(None, None);
+                }
                 super::catalogue::used(editor, armed.clone());
             }
             applied
@@ -814,7 +840,8 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
         (Some(from), _) => Gesture::drag(kind.drag_shape(steps), from, pointer),
         (None, _) => Gesture::click(kind.click(), pointer),
     };
-    let gesture = made_on(editor, view_key, frame, gesture, held);
+    let down = drawing.down.map(|(_, storey)| storey);
+    let gesture = made_on(editor, view_key, frame, gesture, (down, held));
     Some((kind, Some(gesture)))
 }
 

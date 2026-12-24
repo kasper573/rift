@@ -1143,7 +1143,8 @@ fn module_inspector(
         let ground = area.as_ref().map(|area| area.size.bounds());
         let before = module.clone();
         if let AreaModule::Building(building) = &mut *module {
-            changed |= storeys_row(ui, cx, building, &path);
+            let actions = &mut out.actions;
+            changed |= storeys_row(ui, cx, building, (node, path.as_str()), actions);
         }
         if let AreaModule::Way(way) = &mut *module
             && is_steps(cx, way)
@@ -1415,7 +1416,13 @@ struct OpeningShown {
 }
 
 /// How many storeys a building has, with one more or one less at its top.
-fn storeys_row(ui: &mut Ui, cx: &mut FormCx, building: &mut Building, path: &str) -> bool {
+fn storeys_row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    building: &mut Building,
+    (node, path): (&str, &str),
+    actions: &mut Vec<super::AreaAction>,
+) -> bool {
     let count = building.storeys.len();
     let mut changed = None;
     form::kv(ui, "Storeys", |ui| {
@@ -1425,7 +1432,7 @@ fn storeys_row(ui: &mut Ui, cx: &mut FormCx, building: &mut Building, path: &str
         let more = controls::tool(ui, Mark::Plus, "Add a storey", true)
             .on_hover_text("with the outline of the one below");
         if less.clicked() {
-            changed = Some(building.remove_storey(count - 1));
+            actions.push(super::AreaAction::RemoveTopStorey(node.to_owned()));
         } else if more.clicked() {
             changed = Some(building.add_storey());
         }

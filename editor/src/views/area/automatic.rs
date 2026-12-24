@@ -5,11 +5,11 @@
 use engine::core::math::Rect;
 use engine::core::units::MeterSize;
 use engine::core::units::Meters;
-use engine::systems::area::AreaModule;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut};
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::thing::Thing;
+use engine::systems::area::{AreaModule, AreaModuleKind};
 use ui::egui::{self, Color32, Pos2, Stroke, Ui};
 use ui::{controls, theme};
 
@@ -56,11 +56,17 @@ pub(super) fn overlay(painter: &egui::Painter, editor: &Editor, view_key: &str, 
             Stroke::new(2.5, AUTOMATIC_INK),
         );
     }
-    if view.draws() || frame.hit_pointer().is_some() {
+    if view.draws() {
         return;
     }
     if let Some(at) = frame.pointer
-        && let Some(found) = under(frame, at)
+        && let Some(found) = match frame.hit_pointer() {
+            Some(node) => post_under(frame, &node, at),
+            None => match beside(frame, at) {
+                Some(Beside::Piece(found)) => Some(found),
+                _ => None,
+            },
+        }
     {
         draw_piece(painter, frame, &found.laid, Stroke::new(1.5, AUTOMATIC_INK));
         (frame.labels).chip(
@@ -87,13 +93,76 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
         .map(|(_, found)| found)
 }
 
-/// Selects what worked out lies under the click, in place of anything placed: whether one did.
-pub(super) fn click(editor: &mut Editor, view_key: &str, frame: &AreaFrame) -> bool {
-    let Some(worked) = frame.pointer.and_then(|at| under(frame, at)) else {
-        return false;
+/// The prop the line at `node` stands along it that shows at `screen`, a post of a fence or a lamp
+/// of a road, where it stands clear of the next one: so close together that they can't be told
+/// apart, the line itself is what a click takes.
+pub(super) fn post_under(frame: &AreaFrame, node: &str, screen: Pos2) -> Option<Worked> {
+    if !matches!(
+        frame.module(node)?,
+        AreaModule::Wall(_) | AreaModule::Way(_)
+    ) {
+        return None;
+    }
+    let index = (frame.picture.placed.iter()).position(|placed| placed.origin == node)?;
+    let mut near = (frame.area().automatic.iter())
+        .filter(|(module, _)| *module as usize == index)
+        .filter_map(|(_, laid)| {
+            let placed = laid.prop.as_ref()?;
+            let height = super::model_height(&frame.content, placed.prop).unwrap_or(0.0);
+            let top = Meters(placed.rise.0 + height * f64::from(placed.scale));
+            let stands = [placed.rise, top].map(|up| frame.canvas.lifted(placed.at, up));
+            let off = (off_by(&stands, screen) - PROP_RING).max(0.0);
+            (off <= PICK_REACH).then_some((off, laid))
+        });
+    let (off, laid) = near.next()?;
+    (off <= 0.0 && near.next().is_none()).then(|| Worked {
+        laid: laid.clone(),
+        by: WorkedBy::Module(index),
+    })
+}
+
+/// What a click where nothing placed is hit takes.
+enum Beside {
+    Piece(Worked),
+    /// The fence written there.
+    Fence(String),
+}
+
+/// What lies at `screen` where nothing placed is hit: a fence, thinner than a pointer is sure, from
+/// within reach of its line, or the post of it pointed at, else what is worked out nearest.
+fn beside(frame: &AreaFrame, screen: Pos2) -> Option<Beside> {
+    let fence = (frame.doc.of_kind(AreaModuleKind::Wall))
+        .filter(|module| frame.pickable(module.pointer))
+        .filter_map(|module| match module.module {
+            AreaModule::Wall(run) => {
+                let off = off_by(&frame.canvas.polyline(&run.points), screen);
+                (off <= PICK_REACH).then_some((off, module.pointer))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, node)) = fence else {
+        return under(frame, screen).map(Beside::Piece);
     };
+    Some(match post_under(frame, node, screen) {
+        Some(post) => Beside::Piece(post),
+        None => Beside::Fence(node.to_owned()),
+    })
+}
+
+/// Selects `worked` in place of anything placed.
+pub(super) fn pick(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot, worked: Worked) {
     nodes::select(editor, &frame.bundle, Vec::new());
     editor.views.area.view_mut(view_key).worked = Some(worked);
+}
+
+/// Selects what the click takes where it hits nothing placed: whether anything lies there.
+pub(super) fn click(editor: &mut Editor, view_key: &str, frame: &AreaFrame) -> bool {
+    match frame.pointer.and_then(|at| beside(frame, at)) {
+        Some(Beside::Piece(worked)) => pick(editor, view_key, frame, worked),
+        Some(Beside::Fence(node)) => nodes::select(editor, &frame.bundle, vec![node]),
+        None => return false,
+    }
     true
 }
 
@@ -129,13 +198,17 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
     ));
 }
 
-/// Leaves out the piece worked out that is selected, as deleting a thing takes it away:
-/// whether one was selected.
+/// Leaves out the piece worked out that is selected, as deleting a thing takes it away, and goes
+/// to what laid it, whose panel puts it back: whether one was selected.
 pub(super) fn delete(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
     let Some(worked) = editor.views.area.view_mut(view_key).worked.take() else {
         return false;
     };
-    leave_out(editor, frame, &worked);
+    if leave_out(editor, frame, &worked)
+        && let Some((_, node)) = source(frame, &worked)
+    {
+        nodes::select(editor, &frame.bundle, vec![node]);
+    }
     true
 }
 

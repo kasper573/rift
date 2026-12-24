@@ -86,7 +86,7 @@ pub struct LaidWork {
 
 /// A prop stood by something laid: cut by an opening where it is cut to fit, and taking up the
 /// ground of its footprint unless it is a piece of a wall, which keeps bodies off as the wall's
-/// kind says. One its module's kind worked out, rather than one of what the module is, can be
+/// kind says. One worked out along its module, a piece of a fence or its gate, can be
 /// left out where a skip of the module says.
 pub struct LaidProp {
     pub placed: PropPlacement,

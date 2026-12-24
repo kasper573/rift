@@ -12,7 +12,7 @@ use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
-use editor::views::area::{AreaAction, nodes, run_action, view_key};
+use editor::views::area::{AreaAction, Inside, nodes, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -22,6 +22,7 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::steps::WhenEntered;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
+use engine::systems::build;
 use serde_json::{Value, json};
 use strum::VariantArray;
 use testkit::{Game, HEIGHTS, Map, TURF, box_footprint, boxes_glb, path};
@@ -1631,4 +1632,290 @@ fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = support::open(game, scratch);
     editor.selection = RowSelection::row(AreaDef::TABLE, &area());
     editor
+}
+
+/// The house of [`town`] at the middle of its ground, on the storeys `storeys`, below `others`.
+fn housed(storeys: Value, others: Value) -> Game {
+    let house = json!({
+        "type": "building",
+        "name": "Mill",
+        "building": path("building", "house"),
+        "at": { "x": 30.0, "y": 30.0 },
+        "storeys": storeys,
+    });
+    town().edit_scene(support::AREA, |scene| {
+        *scene = others;
+        scene.as_array_mut().expect("a scene").push(house);
+    })
+}
+
+/// The house of a scene, with where it is written.
+fn house_of(editor: &Editor) -> Option<(String, build::Building)> {
+    let laid = nodes::modules(&support::scene(editor, &area()));
+    laid.into_iter().find_map(|placed| match placed.module {
+        AreaModule::Building(building) => Some((placed.pointer, building)),
+        _ => None,
+    })
+}
+
+/// Goes inside the only house of the scene, on its lowest storey, with `card` in hand.
+fn inside_with(editor: &mut Editor, card: Option<&Armed>) {
+    let (building, _) = house_of(editor).expect("the house");
+    let view = editor.views.area.ensure_view(&area());
+    view.inside = Some(Inside {
+        building,
+        storey: Storey::GROUND,
+    });
+    if let Some(card) = card {
+        view.drawing.arm(card.clone());
+    }
+}
+
+/// What is picked inside a house is what the delete key takes, and a second press never goes on
+/// to the house around it.
+#[test]
+fn delete_inside_a_house_takes_the_part_picked_and_never_the_house() {
+    let storeys = json!([{
+        "rooms": [
+            [[-8, -6], [0, -6], [0, 6], [-8, 6]],
+            [[0, -6], [8, -6], [8, 6], [0, 6]],
+        ],
+        "openings": [{ "at": [-4, 6] }],
+        "partitions": [{ "from": [2, 0], "to": [6, 0] }],
+    }]);
+    let held = |editor: &Editor| {
+        let (_, house) = house_of(editor).expect("the house stands");
+        let ground = &house.storeys[0];
+        let counts = [&ground.rooms.len(), &ground.openings.len()].map(|count| *count);
+        (counts, ground.partitions.len())
+    };
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(housed(storeys, json!([])), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    for (picked, at, left) in [
+        ("the door", Pos::new(28.0, 33.0), ([2, 0], 1)),
+        ("the inner wall", Pos::new(32.0, 30.0), ([2, 1], 0)),
+        ("the room with the door", Pos::new(28.0, 30.0), ([1, 0], 1)),
+    ] {
+        inside_with(&mut editor, None);
+        let mut told = |editor: &mut Editor, events: Vec<egui::Event>| {
+            support::stage_told(&mut frames, editor, &area(), vec![at], events)
+        };
+        let shows = told(&mut editor, Vec::new()).spots[0].expect("it shows");
+        for events in support::click(shows) {
+            told(&mut editor, events);
+        }
+        for press in 1..=2 {
+            let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
+            told(&mut editor, delete);
+            assert_eq!(support::refused(&mut editor), None, "{picked}");
+            assert_eq!(held(&editor), left, "{picked}, pressed {press} times");
+        }
+        editor.undo();
+        support::shown(&mut editor, &area());
+        assert_eq!(held(&editor), ([2, 1], 1), "{picked} is one step to undo");
+    }
+}
+
+/// Ctrl takes a stretch out of an inner wall as it does out of a fence, and what is left of the
+/// wall stands either side.
+#[test]
+fn a_stretch_is_taken_out_of_an_inner_wall() {
+    let storeys = json!([{
+        "rooms": [[[-8, -6], [8, -6], [8, 6], [-8, 6]]],
+        "partitions": [{ "from": [-6, 0], "to": [6, 0] }],
+    }]);
+    let wall = Armed::File(path("wall", "plain"));
+    let on_it = |x: f64| Pos::new(x, 30.0);
+    for (gesture, left) in [
+        (
+            Gesture::drag(DrawShape::Line, on_it(29.5), on_it(30.5)),
+            vec![(-6, -3), (3, 6)],
+        ),
+        (Gesture::click(DrawShape::Line, on_it(33.0)), vec![(-6, 4)]),
+        (
+            Gesture::drag(DrawShape::Line, on_it(27.0), on_it(33.0)),
+            Vec::new(),
+        ),
+    ] {
+        let scratch = tempfile::tempdir().expect("a scratch folder");
+        let mut editor = support::open(housed(storeys.clone(), json!([])), &scratch);
+        inside_with(&mut editor, Some(&wall));
+        assert!(support::lay_held(
+            &mut editor,
+            &area(),
+            &gesture.taking_away()
+        ));
+        assert_eq!(support::refused(&mut editor), None);
+        let (_, house) = house_of(&editor).expect("the house");
+        let stands: Vec<(i32, i32)> = (house.storeys[0].partitions.iter())
+            .map(|wall| (wall.from.0, wall.to.0))
+            .collect();
+        assert_eq!(stands, left);
+    }
+}
+
+/// A house gives up its top storey with what stands on it, and the line says how much that is.
+#[test]
+fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
+    let rooms = json!([{ "rooms": [[[-8, -6], [8, -6], [8, 6], [-8, 6]]] }, {}]);
+    let barrel = |x: f64, storey: u8| {
+        json!({
+            "type": "thing", "prop": path("prop", "barrel"),
+            "at": { "x": x, "y": 30.5 }, "storey": storey,
+        })
+    };
+    let barrels = json!([
+        barrel(28.5, 1),
+        barrel(31.5, 1),
+        barrel(28.5, 0),
+        barrel(45.5, 0)
+    ]);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(housed(rooms, barrels), &scratch);
+    let standing = |editor: &Editor| -> (usize, Vec<u8>) {
+        let laid = nodes::modules(&support::scene(editor, &area()));
+        let things = laid.iter().filter_map(|placed| match &placed.module {
+            AreaModule::Thing(thing) => Some(thing.storey.0),
+            _ => None,
+        });
+        let (_, house) = house_of(editor).expect("the house");
+        (house.storeys.len(), things.collect())
+    };
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let mut told = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::stage_told(
+            &mut frames,
+            editor,
+            &area(),
+            vec![Pos::new(50.0, 50.0)],
+            events,
+        )
+    };
+    let clear = told(&mut editor, Vec::new()).spots[0].expect("the ground shows");
+    told(&mut editor, vec![egui::Event::PointerMoved(clear)]);
+    let (row, _) = house_of(&editor).expect("the house");
+    nodes::select(&mut editor, &area(), vec![row]);
+    let less = support::key(egui::Key::OpenBracket, egui::Modifiers::NONE);
+    told(&mut editor, less);
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(standing(&editor), (1, vec![0, 0]));
+    assert!(support::told(&editor).contains("2 things"));
+    let (row, _) = house_of(&editor).expect("the house");
+    assert_eq!(editor.selection.parts, [row], "the house stays selected");
+    editor.undo();
+    support::shown(&mut editor, &area());
+    assert_eq!(standing(&editor), (2, vec![1, 1, 0, 0]), "all in one step");
+}
+
+/// Steps begin on the storey the button went down on, and end on the one gone on to while it was
+/// held.
+#[test]
+fn a_ladder_leads_from_the_storey_it_was_pressed_on_to_the_one_it_was_let_go_on() {
+    let rooms = json!([{ "rooms": [[[-20, -20], [20, -20], [20, 20], [-20, 20]]] }, {}]);
+    let game = housed(rooms, json!([]))
+        .plays("hero", json!({ "climb": "attack" }))
+        .prop("rung", json!([]))
+        .row(
+            "way",
+            "ladder",
+            json!({
+                "width": 0.6,
+                "terrain": null,
+                "steepest": 8.0,
+                "shoulder": 1.0,
+                "steps": {
+                    "made_of": path("prop", "rung"),
+                    "apart": 1.0,
+                    "climbed": { "move": "climb", "pace": 0.5 },
+                },
+            }),
+        );
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    inside_with(&mut editor, Some(&Armed::File(path("way", "ladder"))));
+    let (foot, top) = (Pos::new(28.0, 24.0), Pos::new(34.0, 24.0));
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let mut told = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::stage_told(&mut frames, editor, &area(), vec![foot, top], events)
+    };
+    let shows = told(&mut editor, Vec::new()).spots[0].expect("the foot shows");
+    let [over, press, _] = support::click(shows);
+    told(&mut editor, over);
+    told(&mut editor, press);
+    let up = support::key(egui::Key::PageUp, egui::Modifiers::NONE);
+    told(&mut editor, up);
+    let upstairs = told(&mut editor, Vec::new()).spots[1].expect("the top shows");
+    let [there, _, release] = support::click(upstairs);
+    told(&mut editor, there);
+    told(&mut editor, release);
+    assert_eq!(support::refused(&mut editor), None);
+    let laid = nodes::modules(&support::scene(&editor, &area()));
+    let ladder = laid.iter().find_map(|placed| match &placed.module {
+        AreaModule::Way(way) => Some((way.points.clone(), way.storeys)),
+        _ => None,
+    });
+    let (points, storeys) = ladder.expect("the ladder is laid");
+    assert_eq!(storeys, [Storey::GROUND, Storey(1)]);
+    assert_eq!(points, [foot, top]);
+}
+
+/// A post of a fence is picked by a click on it and the fence by one between two, and the panel
+/// of the fence puts back a post left out.
+#[test]
+fn a_post_of_a_fence_is_left_out_and_put_back() {
+    let fence = json!([{
+        "type": "wall",
+        "wall": path("wall", "fence"),
+        "points": [{ "x": 20.0, "y": 20.0 }, { "x": 30.0, "y": 20.0 }],
+    }]);
+    let game = town()
+        .prop("rail", json!([]))
+        .row(
+            "wall",
+            "fence",
+            json!({ "made_of": path("prop", "rail"), "apart": 2.0, "height": 1.0, "thick": 0.1 }),
+        )
+        .edit_scene(support::AREA, |scene| *scene = fence);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let stands = support::shown(&mut editor, &area());
+    let posts: Vec<Pos<Meters>> = (stands.area().automatic.iter())
+        .map(|(_, post)| post.middle())
+        .collect();
+    assert_eq!(posts.len(), 5);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let around = Rect::new(Pos::new(18.0, 14.0), Size::new(14.0, 12.0));
+    let view = editor.views.area.view_mut(&view_key(&area()));
+    view.camera.frame(around);
+    let mut click = |editor: &mut Editor, at: Pos<Meters>, then: Vec<egui::Event>| {
+        let stage = support::stage_told(&mut frames, editor, &area(), vec![at], Vec::new());
+        for events in support::click(stage.spots[0].expect("it shows")) {
+            support::stage_told(&mut frames, editor, &area(), Vec::new(), events);
+        }
+        support::stage_told(&mut frames, editor, &area(), Vec::new(), then);
+        support::shown(editor, &area());
+        support::area_frames(&mut frames, editor, &area(), Vec::new())
+    };
+    click(&mut editor, posts[3].lerp(posts[4], 0.5), Vec::new());
+    assert_eq!(editor.selection.parts, ["/0"], "between two posts");
+    let delete = support::key(egui::Key::Delete, egui::Modifiers::NONE);
+    let panel = click(&mut editor, posts[1], delete);
+    let left_out = |editor: &Editor| {
+        let laid = nodes::modules(&support::scene(editor, &area()));
+        match laid.first().map(|placed| placed.module.clone()) {
+            Some(AreaModule::Wall(fence)) => fence.left_out.len(),
+            _ => panic!("the fence stands"),
+        }
+    };
+    assert_eq!(left_out(&editor), 1);
+    assert!(
+        panel.any(|text| text == "1 left out · Put back"),
+        "{panel:?}"
+    );
+    support::settled(&mut editor);
+    let worked = support::shown(&mut editor, &area());
+    let posts = worked.area().automatic.len();
+    assert_eq!(posts, 4, "one of five is gone from the stage");
 }

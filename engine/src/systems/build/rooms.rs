@@ -90,6 +90,28 @@ impl Building {
         Ok(())
     }
 
+    /// Takes the room of `storey` that is `room` of its [`rooms_laid`](Self::rooms_laid) away, with
+    /// the stairs and the inner walls in it and the doors and windows of the walls that go with it.
+    pub fn remove_room(&mut self, storey: usize, room: usize) -> Result<(), String> {
+        let mut rooms = self.rooms_laid(storey);
+        if storey >= self.storeys.len() || room >= rooms.len() {
+            return Err("The building has no such room".to_owned());
+        }
+        if rooms.len() < 2 {
+            return Err("A storey keeps one room at the least".to_owned());
+        }
+        let gone = rooms.remove(room).corners();
+        let held = &mut self.storeys[storey];
+        held.stairs
+            .retain(|stairs| !outline::holds(&gone, stairs.at.meters()));
+        held.partitions.retain(|partition| {
+            let middle = (partition.from.meters() + partition.to.meters()) / 2.0;
+            !outline::holds(&gone, middle)
+        });
+        self.hold_rooms(storey, rooms);
+        Ok(())
+    }
+
     /// Lays `floor` in the room of `storey` that is `room` of its [`rooms_laid`](Self::rooms_laid),
     /// or the building's own again without one.
     pub fn lay_floor(
@@ -218,6 +240,12 @@ impl Building {
             }
         }
         rooms.push(taken);
+        self.hold_rooms(storey, rooms);
+        Ok(())
+    }
+
+    /// Makes `rooms` those of the `storey`th storey.
+    fn hold_rooms(&mut self, storey: usize, rooms: Vec<LaidRoom>) {
         let outlines = rooms.iter().map(|room| room.outline.clone()).collect();
         let held = &mut self.storeys[storey];
         held.open = rooms.iter().flat_map(open_points).collect();
@@ -231,7 +259,6 @@ impl Building {
             .collect();
         held.rooms = outlines;
         self.keep_what_stands(storey);
-        Ok(())
     }
 
     /// Takes out what is set in the walls and rooms of the `storey`th storey, and of every one

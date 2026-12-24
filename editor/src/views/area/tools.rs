@@ -11,6 +11,7 @@ use engine::systems::area::{AreaModule, AreaModuleKind, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
+use ui::words;
 
 use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
@@ -695,6 +696,8 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     }
     if pressed(EditorKey::Delete)
         && !super::handles::remove_point(editor, view_key, frame)
+        && !super::automatic::delete(editor, view_key, frame)
+        && !super::taken_out::picked(editor, view_key, frame)
         && !super::copy_card::leave_picked_out(editor, view_key, frame)
         && !super::handles::remove_piece(editor, frame)
     {
@@ -760,15 +763,38 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
         return;
     }
     let selected = selected_nodes(editor, frame);
+    change_amount(editor, frame, &selected, more);
+}
+
+/// Less or more of each of the modules `selected`, as one step.
+pub(super) fn change_amount(
+    editor: &mut Editor,
+    frame: &super::AreaSnapshot,
+    selected: &[String],
+    more: bool,
+) {
     if selected.is_empty() {
         return;
     }
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let step = if more { 1.0 } else { -1.0 };
     let mut refused = None;
-    nodes::change_scene(editor, &frame.bundle, |scene| {
+    let mut took = None;
+    let mut moved = nodes::Remap::new();
+    let applied = nodes::change_scene(editor, &frame.bundle, |scene| {
         let mut changed = false;
-        for node in &selected {
+        let mut gone = Vec::new();
+        for node in selected {
+            if !more && let Some(done) = super::taken_out::top_storey(scene, node) {
+                match done {
+                    Ok(stood) => {
+                        gone.extend(stood);
+                        changed = true;
+                    }
+                    Err(why) => refused = Some(why),
+                }
+                continue;
+            }
             match scene.module_mut(node)? {
                 AreaModule::Thing(thing) => {
                     let scale = ((f64::from(thing.scale) + 0.1 * step) * 10.0).round() / 10.0;
@@ -785,17 +811,10 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
                     floor.height = Meters(floor.height.0 + 0.25 * step);
                     changed = true;
                 }
-                AreaModule::Building(building) => {
-                    let done = if more {
-                        building.add_storey()
-                    } else {
-                        building.remove_storey(building.storeys.len().saturating_sub(1))
-                    };
-                    match done {
-                        Ok(()) => changed = true,
-                        Err(why) => refused = Some(why),
-                    }
-                }
+                AreaModule::Building(building) => match building.add_storey() {
+                    Ok(()) => changed = true,
+                    Err(why) => refused = Some(why),
+                },
                 AreaModule::Place(place) => {
                     if let Some(scatter) = &mut place.scatter {
                         let by: f32 = if more { 1.25 } else { 0.8 };
@@ -809,9 +828,32 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
         if !changed {
             return None;
         }
-        let what = shapes::nodes_label(scene, &selected, reader.as_ref(), names.as_ref())?;
-        Some(format!("{what}: {}", if more { "more" } else { "less" }))
+        let what = shapes::nodes_label(scene, selected, reader.as_ref(), names.as_ref())?;
+        let step = format!("{what}: {}", if more { "more" } else { "less" });
+        if gone.is_empty() {
+            return Some(step);
+        }
+        let with = format!("with the {} on it", words::counted(gone.len(), "thing"));
+        (_, moved) = nodes::restructure(scene, |tree| tree.remove(&gone));
+        took = Some(format!("{what}: the top storey is taken off {with}"));
+        Some(format!("{step}, {with}"))
     });
+    if applied && let Some(took) = took {
+        editor.tell(took);
+        let now = |pointer: &String| nodes::remapped(&moved, pointer);
+        let parts = editor.selection.parts.iter().filter_map(now).collect();
+        editor.selection.parts = parts;
+        let view = editor
+            .views
+            .area
+            .views
+            .get_mut(&super::view_key(&frame.bundle));
+        if let Some(inside) = view.and_then(|view| view.inside.as_mut())
+            && let Some(building) = now(&inside.building)
+        {
+            inside.building = building;
+        }
+    }
     if let Some(why) = refused {
         editor.warn(why);
     }

@@ -312,6 +312,7 @@ pub struct FloorDef {
     pub thick: Meters,
     /// The terrain laid on the ground under a slab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Ground under it")]
     #[schemars(transform = SchemaMark::Blank.with("the ground as it is painted"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub ground: Option<TerrainId>,
@@ -326,12 +327,14 @@ pub struct FloorDef {
     pub edge: Option<WallId>,
     /// What stands on its rim wherever the drop is too high to step down.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(title = "Along the edge")]
     #[schemars(transform = SchemaMark::Blank.with("a bare rim"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub along: Vec<Along>,
     /// How far out from it the ground it levels comes back to the ground as it lay.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    #[schemars(title = "Slope back to the ground")]
     #[schemars(transform = SchemaMark::Blank.with("cut sheer"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(2.0))]

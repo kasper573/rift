@@ -965,7 +965,8 @@ fn wall(wall: WallId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
 }
 
 /// A wall drawn inside the building at `inside`, between the two `ends`: a wall that parts a
-/// room, on the lattice of the building. Ctrl takes the inner walls the ends lie on.
+/// room, on the lattice of the building. Ctrl takes the stretch of the inner walls of its kind
+/// away, each end left on the lattice.
 fn partition(
     cx: &DrawCx,
     inside: &str,
@@ -991,20 +992,31 @@ fn partition(
     };
     let (from, to) = (local(ends[0]), local(ends[1]));
     let says = if gesture.take_away {
-        let before = storey.partitions.len();
-        storey.partitions.retain(|partition| {
-            let line = [partition.from.meters(), partition.to.meters()];
-            let near = |at: Lattice| {
-                let (a, b, p) = (line[0], line[1], at.meters());
-                let share = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
-                (a + (b - a) * share).distance(p) <= 0.5
+        let mut cut = false;
+        for partition in std::mem::take(&mut storey.partitions) {
+            let line = [partition.from, partition.to].map(|end| stands.place(end.meters()));
+            let kept = (partition.wall.unwrap_or(kind.inner) == wall)
+                .then(|| stretch_off(&line, gesture))
+                .flatten();
+            let Some(kept) = kept else {
+                storey.partitions.push(partition);
+                continue;
             };
-            !near(from) && !near(to)
-        });
-        if storey.partitions.len() == before {
-            return Err(Refused::because("No inner wall stands here to take away"));
+            cut = true;
+            let runs = kept.iter().filter_map(|run| {
+                let (from, to) = (local(*run.first()?), local(*run.last()?));
+                (from != to).then_some(BuildingPartition {
+                    from,
+                    to,
+                    ..partition
+                })
+            });
+            storey.partitions.extend(runs);
         }
-        format!("takes away {name}")
+        if !cut {
+            return Err(no_stretch(name));
+        }
+        stretch_said(name)
     } else {
         if from == to {
             return Err(Refused::because(
@@ -1771,14 +1783,15 @@ fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }
     let def = cx.def(way).ok_or_else(unloaded)?;
     let steps = def.steps.as_ref().ok_or_else(unloaded)?;
-    let height = |at: Pos<Meters>| cx.area.height_at(at, gesture.storey).0;
+    let (from, onto) = (gesture.from_storey, gesture.storey);
+    let height = |at: Pos<Meters>, storey: Storey| cx.area.height_at(at, storey).0;
     let (foot, top) = if gesture.is_click() {
         if steps.climbed.is_some() {
-            return ladder(way, at, gesture.storey, cx, name);
+            return ladder(way, at, [from, onto], cx, name);
         }
         let length = click_lays(kind, cx).map_or(CLICK_LENGTH.0, |size| size.width);
         let [one, other] = click_length(gesture, cx, length)?;
-        if height(one) <= height(other) {
+        if height(one, from) <= height(other, from) {
             (one, other)
         } else {
             (other, one)
@@ -1789,26 +1802,34 @@ fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     if foot.distance_to(top) < 0.25 {
         return Err(Refused::because("Drag from their foot to their top"));
     }
-    let above = Storey(gesture.storey.0 + 1);
+    let above = Storey(from.0 + 1);
     let floored = cx.modules().any(|(_, module)| match module {
         AreaModule::Floor(floor) => {
             floor.storey == above && engine::core::geometry::inside_outline(&floor.outline, top)
         }
         _ => false,
     });
+    let to = if onto == from && floored { above } else { onto };
     if let (MadeOf::Material(_), Some(rise), None) = (&steps.made_of, steps.rise, &steps.climbed)
-        && !floored
-        && height(top) - height(foot) < rise.0
+        && !(floored && to == above)
+        && height(top, to) - height(foot, from) < rise.0
     {
         return Err(Refused::because(
             "Stairs lead up: end their top on a floor of the storey above, or on higher ground",
         ));
     }
-    let to = if floored { above } else { gesture.storey };
-    Ok(Lays::one(
-        flight(way, [foot, top], [gesture.storey, to]),
-        name,
-    ))
+    Ok(climbs(way, [foot, top], [from, to], name))
+}
+
+/// The steps called `name` laid between `points`, saying the storeys they join where they join two.
+fn climbs(way: WayId, points: [Pos<Meters>; 2], storeys: [Storey; 2], name: String) -> Lays {
+    let [from, to] = storeys;
+    let says = if from == to {
+        name
+    } else {
+        format!("{name}, storey {} to {}", from.number(), to.number())
+    };
+    Lays::one(flight(way, points, storeys), says)
 }
 
 /// Steps of the kind `way` from the first of `points` to the last, on the storeys `storeys`.
@@ -1824,8 +1845,15 @@ fn flight(way: WayId, points: [Pos<Meters>; 2], storeys: [Storey; 2]) -> DrawnCh
 }
 
 /// Steps that are climbed, stood by a click on a wall: from the ground on the pointer's side of
-/// the wall nearest it, over the wall, to the highest floor that lies on the far side.
-fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx, name: String) -> Laid {
+/// the wall nearest it, over the wall, to the storey gone on to while the button was held, else
+/// the highest floor that lies on the far side.
+fn ladder(
+    way: WayId,
+    at: Pos<Meters>,
+    [storey, onto]: [Storey; 2],
+    cx: &DrawCx,
+    name: String,
+) -> Laid {
     let mut walls: Vec<[Pos<Meters>; 2]> = Vec::new();
     for (_, module) in cx.modules() {
         match module {
@@ -1867,8 +1895,12 @@ fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx, name: String
             _ => None,
         })
         .max();
-    let to = floored.unwrap_or(storey).max(storey);
-    Ok(Lays::one(flight(way, [foot, top], [storey, to]), name))
+    let to = if onto == storey {
+        floored.unwrap_or(storey).max(storey)
+    } else {
+        onto
+    };
+    Ok(climbs(way, [foot, top], [storey, to], name))
 }
 
 /// The sides of the closed outline through `corners`.
@@ -1988,21 +2020,11 @@ fn cut_lines(
     line: impl Fn(&AreaModule) -> Option<Vec<Pos<Meters>>>,
     set: impl Fn(&mut AreaModule, Vec<Pos<Meters>>),
 ) -> Laid {
-    let (Some(&from), Some(&to)) = (gesture.points.first(), gesture.points.last()) else {
-        return Err(nothing());
-    };
     let mut changes = Vec::new();
     for (pointer, module) in cx.modules() {
-        let Some(points) = line(module) else {
+        let Some(kept) = line(module).and_then(|points| stretch_off(&points, gesture)) else {
             continue;
         };
-        let near = |at: Pos<Meters>| enclose::distance_to_line(&points, at) <= NEAR;
-        if !near(from) && !near(to) {
-            continue;
-        }
-        let (a, b) = (enclose::along(&points, from), enclose::along(&points, to));
-        let (a, b) = (a.min(b), a.max(b));
-        let kept = enclose::without(&points, a - CUT_SLACK, b + CUT_SLACK);
         let mut kept = kept.into_iter();
         match kept.next() {
             None => changes.push(DrawnChange::Remove(pointer.to_owned())),
@@ -2019,12 +2041,29 @@ fn cut_lines(
         }
     }
     if changes.is_empty() {
-        Err(Refused::because(format!(
-            "No {name} runs here to take a stretch of"
-        )))
+        Err(no_stretch(name))
     } else {
-        Ok(Lays::of(changes, format!("takes a stretch of {name}")))
+        Ok(Lays::of(changes, stretch_said(name)))
     }
+}
+
+/// What is left of the line through `points` once the stretch of it under the gesture is taken
+/// away: none where the gesture begins and ends off the line.
+fn stretch_off(points: &[Pos<Meters>], gesture: &Gesture) -> Option<Vec<Vec<Pos<Meters>>>> {
+    let (from, to) = (*gesture.points.first()?, *gesture.points.last()?);
+    let near = |at: Pos<Meters>| enclose::distance_to_line(points, at) <= NEAR;
+    (near(from) || near(to)).then(|| {
+        let (a, b) = (enclose::along(points, from), enclose::along(points, to));
+        enclose::without(points, a.min(b) - CUT_SLACK, a.max(b) + CUT_SLACK)
+    })
+}
+
+fn stretch_said(name: &str) -> String {
+    format!("takes a stretch of {name}")
+}
+
+fn no_stretch(name: &str) -> Refused {
+    Refused::because(format!("No {name} runs here to take a stretch of"))
 }
 
 /// How far past either end of a stroke a cut takes, so a click takes a stretch away.

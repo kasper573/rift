@@ -791,6 +791,26 @@ fn a_part_of_a_building_begins_as_something_it_can_be() {
     assert_eq!(*windows, json!(path("prop", "pane")));
 }
 
+/// What only a slab has under it is told and not offered for a floor that is the ground levelled,
+/// which slopes back to the ground around it.
+#[test]
+fn a_floor_made_of_a_terrain_is_offered_only_what_it_can_have() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let quay = json!({ "made_of": path("terrain", testkit::TURF) });
+    let game = street_with_openings().row("floor", "quay", quay);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "floor", "quay");
+    page.click_on(&mut editor, "Add");
+    for part in ["Ground under it", "Posts"] {
+        let said = format!("{part}\nonly for a floor made of a material");
+        let barred = page.drawn.any(|text| text.starts_with(&said));
+        assert!(barred, "{part}: {:?}", page.drawn);
+    }
+    page.pick(&mut editor, "Slope back to the ground");
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(page.file(&mut editor)["skirt"], json!(2.0));
+}
+
 #[test]
 fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
     let scratch = tempfile::tempdir().expect("scratch");
