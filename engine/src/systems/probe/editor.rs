@@ -288,6 +288,10 @@ pub struct EditorOpenAppearance {
     pub chance: Option<f32>,
     #[schemars(with = "Option<RectSchema>")]
     pub chance_box: Option<Rect<WindowPx>>,
+    /// For how long, for a row that gives a status: none while its box is empty.
+    pub lasts: Option<Seconds>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub lasts_box: Option<Rect<WindowPx>>,
     #[schemars(with = "RectSchema")]
     pub remove: Rect<WindowPx>,
 }

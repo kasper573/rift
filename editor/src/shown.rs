@@ -186,6 +186,8 @@ pub struct ShownOpenAppearance {
     pub pick: Rect,
     pub count: Option<(u32, Rect)>,
     pub chance: Option<(f32, Rect)>,
+    /// For how many seconds: none while that is still to be said.
+    pub lasts: Option<(Option<f32>, Rect)>,
     pub remove: Rect,
 }
 

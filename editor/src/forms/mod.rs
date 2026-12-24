@@ -441,6 +441,8 @@ pub struct FormState {
     pub(crate) step_made: Option<crate::does::StepMade>,
     /// Who the formulas of the skills shown were worked out for.
     pub(crate) at_ranks: crate::does::RankCasters,
+    /// What those who give the statuses shown do by them.
+    pub(crate) given: crate::does::StatusGivers,
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,

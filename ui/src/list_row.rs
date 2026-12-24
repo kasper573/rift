@@ -108,7 +108,9 @@ impl ListRow<'_> {
             itself.request_focus();
         }
         let within = crate::keys::focused(ui.ctx()).is_some_and(|focused| {
-            rect.expand(1.0).contains_rect(focused.rect) && focused.rect.width() > 0.0
+            focused.layer_id == ui.layer_id()
+                && rect.expand(1.0).contains_rect(focused.rect)
+                && focused.rect.width() > 0.0
         });
         if itself.has_focus() || within {
             mark(ui, self.list, Some(self.index));

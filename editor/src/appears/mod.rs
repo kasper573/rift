@@ -44,6 +44,7 @@ pub(crate) use self::adds::{AppearsAdd, AppearsChange, Holding, write_move, writ
 pub(crate) use self::worn::worn_by;
 use crate::does::quest_talk::QuestTalk;
 use crate::does::row;
+use crate::does::status_step::StatusStep;
 use crate::forms::{name_in, name_of_thing};
 use crate::landing::PagePlace;
 use crate::names::title_of_file;
@@ -486,18 +487,22 @@ impl<'p> Naming<'p> {
         places
     }
 
-    /// `doers`, each once, with whoever's file holds the step `word` about it. The game reads a
-    /// thing that still lacks something as it last was whole, so what such a thing does is told by
-    /// its file.
-    fn as_written(&self, doers: Vec<Appearance>, word: &str) -> Vec<Appearance> {
+    /// `doers`, each once, with whoever's file names it right in `within`, the word of a step or
+    /// what that holds. The game reads a thing that still lacks something as it last was whole,
+    /// so what such a thing does is told by its file.
+    fn as_written(&self, doers: Vec<Appearance>, within: &str) -> Vec<Appearance> {
         let gaps = self.content.iter().flat_map(|content| content.gaps());
         let unfinished: HashSet<&str> = gaps.filter_map(|gap| content_holding(&gap.file)).collect();
         let lacks = |path: &str| unfinished.contains(path);
+        let within = format!("/{within}");
         let written = (self.namers.iter())
             .filter(|namer| lacks(&namer.path))
             .filter(|namer| {
                 let mut places = namer.places.iter();
-                places.any(|place| place.pointer.rsplit('/').nth(1) == Some(word))
+                places.any(|place| {
+                    let held_in = place.pointer.rsplit_once('/');
+                    held_in.is_some_and(|(held_in, _)| held_in.ends_with(&within))
+                })
             })
             .map(|namer| self.appears(&namer.path, None, String::new()));
         let mut found: Vec<Appearance> = Vec::new();
@@ -793,13 +798,40 @@ fn status(naming: &Naming) -> Vec<AppearsGroup> {
             given.push(naming.appears(&namer.path, None, said));
         }
     }
+    let given = naming.as_written(given, &StatusStep::Gives.names_within());
+    let mut taken = naming.doers(|Cleanses(filter): &Cleanses| meant(filter));
+    for written in naming.as_written(Vec::new(), &StatusStep::TakesOff.names_within()) {
+        if !taken.iter().any(|known| known.path == written.path) {
+            taken.push(written);
+        }
+    }
+    let used = |part: StatusStep, places: Vec<Appearance>| {
+        let add = AppearsAdd::Status(part);
+        let of_use = |place: Appearance| {
+            let puts = place.place.is_none()
+                && add
+                    .holding(naming.project, naming.path, &place.path)
+                    .is_some();
+            Appearance {
+                by: puts.then_some(add),
+                ..place
+            }
+        };
+        places.into_iter().map(of_use).collect()
+    };
     vec![
-        group("Given by", "Given by nothing yet", given),
+        group(
+            "Given by",
+            "Given by nothing yet",
+            used(StatusStep::Gives, given),
+        )
+        .adding(AppearsAdd::Status(StatusStep::Gives)),
         group(
             "Taken off by",
             "Nothing takes it off",
-            naming.doers(|Cleanses(filter): &Cleanses| meant(filter)),
-        ),
+            used(StatusStep::TakesOff, taken),
+        )
+        .adding(AppearsAdd::Status(StatusStep::TakesOff)),
         group(
             "Kept off by",
             "Nothing keeps it off",

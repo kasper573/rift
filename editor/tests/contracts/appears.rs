@@ -475,10 +475,11 @@ fn a_name_where_a_thing_appears_opens_what_it_names() {
 /// one step takes it back.
 #[test]
 fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
-    for (table, name, add, picked, other, pointer, holds) in [
+    for (table, name, title, add, picked, other, pointer, holds) in [
         (
             "item",
             "pelt",
+            "Dropped by",
             "from a creature…",
             vec!["Smith"],
             path("npc", "smith"),
@@ -488,6 +489,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "item",
             "pelt",
+            "Sold by",
             "in a shop…",
             vec!["Stall"],
             path("shop", "stall"),
@@ -497,6 +499,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "item",
             "fang",
+            "Made in",
             "in a recipe book…",
             vec!["Furs", "Ore"],
             path("recipe_book", "furs"),
@@ -506,6 +509,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "item",
             "pelt",
+            "Won in",
             "in a quest…",
             vec!["The Hunt"],
             path("quest", "hunt"),
@@ -515,6 +519,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "item",
             "pelt",
+            "Harvested from",
             "from a prop…",
             vec!["Vein"],
             path("prop", "vein"),
@@ -524,6 +529,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "skill",
             "scorch",
+            "Taught by",
             "in a class…",
             vec!["Hero"],
             path("class", "hero"),
@@ -533,6 +539,7 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "skill",
             "scorch",
+            "Taught by",
             "by an item or a category…",
             vec!["Club"],
             path("item", "club"),
@@ -542,18 +549,31 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         (
             "skill",
             "guard",
+            "Used by",
             "by a creature…",
             vec!["Smith"],
             path("npc", "smith"),
             "/skills",
             json!([{ "skill": path("skill", "guard") }]),
         ),
+        (
+            "status_effect",
+            "burning",
+            "Taken off by",
+            "from a skill or an item…",
+            vec!["Fang"],
+            path("item", "fang"),
+            "/does",
+            json!([{ "when_used": { "do": [
+                { "remove": { "statuses": { "status": path("status_effect", "burning") } } },
+            ] } }]),
+        ),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(valley(), &scratch);
         let before = bytes(&mut editor);
         let mut page = TallPage::of(&mut editor, EditorPage::for_row(table, &path(table, name)));
-        let at = adds(&page, add);
+        let at = adds_under(&page, title, add);
         page.click(&mut editor, at);
         pick(&mut page, &mut editor, picked[0]);
         if let Some(from) = picked.get(1) {
@@ -573,6 +593,8 @@ fn an_add_writes_the_other_thing_and_is_taken_back_in_one_step() {
         let open: Vec<_> = put.filter(|row| row.open.is_some()).collect();
         assert_eq!(open.len(), 1, "{add}: the row put there stays open");
         assert_eq!(open[0].path, other);
+        let mut rows = group(&page, title).rows.iter();
+        assert!(rows.any(|row| row.path == other), "{add}: under {title}");
 
         editor.undo();
         assert_eq!(bytes(&mut editor), before, "{add}: one step");
@@ -654,6 +676,86 @@ fn a_row_put_in_another_thing_stays_open_to_be_changed_and_taken_out() {
     assert!(rows.all(|row| row.path != wolf));
 }
 
+/// How strong a status is and how long it lasts is said by whoever gives it, so its page works out
+/// what one of them does by it, and takes the time where one was put there from the page.
+#[test]
+fn a_statuss_page_adds_up_what_one_who_gives_it_does() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let own = |own: &str| json!({ "type": "own", "own": own });
+    let game = valley()
+        .row(
+            "damage_types",
+            "fire",
+            json!({ "name": "Fire", "icon": "icons/skill.png" }),
+        )
+        .edit("status_effect", "burning", |burning| {
+            let hurts = json!({ "damage": { "type": "fire", "amount": own("power") } });
+            burning["does"] = json!([{ "every": { "seconds": 1, "do": [hurts] } }]);
+        })
+        .edit("skill", "guard", |guard| {
+            guard["points"] = json!([1, 1]);
+            guard["does"] = json!([{ "when_used": { "do": [{ "apply": {
+                "status": path("status_effect", "burning"), "for": 6, "power": own("rank"),
+            } }] } }]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let burning = path("status_effect", "burning");
+    let of_burning = EditorPage::for_row("status_effect", &burning);
+    let mut page = TallPage::of(&mut editor, of_burning.clone());
+    let sums = |page: &TallPage| {
+        let mut fields = page.thing.fields.iter();
+        let field = fields.find(|field| field.label == "How strong, how long");
+        field.expect("the part of the page").clone()
+    };
+    assert_eq!(
+        sums(&page).value.as_deref(),
+        Some("Guard: power 1 · 2, for 6 s: 5 · 10 fire damage in all at ranks 1 · 2")
+    );
+    let hurts = page.thing.lists.iter().flat_map(|list| &list.rows);
+    let hurts = hurts.last().expect("the step that hurts").rect;
+    page.click(
+        &mut editor,
+        hurts.right_center() - ui::egui::vec2(120.0, 0.0),
+    );
+    assert!(
+        page.drawn.any(|text| text == "Fire"),
+        "the row at hand names its type: {:?}",
+        page.drawn
+    );
+    let picked = sums(&page).rect.left_center() + ui::egui::vec2(40.0, 40.0);
+    page.click(&mut editor, picked);
+    let scorch = page.drawn.at("Scorch");
+    page.click(&mut editor, scorch);
+    assert_eq!(
+        sums(&page).value.as_deref(),
+        Some("Scorch: power 1, for 5 s: 4 fire damage in all")
+    );
+
+    let before = bytes(&mut editor);
+    let give = |page: &mut TallPage, editor: &mut Editor| {
+        let at = adds_under(page, "Given by", "from a skill or an item…");
+        page.click(editor, at);
+        pick(page, editor, "Brace");
+    };
+    give(&mut page, &mut editor);
+    editor.undo();
+    assert_eq!(bytes(&mut editor), before, "one step");
+    page = TallPage::of(&mut editor, of_burning);
+    give(&mut page, &mut editor);
+    let brace = path("skill", "brace");
+    let open = row_of(&page, &brace).open.clone().expect("it stays open");
+    let (lasts, box_at) = open.lasts.expect("its time");
+    assert_eq!(lasts, None);
+    assert_eq!(row_of(&page, &brace).note, "needs a time");
+    let given = group(&page, "Given by").rows.iter();
+    let given: Vec<_> = given.map(|row| row.name.as_str()).collect();
+    assert_eq!(given, ["Guard", "Scorch", "Brace"]);
+    page.type_at(&mut editor, box_at.center(), "2.5");
+    let file = file_of(&mut editor, &brace);
+    let step = json!({ "status": burning, "for": 2.5 });
+    assert_eq!(file.pointer("/does/0/when_used/do/0/apply"), Some(&step));
+}
+
 fn told(group: &ShownAppears) -> (String, Vec<String>) {
     let rows = group
         .rows
@@ -681,6 +783,13 @@ pub fn adds(page: &TallPage, says: &str) -> Pos2 {
     let mut adds = page.thing.appears.iter().flat_map(|group| &group.adds);
     let add = adds.find(|(add, _)| *add == says);
     let (_, rect) = add.unwrap_or_else(|| panic!("{says} in {:?}", page.drawn));
+    rect.center()
+}
+
+fn adds_under(page: &TallPage, title: &str, says: &str) -> Pos2 {
+    let mut adds = group(page, title).adds.iter();
+    let add = adds.find(|(add, _)| *add == says);
+    let (_, rect) = add.unwrap_or_else(|| panic!("{says} under {title} in {:?}", page.drawn));
     rect.center()
 }
 

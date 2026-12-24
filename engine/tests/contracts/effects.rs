@@ -219,6 +219,15 @@ fn a_status_on_an_interval_strikes_or_heals_every_period_while_it_holds() {
     let bitten = stat::current_health(&sim.world, player);
     sim.later(2.0);
     assert_eq!(stat::current_health(&sim.world, player), bitten);
+    let (every, lasts) = (Seconds(2.0), Seconds(6.0));
+    status::apply(&mut sim.world, player, poisoned, 3.0, Some(lasts));
+    sim.run(lasts.0 + 1.0);
+    let beats = status::aspect::beats_within(every, lasts).expect("a length");
+    assert_eq!(beats, 2, "the one due as it ends never comes");
+    assert_eq!(
+        stat::current_health(&sim.world, player),
+        bitten - 3.0 * beats as f32
+    );
 
     let at = position(&sim.world, player).expect("position") + Offset::new(3.0, 0.0);
     let dummy = dummy(&mut sim, at);

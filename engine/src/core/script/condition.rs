@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 
 use super::{
-    Compiler, Eval, Expr, FlowCx, Formula, ScriptFault, Value, ValueType, lower_condition,
+    Compiler, Eval, Expr, FlowCx, Formula, OwnerRow, ScriptFault, Value, ValueType, lower_condition,
 };
 use crate::core::content::Content;
 
@@ -72,6 +72,20 @@ pub fn eval(world: &World, subject: Entity, expr: &Expr, want: ValueType) -> Val
         subject,
         &compiled(world.resource::<Content>(), expr, want),
     )
+}
+
+/// `expr`, which stands in the behaviour of the thing `row`, read as a value of the type `want`
+/// for `subject`: none where only a run of that behaviour can tell.
+pub fn eval_of(
+    world: &World,
+    row: OwnerRow,
+    subject: Entity,
+    expr: &Expr,
+    want: ValueType,
+) -> Option<Value> {
+    let content = world.resource::<Content>();
+    let asked = Compiler::of_owner(content, row).expr(expr, want).ok()?;
+    Some(run(world, subject, &asked))
 }
 
 pub fn check(content: &Content, condition: &Expr) -> Result<(), ScriptFault> {

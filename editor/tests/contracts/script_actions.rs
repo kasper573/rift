@@ -168,6 +168,35 @@ fn a_step_is_added_set_in_carried_copied_and_taken_away_on_the_outline() {
     assert_eq!(said_in(&page, "/repeat/do"), ["wait 1 s"]);
 }
 
+/// A list goes on past a step that failed where that step says so, and the row it then goes on to
+/// says it as well.
+#[test]
+fn the_row_after_a_step_the_list_goes_on_past_says_it_runs_either_way() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let take = |failing: Option<&str>| {
+        let coin = json!({ "item": path("item", "coin"), "count": 1 });
+        let mut take = json!({ "items": [coin], "who": { "type": "me" } });
+        if let Some(failing) = failing {
+            take["else"] = json!(failing);
+        }
+        json!({ "take": take })
+    };
+    let wait = json!({ "wait": { "seconds": 1 } });
+    let steps = [take(Some("go_on")), wait.clone(), take(None), wait];
+    let game = caster()
+        .resource("coin", 20)
+        .edit("skill", "strike", |strike| {
+            strike["does"] = json!([{ "when_used": { "do": steps } }]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let page = Page::of(&mut editor, "skill", "strike");
+    let rows = shown_list(&page, "/when_used/do").rows.iter();
+    let beside: Vec<_> = rows
+        .map(|row| row.step.as_ref().expect("a step").beside.clone())
+        .collect();
+    assert_eq!(beside, ["", "runs either way", "", ""]);
+}
+
 #[test]
 fn a_quest_put_into_someones_talk_goes_where_their_talk_has_room() {
     let talk =

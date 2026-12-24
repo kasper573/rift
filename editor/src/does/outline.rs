@@ -377,7 +377,8 @@ impl<'a> Outline<'a> {
                 self.hand_to(ui, at, index);
             }
             let before = self.acts.len();
-            let _ = self.row(ui, cx, rows, &mut draft.row, (at, index, false), look, told);
+            let place = (at, index, Before::default());
+            let _ = self.row(ui, cx, rows, &mut draft.row, place, look, told);
             if self.make_within(ui, &format!("{at}/{index}"), &mut draft.row, before) {
                 continue;
             }
@@ -423,12 +424,12 @@ impl<'a> Outline<'a> {
         let mut count = 0;
         if let Some(Value::Array(held)) = list {
             count = held.len();
-            let mut before: Option<String> = None;
+            let mut before = Before::default();
             for (index, row) in held.iter_mut().enumerate() {
-                let word = keyed(row).map(|(word, _)| word.clone());
-                let follows = word.is_some() && word == before;
-                changed |= self.row(ui, cx, rows, row, (at, index, follows), look, &mut told);
-                before = word;
+                let own = Before::of(cx.root, rows, row);
+                let place = (at, index, before);
+                changed |= self.row(ui, cx, rows, row, place, look, &mut told);
+                before = own;
             }
         }
         let waiting = self.drafted(ui, cx, rows, (at, count), look, &mut told);
@@ -535,7 +536,7 @@ impl<'a> Outline<'a> {
         cx: &mut FormCx,
         rows: &Value,
         row: &mut Value,
-        (list, index, follows): (&str, usize, bool),
+        (list, index, before): (&str, usize, Before),
         look: &ListLook,
         told: &mut Vec<ShownListRow>,
     ) -> FormChange {
@@ -635,6 +636,12 @@ impl<'a> Outline<'a> {
             (beside, Some(result)) if beside.is_empty() => format!("= {result}"),
             (beside, Some(result)) => format!("{beside} = {result}"),
         };
+        let beside = match (before.goes_on, beside.is_empty()) {
+            (false, _) => beside,
+            (true, true) => EITHER_WAY.to_owned(),
+            (true, false) => format!("{beside} · {EITHER_WAY}"),
+        };
+        let follows = before.word.as_ref() == Some(&word);
         let keeps_for_all = self.owner.keeps_for_all() && keeps_for_good(&word, body);
         let running = self.running.as_deref() == Some(body_path.as_str())
             || self.running.as_deref() == Some(&format!("{}{pointer}", self.path));
@@ -1524,6 +1531,32 @@ struct Fails<'a> {
     go_on: Value,
     now: Failing,
 }
+
+/// What the row above another is, as far as the other's own words tell of it.
+#[derive(Default)]
+struct Before {
+    word: Option<String>,
+    /// Whether the list goes on past it though it failed.
+    goes_on: bool,
+}
+
+impl Before {
+    /// What `row`, of a list whose kinds of row `rows` describes, is to the row after it.
+    fn of(root: &Value, rows: &Value, row: &Value) -> Before {
+        let Some((word, body)) = keyed(row) else {
+            return Before::default();
+        };
+        let fails = shape_of(root, rows, word)
+            .and_then(|shape| fails_of(root, schema::non_null(root, shape), body));
+        Before {
+            goes_on: fails.is_some_and(|fails| fails.now == Failing::GoesOn),
+            word: Some(word.clone()),
+        }
+    }
+}
+
+/// What a row says under one the list goes on past whether it came off or not.
+const EITHER_WAY: &str = "runs either way";
 
 fn fails_of<'a>(root: &'a Value, shape: &'a Value, body: &Value) -> Option<Fails<'a>> {
     schema::properties(shape)

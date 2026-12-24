@@ -15,6 +15,7 @@ use engine::systems::skill::{Rank, SkillDef, SkillId};
 
 use super::{called, table_at};
 use crate::does::quest_talk::{self, QuestTalk};
+use crate::does::status_step::{GivenFor, StatusStep, StepChange};
 use crate::project::{ContentEdit, Project};
 use crate::rules;
 use crate::views::class::tree;
@@ -41,6 +42,8 @@ pub(crate) enum AppearsAdd {
     Known,
     /// A creature's talk offers it or takes it back.
     Talk(QuestTalk),
+    /// The use of a skill or an item gives a status, or takes it off.
+    Status(StatusStep),
 }
 
 /// What the row that puts a thing in another holds, by what such a row can hold.
@@ -50,6 +53,8 @@ pub(crate) struct Holding {
     /// How often, for a row that may come to nothing.
     pub chance: Option<Percent>,
     pub rank: Option<Rank>,
+    /// For how long, for a row that gives a status.
+    pub lasts: Option<GivenFor>,
 }
 
 /// What is done to the row that puts a thing in another.
@@ -73,6 +78,16 @@ impl AppearsAdd {
             AppearsAdd::Known => "by a creature…",
             AppearsAdd::Talk(QuestTalk::Whole) => "offered and handed in, in someone's talk…",
             AppearsAdd::Talk(QuestTalk::HandIn) => "handed in only, in someone's talk…",
+            AppearsAdd::Status(_) => "from a skill or an item…",
+        }
+    }
+
+    /// What tells it from every other add of a page.
+    pub fn id(self) -> &'static str {
+        match self {
+            AppearsAdd::Status(StatusStep::Gives) => "given by",
+            AppearsAdd::Status(StatusStep::TakesOff) => "taken off by",
+            other => other.says(),
         }
     }
 
@@ -86,6 +101,7 @@ impl AppearsAdd {
             AppearsAdd::Harvest => &[PropDef::TABLE],
             AppearsAdd::Lesson => &[ClassDef::TABLE],
             AppearsAdd::Teaching => &[ItemDef::TABLE, EquipmentCategoryDef::TABLE],
+            AppearsAdd::Status(_) => &[SkillDef::TABLE, ItemDef::TABLE],
         }
     }
 
@@ -102,6 +118,8 @@ impl AppearsAdd {
             AppearsAdd::Teaching => format!("Teach {thing} by {other}"),
             AppearsAdd::Known => format!("Have {other} know {thing}"),
             AppearsAdd::Talk(_) => format!("Put {thing} into the talk of {other}"),
+            AppearsAdd::Status(StatusStep::Gives) => format!("Have {other} give {thing}"),
+            AppearsAdd::Status(StatusStep::TakesOff) => format!("Have {other} take off {thing}"),
         }
     }
 
@@ -121,6 +139,18 @@ impl AppearsAdd {
                 let item = project.read::<ItemDef>(other).ok()?;
                 (item.category.equipment().is_none())
                     .then(|| "is neither worn nor held, so it teaches nothing".to_owned())
+            }
+            AppearsAdd::Status(StatusStep::Gives) if named => Some("gives it already".to_owned()),
+            AppearsAdd::Status(StatusStep::TakesOff) if named => {
+                Some("takes it off already".to_owned())
+            }
+            AppearsAdd::Status(_) if table_at(other) == ItemDef::TABLE => {
+                let item = project.read::<ItemDef>(other).ok()?;
+                if item.category.equipment().is_some() {
+                    Some("is worn or held, so it is never used".to_owned())
+                } else {
+                    (item.casts.is_some()).then(|| "casts a skill as it is used".to_owned())
+                }
             }
             _ => None,
         }
@@ -162,7 +192,7 @@ impl AppearsAdd {
                 Some(Holding {
                     count: Some(made.count),
                     chance: Some(recipe.chance),
-                    rank: None,
+                    ..Holding::default()
                 })
             }
             AppearsAdd::Lesson => {
@@ -192,6 +222,13 @@ impl AppearsAdd {
                 teaches.then(Holding::default)
             }
             AppearsAdd::Talk(_) => None,
+            AppearsAdd::Status(part) => {
+                let lasts = part.held(project, thing, other)?;
+                Some(Holding {
+                    lasts: (part == StatusStep::Gives).then_some(lasts),
+                    ..Holding::default()
+                })
+            }
         }
     }
 
@@ -321,6 +358,18 @@ impl AppearsAdd {
                 AppearsChange::Put(_) => quest_talk::write(project, edit, (thing, other), part),
                 _ => Err("a talk is changed on its own page".to_owned()),
             },
+            AppearsAdd::Status(part) => {
+                let change = match change {
+                    AppearsChange::TakeOut => StepChange::TakeOut,
+                    AppearsChange::Put(holding) | AppearsChange::Set(holding) => {
+                        StepChange::Put(match holding.lasts {
+                            Some(GivenFor::For(seconds)) => Some(seconds),
+                            _ => None,
+                        })
+                    }
+                };
+                part.write(project, edit, (thing, other), change)
+            }
         }
     }
 }
@@ -414,7 +463,7 @@ fn of_drops(rows: &[DropRow], item: ItemId) -> Option<Holding> {
     Some(Holding {
         count: Some(row.count),
         chance: Some(row.chance.unwrap_or(Percent::WHOLE)),
-        rank: None,
+        ..Holding::default()
     })
 }
 

@@ -499,6 +499,13 @@ fn take_up(world: &mut World, actor: Entity, carried: &CarriedStatus) {
     stay(world, actor, carried.effect, now);
 }
 
+/// How many times an interval of `every` comes round while a status lasts `lasts`: one due just as
+/// the status ends never does, the status being gone first. None for an interval of no length.
+pub fn beats_within(every: Seconds, lasts: Seconds) -> Option<u64> {
+    let whole = |span: Seconds| UnixMillis(0).after(span).0;
+    whole(lasts).saturating_sub(1).checked_div(whole(every))
+}
+
 /// Lists `source` among the aspects active on `actor`, each interval of its scripts due an
 /// interval from now, or when `beats` has it due.
 fn hold(

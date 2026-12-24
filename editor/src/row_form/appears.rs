@@ -6,18 +6,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{ContentFile, parent_of};
+use engine::core::units::Seconds;
 use engine::systems::item::ItemDef;
 use engine::systems::skill::Rank;
+use ui::draft::{Typed, typed};
 use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::input::NumberField;
-use ui::{chip, controls, face, sheet, theme, words};
+use ui::input::{InputField, NumberField};
+use ui::{chip, controls, face, ink, sheet, theme, words};
 
 use crate::app::Editor;
 use crate::appears::{
     self, Appearance, AppearsAdd, AppearsChange, AppearsGroup, Holding, about_one_in, called,
     write_move, write_recipe,
 };
+use crate::does::status_step::GivenFor;
 use crate::forms::{FormCx, PageHeading, name_in};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::landing::PagePlace;
@@ -420,6 +423,37 @@ fn open_row(
                 *rank = Rank(u8::try_from(at).unwrap_or(rank.0));
                 note.push(format!("{AT_RANK} {}", rank.0));
             }
+            let lasts = now.lasts.as_mut().and_then(|lasts| {
+                let mut seconds = match lasts {
+                    GivenFor::Unsaid => None,
+                    GivenFor::For(seconds) => Some(seconds.0),
+                    GivenFor::Otherwise => return None,
+                };
+                ui.label(face::small_faint(FOR));
+                let rect = number(ui, |ui| {
+                    let current = seconds.map(|seconds| seconds.to_string());
+                    let current = current.unwrap_or_default();
+                    let typed = typed(ui, ui.next_auto_id().with(FOR), &current, |ui, draft| {
+                        InputField::new(draft).unit("s").width(NUMBER).show(ui)
+                    });
+                    let Typed::Committed(typed) = typed else {
+                        return false;
+                    };
+                    let taken = typed.trim().parse().ok();
+                    let taken = taken.filter(|taken: &f32| taken.is_finite() && *taken >= 0.0);
+                    seconds = taken.or(seconds);
+                    taken.is_some()
+                });
+                *lasts = seconds.map_or(GivenFor::Unsaid, |lasts| GivenFor::For(Seconds(lasts)));
+                note.push(match seconds {
+                    Some(seconds) => format!("{FOR} {seconds} s"),
+                    None => {
+                        ui.label(face::small(NEEDS_A_TIME).color(ink::RUBRIC));
+                        NEEDS_A_TIME.to_owned()
+                    }
+                });
+                Some((seconds, rect))
+            });
             let rest = place.and_then(|place| place.rest.as_ref());
             if let Some(rest) = rest {
                 ui.label(face::small_faint(rest));
@@ -438,6 +472,7 @@ fn open_row(
                     pick: picked.rect,
                     count,
                     chance,
+                    lasts,
                     remove: remove.rect,
                 }),
             }
@@ -458,6 +493,8 @@ fn open_row(
 
 const OF_IT: &str = "of it";
 const AT_RANK: &str = "at rank";
+const FOR: &str = "for";
+const NEEDS_A_TIME: &str = "needs a time";
 
 fn number(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> bool) -> Rect {
     ui.scope(field).response.rect
@@ -666,7 +703,7 @@ impl<'k> AddSource<'k> {
     }
 
     fn id(&self) -> &'static str {
-        self.add.map_or("made from", AppearsAdd::says)
+        self.add.map_or("made from", AppearsAdd::id)
     }
 
     fn blocked(&self, project: &Project, other: &str) -> Option<String> {

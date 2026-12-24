@@ -10,6 +10,7 @@ use engine::core::script::{
 };
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::systems::GameSettings;
+use engine::systems::area::Place;
 use engine::systems::launch::ServerDay;
 use engine::systems::skill::{Learned, Rank, SkillDef};
 use serde_json::Value;
@@ -41,9 +42,19 @@ pub(super) fn said_at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Opt
         .iter()
         .map(|result| formula::result_typed(*result))
         .collect();
+    let (said, ranks) = by_rank(&said)?;
+    Some(match ranks {
+        Some(ranks) => format!("{said} {ranks}"),
+        None => said,
+    })
+}
+
+/// `said`, a result a rank, as a line says them: once where they are all the same, or one after
+/// the other with the words that name the ranks.
+pub(super) fn by_rank(said: &[String]) -> Option<(String, Option<String>)> {
     let first = said.first()?;
     if said.iter().all(|result| result == first) {
-        return Some(first.clone());
+        return Some((first.clone(), None));
     }
     let ranks = match said.len() {
         few if few <= RANKS_NAMED => {
@@ -52,7 +63,7 @@ pub(super) fn said_at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Opt
         }
         many => format!("1 to {many}"),
     };
-    Some(format!("{} at ranks {ranks}", said.join(" · ")))
+    Some((said.join(" · "), Some(format!("at ranks {ranks}"))))
 }
 
 /// What the formula `tree` at `pointer` of the skill the form is of comes to at each rank of the
@@ -84,38 +95,59 @@ pub(crate) fn at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Option<V
     caster.results.get(&written)?.clone()
 }
 
+/// A world of the game at noon where a character starts, with where that is.
+pub(super) fn scene(content: &Content) -> (World, Place) {
+    let spawn = content.built::<GameSettings>().start;
+    let clock = WallClock {
+        now: NOON,
+        reset: UtcHour::MIDNIGHT,
+    };
+    let world = live::sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
+    (world, spawn)
+}
+
 /// Someone who knows a skill, in a world of the game where they could cast it.
-struct Caster {
-    world: World,
-    actor: Entity,
+pub(super) struct Caster {
+    pub world: World,
+    pub actor: Entity,
+    /// Whoever stands there to be cast at, where the skill is aimed at anyone.
+    pub target: Option<Entity>,
     skill: RunOwner,
     /// What each formula asked so far comes to at each rank, by how it is written.
     results: BTreeMap<String, Option<Vec<f64>>>,
 }
 
 impl Caster {
-    fn in_scene(content: &Content, key: &str) -> Option<Caster> {
+    pub fn in_scene(content: &Content, key: &str) -> Option<Caster> {
         let skill = owner_row(content, SkillDef::TABLE, key, "")?;
-        let spawn = content.built::<GameSettings>().start;
-        let clock = WallClock {
-            now: NOON,
-            reset: UtcHour::MIDNIGHT,
-        };
-        let mut world = live::sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
-        let scene = live::cast_scene(
-            &mut world,
-            content,
-            skill.row.id(),
-            spawn,
-            CasterLevel::First,
-        )
-        .ok()?;
+        let (mut world, spawn) = scene(content);
+        let id = skill.row.id();
+        let stands = live::cast_scene(&mut world, content, id, spawn, CasterLevel::First).ok()?;
         Some(Caster {
             world,
-            actor: scene.caster.actor,
+            actor: stands.caster.actor,
+            target: stands.targets.first().copied(),
             skill,
             results: BTreeMap::new(),
         })
+    }
+
+    /// The ranks the caster can have the skill at: the first alone where they learned it from
+    /// nothing that has ranks.
+    pub fn ranks(&self, content: &Content) -> Vec<Rank> {
+        let learned = self.world.get::<Learned>(self.actor);
+        if learned.is_some_and(|learned| !learned.0.is_empty()) {
+            let def = self.skill.row.id::<SkillDef>().get(content);
+            def.each_rank().collect()
+        } else {
+            vec![Rank::FIRST]
+        }
+    }
+
+    pub fn learn(&mut self, rank: Rank) {
+        if let Some(mut learned) = self.world.get_mut::<Learned>(self.actor) {
+            learned.0.values_mut().for_each(|at| *at = rank);
+        }
     }
 
     /// What `formula` comes to for the caster at each rank of the skill: at the one rank they
@@ -139,22 +171,11 @@ impl Caster {
             facts: Facts::default(),
         };
         let asked = lower_formula(&behaving, pointer, formula, Me::Subject, Them::Nobody).ok()?;
-        let def = self.skill.row.id::<SkillDef>().get(content);
-        let has_ranks = self
-            .world
-            .get::<Learned>(self.actor)
-            .is_some_and(|learned| !learned.0.is_empty());
-        let ranks: Vec<Rank> = if has_ranks {
-            def.each_rank().collect()
-        } else {
-            vec![Rank::FIRST]
-        };
         let mut results = Vec::new();
-        for rank in ranks {
-            if let Some(mut learned) = self.world.get_mut::<Learned>(self.actor) {
-                learned.0.values_mut().for_each(|at| *at = rank);
-            }
-            let result = condition::eval(&self.world, self.actor, &asked, ValueType::Number);
+        for rank in self.ranks(content) {
+            self.learn(rank);
+            let (row, number) = (self.skill.row, ValueType::Number);
+            let result = condition::eval_of(&self.world, row, self.actor, &asked, number)?;
             results.push(result.as_num());
         }
         Some(results)

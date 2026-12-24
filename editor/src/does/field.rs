@@ -16,6 +16,7 @@ use super::formula::{self, Names, Wrong};
 use super::going_on::{self, GoingOn, Way, Ways, caret_in};
 use super::{Held, held, names_here, outline, ranks, row};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
+use crate::rules;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownFormula};
 
@@ -140,9 +141,19 @@ fn mixed(
                     }
                 }
             }
-            _ if schema::table_of(one).is_some() => {
-                let names_one = value.as_str().is_some_and(|path| {
-                    engine::core::content::table_of(path) == schema::table_of(one)
+            _ => {
+                let Some(table) = schema::table_of(one) else {
+                    continue;
+                };
+                let is_word = |one: &&Value| {
+                    schema::table_of(schema::resolve(root, one)).is_none()
+                        && schema::fits(root, one, value)
+                };
+                let names_one = value.as_str().is_some_and(|named| {
+                    match engine::core::content::table_of(named) {
+                        Some(of) => of == table,
+                        None => rules::lists(table) && !beside.iter().any(is_word),
+                    }
                 });
                 let mut picked = if names_one {
                     value.clone()
@@ -155,7 +166,6 @@ fn mixed(
                     changed = edited;
                 }
             }
-            _ => {}
         }
     }
     if let Some(fields) = filled {

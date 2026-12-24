@@ -6,6 +6,7 @@ use editor::forms;
 use editor::row_form;
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
+use editor::tabs::EditorPage;
 use engine::core::content::SchemaMark;
 use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
@@ -15,7 +16,7 @@ use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
 use crate::appears::valley;
-use crate::page::{Page, Sheet};
+use crate::page::{Page, Sheet, TallPage};
 use crate::support::{self, Frames, Window};
 
 const BASE: &str = "burning";
@@ -1018,6 +1019,21 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             let drawn = page.drawn.rect(said).is_some();
             assert!(drawn, "a new {kind} says {said}: {:?}", page.drawn);
         }
+    }
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(valley(), &scratch);
+    for (prop, happens, never) in [
+        ("vein", "When harvested", "When used"),
+        ("rock", "When used", "When harvested"),
+    ] {
+        let page = TallPage::of(
+            &mut editor,
+            EditorPage::for_row("prop", &path("prop", prop)),
+        );
+        let offers = |heading: &str| page.drawn.any(|text| text.contains(heading));
+        assert!(offers(happens), "{prop}: {:?}", page.drawn);
+        assert!(!offers(never), "{prop}: {:?}", page.drawn);
     }
 }
 

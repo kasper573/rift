@@ -12,6 +12,8 @@ pub mod quest_talk;
 mod ranks;
 pub mod row;
 pub(crate) mod run;
+pub(crate) mod status_step;
+mod strength;
 pub mod talk;
 
 use std::collections::BTreeMap;
@@ -30,6 +32,7 @@ use engine::systems::item::ItemDef;
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::npc::NpcDef;
 use engine::systems::quest::QuestDef;
+use engine::systems::resource::RESOURCE_RUNNER;
 use engine::systems::skill::SkillDef;
 use engine::systems::status::StatusEffectDef;
 use serde_json::{Map, Value};
@@ -42,6 +45,7 @@ pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, ListLook, Outline};
 pub(crate) use self::ranks::RankCasters;
+pub(crate) use self::strength::StatusGivers;
 use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -359,7 +363,15 @@ impl Owner {
             return Some(if is_place { AREA_RUNNER } else { OBJECT_RUNNER });
         }
         match (table, plain_pointer(path).as_str()) {
-            (PropDef::TABLE, "") => Some(OBJECT_RUNNER),
+            (PropDef::TABLE, "") => {
+                let prop = cx.project.read_so_far::<PropDef>(cx.row_key.as_deref()?);
+                let harvested = prop.is_some_and(|prop| prop.harvest.is_some());
+                Some(if harvested {
+                    RESOURCE_RUNNER
+                } else {
+                    OBJECT_RUNNER
+                })
+            }
             (BodyDef::TABLE, at) if at == field!(BodyDef, ridden) => Some(MOUNT_RUNNER),
             (table, "") => RunnerKind::named(table),
             _ => None,
@@ -719,6 +731,9 @@ pub(crate) fn show(
     waiting.topics = std::mem::take(&mut outline.waiting_topics);
     ui.data_mut(|data| data.insert_temp(waiting_at, waiting));
     changed |= outline.end(ui, cx, value);
+    if path.is_empty() && owner.table == StatusEffectDef::TABLE {
+        strength::show(ui, cx);
+    }
     changed
 }
 

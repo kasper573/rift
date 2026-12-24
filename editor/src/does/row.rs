@@ -959,6 +959,10 @@ pub const STARTS_ON_A_SKILL: (&str, &str, &str) = ("damage", "amount", "damage(m
 /// The value of a step that can be as strong as the skill whose step it is, and what is typed for
 /// that.
 pub const STRONG_AS_ITS_SKILL: (&str, &str, &str) = ("apply", "power", "power");
+/// The step that gives a status, with the fields that name it and say for how long, and the one
+/// that takes it off, with where it names it.
+pub const GIVES: (&str, &str, &str) = ("apply", "status", "for");
+pub const TAKES_OFF: (&str, &str, &str) = ("remove", "statuses", "status");
 /// The step whose row says what it comes to, and the value of it that does.
 pub const COMES_TO: (&str, &str) = ("damage", "amount");
 /// The steps that act on a thing that is there already: no thing is made for them from the menu,
@@ -984,6 +988,8 @@ pub const SAYS: &str = "say";
 pub const GOES_TO: &str = "go_to";
 /// The step that does a list of a routine, with the fields that name the routine and the list.
 pub const RUNS: (&str, &str, &str) = ("run", "routine", "topic");
+/// The heading of what a skill or an item does as it is used.
+pub const USED: &str = "when_used";
 /// The heading whose steps are typed as a talk.
 pub const TALK: &str = "when_talked_to";
 
@@ -1067,6 +1073,9 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
         named.push((*word, (*field).to_owned()));
     }
     named.push((STRONG_AS_ITS_SKILL.0, STRONG_AS_ITS_SKILL.1.to_owned()));
+    named.push((GIVES.0, GIVES.1.to_owned()));
+    named.push((GIVES.0, GIVES.2.to_owned()));
+    named.push((TAKES_OFF.0, format!("{}.{}", TAKES_OFF.1, TAKES_OFF.2)));
     named.push((KEPT_FOR_GOOD.0, KEPT_FOR_GOOD.1.to_owned()));
     named.push((ATTITUDE.0, ATTITUDE.1.to_owned()));
     named.push((RUNS.0, RUNS.1.to_owned()));

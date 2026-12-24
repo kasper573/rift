@@ -715,6 +715,8 @@ fn editor_appears(ctx: &egui::Context, group: ShownAppears) -> EditorAppearsGrou
                     count_box: open.count.map(|(_, rect)| at(rect)),
                     chance: open.chance.map(|(chance, _)| chance),
                     chance_box: open.chance.map(|(_, rect)| at(rect)),
+                    lasts: open.lasts.and_then(|(lasts, _)| lasts.map(Seconds)),
+                    lasts_box: open.lasts.map(|(_, rect)| at(rect)),
                     remove: at(open.remove),
                 }),
             })
