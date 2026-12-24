@@ -27,6 +27,9 @@ pub struct EditorMessage {
     pub changed: Vec<MessagePlace>,
     /// Whether the places it tells of show under the line.
     pub unfolded: bool,
+    /// Whether it tells how things stand rather than of an act: it stays through what is done
+    /// next, until that is over or it is closed.
+    pub standing: bool,
 }
 
 /// A thing a message tells of, with what became of it.
@@ -177,10 +180,7 @@ impl Messages {
     }
 
     fn tell(&mut self, message: EditorMessage) {
-        // What only informs is over once something newer is told; what offers something to do
-        // waits until it is done or closed.
-        self.told
-            .retain(|told| !told.actions.is_empty() && *told != message);
+        self.told.retain(|told| *told != message);
         self.told.push(message);
     }
 }
@@ -215,6 +215,20 @@ impl Editor {
             deletion: None,
             changed: Vec::new(),
             unfolded: false,
+            standing: false,
+        });
+    }
+
+    /// Tells what is wrong for as long as it is, whatever is done meanwhile.
+    pub(crate) fn tell_standing(&mut self, text: String, actions: Vec<MessageAction>) {
+        self.tell_message(EditorMessage {
+            text,
+            alarming: true,
+            actions,
+            deletion: None,
+            changed: Vec::new(),
+            unfolded: false,
+            standing: true,
         });
     }
 
@@ -232,34 +246,30 @@ impl Editor {
             deletion: None,
             changed,
             unfolded: false,
+            standing: false,
         });
     }
 
     pub(crate) fn tell_message(&mut self, message: EditorMessage) {
         self.say(message.text.clone());
-        self.drop_answered_messages();
+        self.drop_told_acts();
         self.messages.tell(message);
     }
 
-    /// Takes off every message of a deletion that was undone since.
-    pub(crate) fn drop_undone_messages(&mut self) {
-        let applied = self.project.as_ref().map(|p| p.history.applied());
-        self.messages.told.retain(|message| {
-            let deletion = message.deletion.as_ref();
-            let after = deletion.and_then(|deletion| deletion.applied);
-            after.is_none_or(|after| applied.is_some_and(|applied| applied >= after))
-        });
-    }
-
-    /// Takes off every message that offers nothing to do any more, as the undo of a step another
-    /// came after.
-    pub(crate) fn drop_answered_messages(&mut self) {
+    /// Takes off every message of an act, now that another was made or refused: only one whose
+    /// step is still the last, and can be taken back from it, waits.
+    pub(crate) fn drop_told_acts(&mut self) {
         let told = std::mem::take(&mut self.messages.told);
         self.messages.told = told
             .into_iter()
             .filter(|message| {
-                let mut actions = message.actions.iter();
-                actions.any(|action| action.offered(self, message))
+                let mut offered =
+                    (message.actions.iter()).filter(|action| action.offered(self, message));
+                if message.standing {
+                    message.actions.is_empty() || offered.next().is_some()
+                } else {
+                    offered.any(|action| matches!(action, MessageAction::Undo { .. }))
+                }
             })
             .collect();
     }
@@ -294,7 +304,9 @@ impl Editor {
     /// Takes the newest message off the line, and what waited behind it that can no longer be done.
     pub fn close_message(&mut self) {
         self.messages.told.pop();
-        while self.messages.newest().is_some() && self.message_actions().is_empty() {
+        while self.messages.newest().is_some_and(|told| !told.standing)
+            && self.message_actions().is_empty()
+        {
             self.messages.told.pop();
         }
     }

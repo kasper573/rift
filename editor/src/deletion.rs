@@ -361,6 +361,7 @@ fn refuse(editor: &mut Editor, paths: Vec<String>, refused: Refused) {
         deletion: Some(deletion),
         changed: Vec::new(),
         unfolded: false,
+        standing: false,
     });
 }
 
@@ -402,6 +403,7 @@ fn deleted(editor: &mut Editor, deletion: Deletion) {
         deletion: Some(deletion),
         changed: Vec::new(),
         unfolded: false,
+        standing: false,
     });
 }
 

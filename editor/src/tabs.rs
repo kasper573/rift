@@ -209,6 +209,31 @@ impl EditorPage {
         matches!(self, EditorPage::Row { table, key } if registry().default_of(key) == Some(table.as_str()))
     }
 
+    /// The page once what it is about is where `moved` tells it was taken, none where it stayed.
+    pub(crate) fn moved(&self, moved: impl Fn(&str) -> Option<String>) -> Option<EditorPage> {
+        match self {
+            EditorPage::Asset { path } => moved(path).map(|path| EditorPage::Asset { path }),
+            EditorPage::Letters { folder } => {
+                moved(folder).map(|folder| EditorPage::Letters { folder })
+            }
+            EditorPage::Rows { table, keys } => {
+                keys.iter()
+                    .any(|key| moved(key).is_some())
+                    .then(|| EditorPage::Rows {
+                        table: table.clone(),
+                        keys: keys
+                            .iter()
+                            .map(|key| moved(key).unwrap_or_else(|| key.clone()))
+                            .collect(),
+                    })
+            }
+            other => {
+                let (table, key) = other.row()?;
+                moved(&key).map(|to| EditorPage::for_row(&table, &to))
+            }
+        }
+    }
+
     /// The path the page is opened again by, for one a file of the game has.
     fn kept_as(&self) -> Option<String> {
         match self {
@@ -227,6 +252,11 @@ impl EditorPage {
             EditorPage::Asset { .. } => false,
             other => other.row().is_some(),
         }
+    }
+
+    /// Whether the page is there only until the thing it makes is made.
+    pub(crate) fn makes_a_thing(&self) -> bool {
+        matches!(self, EditorPage::New { .. })
     }
 
     /// Whether the page is about the open game rather than about the editor.

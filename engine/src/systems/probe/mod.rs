@@ -204,13 +204,8 @@ pub fn install(app: &mut App, driver: std::net::SocketAddr) {
         let mut answers = GameAnswers::default();
         move |line| {
             let content = loaded(&game);
-            match read_question(&content, line) {
-                Ok(question) => answers.answer(&content, &question),
-                Err(error) => {
-                    bevy::log::error!("the probe's driver asked {line}: {error}");
-                    std::process::exit(1);
-                }
-            }
+            let question = read_question(&content, line)?;
+            Ok(answers.answer(&content, &question))
         }
     });
     app.insert_non_send(Probe {
@@ -1052,7 +1047,12 @@ fn draw_accessibly(
 
 /// Takes the questions asked since the last frame, before the frame begins, so a frame asked
 /// for a snapshot draws what the snapshot reads of the interface.
-fn take_questions(mut probe: NonSendMut<Probe>, mut reads: ResMut<ReadsUi>) {
+fn take_questions(
+    mut probe: NonSendMut<Probe>,
+    mut reads: ResMut<ReadsUi>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    exit.write_batch(probe.socket.ended());
     let asked = probe.socket.asked();
     probe.asked.extend(asked);
     reads.0 = probe

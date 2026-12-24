@@ -178,7 +178,7 @@ fn undoing_a_merged_step_restores_every_file_it_came_to_touch() {
 fn viewpoint() -> EditViewpoint {
     EditViewpoint {
         selection: RowSelection::game(),
-        camera: None,
+        ..EditViewpoint::default()
     }
 }
 

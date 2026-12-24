@@ -718,7 +718,8 @@ The runtimes know no infrastructure, only protocols:
   the menu open, what its top bar and its line say, whether what was done is saved, every step that
   can be undone or done again in words, whether the game plays and how many edits it lacks, what its
   search box answers, the place its page was opened at, its stage and selection), the rows of its list
-  or its scene, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
+  or its scene, and its frames. `rift schema probe` prints the protocol's schema. A program that answers a driver ends
+  once the driver hangs up, as it does when its window is closed. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over
   HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play the one

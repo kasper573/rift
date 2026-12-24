@@ -711,6 +711,7 @@ impl Editor {
             return Ok(());
         }
         let viewpoint = EditViewpoint {
+            page: self.tabs.in_front().cloned(),
             selection: self.selection.clone(),
             camera: self.views.camera_state(),
         };
@@ -747,6 +748,7 @@ impl Editor {
         match project.commit(checked, viewpoint) {
             Ok(()) => {
                 self.unseen_acts = Some(acts);
+                self.drop_told_acts();
                 self.follow_moved_nodes();
                 self.form.went_through();
                 Ok(())
@@ -758,6 +760,7 @@ impl Editor {
     /// Keeps `refusal` at the place it names. Gives why.
     fn refused(&mut self, refusal: &EditRefusal) -> String {
         self.last_refusal = Some(refusal.clone());
+        self.drop_told_acts();
         let mut said = refusal.told_plainly();
         if let Some(project) = &self.project {
             said = crate::findings::in_names(project, &said);
@@ -807,23 +810,32 @@ impl Editor {
         });
     }
 
-    /// Goes to what `applied` changed, the pages about what it moved going along.
+    /// Goes to where `applied` was made, the pages about what it moved going along.
     pub fn return_to(&mut self, applied: AppliedStep) {
         self.follow_moved_nodes();
         for moves in &applied.moves {
             crate::moves::follow(self, moves);
         }
         self.close_gone_pages();
-        self.show_touched(&applied);
+        self.show_where_made(&applied);
         self.selection = applied.viewpoint.selection;
         self.views.restore_camera(applied.viewpoint.camera);
     }
 
-    /// Opens the page of what `applied` changed, unless the one in front shows some of it.
-    fn show_touched(&mut self, applied: &AppliedStep) {
+    /// Opens the page `applied` was made on. Where that is gone, or was there only to make
+    /// something, opens the page of what `applied` changed, unless the one in front shows some of
+    /// it.
+    fn show_where_made(&mut self, applied: &AppliedStep) {
         let Some(files) = self.project.as_ref().map(|project| project.files.clone()) else {
             return;
         };
+        let made_on = applied.viewpoint.page.as_ref();
+        if let Some(page) = made_on.filter(|page| page.stands(&files) && !page.makes_a_thing()) {
+            if self.tabs.in_front() != Some(page) {
+                self.open_page(page.clone());
+            }
+            return;
+        }
         let front = self.tabs.in_front();
         if front.is_some_and(|page| applied.touched.iter().any(|file| page.shows(file))) {
             return;
@@ -857,6 +869,7 @@ impl Editor {
         match (travel.go)(project) {
             Some(applied) => {
                 self.unseen_acts = None;
+                self.drop_told_acts();
                 let label = applied.label.clone();
                 self.return_to(applied);
                 if let Some(did) = travel.did {
@@ -1088,10 +1101,9 @@ impl Editor {
         };
         let reason = self.refused(&refused.refusal);
         crate::import::sheet::refused(self, &refused.label, &reason);
-        if self.form.refuse_made(&refused.label, &reason) {
-            // What the line told of the step tells of nothing now.
-            self.drop_answered_messages();
-        } else if !crate::views::body::refused(self, &refused.label, &reason) {
+        if !self.form.refuse_made(&refused.label, &reason)
+            && !crate::views::body::refused(self, &refused.label, &reason)
+        {
             self.warn(format!("{}: refused · {reason}", refused.label));
         }
     }
@@ -1207,12 +1219,16 @@ impl Editor {
             )
         };
         let text = crate::views::area::drop_gone(self).unwrap_or(text);
-        self.tell_with(text, !actions.is_empty(), actions);
+        if actions.is_empty() {
+            self.tell(text);
+        } else {
+            self.tell_standing(text, actions);
+        }
         crate::import::returning::came_back(self, taken);
     }
 
     /// Says on the line why the edits can't be written, for as long as they can't.
-    fn tell_write_failure(&mut self) {
+    pub fn tell_write_failure(&mut self) {
         let refusal = self.project.as_ref().and_then(Project::not_written);
         let said = refusal.map(|refusal| {
             format!(
@@ -1227,7 +1243,7 @@ impl Editor {
             self.messages.withdraw(&over);
         }
         if let Some(said) = said {
-            self.warn(said);
+            self.tell_standing(said, Vec::new());
         }
     }
 }

@@ -1278,24 +1278,23 @@ fn plain(line: &str) -> String {
 }
 
 fn fail(editor: &mut Editor, failure: PlayFailure) {
-    let (said, actions) = match failure {
+    match failure {
         PlayFailure::NotStarted(reason, actions) => {
             let said = if editor.play.running.is_some() {
                 "The game goes on without your edits"
             } else {
                 "The game can't be played yet"
             };
-            (format!("{said}: {reason}"), actions)
+            editor.tell_with(format!("{said}: {reason}"), true, actions);
         }
         PlayFailure::Stopped(reason) => {
             if let Some(running) = editor.play.running.as_mut() {
                 running.stop();
             }
-            (
+            editor.tell_standing(
                 format!("The game stopped: {reason}"),
                 vec![MessageAction::ShowPlayLog, MessageAction::PlayAgain],
-            )
+            );
         }
-    };
-    editor.tell_with(said, true, actions);
+    }
 }

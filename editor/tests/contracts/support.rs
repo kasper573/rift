@@ -676,6 +676,11 @@ impl Window {
         Window(Frames::new(egui::vec2(1600.0, 4000.0)))
     }
 
+    /// One so low that a page shows only in part.
+    pub fn low() -> Window {
+        Window(Frames::new(egui::vec2(1600.0, 500.0)))
+    }
+
     /// Draws the editor while another program holds `files` over it.
     pub fn held_over(&mut self, editor: &mut Editor, files: &[&str]) -> Drawn {
         let files = files.iter().map(|file| egui::HoveredFile {

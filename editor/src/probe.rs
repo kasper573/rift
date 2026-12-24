@@ -61,9 +61,8 @@ pub struct Probed {
 
 /// Answers the driver at `driver`, a frame after each question.
 pub fn install(app: &mut App, driver: SocketAddr) {
-    let socket = ProbeSocket::<EditorFrameQuestion>::connect(driver, |line| {
-        bevy::log::error!("the editor's probe was asked {line}, which it doesn't answer");
-        std::process::exit(1);
+    let socket = ProbeSocket::<EditorFrameQuestion>::connect(driver, |_| {
+        Err("the editor's probe doesn't answer that".to_owned())
     });
     app.insert_non_send(EditorProbe {
         socket,
@@ -89,7 +88,9 @@ fn take_questions(
     mut probe: NonSendMut<EditorProbe>,
     mut probed: ResMut<Probed>,
     mut reads: ResMut<ReadsUi>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    exit.write_batch(probe.socket.ended());
     let asked = probe.socket.asked();
     probe.asked.extend(asked);
     let snapshot_asked = probe

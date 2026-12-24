@@ -24,6 +24,7 @@ use super::scene_files::{self, scene_file, scene_kept_in};
 use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::NodePath;
 use crate::moves::PathMove;
+use crate::tabs::EditorPage;
 
 /// How much of the history file may be lines let go of before it is written again without them:
 /// what keeps an edit from writing the whole of a long history again.
@@ -41,6 +42,8 @@ struct HistoryLine {
     scene: Vec<HistoryScene>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     moves: Vec<PathMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page: Option<EditorPage>,
 }
 
 /// A file a step wrote: its bytes before it, none where it wasn't there, and the hash of its bytes
@@ -272,6 +275,7 @@ impl LineRead {
             after,
             scenes,
             moves: line.moves,
+            page: line.page,
             selection,
             camera: None,
             at: SystemTime::UNIX_EPOCH + Duration::from_millis(line.at.0),
@@ -472,6 +476,7 @@ fn line_of(step: &EditStep, files: &ProjectFiles, reader: &FolderReader) -> Opti
         files: kept,
         scene: scenes,
         moves: step.moves.clone(),
+        page: step.page.clone(),
     };
     let mut line = serde_json::to_vec(&line).ok()?;
     line.push(b'\n');

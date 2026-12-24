@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use bevy::app::AppExit;
 use serde::de::DeserializeOwned;
 
 /// The driver asks with a line and waits for its answer: a frame after it answers a question of
@@ -10,6 +11,7 @@ use serde::de::DeserializeOwned;
 pub struct ProbeSocket<Q> {
     asked: Receiver<Q>,
     answers: Answers,
+    ended: Arc<OnceLock<AppExit>>,
 }
 
 /// Where answers go, from whichever thread has one. A driver that hung up wants no more of them.
@@ -25,10 +27,11 @@ impl Answers {
 
 impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
     /// Connects to the driver at `driver`, answering every line that isn't a question of `Q` with
-    /// what `otherwise` says of it.
+    /// what `otherwise` says of it, or with none where that tells why there is no answer: the
+    /// driver is at fault then, and nothing it asks after that is heard.
     pub fn connect(
         driver: SocketAddr,
-        mut otherwise: impl FnMut(&str) -> String + Send + 'static,
+        mut otherwise: impl FnMut(&str) -> Result<String, String> + Send + 'static,
     ) -> ProbeSocket<Q> {
         let stream = TcpStream::connect(driver)
             .unwrap_or_else(|error| panic!("the probe's driver at {driver}: {error}"));
@@ -42,19 +45,44 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
             .expect("a second handle on the probe socket");
         let answers = Answers(Arc::new(Mutex::new(stream)));
         let (ask, asked) = channel();
-        let thread_answers = answers.clone();
+        let ended = Arc::new(OnceLock::new());
+        let (thread_answers, ends) = (answers.clone(), ended.clone());
         crate::core::work::service(move || {
-            for line in BufReader::new(questions).lines().map_while(Result::ok) {
-                if let Ok(question) = serde_json::from_str::<Q>(&line) {
-                    if ask.send(question).is_err() {
-                        return;
+            let mut questions = BufReader::new(questions);
+            let mut line = String::new();
+            // A line cut short is the driver's last: it hung up within it.
+            while questions.read_line(&mut line).is_ok() && line.ends_with('\n') {
+                let asked = line.trim_end();
+                match serde_json::from_str::<Q>(asked) {
+                    Ok(question) => {
+                        if ask.send(question).is_err() {
+                            return;
+                        }
                     }
-                    continue;
+                    Err(_) => match otherwise(asked) {
+                        Ok(answer) => thread_answers.give(&answer),
+                        Err(why) => {
+                            bevy::log::error!("the probe's driver asked {asked}: {why}");
+                            let _ = ends.set(AppExit::error());
+                            return;
+                        }
+                    },
                 }
-                thread_answers.give(&otherwise(&line));
+                line.clear();
             }
+            let _ = ends.set(AppExit::Success);
         });
-        ProbeSocket { asked, answers }
+        ProbeSocket {
+            asked,
+            answers,
+            ended,
+        }
+    }
+
+    /// How the program is to end, once its driver hung up or asked what has no answer: from its own
+    /// loop, as when its window is closed.
+    pub fn ended(&self) -> Option<AppExit> {
+        self.ended.get().cloned()
     }
 
     /// The frame questions asked since the last frame.

@@ -65,7 +65,7 @@ use crate::doc::ops::{NodeMove, apply_all};
 use crate::inbox::ChannelInbox;
 use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
-use crate::tabs::file_title;
+use crate::tabs::{EditorPage, file_title};
 use crate::unused::UnusedContent;
 use crate::usages::{ContentUsage, ContentUsages, is_model};
 use crate::views::area::nodes::SceneBundle;
@@ -445,6 +445,7 @@ pub(crate) fn problem_place(file: &str, pointer: &str) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditViewpoint {
+    pub page: Option<EditorPage>,
     pub selection: RowSelection,
     pub camera: Option<AreaCameraState>,
 }
@@ -475,6 +476,7 @@ impl AppliedStep {
         });
         AppliedStep {
             viewpoint: EditViewpoint {
+                page: step.page.clone(),
                 selection: step.selection.clone(),
                 camera: step.camera.clone(),
             },
@@ -494,10 +496,16 @@ impl AppliedStep {
 
     fn redone(step: &EditStep) -> AppliedStep {
         let mut applied = AppliedStep::of(step);
+        let moved = |path: &str| step.moves.iter().find_map(|step| step.moved(path));
         for key in &mut applied.viewpoint.selection.keys {
-            if let Some(to) = step.moves.iter().find_map(|step| step.moved(key)) {
+            if let Some(to) = moved(key) {
                 *key = to;
             }
+        }
+        if let Some(page) = &mut applied.viewpoint.page
+            && let Some(to) = page.moved(moved)
+        {
+            *page = to;
         }
         applied.moves.push(step.moves.clone());
         applied
@@ -1418,6 +1426,7 @@ impl Project {
                 after: changes.into_iter().map(FileAfter::of).collect(),
                 scenes: scene_steps,
                 moves,
+                page: viewpoint.page,
                 selection: viewpoint.selection,
                 camera: viewpoint.camera,
                 at: SystemTime::now(),
@@ -2044,6 +2053,7 @@ impl Project {
             after,
             scenes: Vec::new(),
             moves: Vec::new(),
+            page: None,
             selection: RowSelection::default(),
             camera: None,
             at: SystemTime::now(),

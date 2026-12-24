@@ -1,12 +1,14 @@
 use editor::app::Editor;
 use editor::lists;
-use editor::project::RowSelection;
+use editor::project::{ContentEdit, RowSelection, json_bytes};
 use editor::tabs::{EditorPage, TabsClosed, page_in_front};
+use engine::core::content::SETTINGS_FILE;
 use serde_json::json;
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers, PointerButton};
 
 use crate::page::Page;
+use crate::script_actions::add_step;
 use crate::support::{self, Window};
 
 fn camp() -> Game {
@@ -171,6 +173,52 @@ fn undo_and_redo_go_to_what_they_changed_and_a_page_stays_with_the_thing_it_is_a
     editor.undo();
     editor.finish_busy();
     assert_eq!(front(&editor), Some(named));
+}
+
+#[test]
+fn undo_and_redo_show_the_page_a_step_was_made_on_whichever_page_its_file_has() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    camp()
+        .asset("icons/hand.png", testkit::png(4, 4))
+        .npc(
+            "crier",
+            8.0,
+            json!({ "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
+        )
+        .write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    let crier = EditorPage::for_row("npc", &path("npc", "crier"));
+    let undone_and_done_again = |editor: &mut Editor, made_on: &EditorPage| {
+        for went in [Editor::undo as fn(&mut Editor), Editor::redo] {
+            editor.open_page(EditorPage::Game);
+            went(editor);
+            assert_eq!(page_in_front(editor).as_ref(), Some(made_on));
+        }
+    };
+    let mut page = Page::of(&mut editor, "npc", "crier");
+    add_step(&mut page, &mut editor, "/when_started/do", "wait");
+    undone_and_done_again(&mut editor, &crier);
+
+    editor.open_page(EditorPage::Interface);
+    let mut settings = support::files(&mut editor)
+        .json_owned(SETTINGS_FILE)
+        .expect("the settings");
+    settings["interface"] = json!({ "icons": { "map": "icons/hand.png" } });
+    let mut edit = ContentEdit::new("Another picture");
+    edit.write(SETTINGS_FILE, json_bytes(&settings));
+    editor.try_apply(edit).expect("applies");
+
+    undone_and_done_again(&mut editor, &EditorPage::Interface);
+    support::written(&mut editor);
+    editor.close_project();
+
+    let mut again = support::start(&scratch);
+    for made_on in [EditorPage::Interface, crier] {
+        again.open_page(EditorPage::Game);
+        again.undo();
+        let front = page_in_front(&again);
+        assert_eq!(front, Some(made_on), "in a later session too");
+    }
 }
 
 #[test]

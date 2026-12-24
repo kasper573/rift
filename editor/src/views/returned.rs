@@ -134,9 +134,7 @@ pub(crate) fn act(editor: &mut Editor, act: ModelAct) {
             }
         }
         ModelAct::ShowChanges(models) => {
-            for model in models {
-                editor.views.returned.put_away(&model, false);
-            }
+            editor.views.returned.open_again(&models);
         }
     }
 }
@@ -359,8 +357,9 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&Bo
     let put_away = put_away.map(|button: Response| (button.rect, button.clicked()));
     let buttons = put_away.iter().map(|(rect, _)| *rect).collect();
     tell(ui, model, rect, ShownModelState::Changed(told), buttons);
+    editor.views.returned.drawn(ui, model, rect);
     if put_away.is_some_and(|(_, clicked)| clicked) {
-        editor.views.returned.put_away(model, true);
+        editor.views.returned.put_away(model);
     }
     if let Some((part, choice)) = chosen
         && let Err(reason) = returning::choose(editor, model, &part, choice)

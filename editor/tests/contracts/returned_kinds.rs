@@ -10,12 +10,15 @@ use editor::import::model::{MEANT_MARK, Model};
 use editor::import::repair::{ModelPart, PartChoice};
 use editor::import::{elsewhere, returning};
 use editor::project::watch::FolderChange;
+use editor::shown::ShownModelState;
 use engine::core::content::files::part_file;
 use engine::core::content::gltf::{self, NodeTree};
 use engine::core::units::{Millis, Seconds};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{Game, path, piece_file};
+use ui::egui::{self, PointerButton};
+use ui::glyph::phosphor;
 
 use crate::support::{self, Window};
 
@@ -280,6 +283,58 @@ fn an_export_by_hand_is_repaired_from_the_version_kept_and_is_one_step() {
         let back = standing(&mut editor, &kind.file);
         assert!(back == kind.finished, "{} is as it was", kind.called);
     }
+}
+
+#[test]
+fn a_list_put_away_opens_in_sight_from_the_menu_however_far_down_its_page_is() {
+    let kinds = kinds();
+    let kind = &kinds[1];
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = with_kept(&scratch);
+    let exported = put_together_anew(&kind.exported);
+    saved_elsewhere(&mut editor, &scratch, &kind.file, &exported);
+    editor.open_row(kind.page.0, &kind.page.1);
+    let mut window = Window::low();
+    let cards = window.told(&mut editor).model_cards;
+    let list = cards.iter().find(|card| card.model == kind.file);
+    let list = list.expect("the list of what changed");
+    let away = list.buttons.first().expect("a way to put it away").center();
+    let within = list.rect.center();
+    let ShownModelState::Changed(changes) = &list.state else {
+        panic!("what changed is listed");
+    };
+    let change = changes.first().expect("a change").says.clone();
+    window.click_at(&mut editor, away, PointerButton::Primary);
+    let head = "Click a row and it plays on the stage.";
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.seen(head).is_some(), "{drawn:?}");
+    let down = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -600.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    for _ in 0..4 {
+        window.frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(within), down.clone()],
+        );
+    }
+
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.seen(head).is_none(), "the head is out of sight");
+    let marks = drawn
+        .0
+        .iter()
+        .filter(|(text, _)| text == phosphor::DOTS_THREE);
+    let menu = marks.map(|(_, rect)| rect.center());
+    let menu = menu.min_by(|one, other| one.y.total_cmp(&other.y));
+    let menu = menu.expect("the page's menu");
+    window.click_at(&mut editor, menu, PointerButton::Primary);
+    window.click(&mut editor, "What changed");
+
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.seen(&change).is_some(), "{change}: {drawn:?}");
 }
 
 #[test]

@@ -213,12 +213,11 @@ pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
             return;
         };
         editor.closing = Some(then);
-        editor.tell_with(
+        editor.tell_standing(
             format!(
                 "Not closed, since {} can't be written: {}",
                 refusal.file, refusal.reason
             ),
-            true,
             vec![MessageAction::CloseAnyway],
         );
     });
@@ -251,7 +250,6 @@ pub(crate) fn pretty_path(path: &Path) -> String {
 /// The newest message, with what can be done about it, in the room it always has, so nothing under
 /// it moves as one comes and goes. The places it tells of lie over the page while they are unfolded.
 fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
-    editor.drop_undone_messages();
     let Some(message) = editor.messages.newest().cloned() else {
         return;
     };

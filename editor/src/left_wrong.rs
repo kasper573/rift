@@ -177,6 +177,7 @@ impl Editor {
             deletion: None,
             changed,
             unfolded: false,
+            standing: false,
         });
     }
 }

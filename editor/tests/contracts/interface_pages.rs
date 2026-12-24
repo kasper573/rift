@@ -204,4 +204,13 @@ fn a_message_is_found_by_its_words_reworded_within_what_it_takes_and_put_back() 
 
     page.click_on(&mut editor, "Back to inherited");
     assert_eq!(states(&mut editor, MESSAGES_FILE).pointer(pointer), None);
+
+    editor.undo();
+    page.settle(&mut editor);
+    let again = format!("{said} it");
+    let shown = [0, 1, 2].map(|before| page.drawn.nth(&again, before).y);
+    assert!(
+        shown.is_sorted(),
+        "its box, the line a player reads and its row say it again: {shown:?}"
+    );
 }

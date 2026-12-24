@@ -8,6 +8,7 @@ use super::files::{FileBytes, FileChange, hash};
 use super::scene_files::scene_file;
 use crate::doc::history::SceneStep;
 use crate::moves::PathMove;
+use crate::tabs::EditorPage;
 
 pub const MAX_STEPS: usize = 1000;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -25,6 +26,8 @@ pub struct EditStep {
     pub scenes: Vec<SceneStep>,
     /// Where it took what moved.
     pub moves: Vec<PathMove>,
+    /// The page in front as it was made, by its paths before it.
+    pub page: Option<EditorPage>,
     pub selection: RowSelection,
     pub camera: Option<AreaCameraState>,
     pub at: SystemTime,

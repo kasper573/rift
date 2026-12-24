@@ -38,7 +38,7 @@ fn caster() -> Game {
 
 /// Adds the step the menu finds for `typed` to the list the page shows whose place ends in
 /// `list`.
-fn add_step(page: &mut Page, editor: &mut editor::app::Editor, list: &str, typed: &str) {
+pub fn add_step(page: &mut Page, editor: &mut editor::app::Editor, list: &str, typed: &str) {
     let add = shown_list(page, list)
         .add
         .expect("the list ends in what adds a step");

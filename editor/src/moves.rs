@@ -12,7 +12,6 @@ use crate::app::Editor;
 use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_of, folder_entry, is_folder};
 use crate::project::{ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles};
-use crate::tabs::EditorPage;
 use crate::usages::{ContentUsage, ContentUsages, is_model};
 use ui::words;
 
@@ -469,27 +468,7 @@ pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(
 /// Points open tabs, the selection and open folders at where `moves` took what they show.
 pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
     let moved = |path: &str| moves.iter().find_map(|step| step.moved(path));
-    editor.rename_pages(|page| match page {
-        EditorPage::Asset { path } => moved(path).map(|path| EditorPage::Asset { path }),
-        EditorPage::Letters { folder } => {
-            moved(folder).map(|folder| EditorPage::Letters { folder })
-        }
-        EditorPage::Rows { table, keys } => {
-            keys.iter()
-                .any(|key| moved(key).is_some())
-                .then(|| EditorPage::Rows {
-                    table: table.clone(),
-                    keys: keys
-                        .iter()
-                        .map(|key| moved(key).unwrap_or_else(|| key.clone()))
-                        .collect(),
-                })
-        }
-        other => {
-            let (table, key) = other.row()?;
-            moved(&key).map(|to| EditorPage::for_row(&table, &to))
-        }
-    });
+    editor.rename_pages(|page| page.moved(moved));
     for key in &mut editor.selection.keys {
         if let Some(to) = moved(key) {
             *key = to;

@@ -133,7 +133,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     match act {
         Some(ModelAct::Replace) => browse(editor, key),
         Some(ModelAct::ShowFile) => elsewhere::show_file(editor, &path),
-        Some(ModelAct::ShowChanges) => editor.views.returned.put_away(&path, false),
+        Some(ModelAct::ShowChanges) => editor.views.returned.open_again(&[path]),
         Some(ModelAct::Glow) => {
             let view = editor.views.prop.views.view_mut(key);
             view.glowing = !glowing;

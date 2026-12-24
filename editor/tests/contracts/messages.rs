@@ -1,3 +1,6 @@
+use editor::app::Editor;
+use editor::project::ContentEdit;
+use engine::core::content::SETTINGS_FILE;
 use serde_json::json;
 use testkit::path;
 
@@ -41,4 +44,50 @@ fn the_line_shows_the_newest_message_counts_those_waiting_and_moves_nothing_as_i
     editor.close_message();
     let closed = window.frame(&mut editor, Vec::new());
     assert_eq!(rail_at(&closed), quiet, "nor as it goes");
+}
+
+#[test]
+fn a_line_of_an_act_goes_with_the_next_and_one_of_how_things_stand_stays_until_that_is_over() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    support::game().write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    let line = |editor: &Editor| editor.messages.newest().map(|told| told.text.clone());
+    let note = |file: &str| {
+        let mut edit = ContentEdit::new("A note");
+        edit.write(file, b"Dig".as_slice().into());
+        edit
+    };
+
+    editor.warn("Can't stand on the floor");
+    editor.try_apply(note("a.md")).expect("applies");
+    assert_eq!(line(&editor), None, "why the one before was refused");
+    editor.tell_undoable("Wrote it down");
+    editor.warn("Can't stand on the floor");
+    editor.close_message();
+    assert_eq!(line(&editor).as_deref(), Some("Wrote it down"), "it waited");
+    editor.try_apply(note("b.md")).expect("applies");
+    assert_eq!(line(&editor), None, "what the one before did");
+    editor.warn("Can't stand on the floor");
+    let mut unread = ContentEdit::new("Break it");
+    unread.write(SETTINGS_FILE, b"[]".as_slice().into());
+    editor.try_apply(unread).expect_err("refused");
+    assert_eq!(line(&editor), None, "a refusal ends it as well");
+
+    let in_the_way = scratch.path().join("game/plans");
+    std::fs::write(&in_the_way, "in the way").expect("written");
+    editor.try_apply(note("plans/dig.md")).expect("applies");
+    let write = |editor: &mut Editor| {
+        let project = editor.project.as_mut().expect("a project");
+        let written = project.write_out().is_ok();
+        editor.tell_write_failure();
+        written
+    };
+    assert!(!write(&mut editor));
+    let stuck = line(&editor).expect("the line says so");
+    editor.tell("Looked round");
+    editor.try_apply(note("c.md")).expect("applies");
+    assert_eq!(line(&editor), Some(stuck), "it still can't be written");
+    std::fs::remove_file(&in_the_way).expect("out of the way");
+    assert!(write(&mut editor));
+    assert_eq!(line(&editor), None);
 }

@@ -83,9 +83,16 @@ fn sample_of(content: &Content, argument: &str) -> Option<String> {
 /// The message open above the list, and what is typed over it.
 struct OpenMessage {
     pointer: String,
-    typed: String,
+    typed: Option<TypedOver>,
     /// The letters selected in its box, from the first to past the last.
     selected: (usize, usize),
+}
+
+/// Words typed over a message and not taken yet, which stand while the game says what they were
+/// typed over.
+struct TypedOver {
+    held: String,
+    words: String,
 }
 
 /// What a list was worked out for.
@@ -163,7 +170,7 @@ fn page(editor: &mut Editor, ui: &mut Ui, key: &str) {
             .any(|known| known.pointer == **landed)
             && open != Some(landed)
     }) {
-        view.open(&landed, &value);
+        view.open(&landed);
     }
     let changed = {
         let shapes = editor.shapes;
@@ -193,19 +200,14 @@ fn page(editor: &mut Editor, ui: &mut Ui, key: &str) {
     }
     for action in actions {
         row_form::act(editor, action, Messages::TABLE, key);
-        if let Some(open) = editor.views.text.open.take() {
-            let said = editor.fields_json(key).unwrap_or_default();
-            editor.views.text.open(&open.pointer, &said);
-        }
     }
 }
 
 impl TextView {
-    fn open(&mut self, pointer: &str, value: &Value) {
-        let typed = value.pointer(pointer).and_then(Value::as_str);
+    fn open(&mut self, pointer: &str) {
         self.open = Some(OpenMessage {
             pointer: pointer.to_owned(),
-            typed: typed.unwrap_or_default().to_owned(),
+            typed: None,
             selected: (0, 0),
         });
     }
@@ -264,7 +266,7 @@ impl TextView {
                 }
             });
         if let Some(known) = pressed {
-            self.open(&known.pointer, value);
+            self.open(&known.pointer);
         }
         said
     }
@@ -368,6 +370,8 @@ impl OpenMessage {
     ) -> (bool, Option<String>) {
         let held = value.pointer(&known.pointer).and_then(Value::as_str);
         let held = held.unwrap_or_default();
+        let standing = self.typed.take().filter(|typed| typed.held == held);
+        let mut words = standing.map_or_else(|| held.to_owned(), |typed| typed.words);
         let mut closed = false;
         let mut said = None;
         let mut mark = None;
@@ -382,9 +386,9 @@ impl OpenMessage {
             });
             let id = Id::new(("message", &known.pointer));
             if known.declared.drawn == Drawn::Line {
-                self.style_bar(ui, id);
+                self.style_bar(ui, id, &mut words);
             }
-            let edit = egui::TextEdit::multiline(&mut self.typed)
+            let edit = egui::TextEdit::multiline(&mut words)
                 .id(id)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY)
@@ -393,7 +397,7 @@ impl OpenMessage {
                 let [from, to] = range.sorted_cursors().map(|cursor| cursor.index.0);
                 self.selected = (from, to);
             }
-            let read = known.declared.read(&self.typed);
+            let read = known.declared.read(&words);
             if let Err(why) = &read {
                 field::refusal(ui, why);
             }
@@ -403,7 +407,7 @@ impl OpenMessage {
                     for (name, _) in &known.declared.takes {
                         if controls::marked(ui, Mark::Plus, *name).clicked() {
                             let taken = format!("{{{name}}}");
-                            self.put(ui, id, &taken, "");
+                            self.put(ui, id, &mut words, (&taken, ""));
                         }
                     }
                 });
@@ -421,12 +425,12 @@ impl OpenMessage {
             }
             let sends = edit.response.has_focus()
                 && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
-            if (edit.response.lost_focus() || sends) && read.is_ok() && self.typed != held {
+            if (edit.response.lost_focus() || sends) && read.is_ok() && words != held {
                 let given_up = ui.input(|input| EditorKey::Cancel.pressed(input));
                 if given_up {
-                    self.typed = held.to_owned();
+                    words = held.to_owned();
                 } else {
-                    said = Some(self.typed.clone());
+                    said = Some(words.clone());
                 }
             }
             if own(cx, &known.pointer) {
@@ -451,11 +455,15 @@ impl OpenMessage {
         });
         let rect = framed.response.rect;
         told(ui, cx, known, (rect, mark), held);
+        self.typed = (words != held).then(|| TypedOver {
+            held: held.to_owned(),
+            words,
+        });
         (closed, said)
     }
 
     /// The styles a line takes, each put round what is selected.
-    fn style_bar(&mut self, ui: &mut Ui, id: Id) {
+    fn style_bar(&mut self, ui: &mut Ui, id: Id, words: &mut String) {
         ui.horizontal_wrapped(|ui| {
             let (from, to) = self.selected;
             for (name, _) in tags::styles() {
@@ -464,16 +472,17 @@ impl OpenMessage {
                     .on_disabled_hover_text("Select the words to style")
                     .clicked()
                 {
-                    self.put(ui, id, &format!("<{name}>"), &format!("</{name}>"));
+                    let round = (&*format!("<{name}>"), &*format!("</{name}>"));
+                    self.put(ui, id, words, round);
                 }
             }
         });
     }
 
-    /// Puts `before` and `after` round what is selected, in the place of it where there is no
-    /// `after`, and the caret behind them.
-    fn put(&mut self, ui: &Ui, id: Id, before: &str, after: &str) {
-        let letters: Vec<char> = self.typed.chars().collect();
+    /// Puts `before` and `after` round what is selected of `words`, in the place of it where there
+    /// is no `after`, and the caret behind them.
+    fn put(&mut self, ui: &Ui, id: Id, words: &mut String, (before, after): (&str, &str)) {
+        let letters: Vec<char> = words.chars().collect();
         let to = self.selected.1.min(letters.len());
         let from = self.selected.0.min(to);
         let within: String = match after {
@@ -483,7 +492,7 @@ impl OpenMessage {
         let put = format!("{before}{within}{after}");
         let caret = from + put.chars().count();
         let around = |letters: &[char]| letters.iter().collect::<String>();
-        self.typed = format!(
+        *words = format!(
             "{}{put}{}",
             around(&letters[..from]),
             around(&letters[to..])

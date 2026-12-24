@@ -7,11 +7,13 @@ use std::path::Path;
 
 use engine::core::content::gltf;
 use engine::systems::area::prop::{Footprint, PropDef};
+use ui::egui::{Rect, Ui};
 
 use super::model::Model;
 use super::repair::{self, ModelPart, PartChoice, RepairedModel};
 use super::taking::taken_in;
 use crate::app::Editor;
+use crate::landing::ComesInSight;
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, ProjectFiles, files, saved_label};
 use crate::views::prop::{self, doubt};
@@ -21,6 +23,8 @@ use crate::views::prop::{self, doubt};
 pub struct ReturnedModels {
     models: HashMap<String, ReturnedModel>,
     refused: HashMap<String, RefusedModel>,
+    /// The model whose list was opened again last, brought in sight.
+    opened: Option<(String, ComesInSight)>,
 }
 
 /// A model another program saved, beside the version it was before.
@@ -57,9 +61,29 @@ impl ReturnedModels {
         known.map(String::as_str)
     }
 
-    pub(crate) fn put_away(&mut self, path: &str, away: bool) {
+    pub(crate) fn put_away(&mut self, path: &str) {
         if let Some(returned) = self.models.get_mut(path) {
-            returned.put_away = away;
+            returned.put_away = true;
+        }
+    }
+
+    /// Opens the lists of the models at `paths` that were put away, the first of them in sight.
+    pub(crate) fn open_again(&mut self, paths: &[String]) {
+        for path in paths {
+            if let Some(returned) = self.models.get_mut(path) {
+                returned.put_away = false;
+            }
+        }
+        let first = paths.first().cloned();
+        self.opened = first.map(|path| (path, ComesInSight::default()));
+    }
+
+    /// Tells that the list of the model at `path` was drawn in `rect`.
+    pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: Rect) {
+        if let Some((opened, sight)) = &mut self.opened
+            && opened == path
+        {
+            sight.drawn(ui, rect);
         }
     }
 }
