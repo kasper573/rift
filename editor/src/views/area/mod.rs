@@ -981,7 +981,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         let stood = (0u32..)
             .map_while(|index| area.building(index))
             .position(|stood| stood.at == building.at && stood.yaw == building.turn)?;
-        Some(Housed::on(stood as u32, inside.storey.0))
+        let indoors = building.building.get(&frame.content).indoors;
+        Some((Housed::on(stood as u32, inside.storey.0), indoors))
     });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.lit(&frame.content);
@@ -1002,7 +1003,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         cast,
         effect: None,
         stood,
-        lifted,
+        lifted: lifted.map(|(housed, _)| housed),
+        indoors: lifted.and_then(|(_, indoors)| indoors),
         outlines,
         pointer: frame.pointer.and_then(|pointer| frame.pixel(pointer)),
     });

@@ -462,6 +462,7 @@ pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: Sta
         outlines: Default::default(),
         pointer: None,
         lifted: None,
+        indoors: None,
     });
 }
 

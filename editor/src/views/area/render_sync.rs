@@ -14,10 +14,11 @@ use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::core::units::Meters;
 use engine::systems::area::rain::{self, FallShells, RainedRound};
-use engine::systems::area::scenery::{self, Restood, Scenery, ShapedGround, Sight};
+use engine::systems::area::scenery::{self, IndoorLight, Restood, Scenery, ShapedGround, Sight};
 use engine::systems::area::{Area, Weather};
 
 use super::overlays::OutlineSet;
+use super::viewport::Request;
 
 /// What the world showed at a pixel of the picture: the module standing what it showed there, by
 /// where the module was written, none where it showed nothing a module stands.
@@ -138,10 +139,13 @@ impl StandingScene {
         self.stood.iter().chain(&self.coming)
     }
 
-    /// Lights what stands under `weather` in `daylight`, as seen by `camera` where it stands
+    /// Lights what stands as `request` asks in `daylight`, as seen by `camera` where it stands
     /// this frame, as the game lights what its camera sees every frame: the air, the fog and the
-    /// light round the eye follow the eye wherever the camera goes.
-    pub fn light(&self, world: &mut World, weather: &Weather, daylight: Daylight, camera: Entity) {
+    /// light round the eye follow the eye wherever the camera goes, and inside a building the
+    /// light is the one its kind names.
+    pub fn light(&self, world: &mut World, request: &Request, daylight: Daylight, camera: Entity) {
+        let weather = &request.weather;
+        world.insert_resource(IndoorLight::default().nearer(request.indoors, 1.0));
         for stood in self.standing() {
             scenery::light(
                 world,
@@ -153,6 +157,8 @@ impl StandingScene {
                 camera,
             );
         }
+        // The world has one, and what is lit next is another view.
+        world.remove_resource::<IndoorLight>();
     }
 
     /// Lets the rain and the snow of what stands fall round `subject`, where the view looks, under

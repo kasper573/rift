@@ -51,6 +51,7 @@ use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
 use engine::systems::area::{TerrainDef, TerrainId};
+use engine::systems::build::Indoors;
 use engine::systems::item::PropHold;
 use engine::systems::liquid::ripples::RippledGround;
 use engine::systems::liquid::shown::ShownLiquids;
@@ -104,6 +105,8 @@ pub struct Request {
     /// The storey of a building the view is inside of: what lies over it is lifted off the
     /// picture.
     pub lifted: Option<Housed>,
+    /// What the inside of that building is, where its kind says.
+    pub indoors: Option<Indoors>,
 }
 
 /// An effect a stage plays over and over: what it is drawn as, on what, and where in its run.
@@ -614,8 +617,7 @@ impl RenderedView {
             world.entity_mut(self.root).insert(ground_of(&area));
         }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
-        self.scene
-            .light(world, &request.weather, daylight, self.camera);
+        self.scene.light(world, &request, daylight, self.camera);
         self.scene.shade(world, self.camera);
         if world.contains_resource::<Content>() {
             let rain = if weathered {
