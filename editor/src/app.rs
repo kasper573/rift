@@ -37,6 +37,7 @@ use serde_json::Value;
 
 use crate::clipboard::Clipboard;
 use crate::forms::{FormCx, FormState};
+use crate::left_wrong::UnseenActs;
 use crate::lists::ListPanel;
 use crate::messages::{MessageAction, Messages};
 use crate::modal::{CloseThen, ModalDialog};
@@ -409,6 +410,7 @@ pub struct Editor {
     /// The page drawn last, which what was typed in it goes with.
     pub shown_page: Option<EditorPage>,
     pub last_refusal: Option<EditRefusal>,
+    pub(crate) unseen_acts: Option<UnseenActs>,
     pub selection: RowSelection,
     pub form: FormState,
     pub output: OutputLog,
@@ -485,6 +487,7 @@ impl Editor {
             foot: PageFoot::default(),
             shown_page: None,
             last_refusal: None,
+            unseen_acts: None,
             selection: RowSelection::default(),
             form: FormState::default(),
             output: OutputLog::default(),
@@ -674,6 +677,7 @@ impl Editor {
         self.write_failure = None;
         self.tabs = PageTabs::default();
         self.messages = Messages::default();
+        self.unseen_acts = None;
     }
 
     /// Applies `edit`, telling on the line why it was refused where it was.
@@ -732,12 +736,13 @@ impl Editor {
 
     /// Takes in the edit `checked` checked, or gives why it was refused.
     fn commit(&mut self, checked: CheckedEdit, viewpoint: EditViewpoint) -> Result<(), String> {
-        let outcome = match &mut self.project {
-            Some(project) => project.commit(checked, viewpoint),
-            None => return Err("no folder is open".to_owned()),
+        let Some(project) = &mut self.project else {
+            return Err("no folder is open".to_owned());
         };
-        match outcome {
+        let acts = UnseenActs::with(self.unseen_acts.take(), project, &checked);
+        match project.commit(checked, viewpoint) {
             Ok(()) => {
+                self.unseen_acts = Some(acts);
                 self.follow_moved_nodes();
                 self.form.went_through();
                 Ok(())
@@ -847,6 +852,7 @@ impl Editor {
         };
         match (travel.go)(project) {
             Some(applied) => {
+                self.unseen_acts = None;
                 let label = applied.label.clone();
                 self.return_to(applied);
                 if let Some(did) = travel.did {
@@ -1035,8 +1041,15 @@ impl Editor {
         };
         project.poll();
         if !self.busy.is_busy() {
-            self.take_refused();
+            self.tell_of_load();
         }
+    }
+
+    /// Tells what the last load found of the acts it loaded with: why one was taken back, and what
+    /// they left wrong with other things.
+    pub fn tell_of_load(&mut self) {
+        self.take_refused();
+        self.tell_left_wrong();
     }
 
     /// Says why the last load took back an edit, when it did.
@@ -1046,7 +1059,7 @@ impl Editor {
         };
         let reason = self.refused(&refused.refusal);
         crate::import::sheet::refused(self, &refused.label, &reason);
-        if self.form.refuse_added(&refused.label, &reason) {
+        if self.form.refuse_made(&refused.label, &reason) {
             // What the line told of the step tells of nothing now.
             self.drop_answered_messages();
         } else {

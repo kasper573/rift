@@ -1166,7 +1166,7 @@ pub(super) fn load_folder(
     let kept_from = |loading: Loading, errors: Vec<LoadError>| {
         Box::new(KeptFrom {
             report: LoadReport::new(folder.name(), build, version.0.clone(), outcome, errors),
-            gaps: loading.gaps,
+            gaps: distinct(loading.gaps),
             gapped: loading.gapped,
             names: loading.names,
         })
@@ -1246,7 +1246,7 @@ pub(super) fn load_folder(
         if passed {
             loading.built(PassedThorough);
         }
-        let mut gaps = std::mem::take(&mut loading.gaps);
+        let mut gaps = distinct(std::mem::take(&mut loading.gaps));
         gaps.sort_by(|a, b| (&a.file, a.at.pointer()).cmp(&(&b.file, b.at.pointer())));
         loading.built(LoadGaps(gaps));
         let content = loading.content();

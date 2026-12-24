@@ -1614,6 +1614,10 @@ pub fn check_heard(loading: &mut Loading) {
 fn check_heard_of<E: RoundEvent>(loading: &mut Loading, content: &Content, scripts: &Scripts) {
     for heard in scripts.hearing::<E>() {
         let area: AreaId = heard.row.id();
+        // What failed the area is told already, and what it places is not known.
+        if area::loaded(content, area).is_none() {
+            continue;
+        }
         let name = heard.event.life();
         let placed = area::placed(content, area).iter().any(|placed| {
             matches!(&placed.module, LaidModule::Spawner(spawner)

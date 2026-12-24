@@ -52,6 +52,9 @@ pub struct OrbitCamera {
     pub yaw: Radians,
     pub pitch: Radians,
     pub distance: Meters,
+    /// How high over the ground at its target it looks.
+    #[serde(default)]
+    pub lift: Meters,
     /// The origin its views last told positions from, kept while the target stays within its
     /// reach, so a target roaming to and fro where two origins meet moves it once.
     #[serde(skip)]
@@ -76,6 +79,7 @@ impl Default for OrbitCamera {
             yaw: Radians(0.0),
             pitch: PITCH.radians(),
             distance: Meters(30.0),
+            lift: Meters(0.0),
             origin: RenderOrigin::CORNER,
             through: None,
         }
@@ -207,7 +211,7 @@ impl OrbitCamera {
     /// under it.
     pub fn transform(&self, heights: &Heightfield) -> Transform {
         let origin = self.origin();
-        let lift = self.through.map_or(Meters(0.0), |through| through.lift);
+        let lift = self.through.map_or(self.lift, |through| through.lift);
         let orbit = Orbit {
             target: origin.world_point(self.target, heights.height_at(self.target) + lift),
             yaw: self.yaw,

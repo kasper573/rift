@@ -12,21 +12,30 @@ use editor::app::Editor;
 use editor::import::model::{MEANT_MARK, Model};
 use editor::import::repair::{ModelPart, PartChoice};
 use editor::import::returning::ReturnedModel;
+use editor::import::sheet::SheetPlace;
 use editor::import::{self, returning};
+use editor::messages::MessageAction;
 use editor::project::watch::FolderChange;
+use editor::tabs::EditorPage;
 use editor::views::prop;
 use engine::core::content::{FileHash, gltf};
-use engine::systems::area::prop::PropDef;
-use testkit::{boxes_glb, png};
+use engine::core::math::Pos;
+use engine::systems::area::prop::{Footprint, PropDef};
+use testkit::{box_footprint, boxes_glb, png};
+use ui::egui::PointerButton;
 
-use crate::support;
+use crate::support::{self, Drawn, Window};
 
 const LANTERN_MODEL: &str = "lantern.prop.glb";
 
 /// Two boxes apart, the second one's own light.
 fn lantern(second_is: f32) -> Vec<u8> {
+    lantern_of(1.0, second_is)
+}
+
+fn lantern_of(first_is: f32, second_is: f32) -> Vec<u8> {
     let boxes = [
-        (Vec3::ZERO, Vec3::splat(1.0)),
+        (Vec3::ZERO, Vec3::splat(first_is)),
         (Vec3::new(3.0, 0.0, 0.0), Vec3::splat(second_is)),
     ];
     boxes_glb(&boxes, "glass", [1.0; 4])
@@ -50,6 +59,19 @@ fn glowing(bytes: &[u8]) -> usize {
 fn model_in(editor: &mut Editor) -> Vec<u8> {
     let files = support::files(editor);
     files.get(LANTERN_MODEL).expect("the model").to_vec()
+}
+
+/// The page of the lantern in the editor's window, and all it says.
+fn page(editor: &mut Editor) -> (Window, Drawn) {
+    editor.open_row("prop", "lantern.prop");
+    let mut window = Window::tall();
+    window.frame(editor, Vec::new());
+    let drawn = window.frame(editor, Vec::new());
+    (window, drawn)
+}
+
+fn says(editor: &mut Editor, text: &str) -> bool {
+    page(editor).1.any(|drawn| drawn == text)
 }
 
 /// What came back as the lantern's model.
@@ -150,27 +172,51 @@ fn an_export_the_editor_set_up_is_taken_as_it_is_meant() {
 
 #[test]
 fn a_model_nobody_knows_plays_as_it_is_until_it_is_taken_or_compared() {
+    const TAKE: &str = "Take it as it is";
+    const FITS: &str = "The outline may not fit this model any more";
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop_of("lantern", lit(&lantern(1.0)), serde_json::json!({}));
+    let drawn = serde_json::json!({ "footprint": box_footprint(9.0, 9.0) });
+    let game = support::game().prop_of("lantern", lit(&lantern(1.0)), drawn);
+    let came = lantern_of(1.5, 1.0);
     let folder = scratch.path().join("game");
     game.write_to(&folder);
-    std::fs::write(folder.join(LANTERN_MODEL), lantern(1.0)).expect("another's model");
+    std::fs::write(folder.join(LANTERN_MODEL), &came).expect("another's model");
     let mut editor = support::start(&scratch);
     support::settled(&mut editor);
-    assert_eq!(model_in(&mut editor), lantern(1.0), "nothing is written");
+    assert_eq!(model_in(&mut editor), came, "nothing is written");
+    assert!(says(&mut editor, TAKE) && says(&mut editor, FITS));
 
     let old = scratch.path().join("old.glb");
     std::fs::write(&old, lit(&lantern(1.0))).expect("the old file");
     returning::compare_with(&mut editor, LANTERN_MODEL, &old).expect("compared");
     let compared = model_in(&mut editor);
     assert!(gltf::is_signed(&compared) && glowing(&compared) > 0);
+    assert!(!says(&mut editor, TAKE));
+    assert!(says(&mut editor, FITS), "nobody said what it is to be");
+    support::written(&mut editor);
     editor.undo();
-    assert_eq!(model_in(&mut editor), lantern(1.0));
+    assert_eq!(model_in(&mut editor), came);
+    support::written(&mut editor);
+    assert!(says(&mut editor, TAKE) && says(&mut editor, FITS));
+
+    drop(editor);
+    let mut editor = support::start(&scratch);
+    support::settled(&mut editor);
+    assert_eq!(model_in(&mut editor), came, "nothing came back");
+    assert!(says(&mut editor, TAKE), "it is asked about again");
 
     returning::take_as_it_is(&mut editor, LANTERN_MODEL).expect("taken");
     let taken = model_in(&mut editor);
     assert!(gltf::is_signed(&taken));
     assert_eq!(glowing(&taken), 0);
+    assert!(says(&mut editor, FITS));
+
+    let (mut window, drawn) = page(&mut editor);
+    window.click_at(&mut editor, drawn.at("Fit"), PointerButton::Primary);
+    support::settled(&mut editor);
+    assert!(!says(&mut editor, FITS), "answered");
+    editor.undo();
+    assert!(says(&mut editor, FITS), "and the answer taken back");
 }
 
 /// A box that keeps the picture `png` inside its file and holds a red lamp, as an export writes it.
@@ -238,6 +284,17 @@ fn with_picture_and_lamp(png: &[u8]) -> Vec<u8> {
     gltf::glb(&root, bin)
 }
 
+/// `model` with its first material a glass that has a thickness and leaves out how far light
+/// comes in it.
+fn of_thick_glass(model: &[u8]) -> Vec<u8> {
+    let mut glb = ::gltf::binary::Glb::from_slice(model).expect("a glTF binary");
+    let mut document: serde_json::Value = serde_json::from_slice(&glb.json).expect("its document");
+    document["materials"][0]["extensions"] =
+        serde_json::json!({ "KHR_materials_volume": { "thicknessFactor": 0.02 } });
+    glb.json = serde_json::to_vec(&document).expect("a document").into();
+    glb.to_vec().expect("a glTF binary")
+}
+
 /// `sources` as a drop on the folder `props` brings them in.
 fn dropped(editor: &mut Editor, sources: &[&Path]) -> Vec<import::Incoming> {
     let files = support::settled(editor).files.clone();
@@ -258,7 +315,8 @@ fn a_mesh_without_joints_comes_in_as_a_prop_with_an_outline_its_lamp_and_shared_
         );
     let mut editor = support::open(game, &scratch);
     let (pictured, lone) = (picked.path().join("Hand Lantern.glb"), png(6, 6));
-    std::fs::write(&pictured, with_picture_and_lamp(&lone)).expect("picked");
+    let model = of_thick_glass(&with_picture_and_lamp(&lone));
+    std::fs::write(&pictured, model).expect("picked");
 
     let incoming = dropped(&mut editor, &[&pictured]);
     assert_eq!(incoming[0].path, "props/hand_lantern.prop.glb");
@@ -297,6 +355,11 @@ fn a_mesh_without_joints_comes_in_as_a_prop_with_an_outline_its_lamp_and_shared_
         }
     ));
     let project = support::settled(&mut editor);
+    let step = project.history.steps().last().expect("a step");
+    assert_eq!(
+        step.words, "Hand lantern · Size",
+        "though its outline followed"
+    );
     let larger = project
         .read::<PropDef>("props/hand_lantern.prop")
         .expect("the prop reads");
@@ -359,4 +422,72 @@ fn a_broken_or_huge_model_is_refused_with_a_reason() {
     }
     let after: Vec<String> = support::files(&mut editor).paths().cloned().collect();
     assert_eq!(after, before);
+}
+
+#[test]
+fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let picked = tempfile::tempdir().expect("picked");
+    let shared = png(6, 6);
+    let game = support::game()
+        .asset("textures/planks.png", shared.clone())
+        .default_file(
+            "prop",
+            serde_json::json!({ "shadow": true, "stands": "ground" }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let model = picked.path().join("Hand Lantern.glb");
+    std::fs::write(&model, with_picture_and_lamp(&shared)).expect("picked");
+    support::settled(&mut editor);
+    let gathered = import::gather(&[&model], &|_| {});
+    import::take(
+        &mut editor,
+        SheetPlace::Folder("props".to_owned()),
+        gathered,
+    );
+    support::settled(&mut editor);
+    let told = editor.messages.newest().expect("told").text.clone();
+    assert_eq!(
+        told,
+        "Imported Hand lantern as a prop \
+         · the game had planks.png already, so it is not copied"
+    );
+    let prop = "props/hand_lantern.prop";
+    let corner = |x: f64, y: f64| Pos::new(x, y);
+    let drawn = Footprint(vec![vec![
+        corner(-0.4, -0.3),
+        corner(0.5, -0.3),
+        corner(0.5, 0.6),
+        corner(-0.4, 0.6),
+    ]]);
+    assert!(prop::shape(&mut editor, prop, drawn));
+    let project = support::settled(&mut editor);
+    let step = project.history.steps().last().expect("a step");
+    assert_eq!(step.words, "Hand lantern · Outline", "by the page's word");
+    editor.undo();
+    support::settled(&mut editor);
+
+    let applied = editor
+        .project
+        .as_ref()
+        .expect("a project")
+        .history
+        .applied();
+    editor.tell_with("", false, vec![MessageAction::OnlyTheModel { applied }]);
+    editor.answer_message(MessageAction::OnlyTheModel { applied });
+    let project = support::settled(&mut editor);
+    let alone = "props/hand_lantern.glb";
+    assert!(project.files.contains(alone));
+    assert!(!project.files.index().is_content(prop));
+    let told = editor.messages.newest().expect("told").clone();
+    assert_eq!(
+        told.text,
+        "The prop Hand lantern went with its outline and light: hand_lantern.glb is a model \
+         file now, and nothing of the game yet"
+    );
+    let front = editor.tabs.in_front();
+    assert!(matches!(front, Some(EditorPage::Asset { path }) if path == alone));
+    editor.undo();
+    let project = support::settled(&mut editor);
+    assert!(project.files.index().is_content(prop), "as it came in");
 }

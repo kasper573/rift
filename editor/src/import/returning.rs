@@ -14,7 +14,7 @@ use super::taking::taken_in;
 use crate::app::Editor;
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, ProjectFiles, files, saved_label};
-use crate::views::prop;
+use crate::views::prop::{self, doubt};
 
 /// The models other programs saved since the game was opened.
 #[derive(Default)]
@@ -124,6 +124,12 @@ pub fn take_as_it_is(editor: &mut Editor, path: &str) -> Result<(), String> {
     let bytes = project.files.get(path).ok_or("the model is gone")?;
     gltf::inspect(&bytes)?;
     let signed = gltf::sign(&bytes).ok_or("it isn't a glTF binary")?;
+    let written = files::hash(&signed);
+    let doubted = doubt::outlined(editor, path)
+        .filter(|(prop, outline)| doubt::is_open(editor, prop, outline) == Some(true));
+    if let Some((prop, outline)) = doubted {
+        doubt::ask(editor, &prop, written, &outline);
+    }
     let mut edit = ContentEdit::new(format!("Take {name}'s model as it is"));
     edit.write(path, FileBytes::from(signed));
     editor.try_apply(edit)
@@ -222,19 +228,28 @@ fn write_back(editor: &mut Editor, path: &str, step: WrittenIn) -> Result<(), St
         WrittenIn::NewStep => ContentEdit::new(label),
     };
     let key = content_holding(path).unwrap_or(path);
+    let mut doubted = None;
     if let (Some(tall), Ok(row)) = (tall, project.read::<PropDef>(key)) {
         let fitted = |bytes: &[u8]| Footprint::fitted(&gltf::triangles(bytes).ok()?, tall);
         let now = project.files.get(path).and_then(|now| fitted(&now));
         let was = fitted(&Model::write(returned.repaired.was().clone()));
-        let follows = [was, now].contains(&Some(row.footprint.clone()));
-        if follows && let Some(footprint) = fitted(&taken.glb) {
+        let follows = [&was, &now].contains(&&Some(row.footprint.clone()));
+        let fits = fitted(&taken.glb);
+        // What was said of the outline holds for as long as the choices leave the shape alone.
+        let said = doubt::is_open(editor, key, &row.footprint) == Some(false) && fits == now;
+        if follows && let Some(footprint) = fits {
             let mut prop = (*row).clone();
             prop.footprint = footprint;
             edit.write_content(project, key, &prop)?;
+        } else if fits != was && !said {
+            doubted = Some(row.footprint.clone());
         }
     }
     let written = files::hash(&taken.glb);
     taken.write(&mut edit, path);
+    if let Some(outline) = doubted {
+        doubt::ask(editor, key, written.clone(), &outline);
+    }
     editor.try_apply(edit)?;
     if let Some(returned) = editor.views.returned.models.get_mut(path) {
         returned.written = written;

@@ -30,6 +30,7 @@ use crate::rules;
 use crate::schema::{self, SchemaKind};
 use crate::templates;
 use crate::views::area::problems::{self, Problem};
+use crate::views::area::{nodes, shapes};
 
 /// What is wrong with one thing.
 #[derive(Clone, Debug)]
@@ -48,6 +49,7 @@ pub struct Finding {
     pub heading: Option<&'static str>,
     pub mend: Option<Mend>,
     first: Problem,
+    weighs: Weighs,
 }
 
 /// The one thing that would put a finding right.
@@ -85,6 +87,20 @@ impl Finding {
     pub fn sentence(&self) -> String {
         let after_its_name = || format!("{} {}", self.name, self.said);
         self.alone.clone().unwrap_or_else(after_its_name)
+    }
+
+    /// What is wrong, told of an act that brought it.
+    pub(crate) fn brought(&self) -> String {
+        match &self.alone {
+            Some(alone) => format!("After this change: {alone}"),
+            None if self.weighs == Weighs::Hints => {
+                format!(
+                    "After this change {} is worth a look: {}",
+                    self.name, self.said
+                )
+            }
+            None => format!("After this change {}", self.sentence()),
+        }
     }
 
     /// What is wrong, under the name of the thing.
@@ -128,8 +144,8 @@ pub fn counts(project: &Project) -> (usize, usize) {
 }
 
 /// What a finding does to the game.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Weighs {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Weighs {
     /// A server refuses the game for it.
     Stops,
     /// The game starts with it: something is wrong in the world its files make.
@@ -318,7 +334,7 @@ fn what_stops(project: &Project) -> Vec<(LoadError, Weighs)> {
 
 /// What the game starts with that is worth a look: what is wrong in the world its files make,
 /// then what the loader and the editor warn of.
-fn worth_a_look(project: &Project) -> Vec<(LoadError, Weighs)> {
+pub(crate) fn worth_a_look(project: &Project) -> Vec<(LoadError, Weighs)> {
     let flaws = project
         .flaws
         .iter()
@@ -330,7 +346,7 @@ fn worth_a_look(project: &Project) -> Vec<(LoadError, Weighs)> {
 
 /// What `error` is about: the content or the row of the rules it is in, or its file itself. A hint
 /// about a media file is about the thing that names the file, where one does.
-fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> String {
+pub(crate) fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> String {
     if error.file == RULES_FILE
         && let Some((row, _)) = rules::split(project, error.at.pointer())
     {
@@ -360,7 +376,7 @@ fn place_in_thing<'e>(project: &Project, error: &'e LoadError) -> &'e str {
 }
 
 /// One finding a thing of what was `found`, told as the first found of the thing weighs.
-fn findings(editor: &mut Editor, found: Vec<(LoadError, Weighs)>) -> Vec<Finding> {
+pub(crate) fn findings(editor: &mut Editor, found: Vec<(LoadError, Weighs)>) -> Vec<Finding> {
     let Some(project) = &editor.project else {
         return Vec::new();
     };
@@ -406,6 +422,7 @@ fn finding(
         heading: None,
         mend,
         first: Problem::of(error),
+        weighs,
     };
     if weighs == Weighs::Hints {
         let project = editor.project.as_ref()?;
@@ -563,16 +580,20 @@ fn finding(
         1 => ". One more thing is wrong with it".to_owned(),
         more => format!(". {more} more things are wrong with it"),
     };
+    let placed = placed_wrong(project, errors);
     let problem = Problem::of(first);
-    let expected = &first.problem.expected;
     let fields = fields_of(errors);
+    let mend = problem.movable().then_some(Mend::MoveThere(problem));
+    if let Some(said) = placed {
+        return Some(told(fields, said, mend, first));
+    }
+    let expected = &first.problem.expected;
     // Where all the loader found is the thing itself, the field it is told at says what it has.
     let found = match fields.first() {
         Some(field) if first.problem.found == thing => with_article(field),
         _ => in_names(project, &first.problem.found),
     };
     let said = format!("has {found}, where there must be {expected}{others}");
-    let mend = problem.movable().then_some(Mend::MoveThere(problem));
     Some(told(fields, said, mend, first))
 }
 
@@ -683,6 +704,57 @@ pub(crate) fn in_names(project: &Project, said: &str) -> String {
     });
     words.collect::<Vec<_>>().join(" ")
 }
+
+/// What is wrong with what stands in a scene, in a designer's words: every thing the first of
+/// `errors` is as wrong of, by what the scene's list calls it. None where a rule of another kind
+/// is broken.
+fn placed_wrong(project: &Project, errors: &[LoadError]) -> Option<String> {
+    let rule = errors.first()?.problem.rule;
+    let says: fn(&str) -> String = match rule {
+        "unreachable" => |what| format!("has no way to walk to {what}"),
+        "not walkable" => |what| format!("has {what} where nobody can walk"),
+        "no ground it lives on" | "no ground to spawn on" => {
+            |what| format!("has no ground for {what}")
+        }
+        "no liquid to spawn on" => |what| format!("has no liquid for {what}"),
+        "a floor under liquid" => |what| format!("has {what} under liquid"),
+        "a way something closes" => |what| format!("has something standing across {what}"),
+        "warp object has no ground" => |what| format!("has no ground to walk on under {what}"),
+        "a room no door leads to" => |what| format!("has a room no door leads to in {what}"),
+        _ => return None,
+    };
+    let (alike, others): (Vec<&LoadError>, Vec<&LoadError>) =
+        errors.iter().partition(|error| error.problem.rule == rule);
+    let reader = project.reader();
+    let mut wrong: Vec<String> = Vec::new();
+    for error in alike {
+        let problem = Problem::of(error);
+        let called = if error.file == SETTINGS_FILE {
+            "where players start".to_owned()
+        } else {
+            let scene = nodes::bundle_in(project, problem.bundle()?)?;
+            let node = nodes::node(scene.nodes(), problem.node.as_deref()?)?;
+            shapes::node_label(node, reader.as_ref(), project)
+        };
+        if !wrong.contains(&called) {
+            wrong.push(called);
+        }
+    }
+    if wrong.len() > NAMED {
+        let more = wrong.len() - (NAMED - 1);
+        wrong.truncate(NAMED - 1);
+        wrong.push(format!("{more} more"));
+    }
+    let others = match others.len() {
+        0 => String::new(),
+        1 => ". One more thing is wrong with it".to_owned(),
+        more => format!(". {more} more things are wrong with it"),
+    };
+    Some(format!("{}{others}", says(&words::join_and(&wrong))))
+}
+
+/// The most things of a scene a finding names.
+const NAMED: usize = 3;
 
 /// What `error` tells `thing` lacks: each field in words, beside what fills it.
 fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, String)> {
@@ -907,7 +979,7 @@ fn in_a_word(root: &Value, field: &Value, value: &Value) -> Option<String> {
     }
 }
 
-fn base_of(project: &Project, path: &str) -> Option<String> {
+pub(crate) fn base_of(project: &Project, path: &str) -> Option<String> {
     let reader = project.reader();
     let names = reader.scope().files_named(table_of(path)?)?;
     names.base_of(path).map(str::to_owned)
@@ -961,7 +1033,25 @@ pub(crate) fn needs_of_new(project: &Project, path: &str, laid: &[LoadError]) ->
     (!wants.is_empty()).then(|| needs_line(&said, wants.len()))
 }
 
-fn needs_line(said: &str, count: usize) -> String {
+/// What `gaps` say `thing` lacks, each with the part of it that lacks it, and how many they are.
+pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -> (String, usize) {
+    let wants: Vec<String> = gaps
+        .iter()
+        .flat_map(|gap| {
+            let within = place_in_thing(project, gap).trim_start_matches('/');
+            let part = within.split_once('/').map(|(part, _)| part);
+            let for_part = part.map_or_else(String::new, |part| {
+                format!(" for its {}", in_words(&format!("/{part}")))
+            });
+            lacks_of(project, thing, gap)
+                .into_iter()
+                .map(move |(_, want)| format!("{want}{for_part}"))
+        })
+        .collect();
+    (words::join_and(&wants), wants.len())
+}
+
+pub(crate) fn needs_line(said: &str, count: usize) -> String {
     let them = if count == 1 { "it" } else { "them" };
     format!("{said} The game doesn't start until it has {them}.")
 }

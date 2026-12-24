@@ -1,14 +1,15 @@
-use bevy::math::Vec3;
+use bevy::math::{DVec3, Vec3};
 use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Pos, Rect, Size};
+use engine::core::render::origin::WorldRay;
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
-use engine::core::units::{HourOfDay, Meters, Storey};
+use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::sky::SkyOver;
-use engine::systems::area::{self, Area, AreaDef, ReachEnd};
-use engine::systems::build::BuiltModel;
+use engine::systems::area::{self, Area, AreaDef, BuiltKind, LaidModule, Pictured, ReachEnd};
+use engine::systems::build::{BuildingDef, BuildingPart, BuiltModel, part_pointed_at};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
@@ -928,6 +929,74 @@ fn town(scene: Value) -> Game {
         .prop("crate", json!([]))
         .area("town", &Map::open(32, 32), scene)
         .hero("town", 2.0, 2.0)
+}
+
+#[test]
+fn a_ray_at_a_building_in_its_picture_tells_which_part_it_meets() {
+    let content = town(json!([]))
+        .prop_of(
+            "barrel",
+            box_glb(Vec3::splat(0.6), "wood", [0.5, 0.5, 0.5, 1.0]),
+            json!({ "footprint": [] }),
+        )
+        .edit("building", "house", |kind| {
+            kind["walls"] = json!([path("wall", "plain"), path("wall", "gable")]);
+            kind["dressing"] = json!([{
+                "scatter": { "props": [path("prop", "barrel")], "per_square_meter": 4.0 },
+                "by": "door", "reach": 3.0,
+            }]);
+        })
+        .load();
+    let house = content.by_path::<BuildingDef>(&path("building", "house"));
+    let pictured = Pictured::Built(BuiltKind::Building(house.expect("a kind of house")));
+    let picture = area::picture(&content, pictured, area::Kept::All).expect("a picture");
+    let met = |origin: DVec3, direction: DVec3| {
+        part_pointed_at(&content, &picture, WorldRay { origin, direction })
+    };
+
+    let middle = picture.area.size.bounds().center();
+    let bounds = picture
+        .placed
+        .iter()
+        .find_map(|placed| match &placed.module {
+            LaidModule::Building(building) => Some(building.bounds()),
+            _ => None,
+        });
+    let bounds = bounds.expect("the house stands in it");
+    let door = bounds.center().x;
+    let north = |x: f64, up: f64| met(DVec3::new(x, up, 100.0), DVec3::NEG_Z);
+    let down = |x: f64, z: f64| met(DVec3::new(x, 100.0, z), DVec3::NEG_Y);
+    let clear = STOREY - 0.2;
+    assert_eq!(
+        north(bounds.min_x() + 0.5, clear),
+        Some(BuildingPart::Wall(0))
+    );
+    assert_eq!(
+        north(bounds.min_x() + 0.5, STOREY + 0.5),
+        Some(BuildingPart::Wall(1))
+    );
+    assert_eq!(
+        north(bounds.min_x() + WIDE / 4.0, STOREY + 1.4),
+        Some(BuildingPart::Windows)
+    );
+    assert_eq!(north(door, 1.8), Some(BuildingPart::Door));
+    assert_eq!(
+        down(middle.x, bounds.center().y + 0.5),
+        Some(BuildingPart::Roof)
+    );
+    let west = met(
+        DVec3::new(100.0, 2.0 * STOREY + 0.5, bounds.center().y),
+        DVec3::NEG_X,
+    );
+    assert_eq!(west, Some(BuildingPart::Gable));
+    let strewn = picture.area.strewn_within(picture.area.size.bounds());
+    let barrel = strewn
+        .iter()
+        .map(|placed| placed.at)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a barrel by the door");
+    assert_eq!(down(barrel.x, barrel.y), Some(BuildingPart::Dressing(0)));
+    assert_eq!(down(bounds.min_x() - 3.0, bounds.max_y() + 3.0), None);
 }
 
 /// The faces of a storey that look south from its south wall's outer side, above its floor.

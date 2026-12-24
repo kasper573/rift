@@ -118,7 +118,7 @@ zip.workspace = true
 minisign-verify.workspace = true
 self-replace.workspace = true
 postcard.workspace = true
-gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["KHR_materials_volume", "names", "utils"] }
 geo = { version = "0.33", default-features = false, features = ["earcut"] }
 polylabel = "3.3"
 boolmesh = "0.2"

@@ -49,7 +49,7 @@ use crate::app::{Editor, PlacePick};
 use crate::clipboard::{Clipboard, ModuleClip};
 use crate::findings;
 use crate::forms::{
-    self, AbsentPart, Added, FormAction, FormChange, FormCx, LaidFields, PageTerms,
+    self, AbsentPart, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms,
 };
 use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
@@ -431,7 +431,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         });
         settles = cx.terms.settles;
         ui.push_id(("row", table, key), |ui| {
-            forms::error_line(ui, &cx, "");
+            forms::error_line(ui, &mut cx, "");
             let mut hidden = drawn_apart(project, table, key);
             hidden.extend(does.map(DoingList::key));
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
@@ -487,7 +487,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         let name = editor.name_of(key);
         editor.tell(format!("{name} › {said}"));
     }
-    if let Some(refused) = editor.form.refused_out_of_sight() {
+    if let Some(refused) = editor.form.refused_undrawn() {
         editor.warn(refused);
     }
     if let Some((does, Ok(held))) = &mut held {
@@ -589,14 +589,20 @@ fn write_changed(
             let reach_told = default
                 .then(|| tell_reached(editor, key, pointer, &value))
                 .flatten();
-            if let Some(adder) = adder {
-                editor.form.added_at(label, &adder, reach_told);
-            }
+            editor.form.made(MadeLast {
+                label,
+                changed: pointer.clone(),
+                adder,
+                reach_told,
+            });
         }
         Err(reason) => match (held.and_then(in_a_box), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
             (None, Some(adder)) => editor.form.refuse_add(label, &adder, reason),
-            (None, None) => editor.warn(format!("{label}: refused · {reason}")),
+            (None, None) => {
+                editor.form.refuse_pick(pointer, &reason);
+                editor.warn(format!("{label}: refused · {reason}"));
+            }
         },
     }
 }

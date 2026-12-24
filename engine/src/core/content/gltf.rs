@@ -1880,6 +1880,16 @@ impl Unsigned<'_> {
 
 /// The glTF binary of `root` over the buffer `bin`.
 pub fn glb(root: &json::Root, bin: Vec<u8>) -> Vec<u8> {
+    let mut root = root.clone();
+    for material in &mut root.materials {
+        let extensions = material.extensions.as_mut();
+        if let Some(volume) = extensions.and_then(|extensions| extensions.volume.as_mut()) {
+            // A distance a file leaves out is endless, which JSON has no number for: it would be
+            // written as null, and the file refused by whatever reads it next.
+            let distance = &mut volume.attenuation_distance.0;
+            *distance = distance.min(f32::MAX);
+        }
+    }
     let mut document = root.to_string().expect("a glTF document").into_bytes();
     while !document.len().is_multiple_of(4) {
         document.push(b' ');

@@ -1,6 +1,8 @@
 //! The cards a prop's page begins with: what another program changed of its model, how the model is
 //! set right, what draws each of its materials, and the outline nobody walks inside.
 
+use std::collections::BTreeSet;
+
 use engine::core::content::files::without_extension;
 use engine::core::content::gltf::GltfInfo;
 use engine::core::content::media::GltfInfos;
@@ -10,10 +12,11 @@ use engine::systems::area::prop::{MAX_PROP_MATERIALS, MAX_PROP_TRIANGLES, PropDe
 use ui::egui::Ui;
 use ui::{chip, controls, face, menu, panel, theme, words};
 
-use super::{OutlineAct, outline_act};
+use super::{OutlineAct, doubt, outline_act};
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
 use crate::import::elsewhere;
+use crate::moves::file_name;
 use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::row_form;
@@ -25,12 +28,14 @@ const OWN_LOOK: &str = "the model's own look";
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let model = super::model_file(key);
-    let unsigned = row.model.is_some() && returned::cards(editor, ui, &model, None);
+    if row.model.is_some() {
+        returned::cards(editor, ui, &model, None);
+    }
     model_card(editor, ui, key, row);
     if row.model.is_some() {
         materials_card(editor, ui, key, row);
     }
-    outline_card(editor, ui, key, row, unsigned);
+    outline_card(editor, ui, key, row);
 }
 
 fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
@@ -62,6 +67,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let glowing = editor.views.prop.views.view(key).glowing;
     let changed = returned::is_put_away(editor, &path);
     let mut act = None;
+    let mut opened = None;
     let mut fit = geometry.as_ref().map(|geometry| geometry.fit);
     let mut fitted = FormChange::default();
     card(editor, ui, "Model", |editor, ui| {
@@ -85,6 +91,9 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
             None => {
                 ui.label(theme::muted("measuring…"));
             }
+        }
+        if let Some(geometry) = &geometry {
+            opened = pictures(editor, ui, &path, &geometry.pictures);
         }
         ui.add_space(4.0);
         if let Some(fit) = &mut fit {
@@ -131,6 +140,38 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         }
         None => {}
     }
+    if let Some(path) = opened {
+        editor.open_media(&path);
+    }
+}
+
+/// The pictures the model at `model` draws with, and how many other files each serves: the one
+/// clicked, to open.
+fn pictures(editor: &Editor, ui: &mut Ui, model: &str, drawn: &[String]) -> Option<String> {
+    let project = editor.project.as_ref().filter(|_| !drawn.is_empty())?;
+    let mut opened = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(face::small(if drawn.len() == 1 {
+            "Picture"
+        } else {
+            "Pictures"
+        }));
+        for picture in drawn {
+            if controls::link(ui, file_name(picture)).clicked() {
+                opened = Some(picture.clone());
+            }
+            let others: BTreeSet<&str> = (project.usages.of_media(picture).iter())
+                .map(|usage| usage.file.as_str())
+                .filter(|file| *file != model)
+                .collect();
+            ui.label(face::small_faint(match others.len() {
+                0 => "only here".to_owned(),
+                1 => "also in 1 other file".to_owned(),
+                many => format!("also in {many} other files"),
+            }));
+        }
+    });
+    opened
 }
 
 /// How big the model `info` is of is, and how heavy.
@@ -228,11 +269,12 @@ fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     }
 }
 
-fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, unknown: bool) {
+fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let drawing = editor.views.prop.views.view(key).drawing.is_some();
     let fitted = super::walker(editor)
         .filter(|_| !row.footprint.is_none())
         .is_some_and(|tall| super::is_fitted(editor, key, &row.footprint, tall));
+    let asks = !fitted && doubt::asks(editor, key, &row.footprint);
     let mut act = None;
     card(editor, ui, "Outline", |editor, ui| {
         panel::subtitled(ui, "Outline", &super::footprint::describe(&row.footprint));
@@ -245,7 +287,7 @@ fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, unkn
             .form
             .landing
             .drawn(ui, key, pointer, shown.response.rect);
-        if unknown && !row.footprint.is_none() {
+        if asks {
             controls::notice(ui, "The outline may not fit this model any more");
         }
     });

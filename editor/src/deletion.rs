@@ -365,6 +365,10 @@ fn refuse(editor: &mut Editor, paths: Vec<String>, refused: Refused) {
 }
 
 fn deleted(editor: &mut Editor, deletion: Deletion) {
+    // What the deletion leaves lacking is told with it.
+    if let Some(acts) = &mut editor.unseen_acts {
+        acts.lacking_is_told();
+    }
     for (path, _) in &deletion.gone {
         editor.close_pages_of(path);
     }

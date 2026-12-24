@@ -58,7 +58,8 @@ pub(super) fn plain(
         let words = cx.empty_words();
         let said = format!("Set {}", cx.name_at(path));
         if control::blank(ui, &words, &said).clicked() {
-            *value = schema::template(cx.root, field, cx.nearby());
+            *value = (cx.begins.clone())
+                .unwrap_or_else(|| schema::template(cx.root, field, cx.nearby()));
             if value.is_null() {
                 *value = schema::template(cx.root, schema, cx.nearby());
             }

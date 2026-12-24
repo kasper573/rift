@@ -892,6 +892,11 @@ impl Project {
         self.begin_load();
     }
 
+    /// Whether what there is to look at was found, which opening the folder leaves for later.
+    pub(crate) fn knows_flaws(&self) -> bool {
+        self.verifying.is_none()
+    }
+
     /// Whether an adopted edit's content is still loading.
     pub fn loading(&self) -> bool {
         self.loading.is_some()
@@ -1723,10 +1728,13 @@ impl Project {
             before.chain(step.after.iter().map(|after| after.file.clone()))
         });
         let named: BTreeSet<String> = named.collect();
+        // An edit made while they are looked over keeps versions too, which no other program saved
+        // over.
+        let known = kept.paths();
         let (sender, receiver) = mpsc::channel();
         self.looked_over = Some(ChannelInbox::new(receiver));
         self.work.thread(&KEEPING_MODELS, move || {
-            let _ = sender.send(kept.look_over(&files, &usages, &named));
+            let _ = sender.send(kept.look_over(&files, &usages, &named, &known));
         });
     }
 
@@ -2344,6 +2352,14 @@ pub struct CheckedEdit {
     read: Vec<ReadRow>,
 }
 
+impl CheckedEdit {
+    /// The files it writes.
+    pub(crate) fn writes(&self) -> impl Iterator<Item = String> + '_ {
+        let whole = self.changes.iter().map(|change| change.file.clone());
+        whole.chain(self.scenes.iter().map(|scene| scene_file(&scene.bundle)))
+    }
+}
+
 impl PreparedEdit {
     /// Whether the check decodes no more than `budget` bytes of content: what it costs.
     /// Checking a part of a bundle reads the bundle whole, as the game does, however small the
@@ -2681,7 +2697,7 @@ fn left_to_state(error: &LoadError) -> bool {
 }
 
 /// What tells two reports of a problem apart, wherever in its file the problem moved to.
-fn error_key(error: &LoadError) -> (String, &'static str, String) {
+pub(crate) fn error_key(error: &LoadError) -> (String, &'static str, String) {
     (
         error.file.clone(),
         error.problem.rule,

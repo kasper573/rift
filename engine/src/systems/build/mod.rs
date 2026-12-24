@@ -28,6 +28,7 @@ mod look;
 pub mod mesh;
 mod outline;
 pub mod pieces;
+mod pointed;
 mod roof;
 mod rooms;
 mod run;
@@ -46,6 +47,7 @@ pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidWork};
 pub use look::{FacedWall, FloorLook, PostsLook, StepsLook, WallLook};
 pub use mesh::{BuiltModel, BuiltPart};
 pub use pieces::BuiltPieces;
+pub use pointed::{BuildingPart, part_pointed_at};
 pub use run::{WallGap, WallRun};
 pub use stood::{
     BuiltKey, BuiltPiece, BuiltShape, DoorLeaf, LaidBuilding, LaidRoom, StoodBuilding, StoreySight,
@@ -115,6 +117,7 @@ pub struct WallDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("as long as the prop"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub apart: Option<Meters>,
     /// The coping along its top, where it is made of a material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +211,7 @@ pub struct WallFrame {
     pub proud: Meters,
     /// How far apart two upright posts stand at the most.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(2.0))]
     pub posts: Meters,
     /// Whether a beam runs along the wall's foot and head.
     #[schemars(extend("default" = false))]
@@ -217,6 +221,14 @@ pub struct WallFrame {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub braces: bool,
+}
+
+impl WallDef {
+    /// Whether the engine builds it of a material, as it does a building's, rather than standing
+    /// pieces of a prop along it.
+    pub fn is_built(&self) -> bool {
+        matches!(self.made_of, MadeOf::Material(_))
+    }
 }
 
 impl ContentFile for WallDef {
@@ -330,9 +342,11 @@ pub struct Posts {
     pub material: MaterialId,
     /// How thick each post is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.2))]
     pub thick: Meters,
     /// How far apart two posts stand at the most.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(3.0))]
     pub apart: Meters,
 }
 
@@ -469,11 +483,13 @@ pub struct StepsOf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("as high as the prop"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub apart: Option<Meters>,
     /// How wide they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("as wide as the way"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub width: Option<Meters>,
     /// How they are climbed, as a ladder is, doing nothing else until one steps off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -647,6 +663,7 @@ pub struct Roof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("one row of roof, however wide"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(8.0))]
     pub span: Option<Meters>,
     /// How far it hangs out past the walls at the foot of its slopes.
     #[schemars(extend("default" = 0.0))]
@@ -699,9 +716,11 @@ pub enum RoofShape {
 pub struct RoofFlare {
     /// How much of the foot of each slope lies flatter, measured level.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub over: Meters,
     /// How much flatter than the roof the slope is at its very edge.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(20.0))]
     pub flatter: Degrees,
 }
 
@@ -720,6 +739,7 @@ pub struct RoofTrim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no beam ends"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub purlins: Option<Meters>,
 }
 

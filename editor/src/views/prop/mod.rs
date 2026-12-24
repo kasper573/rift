@@ -2,6 +2,7 @@
 //! shaped from above with handles or fitted to its model, and what the loader makes of its model.
 
 pub(crate) mod cards;
+pub(crate) mod doubt;
 pub mod footprint;
 pub mod turntable;
 
@@ -12,21 +13,21 @@ use engine::core::content::Content;
 use engine::core::content::ContentFile;
 use engine::core::content::files::part_file;
 use engine::core::content::gltf::{self, Triangle};
-use engine::core::content::media::GltfInfos;
+use engine::core::content::media::{self, GltfInfos};
 use engine::core::math::Pos;
 use engine::core::units::{Meters, Radians};
 use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::player;
-use ui::chip;
 use ui::egui::{self, Ui};
+use ui::{chip, words};
 
 use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
 use crate::app::Editor;
 use crate::import::model::{Face, Fit, Model};
 use crate::import::taking::{not_a_prop, taken_in};
-use crate::project::{ContentEdit, FileStamp};
+use crate::project::{ContentEdit, FileStamp, files};
 use crate::row_form;
 use crate::tabs::shown_path;
 use crate::views::ViewMap;
@@ -59,6 +60,8 @@ pub struct Geometry {
     /// How it is set right, and the names of its materials.
     pub fit: Fit,
     pub materials: Vec<String>,
+    /// The files its model draws with.
+    pub pictures: Vec<String>,
     model: Model,
 }
 
@@ -219,7 +222,17 @@ pub fn set_right(editor: &mut Editor, key: &str, fit: Fit) -> bool {
     };
     let mut model = geometry.model.clone();
     model.set_fit(fit);
-    let label = format!("Set {}'s model right", editor.name_of(key));
+    let was = geometry.fit;
+    let set: Vec<String> = [
+        ("Turn", was.turn != fit.turn),
+        ("Size", was.scale != fit.scale),
+        ("Lift", was.lift != fit.lift),
+    ]
+    .into_iter()
+    .filter(|(_, changed)| *changed)
+    .map(|(field, _)| field.to_owned())
+    .collect();
+    let label = format!("{} · {}", editor.name_of(key), words::join_and(&set));
     write_model(editor, key, model, ContentEdit::new(label).merging())
 }
 
@@ -267,6 +280,7 @@ fn write_model(editor: &mut Editor, key: &str, model: Model, mut edit: ContentEd
         }
     };
     let triangles = gltf::triangles(&taken.glb).unwrap_or_default();
+    let written = files::hash(&taken.glb);
     match follows.map(|tall| Footprint::fitted(&triangles, tall)) {
         Some(Some(footprint)) => {
             let mut prop = (*row).clone();
@@ -283,6 +297,13 @@ fn write_model(editor: &mut Editor, key: &str, model: Model, mut edit: ContentEd
         None => {}
     }
     taken.write(&mut edit, &path);
+    if follows.is_none() && !row.footprint.is_none() {
+        let was = geometry(editor, key).map(|geometry| geometry.triangles.clone());
+        let shaped_anew = was.is_some_and(|was| was != triangles);
+        if shaped_anew || doubt::is_open(editor, key, &row.footprint) == Some(true) {
+            doubt::ask(editor, key, written, &row.footprint);
+        }
+    }
     editor.apply(edit)
 }
 
@@ -309,8 +330,15 @@ pub fn geometry(editor: &mut Editor, key: &str) -> Option<Arc<Geometry>> {
     let bytes = files.get(&path)?;
     let triangles = gltf::triangles(&bytes).ok()?;
     let model = Model::read(&bytes).ok()?;
+    let mut pictures: Vec<String> = Vec::new();
+    for (_, picture) in media::images_named(&path, &bytes) {
+        if !pictures.contains(&picture) {
+            pictures.push(picture);
+        }
+    }
     let geometry = Arc::new(Geometry {
         stamp,
+        pictures,
         triangles,
         fit: model.fit().unwrap_or_default(),
         materials: model.materials(),

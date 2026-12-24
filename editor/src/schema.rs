@@ -1094,6 +1094,14 @@ impl<'a> Nearby<'a> {
         )
     }
 
+    /// The file of `table` nearest the file written into of those that `fit`.
+    pub(crate) fn content_that(&self, table: &str, fit: impl Fn(&str) -> bool) -> Option<String> {
+        let from = self.from.map(fields_file);
+        let index = self.files.index();
+        let others = index.paths_of(table);
+        self.nearest(others.filter(|path| Some(fields_file(path)) != from && fit(path)))
+    }
+
     /// An assignment of the first value the script keeps, to a value of its type: what a set
     /// node writes first.
     fn assignment(&self) -> Option<Value> {

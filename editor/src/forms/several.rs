@@ -15,7 +15,7 @@ use ui::field::{FieldAct, FieldRoom, FieldRow, FieldShown, FieldState};
 use ui::fold::FoldCard;
 use ui::{controls, list_row, menu, words};
 
-use super::lists::{fresh_item, noun_at, sentence};
+use super::lists::{fresh_once_asked, noun_at, sentence};
 use super::standing::{FieldOf, LaidFields, Standing, beneath_of, stands, worded};
 use super::{FormChange, FormCx, Holding, heading, report};
 use crate::project::Project;
@@ -772,10 +772,11 @@ pub(super) fn add_row_to_all(
         return FormChange::default();
     };
     let noun = noun_at(path);
-    if !list_row::adder(ui, true, &schema::title(&noun)).clicked() {
+    let adder = list_row::adder(ui, true, &schema::title(&noun));
+    let wanted = adder.clicked();
+    let Some(fresh) = fresh_once_asked(ui, cx, &adder, (item_of, held), path, wanted) else {
         return FormChange::default();
-    }
-    let fresh = fresh_item(cx, item_of, held, path);
+    };
     let all = reached(cx, &several, path);
     cx.append_to(path, &fresh, &all);
     FormChange::at(path)

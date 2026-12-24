@@ -81,6 +81,7 @@ pub struct PropDef {
     #[schemars(transform = SchemaMark::Blank.with("the model's own look"))]
     pub materials: BTreeMap<String, MaterialId>,
     /// The outlines on the ground nobody walks inside.
+    #[schemars(title = "Outline")]
     #[serde(default, skip_serializing_if = "Footprint::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("nobody is stopped"))]
     pub footprint: Footprint,
@@ -461,6 +462,11 @@ impl PropDef {
         }
     }
 
+    /// Whether a wall can be cut for it, as for a door or a window.
+    pub fn goes_into_a_wall(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// Whether nothing of it is seen or heard but the light it shines.
     pub fn is_only_light(&self) -> bool {
         self.model.is_none()
@@ -725,8 +731,10 @@ pub struct PropPlacement {
 pub struct Scatter {
     /// The props strewn, picked among at random.
     #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
     pub props: Vec<PropId>,
     /// How thickly they are strewn.
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub per_square_meter: f32,
     /// The range of sizes they are strewn at, 1 the model's own.
     #[schemars(extend("default" = SizeRange::default()))]
@@ -900,7 +908,14 @@ impl SizeRange {
 
 impl Scatter {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.count(format!("{pointer}/props"), self.props.len(), 1, 16, "props");
+        match self.props.len() {
+            0 => cx.gap(
+                format!("{pointer}/props"),
+                "a scatter of nothing",
+                "a prop to strew",
+            ),
+            props => cx.count(format!("{pointer}/props"), props, 1, 16, "props"),
+        }
         cx.above_up_to(
             format!("{pointer}/per_square_meter"),
             self.per_square_meter,

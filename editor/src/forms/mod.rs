@@ -20,7 +20,7 @@ use std::sync::Arc;
 use engine::core::content::serial::json_of;
 use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
-    parent_of, with_content,
+    parent_of, table_of, with_content,
 };
 use engine::core::script::{Expr, RunnerKind};
 use engine::core::stage::card::StagedCard;
@@ -47,7 +47,7 @@ pub(crate) use self::starts::StartsFrom;
 pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, PageTerms};
 pub use self::values::metres;
 pub(crate) use self::values::{number_box, text_of};
-use crate::landing::{PageLanding, PagePlace};
+use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
 use crate::row_form::appears::AppearsShown;
@@ -105,6 +105,8 @@ pub struct FormCx<'a> {
     named: Option<(String, String)>,
     /// What the field being drawn says while it is empty.
     empty: Option<String>,
+    /// The value that holds for the field being drawn while it is empty, where it is known.
+    begins: Option<Value>,
     /// The module of a scene the form is of, and where it is in the scene's file.
     pub(crate) placed: Option<(String, Value)>,
     report: Option<&'a LoadReport>,
@@ -114,6 +116,7 @@ pub struct FormCx<'a> {
 impl<'a> FormCx<'a> {
     /// Tells that what the row's file holds at `path` was drawn in `rect`.
     pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
+        self.state.refusal_drawn(ui, path, rect);
         if let Some(key) = &self.row_key {
             self.state.landing.drawn(ui, key, path, rect);
         }
@@ -221,6 +224,7 @@ impl<'a> FormCx<'a> {
             follows: None,
             named: None,
             empty: None,
+            begins: None,
             placed: None,
             report: project.report.as_deref(),
             load_errors: HashMap::new(),
@@ -376,6 +380,8 @@ pub(crate) fn seen_from(own: Option<&str>, path: &str) -> (usize, String) {
 pub struct FormState {
     /// Why the value at each pointer can't be.
     pub errors: HashMap<String, String>,
+    /// The reasons brought in sight where they are told, by the pointer each is told at.
+    told: HashMap<String, (String, ComesInSight)>,
     /// What was typed at each of them, which its box goes on showing.
     typed: HashMap<String, String>,
     /// The box last confirmed, which keeps the keyboard when what it holds is refused.
@@ -404,9 +410,8 @@ pub struct FormState {
     /// Why what an adder was last asked for couldn't be added, by the pointer of the object or
     /// the list it was to be added to: told beside the adder there.
     add_refused: Option<AddRefused>,
-    /// The step the form last made at an adder: where it is told why, should the game take the
-    /// step back.
-    added_last: Option<AddedLast>,
+    /// The step the form last made: where it is told why, should the game take the step back.
+    made_last: Option<MadeLast>,
     /// The fields brought onto the page in front though the thing states none of its own yet.
     brought: HashSet<String>,
     /// Whether the page in front is asked to open what its thing can be based on.
@@ -421,13 +426,15 @@ pub struct FormState {
     pub(crate) appears: AppearsShown,
 }
 
-/// A step made at an adder, which the game has yet to load with.
-struct AddedLast {
-    label: String,
-    /// The pointer of the object or the list it added to.
-    adder: String,
+/// A step made in a form, which the game has yet to load with.
+pub(crate) struct MadeLast {
+    pub label: String,
+    /// The pointer of what it changed.
+    pub changed: String,
+    /// The pointer of the object or the list it added to, for one made at an adder.
+    pub adder: Option<String>,
     /// The list of a default file whose reach the line told with the step.
-    reach_told: Option<String>,
+    pub reach_told: Option<String>,
 }
 
 /// What was worked out of the thing or the things `of` while the files stood as at `revision`.
@@ -469,19 +476,19 @@ struct AddRefused {
     /// The pointer of the object or the list it was to be added to.
     adder: String,
     reason: String,
-    /// Whether its adder was in sight since.
-    seen: bool,
+    sight: ComesInSight,
 }
 
 impl FormState {
     /// Forgets every value that couldn't be, as a page left behind does.
     pub fn drop_refused(&mut self) {
         self.errors.clear();
+        self.told.clear();
         self.typed.clear();
         self.lists_told.clear();
         self.added = None;
         self.add_refused = None;
-        self.added_last = None;
+        self.made_last = None;
         self.brought.clear();
     }
 
@@ -490,8 +497,9 @@ impl FormState {
     pub fn went_through(&mut self) {
         let typed = &self.typed;
         self.errors.retain(|pointer, _| typed.contains_key(pointer));
+        self.told.retain(|pointer, _| typed.contains_key(pointer));
         self.add_refused = None;
-        self.added_last = None;
+        self.made_last = None;
     }
 
     /// Keeps that the change in hand, at `changed`, is made at the adder of the object or the
@@ -514,44 +522,74 @@ impl FormState {
             label,
             adder: pointer.to_owned(),
             reason,
-            seen: false,
+            sight: ComesInSight::default(),
         });
     }
 
-    /// What the line is to say of an add that was refused while its adder stood out of sight, once
-    /// the page is drawn.
-    pub(crate) fn refused_out_of_sight(&mut self) -> Option<String> {
-        let refused = self.add_refused.take_if(|refused| !refused.seen)?;
+    /// What the line is to say of an add that was refused while the page draws no adder to say it
+    /// beside, once the page is drawn.
+    pub(crate) fn refused_undrawn(&mut self) -> Option<String> {
+        let undrawn = |refused: &mut AddRefused| !refused.sight.was_drawn();
+        let refused = self.add_refused.take_if(undrawn)?;
         Some(format!("{}: refused · {}", refused.label, refused.reason))
     }
 
-    /// Keeps that the step called `label` was made at the adder of the object or the list at
-    /// `pointer`, and the list of a default file whose reach was told with it, when one was.
-    pub(crate) fn added_at(&mut self, label: String, pointer: &str, reach_told: Option<String>) {
-        self.added_last = Some(AddedLast {
-            label,
-            adder: pointer.to_owned(),
-            reach_told,
-        });
+    /// Keeps the step `made` as the last one made in the form.
+    pub(crate) fn made(&mut self, made: MadeLast) {
+        self.made_last = Some(made);
     }
 
-    /// Has the adder that made the step called `label` tell `reason`, why the game took the step
-    /// back: whether an adder of the page in front made it.
-    pub(crate) fn refuse_added(&mut self, label: &str, reason: &str) -> bool {
-        let Some(added) = self.added_last.take().filter(|added| added.label == label) else {
+    /// Tells `reason`, why the game took back the step called `label`, where the page in front
+    /// made it: whether an adder made it, which then says all there is to say.
+    pub(crate) fn refuse_made(&mut self, label: &str, reason: &str) -> bool {
+        let Some(made) = self.made_last.take().filter(|made| made.label == label) else {
             return false;
         };
-        if let Some(list) = &added.reach_told {
+        if let Some(list) = &made.reach_told {
             self.lists_told.remove(list);
         }
-        self.refuse_add(added.label, &added.adder, reason.to_owned());
+        let Some(adder) = made.adder else {
+            self.refuse_pick(&made.changed, reason);
+            return false;
+        };
+        self.refuse_add(made.label, &adder, reason.to_owned());
         true
+    }
+
+    /// Tells at `pointer`, which was changed by no typing and at no adder, why it couldn't be, but
+    /// where the reason is told within it already.
+    pub(crate) fn refuse_pick(&mut self, pointer: &str, reason: &str) {
+        let within = |at: &String| {
+            at.strip_prefix(pointer)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if !self.errors.keys().any(within) {
+            self.errors.insert(pointer.to_owned(), reason.to_owned());
+        }
+        self.told.retain(|at, _| !within(at));
+    }
+
+    /// Tells that the value at `path` was drawn in `rect`, which comes in sight where a reason why
+    /// it can't be is new there.
+    fn refusal_drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
+        let Some(reason) = self.errors.get(path) else {
+            self.told.remove(path);
+            return;
+        };
+        if self.told.get(path).is_none_or(|(told, _)| told != reason) {
+            let new = (reason.clone(), ComesInSight::default());
+            self.told.insert(path.to_owned(), new);
+        }
+        if let Some((_, sight)) = self.told.get_mut(path) {
+            sight.drawn(ui, rect);
+        }
     }
 
     /// Keeps `text` in the box at `path`, which can't be for `reason`.
     pub fn refuse(&mut self, path: &str, text: String, reason: String) {
         self.typed.insert(path.to_owned(), text);
         self.errors.insert(path.to_owned(), reason);
+        self.told.remove(path);
     }
 
     fn accept(&mut self, path: &str) {
@@ -1132,7 +1170,8 @@ pub(crate) fn add_part(
         let picked = picked == Some(index);
         let Some(asks) = &part.asks else {
             if picked {
-                changed |= put_part(cx, part, part.fresh.clone(), value);
+                let fresh = fitting(cx, part.fresh.clone(), &part.path);
+                changed |= put_part(cx, part, fresh, value);
             }
             continue;
         };
@@ -1147,6 +1186,35 @@ pub(crate) fn add_part(
     changed
 }
 
+/// `fresh`, what a part begins with at `path`, naming the nearest thing that suits its place
+/// wherever the one it names doesn't.
+fn fitting(cx: &FormCx, mut fresh: Value, path: &str) -> Value {
+    let fit = |named: &mut Value, at: &str| {
+        let Some(key) = named.as_str() else {
+            return;
+        };
+        let Some(table) = table_of(key) else {
+            return;
+        };
+        let suits = |key: &str| picker::suits(cx, table, at, key);
+        if suits(key) {
+            return;
+        }
+        if let Some(other) = cx.nearby().content_that(table, suits) {
+            *named = other.into();
+        }
+    };
+    match &mut fresh {
+        Value::Object(fields) => {
+            for (name, named) in fields {
+                fit(named, &format!("{path}/{}", locate::escape(name)));
+            }
+        }
+        one => fit(one, path),
+    }
+    fresh
+}
+
 /// Says beside `adder`, the adder of the object or the list at `path`, why what it was last asked
 /// for couldn't be added: until something else is done there, or the adder is pressed again.
 pub(crate) fn add_refused(ui: &mut Ui, cx: &mut FormCx, adder: &egui::Response, path: &str) {
@@ -1156,8 +1224,8 @@ pub(crate) fn add_refused(ui: &mut Ui, cx: &mut FormCx, adder: &egui::Response, 
     if let Some(refused) = &mut cx.state.add_refused
         && refused.adder == path
     {
-        refused.seen |= ui.clip_rect().contains(adder.rect.center());
-        ui.colored_label(theme::DANGER, &refused.reason);
+        let said = ui.colored_label(theme::DANGER, &refused.reason);
+        refused.sight.drawn(ui, said.rect.union(adder.rect));
     }
 }
 
@@ -1184,11 +1252,20 @@ fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Valu
     if fresh.as_object().is_some_and(Map::is_empty) {
         cx.state.unfolded.insert(folds);
     }
+    // A list is added for the entry it begins with.
+    let begun = fresh.as_array().is_some_and(|entries| !entries.is_empty());
     fields.insert(absent.name.clone(), fresh);
     for (name, value) in &absent.with {
         fields.insert((*name).to_owned(), value.clone());
     }
-    cx.come_to(&absent.path);
+    if begun {
+        let first = format!("{}/0", absent.path);
+        let folds = cx.folds_at(&first);
+        cx.state.unfolded.insert(folds);
+        cx.come_to(&first);
+    } else {
+        cx.come_to(&absent.path);
+    }
     FormChange::at(&absent.path)
 }
 
@@ -1519,13 +1596,15 @@ fn group(
     let title = field.label();
     let top = ui.cursor().min;
     sheet::section(ui, &title);
-    heading(cx, &title, egui::Rect::from_min_size(top, HEADING));
+    let at = egui::Rect::from_min_size(top, HEADING);
+    heading(cx, &title, at);
+    cx.drawn(ui, path, at);
     if cx.room == FieldRoom::Page
         && let Some(about) = about(cx.root, field.schema)
     {
         ui.label(face::small_faint(about));
     }
-    form::error_line(ui, cx.wrong_at(path));
+    error_line(ui, cx, path);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let schema = schema::non_null(cx.root, field.schema);
     cx.within += 1;
@@ -1567,7 +1646,7 @@ fn switched(
     {
         ui.label(face::small_faint(about));
     }
-    form::error_line(ui, cx.wrong_at(path));
+    error_line(ui, cx, path);
     let mut changed = FormChange::default();
     if was_on {
         let schema = schema::non_null(cx.root, field.schema);
@@ -1748,7 +1827,6 @@ fn card_with(
         Standing::Inherited { from, .. } if listed => Some(from.clone()),
         _ => None,
     };
-    let refused = cx.wrong_at(path).map(str::to_owned);
     let mut changed = FormChange::default();
     let terms = cx.terms.clone();
     let tools = terms.tools.iter().find(|(name, _)| *name == field.name);
@@ -1778,9 +1856,7 @@ fn card_with(
             }
         },
         |cx, ui| {
-            if let Some(refused) = &refused {
-                field::refusal(ui, refused);
-            }
+            error_line(ui, cx, path);
             if inherited.is_some() {
                 ui.multiply_opacity(field::INHERITED);
             }
@@ -2268,9 +2344,12 @@ pub(crate) fn as_type<T: Serialize + DeserializeOwned>(
 }
 
 /// Why the value at `path` can't be, under its box in a form whose rows don't say it themselves.
-pub fn error_line(ui: &mut Ui, cx: &FormCx, path: &str) {
+pub fn error_line(ui: &mut Ui, cx: &mut FormCx, path: &str) {
     if let Some(reason) = cx.wrong_at(path) {
+        let top = ui.cursor().min;
         field::refusal(ui, reason);
+        let said = egui::Rect::from_min_max(top, ui.min_rect().max.max(top));
+        cx.state.refusal_drawn(ui, path, said);
     }
 }
 

@@ -232,14 +232,23 @@ fn what_no_player_comes_to_is_still_to_be_made_in_a_game_worked_on() {
 }
 
 /// Neither a server nor anything else that plays a game starts on one that lacks a value, whatever
-/// it is started for, and it is told of the value alone, not of the area the thing stands in nor of
-/// the settings that start there.
+/// it is started for, and it is told of the value alone, not of the area the thing stands in, of
+/// what the area's script hears there nor of the settings that start there.
 #[test]
 fn a_game_that_lacks_a_value_is_not_played() {
     for purpose in [LoadPurpose::Play, LoadPurpose::Check] {
-        let stands = json!([{ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } }]);
+        let stands = json!([
+            { "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } },
+            { "type": "life", "name": "waves", "waves": { "rounds": [{ "who": [{ "what": path("npc", "hermit") }], "count": 1 }] } },
+            { "type": "script", "script": "ends.script.json" },
+        ]);
+        let ends = json!({
+            "over": { "type": "on", "event": "rounds_over", "life": "waves", "next": "again" },
+            "again": { "type": "wake_life", "life": "waves" },
+        });
         let game = Game::new()
             .area("start", &Map::of(&["........"; 8]), stands)
+            .script("ends", "area", ends)
             .hero("start", 1.0, 1.0)
             .engine_rows()
             .whole()

@@ -7,7 +7,7 @@ use engine::core::script::ScriptDef;
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::registry;
-use ui::egui::{self, Align, Rect, StrokeKind, Ui, Vec2};
+use ui::egui::{self, Align, Pos2, Rect, StrokeKind, Ui, Vec2};
 use ui::ink;
 
 use crate::app::Editor;
@@ -52,6 +52,37 @@ struct DrawnPart {
 /// How long a part must stand where it does before the page has come to it: what is above it may
 /// still be finding its height.
 const STILL: u32 = 3;
+
+/// Something new on a page, brought in sight once and followed until it stands still. What moves
+/// it out of sight after that is its user's own doing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ComesInSight {
+    pass: Option<u64>,
+    at: Pos2,
+    still: u32,
+}
+
+impl ComesInSight {
+    pub fn was_drawn(&self) -> bool {
+        self.pass.is_some()
+    }
+
+    /// Tells that it was drawn in `rect`: of several in one pass, the first is where it is.
+    pub fn drawn(&mut self, ui: &Ui, rect: Rect) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if self.still >= STILL || self.pass == Some(pass) {
+            return;
+        }
+        let stood = self.pass.is_some() && self.at.distance(rect.min) < 1.0;
+        *self = ComesInSight {
+            pass: Some(pass),
+            at: rect.min,
+            still: if stood { self.still + 1 } else { 0 },
+        };
+        ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
 
 impl PageLanding {
     pub(crate) fn at(&mut self, place: PagePlace) {

@@ -1,20 +1,24 @@
 //! What is built, as it stands: a piece of a wall, a floor, a way or a house of its kind, and for a
 //! material the things that are made of it.
 
-use engine::core::content::{Content, ContentFile, table_of};
+use engine::core::content::{Content, ContentFile, fields_file, table_of};
 use engine::core::math::Pos;
+use engine::core::units::{Degrees, Meters};
+use engine::field;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured};
-use engine::systems::build::{BuildingDef, FloorDef, WallDef};
+use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, WallDef};
 use engine::systems::way::WayDef;
 use ui::egui::{Ui, Vec2};
-use ui::{chip, sheet, theme};
+use ui::{chip, form, sheet, theme};
 
-use super::grounds::{lights, stand, turntable};
+use super::grounds::{lights, looking_down_on, stand, turntable};
 use crate::app::Editor;
+use crate::landing::PagePlace;
 use crate::project::files::content_holding;
 use crate::tabs::file_title;
+use crate::views::area::camera::OrbitCamera;
 use crate::views::stage;
 
 /// How many of the things made of a material its page shows by name.
@@ -37,17 +41,15 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     };
     lights(editor, ui);
-    let (at, across) = match pictured {
-        Pictured::Prop(_) => (stage::center(), 5.0),
-        _ => {
-            let side = f64::from(BUILT_STAGE.width);
-            let across = match pictured {
-                Pictured::Built(BuiltKind::Building(_)) => 24.0,
-                Pictured::Built(BuiltKind::Way(_)) => 14.0,
-                _ => 11.0,
-            };
-            (Pos::new(side / 2.0, side / 2.0), across)
-        }
+    let middle = Pos::new(
+        f64::from(BUILT_STAGE.width) / 2.0,
+        f64::from(BUILT_STAGE.height) / 2.0,
+    );
+    let camera = match pictured {
+        Pictured::Prop(_) => looking_down_on(stage::center(), 5.0),
+        Pictured::Built(BuiltKind::Building(_)) => facing(middle),
+        Pictured::Built(BuiltKind::Way(_)) => looking_down_on(middle, 14.0),
+        _ => looking_down_on(middle, 11.0),
     };
     let width = ui.available_width();
     let view_key = format!("preview:{}", shown.unwrap_or_default());
@@ -56,13 +58,67 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         ui,
         view_key,
         Vec2::new(width, (width * 0.7).min(420.0)),
-        (at, across),
+        camera,
         pictured,
     );
-    if let Some(turntable) = turntable {
-        stand(editor, ui, turntable);
+    let Some(turntable) = turntable else {
+        return;
+    };
+    let pressed = if table == BuildingDef::TABLE {
+        form::hint(ui, "A click on a part opens its row");
+        let press = turntable
+            .response
+            .clicked()
+            .then(|| turntable.response.interact_pointer_pos());
+        press.flatten().and_then(|at| {
+            let ray = turntable.canvas.origin().ray(turntable.canvas.ray(at));
+            build::part_pointed_at(&content, &turntable.picture, ray)
+        })
+    } else {
+        None
+    };
+    stand(editor, ui, turntable);
+    if let Some(part) = pressed {
+        let place = PagePlace {
+            file: fields_file(key),
+            pointer: row_of(part),
+        };
+        editor.open_at(&place, false);
     }
 }
+
+/// Where a building's file says what `part` of it is.
+fn row_of(part: BuildingPart) -> String {
+    let within = |list: &str, index: usize| format!("{list}/{index}");
+    match part {
+        BuildingPart::Wall(index) => within(field!(BuildingDef, walls), index),
+        BuildingPart::Dressing(index) => within(field!(BuildingDef, dressing), index),
+        BuildingPart::Inner => field!(BuildingDef, inner).to_owned(),
+        BuildingPart::Floor => field!(BuildingDef, floor).to_owned(),
+        BuildingPart::Door => field!(BuildingDef, door).to_owned(),
+        BuildingPart::Windows => field!(BuildingDef, windows).to_owned(),
+        BuildingPart::Posts => field!(BuildingDef, posts).to_owned(),
+        BuildingPart::Roof => field!(BuildingDef, roof).to_owned(),
+        BuildingPart::Gable => field!(BuildingDef, roof.gable).to_owned(),
+    }
+}
+
+/// A camera before the house whose middle stands at `at`, low enough to see its walls, its door and
+/// its windows under its roof.
+fn facing(at: Pos<Meters>) -> OrbitCamera {
+    OrbitCamera {
+        yaw: HOUSE_YAW.radians(),
+        pitch: HOUSE_PITCH.radians(),
+        lift: HOUSE_MIDDLE,
+        ..looking_down_on(at, HOUSE_SEEN)
+    }
+}
+
+const HOUSE_YAW: Degrees = Degrees(35.0);
+const HOUSE_PITCH: Degrees = Degrees(16.0);
+/// How high the middle of a house of two storeys and its roof lies.
+const HOUSE_MIDDLE: Meters = Meters(4.5);
+const HOUSE_SEEN: f64 = 18.0;
 
 /// The sample of the thing at `path`, once the game loaded it.
 fn pictured(content: &Content, path: &str) -> Option<Pictured> {

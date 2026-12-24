@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::picker::LastUsed;
+use crate::views::prop::doubt::KeptOutlines;
 use engine::core::os::Profile;
 use engine::core::render::video::VideoPreferences;
 use engine::core::time::UnixMillis;
@@ -191,6 +192,9 @@ pub struct RememberedGame {
     /// What is hidden in the scene of each area and saved group while it is worked on.
     #[serde(default)]
     pub scene_rows: BTreeMap<String, SceneRows>,
+    /// The outlines kept as they were while their prop's model changed.
+    #[serde(default)]
+    pub outlines: KeptOutlines,
     /// What was picked last for the boxes of each kind.
     #[serde(default)]
     pub last_used: LastUsed,
@@ -208,6 +212,7 @@ impl RememberedGame {
             hotbar: Hotbar::default(),
             scene_trees: BTreeMap::new(),
             scene_rows: BTreeMap::new(),
+            outlines: KeptOutlines::default(),
             last_used: LastUsed::default(),
         }
     }

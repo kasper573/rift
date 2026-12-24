@@ -3,12 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use bevy::math::Vec3;
 use editor::app::Editor;
-use editor::project::RowSelection;
+use editor::findings;
+use editor::landing::PagePlace;
+use editor::project::{ContentEdit, RowSelection};
+use editor::row_form;
 use editor::rows;
 use editor::tabs::EditorPage;
 use engine::core::content::{ContentFile, FieldsFile, default_file, fields_file};
 use engine::systems::area::AreaDef;
+use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
 use testkit::{Game, Map, path};
 use ui::egui::{Key, Modifiers, PointerButton};
@@ -386,4 +391,323 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
         editor.undo();
         assert_eq!(bytes_of(&mut editor), before, "{table}: one undo");
     }
+}
+
+/// The street with a prop for each thing a wall can be cut for, and a wall of a prop.
+fn street_with_openings() -> Game {
+    let shed = json!({
+        "door": path("prop", "door"),
+        "walls": [path("wall", "plain")],
+        "inner": path("wall", "plain"),
+        "floor": path("floor", "slab"),
+        "roof": { "shape": "flat", "material": path("material", "stone") },
+    });
+    let mut game = street()
+        .row("building", "shed", shed)
+        .row(
+            "building",
+            "lodge",
+            json!({ "based_on": path("building", "house") }),
+        )
+        .row(
+            "wall",
+            "fence",
+            json!({ "thick": 0.3, "made_of": path("prop", "plank") }),
+        );
+    for (name, passes) in [("arch", "open"), ("pane", "sight")] {
+        game = game.prop(name, json!([])).edit("prop", name, |prop| {
+            prop["opening"] = json!({ "passes": passes })
+        });
+    }
+    game
+}
+
+/// Why the open list doesn't take what lies at `path`.
+fn refused(page: &Page, path: &str) -> Option<String> {
+    let picker = page.picker.as_ref().expect("the list is open");
+    let row = picker
+        .rows
+        .iter()
+        .find(|row| row.file.as_deref() == Some(path));
+    row.expect("it is listed").refused.clone()
+}
+
+#[test]
+fn a_building_is_built_part_by_part_of_what_can_be_built_into_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(street_with_openings(), &scratch);
+    let mut page = Page::of(&mut editor, "building", "house");
+    let walls = |page: &Page, editor: &mut Editor| page.file(editor)["walls"].clone();
+    let [plain, block, rough] = ["plain", "block", "rough"].map(|name| path("wall", name));
+
+    page.add_to(&mut editor, "/walls");
+    let why = refused(&page, &path("wall", "fence"));
+    assert!(why.is_some_and(|why| why.contains("made of a prop")));
+    assert_eq!(refused(&page, &rough), None);
+    page.pick(&mut editor, "Rough");
+    assert_eq!(walls(&page, &mut editor), json!([plain, block, rough]));
+
+    let first = page
+        .thing
+        .lists
+        .iter()
+        .find(|list| list.pointer == "/walls");
+    let first = first.expect("the walls").rows[0].rect;
+    page.click(&mut editor, first.left_center() + ui::egui::vec2(4.0, 0.0));
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    page.pick(&mut editor, "Rough");
+    let below = json!([plain, rough, block, rough]);
+    assert_eq!(walls(&page, &mut editor), below, "below the one at hand");
+    support::settled(&mut editor);
+
+    let mut page = Page::of(&mut editor, "building", "house");
+    let door = page.field("/door").rect;
+    let door = page
+        .drawn
+        .0
+        .iter()
+        .rfind(|(text, at)| text == "Door" && door.contains(at.center()));
+    page.click(&mut editor, door.expect("its door").1.center());
+    let told = ["plank", "door", "pane"].map(|name| refused(&page, &path("prop", name)));
+    let nowhere = Some("doesn't go into a wall".to_owned());
+    assert_eq!(told, [nowhere, None, None], "as the loader takes them");
+    page.pick(&mut editor, "Arch");
+    assert_eq!(page.file(&mut editor)["door"], json!(path("prop", "arch")));
+    support::settled(&mut editor);
+
+    page.add(&mut editor, "Dressing");
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(
+        page.needs.as_deref(),
+        Some("Needs a prop. The game doesn't start until it has it."),
+        "once, however many are based on it"
+    );
+    page.add_to(&mut editor, "/dressing/0/scatter/props");
+    page.pick(&mut editor, "Plank");
+    let strewn = &page.file(&mut editor)["dressing"][0]["scatter"]["props"];
+    assert_eq!(*strewn, json!([path("prop", "plank")]));
+    support::settled(&mut editor);
+}
+
+#[test]
+fn a_pick_the_game_refuses_says_why_in_sight_where_it_was_made() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let placed = json!([{
+        "type": "building",
+        "building": path("building", "shed"),
+        "at": { "x": 4.0, "y": 4.0 },
+        "storeys": [{
+            "rooms": [[[0, 0], [8, 0], [8, 8], [0, 8]]],
+            "openings": [{ "at": [4, 8] }],
+        }],
+    }]);
+    let wide = testkit::box_glb(Vec3::new(8.0, 2.0, 0.4), "wood", [0.5, 0.5, 0.5, 1.0]);
+    let game = street_with_openings()
+        .prop_of("gate", wide, json!({ "opening": {} }))
+        .area("close", &Map::open(24, 24), placed);
+    let mut editor = support::open(game, &scratch);
+    let tall = Page::of(&mut editor, "building", "shed");
+    let foot = tall.field("/door").rect.bottom() + 2.0;
+    let window = ui::egui::vec2(1000.0, foot);
+    let shed = path("building", "shed");
+    let mut page = Page::in_window(&mut editor, "building", vec![shed], window);
+    let before = page.file(&mut editor);
+    let row = page.field("/door").rect;
+    let mut texts = page.drawn.0.iter();
+    let door = texts.rfind(|(text, at)| text == "Door" && row.contains(at.center()));
+    page.click(&mut editor, door.expect("its door").1.center());
+    page.pick(&mut editor, "Gate");
+    support::files(&mut editor);
+    editor.tell_of_load();
+    page.settle(&mut editor);
+    page.settle(&mut editor);
+    assert_eq!(page.file(&mut editor), before, "nothing is written");
+    let mut texts = page.drawn.0.iter();
+    let why = texts.find(|(text, _)| text.contains("wider or taller than its wall"));
+    let (_, at) = why.unwrap_or_else(|| panic!("no reason in {:?}", page.drawn));
+    assert!(
+        at.bottom() <= foot,
+        "{at:?} lies under the page's edge at {foot}"
+    );
+}
+
+#[test]
+fn an_act_says_what_it_leaves_wrong_with_other_things() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let narrow = testkit::box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", [0.5, 0.5, 0.5, 1.0]);
+    let game = street_with_openings()
+        .prop_of("gap", narrow, json!({ "opening": {} }))
+        .edit("building", "shed", |shed| {
+            shed["windows"] = json!({ "prop": path("prop", "pane"), "apart": 3.0, "up": 1.0 });
+        })
+        .row(
+            "building",
+            "byre",
+            json!({ "based_on": path("building", "shed"), "windows": { "up": 1.5 } }),
+        )
+        .area(
+            "close",
+            &Map::open(24, 24),
+            json!([{
+                "type": "building",
+                "building": path("building", "hut"),
+                "at": { "x": 4.0, "y": 4.0 },
+                "storeys": [{
+                    "rooms": [
+                        [[0, 0], [8, 0], [8, 8], [0, 8]],
+                        [[8, 0], [16, 0], [16, 8], [8, 8]],
+                    ],
+                    "openings": [{ "at": [4, 8] }],
+                }],
+            }]),
+        );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "building", "shed");
+    page.mark(&mut editor, "/windows");
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    let told = editor.messages.newest().expect("told").clone();
+    assert_eq!(
+        told.text,
+        "Byre is based on Shed and now needs a prop for its windows. \
+         The game doesn't start until it has it."
+    );
+    let places = told.places();
+    assert_eq!(places[0].file, path("building", "byre"));
+    editor.undo();
+    let project = support::settled(&mut editor);
+    assert_eq!(*project.gaps, [], "undone, nothing lacks anything");
+
+    let hut = path("building", "hut");
+    let mut page = Page::of(&mut editor, "building", "hut");
+    let row = page.field("/door").rect;
+    let mut texts = page.drawn.0.iter();
+    let door = texts.rfind(|(text, at)| text == "Door" && row.contains(at.center()));
+    page.click(&mut editor, door.expect("its door").1.center());
+    page.pick(&mut editor, "Gap");
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    assert_eq!(
+        file_of(&mut editor, &hut)["door"],
+        json!(path("prop", "gap"))
+    );
+    let told = editor.messages.newest().expect("told").clone();
+    let places = told.places();
+    assert_eq!(places.len(), 1, "{told:?}");
+    assert_eq!(
+        places[0].file,
+        path("area", "close"),
+        "a room is shut there"
+    );
+    let shut = "After this change close has a room no door leads to in Hut";
+    assert_eq!(told.text, shut);
+
+    editor.undo();
+    support::settled(&mut editor);
+    let scene = scene_file(&path("area", "close"));
+    let laid = support::files(&mut editor).json_owned(&scene);
+    let mut laid = laid.expect("the scene");
+    laid[0]["storeys"][0]["openings"][0]["prop"] = json!(path("prop", "gap"));
+    let mut edit = ContentEdit::new("Set a door that stands open");
+    edit.write(scene, laid.to_string().into_bytes().into());
+    assert!(editor.apply(edit));
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    let told = editor.messages.newest().expect("told").text.clone();
+    assert_eq!(told, shut, "of the very scene the act was made in");
+    let (stops, to_look_at) = findings::counts(editor.project.as_ref().expect("a project"));
+    assert_eq!((stops, to_look_at), (0, 1), "the game starts with it");
+}
+
+#[test]
+fn a_click_on_a_part_of_a_building_in_its_picture_opens_its_row() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(street_with_openings(), &scratch);
+    let house = path("building", "house");
+    let mut frames = support::Frames::new(ui::egui::vec2(800.0, 600.0));
+    let mut show = |editor: &mut Editor, events| {
+        frames.run(events, |ui| {
+            row_form::preview::show(editor, ui, "building", &house);
+        });
+    };
+    show(&mut editor, Vec::new());
+    for events in support::click(ui::egui::pos2(400.0, 240.0)) {
+        show(&mut editor, events);
+    }
+    let (place, _) = editor.form.landing.marked().expect("a row opened");
+    assert_eq!(place.file, fields_file(&house));
+    assert_eq!(place.pointer, "/walls/1", "its upper storey faces the view");
+
+    let mut page = Page::of(&mut editor, "building", "house");
+    for part in ["/walls/1", "/inner", "/floor", "/door", "/roof"] {
+        let place = PagePlace {
+            file: fields_file(&house),
+            pointer: part.to_owned(),
+        };
+        editor.open_at(&place, false);
+        page.settle(&mut editor);
+        let (_, shown) = editor.form.landing.marked().expect("a row opened");
+        assert!(shown.is_some(), "the page shows its {part}");
+    }
+}
+
+#[test]
+fn a_part_of_a_building_begins_as_something_it_can_be() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(street_with_openings(), &scratch);
+    let mut page = Page::of(&mut editor, "building", "shed");
+    for part in ["Windows", "Stairs", "Posts"] {
+        page.add(&mut editor, part);
+        assert_eq!(support::refused(&mut editor), None, "{part}");
+        let begun = &page.file(&mut editor)[part.to_lowercase()];
+        assert!(begun.is_object(), "{part}: {begun}");
+    }
+    let windows = &page.file(&mut editor)["windows"]["prop"];
+    assert_eq!(*windows, json!(path("prop", "pane")));
+}
+
+#[test]
+fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let flame = json!({
+        "lasts": 1.0,
+        "params": { "tint": [255, 128, 0] },
+        "layers": [{
+            "type": "light",
+            "color": { "color": "tint" },
+            "intensity": { "keys": [[0.0, 1.0], [1.0, 0.0]] },
+            "radius": 4.0,
+        }],
+    });
+    let game = street().vfx("bats").row("effect", "flame", flame);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "prop", "plank");
+    let before = page.file(&mut editor);
+    page.add(&mut editor, "Effects");
+    assert!(page.picker.is_some(), "it asks which");
+    assert_eq!(page.file(&mut editor), before);
+    page.pick(&mut editor, "Flame");
+    support::settled(&mut editor);
+    page.settle(&mut editor);
+    let played = &page.file(&mut editor)["effects"][0]["play"];
+    assert_eq!(*played, json!({ "effect": path("effect", "flame") }));
+    page.click_on(&mut editor, "the effect's");
+    support::settled(&mut editor);
+    let played = &page.file(&mut editor)["effects"][0]["play"];
+    assert_eq!(played["params"], json!({ "tint": [255, 128, 0] }));
+}
+
+#[test]
+fn a_new_building_is_a_whole_house() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(street_with_openings(), &scratch);
+    let made = rows::new_file(&mut editor, "building", "Cottage", None).expect("made");
+    support::settled(&mut editor);
+    let cottage = laid(&editor, &made);
+    assert_eq!(cottage["windows"]["prop"], json!(path("prop", "pane")));
+    let house = laid(&editor, &path("building", "house"));
+    assert_eq!(
+        cottage["stairs"], house["stairs"],
+        "as the game's others climb"
+    );
 }

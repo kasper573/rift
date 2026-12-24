@@ -30,7 +30,8 @@ impl KeptModels {
     }
 
     /// Keeps the finished models among those `usages` finds used of `files`: each of `written`, and
-    /// each that no version is kept of yet.
+    /// each that no version is kept of yet. One written unfinished is as it was before the step that
+    /// finished it, which was undone: what that step made of it is no version it ever was.
     pub(super) fn keep_used(
         &self,
         files: &ProjectFiles,
@@ -38,25 +39,38 @@ impl KeptModels {
         written: &BTreeSet<&str>,
     ) {
         for path in used(files, usages) {
-            if written.contains(path.as_str()) || !self.root.join(path).is_file() {
-                self.keep_finished(files, path);
+            let written = written.contains(path.as_str());
+            if (written || !self.root.join(path).is_file())
+                && !self.keep_finished(files, path)
+                && written
+            {
+                let _ = std::fs::remove_file(self.root.join(path));
             }
         }
     }
 
+    /// The models a version is kept of.
+    pub(super) fn paths(&self) -> BTreeSet<String> {
+        let files = files_under(&self.root);
+        files
+            .filter_map(|file| path_in(&self.root, &file))
+            .collect()
+    }
+
     /// Keeps every finished model of `files` that is used, and lets go of those that left them and
-    /// that no step can bring back, whose files are `named`: answers the models another program
-    /// saved since they were kept.
+    /// that no step can bring back, whose files are `named`: answers the models of `known`, those a
+    /// version was kept of when `files` were read, that another program saved since.
     pub(super) fn look_over(
         &self,
         files: &ProjectFiles,
         usages: &ContentUsages,
         named: &BTreeSet<String>,
+        known: &BTreeSet<String>,
     ) -> Vec<String> {
         self.drop_gone(files, named);
         let mut saved_since = Vec::new();
         for path in used(files, usages) {
-            if !self.keep_finished(files, path) && self.of(path).is_some() {
+            if !self.keep_finished(files, path) && known.contains(path) && self.of(path).is_some() {
                 saved_since.push(path.clone());
             }
         }

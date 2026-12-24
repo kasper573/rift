@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rooms::{on_corner, room_at, side_through};
 use super::stood::{LaidBuilding, LaidFlight, LaidOpening, LaidRoom, LaidStorey};
-use super::{FloorId, MadeOf, Posts, Roof, StepsOf, WallId, outline};
+use super::{FloorId, Posts, Roof, StepsOf, WallId, outline};
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, Over, OverError, RowCheck, SchemaMark,
     serial,
@@ -147,6 +147,7 @@ pub struct BuildingDressing {
     /// Which stretches of ground round the building are strewn.
     pub by: DressedBy,
     /// How far out from the walls the props reach.
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub reach: Meters,
 }
 
@@ -255,7 +256,7 @@ pub fn check_all(loading: &mut Loading) {
         let windows = building.windows.map(|windows| windows.prop);
         let openings = [("/door", Some(building.door)), ("/windows/prop", windows)];
         for (pointer, prop) in openings {
-            if let Some(prop) = prop.filter(|prop| prop.get(&content).opening.is_none()) {
+            if let Some(prop) = prop.filter(|prop| !prop.get(&content).goes_into_a_wall()) {
                 check.error(
                     pointer,
                     "an opening no wall is cut for",
@@ -275,7 +276,7 @@ pub(super) fn check_faced(
     pointer: impl Into<String>,
     cx: &mut RowCheck,
 ) {
-    if matches!(wall.get(content).made_of, MadeOf::Prop(_)) {
+    if !wall.get(content).is_built() {
         cx.error(
             pointer,
             "a building's wall made of a prop",

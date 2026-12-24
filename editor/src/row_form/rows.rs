@@ -166,7 +166,7 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
         .editing(table, None)
         .page_of_several(several.clone(), ui.available_width());
     ui.push_id(("several", table), |ui| {
-        forms::error_line(ui, &cx, "");
+        forms::error_line(ui, &mut cx, "");
         let list = DoingList::of(shapes, table);
         let hidden: Vec<&str> = list.map(DoingList::key).into_iter().collect();
         let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
@@ -188,7 +188,7 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     for said in std::mem::take(&mut editor.form.status) {
         editor.tell(said);
     }
-    if let Some(refused) = editor.form.refused_out_of_sight() {
+    if let Some(refused) = editor.form.refused_undrawn() {
         editor.warn(refused);
     }
     settle(editor, table, &several, done);
@@ -411,7 +411,10 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
         match (refused.and_then(in_a_box), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
             (None, Some(adder)) => editor.form.refuse_add(title.to_owned(), &adder, reason),
-            (None, None) => editor.warn(format!("{title}: refused · {reason}")),
+            (None, None) => {
+                editor.form.refuse_pick(pointer, &reason);
+                editor.warn(format!("{title}: refused · {reason}"));
+            }
         }
         return;
     }

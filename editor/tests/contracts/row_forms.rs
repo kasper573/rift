@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use ui::egui;
 
 use editor::app::Editor;
+use editor::project::RowSelection;
 use editor::row_form;
+use editor::views::area::nodes;
+use editor::views::area::{inspect, view_key};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
 use engine::core::math::Rgba;
 use engine::core::script::ScriptDef;
@@ -15,6 +18,7 @@ use engine::core::script::VarValue;
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup};
+use engine::systems::area::AreaModule;
 use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
@@ -581,7 +585,7 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
 }
 
 #[test]
-fn an_item_added_to_a_list_of_names_or_files_is_the_next_one_not_listed() {
+fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one_picked() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .clothes("hero", "head", &["hood"])
@@ -637,17 +641,64 @@ fn an_item_added_to_a_list_of_names_or_files_is_the_next_one_not_listed() {
     let tester = path("test_character", "tester");
     let mut form = RowFrames::new("test_character", &tester);
     press(&mut editor, &mut form, "Known area");
+    form.run(&mut editor, vec![egui::Event::Text("cave".to_owned())]);
+    form.run(&mut editor, Vec::new());
+    form.run(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
+    support::settled(&mut editor);
     let reader = editor.reader().expect("a reader");
     let read = editor.read::<TestCharacterDef>(&tester);
     let known = read.expect("a project").expect("the character reads");
     let known: Vec<&str> = (known.known_areas.iter())
         .filter_map(|area| reader.path_of(*area))
         .collect();
-    assert_eq!(
-        known,
-        [started, path("area", "cave")],
-        "an area added is the nearest not listed yet"
-    );
+    assert_eq!(known, [started, path("area", "cave")]);
+
+    let strewn = json!([{
+        "type": "place",
+        "outlines": [[{ "x": 1.0, "y": 1.0 }, { "x": 5.0, "y": 1.0 }, { "x": 5.0, "y": 5.0 }]],
+        "scatter": { "props": [path("prop", "fern")], "per_square_meter": 1.0 },
+    }]);
+    let game = support::game()
+        .prop("fern", json!([]))
+        .prop("reed", json!([]))
+        .area("bank", &Map::open(8, 8), strewn);
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let bank = path("area", "bank");
+    editor.views.area.ensure_view(&bank);
+    editor.selection = RowSelection::parts("area", &bank, vec!["/0".to_owned()]);
+    let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
+    let mut panel = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::settled(editor);
+        let mut drawn = frames.run(events, |ui| {
+            inspect::sidebar(editor, ui, &view_key(&bank));
+        });
+        while editor.views.area.view(&view_key(&bank)).making_doc() {
+            std::thread::yield_now();
+            drawn = frames.run(Vec::new(), |ui| {
+                inspect::sidebar(editor, ui, &view_key(&bank));
+            });
+        }
+        drawn
+    };
+    panel(&mut editor, Vec::new());
+    panel(&mut editor, Vec::new());
+    let add = panel(&mut editor, Vec::new()).at("Prop");
+    for events in click(add) {
+        panel(&mut editor, events);
+    }
+    panel(&mut editor, vec![egui::Event::Text("reed".to_owned())]);
+    panel(&mut editor, Vec::new());
+    panel(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
+    let scene = support::scene(&editor, &bank);
+    let AreaModule::Place(place) = &nodes::modules(&scene)[0].module else {
+        panic!("a place");
+    };
+    let project = support::settled(&mut editor);
+    let reader = project.reader();
+    let props = place.scatter.as_ref().expect("strewn").props.iter();
+    let props: Vec<&str> = props.filter_map(|prop| reader.path_of(*prop)).collect();
+    assert_eq!(props, [path("prop", "fern"), path("prop", "reed")]);
 }
 
 /// The form of one row drawn frame after frame, as the editor draws it.

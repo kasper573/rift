@@ -5,6 +5,8 @@ use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::area::group::GroupDef;
+use engine::systems::area::prop::PropDef;
+use engine::systems::build::{BuildingDef, BuildingStorey, SpacedWindows, WallDef};
 use engine::systems::class::ClassDef;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::quest::QuestDef;
@@ -16,7 +18,7 @@ use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, Pic
 use crate::forms::{FormAction, FormCx, SeveralThings, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
 use crate::schema::{self, SchemaKind};
-use crate::{lists, rows};
+use crate::{lists, make, rows};
 
 /// The things of one or more kinds.
 pub struct RowSource {
@@ -270,6 +272,17 @@ fn stands_where(
     }
 }
 
+/// Whether what lies at `key` of `table` is what one would look for at `path` of the form: of what
+/// can be a window, one that is seen through and not a door.
+pub(crate) fn suits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
+    let is_window = table == PropDef::TABLE && set_in_a_wall(cx, path) == Some(SetInWall::Window);
+    if is_window {
+        make::is_window(cx.project, key)
+    } else {
+        blocked(cx, table, path, key).is_none()
+    }
+}
+
 fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
     match table {
         ScriptDef::TABLE => {
@@ -299,11 +312,70 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
             (!npc::can_be_fought(scripts, id))
                 .then(|| "can't be fought: no script sets it hostile".to_owned())
         }
+        WallDef::TABLE if faces_a_building(cx, path) => {
+            let wall = cx.project.read::<WallDef>(key).ok()?;
+            (!wall.is_built())
+                .then(|| "is made of a prop, and a building's of a material".to_owned())
+        }
+        PropDef::TABLE => {
+            set_in_a_wall(cx, path)?;
+            let prop = cx.project.read::<PropDef>(key).ok()?;
+            (!prop.goes_into_a_wall()).then(|| "doesn't go into a wall".to_owned())
+        }
         GroupDef::TABLE => {
             crate::views::area::placement::holds_itself(cx.project, cx.row_key.as_deref()?, key)
         }
         _ => None,
     }
+}
+
+/// Whether the wall at `path` is one a building is built of.
+fn faces_a_building(cx: &FormCx, path: &str) -> bool {
+    let pointer = plain_pointer(path);
+    if cx.placed.is_some() {
+        return is_entry_of(&pointer, field!(BuildingStorey, partitions));
+    }
+    let faces = [
+        field!(BuildingDef, inner),
+        field!(BuildingDef, roof.gable),
+        field!(BuildingDef, walls),
+    ];
+    cx.row_table.as_deref() == Some(BuildingDef::TABLE)
+        && faces.iter().any(|face| pointer.starts_with(face))
+}
+
+/// What a prop set in a wall of a building is there.
+#[derive(PartialEq, Eq)]
+enum SetInWall {
+    Window,
+    /// A door, or whatever one opening of a placed building holds.
+    Opening,
+}
+
+/// What the prop at `path` is in a wall of a building: none for one that stands anywhere else.
+fn set_in_a_wall(cx: &FormCx, path: &str) -> Option<SetInWall> {
+    let pointer = plain_pointer(path);
+    if cx.placed.is_some() {
+        let opening = is_entry_of(&pointer, field!(BuildingStorey, openings));
+        return opening.then_some(SetInWall::Opening);
+    }
+    if cx.row_table.as_deref() != Some(BuildingDef::TABLE) {
+        return None;
+    }
+    if pointer == field!(BuildingDef, door) {
+        return Some(SetInWall::Opening);
+    }
+    pointer
+        .strip_prefix(field!(BuildingDef, windows))
+        .filter(|within| *within == field!(SpacedWindows, prop))
+        .map(|_| SetInWall::Window)
+}
+
+/// Whether `pointer` leads to a field of an entry of a list named as `list` is.
+fn is_entry_of(pointer: &str, list: &str) -> bool {
+    let within = pointer.rsplit_once('/').map(|(entry, _)| entry);
+    let holder = within.and_then(|entry| entry.rsplit_once('/'));
+    holder.is_some_and(|(holder, _)| holder.ends_with(list))
 }
 
 fn runner_kind(owner: &str) -> RunnerKind {

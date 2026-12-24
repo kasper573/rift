@@ -11,6 +11,7 @@ pub mod rows;
 
 pub use self::assets::AssetSource;
 pub use self::rows::RowSource;
+pub(crate) use self::rows::suits;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

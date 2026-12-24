@@ -201,18 +201,27 @@ pub(super) fn items(
         );
     }
     super::add_refused(ui, cx, &adder, path);
-    let added = format!("{path}/{}", held.len());
-    let fresh = match asked_first(cx, item_of) {
-        Some(asked) => {
-            let ask = adder.clicked();
-            let picked = picker::asked_at(ui, cx, &adder, &asked.table, &added, ask);
-            picked.map(|key| asked.answered(fresh_item(cx, item_of, held, path), key))
+    // Where the one asked for lands, while it is asked for.
+    let landing = id.with("lands");
+    let asks = asked_first(cx, item_of).is_some();
+    let below = match edit {
+        Some(ListEdit::Below(index)) if asks => {
+            edit = None;
+            addable.then_some(index + 1)
         }
-        None => adder.clicked().then(|| fresh_item(cx, item_of, held, path)),
+        _ => None,
     };
+    let wanted = adder.clicked() || below.is_some();
+    if wanted {
+        ui.data_mut(|data| data.insert_temp(landing, below.unwrap_or(held.len())));
+    }
+    let fresh = fresh_once_asked(ui, cx, &adder, (item_of, held), path, wanted);
     if let Some(fresh) = fresh {
-        held.push(fresh);
-        list_row::mark(ui, id, Some(held.len() - 1));
+        let lands: Option<usize> = ui.data(|data| data.get_temp(landing));
+        let lands = lands.unwrap_or(held.len()).min(held.len());
+        held.insert(lands, fresh);
+        list_row::mark(ui, id, Some(lands));
+        let added = format!("{path}/{lands}");
         cx.come_to(&added);
         cx.row_added(added);
         cx.state.adding_at(path, path);
@@ -970,48 +979,88 @@ fn names(cx: &FormCx, kind: NameKind, path: &str) -> Option<Vec<NameChoice>> {
 
 /// Which thing a new entry of a list is of, asked before the entry lands.
 pub(super) struct AskedFirst {
-    /// The field of the entry that names the thing: none where the entry is the name itself.
-    field: Option<String>,
+    /// The fields that lead to the name of the thing in the entry: none where the entry is the
+    /// name itself.
+    within: Vec<String>,
     pub table: String,
 }
 
 impl AskedFirst {
     /// The entry `fresh` as one of the thing at `key`.
     pub fn answered(&self, mut fresh: Value, key: String) -> Value {
-        let Some(field) = &self.field else {
-            return Value::String(key);
-        };
-        if let Some(fields) = fresh.as_object_mut() {
-            fields.insert(field.clone(), Value::String(key));
+        let mut named = &mut fresh;
+        for field in &self.within {
+            if !named.is_object() {
+                *named = Value::Object(Map::new());
+            }
+            named = &mut named[field.as_str()];
         }
+        *named = Value::String(key);
         fresh
     }
 }
 
-/// What a new entry of a list of `item_of` is asked for before it lands: which thing it is of,
-/// on the page of what every thing of a kind starts from, where no row can wait for it as one of
-/// a thing does, and the nearest thing is no better a guess for a whole kind than any other.
-/// Nothing where an entry names no thing.
+/// What a new entry of a list of `item_of` is asked for before it lands: which thing it is, where
+/// it is one, as it can't wait for it, nor is the nearest any better a guess than another. A row
+/// that names a thing among its fields lands and waits for it there, but for the page of what every
+/// thing of a kind starts from, where no row can. One that names it only within a part it can't be
+/// without has no place of its own to wait in, so it asks. Nothing where an entry names no thing.
 pub(super) fn asked_first(cx: &FormCx, item_of: &Value) -> Option<AskedFirst> {
-    cx.starts.as_ref()?;
     let item = schema::resolve(cx.root, item_of);
     if let Some(table) = schema::table_of(item) {
         return Some(AskedFirst {
-            field: None,
+            within: Vec::new(),
             table: table.to_owned(),
         });
     }
-    let needed = schema::required(item);
-    let mut named = schema::properties(item)
+    let asked = named_within(cx.root, item)?;
+    (cx.starts.is_some() || asked.within.len() > 1).then_some(asked)
+}
+
+/// The first thing `object` can't be without naming: among its own fields, or else among those of
+/// its parts.
+fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
+    let needed = schema::required(object);
+    let fields: Vec<(&String, &Value)> = schema::properties(object)
         .into_iter()
-        .filter_map(|(name, field)| {
-            let table = schema::table_of(schema::non_null(cx.root, field))?;
-            needed.contains(&name.as_str()).then(|| AskedFirst {
-                field: Some(name.clone()),
-                table: table.to_owned(),
-            })
+        .filter(|(name, _)| needed.contains(&name.as_str()))
+        .map(|(name, field)| (name, schema::resolve(root, schema::non_null(root, field))))
+        .collect();
+    let own = fields.iter().find_map(|(name, field)| {
+        Some(AskedFirst {
+            within: vec![(*name).clone()],
+            table: schema::table_of(field)?.to_owned(),
+        })
+    });
+    own.or_else(|| {
+        let parts = fields.iter().filter(|(_, field)| {
+            schema::table_of(field).is_none()
+                && matches!(schema::kind(root, field), SchemaKind::Object)
         });
-    named.next()
+        parts.into_iter().find_map(|(name, field)| {
+            let mut asked = named_within(root, field)?;
+            asked.within.insert(0, (*name).clone());
+            Some(asked)
+        })
+    })
+}
+
+/// A new entry of the list at `path`, `held` its entries now, once it is `wanted`: at once, or,
+/// where it is asked which thing it is of, once one is picked in the list that opens at `adder`.
+pub(super) fn fresh_once_asked(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    adder: &egui::Response,
+    (item_of, held): (&Value, &[Value]),
+    path: &str,
+    wanted: bool,
+) -> Option<Value> {
+    let Some(asked) = asked_first(cx, item_of) else {
+        return wanted.then(|| fresh_item(cx, item_of, held, path));
+    };
+    let added = format!("{path}/{}", held.len());
+    let picked = picker::asked_at(ui, cx, adder, &asked.table, &added, wanted)?;
+    Some(asked.answered(fresh_item(cx, item_of, held, path), picked))
 }
 
 /// A new entry of the list at `path`, valid as it lands and told from the others.
@@ -1419,6 +1468,7 @@ pub(super) fn given(
         let label = schema::title(&spec.name);
         let entry = held.get(&spec.name).unwrap_or(&Value::Null);
         let values = as_declared(cx.root, values, spec, entry);
+        cx.begins = serial::json_of(&spec.default).ok();
         changed |= entry_of(
             ui,
             cx,
@@ -1428,6 +1478,7 @@ pub(super) fn given(
             held,
             &at,
         );
+        cx.begins = None;
     }
     let stale: Vec<String> = held
         .keys()

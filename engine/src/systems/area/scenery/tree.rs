@@ -375,6 +375,15 @@ impl Thinning {
     pub fn least_placed(self) -> f64 {
         self.grain
     }
+
+    /// How many levels wider than the node one can be and still keep a prop showing as `shows`,
+    /// where its source strews `crowd` props a square metre that show at least as large: a level
+    /// up the grain is twice as coarse, and the ground a count is kept over four times as wide.
+    fn levels_above(self, shows: f64, crowd: f64) -> f64 {
+        let by_grain = (shows / self.grain).log2();
+        let by_count = (f64::from(self.most) / (crowd * self.ground)).log2() / 2.0;
+        by_grain.min(by_count)
+    }
 }
 
 /// The share of a scatter's props that show at least as large as `least`, each one of those
@@ -513,6 +522,17 @@ impl<'a> Crowds<'a> {
         }
     }
 
+    /// How many props a square metre the stand of `grown` grows that show at least as large as it:
+    /// what [`ShownProp::crowd`] rounds up.
+    fn crowd_in_stand(&self, grown: &GrownProp) -> f64 {
+        let stand = &self.area.stands.grown()[grown.stand];
+        let extent = self.extent_of(grown.placed.prop);
+        let shows = shown_as(&grown.placed, grown.share, extent);
+        let grows_to = |share: f64| f64::from(stand.grows_to(share));
+        let shown = grown_shown(&self.stood[grown.stand], shows, grows_to);
+        f64::from(stand.stand.per_square_meter) * shown
+    }
+
     /// A prop a stand grows, which draws the share of its site.
     pub fn grown(&self, grown: GrownProp) -> ShownProp {
         let stand = &self.area.stands.grown()[grown.stand];
@@ -583,7 +603,8 @@ fn seed_at(at: Pos<Meters>) -> u32 {
 /// The props standing in `node` of `area`'s `ground` as a view shows them from where the node
 /// stands: of every source, those showing at least as large as `thinning` asks of it, growing
 /// where `laid` lays the source's ground at the node's level. Never more than twice the node's
-/// count: past it, those showing largest.
+/// count: past it, those the widest nodes above it keep, so that whatever a node holds, the one
+/// under it there does, however many sources strew the same ground.
 pub fn node_props(
     area: &Area,
     filed: &SourcesByChunk,
@@ -600,24 +621,20 @@ pub fn node_props(
     let crowds = Crowds::new(area, filed, extents);
     let spacing = node.ground_spacing();
     let span = node.chunks(ground);
-    let mut props: Vec<ShownProp> = filed
-        .shown_props_within(
-            &span,
-            spacing,
-            |module| match module {
-                LaidModule::Prop(_) => Some(thinning.least_placed()),
-                LaidModule::Strewn(strewn) => thinning.least(
-                    f64::from(strewn.scatter.per_square_meter),
-                    &extents_of(&strewn.scatter.props),
-                    strewn.scatter.size,
-                ),
-                _ => None,
-            },
-            |placed| shows_as(placed, share_at(placed.at)),
-        )
-        .into_iter()
-        .map(|(source, placed)| crowds.sourced(source, placed))
-        .collect();
+    let sourced = filed.shown_props_within(
+        &span,
+        spacing,
+        |module| match module {
+            LaidModule::Prop(_) => Some(thinning.least_placed()),
+            LaidModule::Strewn(strewn) => thinning.least(
+                f64::from(strewn.scatter.per_square_meter),
+                &extents_of(&strewn.scatter.props),
+                strewn.scatter.size,
+            ),
+            _ => None,
+        },
+        |placed| shows_as(placed, share_at(placed.at)),
+    );
     let stands = NodeStands {
         grown: area.stands.grown(),
         least: area
@@ -633,33 +650,53 @@ pub fn node_props(
         let largest = stands.largest_of(grown) * f64::from(grown.grows_to(0.0));
         lod::share_drawn(largest / thinning.grain) > 0.0
     });
-    if shows_some {
+    let grown = if shows_some {
         let paint = PaintBlock::over(
             laid,
             ground,
             (node.first_chunk(), node.chunks_across()),
             node.ground_level(),
         );
-        props.extend(
-            area.stands
-                .props_shown_in(
-                    &paint,
-                    &area.strew_clearing,
-                    (ground, node.bounds(ground)),
-                    spacing,
-                    &stands,
-                )
-                .into_iter()
-                .map(|grown| crowds.grown(grown)),
-        );
-    }
+        area.stands.props_shown_in(
+            &paint,
+            &area.strew_clearing,
+            (ground, node.bounds(ground)),
+            spacing,
+            &stands,
+        )
+    } else {
+        Vec::new()
+    };
     let most = 2 * thinning.most as usize;
-    if props.len() > most {
-        let shows = |prop: &ShownProp| shows_as(&prop.placed, prop.share);
-        props.sort_by(|a, b| shows(b).total_cmp(&shows(a)));
-        props.truncate(most);
+    if sourced.len() + grown.len() <= most {
+        let sourced = sourced.into_iter();
+        return sourced
+            .map(|(source, placed)| crowds.sourced(source, placed))
+            .chain(grown.into_iter().map(|grown| crowds.grown(grown)))
+            .collect();
     }
-    props
+    let ranked = |crowd: f64, prop: ShownProp| {
+        let shows = shows_as(&prop.placed, prop.share);
+        ((thinning.levels_above(shows, crowd), shows), prop)
+    };
+    let mut props: Vec<((f64, f64), ShownProp)> = sourced
+        .into_iter()
+        .map(|(source, placed)| {
+            let prop = crowds.sourced(source, placed);
+            ranked(prop.crowd, prop)
+        })
+        .chain(grown.into_iter().map(|grown| {
+            let crowd = crowds.crowd_in_stand(&grown);
+            ranked(crowd, crowds.grown(grown))
+        }))
+        .collect();
+    props.sort_by(|((levels, shows), prop), ((others, other_shows), other)| {
+        (others.total_cmp(levels))
+            .then(other_shows.total_cmp(shows))
+            .then_with(|| seed_at(prop.placed.at).cmp(&seed_at(other.placed.at)))
+    });
+    props.truncate(most);
+    props.into_iter().map(|(_, prop)| prop).collect()
 }
 
 /// What a node shows of an area's stands: of each, the props showing at least as large as the

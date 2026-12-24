@@ -201,8 +201,8 @@ pub struct Turntable {
     pub rect: Rect,
     pub response: Response,
     pub canvas: AreaCanvas,
+    pub picture: Arc<Picture>,
     view_key: String,
-    picture: Arc<Picture>,
 }
 
 /// Draws `pictured` on the stage `view_key` keeps in `state` over `size`, or says why there is

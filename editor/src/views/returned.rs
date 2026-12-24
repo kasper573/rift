@@ -172,29 +172,22 @@ fn is_to_be_compared(editor: &Editor, path: &str) -> bool {
 
 /// What is to be looked at of the file `model` after another program saved it: what changed, that
 /// it can't be taken in, or that nobody here knows it. `whose` is the body it is a file of, whose
-/// marks its clips may have. Whether it isn't taken in yet.
-pub(crate) fn cards(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    model: &str,
-    whose: Option<&BodyDef>,
-) -> bool {
-    let unsigned = is_unsigned(editor, model);
+/// marks its clips may have.
+pub(crate) fn cards(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&BodyDef>) {
     let files = editor.project.as_ref().map(|project| project.files.clone());
     let Some(files) = files else {
-        return false;
+        return;
     };
     let known = &editor.views.returned;
     if known.of(&files, model).is_some() {
         what_changed(editor, ui, model, whose);
-    } else if unsigned {
+    } else if is_unsigned(editor, model) {
         match known.refusal(&files, model).map(str::to_owned) {
             Some(reason) => refused(editor, ui, model, &reason),
             None if is_to_be_compared(editor, model) => {}
             None => nobody_knows(editor, ui, model),
         }
     }
-    unsigned
 }
 
 /// What is to be looked at of each model that the thing at `key` names, as [`cards`] tells it.

@@ -124,8 +124,8 @@ use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::Floor;
 use crate::systems::build::building::Building;
 use crate::systems::build::{
-    BuildingId, BuildingStorey, BuiltPiece, BuiltPieces, Climb, DoorLeaf, FloorId, LaidFault,
-    LaidOn, LaidProp, LaidWork, Lattice, WallId, WallRun,
+    BuildingId, BuildingOpening, BuildingStorey, BuiltPiece, BuiltPieces, Climb, DoorLeaf, FloorId,
+    LaidFault, LaidOn, LaidProp, LaidWork, Lattice, WallId, WallRun,
 };
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, MAX_LIQUIDS};
 use crate::systems::mount::MountsAllowed;
@@ -1892,7 +1892,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
 }
 
 /// A piece of what `kind` builds, in the middle of its stage: a wall round a corner, a floor out
-/// over a slope, a way that bends up it, or a house of two storeys.
+/// over a slope, a way that bends up it, or a house of two storeys with its door in front.
 fn sample_of(kind: BuiltKind) -> AreaModule {
     let points = |points: &[(f64, f64)]| -> Vec<Pos<Meters>> {
         points.iter().map(|&(x, y)| Pos::new(x, y)).collect()
@@ -1929,6 +1929,13 @@ fn sample_of(kind: BuiltKind) -> AreaModule {
                     Lattice(12, 10),
                     Lattice(0, 10),
                 ]],
+                openings: vec![BuildingOpening {
+                    at: Lattice(6, 10),
+                    prop: None,
+                    up: Meters(0.0),
+                    passes: None,
+                    when: None,
+                }],
                 ..BuildingStorey::default()
             };
             AreaModule::Building(Building {

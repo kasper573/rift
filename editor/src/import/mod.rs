@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::files::{GameFile, classify, part_file, without_extension};
+use engine::core::content::media;
 use engine::core::content::{AssetKind, ContentFile, fields_file, parent_of, table_of};
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
@@ -33,12 +34,14 @@ use self::model::Model;
 use self::sheet::SheetPlace;
 use self::taking::{make_prop, not_a_prop, prop_path};
 use crate::app::Editor;
+use crate::forms;
 use crate::lists;
 use crate::messages::MessageAction;
 use crate::modal::ModalDialog;
 use crate::moves::file_name;
-use crate::project::{ContentEdit, FileBytes, ProjectFiles, clip_of, files};
+use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, clip_of, files};
 use crate::rows::name_from;
+use crate::schema;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::views::area::{self, kinds::Armed};
 use crate::views::prop;
@@ -267,7 +270,15 @@ fn prop_came_in(editor: &mut Editor, prop: &str) {
         return;
     };
     let applied = project.history.applied();
-    let text = format!("Imported {} as a prop", editor.name_of(prop));
+    let step = applied.checked_sub(1);
+    let step = step.and_then(|last| project.history.steps().get(last));
+    let brought: Vec<&str> = step
+        .iter()
+        .flat_map(|step| &step.after)
+        .map(|made| made.file.as_str())
+        .collect();
+    let pictures = pictures_told(project, &part_file(prop, ".glb"), &brought);
+    let text = format!("Imported {} as a prop{pictures}", editor.name_of(prop));
     editor.tell_with(
         text,
         false,
@@ -278,30 +289,90 @@ fn prop_came_in(editor: &mut Editor, prop: &str) {
     );
 }
 
-/// Has the prop the last import made be a model file alone, beside where it was.
+/// What is told of the pictures the model at `model` draws with, `brought` those that came in with
+/// it: the game's own aren't copied, and that is said.
+fn pictures_told(project: &Project, model: &str, brought: &[&str]) -> String {
+    let bytes = project.files.get(model);
+    let named = bytes.map_or_else(Vec::new, |bytes| media::images_named(model, &bytes));
+    let (new, there): (Vec<String>, Vec<String>) = named
+        .into_iter()
+        .map(|(_, path)| path)
+        .partition(|path| brought.contains(&path.as_str()));
+    let names = |paths: &[String]| {
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| file_name(path).to_owned())
+            .collect();
+        words::join_and(&names)
+    };
+    let mut told = String::new();
+    if !new.is_empty() {
+        told.push_str(&format!(" · {} came with it", names(&new)));
+    }
+    if !there.is_empty() {
+        let it = if there.len() == 1 { "it" } else { "them" };
+        told.push_str(&format!(
+            " · the game had {} already, so {it} is not copied",
+            names(&there)
+        ));
+    }
+    told
+}
+
+/// Has the prop the last import made be a model file alone, beside where it was: a step of its
+/// own, so taking it back leaves the prop as it came in.
 pub(crate) fn only_the_model(editor: &mut Editor) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let step = project.history.steps().get(project.history.applied() - 1);
     let step = step.ok_or("the import is gone")?;
     let made = step.after.iter().find(|after| after.file.ends_with(".glb"));
     let model = &made.ok_or("the import made no model")?.file;
-    let prop = files::content_holding(model).unwrap_or(model);
+    let prop = files::content_holding(model).unwrap_or(model).to_owned();
     let alone = format!("{}.glb", prop.trim_end_matches(".prop"));
     if project.files.contains(&alone) {
         return Err(format!("{alone} is there already"));
     }
     let bytes = project.files.get(model).ok_or("the model is gone")?;
-    let label = step.label.clone();
-    let mut edit = ContentEdit::new(label.clone()).amending(&label);
+    let name = forms::name_of_thing(project, &prop);
+    let went = stated_by(project, &prop);
+    let mut edit = ContentEdit::new(format!("Have {name} be a model file alone"));
     edit.write(alone.clone(), bytes);
     edit.remove(model.clone());
-    edit.remove(fields_file(prop));
+    edit.remove(fields_file(&prop));
     editor.try_apply(edit)?;
+    let file = file_name(&alone).to_owned();
+    match page_in_front(editor) {
+        Some(EditorPage::Area { key } | EditorPage::Group { key }) => {
+            let view = editor.views.area.view_mut(&area::view_key(&key));
+            view.drawing.disarm();
+        }
+        _ => editor.open_page(EditorPage::Asset {
+            path: alone.clone(),
+        }),
+    }
+    editor.close_pages_of(&prop);
     lists::reveal(editor, &alone);
-    editor.tell(format!(
-        "{alone} is a model file, and nothing of the game yet"
+    let with = match went.as_slice() {
+        [] => String::new(),
+        went => format!(" with its {}", words::join_and(went)),
+    };
+    editor.tell_undoable(format!(
+        "The prop {name} went{with}: {file} is a model file now, and nothing of the game yet"
     ));
     Ok(())
+}
+
+/// What the file of the thing at `path` states, as its page calls each.
+fn stated_by(project: &Project, path: &str) -> Vec<String> {
+    let shape = table_of(path).map(|table| project.shapes.shape_of(table));
+    let held = project.files.json(&fields_file(path));
+    let fields = held.as_ref().and_then(|held| held.as_object());
+    let fields = shape.zip(fields).into_iter().flat_map(|(shape, fields)| {
+        fields
+            .keys()
+            .map(move |name| schema::label(name, schema::property(shape, name)).to_lowercase())
+    });
+    fields.collect()
 }
 
 pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> Option<ModalDialog> {

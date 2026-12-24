@@ -172,7 +172,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: 
         ui,
         view_key.clone(),
         Vec2::new(width, (width * 0.7).min(420.0)),
-        (middle, seen),
+        looking_down_on(middle, seen),
         Pictured::Terrain(terrain, air),
     );
     let falls = turntable
@@ -282,7 +282,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &
         ui,
         view_key.clone(),
         Vec2::new(width, (width * 0.7).min(420.0)),
-        (Pos::new(across / 2.0, down / 2.0), across),
+        looking_down_on(Pos::new(across / 2.0, down / 2.0), across),
         Pictured::Liquid(liquid),
     );
     let mut stood = None;
@@ -558,14 +558,13 @@ fn along(way: &[Pos<Meters>], walked: Meters) -> Option<(Pos<Meters>, Offset<Met
     None
 }
 
-/// The stage `view_key` keeps, `size` large, drawing `pictured`: first looked down on at `at`
-/// from far enough to take in `across` of it.
+/// The stage `view_key` keeps, `size` large, drawing `pictured`: first seen through `camera`.
 pub(super) fn turntable(
     editor: &mut Editor,
     ui: &mut Ui,
     view_key: String,
     size: Vec2,
-    (at, across): (Pos<Meters>, f64),
+    camera: OrbitCamera,
     pictured: Pictured,
 ) -> Option<Turntable> {
     let mut state = editor
@@ -573,7 +572,7 @@ pub(super) fn turntable(
         .preview
         .stages
         .remove(&view_key)
-        .unwrap_or_else(|| StageState::looking(looking_down_on(at, across)));
+        .unwrap_or_else(|| StageState::looking(camera));
     let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, pictured);
     editor.views.preview.stages.insert(view_key, state);
     turntable
@@ -611,7 +610,7 @@ pub(super) fn lights(editor: &mut Editor, ui: &mut Ui) {
 
 /// A camera looking down at `at` from the editor's pitch, from as far as takes in `across`
 /// metres of ground.
-fn looking_down_on(at: Pos<Meters>, across: f64) -> OrbitCamera {
+pub(super) fn looking_down_on(at: Pos<Meters>, across: f64) -> OrbitCamera {
     OrbitCamera {
         target: at,
         yaw: Radians(0.0),

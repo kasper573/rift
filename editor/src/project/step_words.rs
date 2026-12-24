@@ -70,6 +70,12 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
                     .iter()
                     .any(|other| laid_path(&other.file) == Some(thing))
             });
+            // One of its parts made anew, its model or its map, is what the act was about, and
+            // only the act's own words say so.
+            let made_anew = change.bytes.is_some() && project.files.contains(&change.file);
+            if beside && made_anew {
+                return None;
+            }
             if beside || change.file.ends_with('/') {
                 continue;
             }
