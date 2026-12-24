@@ -571,14 +571,8 @@ fn finding(
         let said = format!("{said}{}", and_more(errors.len() - alike, "wrong with it"));
         return Some(told(fields, said, mend, first));
     }
-    let expected = &first.problem.expected;
-    // Where all the loader found is the thing itself, the field it is told at says what it has.
-    let found = match fields.first() {
-        Some(field) if first.problem.found == thing => with_article(field),
-        _ => in_names(project, &first.problem.found),
-    };
-    let others = and_more(errors.len() - 1, "wrong with it");
-    let said = format!("has {found}, where there must be {expected}{others}");
+    let said = in_names(project, &first.problem.to_string());
+    let said = format!("{said}{}", and_more(errors.len() - 1, "wrong with it"));
     Some(told(fields, said, mend, first))
 }
 

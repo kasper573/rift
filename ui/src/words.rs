@@ -47,6 +47,22 @@ pub fn with_minus(number: impl Display) -> String {
     number.to_string().replace('-', "−")
 }
 
+/// `number` as [`with_minus`] writes it, its whole part in thousands: *10,000*.
+pub fn grouped(number: impl Display) -> String {
+    let text = with_minus(number);
+    let from = text.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+    let whole = text[from..].split('.').next().unwrap_or_default().len();
+    let mut out = String::new();
+    for (at, c) in text.char_indices() {
+        let left = (from + whole).saturating_sub(at);
+        if at > from && left > 0 && left.is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The number `typed` means, its minus a hyphen or a true minus sign.
 pub fn read_number<N: FromStr>(typed: &str) -> Option<N> {
     typed.trim().replace('−', "-").parse().ok()
@@ -107,15 +123,7 @@ fn joined(items: &[String], last_by: &str) -> String {
 }
 
 pub fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    grouped(n)
 }
 
 /// The point of the compass a step `east` and `north` heads nearest to.

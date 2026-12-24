@@ -260,9 +260,11 @@ fn part_fields(
     at: &str,
 ) -> Option<Map<String, Value>> {
     let mut under = beneath(cx, part);
+    let groups = part.fields(scope);
+    let alone_lists = lists_alone(&own, &groups);
     under.push(Beneath {
         whose: group.to_owned(),
-        fields: part.fields(scope),
+        fields: groups,
     });
     let alone = without_kinds(ui, cx, part, &under)?;
     let mut hidden = vec!["name"];
@@ -279,9 +281,29 @@ fn part_fields(
     };
     let mut told = None;
     ui.indent(at, |ui| {
-        told = of(ui, cx, &own, (&under, &alone), at, &hidden)
+        told = of(ui, cx, &own, (&under, &alone), at, &hidden);
+        let said = match alone_lists {
+            0 => return,
+            1 => "This list stands alone",
+            _ => "These lists stand alone",
+        };
+        ui.label(theme::muted(said).size(12.5)).on_hover_text(format!(
+            "A list changed here is all this copy's own: what {group} changes in it no longer comes here"
+        ));
     });
     told
+}
+
+/// How many lists of the part of a group, of fields `groups`, a copy that says `own` of it has in
+/// place of the group's.
+fn lists_alone(own: &Map<String, Value>, groups: &Map<String, Value>) -> usize {
+    own.iter()
+        .map(|(name, said)| match (said, groups.get(name)) {
+            (Value::Array(_), Some(Value::Array(_))) => 1,
+            (Value::Object(said), Some(Value::Object(held))) => lists_alone(said, held),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Gives each of `parts` its name in the file of its saved group, as part of `edit`.

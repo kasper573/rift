@@ -62,17 +62,17 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
             lacking(
                 "hero.class.json",
                 "/icon",
-                "needed: Hero has no icon; expected an icon, from itself or what it is based on",
+                "needed: Hero has no icon, where there must be an icon, from itself or what it is based on",
             ),
             lacking(
                 "wolf.npc.json",
                 "/look",
-                "needed: wolf has no look; expected a look, from itself or what it is based on",
+                "needed: wolf has no look, where there must be a look, from itself or what it is based on",
             ),
             lacking(
                 "wolf.npc.json",
                 "/name",
-                "needed: wolf has no name; expected a name, from itself or what it is based on",
+                "needed: wolf has no name, where there must be a name, from itself or what it is based on",
             ),
         ],
         "what is based on the wolf lacks what the wolf does and is not told apart: {report}"
@@ -542,7 +542,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
             lacking(
                 file,
                 "/leash",
-                "default: starter/default.npc.json has no leash; expected a value, since this \
+                "default: starter/default.npc.json has no leash, where there must be a value, since this \
                  release reads one",
             ),
         ),
@@ -551,7 +551,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
             lacking(
                 file,
                 "/name",
-                "default: \"name\" is set; expected only values every npc could share",
+                "default: \"name\" is set, where there must be only values every npc could share",
             ),
         ),
         (
@@ -559,7 +559,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
             lacking(
                 file,
                 "/based_on",
-                "default: \"based_on\" is set; expected none in a default file",
+                "default: \"based_on\" is set, where there must be none in a default file",
             ),
         ),
         (
@@ -567,7 +567,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
             lacking(
                 file,
                 "/id",
-                "default: \"id\" is set; expected none in a default file",
+                "default: \"id\" is set, where there must be none in a default file",
             ),
         ),
         (
@@ -575,7 +575,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
             lacking(
                 "starter/default.body.json",
                 "/swap",
-                "default: \"swap\" is set; expected only values every body could share",
+                "default: \"swap\" is set, where there must be only values every body could share",
             ),
         ),
     ];

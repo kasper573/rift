@@ -285,7 +285,9 @@ impl LaidDecks {
                             rule: "a climb to a storey with no floor where it ends",
                             found: format!(
                                 "storey {} at {:.1}, {:.1}",
-                                end.storey.0, end.at.x, end.at.y
+                                end.storey.number(),
+                                end.at.x,
+                                end.at.y
                             ),
                             expected: "a floor of that storey where the climb ends".to_owned(),
                         },

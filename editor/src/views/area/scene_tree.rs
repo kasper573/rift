@@ -356,7 +356,7 @@ impl<'a> SceneSource<'a> {
                 let first = self.outline.rows(id).and_then(<[String]>::first);
                 first.map(|first| self.name_of(first)).unwrap_or_default()
             }
-            RowId::Storey { storey, .. } => format!("Storey {}", storey.index() + 1),
+            RowId::Storey { storey, .. } => format!("Storey {}", storey.number()),
             RowId::Ground => "Ground".to_owned(),
             RowId::Patch(path) => self.snapshot.called(path),
         }

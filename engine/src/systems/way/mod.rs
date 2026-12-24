@@ -211,7 +211,11 @@ impl Way {
                 cx.error(
                     format!("{pointer}/storeys"),
                     "a road between storeys",
-                    format!("storeys {} and {}", self.storeys[0].0, self.storeys[1].0),
+                    format!(
+                        "storeys {} and {}",
+                        self.storeys[0].number(),
+                        self.storeys[1].number()
+                    ),
                     "a road stays on one storey, the ground's",
                 );
             }

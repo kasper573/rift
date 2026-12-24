@@ -2123,7 +2123,7 @@ fn stand_on_storeys(
             let Some(floor) = lying.iter().find(|floor| floor.storey == stands.storey) else {
                 let mut storeys: Vec<String> = std::iter::once(Storey::GROUND)
                     .chain(lying.iter().map(|floor| floor.storey))
-                    .map(|storey| storey.0.to_string())
+                    .map(|storey| storey.number().to_string())
                     .collect();
                 storeys.dedup();
                 let has = match storeys.split_last() {
@@ -2137,7 +2137,7 @@ fn stand_on_storeys(
                     LaidFault {
                         field: "/storey",
                         rule: "no such floor",
-                        found: format!("no storey {} there", stands.storey.0),
+                        found: format!("no storey {} there", stands.storey.number()),
                         expected: format!("a storey that lies there: {has}"),
                     },
                 ));

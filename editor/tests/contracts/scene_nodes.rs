@@ -3,6 +3,7 @@ use editor::app::Editor;
 use editor::import::sheet::SheetPlace;
 use editor::project::RowSelection;
 use editor::schema::SchemaShapes;
+use editor::tabs::EditorPage;
 use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1036,6 +1037,75 @@ fn inside_a_building_a_click_picks_the_door_in_a_wall_and_the_room_on_its_floor(
             panel.rect(section).is_some(),
             "a click on {what} shows {section}: {panel:?}"
         );
+    }
+
+    let mut click = |editor: &mut Editor, text: &str| {
+        let panel = support::area_frames(&mut frames, editor, &area(), Vec::new());
+        let at = match text {
+            "Add" => panel.following("Open sides", text),
+            _ => panel.at(text),
+        };
+        for events in support::click(at) {
+            support::area_frames(&mut frames, editor, &area(), events);
+        }
+        assert_eq!(support::refused(editor), None, "{text}");
+        support::shown(editor, &area());
+        support::area_frames(&mut frames, editor, &area(), Vec::new())
+    };
+    let ground = |editor: &Editor| {
+        let laid = nodes::modules(&support::scene(editor, &area()));
+        laid.iter().find_map(|placed| match &placed.module {
+            AreaModule::Building(building) => Some(building.storeys[0].clone()),
+            _ => None,
+        })
+    };
+    click(&mut editor, "Add");
+    let panel = click(&mut editor, "A floor of its own");
+    let floored = ground(&editor).expect("the house").floors.len();
+    assert_eq!(floored, 1, "the room has a floor of its own: {panel:?}");
+    click(&mut editor, "Add");
+    let panel = click(&mut editor, "Partition wall");
+    let walls = ground(&editor).expect("the house").partitions.len();
+    assert_eq!(walls, 1, "a wall stands in the room");
+    assert!(
+        panel.rect("Partition wall").is_some() && panel.rect("Room").is_none(),
+        "and is what the panel shows: {panel:?}"
+    );
+}
+
+/// A list a copy says of its own takes no more of what its group changes there, and the copy's
+/// panel says so where it says one.
+#[test]
+fn a_copy_tells_which_of_its_lists_stand_alone() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let waits =
+        |seconds: u32| json!([{ "when_used": { "do": [{ "wait": { "seconds": seconds } }] } }]);
+    let wheel = json!({
+        "type": "thing",
+        "name": "wheel",
+        "at": { "x": 0.5, "y": 0.5 },
+        "use": {},
+        "does": waits(1),
+    });
+    let copy = |y: f32, own: Value| json!({ "type": "group", "based_on": path("group", "cart"), "at": { "x": 2.0, "y": y }, "own": { "wheel": own } });
+    let game = support::game()
+        .group("cart", json!([wheel]))
+        .edit_scene(support::AREA, |scene| {
+            *scene = json!([
+                copy(1.0, json!({ "does": waits(2) })),
+                copy(3.0, json!({ "turn": 90.0 })),
+            ]);
+        });
+    let mut editor = open(game, &scratch);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    support::shown(&mut editor, &area());
+    let mut window = support::Window::tall();
+    for (node, alone) in [("/0", true), ("/1", false)] {
+        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
+        let at = window.frame(&mut editor, Vec::new()).at("wheel");
+        let drawn = window.click_at(&mut editor, at, egui::PointerButton::Primary);
+        let told = drawn.any(|text| text == "This list stands alone");
+        assert_eq!(told, alone, "{node}: {drawn:?}");
     }
 }
 

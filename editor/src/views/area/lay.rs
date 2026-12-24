@@ -1332,6 +1332,28 @@ fn is_box(outline: &[Pos<Meters>]) -> bool {
     engine::core::geometry::boxed(outline).is_some()
 }
 
+/// The house a card of the building `kind` is pictured as: as large as a click lays one, its door to
+/// the south.
+pub(crate) fn sample_house(kind: BuildingId) -> Building {
+    let steps = |side: Meters| (side.0 / Lattice::STEP.0).round() as i32;
+    let size = Lattice(steps(CLICK_HOUSE.0), steps(CLICK_HOUSE.1));
+    let mut house = Building::boxed(kind, Pos::new(0.0, 0.0), size, 2);
+    let south = Lattice(0, size.1 - size.1 / 2);
+    house.storeys[0].openings.push(own_door(south));
+    house
+}
+
+/// The door of its kind, set in a building's wall at `at`.
+fn own_door(at: Lattice) -> BuildingOpening {
+    BuildingOpening {
+        at,
+        prop: None,
+        up: Meters(0.0),
+        passes: None,
+        when: None,
+    }
+}
+
 /// The size of the house a click of the building kind `kind` lays: the size set on the card,
 /// else twelve by sixteen metres, or the smallest house that holds its stairs when that is larger.
 fn house_size(cx: &DrawCx, kind: BuildingId) -> Size<Meters> {
@@ -1443,13 +1465,7 @@ fn building(kind_id: BuildingId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
         })
         .filter(|side| enclose::nearest_way(cx, house.place(sides[*side].meters())).is_some())
         .unwrap_or(2);
-    house.storeys[0].openings.push(BuildingOpening {
-        at: sides[door],
-        prop: None,
-        up: Meters(0.0),
-        passes: None,
-        when: None,
-    });
+    house.storeys[0].openings.push(own_door(sides[door]));
     if def.stairs.is_some() {
         let long_east = size.0 >= size.1;
         for (storey, held) in house.storeys.iter_mut().enumerate().take(storeys - 1) {
@@ -1869,7 +1885,7 @@ const LADDER_REACH: Meters = Meters(2.0);
 const LADDER_CLEAR: Meters = Meters(0.75);
 
 /// A bank of light fog.
-const LIGHT_FOG: PlaceFog = PlaceFog {
+pub(super) const LIGHT_FOG: PlaceFog = PlaceFog {
     sight: Meters(600.0),
     depth: Meters(40.0),
     edge: Meters(20.0),

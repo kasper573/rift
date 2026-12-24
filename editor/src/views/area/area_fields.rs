@@ -317,6 +317,7 @@ fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
                     changed |= NumberField::new(side)
                         .range(ground::MIN_SIDE.div_ceil(each)..=ground::MAX_SIDE / each)
                         .unit(unit)
+                        .grouped()
                         .width(side_width)
                         .show(ui);
                 });

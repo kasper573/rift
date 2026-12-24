@@ -9,7 +9,9 @@ use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{self, Area, AreaDef, BuiltKind, LaidModule, Pictured, ReachEnd};
-use engine::systems::build::{BuildingDef, BuildingPart, BuiltModel, BuiltPiece, part_pointed_at};
+use engine::systems::build::{
+    Building, BuildingDef, BuildingPart, BuiltModel, BuiltPiece, Lattice, part_pointed_at,
+};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
@@ -250,6 +252,37 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
 
 /// The side of a room that stands open has no wall: the roof over it rests on posts along that
 /// side, where the kind of building has them, and keeps the weather off the ground under it.
+#[test]
+fn a_wall_put_in_a_room_crosses_its_middle_the_shorter_way() {
+    let content = town(json!([])).load();
+    let house = content.by_path::<BuildingDef>(&path("building", "house"));
+    let house = house.expect("a kind of house");
+    let corners = |at: &[(i32, i32)]| at.iter().map(|&(x, y)| Lattice(x, y)).collect::<Vec<_>>();
+    let wide = corners(&[(0, 0), (12, 0), (12, 8), (0, 8)]);
+    let deep = corners(&[(0, 0), (8, 0), (8, 12), (0, 12)]);
+    let bent = [
+        (0, 0),
+        (12, 0),
+        (12, 8),
+        (8, 8),
+        (8, 4),
+        (4, 4),
+        (4, 8),
+        (0, 8),
+    ];
+    for (outline, wall) in [
+        (wide, [(6, 0), (6, 8)]),
+        (deep, [(0, 6), (8, 6)]),
+        (corners(&bent), [(6, 0), (6, 4)]),
+    ] {
+        let mut building = Building::boxed(house, AT, Lattice(12, 8), 1);
+        building.storeys[0].rooms = vec![outline];
+        let nth = building.part_room(0, 0).expect("the room takes a wall");
+        let put = &building.storeys[0].partitions[nth];
+        assert_eq!([put.from, put.to], wall.map(|(x, y)| Lattice(x, y)));
+    }
+}
+
 #[test]
 fn a_roof_over_an_open_side_rests_on_posts_along_it() {
     let shed = |kind: &dyn Fn(&mut Value)| {

@@ -184,11 +184,18 @@ pub struct NumberField<'v, N, const K: usize> {
     unit: Option<&'v str>,
     width: Option<f32>,
     widening: bool,
+    grouped: bool,
 }
 
 impl<'v, N> NumberField<'v, N, 1> {
     pub fn new(value: &'v mut N) -> Self {
         Self::of([value])
+    }
+
+    /// Shows its number in thousands, *10,000*, and takes one typed so.
+    pub fn grouped(mut self) -> Self {
+        self.grouped = true;
+        self
     }
 }
 
@@ -200,6 +207,7 @@ impl<'v, N, const K: usize> NumberField<'v, N, K> {
             unit: None,
             width: None,
             widening: false,
+            grouped: false,
         }
     }
 
@@ -235,13 +243,17 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
             unit,
             width,
             widening,
+            grouped,
         } = self;
         let id = ui.next_auto_id().with("number");
-        let current = values
-            .iter()
-            .map(words::with_minus)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let written = |value: &&mut N| {
+            if grouped {
+                words::grouped(value)
+            } else {
+                words::with_minus(value)
+            }
+        };
+        let current = values.iter().map(written).collect::<Vec<_>>().join(", ");
         let width = width.map(|width| {
             if widening {
                 width.max(width_holding(ui, &current, unit))
@@ -261,6 +273,11 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
         });
         let Typed::Committed(draft) = typed else {
             return false;
+        };
+        let draft = if grouped {
+            draft.replace(',', "")
+        } else {
+            draft
         };
         let Some(typed) = draft
             .split(',')

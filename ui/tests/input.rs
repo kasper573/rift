@@ -143,6 +143,53 @@ fn a_number_field_takes_what_is_typed_only_once_it_reads_and_is_confirmed() {
     }
 }
 
+#[test]
+fn a_number_of_grouped_thousands_shows_them_and_reads_them_typed_so_or_plain() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let mut across = 10_000.0_f32;
+    let frame = |events: Vec<Event>, across: &mut f32| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            ..RawInput::default()
+        };
+        let mut field = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            NumberField::new(across).grouped().show(ui);
+            field = ui.min_rect();
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            texts_of(&clipped.shape, &mut texts);
+        }
+        (
+            field,
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        )
+    };
+    let (field, texts) = frame(Vec::new(), &mut across);
+    assert!(texts.iter().any(|text| text == "10,000"), "{texts:?}");
+    for (typed, read) in [("12,500", 12_500.0), ("8000", 8_000.0)] {
+        let click = |pressed| Event::PointerButton {
+            pos: field.center(),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            vec![Event::PointerMoved(field.center()), click(true)],
+            &mut across,
+        );
+        frame(vec![click(false)], &mut across);
+        frame(vec![key(Key::A, Modifiers::COMMAND)], &mut across);
+        frame(vec![Event::Text(typed.to_owned())], &mut across);
+        frame(vec![key(Key::Enter, Modifiers::NONE)], &mut across);
+        assert_eq!(across, read, "{typed}");
+    }
+}
+
 /// A field of no known length of numbers widens to hold them: they show whole, before the unit.
 #[test]
 fn a_number_field_that_widens_shows_numbers_longer_than_its_width_whole() {

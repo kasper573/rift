@@ -1214,7 +1214,7 @@ fn absent_part(
     let mut asks = None;
     let mut waits = None;
     let fresh = match schema::kind(cx.root, held) {
-        _ if let Some(begins) = terms.begins.get(&path) => begins.clone(),
+        _ if let Some(begins) = cx.terms.begins.get(&path) => begins.clone(),
         _ if let Some(start) = start => start.clone(),
         SchemaKind::Array(items) if holding == Holding::List => {
             asks = lists::asked_first(cx, items);

@@ -995,8 +995,8 @@ pub(super) fn art_of(
     let renders = &mut editor.form.renders.props;
     let pictured = match (armed, table) {
         (Armed::File(path) | Armed::Harvest(path), Some(PropDef::TABLE)) => renders.thumbnail(path),
-        (Armed::File(_) | Armed::AreaGroup { .. }, Some(GroupDef::TABLE)) => {
-            renders.of_group(armed)
+        (Armed::File(_) | Armed::AreaGroup { .. }, Some(GroupDef::TABLE | BuildingDef::TABLE)) => {
+            renders.of_card(armed)
         }
         (Armed::File(path), Some(TerrainDef::TABLE)) => snapshot
             .content

@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use engine::core::content::{AssetKind, ContentFile, FolderReader, SchemaMark, table_of};
+use engine::core::content::{AssetKind, ContentFile, FolderReader, Over, SchemaMark, table_of};
 use engine::core::geometry::boxed;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Rect, Rng, Size};
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::Behaviour;
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
 use engine::field;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::character_select;
+use engine::systems::area::life::LifeGround;
 use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
@@ -20,8 +21,8 @@ use engine::systems::area::{
     Thing,
 };
 use engine::systems::build::{
-    Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId, WallDef,
-    WallRun,
+    Building, BuildingDef, BuildingPartition, BuildingStairs, Floor, FloorDef, FloorId,
+    MAX_STOREYS, Roof, RoofShape, WallDef, WallRun,
 };
 use engine::systems::interact::ThingUse;
 use engine::systems::way::{Way, WayDef};
@@ -33,13 +34,13 @@ use strum::VariantArray;
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
 use ui::input::{InputField, NumberField, OptionalNumberField};
-use ui::{chip, controls, form, menu, panel, sheet, theme};
+use ui::{chip, controls, form, list_row, menu, panel, sheet, theme};
 
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::draw::CardInHand;
 use super::handles::Fitting;
 use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
-use super::lay::RIVER_WIDTH;
+use super::lay::{LIGHT_FOG, RIVER_WIDTH};
 use super::life::from_npc;
 use super::nodes::SceneBundle;
 use super::over::{Whole, fields_over, typed_over};
@@ -208,7 +209,15 @@ fn amount_row(
             let mut across = (view.brush.radius.0 * 2.0) as f32;
             let widest = (LARGEST_RADIUS.0 * 2.0) as f32;
             let narrowest = (SMALLEST_RADIUS.0 * 2.0) as f32;
-            let words = |across: f32| format!("{} m across", forms::metres(f64::from(across)));
+            // A tenth of a metre is told where it can be seen of the ring.
+            let told = |across: f32| {
+                if across < 100.0 {
+                    (across * 10.0).round() / 10.0
+                } else {
+                    across.round()
+                }
+            };
+            let words = |across: f32| format!("{} m across", told(across));
             let room = left_beside(ui, &words(widest));
             ui.spacing_mut().slider_width = room.clamp(MIN_SLIDER, ui.spacing().slider_width);
             if controls::doubling_slider(ui, &mut across, narrowest..=widest).changed() {
@@ -857,7 +866,10 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             .and_then(|()| copy_card::name_parts(&mut edit, project, named));
         match wrote {
             Ok(()) => {
-                editor.apply(edit);
+                if editor.apply(edit) && out.parted.is_some() {
+                    let view = editor.views.area.view_mut(view_key);
+                    view.pick_inside(None, out.parted);
+                }
             }
             Err(error) => editor.warn(error),
         }
@@ -1109,12 +1121,12 @@ fn module_inspector(
         if let Some((storey, fitting)) = fitting {
             changed |= fitting_fields(ui, cx, building, storey, fitting, &path);
         } else if let Some((storey, room)) = room {
-            changed |= room_fields(ui, cx, &reader, building, storey, room);
+            changed |= room_fields(ui, cx, &reader, building, (storey, room), out);
         }
     }
     ui.add_space(4.0);
-    let lives = matches!(module, AreaModule::Life(_));
-    if !lives && !matches!(module, AreaModule::Group(_)) {
+    let framed = !matches!(module, AreaModule::Life(_) | AreaModule::Group(_));
+    if framed {
         sheet::section(ui, "This one");
     }
     let mut fields = |ui: &mut Ui| {
@@ -1124,6 +1136,11 @@ fn module_inspector(
         let before = module.clone();
         if let AreaModule::Building(building) = &mut *module {
             changed |= storeys_row(ui, cx, building, &path);
+        }
+        if let AreaModule::Way(way) = &mut *module
+            && is_steps(cx, way)
+        {
+            changed |= climbs_row(ui, way);
         }
         changed |= module_fields(ui, cx, module, &path, Drawn::Standing { ground });
         if changed {
@@ -1145,10 +1162,10 @@ fn module_inspector(
             );
         }
     };
-    if lives {
-        fields(ui);
-    } else {
+    if framed {
         panel::tile_across(ui, false, fields);
+    } else {
+        fields(ui);
     }
     changed |= kind_changed;
     if module.behaviour().is_some() {
@@ -1224,16 +1241,18 @@ fn room_fields(
     cx: &mut FormCx,
     reader: &FolderReader,
     building: &mut Building,
-    storey: usize,
-    room: usize,
+    (storey, room): (usize, usize),
+    out: &mut Followups,
 ) -> bool {
     let rooms = building.rooms_laid(storey);
     let Some(held) = rooms.get(room) else {
         return false;
     };
-    let height = reader
+    let kind = reader
         .path_of(building.building)
-        .and_then(|kind| cx.project.read::<BuildingDef>(kind).ok())
+        .and_then(|kind| cx.project.read::<BuildingDef>(kind).ok());
+    let height = kind
+        .as_ref()
         .and_then(|kind| {
             let walls = &kind.walls;
             let wall = *walls.get(storey.min(walls.len().saturating_sub(1)))?;
@@ -1249,21 +1268,27 @@ fn room_fields(
     let mut turned = None;
     sheet::section(ui, "Room");
     form::kv(ui, "Floor", |ui| {
-        let named = |floor: Option<FloorId>| {
-            floor.and_then(|floor| reader.path_of(floor)).map_or_else(
-                || "the building's".to_owned(),
-                |floor| forms::name_of_thing(cx.project, floor),
-            )
+        let named = |floor: FloorId| {
+            (reader.path_of(floor))
+                .map_or_else(String::new, |floor| forms::name_of_thing(cx.project, floor))
+        };
+        let Some(own) = floor else {
+            let kinds = kind.as_ref().map(|kind| named(kind.floor));
+            ui.label(kinds.unwrap_or_default());
+            ui.label(theme::muted("the building's").size(12.5));
+            return;
         };
         controls::combo(("room-floor", storey, room))
-            .selected_text(named(floor))
+            .selected_text(named(own))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut floor, None, named(None));
                 for path in reader.paths_of::<FloorDef>() {
                     let id = reader.id_of::<FloorDef>(path);
                     ui.selectable_value(&mut floor, id, forms::name_of_thing(cx.project, path));
                 }
             });
+        if controls::remove(ui, "Back to the building's floor").clicked() {
+            floor = None;
+        }
     });
     form::kv(ui, "Height", |ui| {
         ui.label(height.map_or_else(
@@ -1282,14 +1307,32 @@ fn room_fields(
             }
         });
     });
+    let mut parted = false;
+    let add = list_row::adder(ui, true, "Add");
+    egui::Popup::menu(&add).show(|ui| {
+        parted = menu::entry(ui, "Partition wall")
+            .on_hover_text("across the middle of the room, as the building's inner wall")
+            .clicked();
+        let whole = kind.as_ref().map(|kind| kind.floor);
+        if held.floor.is_none() && menu::entry(ui, "A floor of its own").clicked() {
+            floor = whole;
+        }
+    });
     let mut done = Ok(());
     if floor != held.floor {
         done = building.lay_floor(storey, room, floor);
     }
+    if parted {
+        done = done
+            .and_then(|()| building.part_room(storey, room))
+            .map(|at| {
+                out.parted = Some(Fitting::Partition(at));
+            });
+    }
     if let Some((side, open)) = turned {
         done = done.and_then(|()| building.open_side(storey, room, side, open));
     }
-    let changed = floor != held.floor || turned.is_some();
+    let changed = parted || floor != held.floor || turned.is_some();
     if let Err(why) = done {
         cx.state.errors.insert(format!("{storey}/{room}"), why);
         return false;
@@ -1387,6 +1430,29 @@ fn storeys_row(ui: &mut Ui, cx: &mut FormCx, building: &mut Building, path: &str
         }
         None => false,
     }
+}
+
+/// The storeys the first and the last point of a way of steps stand on, counted from one.
+fn climbs_row(ui: &mut Ui, way: &mut Way) -> bool {
+    let [mut from, mut to] = way.storeys.map(Storey::number);
+    let mut changed = false;
+    form::kv(ui, "From storey", |ui| {
+        for (nth, end) in [&mut from, &mut to].into_iter().enumerate() {
+            if nth > 0 {
+                ui.label("to");
+            }
+            ui.push_id(nth, |ui| {
+                changed |= NumberField::new(end)
+                    .range(1..=MAX_STOREYS)
+                    .width(48.0)
+                    .show(ui);
+            });
+        }
+    });
+    if changed {
+        way.storeys = [from, to].map(|number| Storey((number - 1) as u8));
+    }
+    changed
 }
 
 /// The pieces the engine works out of `module` that are left out, each put back at a click:
@@ -1539,9 +1605,11 @@ fn module_fields(
         return false;
     };
     let under = (beneath.as_slice(), alone.as_slice());
-    let hidden = panel_hidden(cx, module, drawn);
+    let hidden = panel_hidden(module, drawn);
     let hidden = hidden.as_slice();
-    match module {
+    let offered = Arc::new(offers(cx, module, path));
+    let around = std::mem::replace(&mut cx.terms, offered);
+    let changed = match module {
         AreaModule::Thing(thing) => typed_over(ui, cx, thing, under, path, hidden),
         // Its turn stands among what is done with a copy whole.
         AreaModule::Group(_) if matches!(drawn, Drawn::Standing { .. }) => false,
@@ -1554,30 +1622,89 @@ fn module_fields(
             Drawn::Standing { ground } => super::life::fields(ui, cx, life, path, ground, false),
             Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
         },
-        AreaModule::Place(place) => {
-            let around = cx.terms.clone();
-            if place
-                .outlines
-                .iter()
-                .any(|outline| boxed(outline).is_none())
-            {
-                let mut terms = PageTerms::default();
-                let fog = format!("{path}{}", field!(AreaPlace, fog));
-                terms.barred_within.insert(fog, FOG_NEEDS_BOXES.to_owned());
-                cx.terms = Arc::new(terms);
-            }
-            let changed = typed_over(ui, cx, place, under, path, hidden);
-            cx.terms = around;
-            changed
-        }
-    }
+        AreaModule::Place(place) => typed_over(ui, cx, place, under, path, hidden),
+    };
+    cx.terms = around;
+    changed
 }
+
+/// What can be added to `module` as it stands: what a part begins as where the thing itself tells,
+/// and why one can't be added now.
+fn offers(cx: &FormCx, module: &AreaModule, path: &str) -> PageTerms {
+    let mut terms = PageTerms::default();
+    let at = |field: &str| format!("{path}{field}");
+    let reader = cx.project.reader();
+    match module {
+        AreaModule::Way(way) => {
+            let kind =
+                (reader.path_of(way.way)).and_then(|kind| cx.project.read::<WayDef>(kind).ok());
+            let width = kind.and_then(|kind| reader.to_json(&kind.width).ok());
+            terms
+                .begins
+                .extend(width.map(|width| (at(field!(Way, width)), width)));
+        }
+        AreaModule::Life(life) => {
+            let lives_on = at(field!(Life, lives_on));
+            let ground = ground_under(cx, life).and_then(|ground| reader.to_json(&[ground]).ok());
+            terms
+                .begins
+                .extend(ground.map(|ground| (lives_on.clone(), ground)));
+            if life.on_water {
+                terms.barred_within.insert(lives_on, ON_WATER.to_owned());
+            } else if !life.lives_on.is_empty() {
+                (terms.barred_within).insert(at(field!(Life, on_water)), ON_GROUND.to_owned());
+            }
+        }
+        AreaModule::Building(building) => {
+            let kind = (reader.path_of(building.building))
+                .and_then(|kind| cx.project.read::<BuildingDef>(kind).ok());
+            let roof = kind.and_then(|kind| {
+                let own = building.roof.as_ref();
+                Over::laid(reader.scope(), own, Some(&kind.roof), "the roof").ok()?
+            });
+            if roof.is_some_and(|roof| roof.shape != RoofShape::Gable) {
+                let span = format!("{}{}", at(field!(Building, roof)), field!(Roof, span));
+                (terms.barred_within).insert(span, SPAN_NEEDS_A_RIDGE.to_owned());
+            }
+        }
+        AreaModule::Place(place) => {
+            let fog = at(field!(AreaPlace, fog));
+            if (place.outlines.iter()).any(|outline| boxed(outline).is_none()) {
+                terms.barred_within.insert(fog, FOG_NEEDS_BOXES.to_owned());
+            } else {
+                let light = reader.to_json(&LIGHT_FOG).ok();
+                terms.begins.extend(light.map(|light| (fog, light)));
+            }
+        }
+        _ => {}
+    }
+    terms
+}
+
+/// The terrain the middle of where `life` lives is painted with, or the area's own ground where it
+/// lives all over it.
+fn ground_under(cx: &FormCx, life: &Life) -> Option<LifeGround> {
+    let content = cx.content.as_ref()?;
+    let bundle = content.by_path::<AreaDef>(cx.row_key.as_deref()?)?;
+    let area = engine::systems::area::loaded(content, bundle)?;
+    let outline = (!life.outline.is_empty())
+        .then(|| Rect::from_points(life.outline.iter().copied()).center());
+    let painted = (life.at.or(outline)).map_or(0, |at| usize::from(area.laid().at(at)));
+    let terrain = area.terrains.get(painted).or(area.terrains.first())?;
+    let named = cx.project.reader().id_of(terrain.path(content))?;
+    Some(LifeGround::Terrain(named))
+}
+
+const ON_WATER: &str = "It lies on water, whichever liquid that is";
+const ON_GROUND: &str = "What it lives on is picked already";
+
+const SPAN_NEEDS_A_RIDGE: &str = "Only a gable roof has a ridge to span under";
 
 const FOG_NEEDS_BOXES: &str = "Fog takes boxes only, and this outline isn't one";
 
 /// The fields of `module` its panel leaves out: what the stage sets or another row of the panel,
 /// and what it can't have as it stands.
-fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
+fn panel_hidden(module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
     let next = match drawn {
         Drawn::Next { turns, sized } => Some((turns, sized)),
         Drawn::Standing { .. } => None,
@@ -1604,12 +1731,7 @@ fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static 
             }
         }
         AreaModule::Wall(_) => hidden.push("wall"),
-        AreaModule::Way(way) => {
-            hidden.push("way");
-            if next.is_some() || !is_steps(cx, way) {
-                hidden.push("storeys");
-            }
-        }
+        AreaModule::Way(_) => hidden.extend(["way", "storeys"]),
         // A place's name is one of the things added to it, unlike what the others are called.
         AreaModule::Place(place) => {
             hidden.retain(|field| *field != "name");
@@ -2007,6 +2129,8 @@ pub(super) struct Followups {
     pub open: Option<String>,
     /// Whether the building shown is gone inside of.
     pub go_inside: bool,
+    /// The wall just put in the room shown, which is shown in its place.
+    pub parted: Option<Fitting>,
     /// The parts of saved groups that a copy changed for the first time, which had no name.
     pub named: Vec<copy_card::NamedPart>,
 }

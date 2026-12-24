@@ -1,9 +1,10 @@
 //! A rendered thumbnail of every prop, for the palette, the prop picker and the row previews, and
-//! of the props a group stands together: the models alone under a fixed day light from a fixed
+//! of what a group or a building stands together: the models alone under a fixed day light from a fixed
 //! camera, drawn once by the game's renderer, read back and kept as a texture until a model or how
 //! it stands changes. The editor's alone: the game never draws one.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::asset::RecursiveDependencyLoadState;
@@ -18,15 +19,18 @@ use bevy::world_serialization::WorldAssetRoot;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::Content;
 use engine::core::content::media::GltfInfos;
+use engine::core::math::Pos;
 use engine::core::render::Look;
 use engine::core::render::camera::{self as world_camera};
 use engine::core::render::world::sky::{self, Sky};
 use engine::core::render::world::{RenderProgress, lights};
-use engine::core::units::Degrees;
-use engine::systems::area::LaidModule;
-use engine::systems::area::group::{self, Flattened, FlattenedOnto};
+use engine::core::units::{Degrees, Meters};
+use engine::systems::area::group::{self, FlattenedOnto};
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
-use engine::systems::area::scenery::ShowsProp;
+use engine::systems::area::scene::SceneNode;
+use engine::systems::area::scenery::{BuiltShown, ShowsBuilt, ShowsProp};
+use engine::systems::area::{AreaModule, LaidModule};
+use engine::systems::build::{BuildingDef, BuiltPiece, BuiltShape};
 use ui::egui;
 
 use crate::app::Editor;
@@ -34,6 +38,7 @@ use crate::project::Project;
 use crate::views::area::camera::LENS;
 use crate::views::area::catalogue;
 use crate::views::area::kinds::Armed;
+use crate::views::area::lay;
 
 pub const SIZE: u32 = 128;
 const LAYER: usize = 399;
@@ -55,23 +60,28 @@ pub struct PropThumbnails {
     asked: Vec<Pictured>,
     drawing: Option<Drawing>,
     stage: Option<Stage>,
-    /// The stamp of each group, with the load of the game it was worked out from.
-    groups: HashMap<Pictured, (u64, String)>,
+    /// The stamp of each card, with the load of the game it was worked out from.
+    cards: HashMap<Pictured, (u64, String)>,
 }
 
 /// What a thumbnail is of.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Pictured {
     Prop(String),
-    /// The props of the group a card lays.
-    Group(Armed),
+    /// The group or the building a card lays.
+    Card(Armed),
 }
 
-/// A prop as it stands in a thumbnail, and the box its model fills there.
+/// What stands in a thumbnail, and the box it fills there.
 struct Posed {
-    prop: PropId,
+    model: PosedModel,
     place: Transform,
     bounds: (Vec3, Vec3),
+}
+
+enum PosedModel {
+    Prop(PropId),
+    Built(Arc<BuiltShape>),
 }
 
 /// What every thumbnail is drawn on, set up once for the look it lights props in: the sun, the
@@ -97,6 +107,7 @@ struct Drawing {
     /// What the models stand under.
     shown: Entity,
     models: Vec<Entity>,
+    built: Vec<Entity>,
     /// The frame the renderer had drawn when the models stood loaded whole.
     stood: Option<u64>,
     readback: Option<Entity>,
@@ -109,10 +120,10 @@ impl PropThumbnails {
         self.of(Pictured::Prop(prop.to_owned()))
     }
 
-    /// The thumbnail of the props of the group `card` lays, as `thumbnail` gives a prop's. A group without props never gets one, nor one with a building, which would be missing
-    /// from it.
-    pub fn of_group(&mut self, card: &Armed) -> Option<egui::TextureId> {
-        self.of(Pictured::Group(card.clone()))
+    /// The thumbnail of the group or the building `card` lays, as `thumbnail` gives a prop's. A
+    /// group of neither props nor buildings never gets one.
+    pub fn of_card(&mut self, card: &Armed) -> Option<egui::TextureId> {
+        self.of(Pictured::Card(card.clone()))
     }
 
     /// Whether one is being drawn or waits to be.
@@ -138,11 +149,11 @@ impl PropThumbnails {
         let Self {
             ready,
             failed,
-            groups,
+            cards,
             ..
         } = self;
         let mut stands =
-            |of: &Pictured, stamp: &str| stamp_of(project, content, groups, of) == stamp;
+            |of: &Pictured, stamp: &str| stamp_of(project, content, cards, of) == stamp;
         failed.retain(|of, stamp| stands(of, stamp));
         ready
             .extract_if(|of, ready| !stands(of, &ready.stamp))
@@ -151,31 +162,36 @@ impl PropThumbnails {
     }
 }
 
-/// What the thumbnail of `of` is made from: the hash of a prop's model, or how the props of a
-/// group stand and the hashes of theirs, worked out again once the game is loaded anew.
+/// What the thumbnail of `of` is made from: the hash of a prop's model, or how all a card
+/// lays stands and the hashes of it, worked out again once the game is loaded anew.
 fn stamp_of(
     project: &Project,
     content: &Content,
-    groups: &mut HashMap<Pictured, (u64, String)>,
+    cards: &mut HashMap<Pictured, (u64, String)>,
     of: &Pictured,
 ) -> String {
     match of {
         Pictured::Prop(path) => (content.by_path::<PropDef>(path))
             .and_then(|prop| model_hash(project, content, prop))
             .unwrap_or_default(),
-        Pictured::Group(card) => {
-            if let Some((at, stamp)) = groups.get(of)
+        Pictured::Card(card) => {
+            if let Some((at, stamp)) = cards.get(of)
                 && *at == project.generation
             {
                 return stamp.clone();
             }
-            let stamp: String = (grouped(content, card).iter())
+            let stamp: String = (stood(content, card).iter())
                 .map(|posed| {
-                    let model = model_hash(project, content, posed.prop).unwrap_or_default();
+                    let model = match &posed.model {
+                        PosedModel::Prop(prop) => {
+                            model_hash(project, content, *prop).unwrap_or_default()
+                        }
+                        PosedModel::Built(shape) => format!("{:?}", shape.key),
+                    };
                     format!("{model} {:?}\n", posed.place)
                 })
                 .collect();
-            groups.insert(of.clone(), (project.generation, stamp.clone()));
+            cards.insert(of.clone(), (project.generation, stamp.clone()));
             stamp
         }
     }
@@ -196,54 +212,82 @@ fn posed(content: &Content, of: &Pictured) -> Vec<Posed> {
             .and_then(|prop| Posed::of(content, prop, Transform::IDENTITY))
             .into_iter()
             .collect(),
-        Pictured::Group(card) => grouped(content, card),
+        Pictured::Card(card) => stood(content, card),
     }
 }
 
-/// The props of the group `card` lays, each as it stands on flat ground.
-fn grouped(content: &Content, card: &Armed) -> Vec<Posed> {
+/// The props and the buildings `card` lays, each as it stands on flat ground.
+fn stood(content: &Content, card: &Armed) -> Vec<Posed> {
     let onto = FlattenedOnto {
         bounds: engine::core::math::Rect::zero(),
         terrains: None,
     };
-    let held = catalogue::held_in(content, card);
-    let laid = group::flatten(content, &held, onto, &mut Vec::new()).modules;
-    let is_building = |placed: &Flattened| matches!(placed.module, LaidModule::Building(_));
-    if laid.iter().any(is_building) {
-        return Vec::new();
-    }
-    let placed: Vec<PropPlacement> = laid
-        .iter()
-        .filter_map(|placed| match &placed.module {
-            LaidModule::Prop(prop) => Some(prop.clone()),
-            LaidModule::Object(object) => Some(PropPlacement {
-                prop: object.look?,
+    let mut pieces: Vec<BuiltPiece> = Vec::new();
+    let mut placed: Vec<PropPlacement> = Vec::new();
+    for laid in group::flatten(content, &laid_by(content, card), onto, &mut Vec::new()).modules {
+        match laid.module {
+            LaidModule::Prop(prop) => placed.push(prop),
+            LaidModule::Object(object) => placed.extend(object.look.map(|prop| PropPlacement {
+                prop,
                 at: object.shape.center(),
                 yaw: object.yaw,
                 scale: object.scale,
                 rise: object.rise,
-            }),
-            _ => None,
-        })
-        .collect();
-    let Some(first) = placed.first().map(|prop| prop.at) else {
+            })),
+            LaidModule::Building(building) => {
+                let foot = building.base.unwrap_or(Meters(0.0));
+                let stands = building.stand(content, foot, 0, |_| Meters(0.0));
+                pieces.extend(stands.pieces);
+                placed.extend(stands.openings.into_iter().map(|opening| opening.placed));
+                placed.extend(stands.lengths.into_iter().map(|(_, length)| length));
+            }
+            _ => {}
+        }
+    }
+    let at = pieces.first().map(|piece| piece.at);
+    let Some(first) = at.or(placed.first().map(|prop| prop.at)) else {
         return Vec::new();
     };
-    placed
-        .iter()
-        .filter_map(|prop| {
-            let place = Transform {
-                translation: Vec3::new(
-                    (prop.at.x - first.x) as f32,
-                    prop.rise.0 as f32,
-                    (prop.at.y - first.y) as f32,
-                ),
-                rotation: Quat::from_rotation_y(-prop.yaw.radians().0),
-                scale: Vec3::splat(prop.scale),
-            };
-            Posed::of(content, prop.prop, place)
-        })
-        .collect()
+    let place = |at: Pos<Meters>, up: Meters, yaw: Degrees, scale: f32| Transform {
+        translation: Vec3::new(
+            (at.x - first.x) as f32,
+            up.0 as f32,
+            (at.y - first.y) as f32,
+        ),
+        rotation: Quat::from_rotation_y(-yaw.radians().0),
+        scale: Vec3::splat(scale),
+    };
+    let built = pieces.into_iter().map(|piece| {
+        let stands = place(piece.at, piece.foot, piece.yaw, 1.0);
+        Posed {
+            bounds: boxed((piece.shape.low, piece.shape.high), stands),
+            model: PosedModel::Built(piece.shape),
+            place: stands,
+        }
+    });
+    let props = placed.iter().filter_map(|prop| {
+        Posed::of(
+            content,
+            prop.prop,
+            place(prop.at, prop.rise, prop.yaw, prop.scale),
+        )
+    });
+    built.chain(props).collect()
+}
+
+/// What `card` lays: what its group holds, or a house of its building's kind.
+fn laid_by(content: &Content, card: &Armed) -> Vec<SceneNode> {
+    let kind = match card {
+        Armed::File(path) => content.by_path::<BuildingDef>(path),
+        _ => None,
+    };
+    match kind {
+        Some(kind) => {
+            let house = AreaModule::Building(lay::sample_house(kind));
+            vec![SceneNode::Module(Box::new(house))]
+        }
+        None => catalogue::held_in(content, card),
+    }
 }
 
 impl Posed {
@@ -251,22 +295,26 @@ impl Posed {
     fn of(content: &Content, prop: PropId, place: Transform) -> Option<Posed> {
         let path = prop.get(content).model.as_ref()?.path();
         let model = content.built::<GltfInfos>().0.get(&path);
-        let (min, max) = model.map_or(UNKNOWN_BOUNDS, |info| (info.bounds.min, info.bounds.max));
-        let corners = [min.x, max.x].into_iter().flat_map(|x| {
-            [min.y, max.y]
-                .into_iter()
-                .flat_map(move |y| [min.z, max.z].map(|z| Vec3::new(x, y, z)))
-        });
-        let bounds = corners.map(|corner| place.transform_point(corner)).fold(
-            (Vec3::INFINITY, Vec3::NEG_INFINITY),
-            |(low, high), corner| (low.min(corner), high.max(corner)),
-        );
+        let bounds = model.map_or(UNKNOWN_BOUNDS, |info| (info.bounds.min, info.bounds.max));
         Some(Posed {
-            prop,
+            model: PosedModel::Prop(prop),
             place,
-            bounds,
+            bounds: boxed(bounds, place),
         })
     }
+}
+
+/// The box round the box from `min` to `max` once it stands at `place`.
+fn boxed((min, max): (Vec3, Vec3), place: Transform) -> (Vec3, Vec3) {
+    let corners = [min.x, max.x].into_iter().flat_map(|x| {
+        [min.y, max.y]
+            .into_iter()
+            .flat_map(move |y| [min.z, max.z].map(|z| Vec3::new(x, y, z)))
+    });
+    corners.map(|corner| place.transform_point(corner)).fold(
+        (Vec3::INFINITY, Vec3::NEG_INFINITY),
+        |(low, high), corner| (low.min(corner), high.max(corner)),
+    )
 }
 
 /// The box of a model nothing is known of yet.
@@ -310,7 +358,8 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 && world
                     .get::<Children>(*model)
                     .is_some_and(|children| !children.is_empty())
-        });
+        }) && (drawing.built.iter())
+            .all(|built| world.get::<BuiltShown>(*built).is_some());
         let drawn = stand
             && world
                 .get_resource::<RenderProgress>()
@@ -346,7 +395,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         return;
     }
     for of in asked {
-        let stamp = stamp_of(project, &content, &mut thumbnails.groups, &of);
+        let stamp = stamp_of(project, &content, &mut thumbnails.cards, &of);
         let posed = posed(&content, &of);
         let Some((low, high)) =
             (posed.iter().map(|posed| posed.bounds)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
@@ -376,14 +425,16 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 bevy::app::Propagate(RenderLayers::from_layers(&[LAYER])),
             ))
             .id();
-        let models = posed
-            .iter()
-            .map(|posed| {
-                world
-                    .spawn((ShowsProp(posed.prop), posed.place, ChildOf(shown)))
-                    .id()
-            })
-            .collect();
+        let (mut models, mut built) = (Vec::new(), Vec::new());
+        for posed in &posed {
+            let mut stands = world.spawn((posed.place, ChildOf(shown)));
+            match &posed.model {
+                PosedModel::Prop(prop) => models.push(stands.insert(ShowsProp(*prop)).id()),
+                PosedModel::Built(shape) => {
+                    built.push(stands.insert(ShowsBuilt(shape.clone())).id());
+                }
+            }
+        }
         let distance = radius / (LENS.radians().0 / 2.0).sin() * 1.1;
         let (sin_p, cos_p) = PITCH.radians().0.sin_cos();
         let back = Vec3::new(0.0, distance * sin_p, distance * cos_p);
@@ -394,6 +445,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             stamp,
             shown,
             models,
+            built,
             stood: None,
             readback: None,
         });

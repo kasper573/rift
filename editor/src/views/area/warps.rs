@@ -528,6 +528,12 @@ fn door_back(
     let reader = project.reader();
     let nowhere = "It leads nowhere to come back from";
     let (place, mark) = door_end(frame, node).ok_or(nowhere)?;
+    let mark = match mark {
+        DoorMark::Of(prop) => prop,
+        DoorMark::Unknown => {
+            usual_mark(&content).and_then(|usual| content.by_path::<PropDef>(&usual))
+        }
+    };
     let bounds = place.bounds().ok_or(nowhere)?;
     let (there_path, arrives) = warp_destinations(&place.behaviour(), reader.as_ref())
         .into_iter()
@@ -575,10 +581,28 @@ fn door_back(
     Ok((edit, format!("The door back stands in {there_name}")))
 }
 
-/// The end of a door at `node`, the door's place or the group that holds it: the place, and the
-/// prop that marks it where the group holds one.
-fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, Option<PropId>)> {
-    let found = frame.scene_node(node)?;
+/// What marks an end of a door.
+enum DoorMark {
+    /// What stands with it in its group, if anything does.
+    Of(Option<PropId>),
+    /// It stands in no group, so nothing tells.
+    Unknown,
+}
+
+/// The end of a door at `node`, the door's place or the group that holds it: the place, and what
+/// marks it.
+fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, DoorMark)> {
+    let around = |node: &str| {
+        let (group, _) = node.rsplit_once("/children/")?;
+        frame.scene_node(group)
+    };
+    let found = match frame.scene_node(node)? {
+        SceneNode::Module(module) if is_door(module, frame.reader.as_ref()) => {
+            around(node).filter(|group| doors_in(group, frame) == 1)
+        }
+        _ => None,
+    };
+    let found = found.or_else(|| frame.scene_node(node))?;
     let held: Vec<&AreaModule> = match found {
         SceneNode::Module(module) => vec![module.as_ref()],
         SceneNode::Group(group) => (group.children.iter())
@@ -592,11 +616,23 @@ fn door_end<'a>(frame: &'a AreaSnapshot, node: &str) -> Option<(&'a AreaPlace, O
         AreaModule::Place(place) if is_door(module, frame.reader.as_ref()) => Some(place),
         _ => None,
     })?;
-    let mark = held.iter().find_map(|module| match module {
-        AreaModule::Thing(thing) => thing.prop,
-        _ => None,
-    });
+    let mark = match found {
+        SceneNode::Module(_) => DoorMark::Unknown,
+        SceneNode::Group(_) => DoorMark::Of(held.iter().find_map(|module| match module {
+            AreaModule::Thing(thing) => thing.prop,
+            _ => None,
+        })),
+    };
     Some((place, mark))
+}
+
+/// How many doors `group` holds itself: what stands with only one of them is that door's.
+fn doors_in(group: &SceneNode, frame: &AreaSnapshot) -> usize {
+    let door = |child: &&SceneNode| match child {
+        SceneNode::Module(module) => is_door(module, frame.reader.as_ref()),
+        SceneNode::Group(_) => false,
+    };
+    group.children().iter().filter(door).count()
 }
 
 /// The names the objects of `placed` go by.

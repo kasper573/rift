@@ -161,7 +161,7 @@ impl PickedPlace {
     pub fn commit(self, editor: &mut Editor, area_key: &str) {
         match self.verdict {
             Ok(()) => commit_pick(editor, area_key, self.at),
-            Err(problem) => editor.warn(format!("{}: {}", problem.rule, problem.expected)),
+            Err(problem) => editor.warn(problem.to_string()),
         }
     }
 }

@@ -35,6 +35,7 @@ mod run;
 pub mod stood;
 mod storey;
 
+pub use building::MAX_STOREYS;
 pub use building::{
     Building, BuildingDef, BuildingId, BuildingOpening, BuildingPartition, BuildingStairs,
     BuildingStorey, Indoors, Lattice, LatticeSteps, RisesTo, RoomFloor, SpacedWindows,

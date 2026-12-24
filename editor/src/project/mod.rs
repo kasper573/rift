@@ -415,23 +415,6 @@ impl EditRefusal {
         text
     }
 
-    /// Why, in one sentence for who made the edit: the rest of what it broke went with it.
-    pub fn told_plainly(&self) -> String {
-        let ContentProblem {
-            rule,
-            found,
-            expected,
-            nearest,
-            ..
-        } = &self.problem;
-        if self.problem.expects_in_a_sentence() {
-            return expected.clone();
-        }
-        let nearest = nearest.as_ref();
-        let nearest = nearest.map_or_else(String::new, |nearest| format!(" (nearest {nearest})"));
-        format!("{rule}: {found}, where there must be {expected}{nearest}")
-    }
-
     pub fn place(&self) -> String {
         problem_place(&self.file, &self.pointer)
     }

@@ -105,7 +105,7 @@ fn inside(
     ui.separator();
     let said = format!(
         "Inside: {name} · storey {} of {storeys}",
-        inside.storey.index() + 1
+        inside.storey.number()
     );
     row.label(ui, &said, theme::strong(&said));
     let on = |storey: usize| Inside {

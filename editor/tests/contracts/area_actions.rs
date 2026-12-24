@@ -197,10 +197,14 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
         .area("hall", &Map::open(16, 16), json!([]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
-        .whole();
+        .whole()
+        .prop("arch", json!([]));
     let mut editor = support::open(game, &scratch);
     let door = Armed::Ready(ReadyCard::Door);
-    let leads = |set: &mut CardSet| set.door.leads_to = Some(LeadsTo::Area(path("area", "hall")));
+    let leads = |set: &mut CardSet| {
+        set.door.leads_to = Some(LeadsTo::Area(path("area", "hall")));
+        set.door.marked_by = Some(path("prop", "arch"));
+    };
     let here = Gesture::click(DrawShape::Spot, Pos::new(8.0, 8.0));
     assert!(support::lay(&mut editor, &area(), &door, leads, &here));
 
@@ -218,13 +222,25 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
         "this end still leads there"
     );
 
+    let marks = |editor: &Editor, bundle: &str| {
+        let modules = nodes::modules(&support::scene(editor, bundle));
+        let things = modules.iter().filter_map(|placed| match &placed.module {
+            AreaModule::Thing(thing) => Some(thing.prop),
+            _ => None,
+        });
+        things.collect::<Vec<_>>()
+    };
+    let marked = marks(&editor, &area());
+    assert_eq!(marked.len(), 1, "its mark stands at it");
+    let place = nodes::modules(&support::scene(&editor, &area()))
+        .iter()
+        .find(|placed| matches!(placed.module, AreaModule::Place(_)))
+        .map(|placed| placed.pointer.clone())
+        .expect("the door's place");
     let snapshot = support::shown(&mut editor, &area());
-    run_action(
-        &mut editor,
-        &snapshot,
-        AreaAction::ReturnDoor("/0".to_owned()),
-    );
+    run_action(&mut editor, &snapshot, AreaAction::ReturnDoor(place));
     assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(marks(&editor, &hall), marked, "marked as this end is");
     let told = support::told(&editor);
     assert!(
         told.starts_with("The door back stands in"),

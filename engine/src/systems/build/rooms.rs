@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 use bevy::math::DVec2;
 
 use super::FloorId;
-use super::building::{Building, BuildingStorey, Lattice, LatticeSteps, MAX_STOREYS, RoomFloor};
+use super::building::{
+    Building, BuildingPartition, BuildingStorey, Lattice, LatticeSteps, MAX_STOREYS, RoomFloor,
+};
 use super::outline;
 use super::stood::LaidRoom;
 
@@ -107,6 +109,24 @@ impl Building {
         held.floors
             .extend(floor.map(|floor| RoomFloor { at, floor }));
         Ok(())
+    }
+
+    /// Puts a wall across the middle of the room of `storey` that is `room` of its
+    /// [`rooms_laid`](Self::rooms_laid), the shorter way over: its place among the storey's.
+    pub fn part_room(&mut self, storey: usize, room: usize) -> Result<usize, String> {
+        let rooms = self.rooms_laid(storey);
+        let missing = "The building has no such room";
+        let outline = &rooms.get(room).ok_or(missing)?.outline;
+        let (low, high) = box_of(outline).ok_or(missing)?;
+        let across = high.0 - low.0 >= high.1 - low.1;
+        let [from, to] = widest_at_middle(outline, across).ok_or(missing)?;
+        let partitions = &mut self.storeys[storey].partitions;
+        partitions.push(BuildingPartition {
+            from,
+            to,
+            wall: None,
+        });
+        Ok(partitions.len() - 1)
     }
 
     /// Has the side of `room` on `storey` that runs from its `side`th corner stand open, or walled
@@ -419,6 +439,31 @@ fn point_in(rooms: &[LaidRoom], room: usize) -> Option<Lattice> {
             let off = |at: &Lattice| at.meters().distance_squared(middle);
             off(a).total_cmp(&off(b))
         })
+}
+
+/// The longest stretch of the room in `outline` along the line that halves its box: the line runs
+/// north to south where that is `across` its longer way, else west to east.
+fn widest_at_middle(outline: &[Lattice], across: bool) -> Option<[Lattice; 2]> {
+    let turned = |at: Lattice| if across { at } else { Lattice(at.1, at.0) };
+    let corners: Vec<Lattice> = outline.iter().copied().map(turned).collect();
+    let (low, high) = box_of(&corners)?;
+    let middle = low.0 + (high.0 - low.0) / 2;
+    let mut meets: Vec<f64> = (0..corners.len())
+        .filter_map(|side| {
+            let (from, to) = (corners[side], corners[(side + 1) % corners.len()]);
+            let crossed = from.0.min(to.0) <= middle && middle < from.0.max(to.0);
+            crossed.then(|| {
+                let share = f64::from(middle - from.0) / f64::from(to.0 - from.0);
+                f64::from(from.1) + share * f64::from(to.1 - from.1)
+            })
+        })
+        .collect();
+    meets.sort_by(f64::total_cmp);
+    let (from, to) = (meets.as_chunks::<2>().0.iter())
+        .map(|[from, to]| (from.ceil() as i32, to.floor() as i32))
+        .max_by_key(|(from, to)| to - from)
+        .filter(|(from, to)| from < to)?;
+    Some([from, to].map(|along| turned(Lattice(middle, along))))
 }
 
 /// The corners of the box round an outline.

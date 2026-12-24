@@ -42,7 +42,7 @@ pub enum Weight {
 
 impl ContentProblem {
     /// Whether what must be there is told as a sentence of its own, which says it all.
-    pub fn expects_in_a_sentence(&self) -> bool {
+    fn expects_in_a_sentence(&self) -> bool {
         self.expected.ends_with('.')
     }
 }
@@ -187,7 +187,13 @@ impl ContentProblem {
     pub fn told(&self) -> String {
         let nearest = self.nearest.as_ref();
         let nearest = nearest.map_or_else(String::new, |nearest| format!(" (nearest {nearest})"));
-        format!("{}; expected {}{nearest}", self.found, self.expected)
+        if self.expects_in_a_sentence() {
+            return format!("{}{nearest}", self.expected);
+        }
+        format!(
+            "{}, where there must be {}{nearest}",
+            self.found, self.expected
+        )
     }
 
     /// What it asks for, without what else would do: *an icon*, of a thing that lacks one.
@@ -206,8 +212,13 @@ impl ContentProblem {
     }
 }
 
+/// What is wrong, as everyone is told it: on a line of a page, among the problems and by a check
+/// of the folder.
 impl Display for ContentProblem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.expects_in_a_sentence() {
+            return f.write_str(&self.told());
+        }
         write!(f, "{}: {}", self.rule, self.told())
     }
 }

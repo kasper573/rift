@@ -761,7 +761,7 @@ impl Editor {
     fn refused(&mut self, refusal: &EditRefusal) -> String {
         self.last_refusal = Some(refusal.clone());
         self.drop_told_acts();
-        let mut said = refusal.told_plainly();
+        let mut said = refusal.problem.to_string();
         if let Some(project) = &self.project {
             said = crate::findings::in_names(project, &said);
         }

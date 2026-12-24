@@ -43,16 +43,16 @@ fn no_two_files_go_by_one_identity() {
                 "dirk.item.json",
             ),
             [
-                r#"blade.item.json /id identity: "dirk.item.json" is also sword.item.json; expected one thing with it"#,
-                r#"sword.item.json /id identity: "dirk.item.json" is also blade.item.json; expected one thing with it"#,
+                r#"blade.item.json /id identity: "dirk.item.json" is also sword.item.json, where there must be one thing with it"#,
+                r#"sword.item.json /id identity: "dirk.item.json" is also blade.item.json, where there must be one thing with it"#,
             ],
         ),
         (
             "one that states where another was made",
             known_as(items(&["blade", "sword"]), "blade", "sword.item.json"),
             [
-                r#"blade.item.json /id identity: "sword.item.json" is also sword.item.json; expected one thing with it"#,
-                r#"sword.item.json  identity: "sword.item.json" is also blade.item.json; expected one thing with it"#,
+                r#"blade.item.json /id identity: "sword.item.json" is also sword.item.json, where there must be one thing with it"#,
+                r#"sword.item.json  identity: "sword.item.json" is also blade.item.json, where there must be one thing with it"#,
             ],
         ),
         (
@@ -63,8 +63,8 @@ fn no_two_files_go_by_one_identity() {
                 "dirk.item.json#2",
             ),
             [
-                r#"blade.item.json /id identity: "dirk.item.json#2" is also sword.item.json; expected one thing with it"#,
-                r#"sword.item.json /id identity: "dirk.item.json#2" is also blade.item.json; expected one thing with it"#,
+                r#"blade.item.json /id identity: "dirk.item.json#2" is also sword.item.json, where there must be one thing with it"#,
+                r#"sword.item.json /id identity: "dirk.item.json#2" is also blade.item.json, where there must be one thing with it"#,
             ],
         ),
     ] {

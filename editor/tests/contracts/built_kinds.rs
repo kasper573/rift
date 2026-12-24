@@ -1,7 +1,7 @@
 //! What the world is built of: props, materials, walls, floors, ways, buildings and saved groups,
 //! each worked on as any other thing is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::math::Vec3;
 use editor::app::Editor;
@@ -391,6 +391,83 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
 }
 
 /// The street with a prop for each thing a wall can be cut for, and a wall of a prop.
+/// Whatever a placed thing's panel offers to add to it as it stands, the game takes.
+#[test]
+fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let at = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let game = street()
+        .npc("wolf", 10.0, json!({}))
+        .edit_scene(support::AREA, |scene| {
+            let more = [
+                json!({
+                    "type": "building",
+                    "building": path("building", "house"),
+                    "at": at(14.0, 14.0),
+                    "storeys": [{ "rooms": [[[0, 0], [8, 0], [8, 8], [0, 8]]] }],
+                }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": at(26.0, 10.0) }),
+                json!({
+                    "type": "place",
+                    "does": [{ "when_entered": { "do": [{ "wait": { "seconds": 1 } }] } }],
+                    "outlines": [[at(24.0, 20.0), at(28.0, 20.0), at(28.0, 24.0), at(24.0, 24.0)]],
+                }),
+            ];
+            scene.as_array_mut().expect("a scene").extend(more);
+        });
+    let mut editor = support::open(game, &scratch);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    support::shown(&mut editor, &area());
+    let mut window = Window::tall();
+    let nodes = support::scene(&editor, &area()).len();
+    let scene = |editor: &mut Editor| {
+        support::files(editor)
+            .get(&scene_file(&area()))
+            .map(|held| held.to_vec())
+    };
+    let before = scene(&mut editor);
+    let find = "Find what to add";
+    let mut given = BTreeSet::new();
+    for (node, nth) in (0..nodes).flat_map(|node| (0..2).map(move |nth| (format!("/{node}"), nth)))
+    {
+        let opened = |editor: &mut Editor, window: &mut Window| {
+            window.press(editor, Key::Escape, Modifiers::NONE);
+            editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.clone()]);
+            let shut = window.frame(editor, Vec::new());
+            let adds = shut.0.iter().filter(|(text, _)| text == "Add");
+            let add = adds.map(|(_, at)| at.center()).nth(nth)?;
+            let open = window.click_at(editor, add, PointerButton::Primary);
+            open.any(|text| text == find).then_some((shut, open))
+        };
+        let Some((shut, open)) = opened(&mut editor, &mut window) else {
+            continue;
+        };
+        let offered = open.0.iter().map(|(text, _)| text);
+        for part in offered.filter(|text| *text != find && !shut.any(|before| before == **text)) {
+            let part = part.lines().next().unwrap_or_default();
+            opened(&mut editor, &mut window);
+            window.type_text(&mut editor, part);
+            window.press(&mut editor, Key::Enter, Modifiers::NONE);
+            // A part that asks which thing it is of takes the first it is offered.
+            if scene(&mut editor) == before {
+                window.press(&mut editor, Key::Enter, Modifiers::NONE);
+            }
+            assert_eq!(support::refused(&mut editor), None, "{part} on {node}");
+            let told = support::told(&editor);
+            assert!(!told.contains("refused"), "{part} on {node}: {told}");
+            if scene(&mut editor) != before {
+                editor.undo();
+                support::settled(&mut editor);
+                assert_eq!(scene(&mut editor), before, "{part} on {node}: one undo");
+                given.insert(node.clone());
+            }
+        }
+    }
+    let given: Vec<&str> = given.iter().map(String::as_str).collect();
+    let [thing, way, house, wolf, yard] = ["/0", "/3", "/5", "/6", "/7"];
+    assert_eq!(given, [thing, way, house, wolf, yard], "what has adds");
+}
+
 fn street_with_openings() -> Game {
     let shed = json!({
         "door": path("prop", "door"),

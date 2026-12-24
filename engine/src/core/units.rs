@@ -472,6 +472,11 @@ impl Storey {
     pub fn index(self) -> usize {
         usize::from(self.0)
     }
+
+    /// Its number as people count storeys, the ground's the first.
+    pub fn number(self) -> usize {
+        self.index() + 1
+    }
 }
 
 /// A place a body stands at: a point over an area's ground and the storey it is on there.

@@ -116,6 +116,7 @@ use self::viewport::{
 };
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
+use crate::keymap::EditorKey;
 use crate::names::Naming;
 use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
@@ -580,9 +581,16 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     if response.clicked() || response.drag_started() {
         response.request_focus();
     }
+    let typing = ui.ctx().text_edit_focused();
+    let interrupted = typing || !editor.dialogs.is_empty() || egui::Popup::is_any_open(ui.ctx());
     let view = editor.views.area.view_mut(view_key);
-    let keys = view.takes_keys(TakesKeys::Stage, response.hovered(), response.has_focus())
-        && !ui.ctx().text_edit_focused();
+    let keys =
+        view.takes_keys(TakesKeys::Stage, response.hovered(), response.has_focus()) && !typing;
+    // A card is put down wherever the pointer is, on the shelf it was just picked up from too.
+    let elsewhere = !keys && !interrupted && view.under_pointer.is_none();
+    if elsewhere && view.draws() && ui.input(|input| EditorKey::Cancel.pressed(input)) {
+        view.select_mode();
+    }
     let frame = AreaFrame {
         snapshot,
         canvas,
