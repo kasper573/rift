@@ -18,7 +18,7 @@ use super::rows::{SheetShown, SpreadsheetRow};
 use super::typing::{self, CellWrite, read_cell};
 use crate::app::Editor;
 use crate::clipboard::Clipboard;
-use crate::does::counted::UNITS;
+use crate::does::AmountUnit;
 use crate::forms::{FormCx, FormState, name_in, name_of_thing};
 use crate::modal::CANCEL;
 use crate::picker;
@@ -874,9 +874,9 @@ pub(super) fn words_for(
     match column.source {
         ColumnSource::HeldOrWorn => return typing::places_worn(project, root),
         ColumnSource::Unit(_) => {
-            let units = UNITS.iter();
+            let units = AmountUnit::ALL.iter();
             return units
-                .map(|(word, called)| ((*word).to_owned(), (*called).to_owned()))
+                .map(|unit| (unit.word().to_owned(), unit.title().to_owned()))
                 .collect();
         }
         _ => {}

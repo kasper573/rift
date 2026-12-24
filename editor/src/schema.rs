@@ -340,17 +340,6 @@ pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Opti
     }
 }
 
-/// The share `number` of a whole in per cent, as a line has it.
-pub(crate) fn share_said(number: f64) -> String {
-    format!("{}%", words::figure((number * 1e6).round() / 1e4))
-}
-
-/// The share `typed` says in per cent, where it says one so.
-pub(crate) fn share_typed(typed: &str) -> Option<f64> {
-    let number = typed.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
-    Some((number * 1e4).round() / 1e6)
-}
-
 /// What the entries of the field `schema` describes are, as its type says in a few words.
 pub fn usage(schema: &Value) -> Option<&str> {
     SchemaMark::Usage.text_on(schema)

@@ -30,6 +30,7 @@ pub(crate) fn rows_told(
         owner: Owner {
             table: table.to_owned(),
             kind: RunnerKind::named(table),
+            borne: None,
         },
     };
     let told: Vec<String> = match schema::kind(root, schema::non_null(root, shape)) {

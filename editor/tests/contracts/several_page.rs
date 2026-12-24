@@ -337,30 +337,29 @@ fn clicks_with_ctrl_and_shift_mark_things_together_and_esc_goes_back_to_one() {
 
 #[test]
 fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_have_it() {
-    let plate = |by: f64| json!([{ "boost": { "stat": "armor", "by": by } }]);
-    let by = "/while_active/0/boost/by";
-    for (typed, left) in [
+    let plate = |by: f64, share: bool| {
+        let boost = if share {
+            json!({ "stat": "armor", "by": by / 100.0, "share": true })
+        } else {
+            json!({ "stat": "armor", "by": by })
+        };
+        json!([{ "boost": boost }])
+    };
+    let points = [
         ("20", [20.0, 20.0, 20.0]),
         ("+50%", [30.0, 12.0, 9.0]),
         ("-2", [18.0, 6.0, 4.0]),
         ("=-10", [-10.0, -10.0, -10.0]),
         ("+0", [20.0, 8.0, 6.0]),
-    ] {
+    ];
+    let points = points.map(|(typed, left)| (typed, left, false));
+    let per_cent = points.map(|(typed, left, _)| (typed, left, true));
+    let signed = ("25%", [25.0, 25.0, 25.0], true);
+    for (typed, left, share) in points.into_iter().chain(per_cent).chain([signed]) {
         let scratch = tempfile::tempdir().expect("scratch");
-        let mut game = support::game().npc("bare", 10.0, json!({}));
-        let plated = [("cuirass", 20.0), ("greaves", 8.0), ("helm", 6.0)];
-        for (name, amount) in plated {
-            game = game.npc(name, 10.0, json!({ "while_active": plate(amount) }));
-        }
-        let mut editor = support::open(game, &scratch);
-        let all = paths("npc", &["cuirass", "greaves", "helm", "bare"]);
+        let (mut editor, all) = plated(&scratch, |by| plate(by, share));
         let mut page = Page::at(&mut editor, "npc", all.clone());
-        let inside = |page: &Page| {
-            let mut fields = page.thing.fields.iter();
-            let field = fields.find(|field| field.label == "By");
-            field.expect("the amount").clone()
-        };
-        let amount = inside(&page);
+        let amount = amount_of(&page);
         assert_eq!(
             amount.stands.mixed(),
             Some("mixed · 6–20"),
@@ -370,13 +369,52 @@ fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_ha
 
         page.type_in(&mut editor, &amount.pointer, typed);
 
-        let held = |editor: &mut Editor, path: &str| {
-            let file = file_of(editor, path);
-            file.pointer(by).and_then(Value::as_f64)
-        };
         for (path, left) in all.iter().zip(left) {
-            assert_eq!(held(&mut editor, path), Some(left), "{typed}");
+            let stated = boost_of(&file_of(&mut editor, path));
+            assert_eq!(stated, boost_of(&with(plate(left, share))), "{typed}");
         }
-        assert_eq!(held(&mut editor, &all[3]), None, "{typed}: one without it");
+        let bare = file_of(&mut editor, &all[3]);
+        assert!(bare.get("while_active").is_none(), "{typed}: {bare}");
     }
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (mut editor, all) = plated(&scratch, |by| plate(by, false));
+    let mut page = Page::at(&mut editor, "npc", all.clone());
+    page.click_on(&mut editor, "points");
+    let unit = page.drawn.choice("per cent");
+    page.click(&mut editor, unit);
+    for (path, by) in all.iter().zip([20.0, 8.0, 6.0]) {
+        let stated = boost_of(&file_of(&mut editor, path));
+        let own = boost_of(&with(plate(by, true)));
+        assert_eq!(stated, own, "each its own number");
+    }
+}
+
+/// Three creatures whose rows `plate` makes of 20, 8 and 6, and one without any.
+fn plated(scratch: &tempfile::TempDir, plate: impl Fn(f64) -> Value) -> (Editor, Vec<String>) {
+    let mut game = support::game().npc("bare", 10.0, json!({}));
+    for (name, amount) in [("cuirass", 20.0), ("greaves", 8.0), ("helm", 6.0)] {
+        game = game.npc(name, 10.0, with(plate(amount)));
+    }
+    let editor = support::open(game, scratch);
+    (
+        editor,
+        paths("npc", &["cuirass", "greaves", "helm", "bare"]),
+    )
+}
+
+fn with(rows: Value) -> Value {
+    json!({ "while_active": rows })
+}
+
+/// The amount of the one boost of `file`, and whether it is a share.
+fn boost_of(file: &Value) -> (Option<f64>, bool) {
+    let boost = &file["while_active"][0]["boost"];
+    (boost["by"].as_f64(), boost["share"] == true)
+}
+
+fn amount_of(page: &Page) -> ShownField {
+    let mut fields = page.thing.fields.iter();
+    let field = fields.find(|field| field.label == "By");
+    field.expect("the amount").clone()
 }

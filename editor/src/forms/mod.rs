@@ -47,6 +47,7 @@ pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, Pag
 pub(crate) use self::values::boxed;
 pub use self::values::metres;
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
+use crate::does::BoostAmount;
 use crate::does::row::Known;
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
@@ -95,6 +96,8 @@ pub struct FormCx<'a> {
     pub(crate) of_the_sky: bool,
     /// Who is known to the steps whose values are drawn.
     pub(crate) known: Known,
+    /// The amount of the boost whose fields are being drawn, where they are one's.
+    pub(crate) boosts: Option<BoostAmount>,
     /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
     follows: Option<String>,
     /// The place of the field being drawn, and what its page calls it.
@@ -231,6 +234,7 @@ impl<'a> FormCx<'a> {
             in_outline: false,
             of_the_sky: false,
             known: Known::BOTH,
+            boosts: None,
             follows: None,
             named: None,
             empty: None,
@@ -943,6 +947,8 @@ pub(crate) fn said_in(project: &Project, root: &Value, schema: &Value, value: &V
 /// A part a thing hasn't, which it could have.
 pub(crate) struct AbsentPart {
     name: String,
+    /// What the part is called, and with what holds without it.
+    label: String,
     pub title: String,
     about: Option<String>,
     /// Why it can't be given now.
@@ -1022,6 +1028,10 @@ pub(crate) fn fields(
                 && !does.contains(&name.as_str())
                 && !SchemaMark::Identity.is_on(field)
                 && !cx.terms.apart.contains(&format!("{path}/{name}"))
+                && !cx
+                    .boosts
+                    .as_ref()
+                    .is_some_and(|boost| boost.tells(&format!("{path}/{name}")))
         })
         .map(|(name, schema)| {
             let field = FieldOf {
@@ -1116,6 +1126,7 @@ pub(crate) fn fields(
         let schema = schema::property(schema, offered.name);
         absent.push(AbsentPart {
             name: offered.name.to_owned(),
+            label: schema::label(offered.name, schema),
             title: schema::label(offered.name, schema),
             about: about(cx.root, schema).map(str::to_owned),
             barred: None,
@@ -1269,8 +1280,9 @@ fn absent_part(
         name: field.name.to_owned(),
         title: match terms.holds.get(field.name) {
             Some(holds) => format!("{title} ({holds})"),
-            None => title,
+            None => title.clone(),
         },
+        label: title,
         about: about(cx.root, field.schema).map(str::to_owned),
         barred: (terms.barred.get(field.name))
             .or_else(|| cx.terms.barred_within.get(&path))
@@ -1421,7 +1433,46 @@ pub(crate) struct AddedKind {
     pub field: String,
     /// Why it can't be given now.
     pub blocked: Option<&'static str>,
+    pub found: FoundBy,
 }
+
+/// What finds a line among those that can be added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FoundBy {
+    /// It is listed from the start, and found by what it is called and what is said of it.
+    Listed,
+    /// It is listed only once it is typed for, by what it is called or by this word.
+    Typed(String),
+}
+
+impl FoundBy {
+    /// How near a line called by any of `names`, of which `about` is said, is to `typed`, the
+    /// nearest least: nothing where it isn't found.
+    fn nearness(&self, names: &[&str], about: &str, typed: &str) -> Option<usize> {
+        let near = |name: &str| {
+            let name = name.to_lowercase();
+            if name == typed {
+                Some(0)
+            } else if name.starts_with(typed) {
+                Some(1)
+            } else {
+                name.contains(typed).then_some(2)
+            }
+        };
+        let nearest = names.iter().filter_map(|name| near(name)).min();
+        match self {
+            FoundBy::Listed => {
+                let in_about = || about.to_lowercase().contains(typed).then_some(3);
+                nearest.or_else(in_about)
+            }
+            FoundBy::Typed(_) if typed.chars().count() < LEAST_TYPED => None,
+            FoundBy::Typed(word) => nearest.into_iter().chain(near(word)).min(),
+        }
+    }
+}
+
+/// How many letters have to be typed before the rows and steps that hold them are listed.
+const LEAST_TYPED: usize = 2;
 
 /// What was picked to add, by its place among those offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1443,6 +1494,7 @@ impl Added {
 pub(crate) const ADDS_WIDTH: f32 = 320.0;
 
 /// What can be added, found by typing: the `parts` the thing hasn't, and the `kinds` it can take.
+/// What is nearest to what is typed stands first.
 pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Option<Added> {
     use crate::keymap::EditorKey;
     use ui::draft::{clear_draft, draft_of, set_draft};
@@ -1458,46 +1510,48 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     }
     input::default_focus(ui, &search);
     let typed = typed.trim().to_lowercase();
-    let near = |title: &str, about: &str| {
-        let title = title.to_lowercase();
-        if title == typed {
-            Some(0)
-        } else if title.starts_with(&typed) {
-            Some(1)
-        } else if title.contains(&typed) {
-            Some(2)
-        } else {
-            about.to_lowercase().contains(&typed).then_some(3)
-        }
-    };
     let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
     let mut first = None;
     let mut picked = None;
     egui::ScrollArea::vertical()
         .max_height(ADDS_HEIGHT)
         .show(ui, |ui| {
-            let part_lines = parts.iter().enumerate().map(|(index, part)| {
+            let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
                 let about = part.about.as_deref().unwrap_or_default();
                 let barred = part.barred.as_deref();
-                (Added::Part(index), part.title.as_str(), about, barred)
+                let names = [part.label.as_str(), part.title.as_str()];
+                let nearness = FoundBy::Listed.nearness(&names, about, &typed)?;
+                Some((Added::Part(index), &part.title, about, barred, nearness))
             });
-            let kind_lines = kinds.iter().enumerate().map(|(index, kind)| {
+            let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
                 let about = kind.about.as_str();
-                (Added::Kind(index), kind.title.as_str(), about, kind.blocked)
+                let nearness = kind.found.nearness(&[&kind.title], about, &typed)?;
+                Some((
+                    Added::Kind(index),
+                    &kind.title,
+                    about,
+                    kind.blocked,
+                    nearness,
+                ))
             });
-            let parts: Vec<_> = part_lines.collect();
-            let kinds_told: Vec<_> = kind_lines.collect();
-            let free = parts.iter().chain(&kinds_told);
-            let free = free.filter(|(_, _, _, blocked)| blocked.is_none());
-            let nearest = free
-                .filter_map(|(_, title, about, _)| near(title, about))
-                .min();
+            let mut told: [(&str, Vec<_>); 2] = [
+                ("What it has", part_lines.collect()),
+                ("What it does", kind_lines.collect()),
+            ];
+            if !typed.is_empty() {
+                for (_, lines) in &mut told {
+                    lines.sort_by_key(|(.., nearness)| *nearness);
+                }
+                told.sort_by_key(|(_, lines)| {
+                    let nearest = lines.first().map(|(.., nearness)| *nearness);
+                    nearest.unwrap_or(usize::MAX)
+                });
+            }
+            let lines = told.iter().flat_map(|(_, lines)| lines);
+            let free = lines.filter(|(_, _, _, blocked, _)| blocked.is_none());
+            let nearest = free.map(|(.., nearness)| *nearness).min();
             let mut any = false;
-            for (heading, lines) in [("What it has", parts), ("What it does", kinds_told)] {
-                let lines: Vec<_> = lines
-                    .into_iter()
-                    .filter(|(_, title, about, _)| near(title, about).is_some())
-                    .collect();
+            for (heading, lines) in told {
                 if lines.is_empty() {
                     continue;
                 }
@@ -1505,8 +1559,8 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
                 if !kinds.is_empty() {
                     sheet::section(ui, heading);
                 }
-                for (added, title, about, blocked) in lines {
-                    let lit = blocked.is_none() && first.is_none() && near(title, about) == nearest;
+                for (added, title, about, blocked, nearness) in lines {
+                    let lit = blocked.is_none() && first.is_none() && Some(nearness) == nearest;
                     if lit {
                         first = Some(added);
                     }
@@ -1597,9 +1651,17 @@ fn row(
         put(object, field.name, held);
         settled_whole(cx, stands, path);
     }
-    let said = match &lent {
-        Some(lent) if object.get(field.name).is_none_or(Value::is_null) => {
+    let counted = crate::does::unit_at(cx, field.schema, path);
+    let said = match (&lent, counted) {
+        (Some(lent), _) if object.get(field.name).is_none_or(Value::is_null) => {
             worded(cx, field.schema, lent)
+        }
+        (_, Some(unit)) => {
+            let mut counted = object.clone();
+            if let Some(held) = counted.get_mut(field.name) {
+                *held = unit.said(held);
+            }
+            shown_value(ui, cx, field, stands, &counted)
         }
         _ => shown_value(ui, cx, field, stands, object),
     };

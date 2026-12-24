@@ -236,7 +236,9 @@ pub(super) fn heading_lines(
                 .unwrap_or(said.title)
                 .to_owned(),
             about,
-            grey: there.then(|| "It has this heading already".to_owned()),
+            grey: there
+                .then(|| "It has this heading already".to_owned())
+                .or_else(|| owner.barred(said.word).map(str::to_owned)),
             fresh,
             makes: None,
             on: None,
@@ -266,11 +268,80 @@ impl NamedHeading {
     }
 }
 
+/// A row or a step that is found by typing: what it is called, the word it is found by besides,
+/// and the row that begins it.
+pub(super) struct FoundRow {
+    pub title: String,
+    pub word: String,
+    pub row: Value,
+}
+
+/// The rows that last that `owner` can hold, `rows` being what they may be: one that can't be
+/// without a word of several is one for each of those words.
+pub(super) fn lasting_found(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<FoundRow> {
+    let mut found = Vec::new();
+    for said in row::ROWS {
+        let shape = shape_of(cx.root, rows, said.word);
+        let (Some(shape), Some(fresh)) = (shape, fresh(said)) else {
+            continue;
+        };
+        if !is_for(Vocabulary::get().row_owners(said.word), owner) {
+            continue;
+        }
+        let fields = schema::non_null(cx.root, shape);
+        let of_words = schema::required(fields).into_iter().find_map(|name| {
+            let field = schema::non_null(cx.root, schema::property(fields, name));
+            match schema::kind(cx.root, field) {
+                SchemaKind::Enum(words) => Some((name, field, words)),
+                _ => None,
+            }
+        });
+        let Some((name, field, words)) = of_words else {
+            found.push(FoundRow {
+                title: said.title.to_owned(),
+                word: said.word.replace('_', " "),
+                row: fresh,
+            });
+            continue;
+        };
+        for by in words {
+            let called = schema::called(cx.root, field, &by).to_lowercase();
+            let mut row = fresh.clone();
+            if let Some(held) = row.get_mut(said.word).and_then(Value::as_object_mut) {
+                held.insert(name.to_owned(), Value::String(by));
+            }
+            found.push(FoundRow {
+                title: format!("{} {called}", words::capitalised(said.word)),
+                word: called,
+                row,
+            });
+        }
+    }
+    found
+}
+
+/// The steps `owner` can run, `rows` being what a step under one of its headings may be.
+pub(super) fn steps_found(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<FoundRow> {
+    let known = row::STEPS.iter().filter(|said| {
+        shape_of(cx.root, rows, said.word).is_some()
+            && is_for(Vocabulary::get().step_owners(said.word), owner)
+    });
+    let found = known.filter_map(|said| {
+        Some(FoundRow {
+            title: said.title.to_owned(),
+            word: said.word.replace('_', " "),
+            row: fresh_on(cx, owner, said)?,
+        })
+    });
+    found.collect()
+}
+
 /// The headings that happen to `owner`, each by its name: a heading that one word of several
 /// tells apart is one for each of those words.
 pub(super) fn headings_by_name(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<NamedHeading> {
     let mut named = Vec::new();
-    for line in heading_lines(cx, owner, rows, &[]) {
+    let lines = heading_lines(cx, owner, rows, &[]).into_iter();
+    for line in lines.filter(|line| line.grey.is_none()) {
         let word = line.said.word;
         let Some(shape) = shape_of(cx.root, rows, word) else {
             continue;
@@ -356,6 +427,23 @@ pub(crate) fn new_thing_in_step(
         row,
     });
     Ok(())
+}
+
+impl StepMade {
+    /// The row `row` for the end of the list `list` of the page of `key`.
+    pub fn at_the_end(key: &str, list: String, row: Value) -> StepMade {
+        StepMade {
+            key: key.to_owned(),
+            list,
+            at: usize::MAX,
+            row,
+        }
+    }
+
+    /// Whether it waits for the page of `key`.
+    pub fn is_for(&self, key: &str) -> bool {
+        self.key == key
+    }
 }
 
 /// The step made for the list `list` of the page of `key`, once: the row and where it goes.

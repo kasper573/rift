@@ -7,6 +7,7 @@ use engine::systems::dialogue::text::ScriptText;
 use serde_json::Value;
 use ui::glyph::phosphor;
 
+use super::boost::AmountUnit;
 use super::{Held, formula, held};
 use crate::forms::{self, FormCx};
 use crate::project::Project;
@@ -64,7 +65,8 @@ pub struct Said {
     /// What the menu that adds one calls it, and what it says under that.
     pub title: &'static str,
     pub about: &'static str,
-    /// The sentence of a row: `{field}` a value, `<…>` words that stand only while every value in
+    /// The sentence of a row: `{field}` a value, `{field:m}` one with its unit, `{field:unit}` one
+    /// that says itself what it is counted in, `<…>` words that stand only while every value in
     /// them is set, `<?field …>` while a yes/no is yes, `<~field …>` while none of the fields is
     /// set, `*…*` what is said strongly, and after `;;` what stands at the right of the row.
     pub reads: &'static str,
@@ -846,10 +848,10 @@ const fn lasting(
 /// Every row that holds for as long as a state lasts.
 pub const ROWS: &[Said] = &[
     lasting(
-        "boost",
+        BOOSTS,
         phosphor::TREND_UP,
         ("Boost a stat", "Adds points, or a share, to a stat."),
-        "*boost* {stat} by {by}<?share  of it>< when {when}>",
+        "*boost* {stat} by {by:unit}< when {when}>",
         r#"{"stat":"max_health"}"#,
     ),
     lasting(
@@ -949,9 +951,8 @@ const HELD_AS: &[(&str, &str, &str)] = &[
 #[derive(Debug, PartialEq)]
 pub struct Counted {
     pub word: &'static str,
-    /// The value that is the amount, and the one that has it count as a share, where it has one.
+    /// The value that is the amount.
     pub amount: &'static str,
-    pub share: Option<&'static str>,
     /// What the row is called without its amount: rows it calls alike are told apart by no more.
     pub reads: &'static str,
 }
@@ -966,37 +967,31 @@ pub const COUNTED: &[Counted] = &[
     Counted {
         word: "boost",
         amount: "by",
-        share: Some("share"),
         reads: "boost {stat}< when {when}>",
     },
     Counted {
         word: "resist",
         amount: "by",
-        share: None,
         reads: "resist {damage|every damage}< when {when}>",
     },
     Counted {
         word: "empower",
         amount: "by",
-        share: None,
         reads: "empower <{skills} ><{damage} >blows< against {against}>< when {when}>",
     },
     Counted {
         word: "shield",
         amount: "points",
-        share: None,
         reads: "shield<?stays , staying when spent>",
     },
     Counted {
         word: "damage",
         amount: "amount",
-        share: None,
         reads: "damage",
     },
     Counted {
         word: "heal",
         amount: "amount",
-        share: None,
         reads: "heal",
     },
 ];
@@ -1011,6 +1006,8 @@ pub const STRONG_AS_ITS_SKILL: (&str, &str, &str) = ("apply", "power", "power");
 /// that takes it off, with where it names it.
 pub const GIVES: (&str, &str, &str) = ("apply", "status", "for");
 pub const TAKES_OFF: (&str, &str, &str) = ("remove", "statuses", "status");
+/// The row that boosts a stat, whose amount is counted in points or in per cent.
+pub const BOOSTS: &str = "boost";
 /// The step whose row says what it comes to, and the value of it that does.
 pub const COMES_TO: (&str, &str) = ("damage", "amount");
 /// The steps that act on a thing that is there already: no thing is made for them from the menu,
@@ -1116,8 +1113,7 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
     }
     for counted in COUNTED {
         let told = fields_of(counted.reads).into_iter();
-        let stated = [Some(counted.amount), counted.share];
-        let stated = stated.into_iter().flatten().map(str::to_owned);
+        let stated = std::iter::once(counted.amount.to_owned());
         named.extend(told.chain(stated).map(|field| (counted.word, field)));
     }
     for (word, field, _, _) in SAID_AS {
@@ -1252,6 +1248,8 @@ const DONE_AT: &[(&str, FallsOn)] = &[
 const BESIDE: &str = ";;";
 /// Stands in a sentence for whoever the row falls on while it names nobody.
 const FALLS_ON: &str = "@";
+/// The unit of a value whose row says what it is counted in.
+const ITS_UNIT: &str = "unit";
 const NEEDED_BOX: &str = "[   ]";
 
 /// Whether the value at `path` says whom or where a step is for.
@@ -1544,9 +1542,7 @@ impl<'a> Laying<'a> {
             return;
         };
         let root = self.root;
-        let share = value
-            .as_f64()
-            .filter(|_| SchemaMark::Share.is_on(held_shape));
+        let of_share = AmountUnit::of_share(held_shape);
         let held_shape = schema::non_null(root, held_shape);
         match (
             HELD_AS
@@ -1587,9 +1583,18 @@ impl<'a> Laying<'a> {
             self.lay(reads, inner_shape, inner, &format!("{at}/{key}"), into);
             return;
         }
-        let (said, look) = match share {
-            Some(share) => (schema::share_said(share), Look::Formula),
+        let counted = match unit {
+            Some(ITS_UNIT) => Some(AmountUnit::of(body)),
+            _ => of_share,
+        };
+        let (said, look) = match counted {
+            Some(counted) => self.said(field, held_shape, &counted.said(value)),
             None => self.said(field, held_shape, value),
+        };
+        let unit = match counted {
+            Some(AmountUnit::Points) => None,
+            Some(AmountUnit::PerCent) => Some(AmountUnit::PerCent.title()),
+            None => unit,
         };
         into.push(Piece::Value {
             at,

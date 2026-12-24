@@ -22,6 +22,7 @@ use ui::words;
 use super::formula::Formula;
 use super::rows::{SheetRows, SpreadsheetRow};
 use super::{CellKind, cells};
+use crate::does::AmountUnit;
 use crate::does::counted::{self, CountedRow};
 use crate::forms;
 use crate::project::Project;
@@ -223,8 +224,8 @@ impl SpreadsheetColumn {
                 return counted.said(project, root, &self.schema, value);
             }
             ColumnSource::Unit(_) => {
-                let unit = counted::UNITS.iter().find(|(word, _)| value == word);
-                return unit.map_or_else(String::new, |(_, called)| (*called).to_owned());
+                let unit = AmountUnit::ALL.iter().find(|unit| value == unit.word());
+                return unit.map_or_else(String::new, |unit| unit.title().to_owned());
             }
             _ => {}
         }
@@ -597,7 +598,8 @@ fn field_column(
     }
 }
 
-/// The column of what `row` counts, in the list `field`, and that of its unit where it has one.
+/// The column of what `row` counts, in the list `field`, and that of its unit where it has one: what
+/// is always counted in per cent says so in its title.
 fn counted_columns(
     root: &Value,
     within: &[String],
@@ -605,7 +607,10 @@ fn counted_columns(
     row: CountedRow,
 ) -> Vec<SpreadsheetColumn> {
     let titles: Vec<String> = within.iter().cloned().chain([row.title()]).collect();
-    let title = titles.join(" · ");
+    let mut title = titles.join(" · ");
+    if row.counted_in() == Some(AmountUnit::PerCent) {
+        title = format!("{title} · {}", AmountUnit::PerCent.title());
+    }
     let schema = row.schema(root, field).clone();
     let row = Arc::new(row);
     let mut columns = vec![SpreadsheetColumn {

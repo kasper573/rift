@@ -2,6 +2,7 @@
 //! their steps, the topics a talk jumps to and the routines it shares with others. Every list is
 //! an outline read from top to bottom, each row a sentence.
 
+mod boost;
 pub(crate) mod counted;
 pub mod field;
 pub mod formula;
@@ -31,7 +32,7 @@ use engine::systems::actor::BodyDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AREA_RUNNER, AreaModuleKind, OBJECT_RUNNER};
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
-use engine::systems::item::ItemDef;
+use engine::systems::item::{ItemDef, ItemSort};
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::npc::NpcDef;
 use engine::systems::quest::QuestDef;
@@ -43,6 +44,7 @@ use ui::egui::{self, Id, Ui};
 use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
+pub(crate) use self::boost::{AmountUnit, BoostAmount, in_words, unit_at};
 use self::formula::InputName;
 pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
@@ -53,7 +55,7 @@ use self::row::Known;
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{rows_told, topic_step};
 use crate::day;
-use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
+use crate::forms::{self, AddedKind, FormChange, FormCx, FoundBy, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 
@@ -351,6 +353,47 @@ pub(crate) struct Owner {
     pub table: String,
     /// What it runs as, when it is a thing of a file of its own.
     pub kind: Option<RunnerKind>,
+    /// How it is had, when it is an item.
+    borne: Option<Borne>,
+}
+
+/// How whoever has an item has it, which its category decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Borne {
+    /// Worn or held.
+    Worn,
+    Carried,
+    /// It has no category yet.
+    Undecided,
+}
+
+impl Borne {
+    fn of(cx: &FormCx) -> Borne {
+        let laid = cx
+            .row_key
+            .as_deref()
+            .and_then(|key| cx.project.laid_json(key));
+        let category = laid
+            .as_deref()
+            .and_then(|laid| laid.pointer(field!(ItemDef, category)));
+        match category.map(|category| cx.project.reader().from_json::<ItemSort>(category)) {
+            Some(Ok(ItemSort::Equipment(_))) => Borne::Worn,
+            Some(Ok(ItemSort::Material)) => Borne::Carried,
+            Some(Err(_)) | None => Borne::Undecided,
+        }
+    }
+
+    /// What the rows that last are headed by, and when they count.
+    fn lasting(self) -> (&'static str, &'static str) {
+        match self {
+            Borne::Worn => ("While worn", "Counts only while it is worn or held."),
+            Borne::Carried => ("While carried", "Counts while it is carried."),
+            Borne::Undecided => (
+                "While worn or carried",
+                "Pick a category: it decides which.",
+            ),
+        }
+    }
 }
 
 impl Owner {
@@ -358,6 +401,7 @@ impl Owner {
         let table = cx.row_table.clone().unwrap_or_default();
         Owner {
             kind: Owner::runs_as(cx, &table, path),
+            borne: (table == ItemDef::TABLE).then(|| Borne::of(cx)),
             table,
         }
     }
@@ -404,14 +448,23 @@ impl Owner {
 
     /// What the rows that last are headed by.
     fn lasting_heading(&self) -> &'static str {
+        if let Some(borne) = self.borne {
+            return borne.lasting().0;
+        }
         match self.table.as_str() {
-            ItemDef::TABLE => "While worn",
             SkillDef::TABLE => "While known",
             StatusEffectDef::TABLE => "While it lasts",
             NpcDef::TABLE => "While alive",
             BodyDef::TABLE => "While ridden",
             _ => "While it lasts",
         }
+    }
+
+    /// Why the heading written with `word`, which things of the kind can have, can't be added to
+    /// this one.
+    fn barred(&self, word: &str) -> Option<&'static str> {
+        let worn = self.borne == Some(Borne::Worn);
+        (worn && word == row::USED).then_some("Using it puts it on")
     }
 
     /// Whether a thing of the kind has a state for rows to last through.
@@ -658,6 +711,30 @@ enum CamePart {
 }
 
 impl Waiting {
+    /// Forgets what was added and left empty: every heading that no step stands or waits under.
+    /// `headings` and `lasting` are where the lists of the two stand in the thing, `written` how
+    /// many headings the file holds.
+    fn leave(&mut self, outline: &mut Outline, (headings, written): (&str, usize), lasting: &str) {
+        let mut stand = Vec::new();
+        for (index, heading) in std::mem::take(&mut self.headings).into_iter().enumerate() {
+            let was = format!("{headings}/{}", written + index);
+            if holds_step(&heading.row) || outline.waits_in(&was) {
+                let now = format!("{headings}/{}", written + stand.len());
+                outline.follow(&was, &now);
+                stand.push(heading);
+            }
+        }
+        self.headings = stand;
+        self.lasting = self.lasting && outline.waits_in(lasting);
+        self.lists
+            .retain(|name| outline.waits_in(&format!("/{}", locate::escape(name))));
+        // A step that waits may go to a topic that holds nothing yet.
+        if !outline.waits_in("") {
+            self.topics.clear();
+        }
+        self.came = None;
+    }
+
     /// Brings `part` in sight, drawn from `top` to where the page now stands, where it just came.
     fn bring(&mut self, ui: &Ui, part: CamePart, top: egui::Pos2) {
         if self.came == Some(part) {
@@ -696,11 +773,23 @@ pub(crate) fn show(
     let mut waiting: Waiting = ui
         .data(|data| data.get_temp(waiting_at))
         .unwrap_or_default();
+    let mut changed = FormChange::default();
+    let mut outline = Outline::begin(ui, &key, path, &owner);
+    let made = cx.state.step_made.as_ref();
+    if ui::menu::opened_afresh(ui, waiting_at) && !made.is_some_and(|made| made.is_for(&key)) {
+        let headings = parts.headings.map_or("", |(name, _)| name);
+        let written = value.get(headings).and_then(Value::as_array);
+        let lasting = parts.lasting.map_or("", |(name, _)| name);
+        waiting.leave(
+            &mut outline,
+            (&list_at(headings), written.map_or(0, Vec::len)),
+            &list_at(lasting),
+        );
+        ui.data_mut(|data| data.insert_temp(waiting_at, waiting.clone()));
+    }
     if owner.starts_silent() && does_nothing(&parts, value, &waiting) {
         return FormChange::default();
     }
-    let mut changed = FormChange::default();
-    let mut outline = Outline::begin(ui, &key, path, &owner);
     if let Some((name, _)) = parts.topics {
         outline.topics = Some(name.to_owned());
         outline.topic_names = value
@@ -746,15 +835,17 @@ pub(crate) fn show(
             .get(name)
             .is_some_and(|rows| !rows.as_array().is_none_or(Vec::is_empty));
         if has || waiting.lasting {
-            let rows = match schema::kind(root, schema::non_null(root, field)) {
-                SchemaKind::Array(items) => schema::resolve(root, items),
-                _ => &Value::Null,
-            };
+            let rows = rows_shape(root, field);
             let top = ui.cursor().min;
             let mut taken_off = false;
             sheet::section_with(ui, owner.lasting_heading(), |ui| {
                 taken_off = controls::remove(ui, "Remove these rows").clicked();
             });
+            if let Some(borne) = owner.borne
+                && cx.room == ui::field::FieldRoom::Page
+            {
+                ui.label(face::small_faint(borne.lasting().1));
+            }
             let look = ListLook::lasting();
             changed |= outline.list(ui, cx, rows, value.get_mut(name), &at, &look);
             waiting.bring(ui, CamePart::Lasting, top);
@@ -767,10 +858,7 @@ pub(crate) fn show(
         }
     }
     if let Some((name, field)) = parts.headings {
-        let rows = match schema::kind(root, schema::non_null(root, field)) {
-            SchemaKind::Array(items) => schema::resolve(root, items),
-            _ => &Value::Null,
-        };
+        let rows = rows_shape(root, field);
         changed |= headings(
             ui,
             cx,
@@ -1091,20 +1179,7 @@ fn heading_shown(
         return shown;
     };
     let said = row::heading_said(&word);
-    let title = match said {
-        Some(said) => {
-            let reads = owner.heading_reads(&word).unwrap_or(said.reads);
-            let laid = row::lay(
-                cx,
-                &row::Said { reads, ..*said },
-                shape,
-                body,
-                owner.knows(them),
-            );
-            laid.words()
-        }
-        None => schema::title(&word),
-    };
+    let title = heading_title(cx, owner, &word, (shape, body), them);
     let top = ui.cursor().min;
     let folds = format!("{}{}{at}", outline.key, outline.path);
     let open = cx.state.unfolded.contains(&folds) || shown.needs.is_some();
@@ -1177,6 +1252,22 @@ fn heading_shown(
     }
     ui.add_space(4.0);
     shown
+}
+
+/// The heading `body` written with `word`, as it stands on the page of `owner`.
+fn heading_title(
+    cx: &FormCx,
+    owner: &Owner,
+    word: &str,
+    (shape, body): (&Value, &Value),
+    them: bool,
+) -> String {
+    let Some(said) = row::heading_said(word) else {
+        return schema::title(word);
+    };
+    let reads = owner.heading_reads(word).unwrap_or(said.reads);
+    let known = owner.knows(them);
+    row::lay(cx, &row::Said { reads, ..*said }, shape, body, known).words()
 }
 
 /// Whether a heading of the shape `shape` holds values beside its steps.
@@ -1254,79 +1345,151 @@ fn topics(
 }
 
 /// What can be added to the thing `value` beside the parts its form offers: the rows that last,
-/// where it has a state they last through and none of them yet, and by name each heading a kind
-/// that starts silent has not got.
+/// where it has a state they last through and none of them yet, by name each heading a kind that
+/// starts silent has not got, and, where something is being typed for, each row that lasts and each
+/// step under each of the headings it can land under.
 pub(crate) fn adds(
     ui: &Ui,
     cx: &FormCx,
     shape: &Value,
     value: &Value,
-    path: &str,
+    finding: bool,
 ) -> Vec<AddedKind> {
-    let offered = offered(ui, cx, shape, value, path);
+    let offered = offered(ui, cx, shape, value, finding);
     offered.into_iter().map(|(kind, _)| kind).collect()
 }
 
-/// Adds what [`adds`] offered at `index`: its heading stands on the page from then on.
-pub(crate) fn add(ui: &Ui, cx: &FormCx, shape: &Value, value: &Value, path: &str, index: usize) {
-    let offered = offered(ui, cx, shape, value, path);
-    let Some((kind, heading)) = offered.into_iter().nth(index) else {
+/// Adds what [`adds`] offered at `index`: its heading stands on the page from then on, and the row
+/// or the step under it.
+pub(crate) fn add(
+    ui: &Ui,
+    cx: &mut FormCx,
+    shape: &Value,
+    value: &Value,
+    (finding, index): (bool, usize),
+) {
+    let offered = offered(ui, cx, shape, value, finding);
+    let Some((_, lands)) = offered.into_iter().nth(index) else {
         return;
     };
-    let at = waiting_id(cx, path);
-    let mut waiting: Waiting = ui.data(|data| data.get_temp(at)).unwrap_or_default();
-    match heading {
-        Some(row) => {
-            let list = format!("/{}", locate::escape(&kind.field));
-            waiting.headings.push(Draft::new(&list, row));
+    let mut waiting = waiting_of(ui, cx);
+    let mut made = None;
+    match lands {
+        Lands::Heading { list, heading } => {
+            waiting.headings.push(Draft::new(&list, heading));
             waiting.came = Some(CamePart::Heading);
         }
-        None => {
+        Lands::Lasting => {
             waiting.lasting = true;
             waiting.came = Some(CamePart::Lasting);
         }
+        Lands::LastingRow { list, row } => {
+            waiting.lasting = true;
+            made = Some((list, row));
+        }
+        Lands::Step {
+            list,
+            fresh_heading,
+            row,
+        } => {
+            if let Some((list, heading)) = fresh_heading {
+                waiting.headings.push(Draft::new(&list, heading));
+            }
+            made = Some((list, row));
+        }
     }
-    ui.data_mut(|data| data.insert_temp(at, waiting));
+    ui.data_mut(|data| data.insert_temp(waiting_id(cx, ""), waiting));
+    if let (Some((list, row)), Some(key)) = (made, cx.row_key.as_deref()) {
+        cx.state.step_made = Some(StepMade::at_the_end(key, list, row));
+    }
 }
 
-/// What [`adds`] offers, each with the row that begins it where it is a heading of its own.
+/// Where something added lands on the page.
+enum Lands {
+    /// The heading of the rows that last.
+    Lasting,
+    LastingRow {
+        list: String,
+        row: Value,
+    },
+    /// A heading of its own.
+    Heading {
+        list: String,
+        heading: Value,
+    },
+    /// A step at the end of `list`, whose heading comes with it where the thing hasn't it yet.
+    Step {
+        list: String,
+        fresh_heading: Option<(String, Value)>,
+        row: Value,
+    },
+}
+
+fn waiting_of(ui: &Ui, cx: &FormCx) -> Waiting {
+    ui.data(|data| data.get_temp(waiting_id(cx, "")))
+        .unwrap_or_default()
+}
+
+/// Where the list in the field `name` of the thing stands in it.
+fn list_at(name: &str) -> String {
+    format!("/{}", locate::escape(name))
+}
+
+/// What the rows of the list in the field `field` may be.
+fn rows_shape<'a>(root: &'a Value, field: &'a Value) -> &'a Value {
+    match schema::kind(root, schema::non_null(root, field)) {
+        SchemaKind::Array(items) => schema::resolve(root, items),
+        _ => &Value::Null,
+    }
+}
+
+/// What [`adds`] offers, each with where it lands.
 fn offered(
     ui: &Ui,
     cx: &FormCx,
     shape: &Value,
     value: &Value,
-    path: &str,
-) -> Vec<(AddedKind, Option<Value>)> {
+    finding: bool,
+) -> Vec<(AddedKind, Lands)> {
     let parts = Parts::of(cx.root, shape);
-    let owner = Owner::of(cx, path);
-    let mut kinds = Vec::new();
-    if let Some((name, _)) = parts.lasting
-        && parts.any()
-        && owner.lasts()
-        && value
-            .get(name)
-            .is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty))
-    {
-        let kind = AddedKind {
-            title: owner.lasting_heading().to_owned(),
-            about: "Rows that hold for as long as it lasts: a boost, a resistance, a ward."
-                .to_owned(),
-            field: name.to_owned(),
-            blocked: None,
-        };
-        kinds.push((kind, None));
+    if !parts.any() {
+        return Vec::new();
     }
-    if let Some((name, field)) = parts.headings.filter(|_| owner.starts_silent()) {
-        let rows = match schema::kind(cx.root, schema::non_null(cx.root, field)) {
-            SchemaKind::Array(items) => schema::resolve(cx.root, items),
-            _ => &Value::Null,
-        };
-        let waiting: Waiting = ui
-            .data(|data| data.get_temp(waiting_id(cx, path)))
-            .unwrap_or_default();
-        let written = value.get(name).and_then(Value::as_array);
-        let waits = waiting.headings.iter().map(|heading| &heading.row);
-        let has: Vec<&Value> = written.into_iter().flatten().chain(waits).collect();
+    let owner = Owner::of(cx, "");
+    let waiting = waiting_of(ui, cx);
+    let mut kinds = Vec::new();
+    if let Some((name, field)) = parts.lasting.filter(|_| owner.lasts()) {
+        let heading = owner.lasting_heading();
+        let none_yet = value
+            .get(name)
+            .is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty));
+        if none_yet && !waiting.lasting {
+            let kind = AddedKind {
+                title: heading.to_owned(),
+                about: "Rows that hold for as long as it lasts: a boost, a resistance, a ward."
+                    .to_owned(),
+                field: name.to_owned(),
+                blocked: None,
+                found: FoundBy::Listed,
+            };
+            kinds.push((kind, Lands::Lasting));
+        }
+        if finding {
+            for found in menu::lasting_found(cx, &owner, rows_shape(cx.root, field)) {
+                let row = found.row.clone();
+                let list = list_at(name);
+                kinds.push((under(found, name, heading), Lands::LastingRow { list, row }));
+            }
+        }
+    }
+    let Some((name, field)) = parts.headings else {
+        return kinds;
+    };
+    let rows = rows_shape(cx.root, field);
+    let written = value.get(name).and_then(Value::as_array);
+    let waits = waiting.headings.iter().map(|heading| &heading.row);
+    let has: Vec<&Value> = written.into_iter().flatten().chain(waits).collect();
+    if owner.starts_silent() {
         for heading in menu::headings_by_name(cx, &owner, rows) {
             if has.iter().any(|held| heading.is(held)) {
                 continue;
@@ -1336,9 +1499,110 @@ fn offered(
                 about: heading.about,
                 field: name.to_owned(),
                 blocked: None,
+                found: FoundBy::Listed,
             };
-            kinds.push((kind, Some(heading.row)));
+            let list = list_at(name);
+            let heading = heading.row;
+            kinds.push((kind, Lands::Heading { list, heading }));
+        }
+    }
+    if finding {
+        for heading in headings_to_land_under(cx, &owner, (name, rows), &has) {
+            for found in menu::steps_found(cx, &owner, heading.steps) {
+                let row = found.row.clone();
+                let lands = Lands::Step {
+                    list: heading.list.clone(),
+                    fresh_heading: heading.fresh.clone().map(|fresh| (list_at(name), fresh)),
+                    row,
+                };
+                kinds.push((under(found, name, &heading.title), lands));
+            }
         }
     }
     kinds
+}
+
+/// The line that offers `found`, which lands under `heading` in the field `field`.
+fn under(found: menu::FoundRow, field: &str, heading: &str) -> AddedKind {
+    AddedKind {
+        title: found.title,
+        about: format!("Goes under {heading}"),
+        field: field.to_owned(),
+        blocked: None,
+        found: FoundBy::Typed(found.word),
+    }
+}
+
+/// A heading a step can be added under from elsewhere on the page.
+struct LandingHeading<'a> {
+    title: String,
+    /// The list its steps stand in, and what they may be.
+    list: String,
+    steps: &'a Value,
+    /// The heading itself, where the thing hasn't it yet.
+    fresh: Option<Value>,
+}
+
+/// The headings of `owner` a step can land under, in the field `name`, whose rows are of the shape
+/// `rows`: those it `has`, then its use and each it could have that is about someone, where they
+/// need no more than steps.
+fn headings_to_land_under<'a>(
+    cx: &FormCx<'a>,
+    owner: &Owner,
+    (name, rows): (&str, &'a Value),
+    has: &[&Value],
+) -> Vec<LandingHeading<'a>> {
+    let landing = |heading: &Value, index: usize, fresh: bool| {
+        let (word, body) = keyed(heading)?;
+        let shape = shape_of(cx.root, rows, word)?;
+        let answers = owner.answers(cx.project, heading);
+        let them = answers.is_none_or(|(_, about_someone)| about_someone);
+        let fields = schema::properties(schema::non_null(cx.root, shape));
+        let (field, steps) =
+            fields
+                .into_iter()
+                .find_map(|(field, held_shape)| match held(cx.root, held_shape) {
+                    Held::Steps(steps) => Some((field, steps)),
+                    _ => None,
+                })?;
+        let at = list_at(name);
+        Some(LandingHeading {
+            title: heading_title(cx, owner, word, (shape, body), them),
+            list: format!(
+                "{at}/{index}/{}/{}",
+                locate::escape(word),
+                locate::escape(field)
+            ),
+            steps,
+            fresh: fresh.then(|| heading.clone()),
+        })
+    };
+    let mut headings: Vec<LandingHeading> = (has.iter().enumerate())
+        .filter_map(|(index, heading)| landing(heading, index, false))
+        .collect();
+    for heading in menu::headings_by_name(cx, owner, rows) {
+        let Some((word, body)) = keyed(&heading.row) else {
+            continue;
+        };
+        let about_someone = matches!(owner.answers(cx.project, &heading.row), Some((_, true)));
+        let whole =
+            shape_of(cx.root, rows, word).is_some_and(|shape| states_all(cx.root, shape, body));
+        let fits = whole && (about_someone || word == row::USED);
+        if fits && !has.iter().any(|held| heading.is(held)) {
+            headings.extend(landing(&heading.row, has.len(), true));
+        }
+    }
+    headings
+}
+
+/// Whether the heading `body`, of the shape `shape`, states every value it can't be without, its
+/// steps aside.
+fn states_all(root: &Value, shape: &Value, body: &Value) -> bool {
+    let shape = schema::non_null(root, shape);
+    schema::required(shape).into_iter().all(|field| {
+        matches!(held(root, schema::property(shape, field)), Held::Steps(_))
+            || body
+                .get(field)
+                .is_some_and(|held| !held.is_null() && held.as_str() != Some(""))
+    })
 }

@@ -16,6 +16,7 @@ use ui::{controls, list_row, menu, words};
 use super::lists::{fresh_once_asked, noun_at, sentence};
 use super::standing::{FieldOf, LaidFields, Standing, beneath_of, stands, worded};
 use super::{FormChange, FormCx, Holding, heading, report};
+use crate::does::AmountUnit;
 use crate::project::Project;
 use crate::relative::number_typed;
 use crate::schema::{self, SchemaKind};
@@ -318,7 +319,7 @@ fn found_among(cx: &FormCx, several: &SeveralThings, field: FieldOf, path: &str)
     let differs = !alike
         && !told_within(cx.root, field.schema, holding, &having)
         && !several.matches_rows(path);
-    let mixed = || mixed_words(cx, field, &having, among.len());
+    let mixed = || mixed_words(cx, field, path, &having, among.len());
     if having.len() < among.len() && holding.is_part(cx.root, field) {
         return Standing::HeldBySome {
             said: format!("{} of {} have this", having.len(), among.len()),
@@ -412,7 +413,13 @@ fn reached(cx: &FormCx, several: &SeveralThings, path: &str) -> Vec<usize> {
 }
 
 /// How the values `having`, held by some of `count` things, are told to differ.
-fn mixed_words(cx: &FormCx, field: FieldOf, having: &[(usize, &Value)], count: usize) -> String {
+fn mixed_words(
+    cx: &FormCx,
+    field: FieldOf,
+    path: &str,
+    having: &[(usize, &Value)],
+    count: usize,
+) -> String {
     let mut distinct: Vec<&Value> = Vec::new();
     for (_, value) in having {
         if !distinct.contains(value) {
@@ -420,7 +427,12 @@ fn mixed_words(cx: &FormCx, field: FieldOf, having: &[(usize, &Value)], count: u
         }
     }
     let shape = schema::non_null(cx.root, field.schema);
-    let numbers: Option<Vec<f64>> = distinct.iter().map(|value| value.as_f64()).collect();
+    let unit = crate::does::unit_at(cx, field.schema, path);
+    let number = |value: &Value| match unit {
+        Some(unit) => unit.said(value).as_f64(),
+        None => value.as_f64(),
+    };
+    let numbers: Option<Vec<f64>> = distinct.iter().map(|value| number(value)).collect();
     let mut said = match numbers {
         Some(numbers) if !numbers.is_empty() => {
             let least = numbers.iter().copied().fold(f64::INFINITY, f64::min);
@@ -480,7 +492,7 @@ fn in_the_plural(name: &str) -> String {
 impl FormCx<'_> {
     /// Has every one of the several things that has what is around `path` hold `value` there, or
     /// nothing.
-    pub(super) fn set_in_all(&mut self, path: &str, value: Option<&Value>) {
+    pub(crate) fn set_in_all(&mut self, path: &str, value: Option<&Value>) {
         let Some(several) = self.several.clone() else {
             return;
         };
@@ -576,12 +588,33 @@ impl FormCx<'_> {
         }
     }
 
-    /// Works `typed`, as `+20%`, on the number each of the several things holds at `path`, passing
-    /// over one that takes it from another of them: why it can't be, where one would be refused.
+    /// Has each of the several things hold at `path` what `rework` makes of what it holds there,
+    /// passing over one that takes it from another of them.
+    pub(crate) fn rework_in_all(&mut self, path: &str, rework: &dyn Fn(&Value) -> Value) {
+        let Some(several) = self.several.clone() else {
+            return;
+        };
+        for thing in reached(self, &several, path) {
+            if let Some(held) = several.held(thing, path)
+                && !several.follows(thing, path)
+            {
+                self.edits.writes.push(SeveralWrite {
+                    thing,
+                    pointer: several.own_place(thing, path).unwrap_or_default(),
+                    value: Some(rework(held)),
+                });
+            }
+        }
+    }
+
+    /// Works `typed`, as `+20%`, on the number each of the several things holds at `path`, as its
+    /// page says it in `unit`, passing over one that takes it from another of them: why it can't
+    /// be, where one would be refused.
     pub(crate) fn work_on_each(
         &mut self,
         path: &str,
         typed: &str,
+        unit: Option<AmountUnit>,
         (bounds, whole): (&schema::Bounds, bool),
     ) -> Result<(), String> {
         let Some(several) = self.several.clone() else {
@@ -597,7 +630,8 @@ impl FormCx<'_> {
                 following += 1;
                 continue;
             }
-            let Some(before) = before.as_f64() else {
+            let said = unit.map_or_else(|| before.clone(), |unit| unit.said(before));
+            let Some(before) = said.as_f64() else {
                 without_number += 1;
                 continue;
             };
@@ -608,14 +642,15 @@ impl FormCx<'_> {
                 return Err(format!("{before} would be {number}: {reason}"));
             }
             if number != before {
+                let number = if whole {
+                    Value::from(number as i64)
+                } else {
+                    Value::from(number)
+                };
                 edits.push(SeveralWrite {
                     thing,
                     pointer: several.own_place(thing, path).unwrap_or_default(),
-                    value: Some(if whole {
-                        Value::from(number as i64)
-                    } else {
-                        Value::from(number)
-                    }),
+                    value: Some(unit.map_or(number.clone(), |unit| unit.stated(&number))),
                 });
             }
         }

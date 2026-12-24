@@ -20,6 +20,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StripShieldStep {
+    #[schemars(transform = SchemaMark::Share.with(true))]
     pub share: Option<Formula>,
     pub points: Option<Formula>,
     pub who: Option<Who>,

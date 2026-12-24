@@ -42,8 +42,12 @@ pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
 use crate::does::run::PlayerPlace;
 use crate::findings;
-use crate::forms::{self, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
+use crate::forms::{
+    self, Added, AddedKind, FormAction, FormChange, FormCx, FoundBy, LaidFields, MadeLast,
+    PageTerms,
+};
 use crate::keymap::EditorKey;
+use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
 use crate::schema;
@@ -402,7 +406,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
     let mut typed: Option<TypedWrite> = None;
-    let played_as = editor.remembered().and_then(|game| game.play_as.clone());
+    let played_as = play::current_character(editor);
     let settles;
     {
         let Editor {
@@ -428,7 +432,9 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             let hidden = drawn_apart(project, table, key);
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
             changed |= apart(ui, &mut cx, (table, key), views, &mut value, &mut typed);
-            let kinds = crate::does::adds(ui, &cx, root, &value, "");
+            let adds = ui.id().with("add");
+            let finding = egui::Popup::is_id_open(ui.ctx(), adds);
+            let kinds = crate::does::adds(ui, &cx, root, &value, finding);
             if absent.is_empty() && kinds.is_empty() {
                 return;
             }
@@ -436,7 +442,9 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             let parts = absent
                 .iter()
                 .filter_map(|part| Some((part.field(), part.offered()?)));
-            let free = kinds.iter().filter(|kind| kind.blocked.is_none());
+            let listed =
+                |kind: &&AddedKind| kind.blocked.is_none() && kind.found == FoundBy::Listed;
+            let free = kinds.iter().filter(listed);
             let headings = free.map(|kind| (kind.field.as_str(), kind.title.as_str()));
             let mut offered: Vec<(&str, &str)> = parts.chain(headings).collect();
             offered.sort_by_key(|(field, _)| cx.terms.offered_at(field));
@@ -455,14 +463,14 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             forms::add_refused(ui, &mut cx, &button, "");
             let mut picked = None;
             egui::Popup::from_toggle_button_response(&button)
-                .id(ui.id().with("add"))
+                .id(adds)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(forms::ADDS_WIDTH)
                 .show(|ui| picked = forms::adds(ui, &absent, &kinds));
             let part = picked.and_then(Added::part);
             changed |= forms::add_part(ui, &mut cx, &button, &absent, part, &mut value);
             if let Some(Added::Kind(index)) = picked {
-                crate::does::add(ui, &cx, root, &value, "", index);
+                crate::does::add(ui, &mut cx, root, &value, (finding, index));
             }
         });
     }

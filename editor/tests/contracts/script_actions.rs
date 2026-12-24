@@ -924,7 +924,7 @@ fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
     }
 }
 
-/// A part of a whole is told and typed in per cent, and may still be typed as the number it is.
+/// A part of a whole is told and typed in per cent, with the sign or without it.
 #[test]
 fn a_share_is_told_and_typed_in_per_cent() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -932,12 +932,13 @@ fn a_share_is_told_and_typed_in_per_cent() {
     let mut editor = support::open(support::game().npc("guard", 8.0, tough), &scratch);
     let mut page = Page::of(&mut editor, "npc", "guard");
     let row = shown_list(&page, "/while_active").rows[0].clone();
-    assert!(row.said.contains("50%"), "{}", row.said);
+    assert!(row.said.contains("50 per cent"), "{}", row.said);
     page.click(&mut editor, row.rect.center());
     for (typed, by, told) in [
-        ("25%", json!(0.25), "25%"),
-        ("0.3", json!(0.3), "30%"),
-        ("12.5 %", json!(0.125), "12.5%"),
+        ("25%", json!(0.25), "25"),
+        ("30", json!(0.3), "30"),
+        ("12.5 %", json!(0.125), "12.5"),
+        ("-5%", json!(-0.05), "-5"),
     ] {
         let mut lines = page.formulas.iter();
         let line = lines.rfind(|line| line.pointer.ends_with("/resist/by"));

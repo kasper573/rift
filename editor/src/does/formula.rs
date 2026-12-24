@@ -1928,6 +1928,53 @@ pub fn worked_out(tree: &Value, known: &dyn Fn(&Value) -> Option<f64>) -> Option
     }
 }
 
+/// `share`, a number or a formula of a share, as one of per cents.
+pub(super) fn in_per_cent(share: &Value) -> Value {
+    match share.as_f64() {
+        // What a number loses to being counted in halves shows in no place a file has.
+        Some(share) => number_value((share * HUNDRED * 1e9).round() / 1e9),
+        None => by_hundred(share, "*", "/"),
+    }
+}
+
+/// `per_cent`, a number or a formula of per cents, as one of a share.
+pub(super) fn as_share(per_cent: &Value) -> Value {
+    match per_cent.as_f64() {
+        Some(per_cent) => number_value(per_cent / HUNDRED),
+        None => by_hundred(per_cent, "/", "*"),
+    }
+}
+
+const HUNDRED: f64 = 100.0;
+
+/// The formula `tree` with `sign` and a hundred after it, or without the hundred `undone` puts
+/// there, so that one way after the other changes nothing.
+fn by_hundred(tree: &Value, sign: &str, undone: &str) -> Value {
+    let words = Words::get();
+    let between = |sign: &str| match words.shape(sign)?.form {
+        Form::Sign { a, b, .. } => Some((a, b)),
+        _ => None,
+    };
+    let Value::Object(held) = tree else {
+        return tree.clone();
+    };
+    if held.get(&words.tag).and_then(Value::as_str) == Some(undone)
+        && let Some((first, second)) = between(undone)
+        && held.get(second).and_then(Value::as_f64) == Some(HUNDRED)
+        && let Some(within) = held.get(first)
+    {
+        return within.clone();
+    }
+    let Some((first, second)) = between(sign) else {
+        return tree.clone();
+    };
+    let mut whole = Map::new();
+    whole.insert(words.tag.clone(), Value::String(sign.to_owned()));
+    whole.insert(first.to_owned(), tree.clone());
+    whole.insert(second.to_owned(), number_value(HUNDRED));
+    Value::Object(whole)
+}
+
 /// The word a formula's tree says its name in, and that name: `own` and which of its numbers.
 pub fn word_of(tree: &Value) -> Option<(&str, Option<&str>)> {
     let words = Words::get();

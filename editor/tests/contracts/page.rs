@@ -91,6 +91,12 @@ impl Page {
         page
     }
 
+    /// Leaves the page for that of the thing `name` of the same kind, in the same tab.
+    pub fn turn_to(&mut self, editor: &mut Editor, name: &str) {
+        self.keys = vec![path(self.table, name)];
+        self.settle(editor);
+    }
+
     /// Where what has the keys stands.
     pub fn focused(&self) -> Option<egui::Rect> {
         self.frames.focused()

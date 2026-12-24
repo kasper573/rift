@@ -15,7 +15,8 @@ use ui::{chip, controls, face, glyph, theme, words};
 use super::standing::{FieldOf, Standing, name_in, name_of_thing, standing, worded_in};
 use super::{FormAction, FormChange, FormCx, Holding, choices, error_line, several, value, values};
 use crate::body_names::{self, NameChoice, NameKind};
-use crate::does::holds_a_formula;
+use crate::does::row::BOOSTS;
+use crate::does::{BoostAmount, holds_a_formula};
 use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::project::Project;
@@ -1017,6 +1018,24 @@ fn entry_fields(
     entry: &mut Value,
     path: &str,
 ) -> FormChange {
+    let around = std::mem::replace(&mut cx.boosts, BoostAmount::of_row(entry, path));
+    let changed = shaped_entry(ui, cx, item, entry, path);
+    let boost = std::mem::replace(&mut cx.boosts, around);
+    if let Some(boost) = boost.filter(|_| changed.is_some())
+        && let Some(body) = entry.get_mut(BOOSTS)
+    {
+        boost.settle(cx, body);
+    }
+    changed
+}
+
+fn shaped_entry(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    item: &Value,
+    entry: &mut Value,
+    path: &str,
+) -> FormChange {
     let SchemaKind::Union(variants) = schema::kind(cx.root, item) else {
         return value(ui, cx, item, entry, path);
     };
@@ -1140,7 +1159,8 @@ pub(crate) fn sentence_in(
             if let Some((word, held)) = schema::keyed_row(root, schema, value) {
                 let said = fields
                     .get(word)
-                    .map(|body| sentence_in(project, root, held, body));
+                    .map(|body| crate::does::in_words(root, (word, held), body))
+                    .map(|body| sentence_in(project, root, held, &body));
                 let said = format!("{} {}", schema::title(word), said.unwrap_or_default());
                 return words::clip(said.trim_end(), SENTENCE);
             }

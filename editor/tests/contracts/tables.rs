@@ -596,6 +596,7 @@ fn boosting() -> Game {
 
 const ARMOR: &str = "While worn · boost armor";
 const ARMOR_UNIT: &str = "While worn · boost armor · unit";
+const RESIST: &str = "While worn · resist every damage · per cent";
 const SPEED: &str = "While worn · boost movement speed";
 const SPEED_UNIT: &str = "While worn · boost movement speed · unit";
 
@@ -670,8 +671,12 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
     sheet.type_over(&mut editor, "level(me) * 2", Key::Enter);
     let formula = held(&mut editor, &cape)[0]["boost"]["by"].clone();
     assert!(formula.is_object(), "{formula}");
-    editor.undo();
-    editor.undo();
+    assert_eq!(sheet.cell(&cape, ARMOR).0, "level(me) * 2");
+    sheet.type_over(&mut editor, "25%", Key::Enter);
+    assert_eq!(held(&mut editor, &cape)[0]["boost"]["by"], 0.25);
+    for _ in 0..3 {
+        editor.undo();
+    }
     assert_eq!(held(&mut editor, &cape), six);
 
     sheet.mark(&mut editor, &cape, ARMOR);
@@ -690,6 +695,13 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
     assert_eq!(held(&mut editor, &greaves), slowed);
     sheet.type_over(&mut editor, "=-25", Key::Enter);
     assert_eq!(held(&mut editor, &greaves)[1]["boost"]["by"], -0.25);
+
+    tick(&mut sheet, &mut editor, RESIST);
+    sheet.mark(&mut editor, &cape, RESIST);
+    sheet.type_over(&mut editor, "30", Key::Enter);
+    let resists = json!([{ "resist": { "by": 0.3 } }]);
+    assert_eq!(held(&mut editor, &cape), resists);
+    assert_eq!(sheet.cell(&cape, RESIST).0, "30");
 }
 
 #[test]

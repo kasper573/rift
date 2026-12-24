@@ -14,6 +14,7 @@ use ui::glyph::{self, Icon, Mark};
 use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{controls, ends, face, field, ink, words};
 
+use super::boost::{self, BoostAmount};
 use super::menu::Opens;
 use super::row::{self, Known, Look, Piece};
 use super::{Held, Owner, goes_on, held, keyed, menu, ranks, shape_of, talk};
@@ -374,6 +375,16 @@ impl<'a> Outline<'a> {
         Id::new(("does list", self.key, self.path, list))
     }
 
+    /// Whether any row the file doesn't hold waits in what stands at `at`, or anywhere on the page
+    /// where that is nowhere.
+    pub fn waits_in(&self, at: &str) -> bool {
+        let within = |list: &str| {
+            let rest = list.strip_prefix(at);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        self.drafts.iter().any(|draft| within(&draft.list))
+    }
+
     /// Whether `row` goes to a topic the file doesn't hold yet: the game takes no step that names
     /// one, so the row waits for the topic's first step.
     fn awaits_topic(&self, row: &Value) -> bool {
@@ -698,15 +709,11 @@ impl<'a> Outline<'a> {
         });
         let fails = fails_of(root, held_shape, body);
         let name = laid.words();
-        let (comes_to, amount) = row::COMES_TO;
-        let result = (word == comes_to)
-            .then(|| body.get(amount))
-            .flatten()
-            .and_then(|asked| ranks::said_at_ranks(cx, &format!("{body_path}/{amount}"), asked));
+        let result = self.result_of(cx, &word, body, &body_path);
         let beside = match (laid.beside_words(), result) {
             (beside, None) => beside,
-            (beside, Some(result)) if beside.is_empty() => format!("= {result}"),
-            (beside, Some(result)) => format!("{beside} = {result}"),
+            (beside, Some(result)) if beside.is_empty() => result,
+            (beside, Some(result)) => format!("{beside} {result}"),
         };
         let beside = match (before.goes_on, beside.is_empty()) {
             (false, _) => beside,
@@ -925,6 +932,18 @@ impl<'a> Outline<'a> {
         changed
     }
 
+    /// What the row `body`, written with `word` at `path` of the page, comes to, as is said beside
+    /// it: the amount of a blow, and what a boost makes of whoever the game is played as.
+    fn result_of(&self, cx: &mut FormCx, word: &str, body: &Value, path: &str) -> Option<String> {
+        if word == row::BOOSTS {
+            return boost::yours(cx, self.owner, body, path);
+        }
+        let (comes_to, amount) = row::COMES_TO;
+        let asked = body.get(amount).filter(|_| word == comes_to)?;
+        let result = ranks::said_at_ranks(cx, &format!("{path}/{amount}"), asked)?;
+        Some(format!("= {result}"))
+    }
+
     /// What stands under the row at hand: its values, and what it could hold besides. Where it
     /// is a `line` of a talk, an answer to it too.
     #[expect(clippy::too_many_arguments)]
@@ -955,8 +974,12 @@ impl<'a> Outline<'a> {
             hidden.extend(own.drawn.iter().map(String::as_str));
             changed |= own.changed;
             let fields = schema::non_null(root, shape);
+            cx.boosts = (word == row::BOOSTS).then(|| BoostAmount::of(body, &body_path));
             if schema::properties(fields).len() > hidden.len() {
                 changed |= forms::step_without(ui, cx, fields, body, &body_path, &hidden);
+            }
+            if let Some(boost) = cx.boosts.take().filter(|_| changed.is_some()) {
+                boost.settle(cx, body);
             }
             let absent: Vec<&(String, bool)> = lists
                 .iter()

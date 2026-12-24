@@ -41,7 +41,7 @@ use engine::systems::way::WayDef;
 use ui::words;
 
 pub(crate) use self::adds::{AppearsAdd, AppearsChange, Holding, write_move, write_recipe};
-pub(crate) use self::worn::worn_by;
+pub(crate) use self::worn::{boosted_on, worn_by};
 use crate::does::quest_talk::QuestTalk;
 use crate::does::row;
 use crate::does::status_step::StatusStep;

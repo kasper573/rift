@@ -61,12 +61,7 @@ pub(super) fn read_cell(
         .map(Some),
         CellHolds::Formula => match &column.source {
             ColumnSource::Amount(counted) => counted
-                .read(
-                    project,
-                    (root, &column.schema),
-                    column.get(row).as_deref(),
-                    text,
-                )
+                .read(project, (root, &column.schema), &row.value, text)
                 .map(Some),
             _ => Ok(None),
         },

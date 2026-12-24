@@ -519,7 +519,7 @@ pub(super) fn number(
         None => typed,
     };
     if cx.several.is_some() && is_relative(&typed) {
-        let worked = cx.work_on_each(path, &typed, (&schema::Bounds::of(schema), whole));
+        let worked = cx.work_on_each(path, &typed, None, (&schema::Bounds::of(schema), whole));
         return match worked {
             Ok(()) => {
                 cx.state.accept(path);

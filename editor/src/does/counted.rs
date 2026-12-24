@@ -10,16 +10,16 @@ use engine::systems::area::OBJECT_RUNNER;
 use engine::systems::area::prop::PropDef;
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::resource::RESOURCE_RUNNER;
-use engine::systems::status::steps::BoostedStat;
-use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::boost::AmountUnit;
 use super::row::{self, COUNTED, Counted, Known, Said};
 use super::{
-    BodyDef, ContentFile, Held, Owner, Rows, held, keyed, lists_of, menu, rows_of, shape_of,
+    BodyDef, Borne, ContentFile, Held, ItemDef, Owner, Rows, held, keyed, lists_of, menu, rows_of,
+    shape_of,
 };
 use crate::project::Project;
-use crate::relative::{is_relative, number_typed, tidy};
+use crate::relative::{is_relative, number_typed};
 use crate::rules;
 use crate::schema::{self, SchemaKind};
 
@@ -36,6 +36,8 @@ pub struct CountedRow {
     nth: usize,
     /// How a row a thing hasn't yet begins.
     fresh: Map<String, Value>,
+    /// The shape of what it counts.
+    holds: Value,
     /// What its page calls it, and what it heads the list it stands in by.
     name: String,
     heading: String,
@@ -49,9 +51,8 @@ struct UnderHeading {
     steps: String,
 }
 
-/// What a boost is counted in: how its cell is written, and what that is called.
-pub(crate) const UNITS: [(&str, &str); 2] = [("points", "points"), ("per_cent", "per cent")];
-static UNIT_VALUES: LazyLock<[Value; 2]> = LazyLock::new(|| UNITS.map(|(word, _)| word.into()));
+static UNIT_VALUES: LazyLock<[Value; 2]> =
+    LazyLock::new(|| AmountUnit::ALL.map(|unit| unit.word().into()));
 
 /// What lasts, or happens under a heading, in the field at `path` of a thing of `table`, as its
 /// page heads it: none for a field that holds something else.
@@ -150,12 +151,18 @@ impl CountedRow {
         &self.list
     }
 
+    /// What it is counted in, where that is said.
+    pub(crate) fn counted_in(&self) -> Option<AmountUnit> {
+        self.unit_of(&Value::Object(self.fresh.clone()))
+    }
+
     /// Whether what it counts can be points or a share.
     pub fn has_unit(&self) -> bool {
-        let of_a_share = |held: &Value| {
-            BoostedStat::deserialize(held).is_ok_and(|stat: BoostedStat| stat.is_always_a_share())
-        };
-        self.counted.share.is_some() && !self.told.values().any(of_a_share)
+        self.counted_in() == Some(AmountUnit::Points)
+    }
+
+    fn unit_of(&self, body: &Value) -> Option<AmountUnit> {
+        AmountUnit::of_field((self.counted.word, self.counted.amount), &self.holds, body)
     }
 
     /// The shape of what it counts.
@@ -218,26 +225,23 @@ impl CountedRow {
         thing.pointer(&self.place(thing)?)
     }
 
-    fn is_share(&self, body: &Value) -> bool {
-        let share = self.counted.share.and_then(|share| body.get(share));
-        share.and_then(Value::as_bool) == Some(true)
-    }
-
-    /// What `thing` states there: a share by its hundredths, as its unit says it, and a formula as
-    /// it stands.
+    /// What `thing` states there, as its page says it.
     pub fn amount<'v>(&self, thing: &'v Value) -> Option<Cow<'v, Value>> {
         let body = self.held(thing)?;
         let stated = body.get(self.counted.amount)?;
-        Some(match stated.as_f64().filter(|_| self.is_share(body)) {
-            Some(share) => Cow::Owned(Value::from(tidy(share * 100.0))),
+        Some(match self.unit_of(body) {
+            Some(unit) => Cow::Owned(unit.said(stated)),
             None => Cow::Borrowed(stated),
         })
     }
 
-    /// What `thing` counts it in, one of [`UNITS`].
+    /// What `thing` counts it in, as a cell holds that.
     pub fn unit(&self, thing: &Value) -> Option<&'static Value> {
-        let body = self.held(thing)?;
-        Some(&UNIT_VALUES[usize::from(self.is_share(body))])
+        let unit = self.unit_of(self.held(thing)?)?;
+        let words = AmountUnit::ALL.iter().zip(UNIT_VALUES.iter());
+        words
+            .into_iter()
+            .find_map(|(one, word)| (*one == unit).then_some(word))
     }
 
     /// Has `thing` state `amount` there, given the row where it has none, or takes the row away.
@@ -245,12 +249,7 @@ impl CountedRow {
         match (self.place(thing), amount) {
             (Some(place), Some(amount)) => {
                 if let Some(body) = thing.pointer_mut(&place) {
-                    let share = self.is_share(body);
-                    let stated = match amount.as_f64().filter(|_| share) {
-                        Some(hundredths) => Value::from(tidy(hundredths / 100.0)),
-                        None => amount,
-                    };
-                    body[self.counted.amount] = stated;
+                    body[self.counted.amount] = self.stated(body, amount);
                 }
             }
             (Some(place), None) => self.take(thing, &place),
@@ -259,28 +258,29 @@ impl CountedRow {
         }
     }
 
+    /// `amount`, as a page says it, as the row `body` states it.
+    fn stated(&self, body: &Value, amount: Value) -> Value {
+        match self.unit_of(body) {
+            Some(unit) => unit.stated(&amount),
+            None => amount,
+        }
+    }
+
     /// Counts what `thing` states there in `unit`, the number itself staying as it reads.
     pub fn put_unit(&self, thing: &mut Value, unit: Option<&Value>) {
-        let (Some(share), Some(shown), Some(place)) = (
-            self.counted.share,
-            self.amount(thing).map(Cow::into_owned),
-            self.place(thing),
-        ) else {
-            return;
-        };
-        let body = thing.pointer_mut(&place).and_then(Value::as_object_mut);
-        if let Some(body) = body {
-            if unit == Some(&UNIT_VALUES[1]) {
-                body.insert(share.to_owned(), Value::Bool(true));
-            } else {
-                body.shift_remove(share);
-            }
+        let named = |one: &AmountUnit| unit.and_then(Value::as_str) == Some(one.word());
+        let unit = AmountUnit::ALL.into_iter().find(named);
+        if let Some(place) = self.place(thing)
+            && let Some(body) = thing.pointer_mut(&place)
+            && let Some(was) = self.unit_of(body)
+        {
+            unit.unwrap_or(AmountUnit::Points).count(was, body);
         }
-        self.put_amount(thing, Some(shown));
     }
 
     fn give(&self, thing: &mut Value, amount: Value) {
         let mut body = self.fresh.clone();
+        let amount = self.stated(&Value::Object(body.clone()), amount);
         body.insert(self.counted.amount.to_owned(), amount);
         let row = menu::one_key(self.counted.word, Value::Object(body));
         if let Some(list) = self.lists(thing).first()
@@ -327,21 +327,31 @@ impl CountedRow {
         row::value_said(project, root, (word, field), schema, amount)
     }
 
-    /// What `text` typed over `before` makes of the amount: a number, one worked out from the one
+    /// What `text` typed over what `thing` states makes of the amount: a number, one worked out from the one
     /// that stood there, a word that can stand there, or a formula as its page reads one.
     pub fn read(
         &self,
         project: &Project,
         (root, schema): (&Value, &Value),
-        before: Option<&Value>,
+        thing: &Value,
         text: &str,
     ) -> Result<Value, String> {
+        let before = self.amount(thing);
+        let before = before.as_deref();
+        let unit = match self.held(thing) {
+            Some(body) => self.unit_of(body),
+            None => self.counted_in(),
+        };
+        let text = unit.map_or(text, |unit| unit.without_sign_unless_relative(text));
         let stood = before.and_then(Value::as_f64);
         if let Some(number) = number_typed(text, stood, false) {
             if is_relative(text) && before.is_some() && stood.is_none() {
                 return Err("it holds no number to work on".to_owned());
             }
-            return Ok(Value::from(number));
+            return Ok(match unit {
+                Some(AmountUnit::PerCent) => super::formula::number_value(number),
+                _ => Value::from(number),
+            });
         }
         if let Held::Mixed(beside) = held(root, schema) {
             let words = beside.into_iter().flat_map(|one| {
@@ -477,6 +487,7 @@ impl Finding<'_> {
                     told,
                     nth: 0,
                     fresh,
+                    holds: row::part_of(self.root, shape, counted.amount).clone(),
                     name,
                     heading: heading.to_owned(),
                 }
@@ -549,6 +560,7 @@ impl Finding<'_> {
             told: Map::new(),
             nth: 0,
             fresh: Map::new(),
+            holds: Value::Null,
             name: String::new(),
             heading: String::new(),
         };
@@ -584,14 +596,22 @@ fn owners(table: &str, path: &[String]) -> Vec<Owner> {
     let owner = |kind| Owner {
         table: table.to_owned(),
         kind,
+        borne: borne_by_all(table),
     };
     kinds.into_iter().map(owner).collect()
+}
+
+/// How the things of `table` are had, told alike for all of them: a column is of worn and carried
+/// ones both.
+fn borne_by_all(table: &str) -> Option<Borne> {
+    (table == ItemDef::TABLE).then_some(Borne::Worn)
 }
 
 fn lasting_heading(table: &str) -> &'static str {
     let owner = Owner {
         table: table.to_owned(),
         kind: None,
+        borne: borne_by_all(table),
     };
     owner.lasting_heading()
 }

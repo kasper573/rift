@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use engine::core::content::{ContentFile, SchemaMark};
+use engine::core::content::ContentFile;
 use engine::core::script::Formula;
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
@@ -12,9 +12,10 @@ use ui::egui::text::{LayoutJob, TextFormat};
 use ui::egui::{self, Stroke, TextBuffer, TextEdit, Ui};
 use ui::{face, ink, input};
 
+use super::boost::AmountUnit;
 use super::formula::{self, Names, Offer, Wrong};
 use super::going_on::{self, GoingOn, Way, Ways, caret_in};
-use super::{Held, held, inputs_of, names_here, outline, ranks, row};
+use super::{Held, boost, held, inputs_of, names_here, outline, ranks, row};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
@@ -73,7 +74,7 @@ pub(crate) fn any(
     path: &str,
 ) -> FormChange {
     match held(cx.root, shape) {
-        Held::Formula => line_of(ui, cx, shape, value, path),
+        Held::Formula => counted(ui, cx, shape, value, path),
         Held::Mixed(beside) if typed_here(cx.root, shape) => {
             mixed(ui, cx, (&beside, Some(shape)), value, path)
         }
@@ -193,7 +194,7 @@ fn mixed(
     } else {
         Value::Null
     };
-    let edited = line_of(ui, cx, shape, &mut formula, path);
+    let edited = counted(ui, cx, shape, &mut formula, path);
     if edited.is_some() {
         *value = formula;
         changed = edited;
@@ -210,45 +211,56 @@ fn input_read(cx: &FormCx, value: &Value) -> Option<String> {
 
 /// The line the formula `value` is typed on.
 pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
-    line_of(ui, cx, &Value::Null, value, path)
+    line_in(ui, cx, None, value, path)
 }
 
-/// The line the formula `value`, of the shape `shape`, is typed on: a share of a whole is typed
-/// and told in per cent.
-fn line_of(
+/// The formula `value`, of the shape `shape`, on its line, with what it is counted in beside it
+/// where that is said.
+fn counted(
     ui: &mut Ui,
     cx: &mut FormCx,
     shape: &Value,
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let share = SchemaMark::Share.is_on(shape);
+    match boost::unit_at(cx, shape, path) {
+        Some(unit) => boost::amount(ui, cx, unit, value, path),
+        None => line(ui, cx, value, path),
+    }
+}
+
+/// The line the formula `value`, counted in `unit`, is typed on, which takes a per cent sign after
+/// what is counted in per cent.
+pub(super) fn line_in(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    unit: Option<AmountUnit>,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
     let here = names_here(cx, true);
     let names = here.as_names();
     let held = match &*value {
         Value::Null => String::new(),
-        Value::Number(number) if share => schema::share_said(number.as_f64().unwrap_or_default()),
         tree => formula::typed(tree, &names).unwrap_or_default(),
     };
-    let read = |typed: &str| match schema::share_typed(typed).filter(|_| share) {
-        Some(share) => Ok(formula::number_value(share)),
-        None => formula::read(typed, &names),
-    };
+    let read =
+        |typed: &str| formula::read(unit.map_or(typed, |unit| unit.without_sign(typed)), &names);
     let id = ui.id().with(path).with("formula");
     let asked = cx
         .row_key
         .as_deref()
         .is_some_and(|key| outline::asked_for(ui, key, path));
-    let hint = cx.said_while_empty().unwrap_or_else(|| {
-        let number = if share { "A share, as 50%" } else { "A number" };
-        format!("{number}, or a formula")
-    });
+    let hint = cx
+        .said_while_empty()
+        .unwrap_or_else(|| "A number, or a formula".to_owned());
     let box_id = id.with("box");
     let now = worked_out_now(cx, path, &names, going_on::offered(ui, box_id));
     let of_several = cx.several.is_some();
     // Typed on several things at once, a number is taken as any other field of theirs takes one.
     let number = |typed: &str| {
         let signed = is_relative(typed) || typed.trim().starts_with('=');
+        let typed = unit.map_or(typed, |unit| unit.without_sign_unless_relative(typed));
         number_typed(typed, Some(1.0), false).filter(|_| of_several && signed)
     };
     let mut told = None;
@@ -356,7 +368,7 @@ fn line_of(
             *value = Value::from(number);
             return FormChange::at(path);
         }
-        return match cx.work_on_each(path, &typed, (&schema::Bounds::default(), false)) {
+        return match cx.work_on_each(path, &typed, unit, (&schema::Bounds::default(), false)) {
             Ok(()) => {
                 cx.state.accept(path);
                 FormChange::at(path)
@@ -367,11 +379,8 @@ fn line_of(
             }
         };
     }
-    let read = match schema::share_typed(&typed).filter(|_| share) {
-        Some(share) => Ok(formula::number_value(share)),
-        None => read_line(cx.project, &typed, &names),
-    };
-    match read {
+    let bare = unit.map_or(typed.as_str(), |unit| unit.without_sign(&typed));
+    match read_line(cx.project, bare, &names) {
         Ok(tree) => {
             cx.state.accept(path);
             *value = tree;

@@ -283,7 +283,8 @@ impl BoostedStat {
         self.kind().is_none()
     }
 
-    fn kind(self) -> Option<StatKind> {
+    /// The stat of a character it is, which the share of every shield is not.
+    pub fn kind(self) -> Option<StatKind> {
         Some(match self {
             BoostedStat::MaxHealth => StatKind::MaxHealth,
             BoostedStat::MaxMana => StatKind::MaxMana,
