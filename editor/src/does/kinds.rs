@@ -75,17 +75,21 @@ pub(super) fn typed_as(ui: &mut Ui, cx: &FormCx) {
     let Some(key) = cx.row_key.as_deref() else {
         return;
     };
-    let Ok(command) = cx.project.read::<TerminalCommandDef>(key) else {
-        return;
-    };
-    let inputs: Vec<String> = command
-        .inputs
-        .iter()
+    // Read input by input: the line stands while a step of the command lacks a value.
+    let laid = cx.project.laid_json(key);
+    let inputs = laid.as_deref().and_then(|laid| {
+        let inputs = laid.get(field_name!(TerminalCommandDef, inputs))?;
+        inputs.as_array()
+    });
+    let inputs: Vec<String> = (inputs.into_iter().flatten())
         .map(|input| {
-            if input.optional {
-                format!("[{}]", input.name)
+            let name = input.get(field_name!(CommandInputDef, name));
+            let name = name.and_then(Value::as_str).unwrap_or("…");
+            let optional = input.get(field_name!(CommandInputDef, optional));
+            if optional.and_then(Value::as_bool) == Some(true) {
+                format!("[{name}]")
             } else {
-                format!("<{}>", input.name)
+                format!("<{name}>")
             }
         })
         .collect();

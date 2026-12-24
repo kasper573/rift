@@ -24,7 +24,8 @@ use super::files::{
     without_extension,
 };
 use super::id::{
-    ContentId, ContentScope, Leaf, LeafKind, ScopeTable, in_scope, nearest, with_content,
+    ContentId, ContentScope, Leaf, LeafKind, ScopeTable, enter_content, in_scope, nearest,
+    with_content,
 };
 use super::identity::{BASED_ON, FileNames, Filed, Header, Heads, ID, apart, read_header};
 use super::layers::{LayerFile, Layers, Placed, Under};
@@ -3763,6 +3764,8 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
     }
 
     fn check_rows(&self, content: &Content, errors: &mut Vec<RowErrors>) {
+        // A rule tells of the things a row names as its file writes them.
+        let _scope = enter_content(ContentScope::of(content));
         for (id, row) in content.table::<Row>().iter() {
             let mut check = RowCheck::default();
             row.check(&mut check);

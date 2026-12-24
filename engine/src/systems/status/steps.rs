@@ -256,7 +256,7 @@ asking_words! {
     });
 }
 
-/// The stats a row raises, `shields_gained` being the share of every shield put on its bearer.
+/// Which number of whoever has it goes up, or down where the amount is below zero.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BoostedStat {

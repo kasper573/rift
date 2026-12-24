@@ -31,7 +31,7 @@ pub(super) fn colour(
     ui.horizontal(|ui| {
         match held.color.clone() {
             ColorFill::Value(mut rgb) => {
-                if colour::solid(ui, &mut rgb.0) {
+                if colour::solid(ui, path, &mut rgb.0) {
                     held.color = ColorFill::Value(rgb);
                     changed = true;
                 }

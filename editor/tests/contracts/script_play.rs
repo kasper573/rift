@@ -9,13 +9,14 @@ use serde_json::json;
 use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
 
-use crate::support::{self, Frames};
+use crate::support::{self, Drawn, Frames};
 
 /// A creature's page with the play of what it does, drawn frame after frame.
 struct Played {
     frames: Frames,
     key: String,
     player: ShownPlayer,
+    drawn: Drawn,
 }
 
 impl Played {
@@ -24,6 +25,7 @@ impl Played {
             frames: Frames::new(egui::vec2(1600.0, 1000.0)),
             key,
             player: ShownPlayer::default(),
+            drawn: Drawn::default(),
         };
         played.after(editor, Vec::new());
         played
@@ -31,7 +33,7 @@ impl Played {
 
     fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
         let mut pass = shown::ShownPass::default();
-        self.frames.run(events, |ui| {
+        self.drawn = self.frames.run(events, |ui| {
             shown::begin(ui.ctx(), true, Vec::new());
             npc::show(editor, ui, &self.key);
             pass = shown::pass(ui.ctx());
@@ -188,4 +190,26 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
         support::bytes_under(&folder) == before,
         "a play writes nothing"
     );
+}
+
+/// Nobody can talk with someone hostile in the game, so the play of such a talk says that rather
+/// than anything of it.
+#[test]
+fn a_talk_with_someone_hostile_is_told_to_be_one_nobody_has() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let talks = json!({ "does": [
+        { "when_started": { "do": [
+            { "set_attitude": { "attitude": "hostile" } },
+            { "wait": { "seconds": 600.0 } },
+        ] } },
+        { "when_talked_to": { "do": [{ "say": { "text": "One." } }] } },
+    ] });
+    let game = support::game_from(Game::new()).npc("bram", 8.0, talks);
+    let mut editor = support::open(game, &scratch);
+    let mut played = Played::of(&mut editor, path("npc", "bram"));
+    played.press(&mut editor, Key::F8, Modifiers::NONE);
+    let why = "None of this is said: nobody can talk with someone hostile";
+    assert!(played.drawn.rect(why).is_some(), "{:?}", played.drawn);
+    assert_eq!(played.said(), None);
+    assert_eq!(played.buttons()[0], "Play", "nothing of it is on");
 }

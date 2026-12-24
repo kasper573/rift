@@ -1,4 +1,5 @@
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+use ui::colour;
 use ui::input::{NumberField, OptionalNumberField, SliderField};
 
 struct Typing {
@@ -444,4 +445,59 @@ fn a_search_keeps_the_keyboard_while_a_word_is_typed_into_it_letter_by_letter() 
         frame(vec![Event::Text(letter.to_string())], &mut words);
     }
     assert_eq!(words, "sword");
+}
+
+#[test]
+fn a_colour_typed_on_its_plate_is_taken_whatever_comes_above_its_patch_meanwhile() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let mut rgb = [204, 16, 72];
+    let mut frame = |line_above: bool, events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+            events,
+            ..RawInput::default()
+        };
+        let mut patch = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            if line_above {
+                ui.label("A line");
+            }
+            let top = ui.cursor().min;
+            colour::solid(ui, "colour", &mut rgb);
+            patch = Rect::from_min_max(top, ui.min_rect().max);
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            texts_of(&clipped.shape, &mut texts);
+        }
+        (patch, texts, rgb)
+    };
+    let click = |at: Pos2| {
+        [true, false].map(|pressed| {
+            let button = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            vec![Event::PointerMoved(at), button]
+        })
+    };
+    let (patch, ..) = frame(false, Vec::new());
+    for events in click(patch.left_center() + Vec2::new(8.0, 0.0)) {
+        frame(false, events);
+    }
+    let (_, texts, _) = frame(false, Vec::new());
+    let held = texts.iter().find(|(text, _)| text == "#cc1048");
+    let held = held.expect("the plate shows the colour as it is typed").1;
+    for events in click(held.center()) {
+        frame(false, events);
+    }
+    frame(false, vec![key(Key::A, Modifiers::COMMAND)]);
+    frame(false, vec![Event::Text("#102030".to_owned())]);
+    frame(true, Vec::new());
+    let (.., taken) = frame(true, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(taken, [0x10, 0x20, 0x30]);
 }

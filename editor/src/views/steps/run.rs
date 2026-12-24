@@ -19,6 +19,7 @@ use engine::systems::area::{
     self, AREA_RUNNER, AreaDef, AreaId, AreaObject, LaidModule, OBJECT_RUNNER, Place, Started,
     spawned,
 };
+use engine::systems::combat::Attitude;
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::input::map::{InputAction, InputMap};
 use engine::systems::interact::Interacted;
@@ -97,9 +98,15 @@ impl Default for RunSetup {
 pub enum StepsRunState {
     Running,
     Dialogue,
-    Waiting { left: Duration },
-    Paused { what: String },
+    Waiting {
+        left: Duration,
+    },
+    Paused {
+        what: String,
+    },
     Stepping,
+    /// Never begun: it is a talk with someone hostile, whom the game has nobody talk with.
+    Unspoken,
     Ended,
 }
 
@@ -851,7 +858,9 @@ fn start(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup, stepped: bool)
         Ok(mut run) => {
             run.apply_steering(setup);
             run.set_step(stepped);
-            run.resume();
+            if run.state != StepsRunState::Unspoken {
+                run.resume();
+            }
             editor.views.steps.run = Some(run);
         }
         Err(error) => editor.warn(error),
@@ -954,6 +963,14 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     systems::from_client(&mut world, conn, AreaDrawn);
     live::tick(&mut world);
     let world_owner = locate_owner(&mut world, owner, area_id, at)?;
+    let talk = EventKind::of::<Interacted>().name();
+    let talked_to = world_owner.entity().filter(|_| setup.event == talk);
+    if talked_to.is_some() {
+        // Whoever is talked to in the game has long done what it does as it appears.
+        live::tick(&mut world);
+    }
+    let hostile =
+        talked_to.is_some_and(|who| world.get::<Attitude>(who) == Some(&Attitude::Hostile));
     let mut run = StepsRun {
         of: owner.clone(),
         generation,
@@ -985,6 +1002,10 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         let caster = run.subject;
         casting::cast(run.world_mut(), caster, owner.row.id(), aim, CastWay::Once)
             .map_err(|refused| refused.plain_words(&content))?;
+        return Ok(run);
+    }
+    if hostile {
+        run.state = StepsRunState::Unspoken;
         return Ok(run);
     }
     let event =
@@ -1166,7 +1187,7 @@ impl StepsRun {
 
     /// Whether it has yet to come to its end.
     pub(crate) fn plays(&self) -> bool {
-        self.state != StepsRunState::Ended
+        !matches!(self.state, StepsRunState::Ended | StepsRunState::Unspoken)
     }
 
     /// Whether the conversation it is in shows its answers: its last line is on show.
@@ -1189,6 +1210,9 @@ impl StepsRun {
     fn said(&self) -> String {
         match &self.state {
             StepsRunState::Ended => "Played to its end".to_owned(),
+            StepsRunState::Unspoken => {
+                "None of this is said: nobody can talk with someone hostile".to_owned()
+            }
             StepsRunState::Dialogue => String::new(),
             _ if self.stepped => "Waits for the next Step".to_owned(),
             StepsRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),

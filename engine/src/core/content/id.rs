@@ -714,6 +714,18 @@ thread_local! {
     static SCOPE: RefCell<Option<ContentScope>> = const { RefCell::new(None) };
 }
 
+/// What `id` is written as in the scope being read or written in, for a rule that tells of a thing
+/// by its id alone: the id itself outside of one.
+pub fn written_id<Row: ContentFile>(id: ContentId<Row>) -> String {
+    SCOPE.with(|scope| {
+        let named = scope
+            .borrow()
+            .as_ref()
+            .and_then(|scope| scope.name::<Row>(id.0));
+        named.unwrap_or_else(|| id.0.to_string())
+    })
+}
+
 /// `path` as the scope being written in names it: where it goes when the scope renames it.
 pub fn written_path(path: &str) -> String {
     SCOPE.with(|scope| {

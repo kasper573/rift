@@ -40,6 +40,7 @@ pub use files::{
 };
 pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
+    written_id,
 };
 pub use identity::{BASED_ON, FileNames, Filed, Header, identified};
 pub use load::{

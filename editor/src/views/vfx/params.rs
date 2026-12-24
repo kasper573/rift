@@ -367,7 +367,7 @@ pub(crate) fn param_control(
                 _ => Rgba::WHITE,
             };
             let mut channels = <[u8; 4]>::from(held);
-            if ui::colour::clear(ui, &mut channels) {
+            if ui::colour::clear(ui, name, &mut channels) {
                 *value = ParamValue::Color(Rgba::from(channels));
                 return true;
             }
@@ -590,7 +590,7 @@ fn params(
                 match &mut param.default {
                     ParamValue::Color(color) => {
                         let mut channels = <[u8; 4]>::from(*color);
-                        if ui::colour::clear(ui, &mut channels) {
+                        if ui::colour::clear(ui, default_path.as_str(), &mut channels) {
                             *color = Rgba::from(channels);
                             changed |= FormChange::at(&default_path);
                         }

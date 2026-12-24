@@ -748,8 +748,8 @@ fn times(times: f32) -> String {
 fn behind_a_picture(ui: &mut Ui, colours: &mut ColorGradient, at: &str) -> FormChange {
     let mut changed = FormChange::default();
     ui.horizontal(|ui| {
-        for colour in [&mut colours.from, &mut colours.to] {
-            if ui::colour::solid(ui, &mut colour.0) {
+        for (end, colour) in [("from", &mut colours.from), ("to", &mut colours.to)] {
+            if ui::colour::solid(ui, (at, end), &mut colour.0) {
                 changed = FormChange::at(at);
             }
         }

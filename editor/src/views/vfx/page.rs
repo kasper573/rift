@@ -232,7 +232,7 @@ fn colours(ui: &mut Ui, cx: &mut FormCx, def: &VfxDef, value: &mut Value) -> For
             ui.push_id(("swatch", index), |ui| {
                 chip::holding(ui, theme::RAISED, theme::BORDER, |ui| {
                     let mut channels = rgb.0;
-                    if ui::colour::solid(ui, &mut channels) {
+                    if ui::colour::solid(ui, "colour", &mut channels) {
                         painted = Some((*rgb, Rgb(channels)));
                     }
                     let layers = match layers.len() {

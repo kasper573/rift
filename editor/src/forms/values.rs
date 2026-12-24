@@ -790,10 +790,10 @@ fn coloured(
     let mut changed = FormChange::default();
     ui.horizontal(|ui| {
         let moved = if clear {
-            colour::clear(ui, rgba)
+            colour::clear(ui, path, rgba)
         } else {
             let mut rgb = [rgba[0], rgba[1], rgba[2]];
-            let moved = colour::solid(ui, &mut rgb);
+            let moved = colour::solid(ui, path, &mut rgb);
             rgba[..3].copy_from_slice(&rgb);
             moved
         };

@@ -958,7 +958,7 @@ fn a_share_is_told_and_typed_in_per_cent() {
 
 /// Whatever kind of thing an input names, a step that takes one of the kind lists the input before
 /// the game's own and takes its name typed, though the step lacks the thing until then; and the row
-/// beside it reads as its own file has it all the while.
+/// beside it reads as its own file has it all the while, as does how a command is typed.
 #[test]
 fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
     let shows = json!({ "show_item": { "item": { "type": "input", "input": "shown" } } });
@@ -1012,6 +1012,10 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
             let now = said_in(page, "/do");
             assert_eq!(now[1..], said[1..], "{takes}: whatever its neighbour lacks");
             assert!(now[1..].iter().all(|row| row == "show me shown"), "{now:?}");
+            if table == "command" {
+                let typed = page.drawn.rect("/asks <shown>, <what>");
+                assert!(typed.is_some(), "how it is typed: {:?}", page.drawn);
+            }
         };
         reads_as_told(&page);
 

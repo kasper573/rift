@@ -171,7 +171,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
     page.click(&mut editor, adder(&page));
     answer(&mut page, &mut editor, "Bite");
     assert_eq!(skills(&page, &mut editor), both, "a skill is listed once");
-    let why = "each skill listed once";
+    let why = "Bite, where there must be each skill listed once";
     assert!(
         page.drawn.0.iter().any(|(text, _)| text.contains(why)),
         "what can't be added says why beside its adder: {:?}",

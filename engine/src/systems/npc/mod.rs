@@ -33,7 +33,7 @@ use ui::words;
 use crate::core::babble::Voice;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
-    serial,
+    serial, written_id,
 };
 use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
@@ -394,7 +394,7 @@ impl ContentFile for NpcDef {
                 check.error(
                     format!("/skills/{index}/skill"),
                     "skill twice",
-                    known.skill.raw(),
+                    written_id(known.skill),
                     "each skill listed once, at one rank",
                 );
             }

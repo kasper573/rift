@@ -2,7 +2,7 @@
 
 use egui::ecolor::Hsva;
 use egui::{
-    Color32, Id, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    AsId, Color32, Id, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo, WidgetType,
 };
 
@@ -11,19 +11,20 @@ use crate::draft::drafted;
 use crate::input::{InputField, NumberField};
 use crate::{face, ink, theme};
 
-/// A patch of `rgb`, picked anew on the plate it opens. Says whether it changed.
-pub fn solid(ui: &mut Ui, rgb: &mut [u8; 3]) -> bool {
+/// A patch of `rgb`, picked anew on the plate it opens. Says whether it changed. Its name tells it
+/// from every other patch of the page: its plate stays open as widgets come and go before it.
+pub fn solid(ui: &mut Ui, name: impl AsId, rgb: &mut [u8; 3]) -> bool {
     let [r, g, b] = *rgb;
     let mut whole = [r, g, b, u8::MAX];
-    let changed = patch(ui, &mut whole, false);
+    let changed = patch(ui, name, &mut whole, false);
     rgb.copy_from_slice(&whole[..3]);
     changed
 }
 
 /// A patch of `rgba`, how clear it is among it, picked anew on the plate it opens. Says whether it
-/// changed.
-pub fn clear(ui: &mut Ui, rgba: &mut [u8; 4]) -> bool {
-    patch(ui, rgba, true)
+/// changed. It is named as a [`solid`] one is.
+pub fn clear(ui: &mut Ui, name: impl AsId, rgba: &mut [u8; 4]) -> bool {
+    patch(ui, name, rgba, true)
 }
 
 /// `rgba` as it is typed, with how clear it is where it isn't solid.
@@ -49,8 +50,10 @@ pub fn from_hex(typed: &str) -> Option<[u8; 4]> {
     }
 }
 
-fn patch(ui: &mut Ui, rgba: &mut [u8; 4], clears: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(PATCH, Sense::click());
+fn patch(ui: &mut Ui, name: impl AsId, rgba: &mut [u8; 4], clears: bool) -> bool {
+    let id = ui.id().with(name);
+    let (rect, _) = ui.allocate_exact_size(PATCH, Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
     let shown = hex(*rgba);
     response.widget_info(|| {
         let said = format!("Colour {shown}");
@@ -69,7 +72,7 @@ fn patch(ui: &mut Ui, rgba: &mut [u8; 4], clears: bool) -> bool {
     let before = *rgba;
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| plate(ui, response.id.with("plate"), rgba, clears));
+        .show(|ui| plate(ui, id.with("plate"), rgba, clears));
     *rgba != before
 }
 
