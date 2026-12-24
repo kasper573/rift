@@ -15,6 +15,7 @@ pub(crate) mod run;
 pub(crate) mod status_step;
 mod strength;
 pub mod talk;
+mod told;
 
 use std::collections::BTreeMap;
 
@@ -40,12 +41,13 @@ use ui::egui::{self, Id, Ui};
 use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
-pub(crate) use self::kinds::{can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
+pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, ListLook, Outline};
 pub(crate) use self::ranks::RankCasters;
 pub(crate) use self::strength::StatusGivers;
+pub(crate) use self::told::rows_told;
 use crate::forms::{self, AddedKind, FormChange, FormCx, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -378,19 +380,8 @@ impl Owner {
         }
     }
 
-    /// The heading written with `word` as this owner's page says it, where that is not how every
-    /// page says it.
     fn heading_reads(&self, word: &str) -> Option<&'static str> {
-        const READS: &[(&str, &str, &str)] = &[
-            (SkillDef::TABLE, "when_used", "When cast"),
-            (NpcDef::TABLE, "when_started", "When it appears"),
-            (ItemDef::TABLE, "when_started", "When put on"),
-            (ItemDef::TABLE, "when_ended", "When taken off"),
-        ];
-        READS
-            .iter()
-            .find(|(table, heading, _)| *table == self.table && *heading == word)
-            .map(|(_, _, reads)| *reads)
+        heading_reads(&self.table, word)
     }
 
     /// What the rows that last are headed by.
@@ -457,11 +448,11 @@ impl Owner {
 
     /// Whether a heading written as `heading` is one of this owner's, and whether it is about
     /// someone: none where the heading can't be read to tell.
-    fn answers(&self, cx: &FormCx, heading: &Value) -> Option<(bool, bool)> {
+    fn answers(&self, project: &Project, heading: &Value) -> Option<(bool, bool)> {
         let Some(kind) = self.kind else {
             return Some((true, true));
         };
-        let read: Trigger = cx.project.reader().from_json(heading).ok()?;
+        let read: Trigger = project.reader().from_json(heading).ok()?;
         let facts = Facts::default();
         let here = !matches!(
             read.event(&Heading {
@@ -472,6 +463,21 @@ impl Owner {
         );
         Some((here, !matches!(read.them(kind), Them::Nobody)))
     }
+}
+
+/// The heading written with `word` as the page of a thing of `table` says it, where that is not
+/// how every page says it.
+fn heading_reads(table: &str, word: &str) -> Option<&'static str> {
+    const READS: &[(&str, &str, &str)] = &[
+        (SkillDef::TABLE, "when_used", "When cast"),
+        (NpcDef::TABLE, "when_started", "When it appears"),
+        (ItemDef::TABLE, "when_started", "When put on"),
+        (ItemDef::TABLE, "when_ended", "When taken off"),
+    ];
+    READS
+        .iter()
+        .find(|(of, heading, _)| *of == table && *heading == word)
+        .map(|(_, _, reads)| *reads)
 }
 
 /// What a formula on the page is typed among, the things of a kind named by `Things`.
@@ -893,7 +899,8 @@ fn headings(
         if holds_step(&heading.row)
             && let Some(row) = heading.send(written)
         {
-            outline.acts.push(Act::Insert {
+            outline.follow(&row_at, &format!("{list_at}/{written}"));
+            outline.acts.push(Act::Land {
                 list: list_at.clone(),
                 at: written,
                 row,
@@ -1005,7 +1012,7 @@ fn heading_shown(
         return shown;
     };
     let them = owner
-        .answers(cx, heading)
+        .answers(cx.project, heading)
         .is_none_or(|(_, about_someone)| about_someone);
     shown.needs = owner.needs(cx, heading);
     let at = format!("{list_at}/{index}/{}", locate::escape(&word));

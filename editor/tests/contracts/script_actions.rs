@@ -104,6 +104,11 @@ fn a_step_is_added_set_in_carried_copied_and_taken_away_on_the_outline() {
 
     add_step(&mut page, &mut editor, "/when_used/do", "wait");
     assert_eq!(steps(&page, &mut editor), json!([wait]), "the first step");
+    let at_hand = page
+        .formulas
+        .iter()
+        .any(|line| line.pointer.ends_with("/wait/seconds"));
+    assert!(at_hand, "its card opens as any later step's does");
 
     add_step(&mut page, &mut editor, "/when_used/do", "repeat");
     assert_eq!(
@@ -439,6 +444,24 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
         "the key that cancels leaves what was written: {kept}"
     );
 
+    type_over(&mut page, &mut editor, "them");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    page.settle(&mut editor);
+    editor.project.as_mut().expect("a game").settle();
+    editor.tell_of_load();
+    page.settle(&mut editor);
+    let shown = line(&page);
+    assert_eq!(shown.text, "them", "what the game refuses stays");
+    let kept = seconds(&page, &mut editor);
+    assert!(alike(&kept, &tree("1 + level(them)")), "the file: {kept}");
+    let why = |text: &str| text.starts_with("wrong type");
+    assert!(page.drawn.any(why), "with why: {:?}", page.drawn);
+    if !shown.typing {
+        page.click(&mut editor, shown.rect.center());
+    }
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    assert_eq!(line(&page).text, "1 + level(them)", "until it is left");
+
     type_over(&mut page, &mut editor, "level(");
     assert_eq!(line(&page).offers, ["me", "them"], "who it can ask of");
     let them = page.drawn.at("them");
@@ -590,6 +613,7 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
         .row("status_types", "fire", kind)
         .row("status_effect", "burning", burning)
         .vfx("burning_trail")
+        .resource("boots", 1)
         .row("status_effect", "drizzle", soaked.clone())
         .row("status_effect", "flood", soaked);
     let mut editor = support::open(game, &scratch);
@@ -621,6 +645,12 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
 
     let add = shown_list(&page, list).add.expect("what adds a step");
     page.click(&mut editor, add.center());
+    page.type_text(&mut editor, "boots");
+    for title in ["Put boots on", "Take boots off"] {
+        let is = |text: &str| text.lines().next() == Some(title);
+        assert!(page.drawn.any(is), "{title}: {:?}", page.drawn);
+    }
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
     page.type_text(&mut editor, "soak");
     for file in ["drizzle", "flood"] {
         let file = path("status_effect", file);

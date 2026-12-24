@@ -99,7 +99,7 @@ impl SayStep {
             },
         };
         if self.gesture.is_some() && !matches!(by, Speaker::Npc(_)) {
-            cx.fault("wrong type", "only a creature makes a gesture with a line");
+            cx.fault("a gesture nobody makes", "a creature that says the line");
         }
         if self.text.is_blank() {
             cx.lacks("the words of the line");

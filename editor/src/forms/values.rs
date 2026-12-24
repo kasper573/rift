@@ -456,6 +456,7 @@ pub(crate) fn boxed(
         Typed::Committed(text) => {
             let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
             cx.state.confirmed = confirmed.then(|| path.to_owned());
+            cx.state.committed = Some((path.to_owned(), text.clone()));
             Some(text)
         }
         Typed::Pending => None,

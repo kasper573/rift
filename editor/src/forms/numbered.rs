@@ -226,7 +226,7 @@ impl NumberedTable<'_> {
                 }
             }
         }
-        for row in rows.iter() {
+        for row in rows.iter().filter(|row| !row.worked_out) {
             error_line(ui, cx, &row.at);
             for step in 0..self.steps {
                 error_line(ui, cx, &format!("{}/{step}", row.at));
@@ -403,7 +403,9 @@ impl NumberedTable<'_> {
             (CELL + BETWEEN) * self.steps as f32 - BETWEEN,
             controls::CONTROL_HEIGHT,
         );
-        cx.drawn(ui, &row.at, Rect::from_min_size(top, boxes));
+        if !row.worked_out {
+            cx.drawn(ui, &row.at, Rect::from_min_size(top, boxes));
+        }
         typed
     }
 }

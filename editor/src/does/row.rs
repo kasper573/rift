@@ -9,6 +9,7 @@ use ui::glyph::phosphor;
 
 use super::{Held, formula, held};
 use crate::forms::{self, FormCx};
+use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 
 /// What steps do, by which the menu that adds one groups them.
@@ -54,6 +55,7 @@ impl Group {
 }
 
 /// How a kind of row reads: a step, a heading or a row that lasts.
+#[derive(Clone, Copy)]
 pub struct Said {
     /// The word files write it with.
     pub word: &'static str,
@@ -1156,6 +1158,17 @@ const NEEDED_BOX: &str = "[   ]";
 /// Lays the row `body` of the kind `said` out as its sentence, `shape` being what its type says
 /// it holds and `them` whether the heading it stands under is about someone.
 pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, them: bool) -> Laid {
+    lay_in(cx.project, cx.root, said, (shape, body), them)
+}
+
+/// The row `body` laid out as [`lay`] does, `root` being what holds the shapes it is made of.
+pub(crate) fn lay_in(
+    project: &Project,
+    root: &Value,
+    said: &Said,
+    (shape, body): (&Value, &Value),
+    them: bool,
+) -> Laid {
     let known = Vocabulary::get();
     let is_step = known.step_names().any(|step| step == said.word);
     let falls_on = match is_step.then(|| known.falls_on(said.word)).flatten() {
@@ -1163,7 +1176,8 @@ pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, them: bool) ->
         _ => "me",
     };
     let mut laying = Laying {
-        cx,
+        project,
+        root,
         word: said.word,
         falls_on,
         named: Vec::new(),
@@ -1173,7 +1187,7 @@ pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, them: bool) ->
     let mut laid = Laid::default();
     laying.lay(reads, shape, body, "", &mut laid.pieces);
     laying.lay(beside, shape, body, "", &mut laid.beside);
-    laid.needs = laying.needs.or_else(|| lacked(cx.root, shape, body));
+    laid.needs = laying.needs.or_else(|| lacked(root, shape, body));
     laid.named = laying.named;
     laid
 }
@@ -1211,15 +1225,16 @@ fn needed_words(field: &str, shape: &Value) -> String {
     )
 }
 
-struct Laying<'a, 'c> {
-    cx: &'a FormCx<'c>,
+struct Laying<'a> {
+    project: &'a Project,
+    root: &'a Value,
     word: &'a str,
     falls_on: &'a str,
     named: Vec<String>,
     needs: Option<String>,
 }
 
-impl<'c> Laying<'_, 'c> {
+impl<'a> Laying<'a> {
     /// Lays `reads` out over `body`, which stands at `under` within the row.
     fn lay(
         &mut self,
@@ -1301,9 +1316,9 @@ impl<'c> Laying<'_, 'c> {
         field: &str,
     ) -> (&'v Value, Option<&'v Value>)
     where
-        'c: 'v,
+        'a: 'v,
     {
-        let root = self.cx.root;
+        let root = self.root;
         let mut shape = shape;
         let mut held = Some(body);
         for name in field.split('.') {
@@ -1353,7 +1368,7 @@ impl<'c> Laying<'_, 'c> {
             });
             return;
         };
-        let root = self.cx.root;
+        let root = self.root;
         let held_shape = schema::non_null(root, held_shape);
         match (
             HELD_AS
@@ -1424,22 +1439,21 @@ impl<'c> Laying<'_, 'c> {
 
     /// How `value`, of the shape `shape`, reads.
     fn said(&self, field: &str, shape: &Value, value: &Value) -> (String, Look) {
-        let cx = self.cx;
+        let (project, root) = (self.project, self.root);
         let formula_typed = |value: &Value| {
-            let names = super::names_here(cx, false);
-            formula::typed(value, &names.as_names()).unwrap_or_else(|| "a formula".to_owned())
+            super::typed_as(project, value).unwrap_or_else(|| "a formula".to_owned())
         };
         let thing = |text: &str| {
             let table = schema::table_of(shape).or_else(|| {
                 let named = table_of(text)?;
-                among(cx.root, shape)
+                among(root, shape)
                     .into_iter()
                     .find_map(schema::table_of)
                     .filter(|of| *of == named)
             })?;
-            Some(forms::name_in(cx.project, table, text))
+            Some(forms::name_in(project, table, text))
         };
-        match (held(cx.root, shape), value) {
+        match (held(root, shape), value) {
             (_, Value::String(text)) if schema::is_words(shape) => {
                 let words = ScriptText::try_from(text.as_str())
                     .map_or_else(|_| text.clone(), |read| read.words());
@@ -1455,7 +1469,7 @@ impl<'c> Laying<'_, 'c> {
             }
             (_, Value::String(text)) => match thing(text) {
                 Some(name) => (name, Look::Thing),
-                None if matches!(schema::kind(cx.root, shape), SchemaKind::Text) => {
+                None if matches!(schema::kind(root, shape), SchemaKind::Text) => {
                     (text.clone(), Look::Plain)
                 }
                 None => (self.worded(field, text), Look::Plain),
@@ -1463,7 +1477,7 @@ impl<'c> Laying<'_, 'c> {
             (_, Value::Object(held))
                 if !held.is_empty()
                     && held.values().all(|one| !one.is_object())
-                    && matches!(schema::kind(cx.root, shape), SchemaKind::Map(_)) =>
+                    && matches!(schema::kind(root, shape), SchemaKind::Map(_)) =>
             {
                 (
                     held.keys().cloned().collect::<Vec<_>>().join(", "),
@@ -1471,8 +1485,8 @@ impl<'c> Laying<'_, 'c> {
                 )
             }
             (_, Value::Array(each)) => {
-                let item = match schema::kind(cx.root, shape) {
-                    SchemaKind::Array(item) => schema::non_null(cx.root, item),
+                let item = match schema::kind(root, shape) {
+                    SchemaKind::Array(item) => schema::non_null(root, item),
                     _ => &Value::Null,
                 };
                 let said: Vec<String> = each
@@ -1481,7 +1495,7 @@ impl<'c> Laying<'_, 'c> {
                     .collect();
                 (said.join(", "), Look::Plain)
             }
-            (_, value) => (forms::said_of(cx, shape, value), Look::Plain),
+            (_, value) => (forms::said_in(project, root, shape, value), Look::Plain),
         }
     }
 }

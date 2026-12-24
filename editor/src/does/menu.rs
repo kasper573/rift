@@ -198,7 +198,7 @@ pub(super) fn heading_lines(
     let lines = row::HEADINGS.iter().filter_map(|said| {
         let shape = shape_of(cx.root, rows, said.word)?;
         let fresh = fresh_heading_of(cx, shape, said.word);
-        let answers = owner.answers(cx, &fresh);
+        let answers = owner.answers(cx.project, &fresh);
         if matches!(answers, Some((false, _))) {
             return None;
         }
@@ -545,22 +545,30 @@ impl ThingHeld {
         Some(fresh)
     }
 
-    /// What the row `body` of the kind `said` says up to its thing: *Give Burning*.
+    /// What the row `body` of the kind `said` says up to its thing, and the word after it where
+    /// that is one of the step's name: *Give Burning*, *Put Boots on*.
     fn said(&self, cx: &FormCx, said: &Said, shape: &Value, body: &Value) -> Option<String> {
         let under = format!("/{}", locate::escape(&self.field));
         let mut says = String::new();
-        for piece in row::lay(cx, said, shape, body, true).pieces {
-            match piece {
+        let mut pieces = row::lay(cx, said, shape, body, true).pieces.into_iter();
+        loop {
+            match pieces.next()? {
                 Piece::Words { text, .. } => says.push_str(&text),
                 Piece::Value { at, said, .. } => {
                     says.push_str(&said);
                     if at == under || at.starts_with(&format!("{under}/")) {
-                        return Some(words::capitalised(says.trim()));
+                        break;
                     }
                 }
             }
         }
-        None
+        if let Some(Piece::Words { text, .. }) = pieces.next()
+            && let Some(after) = text.split_whitespace().next()
+            && said.title.split(' ').any(|word| word == after)
+        {
+            says.push_str(&format!(" {after}"));
+        }
+        Some(words::capitalised(says.trim()))
     }
 }
 

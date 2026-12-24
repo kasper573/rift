@@ -411,6 +411,8 @@ pub struct FormState {
     typed: HashMap<String, String>,
     /// The box last confirmed, which keeps the keyboard when what it holds is refused.
     confirmed: Option<String>,
+    /// What a box was left with as the change in hand was typed, by the pointer the box is at.
+    committed: Option<(String, String)>,
     pub folded: HashSet<String>,
     pub unfolded: HashSet<String>,
     pub status: Vec<String>,
@@ -465,6 +467,8 @@ pub(crate) struct MadeLast {
     pub label: String,
     /// The pointer of what it changed.
     pub changed: String,
+    /// What was typed for it, where it was typed in a box.
+    pub typed: Option<String>,
     /// The pointer of the object or the list it added to, for one made at an adder.
     pub adder: Option<String>,
     /// The list of a default file whose reach the line told with the step.
@@ -542,6 +546,18 @@ impl FormState {
         self.adding = Some((changed.to_owned(), adder.to_owned()));
     }
 
+    /// Forgets what a box was left with in the pass before: it was of the change made then.
+    pub(crate) fn begin_pass(&mut self) {
+        self.committed = None;
+    }
+
+    /// What was typed for the change at `changed`, where it was typed in a box; no change is in
+    /// hand after.
+    pub(crate) fn take_typed(&mut self, changed: &str) -> Option<String> {
+        let (at, text) = self.committed.take()?;
+        (at == changed).then_some(text)
+    }
+
     /// The object or the list whose adder the change at `changed` was made at, where it was made
     /// at one; no change is in hand after.
     pub(crate) fn take_adder(&mut self, changed: &str) -> Option<String> {
@@ -581,6 +597,10 @@ impl FormState {
         };
         if let Some(list) = &made.reach_told {
             self.lists_told.remove(list);
+        }
+        if let Some(typed) = made.typed {
+            self.refuse(&made.changed, typed, reason.to_owned());
+            return true;
         }
         let Some(adder) = made.adder else {
             self.refuse_pick(&made.changed, reason);
@@ -887,8 +907,9 @@ pub(crate) fn step_without(
 }
 
 /// How `value`, of the shape `schema`, reads in a few words.
-pub(crate) fn said_of(cx: &FormCx, schema: &Value, value: &Value) -> String {
-    worded(cx, schema, value).unwrap_or_else(|| lists::sentence(cx, schema, value))
+pub(crate) fn said_in(project: &Project, root: &Value, schema: &Value, value: &Value) -> String {
+    worded_in(project, root, schema, value)
+        .unwrap_or_else(|| lists::sentence_in(project, root, schema, value))
 }
 
 /// A part a thing hasn't, which it could have.

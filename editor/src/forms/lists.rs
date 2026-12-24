@@ -471,11 +471,15 @@ fn listed_words(
     ui.horizontal_wrapped(|ui| {
         for (word, about) in schema::words_of(cx.root, item) {
             let on = held.iter().any(|held| held.as_str() == Some(&word));
-            let chip = chip::toggle(ui, &schema::called(cx.root, item, &word), on);
+            let barred = crate::does::barred(cx, path, &word).filter(|_| !on);
+            let called = schema::called(cx.root, item, &word);
+            let chip = ui.add_enabled_ui(barred.is_none(), |ui| chip::toggle(ui, &called, on));
+            let chip = chip.inner;
             let chip = match about {
                 Some(about) => chip.on_hover_text(about),
                 None => chip,
             };
+            let chip = chip.on_disabled_hover_text(barred.unwrap_or_default());
             if chip.clicked() {
                 if on {
                     held.retain(|held| held.as_str() != Some(&word));

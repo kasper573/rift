@@ -129,6 +129,67 @@ fn a_step_names_the_field_it_changed_as_its_page_does_and_a_list_as_one() {
     );
 }
 
+/// A step that changed what a thing does is told by the rows it changed, each as its page says it.
+#[test]
+fn a_step_of_what_a_thing_does_is_told_by_the_rows_it_changed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    support::game()
+        .npc("bram", 8.0, json!({}))
+        .write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    let say = |text: &str| json!({ "say": { "text": text } });
+    let wait = |seconds: u32| json!({ "wait": { "seconds": seconds } });
+    let twice = |steps: Value| json!({ "repeat": { "times": 2, "do": steps } });
+    let ends = |choose: Value| json!({ "choose": choose });
+    for steps in [
+        json!([say("Hello.")]),
+        json!([say("Hello."), ends(json!([{ "label": "Bye" }]))]),
+        json!([say("Hello."), ends(json!([{ "label": "So long" }]))]),
+        json!([say("Hello.")]),
+        json!([say("Hello."), wait(1)]),
+        json!([say("Hello, you."), wait(1)]),
+        json!([wait(1), say("Hello, you.")]),
+        json!([wait(3), say("Hello, you.")]),
+        json!([wait(3), say("Hello, you."), twice(json!([wait(5)]))]),
+        json!([wait(3), say("Hello, you."), twice(json!([wait(6)]))]),
+        json!([wait(3), twice(json!([wait(6), say("Hello, you.")]))]),
+        json!([twice(json!([wait(6), say("Hello, you.")]))]),
+    ] {
+        set(&mut editor, &path("npc", "bram"), |bram| {
+            bram["does"] = json!([{ "when_talked_to": { "reach": 2.0, "do": steps } }]);
+        });
+    }
+    for topics in [
+        json!({ "news": [say("None.")] }),
+        json!({ "news": [say("Some.")] }),
+        json!({ "rumours": [say("Some.")] }),
+    ] {
+        set(&mut editor, &path("npc", "bram"), |bram| {
+            bram["topics"] = topics;
+        });
+    }
+    assert_eq!(
+        words(&editor),
+        [
+            "bram · When talked to added",
+            "bram · answers added",
+            "bram · › “Bye” → › “So long”",
+            "bram · answers removed",
+            "bram · wait 1 s added",
+            "bram · “Hello.” → “Hello, you.”",
+            "bram · “Hello, you.” moved",
+            "bram · wait 1 s → wait 3 s",
+            "bram · repeat 2 times added",
+            "bram · wait 5 s → wait 6 s",
+            "bram · “Hello, you.” moved",
+            "bram · wait 3 s removed",
+            "bram · # news added",
+            "bram · “None.” → “Some.”",
+            "bram · # news renamed to # rumours",
+        ]
+    );
+}
+
 #[test]
 fn a_step_is_offered_only_while_its_files_are_as_it_left_them_and_none_before_it() {
     let scratch = tempfile::tempdir().expect("scratch");

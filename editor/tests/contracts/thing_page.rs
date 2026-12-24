@@ -1188,6 +1188,36 @@ fn a_quests_category_is_picked_from_the_headings_in_use_or_made_by_the_quest_tha
     }
 }
 
+/// A quest's card is offered only what the quest has to show.
+#[test]
+fn a_quests_card_shows_only_what_the_quest_has() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let quest = |requires: Value| {
+        json!({
+            "name": "Nets",
+            "blurb": "Go.",
+            "goals": [{ "task": { "task": "read", "label": "Read it" } }],
+            "reward": { "xp": 5 },
+            "hand_over": "Done.",
+            "requires": requires,
+            "reveal": ["gains"],
+        })
+    };
+    let game = support::game()
+        .quest("open", quest(Value::Null))
+        .quest("barred", quest(json!({ "type": "in_combat" })));
+    let mut editor = support::open(game, &scratch);
+    for (name, shown) in [
+        ("open", json!(["gains"])),
+        ("barred", json!(["gains", "locked"])),
+    ] {
+        let mut page = Page::of(&mut editor, "quest", name);
+        page.click_on(&mut editor, "Locked");
+        assert_eq!(page.file(&mut editor)["reveal"], shown, "{name}");
+        assert_eq!(support::refused(&mut editor), None, "{name}");
+    }
+}
+
 #[test]
 fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     let scratch = tempfile::tempdir().expect("scratch");

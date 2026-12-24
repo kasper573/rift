@@ -118,7 +118,7 @@ impl PickSource for RowSource {
             name: called.clone(),
             folder: String::new(),
             note: None,
-            blocked: None,
+            blocked: crate::does::barred(cx, &self.path, word),
         });
         let mut listed: Vec<PickerCandidate> = words.collect();
         for table in &self.tables {

@@ -270,6 +270,7 @@ fn with_legend(
         area = area.vertical_scroll_offset(goal);
     }
     editor.form.headings.clear();
+    editor.form.begin_pass();
     let scrolled = area.show(ui, |ui| {
         ui.set_width(width - BAR);
         let top = ui.min_rect().top();
@@ -557,7 +558,7 @@ fn write_changed(
         return;
     };
     let adder = editor.form.take_adder(pointer);
-    let held = value.pointer(pointer);
+    let typed = editor.form.take_typed(pointer);
     match editor.try_apply(edit) {
         Ok(()) => {
             let reach_told = default
@@ -566,11 +567,12 @@ fn write_changed(
             editor.form.made(MadeLast {
                 label,
                 changed: pointer.clone(),
+                typed,
                 adder,
                 reach_told,
             });
         }
-        Err(reason) => match (held.and_then(in_a_box), adder) {
+        Err(reason) => match (typed.or_else(|| in_a_box(value.pointer(pointer)?)), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
             (None, Some(adder)) => editor.form.refuse_add(label, &adder, reason),
             (None, None) => {

@@ -266,6 +266,7 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
     };
     let pointer = done.changed.0.as_deref().unwrap_or_default();
     let adder = editor.form.take_adder(pointer);
+    let typed = editor.form.take_typed(pointer);
     let field = schema::title(pointer.split('/').nth(1).unwrap_or_default());
     let mut edit = ContentEdit::new(format!("Edit {} of {title}", field.to_lowercase()));
     let paths: Vec<&str> = several.paths().collect();
@@ -300,8 +301,8 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
         return;
     }
     if let Err(reason) = editor.try_apply(edit) {
-        let refused = done.value.pointer(&plain_pointer(pointer));
-        match (refused.and_then(in_a_box), adder) {
+        let held = || in_a_box(done.value.pointer(&plain_pointer(pointer))?);
+        match (typed.or_else(held), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
             (None, Some(adder)) => editor.form.refuse_add(title.to_owned(), &adder, reason),
             (None, None) => {

@@ -43,7 +43,7 @@ use crate::core::script::ChoiceReveal;
 use crate::core::script::condition::{self, CompiledCondition};
 use crate::core::script::{
     Behaving, BehavingRow, Behaviour, Conditions, EventKind, Expr, Facts, Formula, Instances,
-    Owner, OwnerRow, RunnerKind, Scripts,
+    Owner, OwnerRow, RunnerKind, Scripts, check_reveals_unique,
 };
 use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -52,8 +52,8 @@ use crate::systems::area::PropDef;
 use crate::systems::area::{self, AreaDef, AreaId, AreaTag, Place};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
+use crate::systems::dialogue::Revealable;
 use crate::systems::dialogue::text::ScriptText;
-use crate::systems::dialogue::{self, Revealable};
 use crate::systems::equipment::{self, Belongings, Equipment};
 use crate::systems::history::{HistoryTopic, RecordTally};
 use crate::systems::interface::InterfaceSound;
@@ -497,6 +497,15 @@ impl QuestDef {
     /// The experience completing the quest gives.
     pub fn xp(&self) -> u32 {
         self.reward.xp
+    }
+
+    /// What its card can show before it is accepted.
+    pub fn revealable(&self) -> Revealable {
+        Revealable {
+            needs: self.requires.is_some(),
+            costs: !self.hand_in().is_empty(),
+            gains: self.rewards().next().is_some() || !self.pick_one.is_empty() || self.xp() > 0,
+        }
     }
 
     /// The items completing the quest gives, whole: a quest's reward is never left to chance.
@@ -1491,22 +1500,14 @@ pub fn check_all(loading: &mut Loading) {
                 "reward items given every time, as the quest's card tells them",
             );
         }
-        if let Err(fault) = dialogue::check_reveal(
-            &quest.reveal,
-            Revealable {
-                needs: quest.requires.is_some(),
-                costs: !quest.hand_in().is_empty(),
-                gains: quest.rewards().next().is_some()
-                    || !quest.pick_one().is_empty()
-                    || quest.xp() > 0,
-            },
-        ) {
-            check.error(
-                "/reveal",
-                fault.rule,
-                fault.expected,
-                "reveal only what the quest has, once",
-            );
+        let revealable = quest.revealable();
+        for reveal in &quest.reveal {
+            if let Some(lacks) = revealable.lacks(*reveal) {
+                check.error("/reveal", "nothing to reveal", reveal.name(), lacks);
+            }
+        }
+        if let Err(fault) = check_reveals_unique(&quest.reveal) {
+            check.error("/reveal", fault.rule, fault.expected, "each of them once");
         }
         loading.row_errors(id, check);
     }

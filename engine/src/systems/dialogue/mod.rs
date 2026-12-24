@@ -225,27 +225,25 @@ pub fn heard(world: &World, player: Entity, script: &str, node: &str) -> bool {
         .is_some_and(|heard| heard.has(script, node))
 }
 
+/// What a thing has that can be revealed.
 pub struct Revealable {
     pub needs: bool,
     pub costs: bool,
     pub gains: bool,
 }
 
-pub fn check_reveal(reveal: &[ChoiceReveal], revealable: Revealable) -> Result<(), ScriptFault> {
-    for kind in reveal {
-        let (present, what) = match kind {
-            ChoiceReveal::Locked | ChoiceReveal::Needs => (revealable.needs, "needs"),
-            ChoiceReveal::Costs => (revealable.costs, "costs"),
-            ChoiceReveal::Gains => (revealable.gains, "gains"),
+impl Revealable {
+    /// What the thing would have to have for `reveal` to show anything, where it hasn't.
+    pub fn lacks(&self, reveal: ChoiceReveal) -> Option<&'static str> {
+        let (present, what) = match reveal {
+            ChoiceReveal::Locked | ChoiceReveal::Needs => {
+                (self.needs, "a condition on who may take it")
+            }
+            ChoiceReveal::Costs => (self.costs, "something it takes"),
+            ChoiceReveal::Gains => (self.gains, "a reward"),
         };
-        if !present {
-            return Err(ScriptFault::new(
-                "nothing to reveal",
-                format!("reveals {}, {what} nothing", kind.name()),
-            ));
-        }
+        (!present).then_some(what)
     }
-    script::check_reveals_unique(reveal)
 }
 
 pub fn show(world: &mut World, flow: FlowKey, subject: Entity, view: DialogueView<'_>) {

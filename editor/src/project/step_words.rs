@@ -13,6 +13,7 @@ use ui::words;
 use super::files::{content_holding, fields_in};
 use super::history::EditStep;
 use super::{Project, laid_path};
+use crate::does;
 use crate::forms::{metres, named_in};
 use crate::lists::{self, LISTS, ListedThings};
 use crate::moves::{PathMove, file_name};
@@ -141,6 +142,7 @@ fn fields_told(
         let whole = Told {
             project,
             after,
+            path,
             root,
             schema: root,
             field: "",
@@ -212,6 +214,8 @@ impl FieldChange {
 struct Told<'t> {
     project: &'t Project,
     after: &'t FolderReader,
+    /// The thing it is of.
+    path: &'t str,
     root: &'t Value,
     schema: &'t Value,
     field: &'t str,
@@ -282,11 +286,22 @@ impl Told<'_> {
 /// as one: a list whose entries hold more than a value each is one field, whatever changed in
 /// it, and so is a list of numbers more than one of which changed. What holds several fields and
 /// is one value, as a place or a cursor's picture, is one field too, and says which it is of
-/// where only one of them changed.
+/// where only one of them changed. A list of what the thing does is told by its rows.
 fn differences(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldChange>) {
     let one_each = |list: &[Value]| !list.iter().any(|held| held.is_array() || held.is_object());
+    if alike(was, now) {
+        return;
+    }
+    let place = (told.path, told.root);
+    if let Some(rows) = does::rows_told(told.project, place, told.schema, (was, now)) {
+        found.extend(rows.into_iter().map(|row| FieldChange {
+            field: row,
+            old: None,
+            new: None,
+        }));
+        return;
+    }
     match (was, now) {
-        (was, now) if alike(was, now) => {}
         (Value::Object(_), Value::Object(_)) if SchemaMark::Place.is_on(told.shape_of(now)) => {
             found.push(told.change(was, now));
         }

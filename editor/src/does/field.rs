@@ -274,7 +274,9 @@ pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) 
         }
         response
     });
-    let result = result_of(cx, path, value);
+    // A refused line stays in the box while `value` is still what it was typed over.
+    let refused = cx.wrong_at(path).is_some();
+    let result = (!refused).then(|| result_of(cx, path, value)).flatten();
     if let Some(result) = &result {
         ui.label(face::small_faint(format!("= {result}")));
     }

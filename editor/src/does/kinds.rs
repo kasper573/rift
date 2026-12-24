@@ -3,11 +3,12 @@
 //! among the routines that fight, and how a command is typed.
 
 use engine::core::content::{ContentFile, locate, name_of};
-use engine::core::script::{Ask, RoutineDef, Takes};
+use engine::core::script::{Ask, ChoiceReveal, RoutineDef, Takes};
 use engine::systems::GameSettings;
 use engine::systems::actor::{BodySize, LookRow};
 use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
+use engine::systems::dialogue::steps::SayStep;
 use engine::systems::npc::absence::AbsenceSpan;
 use engine::systems::npc::{NpcDef, NpcSkill};
 use engine::systems::quest::QuestDef;
@@ -15,6 +16,7 @@ use engine::systems::skill::SkillDef;
 use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
+use strum::VariantArray;
 use ui::egui::{self, Id, Ui};
 use ui::field::Beside;
 use ui::glyph::{self, Mark};
@@ -639,6 +641,28 @@ pub(crate) fn can_stand(cx: &FormCx, path: &str, word: &str) -> bool {
         && pointer.starts_with(field!(TerminalCommandDef, inputs))
         && pointer.ends_with(field!(CommandInputDef, takes));
     !typed || Takes::named(word).is_some_and(|takes| InputKind::of(takes).is_some())
+}
+
+/// Why `word` can't be picked at `path` as the thing stands: a quest's card shows only what the
+/// quest has, and only a creature makes the gesture of a line.
+pub(crate) fn barred(cx: &FormCx, path: &str, word: &str) -> Option<String> {
+    let pointer = forms::plain_pointer(path);
+    let key = cx.row_key.as_deref()?;
+    if cx.row_table.as_deref() == Some(QuestDef::TABLE) && pointer == field!(QuestDef, reveal) {
+        let quest = cx.project.read_so_far::<QuestDef>(key)?;
+        let mut kinds = ChoiceReveal::VARIANTS.iter().copied();
+        let lacks = quest
+            .revealable()
+            .lacks(kinds.find(|kind| kind.name() == word)?)?;
+        return Some(format!("Give the quest {lacks} first"));
+    }
+    let line = pointer
+        .strip_suffix(field!(SayStep, by))
+        .filter(|line| line.ends_with(&format!("/{}", row::SAYS)))?;
+    let laid = cx.project.laid_json(key)?;
+    let gesture = laid.pointer(&format!("{line}{}", field!(SayStep, gesture)));
+    let makes_one = gesture.is_some_and(|gesture| !gesture.is_null());
+    makes_one.then(|| "the line has a gesture, which only a creature makes".to_owned())
 }
 
 /// A quest's fields in the order its page shows them, the words it hands in with tucked away

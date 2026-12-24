@@ -333,6 +333,28 @@ impl<'a> Outline<'a> {
         })
     }
 
+    /// Has the row at hand and the box typed in stay with the row drawn at `from`, which its file
+    /// holds at `to` once this pass is over.
+    pub fn follow(&mut self, from: &str, to: &str) {
+        let moved = |list: &str| {
+            let within = list.strip_prefix(from)?;
+            within.starts_with('/').then(|| format!("{to}{within}"))
+        };
+        if let Some((list, held)) = &self.at_hand
+            && let Some(list) = moved(list)
+        {
+            self.lands = Some((list, *held));
+        }
+        if let Some(list) = self.typing.as_deref().and_then(moved) {
+            self.typing = Some(list);
+        }
+        for draft in &mut self.drafts {
+            if let Some(list) = moved(&draft.list) {
+                draft.list = list;
+            }
+        }
+    }
+
     /// Makes the acts asked for since `since` that are about what the row drawn at `at` holds in
     /// `row` itself, a row no file holds yet: whether one of them takes the row away.
     pub fn make_within(&mut self, ui: &Ui, at: &str, row: &mut Value, since: usize) -> bool {
@@ -388,11 +410,7 @@ impl<'a> Outline<'a> {
             }
             if !awaits && let Some(row) = draft.send(count) {
                 let lands = draft.at.unwrap_or(count).min(count);
-                let drawn_at = format!("{at}/{index}/");
-                self.lands = self.at_hand.as_ref().and_then(|(list, held)| {
-                    let within = list.strip_prefix(&drawn_at)?;
-                    Some((format!("{at}/{lands}/{within}"), *held))
-                });
+                self.follow(&format!("{at}/{index}"), &format!("{at}/{lands}"));
                 let held = self.at_hand.as_ref();
                 let held = held.is_some_and(|(list, held)| list == at && *held == index);
                 let (list, at) = (at.to_owned(), lands);
