@@ -1200,15 +1200,6 @@ fn convex_hull(mut points: Vec<Pos<Meters>>) -> Vec<Pos<Meters>> {
     hull
 }
 
-/// Whether every triangle is lit as one face: its three normals alike, or none given, which the
-/// renderer takes as flat.
-pub fn is_flat_shaded(triangles: &[Triangle]) -> bool {
-    triangles.iter().all(|triangle| match triangle.normals {
-        None => true,
-        Some([a, b, c]) => a.abs_diff_eq(b, 1.0e-3) && a.abs_diff_eq(c, 1.0e-3),
-    })
-}
-
 /// A glTF binary of one triangle, flat on the ground, animated by `clips` of the given lengths:
 /// what stands in for a prop until a real one is dropped in, drawing nothing anyone would notice
 /// and answering every question the loader asks of a glTF.

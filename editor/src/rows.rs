@@ -3,8 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file, name_of, parent_of, table_of,
-    valid_name,
+    AssetKind, NOTE_EXTENSION, STARTER_DIR, fields_file, name_of, parent_of, table_of, valid_name,
 };
 use engine::systems::registry;
 use serde_json::Value;
@@ -18,7 +17,7 @@ use crate::names;
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
 use crate::rules;
-use crate::tabs::{EditorPage, file_title, shown_path};
+use crate::tabs::{EditorPage, shown_path};
 use crate::usages::is_model;
 
 /// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
@@ -544,59 +543,6 @@ pub(crate) fn replace_media(
     let mut edit = ContentEdit::new(format!("Replace {} with {name}", editor.name_of(path)));
     edit.write(path.to_owned(), FileBytes::from(bytes));
     editor.try_apply(edit)
-}
-
-/// Puts the files `sources` into the part `spec` of the bundle at `bundle`: the one file of a file
-/// part, in place of what it held, or each file of a keyed part under the name it comes with.
-pub fn put_parts(
-    editor: &mut Editor,
-    bundle: &str,
-    spec: PartSpec,
-    sources: &[std::path::PathBuf],
-) -> Result<usize, String> {
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let part = match spec {
-        PartSpec::File { name, .. } if sources.len() != 1 => {
-            return Err(format!(
-                "the {name} of {} is one file",
-                names::title_of_file(bundle)
-            ));
-        }
-        PartSpec::File { name, .. } => name,
-        PartSpec::Keyed { folder, .. } => folder,
-    };
-    let exts = spec.exts();
-    let title = file_title(bundle);
-    let mut edit = ContentEdit::new(match (spec, sources) {
-        (PartSpec::File { .. }, [one]) => {
-            format!("Replace the {part} of {title} with {}", import_name(one))
-        }
-        (_, [one]) => format!("Import {} into the {part} of {title}", import_name(one)),
-        (_, many) => format!("Import {} {part} into {title}", many.len()),
-    });
-    for source in sources {
-        let name = import_name(source);
-        let Some((stem, ext)) = name.rsplit_once('.').filter(|(_, ext)| exts.contains(ext)) else {
-            return Err(format!("{name} isn't a {} file", exts.join(" or ")));
-        };
-        let key = name_from(stem);
-        if matches!(spec, PartSpec::Keyed { .. }) && !valid_name(&key) {
-            return Err(format!("{name} names no {part}: {NAME_RULE}"));
-        }
-        let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
-        for other in exts.iter().filter(|other| **other != ext) {
-            let stale = format!("{bundle}/{}", spec.named(&key, other));
-            if project.files.contains(&stale) {
-                edit.remove(stale);
-            }
-        }
-        edit.write(
-            format!("{bundle}/{}", spec.named(&key, ext)),
-            FileBytes::from(bytes),
-        );
-    }
-    editor.try_apply(edit)?;
-    Ok(sources.len())
 }
 
 /// The files picked in the system's dialog, when any were.

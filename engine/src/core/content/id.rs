@@ -875,24 +875,6 @@ pub(super) fn forget_leaves_after(count: usize) {
     });
 }
 
-/// Runs `f` in a copy of the scope being read in, and keeps the references it met that `keep`
-/// lets through, as if the scope had met them itself.
-pub fn read_aside<T>(f: impl FnOnce() -> T, keep: impl Fn(&Leaf) -> bool) -> T {
-    let Some(mut aside) = SCOPE.with(|slot| slot.borrow().clone()) else {
-        return f();
-    };
-    aside.leaves.clear();
-    let (result, aside) = with_content(aside, f);
-    SCOPE.with(|slot| {
-        if let Some(scope) = slot.borrow_mut().as_mut() {
-            scope
-                .leaves
-                .extend(aside.leaves.into_iter().filter(|leaf| keep(leaf)));
-        }
-    });
-    result
-}
-
 /// The path among `candidates` that `path` most likely meant: the one file of the same file name,
 /// as after a move made outside the editor, or the one file of the same name, as when only a name
 /// is written, or else the nearest by spelling.

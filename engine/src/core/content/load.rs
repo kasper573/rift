@@ -1579,18 +1579,6 @@ impl Loading {
         self.json_error(file, &format!("{at}{pointer}"), problem);
     }
 
-    /// A problem at `pointer` in the JSON part `part` of the bundle `id`.
-    pub fn part_error<Row: ContentFile>(
-        &mut self,
-        id: ContentId<Row>,
-        part: &str,
-        pointer: &str,
-        problem: ContentProblem,
-    ) {
-        let file = part_file(id.path(&self.content()), part);
-        self.json_error(file, pointer, problem);
-    }
-
     pub fn row_errors<Row: ContentFile>(&mut self, id: ContentId<Row>, check: RowCheck) {
         for error in check.into_errors() {
             if error.problem.weight == Weight::Gap && self.making() {

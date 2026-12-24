@@ -151,13 +151,6 @@ impl Value {
         }
     }
 
-    pub fn as_global_player(&self) -> Option<GlobalPlayerId> {
-        match self {
-            Value::GlobalPlayer(player) => *player,
-            _ => None,
-        }
-    }
-
     pub fn as_actors(&self) -> Vec<Entity> {
         match self {
             Value::Actor(actor) => actor.iter().copied().collect(),

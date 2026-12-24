@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::core::content::SchemaMark;
-use crate::core::math::{Pos, Rect, Size};
+use crate::core::math::{Pos, Rect};
 use crate::core::units::Meters;
 
 /// The variant a value of a tagged enum is, by the tag every tagged content type writes it with.
@@ -18,10 +18,8 @@ impl TypeTag {
     }
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::Rect.with(true))]
-pub struct RectRow {
+#[derive(Serialize)]
+struct RectRow {
     x: f64,
     y: f64,
     w: f64,
@@ -110,27 +108,6 @@ pub fn rect<S: Serializer>(rect: &Rect<Meters>, serializer: S) -> Result<S::Ok, 
         h: rect.size.height,
     }
     .serialize(serializer)
-}
-
-pub fn rect_from<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rect<Meters>, D::Error> {
-    let RectRow { x, y, w, h } = RectRow::deserialize(deserializer)?;
-    Ok(Rect::new(Pos::new(x, y), Size::new(w, h)))
-}
-
-pub fn opt_rect<S: Serializer>(
-    rect: &Option<Rect<Meters>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match rect {
-        Some(rect) => self::rect(rect, serializer),
-        None => serializer.serialize_none(),
-    }
-}
-
-pub fn opt_rect_from<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Rect<Meters>>, D::Error> {
-    rect_from(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -263,8 +240,4 @@ pub fn is_zero_u64(value: &u64) -> bool {
 
 pub fn is_zero_f32(value: &f32) -> bool {
     *value == 0.0
-}
-
-pub fn is_zero_meters(value: &Meters) -> bool {
-    value.0 == 0.0
 }
