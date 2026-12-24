@@ -397,6 +397,7 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
             file: paths[thing].to_owned(),
             name: name_of_thing(project, paths[thing]),
             left: said.join(" · "),
+            node: None,
         })
         .collect();
     let passed = passed_over(&done.edits);

@@ -36,6 +36,8 @@ pub struct MessagePlace {
     pub file: String,
     pub name: String,
     pub left: String,
+    /// What stands in its scene that this tells of, which the click selects.
+    pub node: Option<String>,
 }
 
 impl EditorMessage {
@@ -48,6 +50,7 @@ impl EditorMessage {
                 1 => place.left.words().to_owned(),
                 times => format!("{} · {times} times", place.left.words()),
             },
+            node: None,
         });
         deleted.chain(self.changed.iter().cloned()).collect()
     }

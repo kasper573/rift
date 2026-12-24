@@ -207,7 +207,7 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
         if !way_in && Some(area) != start && Some(area) != select {
             hint(area, "", format!("nobody can reach {}", def.name));
         } else if way_in && !way_out {
-            hint(area, "", format!("no way back from {}", def.name));
+            hint(area, "", format!("there is no way back from {}", def.name));
         }
     }
     hints
@@ -263,9 +263,8 @@ pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
         super::shapes::bounds(module, None)
     });
     if let Some(bounds) = bounds {
-        let center = bounds.center();
         let view = editor.views.area.ensure_view(bundle);
-        view.camera.target = Pos::new(center.x, center.y);
+        view.camera.frame(bounds.inflate(1.0, 1.0));
         view.fitted = true;
     }
     editor.selection = RowSelection::parts(table, bundle, vec![node.to_owned()]);

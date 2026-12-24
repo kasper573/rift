@@ -23,7 +23,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, RowSelection};
+use crate::project::{ContentEdit, Project, RowSelection, UNFINISHED};
 use crate::row_form;
 use crate::rows::shown_name;
 use crate::rules;
@@ -43,13 +43,12 @@ pub struct Finding {
     /// What is wrong, to follow the name: *needs a category and a look*.
     pub said: String,
     /// What is wrong as a sentence that names the thing itself, where `said` doesn't read after
-    /// its name.
+    /// its name, begun as it reads within another sentence.
     alone: Option<String>,
     /// The heading of its page that what mends it stands under, where no field of the thing does.
     pub heading: Option<&'static str>,
     pub mend: Option<Mend>,
-    first: Problem,
-    weighs: Weighs,
+    pub(crate) first: Problem,
 }
 
 /// The one thing that would put a finding right.
@@ -85,20 +84,16 @@ impl Mend {
 impl Finding {
     /// What is wrong, as a sentence of its own.
     pub fn sentence(&self) -> String {
-        let after_its_name = || format!("{} {}", self.name, self.said);
-        self.alone.clone().unwrap_or_else(after_its_name)
+        match &self.alone {
+            Some(alone) => words::capitalised(alone),
+            None => format!("{} {}", self.name, self.said),
+        }
     }
 
     /// What is wrong, told of an act that brought it.
     pub(crate) fn brought(&self) -> String {
         match &self.alone {
-            Some(alone) => format!("After this change: {alone}"),
-            None if self.weighs == Weighs::Hints => {
-                format!(
-                    "After this change {} is worth a look: {}",
-                    self.name, self.said
-                )
-            }
+            Some(alone) => format!("After this change {alone}"),
             None => format!("After this change {}", self.sentence()),
         }
     }
@@ -422,14 +417,13 @@ fn finding(
         heading: None,
         mend,
         first: Problem::of(error),
-        weighs,
     };
     if weighs == Weighs::Hints {
         let project = editor.project.as_ref()?;
         let said = hinted(project, &thing, errors);
         if first.problem.rule == problems::DOOR_HINT {
             return Some(Finding {
-                alone: Some(words::capitalised(&said)),
+                alone: Some(said.clone()),
                 ..told(Vec::new(), said, None, first)
             });
         }
@@ -528,7 +522,7 @@ fn finding(
                 .chain(rest)
                 .map(String::as_str)
                 .collect();
-            words::capitalised(&said.join(", and "))
+            said.join(", and ")
         });
         return Some(Finding {
             alone,
@@ -575,16 +569,12 @@ fn finding(
         let fields = vec![in_words(place_in_thing(project, error))];
         return Some(told(fields, said, Some(mend), error));
     }
-    let others = match errors.len() - 1 {
-        0 => String::new(),
-        1 => ". One more thing is wrong with it".to_owned(),
-        more => format!(". {more} more things are wrong with it"),
-    };
     let placed = placed_wrong(project, errors);
     let problem = Problem::of(first);
     let fields = fields_of(errors);
     let mend = problem.movable().then_some(Mend::MoveThere(problem));
-    if let Some(said) = placed {
+    if let Some((said, alike)) = placed {
+        let said = format!("{said}{}", and_more(errors.len() - alike, "wrong with it"));
         return Some(told(fields, said, mend, first));
     }
     let expected = &first.problem.expected;
@@ -593,6 +583,7 @@ fn finding(
         Some(field) if first.problem.found == thing => with_article(field),
         _ => in_names(project, &first.problem.found),
     };
+    let others = and_more(errors.len() - 1, "wrong with it");
     let said = format!("has {found}, where there must be {expected}{others}");
     Some(told(fields, said, mend, first))
 }
@@ -663,29 +654,54 @@ fn fields_of(errors: &[LoadError]) -> Vec<String> {
     fields
 }
 
-/// What the first of the hints `errors` says of `thing`: the rule by its short name, and what was
-/// found, or what would do where all that was found is a thing of the game.
+/// What the first of the hints `errors` says of `thing`, to follow its name.
 fn hinted(project: &Project, thing: &str, errors: &[LoadError]) -> String {
     let Some(first) = errors.first().map(|error| &error.problem) else {
         return String::new();
     };
-    let others = match errors.len() - 1 {
+    let placed = placed_wrong(project, errors);
+    let alike = placed.as_ref().map_or(1, |(_, alike)| *alike);
+    let found = in_names(project, &first.found);
+    let said = placed
+        .map(|(said, _)| said)
+        .unwrap_or_else(|| match first.rule {
+            problems::DOOR_HINT | "nothing drawn" | "almost a sound" => found,
+            "worn by nobody" => "is worn by nobody: no creature, class or item names it".to_owned(),
+            "attack without a hit" => format!("has an attack without a hit: {found}"),
+            "step without a pace" => format!("has a step without a pace: {found}"),
+            "not taken in" | UNFINISHED => {
+                "was saved by another program and isn't taken in yet".to_owned()
+            }
+            "held as nothing" => format!("is held as nothing: {found}"),
+            "never used" => {
+                "has steps for its use that never run: using something worn or held puts it on"
+                    .to_owned()
+            }
+            "never shown" => "has no hands to show what it is given".to_owned(),
+            "never spawned" => "can be harvested, but no life of any area brings it".to_owned(),
+            "no such tool" => format!("is harvested by {found}, which no item is the tool of"),
+            "never needed" => format!("is the tool of {found}, which nothing is harvested by"),
+            "does nothing" => {
+                "does nothing: it has no steps when it is used, and none while it is known"
+                    .to_owned()
+            }
+            "too loud" => format!("has a sound {found}"),
+            _ if first.found == thing => format!("wants {}", first.expected),
+            _ => format!("is worth a look: {found}"),
+        });
+    format!(
+        "{said}{}",
+        and_more(errors.len() - alike, "worth a look in it")
+    )
+}
+
+/// Tells that `more` things than those told of are as `so`.
+fn and_more(more: usize, so: &str) -> String {
+    match more {
         0 => String::new(),
-        1 => ". One more thing is worth a look in it".to_owned(),
-        more => format!(". {more} more things are worth a look in it"),
-    };
-    if first.rule == problems::DOOR_HINT {
-        return format!("{}{others}", first.found);
+        1 => format!(". One more thing is {so}"),
+        more => format!(". {more} more things are {so}"),
     }
-    let about = match &first.found {
-        found if found == thing => format!("wants {}", first.expected),
-        found if project.files.index().is_content(found) => {
-            let named = in_names(project, found);
-            format!("{named}, where {} would do", first.expected)
-        }
-        found => in_names(project, found),
-    };
-    format!("{}: {about}{others}", first.rule)
 }
 
 /// `said`, of the loader, with each thing it tells by its path called by its name.
@@ -706,9 +722,9 @@ pub(crate) fn in_names(project: &Project, said: &str) -> String {
 }
 
 /// What is wrong with what stands in a scene, in a designer's words: every thing the first of
-/// `errors` is as wrong of, by what the scene's list calls it. None where a rule of another kind
-/// is broken.
-fn placed_wrong(project: &Project, errors: &[LoadError]) -> Option<String> {
+/// `errors` is as wrong of, by what the scene's list calls it, and how many of `errors` that tells.
+/// None where a rule of another kind is broken.
+fn placed_wrong(project: &Project, errors: &[LoadError]) -> Option<(String, usize)> {
     let rule = errors.first()?.problem.rule;
     let says: fn(&str) -> String = match rule {
         "unreachable" => |what| format!("has no way to walk to {what}"),
@@ -721,13 +737,17 @@ fn placed_wrong(project: &Project, errors: &[LoadError]) -> Option<String> {
         "a way something closes" => |what| format!("has something standing across {what}"),
         "warp object has no ground" => |what| format!("has no ground to walk on under {what}"),
         "a room no door leads to" => |what| format!("has a room no door leads to in {what}"),
+        "fog without light" => {
+            |what| format!("has fog without light in {what}, which only dims what is behind it")
+        }
         _ => return None,
     };
-    let (alike, others): (Vec<&LoadError>, Vec<&LoadError>) =
-        errors.iter().partition(|error| error.problem.rule == rule);
+    let alike: Vec<&LoadError> = (errors.iter())
+        .filter(|error| error.problem.rule == rule)
+        .collect();
     let reader = project.reader();
     let mut wrong: Vec<String> = Vec::new();
-    for error in alike {
+    for error in &alike {
         let problem = Problem::of(error);
         let called = if error.file == SETTINGS_FILE {
             "where players start".to_owned()
@@ -745,12 +765,7 @@ fn placed_wrong(project: &Project, errors: &[LoadError]) -> Option<String> {
         wrong.truncate(NAMED - 1);
         wrong.push(format!("{more} more"));
     }
-    let others = match others.len() {
-        0 => String::new(),
-        1 => ". One more thing is wrong with it".to_owned(),
-        more => format!(". {more} more things are wrong with it"),
-    };
-    Some(format!("{}{others}", says(&words::join_and(&wrong))))
+    Some((says(&words::join_and(&wrong)), alike.len()))
 }
 
 /// The most things of a scene a finding names.

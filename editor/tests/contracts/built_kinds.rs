@@ -560,6 +560,22 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
                     "openings": [{ "at": [4, 8] }],
                 }],
             }]),
+        )
+        .prop("rock", json!([]))
+        .plays("hero", json!({ "forge": "attack" }))
+        .row("work", "forge", json!({ "move": "forge" }))
+        .resource("ore", 20)
+        .row(
+            "script",
+            "warp",
+            json!({
+                "runs_on": "object",
+                "variables": { "to": { "type": "place" } },
+                "nodes": {
+                    "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
+                    "warp": { "type": "warp", "to": { "var": "to" } },
+                },
+            }),
         );
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "building", "shed");
@@ -617,6 +633,46 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     assert_eq!(told, shut, "of the very scene the act was made in");
     let (stops, to_look_at) = findings::counts(editor.project.as_ref().expect("a project"));
     assert_eq!((stops, to_look_at), (0, 1), "the game starts with it");
+
+    let mut told_of = |file: String, act: &dyn Fn(&mut Value)| {
+        editor.undo();
+        support::settled(&mut editor);
+        let mut json = support::files(&mut editor)
+            .json_owned(&file)
+            .expect("it reads");
+        act(&mut json);
+        let mut edit = ContentEdit::new("Change it");
+        edit.write(file, json.to_string().into_bytes().into());
+        assert!(editor.apply(edit));
+        support::settled(&mut editor);
+        editor.tell_of_load();
+        editor.messages.newest().expect("told").text.clone()
+    };
+    let harvested = told_of(fields_file(&path("prop", "rock")), &|rock| {
+        rock["harvest"] = json!({
+            "name": "Rock", "holds": 1, "work": "forge", "takes": 1.0,
+            "drops": [{ "item": path("item", "ore"), "count": 2 }],
+        });
+    });
+    assert_eq!(
+        harvested, "After this change Rock can be harvested, but no life of any area brings it",
+        "what the loader warns of"
+    );
+    let doorway = told_of(scene_file(&path("area", "close")), &|scene| {
+        scene.as_array_mut().expect("a scene").push(json!({
+            "type": "place",
+            "name": "Cellar door",
+            "outlines": [testkit::box_border([20.0, 20.0, 1.0, 1.0])],
+            "scripts": [{
+                "script": path("script", "warp"),
+                "values": { "to": { "area": path("area", "close"), "x": 2.0, "y": 2.0 } },
+            }],
+        }));
+    });
+    assert_eq!(
+        doorway, "After this change players can't see Cellar door",
+        "what is worth a look about a door"
+    );
 }
 
 #[test]

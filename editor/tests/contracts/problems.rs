@@ -4,12 +4,17 @@ use editor::app::Editor;
 use editor::findings::{self, Finding, Mend};
 use editor::modal::ModalDialog;
 use editor::project::watch::FolderChange;
+use editor::project::{ContentEdit, RowSelection};
 use editor::tabs::{EditorPage, page_in_front};
 use editor::templates;
+use editor::views::area::view_key;
 use engine::core::content::{ContentScope, default_file};
+use engine::core::math::Pos;
+use engine::core::units::Meters;
+use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
 use testkit::{Game, path};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{Key, Modifiers, PointerButton};
 use ui::field::FieldState;
 
 use crate::page::Page;
@@ -17,6 +22,7 @@ use crate::support::{self, Window, of_table};
 
 fn camp() -> Game {
     support::game()
+        .prop("plank", testkit::box_footprint(1.0, 1.0))
         .npc("orc", 10.0, json!([]))
         .npc("goblin", 8.0, json!([]))
         .edit_scene(support::AREA, |scene| {
@@ -393,12 +399,58 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
         .collect();
     assert_eq!(
         hinted,
-        [(
-            puff.as_str(),
-            "nothing drawn: has no layers, so it draws nothing"
-        )],
+        [(puff.as_str(), "has no layers, so it draws nothing")],
         "what the loader warns of stops nothing and is to look at"
     );
+
+    let scene = scene_file(&support::area());
+    let mut stands = support::files(&mut editor).json_owned(&scene);
+    let nodes = stands.as_mut().and_then(Value::as_array_mut);
+    nodes.expect("a scene").extend([
+        json!({ "type": "thing", "prop": path("prop", "plank"), "at": { "x": 5.0, "y": 6.0 } }),
+        json!({ "type": "life", "who": [{ "what": path("npc", "goblin") }], "at": { "x": 5.0, "y": 6.0 } }),
+    ]);
+    let mut edit = ContentEdit::new("Stand a goblin in a plank");
+    edit.write(
+        scene,
+        stands.expect("a scene").to_string().into_bytes().into(),
+    );
+    assert!(editor.apply(edit));
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    let area = editor.name_of(&support::area());
+    let goblin = RowSelection::parts("area", &support::area(), vec!["/2".to_owned()]);
+    for list in ["Show", "2 to look at"] {
+        window.click(&mut editor, list);
+        let told = window.told(&mut editor);
+        let places = told.line.iter().flat_map(|line| &line.places);
+        let places = places.map(|place| (&place.name, place.rect));
+        let problems = told.problems.iter().map(|found| (&found.name, found.rect));
+        let mut rows = places.chain(problems);
+        let (_, row) = rows.find(|(name, _)| **name == area).expect("its row");
+        window.click_at(&mut editor, row.center(), PointerButton::Primary);
+        assert_eq!(
+            page_in_front(&editor).and_then(|page| page.file()),
+            Some(support::area()),
+            "{list}"
+        );
+        assert_eq!(editor.selection, goblin, "{list}: what stands wrong there");
+        let camera = &mut editor
+            .views
+            .area
+            .view_mut(&view_key(&support::area()))
+            .camera;
+        assert_eq!(camera.target, Pos::new(5.0, 6.0), "{list}: in sight");
+        assert!(
+            camera.distance < Meters(100.0),
+            "{list}: near enough to see"
+        );
+        (camera.target, camera.distance) = (Pos::new(0.0, 0.0), Meters(100_000.0));
+        editor.selection = RowSelection::default();
+    }
+    editor.close_message();
+    editor.undo();
+    support::settled(&mut editor);
 
     let orc = path("npc", "orc");
     let lacking = json!({ "name": "Orc" });

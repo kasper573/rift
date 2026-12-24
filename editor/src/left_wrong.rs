@@ -10,6 +10,7 @@ use crate::app::Editor;
 use crate::findings::{self, Weighs, worth_a_look};
 use crate::messages::{EditorMessage, MessageAction, MessagePlace};
 use crate::project::{CheckedEdit, Project, error_key};
+use crate::views::area::problems::Problem;
 
 /// The acts the game has yet to load with.
 pub(crate) struct UnseenActs {
@@ -141,6 +142,7 @@ impl Editor {
             name: self.name_of(&one.thing),
             left: format!("needs {}", one.needs),
             file: one.thing,
+            node: one.node,
         });
         let changed = changed.collect();
         self.tell_left(text, changed, applied);
@@ -161,6 +163,7 @@ impl Editor {
             file: one.thing,
             name: one.name,
             left: one.said,
+            node: one.first.node,
         });
         let changed = changed.collect();
         self.tell_left(text, changed, applied);
@@ -184,6 +187,8 @@ struct LeftLacking {
     needs: String,
     /// How many things it needs.
     count: usize,
+    /// The first in its scene that needs one.
+    node: Option<String>,
 }
 
 impl LeftLacking {
@@ -193,6 +198,7 @@ impl LeftLacking {
             base: findings::base_of(project, &thing),
             needs,
             count,
+            node: gaps.iter().find_map(|gap| Problem::of(gap).node),
             thing,
         }
     }

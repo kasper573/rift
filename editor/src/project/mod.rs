@@ -2257,7 +2257,7 @@ impl Loaded {
 }
 
 /// The rule a model another program saved breaks until it is taken in.
-const UNFINISHED: &str = "unfinished model";
+pub(crate) const UNFINISHED: &str = "unfinished model";
 
 fn unfinished_models(content: &Content) -> Arc<[LoadError]> {
     let models = content.built::<media::GltfInfos>().0.iter();

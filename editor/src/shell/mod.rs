@@ -31,6 +31,7 @@ use crate::shown::{self, ShownLine, ShownPlaceLeft, ShownTab};
 use crate::tabs::{EditorPage, TabsClosed, page_in_front};
 use crate::try_this;
 use crate::user::PanelWidth;
+use crate::views::area::problems::select_node;
 use crate::views::script::keys::ScriptKeys;
 
 /// Tells of the region `ui` is about to draw in, which walking the regions reaches: what is drawn
@@ -327,9 +328,12 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
     let files = editor.project.as_ref().map(|project| &project.files);
     let page = opened
         .zip(files)
-        .and_then(|(file, files)| EditorPage::of_file(files, &file));
-    if let Some(page) = page {
+        .and_then(|(place, files)| Some((EditorPage::of_file(files, &place.file)?, place)));
+    if let Some((page, place)) = page {
         editor.open_page(page);
+        if let Some(node) = &place.node {
+            select_node(editor, &place.file, node);
+        }
     }
     match output.answer {
         Some(LineAnswer::Button(index)) => editor.answer_message(actions[index]),
@@ -344,12 +348,12 @@ const PLACES_FOOT: f32 = 8.0;
 const PLACE_NAMES: f32 = 460.0;
 
 /// The `places` a message tells of, each a link to its thing with what became of it.
-/// Gives where each stands, and the file of one pressed.
+/// Gives where each stands, and the one pressed.
 fn places_left(
     editor: &Editor,
     ui: &mut egui::Ui,
     places: &[MessagePlace],
-) -> (Vec<ShownPlaceLeft>, Option<String>) {
+) -> (Vec<ShownPlaceLeft>, Option<MessagePlace>) {
     let mut drawn = Vec::new();
     let mut opened = None;
     let Some(project) = editor.project.as_ref().filter(|_| !places.is_empty()) else {
@@ -380,7 +384,7 @@ fn places_left(
                         ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand)
                     });
                     if link.inner.clicked() {
-                        opened = Some(place.file.clone());
+                        opened = Some(place.clone());
                     }
                     ui.label(face::secondary(&place.left));
                     drawn.push(ShownPlaceLeft {
