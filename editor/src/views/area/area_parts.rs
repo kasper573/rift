@@ -1,0 +1,727 @@
+//! The area's light, and the parts an area has besides what every area states, each drawn by the
+//! shared forms under the words a designer reads: a card with its cross, or a line under Add.
+
+use std::sync::Arc;
+
+use engine::core::content::SchemaMark;
+use engine::core::ground::Air;
+use engine::core::math::Rgb;
+use engine::core::units::{Celsius, Degrees, Seconds, Stops};
+use engine::core::vfx::ShaderUse;
+use engine::systems::area::lighting::Sun;
+use engine::systems::area::{AreaDef, AreaLight, MadeGround};
+use engine::systems::area_instance::{
+    AreaInstanceGoal, AreaInstanceRules, EntranceWords, PlayerCount,
+};
+use engine::systems::area_map::pictures::MapDetail;
+use engine::systems::item::ItemStack;
+use engine::systems::messages::Phrase;
+use engine::systems::mount::MountsAllowed;
+use engine::systems::region::AreaInside;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ui::egui::{self, Ui};
+use ui::field::{FieldRoom, FieldState};
+use ui::fold::FoldCard;
+
+use super::{area_fields, area_places, area_select};
+use crate::app::Editor;
+use crate::forms::{self, FormChange};
+use crate::project::ContentEdit;
+
+/// A part of an area besides what every area states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Private,
+    Mounts,
+    Sky,
+    Haze,
+    LiesIn,
+    SteepestWalk,
+    SharperMap,
+    FinerGround,
+    ColderWithHeight,
+    CharacterSelect,
+    Sound,
+}
+
+impl Part {
+    const ALL: [Part; 11] = [
+        Part::Private,
+        Part::Mounts,
+        Part::Sky,
+        Part::Haze,
+        Part::LiesIn,
+        Part::SteepestWalk,
+        Part::SharperMap,
+        Part::FinerGround,
+        Part::ColderWithHeight,
+        Part::CharacterSelect,
+        Part::Sound,
+    ];
+
+    /// The field of the panel's form that stands for it.
+    fn name(self) -> &'static str {
+        match self {
+            Part::Private => "private",
+            Part::Mounts => "mounts",
+            Part::Sky => "sky",
+            Part::Haze => "haze",
+            Part::LiesIn => "inside",
+            Part::SteepestWalk => "steepest_walk",
+            Part::SharperMap => "map_detail",
+            Part::FinerGround => "made",
+            Part::ColderWithHeight => "air",
+            Part::CharacterSelect => "character_select",
+            Part::Sound => "sound",
+        }
+    }
+
+    /// Where the area's file states it: nowhere for the parts told apart otherwise.
+    fn pointers(self) -> &'static [&'static str] {
+        match self {
+            Part::Private => &["/private"],
+            Part::Mounts => &["/mounts"],
+            Part::Sky => &["/light/dome", "/light/sky"],
+            Part::Haze => &["/light/moist_scatter"],
+            Part::LiesIn => &["/inside"],
+            Part::SteepestWalk => &["/steepest_walk"],
+            Part::SharperMap => &["/map_detail"],
+            Part::FinerGround => &["/made"],
+            Part::ColderWithHeight => &["/air/warmth", "/air"],
+            Part::CharacterSelect | Part::Sound => &[],
+        }
+    }
+}
+
+/// What the cards of the parts just added hold until the area's file states them: a part the
+/// game doesn't load with by halves stands on the panel with all that was filled in, and goes
+/// into the file with the change that completes it.
+#[derive(Default)]
+pub struct WaitingParts {
+    private: Option<PrivateCopy>,
+    inside: Option<AreaInside>,
+    air: Option<Air>,
+}
+
+impl WaitingParts {
+    /// Whether the part is one of those an area has whole or not at all.
+    fn takes(part: Part) -> bool {
+        matches!(part, Part::Private | Part::LiesIn | Part::ColderWithHeight)
+    }
+
+    fn holds(&self, part: Part) -> bool {
+        match part {
+            Part::Private => self.private.is_some(),
+            Part::LiesIn => self.inside.is_some(),
+            Part::ColderWithHeight => self.air.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Keeps the part as `extras` holds it while the file doesn't state it, and lets go of it
+    /// once the file does.
+    fn keep(&mut self, part: Part, extras: &Extras, stated: bool) {
+        let waits = !stated;
+        match part {
+            Part::Private => self.private = extras.private.clone().filter(|_| waits),
+            Part::LiesIn => self.inside = extras.inside.clone().filter(|_| waits),
+            Part::ColderWithHeight => self.air = extras.air().filter(|_| waits),
+            _ => {}
+        }
+    }
+
+    fn let_go(&mut self, part: Part) {
+        match part {
+            Part::Private => self.private = None,
+            Part::LiesIn => self.inside = None,
+            Part::ColderWithHeight => self.air = None,
+            _ => {}
+        }
+    }
+}
+
+/// The parts the area at `bundle` has: those its file states, and those added to it that it states
+/// nothing of yet.
+pub fn parts(editor: &mut Editor, bundle: &str) -> Vec<Part> {
+    let view_key = super::view_key(bundle);
+    editor.views.area.ensure_view(bundle);
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return Vec::new();
+    };
+    let sounds = area_places::sound_count(editor, bundle);
+    let Editor {
+        project,
+        form,
+        views,
+        ..
+    } = editor;
+    let Some(project) = project.as_ref() else {
+        return Vec::new();
+    };
+    let laid = form.laid(project, bundle);
+    let panel = &views.area.view(&view_key).panel;
+    let (added, waiting) = (&panel.added, &panel.waiting);
+    let stated = |part: Part| {
+        let laid = laid.as_deref();
+        laid.is_some_and(|laid| part.pointers().iter().any(|at| laid.is_own(at)))
+    };
+    Part::ALL
+        .into_iter()
+        .filter(|&part| {
+            let added = added.contains(part.name());
+            let said = stated(part) || added;
+            match part {
+                Part::Private => said && area.private.is_some() || waiting.holds(part),
+                Part::LiesIn => said && area.inside.is_some() || waiting.holds(part),
+                Part::ColderWithHeight => said && area.air.is_some() || waiting.holds(part),
+                Part::CharacterSelect => area.overlook.is_some(),
+                Part::Sound => sounds.is_some_and(|count| count > 0) || added,
+                _ => said,
+            }
+        })
+        .collect()
+}
+
+/// Gives the area at `bundle` the part, holding only what it can't be without.
+pub fn add_part(editor: &mut Editor, bundle: &str, part: Part) {
+    editor.views.area.ensure_view(bundle);
+    if part == Part::CharacterSelect && !area_select::is_named(editor, bundle) {
+        editor.warn("Only the area named under Game › Interface can be character select.");
+        return;
+    }
+    match part {
+        Part::CharacterSelect => area_select::add_character_select(editor, bundle),
+        _ => mark(editor, bundle, part),
+    }
+}
+
+/// Takes the part from the area at `bundle`, as one step: what lies under the area's file shows
+/// again.
+pub fn take_part(editor: &mut Editor, bundle: &str, part: Part) {
+    editor.views.area.ensure_view(bundle);
+    let view = editor.views.area.view_mut(&super::view_key(bundle));
+    view.panel.added.remove(part.name());
+    view.panel.waiting.let_go(part);
+    match part {
+        Part::CharacterSelect => area_select::take_character_select(editor, bundle),
+        Part::Sound => area_places::take_sounds(editor, bundle),
+        _ => unstate(editor, bundle, part),
+    }
+}
+
+/// The light of the area, folded to a line about its sun.
+pub(super) fn light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &str) {
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let open = editor.views.area.view(view_key).panel.light_open;
+    let mut shown = LightShown::of(&area.light);
+    let sentence = match &area.light.sun {
+        Some(sun) => format!("Sun {}° high", sun.elevation.0),
+        None => "No sun".to_owned(),
+    };
+    let mut turned = false;
+    let changed = area_fields::area_form(editor, bundle, |cx| {
+        let mut changed = FormChange::default();
+        turned = FoldCard {
+            id: egui::Id::new(("area light", bundle)),
+            title: "Light",
+            about: None,
+            sentence: &sentence,
+            state: FieldState::Empty,
+            said: None,
+            open,
+            marked: false,
+            room: FieldRoom::Narrow,
+        }
+        .show(
+            ui,
+            |_| {},
+            |ui| changed = forms::of_type(ui, cx, &mut shown, "/light"),
+        )
+        .turned;
+        changed
+    });
+    if turned {
+        editor.views.area.view_mut(view_key).panel.light_open = !open;
+    }
+    if let Some(changed) = changed.filter(FormChange::is_some) {
+        let label = changed.label(&editor.name_of(bundle)).unwrap_or_default();
+        area_fields::change(editor, &label, bundle, |area| shown.set(&mut area.light));
+    }
+}
+
+/// The cards of the parts the area has, and under Add those it has not.
+pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let had = parts(editor, bundle);
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let view_key = super::view_key(bundle);
+    let mut extras = Extras::of(
+        &area,
+        &had,
+        &editor.views.area.view(&view_key).panel.waiting,
+    );
+    // The two that have cards of their own stay off the form once the area has them, and are
+    // offered under Add by it until then. Character select is offered only where the game shows
+    // it: elsewhere the game doesn't load with it.
+    let hidden: Vec<String> = [Part::CharacterSelect, Part::Sound]
+        .into_iter()
+        .filter(|&part| {
+            had.contains(&part)
+                || part == Part::CharacterSelect && !area_select::is_named(editor, bundle)
+        })
+        .map(|part| format!("/{}", part.name()))
+        .collect();
+    let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+    let changed = area_fields::area_form(editor, bundle, |cx| {
+        forms::of_type_without(ui, cx, &mut extras, "", &hidden)
+    });
+    let Some(path) = changed.as_ref().and_then(|changed| changed.0.as_deref()) else {
+        return;
+    };
+    let name = path.trim_start_matches('/').split('/').next();
+    let Some(part) = Part::ALL.into_iter().find(|part| Some(part.name()) == name) else {
+        return;
+    };
+    let has = extras.has(part);
+    let had = had.contains(&part);
+    if had && !has {
+        take_part(editor, bundle, part);
+        return;
+    }
+    if !has {
+        return;
+    }
+    if !had {
+        add_part(editor, bundle, part);
+    }
+    if had || WaitingParts::takes(part) {
+        let label = changed.and_then(|changed| changed.label(&editor.name_of(bundle)));
+        let stated = state(editor, bundle, part, &extras, &label.unwrap_or_default());
+        let view = editor.views.area.view_mut(&view_key);
+        view.panel.waiting.keep(part, &extras, stated);
+    }
+}
+
+/// Has the area's file state the part as `extras` holds it: whether it does now. What still
+/// keeps the part from being is told at the field that lacks it.
+fn state(editor: &mut Editor, bundle: &str, part: Part, extras: &Extras, label: &str) -> bool {
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return false;
+    };
+    for at in PrivateCopy::WORDS {
+        editor.form.errors.remove(at);
+    }
+    let mut stated = (*area).clone();
+    match extras.set(part, &mut stated) {
+        Ok(()) => editor.write_area_fields(label, bundle, Arc::new(stated)),
+        Err(lacks) => {
+            editor.form.errors.insert(lacks.at.to_owned(), lacks.why);
+            false
+        }
+    }
+}
+
+/// What a part still lacks before it can be: where on its card, and why.
+struct Lacks {
+    at: &'static str,
+    why: String,
+}
+
+fn mark(editor: &mut Editor, bundle: &str, part: Part) {
+    let view = editor.views.area.view_mut(&super::view_key(bundle));
+    view.panel.added.insert(part.name());
+}
+
+/// Has the area's file no longer state the part, in one step however many values it is.
+fn unstate(editor: &mut Editor, bundle: &str, part: Part) {
+    let label = format!("Take {} off {}", part.name().replace('_', " "), bundle);
+    let mut first = true;
+    for pointer in part.pointers() {
+        let Some(project) = editor.project.as_ref() else {
+            return;
+        };
+        let laid = editor.form.laid(project, bundle);
+        if !laid.is_some_and(|laid| laid.is_own(pointer)) {
+            continue;
+        }
+        let Some(without) = editor
+            .reader()
+            .and_then(|reader| reader.without(bundle, pointer))
+        else {
+            continue;
+        };
+        let mut edit = ContentEdit::new(label.clone());
+        if !first {
+            edit = edit.amending(&label);
+        }
+        edit.hold(bundle, without);
+        editor.apply(edit);
+        first = false;
+    }
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct LightShown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sun")]
+    sun: Option<SunShown>,
+    #[schemars(title = "In the shade")]
+    ambient: Rgb,
+    #[schemars(title = "Tint")]
+    tint: Rgb,
+    #[schemars(title = "Strength")]
+    strength: f32,
+    #[schemars(title = "Exposure")]
+    exposure: Stops,
+    #[schemars(title = "Saturation")]
+    saturation: f32,
+    #[schemars(title = "Contrast")]
+    contrast: f32,
+    #[schemars(title = "Warmth")]
+    warmth: f32,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct SunShown {
+    #[serde(default)]
+    #[schemars(title = "Height")]
+    height: Degrees,
+    #[serde(default)]
+    #[schemars(title = "Direction")]
+    direction: Degrees,
+    #[serde(default)]
+    #[schemars(title = "Colour")]
+    colour: Rgb,
+}
+
+impl LightShown {
+    fn of(light: &AreaLight) -> LightShown {
+        LightShown {
+            sun: light.sun.map(|sun| SunShown {
+                height: sun.elevation,
+                direction: sun.azimuth,
+                colour: sun.color,
+            }),
+            ambient: light.ambient,
+            tint: light.grade.color,
+            strength: light.grade.strength,
+            exposure: light.grade.exposure,
+            saturation: light.grade.saturation,
+            contrast: light.grade.contrast,
+            warmth: light.grade.warmth,
+        }
+    }
+
+    fn set(&self, light: &mut AreaLight) {
+        light.sun = match (&light.sun, &self.sun) {
+            // The form's fresh sun is a black one on the horizon, which lights nothing.
+            (None, Some(_)) => AreaLight::day().sun,
+            (_, sun) => sun.as_ref().map(|sun| Sun {
+                elevation: sun.height,
+                azimuth: sun.direction,
+                color: sun.colour,
+            }),
+        };
+        light.ambient = self.ambient;
+        light.grade.color = self.tint;
+        light.grade.strength = self.strength;
+        light.grade.exposure = self.exposure;
+        light.grade.saturation = self.saturation;
+        light.grade.contrast = self.contrast;
+        light.grade.warmth = self.warmth;
+    }
+}
+
+/// The panel's form of the parts, in the order they are offered in.
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct Extras {
+    /// Each group that enters gets a copy of the area to itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Private copy")]
+    private: Option<PrivateCopy>,
+    /// Which ways of riding are allowed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Mounts")]
+    mounts: Option<Mounts>,
+    /// What paints the open sky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sky")]
+    sky: Option<OpenSky>,
+    /// How the air thickens as it grows moist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Haze")]
+    haze: Option<Haze>,
+    /// The area, or a place of one, that players read this one as lying in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Lies in another area")]
+    inside: Option<AreaInside>,
+    /// The steepest slope one can walk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Steepest walk")]
+    steepest_walk: Option<SteepestWalk>,
+    /// How sharp the area's maps are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sharper map")]
+    map_detail: Option<SharperMap>,
+    /// How ground finer than any tile says is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Finer ground")]
+    made: Option<MadeGround>,
+    /// How warm it is, and how much colder higher up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Colder with height")]
+    air: Option<Warmth>,
+    /// Where character select's camera looks from and an account's characters wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Character select")]
+    character_select: Option<OwnCard>,
+    /// What is heard wherever no place has a sound of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sound where no place has its own")]
+    sound: Option<OwnCard>,
+}
+
+/// What makes an area private, as its card holds it: what the entrance says may still lack its
+/// words, which the area's file can't.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+struct PrivateCopy {
+    #[schemars(title = "Players", extend("default" = [1, 1]))]
+    players: PlayerCount,
+    #[schemars(title = "Price", transform = SchemaMark::Essential.with(true))]
+    price: Vec<ItemStack>,
+    #[schemars(title = "At the entrance")]
+    says: AtTheEntrance,
+    #[schemars(title = "Cleared when", transform = SchemaMark::Essential.with(true))]
+    goals: Vec<AreaInstanceGoal>,
+    #[schemars(title = "Starter waits")]
+    cooldown: Seconds,
+    #[schemars(title = "Closes when empty after")]
+    empties_after: Seconds,
+    #[schemars(title = "Closes when cleared after")]
+    closes_after: Seconds,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Time limit", transform = SchemaMark::Blank.with("while anyone returns"))]
+    lasts: Option<Seconds>,
+}
+
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+struct AtTheEntrance {
+    #[schemars(title = "Nothing put in")]
+    empty: String,
+    #[schemars(title = "Not the price")]
+    wrong: String,
+    #[schemars(title = "The price is in")]
+    right: String,
+}
+
+impl PrivateCopy {
+    /// Where its card holds what the entrance says.
+    const WORDS: [&'static str; 3] = [
+        "/private/says/empty",
+        "/private/says/wrong",
+        "/private/says/right",
+    ];
+
+    fn of(rules: &AreaInstanceRules) -> PrivateCopy {
+        let says = rules.says.clone();
+        PrivateCopy {
+            players: rules.players,
+            price: rules.price.clone(),
+            says: AtTheEntrance {
+                empty: says.empty.into(),
+                wrong: says.wrong.into(),
+                right: says.right.into(),
+            },
+            goals: rules.goals.clone(),
+            cooldown: rules.cooldown,
+            empties_after: rules.empties_after,
+            closes_after: rules.closes_after,
+            lasts: rules.lasts,
+        }
+    }
+
+    /// The rules it makes, once the entrance has its words.
+    fn rules(&self) -> Result<AreaInstanceRules, Lacks> {
+        let [empty, wrong, right] = PrivateCopy::WORDS;
+        let said = |words: &str, at: &'static str| {
+            Phrase::try_from(words.to_owned()).map_err(|why| Lacks { at, why })
+        };
+        Ok(AreaInstanceRules {
+            players: self.players,
+            price: self.price.clone(),
+            says: EntranceWords {
+                empty: said(&self.says.empty, empty)?,
+                wrong: said(&self.says.wrong, wrong)?,
+                right: said(&self.says.right, right)?,
+            },
+            cooldown: self.cooldown,
+            goals: self.goals.clone(),
+            empties_after: self.empties_after,
+            closes_after: self.closes_after,
+            lasts: self.lasts,
+        })
+    }
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct Mounts {
+    #[serde(default)]
+    #[schemars(title = "Allowed")]
+    allowed: MountsAllowed,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct OpenSky {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dome: Option<ShaderUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Over it")]
+    sky: Option<engine::core::render::world::sky::Sky>,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct Haze {
+    #[serde(default)]
+    #[schemars(title = "Thicker when moist")]
+    moist_scatter: f32,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct SteepestWalk {
+    #[serde(default)]
+    #[schemars(title = "Slope")]
+    slope: Degrees,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct SharperMap {
+    #[serde(default = "no_detail")]
+    #[schemars(title = "Pixels to a metre")]
+    pixels: MapDetail,
+}
+
+fn no_detail() -> MapDetail {
+    MapDetail(0.0)
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct Warmth {
+    #[serde(default)]
+    #[schemars(title = "At height 0")]
+    at_zero: Celsius,
+    #[serde(default)]
+    #[schemars(title = "Colder per km")]
+    lapse: Celsius,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct OwnCard {}
+
+impl Extras {
+    fn of(area: &AreaDef, had: &[Part], waiting: &WaitingParts) -> Extras {
+        let has = |part: Part| had.contains(&part);
+        let private = area.private.as_ref().map(PrivateCopy::of);
+        let private = private.or_else(|| waiting.private.clone());
+        let inside = area.inside.clone().or_else(|| waiting.inside.clone());
+        Extras {
+            private: private.filter(|_| has(Part::Private)),
+            mounts: has(Part::Mounts).then(|| Mounts {
+                allowed: area.mounts.clone(),
+            }),
+            sky: has(Part::Sky).then(|| OpenSky {
+                dome: area.light.dome.clone(),
+                sky: area.light.sky,
+            }),
+            haze: has(Part::Haze).then_some(Haze {
+                moist_scatter: area.light.moist_scatter,
+            }),
+            inside: inside.filter(|_| has(Part::LiesIn)),
+            steepest_walk: has(Part::SteepestWalk).then_some(SteepestWalk {
+                slope: area.steepest_walk,
+            }),
+            map_detail: has(Part::SharperMap).then_some(SharperMap {
+                pixels: area.map_detail,
+            }),
+            made: has(Part::FinerGround).then(|| area.made.clone()),
+            air: (area.air.or(waiting.air))
+                .filter(|_| has(Part::ColderWithHeight))
+                .map(|air| Warmth {
+                    at_zero: air.warmth,
+                    lapse: air.lapse,
+                }),
+            character_select: None,
+            sound: None,
+        }
+    }
+
+    fn air(&self) -> Option<Air> {
+        self.air.as_ref().map(|air| Air {
+            warmth: air.at_zero,
+            lapse: air.lapse,
+        })
+    }
+
+    fn has(&self, part: Part) -> bool {
+        match part {
+            Part::Private => self.private.is_some(),
+            Part::Mounts => self.mounts.is_some(),
+            Part::Sky => self.sky.is_some(),
+            Part::Haze => self.haze.is_some(),
+            Part::LiesIn => self.inside.is_some(),
+            Part::SteepestWalk => self.steepest_walk.is_some(),
+            Part::SharperMap => self.map_detail.is_some(),
+            Part::FinerGround => self.made.is_some(),
+            Part::ColderWithHeight => self.air.is_some(),
+            Part::CharacterSelect => self.character_select.is_some(),
+            Part::Sound => self.sound.is_some(),
+        }
+    }
+
+    /// Gives `area` the part as the card holds it, or says what the part still lacks.
+    fn set(&self, part: Part, area: &mut AreaDef) -> Result<(), Lacks> {
+        match part {
+            Part::Private => {
+                area.private = self.private.as_ref().map(PrivateCopy::rules).transpose()?;
+            }
+            Part::Mounts => {
+                if let Some(mounts) = &self.mounts {
+                    area.mounts = mounts.allowed.clone();
+                }
+            }
+            Part::Sky => {
+                if let Some(sky) = &self.sky {
+                    area.light.dome = sky.dome.clone();
+                    area.light.sky = sky.sky;
+                }
+            }
+            Part::Haze => {
+                if let Some(haze) = &self.haze {
+                    area.light.moist_scatter = haze.moist_scatter;
+                }
+            }
+            Part::LiesIn => area.inside = self.inside.clone(),
+            Part::SteepestWalk => {
+                if let Some(walk) = &self.steepest_walk {
+                    area.steepest_walk = walk.slope;
+                }
+            }
+            Part::SharperMap => {
+                if let Some(map) = &self.map_detail {
+                    area.map_detail = map.pixels;
+                }
+            }
+            Part::FinerGround => {
+                if let Some(made) = &self.made {
+                    area.made = made.clone();
+                }
+            }
+            Part::ColderWithHeight => area.air = self.air(),
+            Part::CharacterSelect | Part::Sound => {}
+        }
+        Ok(())
+    }
+}

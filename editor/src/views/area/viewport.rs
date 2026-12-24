@@ -18,7 +18,6 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
-use engine::core::ground::LiquidSurface;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -86,8 +85,6 @@ pub struct Request {
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
-    /// Whether the ground is shown without its liquid.
-    pub bare_bed: bool,
     pub ghost: Option<Ghost>,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
@@ -271,8 +268,8 @@ struct RenderedView {
     size: [u32; 2],
     rendered: OrbitCamera,
     scene: StandingScene,
-    /// The stroke whose terrain is laid, and whether it is laid bare of liquid.
-    shaped: (Option<u64>, bool),
+    /// The stroke whose terrain is laid.
+    shaped: Option<u64>,
     /// The stroke whose terrain's top tiles are being read before it is laid.
     reading_tops: Option<(StrokeTerrain, Task<()>)>,
     ghost: Option<(PropId, Entity)>,
@@ -465,7 +462,7 @@ impl RenderedView {
             size,
             rendered: OrbitCamera::default(),
             scene: StandingScene::new(root, layer, camera),
-            shaped: (None, false),
+            shaped: None,
             reading_tops: None,
             ghost: None,
             stood: None,
@@ -496,6 +493,8 @@ impl RenderedView {
     fn draw(&mut self, world: &mut World, request: Request) {
         self.set_active(world, true);
         origin::move_origin(world, request.camera.origin());
+        let lens = request.camera.lens();
+        let relensed = lens != self.rendered.lens();
         if request.size != self.size && request.size[0] > 0 && request.size[1] > 0 {
             world
                 .resource_mut::<EguiUserTextures>()
@@ -507,9 +506,11 @@ impl RenderedView {
             if let Ok(mut camera) = world.get_entity_mut(self.camera) {
                 camera.insert((
                     RenderTarget::Image(self.image.clone().into()),
-                    camera::lens(LENS, request.size[0], request.size[1]),
+                    camera::lens(lens, request.size[0], request.size[1]),
                 ));
             }
+        } else if relensed && let Ok(mut camera) = world.get_entity_mut(self.camera) {
+            camera.insert(camera::lens(lens, self.size[0], self.size[1]));
         }
         let area = request.picture.area.clone();
         let anew = self
@@ -517,7 +518,7 @@ impl RenderedView {
             .area()
             .is_none_or(|stood| !Arc::ptr_eq(stood, &area));
         if self.scene.stand(world, &area, &request.content) && anew {
-            self.shaped = (None, false);
+            self.shaped = None;
         }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
         self.scene
@@ -538,7 +539,7 @@ impl RenderedView {
         let ground = area.heights.at_hand().height_at(request.camera.target);
         {
             let viewport = Vec2::new(request.size[0] as f32, request.size[1] as f32);
-            let view = view_from(request.transform, viewport);
+            let view = view_from(request.transform, viewport, request.camera.lens());
             let at = request.camera.target;
             let near_eye = within_reach_of(
                 request.camera.origin().world_space(view.eye()),
@@ -603,10 +604,7 @@ impl RenderedView {
             // must never be shown as.
             self.reading_tops = None;
         }
-        let asked = (
-            request.stroke.as_ref().map(|stroke| stroke.revision),
-            request.bare_bed,
-        );
+        let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
         if self.shaped == asked {
             return;
         }
@@ -638,29 +636,14 @@ impl RenderedView {
             None if !Arc::ptr_eq(&area, &request.picture.area) => return,
             None => None,
         };
-        let shaped = (
-            stroked.as_ref().map(|(stroke, _)| stroke.revision),
-            request.bare_bed,
-        );
-        self.shaped = shaped;
+        self.shaped = stroked.as_ref().map(|(stroke, _)| stroke.revision);
         let ground = match &stroked {
             Some((stroke, (terrains, liquids))) => {
                 ShapedGround::played(&stroke.ground, (terrains, liquids))
             }
             None => ShapedGround::of(&area),
         };
-        let dry = LiquidSurface::dry(area.heights.size(), area.liquid.relief());
-        self.scene.lay_ground(
-            world,
-            if request.bare_bed {
-                ShapedGround {
-                    liquid: &dry,
-                    ..ground
-                }
-            } else {
-                ground
-            },
-        );
+        self.scene.lay_ground(world, ground);
     }
 
     /// The latest of the stroke's grounds whose top tiles are in memory, so a read of them on a

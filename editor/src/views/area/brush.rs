@@ -13,13 +13,15 @@ use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::geometry::inside_outline;
 use engine::core::ground::{
-    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, LiquidMap, LiquidSurface, PaintMap,
-    TileKey,
+    GroundGrid, GroundHeight, GroundSize, GroundValue, Heightfield, Level, LiquidMap,
+    LiquidSurface, PaintMap, Relief, TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, MeterPos, Meters};
+use engine::core::units::{Degrees, GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::{AreaDef, Numbered, Picture, PlayedGround, TerrainId};
+use engine::systems::area::{
+    Area, AreaDef, Numbered, Picture, PlayedGround, ReliefLimits, TerrainId,
+};
 use engine::systems::liquid::LiquidId;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
@@ -45,13 +47,19 @@ const SMOOTH_RATE: f32 = 4.0;
 /// How much of the way toward the anchor a second of full-strength flattening goes.
 const FLATTEN_RATE: f32 = 4.0;
 
-/// How wide and hard a brush is, and how its strength falls toward its edge: 0 keeps full
-/// strength to the rim, 1 falls off from the centre.
+/// How wide and hard a brush is, whether its strength falls off toward its rim, and what it
+/// keeps to.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Brush {
     pub radius: Meters,
     pub strength: f32,
-    pub falloff: f32,
+    /// Whether the strength falls off toward the rim: a sheer side without.
+    pub soft_edge: bool,
+    /// The height shaping holds the ground at: rising stops at it from below and sinking from
+    /// above, and ground already past it is left as it is.
+    pub stops_at: Option<Meters>,
+    /// The slope a terrain is painted only above.
+    pub steeper_than: Option<Degrees>,
 }
 
 impl Default for Brush {
@@ -59,10 +67,15 @@ impl Default for Brush {
         Brush {
             radius: Meters(4.0),
             strength: 0.5,
-            falloff: 0.5,
+            soft_edge: true,
+            stops_at: None,
+            steeper_than: None,
         }
     }
 }
+
+/// How much of a soft-edged brush's strength falls off from its middle to its rim.
+const SOFT_EDGE: f32 = 0.5;
 
 impl Brush {
     pub fn grow(&mut self) {
@@ -73,11 +86,12 @@ impl Brush {
         self.radius = Meters((self.radius.0 / RADIUS_STEP).max(SMALLEST_RADIUS.0));
     }
 
-    /// The level of the ground the brush edits: the finest whose samples lie no farther apart
-    /// than those of the finest level under the widest brush that edits it.
-    pub fn level(&self) -> u8 {
+    /// The level of a ground whose coarsest is `top` that the brush edits: the finest whose
+    /// samples lie no farther apart than those of the finest level under the widest brush that
+    /// edits it, or the coarsest there is.
+    pub fn level(&self, top: u8) -> u8 {
         let over = (self.radius.0 / FINEST_RADIUS.0).log2().ceil();
-        over.clamp(0.0, f64::from(u8::MAX)) as u8
+        over.clamp(0.0, f64::from(top)) as u8
     }
 
     /// How much of the brush's strength lands `distance` from its centre.
@@ -86,8 +100,10 @@ impl Brush {
         if t >= 1.0 {
             return 0.0;
         }
-        let soft = (1.0 - t * t).powi(2);
-        (1.0 - self.falloff) + self.falloff * soft
+        if !self.soft_edge {
+            return 1.0;
+        }
+        (1.0 - SOFT_EDGE) + SOFT_EDGE * (1.0 - t * t).powi(2)
     }
 }
 
@@ -105,16 +121,26 @@ pub enum SculptMode {
     Level,
 }
 
-/// Which ground a paint stroke may lay its terrain on, told by the liquid over it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
+/// Which ground a paint stroke may lay its terrain on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray)]
 pub enum PaintMask {
     #[default]
-    #[strum(serialize = "anywhere")]
     Anywhere,
-    #[strum(serialize = "under liquid")]
-    UnderLiquid,
-    #[strum(serialize = "dry ground")]
+    /// Only the terrain the stroke's first dab lies on.
+    Pressed,
     DryGround,
+    UnderLiquid,
+}
+
+impl PaintMask {
+    pub fn says(self) -> &'static str {
+        match self {
+            PaintMask::Anywhere => "everything",
+            PaintMask::Pressed => "what you press on",
+            PaintMask::DryGround => "dry ground",
+            PaintMask::UnderLiquid => "under liquid",
+        }
+    }
 }
 
 /// A stroke of a terrain brush in progress: the terrain as the stroke has shaped it so far,
@@ -138,6 +164,8 @@ pub struct Stroke {
     pub revision: u64,
     /// The height under the stroke's first dab, once it is laid.
     pub anchor: Option<Meters>,
+    /// Where the stroke's first dab fell, or the first point of the outline it fills.
+    began: Option<Pos<Meters>>,
     pub what: StrokeKind,
     /// The dabs not yet laid, in the order the brush made them.
     waiting: VecDeque<Dab>,
@@ -319,6 +347,7 @@ impl Stroke {
         let loaded = &on.area;
         Some(Stroke {
             anchor: None,
+            began: None,
             shown: Arc::new(PlayedGround::of(&on.picture.area)),
             heights: Arc::new(shared(&area.heights, &loaded.heights)),
             paint: Arc::new(shared(&area.paint, &loaded.paint)),
@@ -379,9 +408,14 @@ impl Stroke {
             }
             ready.extend(self.waiting.pop_front());
         }
-        if ready.is_empty() {
+        let Some(first) = ready.first() else {
             return self.waiting.is_empty();
-        }
+        };
+        self.began.get_or_insert_with(|| {
+            (first.fill.as_ref())
+                .and_then(|outline| outline.first().copied())
+                .unwrap_or(first.at)
+        });
         let ready = stamped(ready);
         let mut laid = self.laid();
         let what = self.what;
@@ -436,6 +470,7 @@ impl Stroke {
             terrains: self.terrains.clone(),
             liquids: self.liquids.clone(),
             anchor: self.anchor,
+            began: self.began,
             refused: self.refused.clone(),
             played: self.played.clone(),
             shown: self.shown.clone(),
@@ -461,8 +496,10 @@ impl Stroke {
             // A pour may reach far, and reads the ground it reaches as it is laid, off the frame.
             (_, StrokeKind::Pour(_)) => 0..0,
             (Some(_), _) => 0..1,
-            (None, StrokeKind::Unpaint { .. }) => 0..brush.level() + 1,
-            (None, _) => brush.level()..brush.level() + 1,
+            (None, _) => {
+                let level = brush.level(self.heights.top());
+                level..level + 1
+            }
         };
         let mut read = true;
         for level in levels {
@@ -524,6 +561,7 @@ pub(super) struct Laid {
     terrains: Numbered<TerrainId>,
     liquids: Numbered<LiquidId>,
     anchor: Option<Meters>,
+    began: Option<Pos<Meters>>,
     refused: Option<Refused>,
     played: Arc<PlayedOn>,
     /// The ground as it was shown before the run.
@@ -561,38 +599,37 @@ impl Laid {
             brush, at, seconds, ..
         } = *dab;
         let brush = &brush;
+        let began = self.began.unwrap_or(at);
         let anchor = *self
             .anchor
-            .get_or_insert_with(|| self.heights.height_at(at));
+            .get_or_insert_with(|| self.heights.height_at(began));
+        let played = self.played.clone();
+        let ground = &played.picture.area;
+        let keeps = |mask| Keeps {
+            mask,
+            steeper_than: brush.steeper_than,
+            began,
+        };
         match what {
             StrokeKind::Sculpt(mode) => {
-                sculpt(
-                    Arc::make_mut(&mut self.heights),
-                    brush,
-                    mode,
-                    at,
-                    seconds,
-                    anchor,
-                );
+                let heights = Arc::make_mut(&mut self.heights);
+                sculpt(heights, brush, mode, at, seconds, anchor);
+                let relief = heights.relief();
+                if self.liquid.relief() != relief {
+                    self.liquid = Arc::new(self.liquid.with_relief(relief));
+                }
             }
             StrokeKind::Paint { terrain, mask } => {
                 let index = self.terrains.number(terrain).unwrap_or(0);
-                let (heights, liquid) = (&self.heights, &self.liquid);
-                let takes = |column, row| masked(mask, heights, liquid, column, row);
                 let painted = Arc::make_mut(&mut self.paint);
                 match &dab.fill {
-                    Some(outline) => fill(painted, outline, index, takes),
-                    None => paint(painted, brush, Some(index), at, takes),
+                    Some(outline) => fill(painted, outline, index, ground, keeps(mask)),
+                    None => paint(painted, brush, index, at, ground, keeps(mask)),
                 }
             }
             StrokeKind::Unpaint { mask } => {
-                let (heights, liquid) = (&self.heights, &self.liquid);
                 let painted = Arc::make_mut(&mut self.paint);
-                for level in 0..=brush.level().min(painted.top()) {
-                    paint_on(painted, brush, level, None, at, |column, row| {
-                        masked(mask, heights, liquid, column, row)
-                    });
-                }
+                unpaint(painted, brush, at, ground, keeps(mask));
             }
             StrokeKind::Flood { .. } => {}
             StrokeKind::Pour(pour) => {
@@ -701,8 +738,9 @@ pub fn next_revision() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Moves the heights under the brush at `at` for `seconds` of stroke.
-pub fn sculpt(
+/// Moves the heights under the brush at `at` for `seconds` of stroke, widening the limits they
+/// are held within where the ground goes past them.
+fn sculpt(
     heights: &mut Heightfield,
     brush: &Brush,
     mode: SculptMode,
@@ -710,12 +748,12 @@ pub fn sculpt(
     seconds: f32,
     anchor: Meters,
 ) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, true, brush, at) else {
+    let level = brush.level(heights.top());
+    let Some(reach) = Reach::of(heights.size(), level, true, brush, at) else {
         return;
     };
     let pace = f64::from(1u32 << level);
-    let relief = heights.relief();
+    let stop = brush.stops_at.map(|stop| stop.0);
     // Smoothing reads a value beyond each side of the brush.
     let before = Around::read(heights, level, &reach, 1);
     let height = |column: u32, row: u32| meters(before.at(column, row));
@@ -730,9 +768,16 @@ pub fn sculpt(
                 return None;
             }
             let here = height(column, row);
+            let step = f64::from(SCULPT_RATE * weight * seconds) * pace;
             let moved = match mode {
-                SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds) * pace,
-                SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds) * pace,
+                SculptMode::Raise => match stop {
+                    Some(stop) if here >= stop => return None,
+                    stop => stop.map_or(here + step, |stop| stop.min(here + step)),
+                },
+                SculptMode::Lower => match stop {
+                    Some(stop) if here <= stop => return None,
+                    stop => stop.map_or(here - step, |stop| stop.max(here - step)),
+                },
                 SculptMode::Smooth => {
                     let mean = [
                         height(column.saturating_sub(1), row),
@@ -749,98 +794,157 @@ pub fn sculpt(
                     here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
                 }
             };
-            Some(GroundHeight::of(relief.clamp(Meters(moved))))
+            Some(GroundHeight::of(Meters(moved)))
         },
+    );
+    let first = (i64::from(reach.first.0), i64::from(reach.first.1));
+    widen(
+        heights,
+        heights.block_at(level, first, reach.columns, reach.rows),
     );
 }
 
-/// Lays the terrain `index` under the brush at `at`, on the pixels `takes` says take it: wholly
-/// where the brush is strong, and dithered toward its rim as its falloff weakens, so a painted
-/// edge frays instead of cutting.
-pub fn paint(
-    paint: &mut PaintMap,
-    brush: &Brush,
-    index: Option<u8>,
-    at: Pos<Meters>,
-    takes: impl Fn(u32, u32) -> bool + Sync,
-) {
-    paint_on(paint, brush, brush.level(), index, at, takes);
+/// Widens the limits `heights` is held within, a whole metre at a time, to hold `values`.
+pub(super) fn widen(heights: &mut Heightfield, values: impl IntoIterator<Item = GroundHeight>) {
+    let relief = heights.relief();
+    let (lowest, highest) = values.into_iter().map(meters).fold(
+        (relief.lowest.0, relief.highest.0),
+        |(lowest, highest), value| (lowest.min(value), highest.max(value)),
+    );
+    if lowest < relief.lowest.0 || highest > relief.highest.0 {
+        *heights = heights.with_relief(Relief {
+            lowest: Meters(lowest.floor()),
+            highest: Meters(highest.ceil()),
+            ..relief
+        });
+    }
 }
 
-/// Paints the terrain at `index` among the area's under `brush` at `at`, on `level` of the
-/// paint, or takes what was painted there off where `index` is none; only where `takes` lets it
-/// at each finest pixel.
-fn paint_on(
+/// What a paint stroke keeps to, apart from the reach of its brush.
+#[derive(Clone, Copy)]
+struct Keeps {
+    mask: PaintMask,
+    steeper_than: Option<Degrees>,
+    /// Where the stroke began.
+    began: Pos<Meters>,
+}
+
+impl Keeps {
+    /// Which pixels of the `columns` × `rows` block of `level` from `first` the stroke takes,
+    /// judged on `ground` as the view plays it before the stroke.
+    fn within(
+        self,
+        ground: &Area,
+        level: u8,
+        first: (u32, u32),
+        columns: u32,
+        rows: u32,
+    ) -> impl Fn(u32, u32) -> bool + Sync {
+        let from = (i64::from(first.0), i64::from(first.1));
+        let pressed = (self.mask == PaintMask::Pressed).then(|| {
+            let laid = ground.laid();
+            (
+                laid.block_at(level, from, columns, rows),
+                laid.at(self.began),
+            )
+        });
+        let corners = self.steeper_than.map(|steeper| {
+            let corners = ground
+                .heights
+                .block_kept(level, from, columns + 1, rows + 1);
+            (corners, steeper)
+        });
+        let spacing = TileKey::spacing(level).0;
+        move |column, row| {
+            let (x, y) = ((column - first.0) as usize, (row - first.1) as usize);
+            let wet = || {
+                let at = PaintMap::pixel_pos(column << level, row << level);
+                ground.liquid.depth_at(&ground.heights, at).0 > 0.0
+            };
+            let masked = match self.mask {
+                PaintMask::Anywhere => true,
+                PaintMask::Pressed => pressed.as_ref().is_some_and(|(terrains, pressed)| {
+                    terrains[y * columns as usize + x] == *pressed
+                }),
+                PaintMask::UnderLiquid => wet(),
+                PaintMask::DryGround => !wet(),
+            };
+            masked
+                && corners.as_ref().is_none_or(|(corners, steeper)| {
+                    let across = columns as usize + 1;
+                    let corner = |dx: usize, dy: usize| meters(corners[(y + dy) * across + x + dx]);
+                    let east = (corner(1, 0) - corner(0, 0) + corner(1, 1) - corner(0, 1)) / 2.0;
+                    let south = (corner(0, 1) - corner(0, 0) + corner(1, 1) - corner(1, 0)) / 2.0;
+                    (east.hypot(south) / spacing).atan().to_degrees() > f64::from(steeper.0)
+                })
+        }
+    }
+}
+
+/// Lays the terrain at `index` among the area's under the brush at `at`, where `keeps` lets it:
+/// wholly where the brush is strong, and dithered toward its rim as its falloff weakens, so a
+/// painted edge frays instead of cutting.
+fn paint(
     paint: &mut PaintMap,
     brush: &Brush,
-    level: u8,
-    index: Option<u8>,
+    index: u8,
     at: Pos<Meters>,
-    takes: impl Fn(u32, u32) -> bool + Sync,
+    ground: &Area,
+    keeps: Keeps,
 ) {
-    let Some(reach) = Reach::of(level, false, brush, at) else {
+    let level = brush.level(paint.top());
+    let Some(reach) = Reach::of(paint.size(), level, false, brush, at) else {
         return;
     };
-    let laid = index.unwrap_or(<u8 as GroundValue>::UNSAID);
+    let takes = keeps.within(ground, level, reach.first, reach.columns, reach.rows);
     paint.put_block(
         level,
         reach.first,
         reach.columns,
         reach.rows,
-        |column, row| {
-            let weight = brush.weight(reach.distance(column, row)?);
-            let finest = (column << level, row << level);
-            (weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1))
-                .then_some(laid)
-        },
+        |column, row| (reach.stamps(brush, column, row) && takes(column, row)).then_some(index),
+    );
+}
+
+/// Takes all paint off under the brush at `at`, where `keeps` lets it, however coarse it was
+/// laid: the ground shows what lies there where nothing is painted.
+fn unpaint(paint: &mut PaintMap, brush: &Brush, at: Pos<Meters>, ground: &Area, keeps: Keeps) {
+    let level = brush.level(paint.top());
+    let Some(reach) = Reach::of(paint.size(), level, false, brush, at) else {
+        return;
+    };
+    let takes = keeps.within(ground, level, reach.first, reach.columns, reach.rows);
+    paint.unsay(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| reach.stamps(brush, column, row) && takes(column, row),
     );
 }
 
 /// Paints the terrain at `index` among the area's over the whole of `outline`, at the finest
-/// level, where `takes` lets it.
-fn fill(
-    paint: &mut PaintMap,
-    outline: &[Pos<Meters>],
-    index: u8,
-    takes: impl Fn(u32, u32) -> bool + Sync,
-) {
+/// level, where `keeps` lets it.
+fn fill(paint: &mut PaintMap, outline: &[Pos<Meters>], index: u8, ground: &Area, keeps: Keeps) {
     let bounds = Rect::from_points(outline.iter().copied());
     let cell = TileKey::spacing(0).0;
-    let to = |at: f64, origin: f64| ((at - origin) / cell).floor().max(0.0) as u32;
+    let (across, down) = paint.size().paint_pixels();
+    let to = |at: f64, origin: f64, count: u32| {
+        (((at - origin) / cell).floor().max(0.0) as u32).min(count - 1)
+    };
     let first = (
-        to(bounds.min_x(), GROUND_ORIGIN.x),
-        to(bounds.min_y(), GROUND_ORIGIN.y),
+        to(bounds.min_x(), GROUND_ORIGIN.x, across),
+        to(bounds.min_y(), GROUND_ORIGIN.y, down),
     );
-    let last = (
-        to(bounds.max_x(), GROUND_ORIGIN.x),
-        to(bounds.max_y(), GROUND_ORIGIN.y),
-    );
-    paint.put_block(
-        0,
-        first,
-        last.0 - first.0 + 1,
-        last.1 - first.1 + 1,
-        |column, row| {
-            let at = PaintMap::pixel_pos(column, row);
-            (inside_outline(outline, at) && takes(column, row)).then_some(index)
-        },
-    );
-}
-
-/// Whether a stroke painting where `mask` says takes the finest pixel at `(column, row)`.
-fn masked(
-    mask: PaintMask,
-    heights: &Heightfield,
-    liquid: &LiquidSurface,
-    column: u32,
-    row: u32,
-) -> bool {
-    let wet = liquid.depth_at(heights, PaintMap::pixel_pos(column, row)).0 > 0.0;
-    match mask {
-        PaintMask::Anywhere => true,
-        PaintMask::UnderLiquid => wet,
-        PaintMask::DryGround => !wet,
-    }
+    let columns = to(bounds.max_x(), GROUND_ORIGIN.x, across) - first.0 + 1;
+    let rows = to(bounds.max_y(), GROUND_ORIGIN.y, down) - first.1 + 1;
+    let takes = keeps.within(ground, 0, first, columns, rows);
+    paint.put_block(0, first, columns, rows, |column, row| {
+        let at = PaintMap::pixel_pos(column, row);
+        let within = (first.0..first.0 + columns).contains(&column)
+            && (first.1..first.1 + rows).contains(&row);
+        (within && inside_outline(outline, at) && takes(column, row)).then_some(index)
+    });
 }
 
 /// Lists `terrain` among an area's `terrains` where the ground `on` shows already plays it, among
@@ -875,8 +979,9 @@ fn dither(column: u32, row: u32) -> f32 {
 
 /// The values of `level` within the brush at `at`, each with its distance from the brush's
 /// centre: the samples of a sampled grid, which lie on the points between pixels, or else the
-/// pixels, each by its middle. What lies past the ground is left to the ground to refuse.
+/// pixels, each by its middle: none past the ground, however far the brush reaches.
 fn under(
+    size: GroundSize,
     level: u8,
     sampled: bool,
     brush: &Brush,
@@ -887,11 +992,21 @@ fn under(
     let reach = brush.radius.0;
     let first = Heightfield::sample_pos(0, 0);
     let along = move |at: f64, from: f64| (at - from) / spacing - shift;
-    let range = move |middle: f64, from: f64| {
+    let range = move |middle: f64, from: f64, finest: u32| {
+        let last = if sampled {
+            (finest - 1).div_ceil(1 << level)
+        } else {
+            (finest - 1) >> level
+        };
         (along(middle - reach, from).floor().max(0.0) as u32)
-            ..=(along(middle + reach, from).ceil().max(0.0) as u32)
+            ..=(along(middle + reach, from).ceil().max(0.0) as u32).min(last)
     };
-    let (columns, rows) = (range(at.x, first.x), range(at.y, first.y));
+    let (across, down) = if sampled {
+        size.samples()
+    } else {
+        size.paint_pixels()
+    };
+    let (columns, rows) = (range(at.x, first.x, across), range(at.y, first.y, down));
     rows.flat_map(move |row| {
         columns.clone().filter_map(move |column| {
             let place = Pos::new(
@@ -915,8 +1030,14 @@ struct Reach {
 
 impl Reach {
     /// The values of `level` within the brush at `at`; none when it reaches none.
-    fn of(level: u8, sampled: bool, brush: &Brush, at: Pos<Meters>) -> Option<Reach> {
-        let within: Vec<(u32, u32, f64)> = under(level, sampled, brush, at).collect();
+    fn of(
+        size: GroundSize,
+        level: u8,
+        sampled: bool,
+        brush: &Brush,
+        at: Pos<Meters>,
+    ) -> Option<Reach> {
+        let within: Vec<(u32, u32, f64)> = under(size, level, sampled, brush, at).collect();
         let first = (
             within.iter().map(|&(column, ..)| column).min()?,
             within.iter().map(|&(_, row, _)| row).min()?,
@@ -935,6 +1056,15 @@ impl Reach {
             columns,
             rows,
             distances,
+        })
+    }
+
+    /// Whether the brush paints the pixel at `(column, row)`: the weaker its strength there, the
+    /// fewer of the pixels round it do.
+    fn stamps(&self, brush: &Brush, column: u32, row: u32) -> bool {
+        self.distance(column, row).is_some_and(|distance| {
+            let weight = brush.weight(distance);
+            weight > 0.0 && weight >= dither(column, row)
         })
     }
 
@@ -1031,6 +1161,11 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
     area.liquid_map = (*stroke.liquid_map).clone();
     area.terrains = stroke.terrains.clone();
     area.liquids = stroke.liquids.clone();
+    let relief = stroke.heights.relief();
+    area.relief = ReliefLimits {
+        lowest: relief.lowest,
+        highest: relief.highest,
+    };
     let reader = project.reader();
     let scope = Arc::clone(&reader);
     let (bundle, view, revision) = (bundle.to_owned(), super::view_key(bundle), stroke.revision);
@@ -1044,7 +1179,9 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         move |_| -> std::io::Result<_> {
             let changed = area.ground_files_changed(&before, &target);
             let written = reader.write_only(&target, &area, move |file| changed.contains(file))?;
-            let fields = (area.terrains != before.terrains || area.liquids != before.liquids)
+            let fields = (area.terrains != before.terrains
+                || area.liquids != before.liquids
+                || area.relief != before.relief)
                 .then(|| reader.write_fields(&target, &area))
                 .transpose()?;
             Ok((area, written, fields))

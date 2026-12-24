@@ -5,15 +5,16 @@
 use std::collections::BTreeSet;
 
 use engine::core::ground::{
-    BODY_REACH, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid, GroundValue,
-    Groundwork, Groundworks, Heightfield, LiquidLevel, LiquidMap, LiquidSurface, SAMPLES_PER_METER,
-    TILE_PIXELS, TileKey,
+    BODY_REACH, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid, GroundHeight,
+    GroundValue, Groundwork, Groundworks, Heightfield, LiquidLevel, LiquidMap, LiquidSurface,
+    Relief, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::Meters;
 use engine::systems::liquid::LiquidId;
 use ui::words;
 
+use super::brush::widen;
 use super::draw::Refused;
 
 /// What is laid over the ground, or taken off it, at the points of a gesture.
@@ -103,7 +104,13 @@ impl PouredGround<'_> {
             deepest: bed.deepest,
             joins: mouth.and_then(|mouth| self.liquid.surface_over(self.heights, mouth)),
         }];
-        let Some(works) = Groundworks::over(self.heights, &cut) else {
+        // A bed is cut no lower than its own depth under the lowest the ground may lie.
+        let relief = self.heights.relief();
+        let room = self.heights.with_relief(Relief {
+            lowest: Meters(relief.lowest.0 - bed.depth.0),
+            ..relief
+        });
+        let Some(works) = Groundworks::over(&room, &cut) else {
             return Ok(());
         };
         let Some(channel) = works.channel(0) else {
@@ -127,6 +134,21 @@ impl PouredGround<'_> {
         );
         let heights = works.heights();
         write(self.heights, &heights, &reached);
+        let cut_to: Vec<GroundHeight> = reached
+            .iter()
+            .flat_map(|key| {
+                let from = (
+                    i64::from(key.column * TILE_PIXELS),
+                    i64::from(key.row * TILE_PIXELS),
+                );
+                self.heights
+                    .block_at(0, from, TILE_PIXELS + 1, TILE_PIXELS + 1)
+            })
+            .collect();
+        widen(self.heights, cut_to);
+        if self.liquid.relief() != self.heights.relief() {
+            *self.liquid = self.liquid.with_relief(self.heights.relief());
+        }
         self.lay(
             DrawnLiquid::Path {
                 liquid: index,

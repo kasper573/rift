@@ -1,30 +1,34 @@
 //! The editor's scenarios, played as a designer works an area: on the area the game starts in, the
 //! stage turned, panned, zoomed and flown across, drawn back from the ground in steps and looked
 //! round at each, its ground sculpted and painted with brushes small and wide, hollows flooded,
-//! props placed, moved, copied and pasted, packs of creatures put to live in outlines, floors, ways and houses drawn, a house dragged
-//! across the ground, edits undone and done again, the scene's tree browsed and what it holds
-//! framed, and another area opened and left; and on the area of the game's home place, which may
-//! be far larger, the stage drawn back over all it takes in. Every target comes from what the
-//! editor's probe reports, and what a scenario arms from the game (a prop, a creature, a terrain, a
-//! liquid, a floor, a way, a building, another area) from the game's own content, so a
-//! scenario names nothing of any game.
+//! props placed, moved, strewn, copied and pasted, packs of creatures put to live in boxes, floors,
+//! ways and houses drawn, a house dragged across the ground, edits undone and done again, the
+//! scene's tree browsed and what it holds framed, and another area opened and left; and on the area
+//! of the game's home place, which may be far larger, the stage drawn back over all it takes in.
+//! Every target comes from what the editor's probe reports, and what a scenario arms from the game
+//! (a prop, a creature, a terrain, a liquid, a floor, a way, a building, another area) from the
+//! game's own content, so a scenario names nothing of any game.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use editor::views::area::camera::LENS;
+use editor::views::area::kinds::{Armed, ReadyCard};
 use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, WindowPx};
-use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{AreaDef, AreaId};
+use engine::systems::area::{AreaDef, AreaId, TerrainDef};
 use engine::systems::build::{BuildingDef, FloorDef};
 use engine::systems::input::map::KeyModifiers;
+use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::{
-    EditorSnapshot, EditorStage, EditorTab, GameAnswers, ProbeGameQuestion, ProbeLiquid,
+    EditorSnapshot, EditorStage, EditorTab, EditorTreeRow, GameAnswers, ProbeGameQuestion,
+    ProbeLiquid,
 };
 use engine::systems::way::WayDef;
+use engine::systems::{GameSettings, registry};
 
 use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
@@ -46,56 +50,56 @@ pub struct EditorScenario {
     pub script: Play,
 }
 
-/// What the scenarios pick from the game, each by its path in the game folder, which the
-/// catalogue names its card by.
+/// What the scenarios pick from the game: the area they play on, the widest other, and the
+/// cards they arm.
 struct Picks {
     start: AreaId,
-    prop: Option<String>,
-    creature: Option<String>,
-    terrain: Option<String>,
-    liquid: Option<String>,
-    floor: Option<String>,
-    way: Option<String>,
-    building: Option<String>,
+    prop: Option<Card>,
+    creature: Option<Card>,
+    terrain: Option<Card>,
+    liquid: Option<Card>,
+    floor: Option<Card>,
+    way: Option<Card>,
+    building: Option<Card>,
     other_area: Option<String>,
 }
 
 impl Picks {
-    /// The first prop of the game nobody walks around, so that placing it anywhere changes no
-    /// walk the game checks; the first terrain and the first liquid the area the game starts in
-    /// lays; the game's first creature, floor, way and building; and the widest other area of
-    /// the game.
+    /// The first prop of the game that stands free and nobody walks around, so that placing it
+    /// anywhere changes no walk the game checks; the first terrain and the first liquid the area
+    /// the game starts in lays; the game's first creature, floor, way and building; and the widest
+    /// other area of the game.
     fn of(content: &Content) -> Picks {
         let start = content.built::<GameSettings>().start.area;
         let def = start.get(content);
-        fn first<Row: ContentFile>(content: &Content) -> Option<String> {
+        fn first<Row: ContentFile>(content: &Content) -> Option<Card> {
             content
                 .table::<Row>()
                 .iter()
                 .map(|(id, _)| id.path(content))
                 .min()
-                .map(str::to_owned)
+                .map(|path| Card::of_file::<Row>(content, path))
         }
         Picks {
             start,
             prop: content
                 .table::<PropDef>()
                 .iter()
-                .filter(|(_, prop)| prop.footprint.is_none())
+                .filter(|(_, prop)| prop.footprint.is_none() && prop.opening.is_none())
                 .map(|(id, _)| id.path(content))
                 .min()
-                .map(str::to_owned),
+                .map(|path| Card::of_file::<PropDef>(content, path)),
             creature: first::<NpcDef>(content),
             terrain: def
                 .terrains
                 .in_order()
                 .first()
-                .map(|id| id.path(content).to_owned()),
+                .map(|id| Card::of_file::<TerrainDef>(content, id.path(content))),
             liquid: def
                 .liquids
                 .in_order()
                 .first()
-                .map(|id| id.path(content).to_owned()),
+                .map(|id| Card::of_file::<LiquidDef>(content, id.path(content))),
             floor: first::<FloorDef>(content),
             way: first::<WayDef>(content),
             building: first::<BuildingDef>(content),
@@ -109,6 +113,43 @@ impl Picks {
     }
 }
 
+/// A card of the catalogue: the kind the probe reports it by, and the name the search finds it
+/// by.
+#[derive(Clone)]
+struct Card {
+    kind: String,
+    name: String,
+}
+
+impl Card {
+    fn of(armed: Armed, names: &HashMap<String, String>) -> Card {
+        Card {
+            kind: armed.key(),
+            name: armed.name(names),
+        }
+    }
+
+    /// The card of the file of `Row` at `path`.
+    fn of_file<Row: ContentFile>(content: &Content, path: &str) -> Card {
+        let names = registry()
+            .shown_names(content, Row::TABLE)
+            .into_iter()
+            .flatten()
+            .filter(|(_, name)| !name.trim().is_empty())
+            .collect();
+        Card::of(Armed::File(path.to_owned()), &names)
+    }
+
+    /// The card that shapes the ground, which raises it as it is picked up.
+    fn shape() -> Card {
+        Card::of(Armed::Shape, &HashMap::new())
+    }
+
+    fn scatter() -> Card {
+        Card::of(Armed::Ready(ReadyCard::Scatter), &HashMap::new())
+    }
+}
+
 /// The scenarios played on the area the game starts in, in the order they play.
 pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     let picks = Picks::of(content);
@@ -118,7 +159,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenario("editor-fly", Class::Busy, fly_low),
         scenario("editor-jump", Class::Busy, jump_about),
         EditorScenario {
-            setup: Box::new(|driver| arm(driver, RAISE)),
+            setup: Box::new(|driver| arm(driver, &Card::shape())),
             ..scenario("editor-brush", Class::Busy, |driver| {
                 strokes(driver, STROKE)
             })
@@ -127,7 +168,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             setup: Box::new(|driver| {
                 select(driver)?;
                 draw_back_by(driver, WIDE_LINES)?;
-                arm(driver, RAISE)?;
+                arm(driver, &Card::shape())?;
                 resize_brush(driver, BRUSH_STEPS)
             }),
             ..scenario("editor-brush-wide", Class::Busy, |driver| {
@@ -151,10 +192,20 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     if let Some(creature) = picks.creature {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
-                take_in(driver, PACK_ACROSS)?;
+                take_in(driver, BOXED_ACROSS)?;
                 arm(driver, &creature)
             }),
-            ..scenario("editor-pack", Class::Busy, lay_packs)
+            ..scenario("editor-pack", Class::Busy, lay_boxes)
+        });
+    }
+    if !content.table::<PropDef>().is_empty() {
+        scenarios.push(EditorScenario {
+            setup: Box::new(|driver| {
+                take_in(driver, BOXED_ACROSS)?;
+                arm(driver, &Card::scatter())?;
+                name_strewn(driver)
+            }),
+            ..scenario("editor-strew", Class::Busy, lay_boxes)
         });
     }
     scenarios.extend([
@@ -163,7 +214,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             ..scenario("editor-clipboard", Class::Busy, copy_paste)
         },
         EditorScenario {
-            setup: Box::new(|driver| arm(driver, RAISE)),
+            setup: Box::new(|driver| arm(driver, &Card::shape())),
             ..scenario("editor-undo", Class::Busy, undo_redo)
         },
         scenario("editor-scene", Class::Typical, browse_scene),
@@ -196,7 +247,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         (picks.building.clone(), HOUSE_BOX),
     ]
     .into_iter()
-    .filter_map(|(kind, span)| Some(Drawn { kind: kind?, span }))
+    .filter_map(|(card, span)| Some(Drawn { card: card?, span }))
     .collect();
     if !drawn.is_empty() {
         let land = land.clone();
@@ -211,11 +262,16 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             setup: Box::new(move |driver| {
                 take_in(driver, BUILT_ACROSS)?;
                 let house = Drawn {
-                    kind: building.clone(),
+                    card: building.clone(),
                     span: HOUSE_BOX,
                 };
-                draw_on_dry_land(driver, &land, &house)?;
-                select(driver)
+                let on_house = draw_on_dry_land(driver, &land, &house)?;
+                select(driver)?;
+                hands::move_pointer(driver, on_house)?;
+                hands::click(driver, Button::Left, 1)?;
+                hands::wait_for(driver, "the house to be selected", BUDGET, |snapshot| {
+                    (!snapshot.selected.is_empty()).then_some(())
+                })
             }),
             ..scenario("editor-drag-built", Class::Busy, drag_built)
         });
@@ -458,7 +514,7 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
                     return Some(false);
                 }
                 let tip = drawing.tip.as_deref()?;
-                (tip.contains(FLOOD_SAID) && !tip.ends_with(FLOOD_SPREADING)).then_some(true)
+                (drawing.water.is_some() && !tip.ends_with(FLOOD_SPREADING)).then_some(true)
             },
         )?;
         if !would {
@@ -589,9 +645,9 @@ fn well_inside(stage: &EditorStage, at: Pos<WindowPx>) -> bool {
         .contains(at)
 }
 
-/// A kind drawn by a drag: the kind its card names, and how far over the ground the drag goes.
+/// A card drawn by a drag, and how far over the ground the drag goes.
 struct Drawn {
-    kind: String,
+    card: Card,
     span: Offset<Meters>,
 }
 
@@ -605,14 +661,15 @@ fn draw_kinds(driver: &mut EditorDriver, land: &DryLand, drawn: &[Drawn]) -> Res
     take_back(driver, first)
 }
 
-/// Arms the kind of `drawn` and drags it out on dry land round the stage's middle: at the first
-/// site where the drag is an edit, the game refusing it at those before.
+/// Arms the card of `drawn` and drags it out on dry land round the stage's middle: at the first
+/// site where the drag is an edit, the game refusing it at those before. Gives where the middle of
+/// what was drawn shows.
 fn draw_on_dry_land(
     driver: &mut EditorDriver,
     land: &DryLand,
     drawn: &Drawn,
-) -> Result<(), Failure> {
-    arm(driver, &drawn.kind)?;
+) -> Result<Pos<WindowPx>, Failure> {
+    arm(driver, &drawn.card)?;
     let stage = driver.stage_at_rest()?;
     for site in land.sites(&stage) {
         let from = stage.window_point(site.at, site.ground);
@@ -623,17 +680,17 @@ fn draw_on_dry_land(
         let before = driver.snapshot()?.undoable;
         hands::drag(driver, Button::Left, &KeyModifiers::default(), from, to)?;
         if driver.edited_since(before)? {
-            return Ok(());
+            return Ok(from + (to - from) * 0.5);
         }
     }
     Err(harness(&format!(
         "no drag of {} on dry land laid anything",
-        drawn.kind
+        drawn.card.name
     )))
 }
 
-/// The house the setup laid, which stays selected, dragged a little way over the ground and
-/// back, each drag an edit: the ground follows it where it comes to stand.
+/// The house the setup laid and selected, dragged a little way over the ground and back, each
+/// drag an edit: the ground follows it where it comes to stand.
 fn drag_built(driver: &mut EditorDriver) -> Result<(), Failure> {
     for by in [MOVE, -MOVE] {
         driver.stage_at_rest()?;
@@ -677,36 +734,75 @@ fn place_props(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Outlines drawn for packs of the armed creature to live in, one after another, each an edit.
-fn lay_packs(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// Boxes drawn with the card in hand, one after another round the stage's middle, each an edit: a
+/// pack of the creature to live in each, or the scatter strewn over it.
+fn lay_boxes(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
-    for from in ring(middle, PACK_RING, PACKS) {
+    for from in ring(middle, BOX_RING, BOXES) {
         let before = driver.snapshot()?.undoable;
         hands::drag(
             driver,
             Button::Left,
-            &KeyModifiers {
-                shift: true,
-                ..KeyModifiers::default()
-            },
+            &KeyModifiers::default(),
             from,
-            from + PACK_BOX,
+            from + BOX_SPAN,
         )?;
         if !driver.edited_since(before)? {
             return Err(refused(
                 driver,
-                "an outline drawn for the armed creature laid no pack",
+                "a box drawn with the card in hand laid nothing",
             ));
         }
     }
     Ok(())
 }
 
+/// Says what the scatter in hand strews, as a designer does on its card: the props added from what
+/// the scatter could have, which names one.
+fn name_strewn(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let stage = driver.stage()?.viewport;
+    let adder = hands::wait_for(driver, "the scatter's Add", BUDGET, |snapshot| {
+        snapshot
+            .ui
+            .iter()
+            .filter(|element| {
+                element.button
+                    && element.rect.min_x() >= stage.max_x()
+                    && element
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.ends_with(ADD))
+            })
+            .map(|element| element.rect)
+            // The place's own Add stands below the card of its scatter.
+            .min_by(|one, other| one.min_y().total_cmp(&other.min_y()))
+    })?;
+    hands::move_pointer(driver, adder.center())?;
+    hands::click(driver, Button::Left, 1)?;
+    let props = hands::wait_for(
+        driver,
+        "the scatter's props to be offered",
+        BUDGET,
+        |snapshot| {
+            let offered = |text: &str| text.lines().next() == Some(SCATTER_PROPS);
+            snapshot
+                .ui
+                .iter()
+                .find(|element| element.text.as_deref().is_some_and(offered))
+                .map(|element| element.rect)
+        },
+    )?;
+    hands::move_pointer(driver, props.center())?;
+    hands::click(driver, Button::Left, 1)?;
+    hands::move_pointer(driver, stage.center())?;
+    hands::wait_for(driver, "the scatter's ghost to strew", BUDGET, |snapshot| {
+        snapshot.stage.as_ref()?.drawing.tip.as_ref().map(drop)
+    })
+}
+
 /// The stage drawn in close, then back a line of the wheel at a time until its height takes in
-/// `across` of ground, whatever the area's ground looks like up close: in Select, where the
-/// wheel is the camera's and not an armed kind's amount.
+/// `across` of ground, whatever the area's ground looks like up close.
 fn take_in(driver: &mut EditorDriver, across: Meters) -> Result<(), Failure> {
-    select(driver)?;
     close_in(driver)?;
     loop {
         let stage = driver.stage_at_rest()?;
@@ -805,16 +901,63 @@ fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
 }
 
 /// What the stage holds near its middle picked a few at once, copied, pasted beside, and the
-/// pasted copies deleted again.
+/// pasted copies picked and deleted again.
 fn copy_paste(driver: &mut EditorDriver) -> Result<(), Failure> {
     let stage = driver.stage_at_rest()?;
     let middle = stage.viewport.center();
-    let marks: Vec<Pos<WindowPx>> = stage
+    let originals: Vec<Pos<WindowPx>> = stage
         .marks
         .iter()
         .map(|mark| mark.at)
         .take(COPIES)
         .collect();
+    pick(driver, &originals)?;
+    driver.shortcut(CTRL, "c")?;
+    let marked: HashSet<String> = driver
+        .stage()?
+        .marks
+        .into_iter()
+        .map(|mark| mark.row)
+        .collect();
+    let before = driver.snapshot()?.undoable;
+    driver.shortcut(CTRL, "v")?;
+    hands::move_pointer(driver, middle + PASTE_OFFSET)?;
+    driver.settled()?;
+    hands::click(driver, Button::Left, 1)?;
+    if !driver.edited_since(before)? {
+        return Err(refused(driver, "pasting placed nothing"));
+    }
+    // Once to put the card of what was copied down, once more to let the originals go.
+    select(driver)?;
+    select(driver)?;
+    let copies = hands::wait_for(
+        driver,
+        "the pasted copies to be marked",
+        BUDGET,
+        |snapshot| {
+            let new: Vec<Pos<WindowPx>> = snapshot
+                .stage
+                .as_ref()?
+                .marks
+                .iter()
+                .filter(|mark| !marked.contains(&mark.row))
+                .map(|mark| mark.at)
+                .take(COPIES)
+                .collect();
+            (!new.is_empty()).then_some(new)
+        },
+    )?;
+    pick(driver, &copies)?;
+    let before = driver.snapshot()?.undoable;
+    hands::key(driver, "Delete")?;
+    if !driver.edited_since(before)? {
+        return Err(harness("Delete deleted nothing"));
+    }
+    select(driver)
+}
+
+/// Selects what stands at `marks`: a click on the first, and each other added with the key held.
+fn pick(driver: &mut EditorDriver, marks: &[Pos<WindowPx>]) -> Result<(), Failure> {
     let Some((&first, rest)) = marks.split_first() else {
         return Err(harness("the stage shows nothing to copy near its middle"));
     };
@@ -826,25 +969,9 @@ fn copy_paste(driver: &mut EditorDriver) -> Result<(), Failure> {
             hands::click(driver, Button::Left, 1).map(drop)
         })?;
     }
-    let picked = driver.settled()?.selected.len();
-    if picked == 0 {
+    if driver.settled()?.selected.is_empty() {
         return Err(harness("clicking the stage's marks picked nothing"));
     }
-    driver.shortcut(CTRL, "c")?;
-    let before = driver.snapshot()?.undoable;
-    driver.shortcut(CTRL, "v")?;
-    hands::move_pointer(driver, middle + PASTE_OFFSET)?;
-    driver.settled()?;
-    hands::click(driver, Button::Left, 1)?;
-    if !driver.edited_since(before)? {
-        return Err(refused(driver, "pasting placed nothing"));
-    }
-    let before = driver.snapshot()?.undoable;
-    hands::key(driver, "Delete")?;
-    if !driver.edited_since(before)? {
-        return Err(harness("Delete deleted nothing"));
-    }
-    hands::key(driver, "Escape")?;
     Ok(())
 }
 
@@ -895,8 +1022,7 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
         .take(FOLDERS)
         .collect();
     for folder in folders {
-        hands::move_pointer(driver, folder.rect.center())?;
-        show_folder(driver)?;
+        fold(driver, &folder)?;
         let rows: Vec<_> = driver
             .trees()?
             .trees
@@ -919,22 +1045,17 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
             driver.stage_at_rest()?;
             driver.arrived(since)?;
         }
-        hands::move_pointer(driver, folder.rect.center())?;
-        show_folder(driver)?;
+        fold(driver, &folder)?;
     }
-    hands::key(driver, "Escape")?;
-    Ok(())
+    select(driver)
 }
 
-/// Double-clicks the scene tree's folder under the pointer, which opens or closes it and shows it
-/// on the stage: the view taken to the folder, an arrival.
-fn show_folder(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let since = driver.stage_glance()?.frame;
-    hands::click(driver, Button::Left, 2)?;
-    driver.settled()?;
-    driver.stage_at_rest()?;
-    driver.arrived(since)?;
-    Ok(())
+/// Clicks the fold arrow of `row`, a folder at the top of its tree, which opens or closes it.
+fn fold(driver: &mut EditorDriver, row: &EditorTreeRow) -> Result<(), Failure> {
+    let arrow = Pos::new(row.rect.min_x() + FOLD_ARROW, row.rect.center().y);
+    hands::move_pointer(driver, arrow)?;
+    hands::click(driver, Button::Left, 1)?;
+    driver.settled().map(drop)
 }
 
 /// Another area searched for by its path and opened in a tab of its own, stood in view, then the
@@ -1004,9 +1125,9 @@ fn stand_on(driver: &mut EditorDriver, path: &str) -> Result<EditorTab, Failure>
     })
 }
 
-/// Arms the kind the catalogue's cards name `kind`, a file's path in the game folder or a
-/// brush's name: searched for by the last of its path, and armed by a click on its card.
-fn arm(driver: &mut EditorDriver, kind: &str) -> Result<(), Failure> {
+/// Arms `card`: searched for by its name, and armed by a click on it.
+fn arm(driver: &mut EditorDriver, card: &Card) -> Result<(), Failure> {
+    let Card { kind, name } = card;
     let middle = driver.stage()?.viewport.center();
     hands::move_pointer(driver, middle)?;
     hands::key(driver, SEARCH)?;
@@ -1023,30 +1144,25 @@ fn arm(driver: &mut EditorDriver, kind: &str) -> Result<(), Failure> {
         },
     )?;
     driver.shortcut(CTRL, "a")?;
-    hands::type_text(driver, kind.rsplit('/').next().unwrap_or(kind))?;
-    let card = hands::wait_for(
-        driver,
-        "the card of the kind searched for",
-        BUDGET,
-        |snapshot| {
-            snapshot
-                .catalogue
-                .as_ref()?
-                .cards
-                .iter()
-                .find(|card| card.kind == kind)
-                .cloned()
-        },
-    )
+    hands::type_text(driver, name)?;
+    let found = hands::wait_for(driver, "the card searched for", BUDGET, |snapshot| {
+        snapshot
+            .catalogue
+            .as_ref()?
+            .cards
+            .iter()
+            .find(|shown| &shown.kind == kind)
+            .cloned()
+    })
     .map_err(|_| harness(&format!("the catalogue shows no card of {kind}")))?;
-    if let Some(why) = card.refused {
+    if let Some(why) = found.refused {
         return Err(harness(&format!("{kind} can't be armed: {why}")));
     }
-    hands::move_pointer(driver, card.rect.center())?;
+    hands::move_pointer(driver, found.rect.center())?;
     hands::click(driver, Button::Left, 1)?;
     hands::move_pointer(driver, middle)?;
     hands::wait_for(driver, "the kind to be armed", BUDGET, |snapshot| {
-        (snapshot.stage.as_ref()?.drawing.armed.as_deref() == Some(kind)).then_some(())
+        (snapshot.stage.as_ref()?.drawing.armed.as_ref() == Some(kind)).then_some(())
     })
 }
 
@@ -1164,10 +1280,8 @@ fn harness(why: &str) -> Failure {
     Failure::Harness(why.to_owned())
 }
 
-const SELECT: &str = "v";
+const SELECT: &str = "Escape";
 const SEARCH: &str = "slash";
-/// The brush that raises the ground, as the catalogue names its card's kind.
-const RAISE: &str = "Raise";
 const CTRL_SHIFT: KeyModifiers = KeyModifiers {
     ctrl: true,
     shift: true,
@@ -1195,9 +1309,7 @@ const PASS_SHIFTS_WITHIN: f32 = 240.0;
 const FLOODS: u32 = 3;
 /// How many spots of dry land a scenario tries a gesture the game may refuse at.
 const SITE_TRIES: u32 = 12;
-/// What an armed liquid's ghost says once it shows a flood, and what it ends on while the flood
-/// still spreads.
-const FLOOD_SAID: &str = "deepest";
+/// What the ghost of a liquid's flood ends on while the flood still spreads.
 const FLOOD_SPREADING: &str = "spreading";
 /// How far round what the camera looks at dry land is looked for, as a share of how far the
 /// camera stands off it, how many points over that ground are looked at, and how far inside the
@@ -1227,11 +1339,16 @@ const JUMPS: [Offset<WindowPx>; 3] = [
 ];
 const PLACES: u32 = 8;
 const PLACE_RING: f32 = 140.0;
-const PACKS: u32 = 4;
-const PACK_RING: f32 = 120.0;
-const PACK_BOX: Offset<WindowPx> = Offset::new(90.0, 60.0);
-/// How much ground the stage takes in for the packs: each then has a few metres to live in.
-const PACK_ACROSS: Meters = Meters(24.0);
+const BOXES: u32 = 4;
+const BOX_RING: f32 = 120.0;
+const BOX_SPAN: Offset<WindowPx> = Offset::new(90.0, 60.0);
+/// How much ground the stage takes in for the boxes of packs and scatters: each then covers a few
+/// metres.
+const BOXED_ACROSS: Meters = Meters(24.0);
+/// How the panel words the button that adds what a thing could have, and the entry of the props a
+/// scatter strews.
+const ADD: &str = "Add";
+const SCATTER_PROPS: &str = "Props";
 /// How much ground the stage takes in for what is built, and how far the drags of a floor, a way
 /// and a house go over it: a house roomy enough for any kind's flight of stairs.
 const BUILT_ACROSS: Meters = Meters(90.0);
@@ -1243,8 +1360,11 @@ const MOVE: Offset<WindowPx> = Offset::new(60.0, 40.0);
 /// Pixels apart two marks must show for a press to tell them apart.
 const APART: f32 = 12.0;
 const COPIES: usize = 3;
-const PASTE_OFFSET: Offset<WindowPx> = Offset::new(120.0, 80.0);
+/// Close enough to what was copied that the copies stay among what the probe marks.
+const PASTE_OFFSET: Offset<WindowPx> = Offset::new(36.0, 24.0);
 const TREE_SCROLL: i32 = 10;
 const TREE_SCROLLS: u32 = 6;
 const FOLDERS: usize = 2;
 const FRAMED: usize = 3;
+/// Pixels in from the left edge of a row at the top of a tree where its fold arrow stands.
+const FOLD_ARROW: f32 = 8.0;

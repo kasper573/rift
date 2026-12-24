@@ -1,3 +1,6 @@
+//! The readout, one line under the stage: what is under the pointer, and the position and the
+//! size of what is selected, which are typed there.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -5,92 +8,213 @@ use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::AreaDef;
-use engine::systems::area::{self, Area, Pictured};
+use engine::systems::area::{Area, AreaDef, AreaModule};
 use engine::systems::region::Whereabouts;
-use ui::words;
+use ui::egui::{Align, Layout, Ui};
+use ui::input::NumberField;
+use ui::{menu, theme, words};
 
-use super::{AreaFrame, placement};
+use super::{AreaFrame, AreaSnapshot, nodes, shapes};
 use crate::app::Editor;
 use crate::forms;
-use crate::keymap::EditorKey;
 use crate::tabs::file_title;
 
-pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
-    let view = editor.views.area.view(view_key);
-    let mut left: Vec<String> = Vec::new();
-    if matches!(frame.pictured, Pictured::Area(_)) {
-        let size = frame.size();
-        left.push(format!("{} × {} m", size.width, size.height));
+/// How high the readout stands under the stage.
+pub const HEIGHT: f32 = 24.0;
+
+/// What the readout says of the stage, as the frame before found it.
+#[derive(Default)]
+pub struct Readout {
+    /// What is under the pointer, part by part.
+    pub under: Vec<String>,
+    /// What a gesture left out, said until the next one.
+    pub skipped: Option<String>,
+}
+
+impl Readout {
+    /// The line as it reads, for what asks about it without seeing it.
+    pub fn said(&self) -> String {
+        (self.under.iter().chain(&self.skipped))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
-    if let Some(place) = frame.in_place.last() {
-        let parts = part_count(frame, &place.group);
-        let picked = placement::selected_in_place(editor, &place.group).len();
-        let title = file_title(&place.group);
-        match picked {
-            0 => left.push(format!("{title} · {parts} parts")),
-            picked => left.push(format!("{title} · {picked} of {parts} parts selected")),
-        }
-        left.push(format!(
-            "double-click a part to open it · {} goes up one level",
-            EditorKey::Cancel.name()
-        ));
-    } else if let Pictured::Group(_) = frame.pictured {
-        let group = &frame.bundle;
-        let parts = part_count(frame, group);
-        left.push(format!(
-            "{} · {parts} part{}",
-            file_title(group),
-            words::plural(parts)
-        ));
-        left.push(
-            placement::copy_count(&frame.content, group)
-                .trim_end_matches('.')
-                .to_lowercase(),
-        );
-    }
-    if let Some(said) = frame.flags.said() {
-        let name = match frame.doc.bundle() {
-            super::nodes::SceneBundle::Area(area) => area.name.clone(),
-            super::nodes::SceneBundle::Group(_) => file_title(&frame.bundle).to_owned(),
-        };
-        left.push(format!("{said} in {name}"));
-    }
+}
+
+/// Takes down what the readout says of where the pointer is on `frame`'s stage.
+pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
+    let mut under = Vec::new();
     if let Some(ground) = frame.pointer_ground {
-        left.push(format!(
+        if frame.in_map(ground) {
+            let place = (frame.content.by_path::<AreaDef>(&frame.bundle))
+                .map(|area| Whereabouts::at(&frame.content, area, ground).shown(&frame.content));
+            under.extend(
+                place
+                    .filter(|place| !place.trail.is_empty())
+                    .map(|place| place.trail.join(" › ")),
+            );
+        }
+        under.push(format!(
             "{}, {} m",
             forms::metres(ground.x),
             forms::metres(ground.y)
         ));
         if frame.in_map(ground) {
-            left.extend(view.ground_told.of(
+            let view = editor.views.area.view(view_key);
+            under.extend(view.ground_told.of(
                 &editor.work,
                 frame.canvas.area(),
                 &frame.content,
                 ground,
             ));
-            editor.foot.place = frame
-                .content
-                .by_path::<AreaDef>(&frame.bundle)
-                .map(|area| Whereabouts::at(&frame.content, area, ground).shown(&frame.content));
         }
     }
-    if let Some(skipped) = &view.skipped {
-        left.push(skipped.clone());
+    editor.views.area.view_mut(view_key).readout.under = under;
+}
+
+/// The readout: what is under the pointer on the left, and on the right what is selected with
+/// its position and size to type, and the corners of an outline or a line.
+pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+    let said = editor.views.area.view(view_key).readout.said();
+    ui.horizontal_centered(|ui| {
+        ui.add_space(8.0);
+        ui.label(theme::muted(said).size(12.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            selected(editor, ui, view_key, snapshot);
+        });
+    });
+}
+
+/// What is selected, with what of it is typed: the spot of what stands at one, the size of what
+/// is a box, and the corners of an outline or a line.
+fn selected(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+    let parts = super::selected_parts(editor, &snapshot.bundle);
+    let picked = snapshot.selected_modules(&parts);
+    let [pointer] = picked.as_slice() else {
+        if picked.len() > 1 {
+            let bounds = (picked.iter())
+                .filter_map(|pointer| snapshot.module_bounds(pointer))
+                .reduce(|a, b| a.union(&b));
+            let across = bounds.map_or_else(String::new, |bounds| {
+                format!(
+                    " · {} × {} m",
+                    forms::metres(bounds.size.width),
+                    forms::metres(bounds.size.height)
+                )
+            });
+            ui.label(theme::muted(format!("{} things{across}", picked.len())).size(12.0));
+        }
+        return;
+    };
+    let Some(module) = snapshot.module(pointer) else {
+        return;
+    };
+    let mut changed: Option<AreaModule> = None;
+    if let Some(corners) = corners_of(module) {
+        let lit = editor.views.area.view(view_key).picked_point;
+        let said = format!("{} corner{}", corners.len(), words::plural(corners.len()));
+        menu::button(ui, said, |ui| {
+            ui.set_min_width(200.0);
+            for (nth, corner) in corners.iter().enumerate() {
+                let (mut x, mut y) = (corner.x, corner.y);
+                ui.horizontal(|ui| {
+                    let name = format!("{}", nth + 1);
+                    if lit == Some(nth) {
+                        ui.label(theme::strong(name));
+                    } else {
+                        ui.label(theme::muted(name));
+                    }
+                    if NumberField::of([&mut x, &mut y])
+                        .unit("m")
+                        .width(64.0)
+                        .show(ui)
+                    {
+                        let mut moved = module.clone();
+                        if let Some(point) =
+                            corners_mut(&mut moved).and_then(|held| held.get_mut(nth))
+                        {
+                            *point = Pos::new(x, y);
+                        }
+                        changed = Some(moved);
+                    }
+                });
+            }
+        });
     }
-    let camera = view.camera;
-    editor.foot.right.push(format!(
-        "{} m away · yaw {}° · pitch {}°",
-        camera.distance.0.round(),
-        camera.yaw.0.to_degrees().rem_euclid(360.0).round(),
-        camera.pitch.0.to_degrees().round()
-    ));
-    if !left.is_empty() {
-        editor.foot.left.append(&mut left);
+    if shapes::has_size(module)
+        && let Some(bounds) = shapes::bounds(module, None)
+    {
+        let (mut wide, mut deep) = (bounds.size.width, bounds.size.height);
+        if NumberField::of([&mut wide, &mut deep])
+            .unit("m")
+            .width(56.0)
+            .show(ui)
+        {
+            let mut sized = module.clone();
+            shapes::resize(&mut sized, wide, deep);
+            changed = Some(sized);
+        }
+        ui.label(theme::muted("size").size(12.0));
+    }
+    if let Some(at) = spot_of(module) {
+        let (mut x, mut y) = (at.x, at.y);
+        if NumberField::of([&mut x, &mut y])
+            .unit("m")
+            .width(64.0)
+            .show(ui)
+        {
+            let mut moved = module.clone();
+            moved.shift(x - at.x, y - at.y);
+            changed = Some(moved);
+        }
+        ui.label(theme::muted("at").size(12.0));
+    }
+    ui.label(theme::muted(shapes::label(module, snapshot.reader.as_ref())).size(12.0));
+    if let Some(module) = changed {
+        let label = format!("{} typed", shapes::label(&module, snapshot.reader.as_ref()));
+        nodes::change_scene(editor, &snapshot.bundle, |scene| {
+            *scene.module_mut(pointer)? = module;
+            Some(label)
+        });
     }
 }
 
-/// What the foot of the page tells of the ground under the pointer, asked beside the frames: the first
+/// Where `module` stands, when it stands at one spot.
+fn spot_of(module: &AreaModule) -> Option<Pos<Meters>> {
+    match module {
+        AreaModule::Thing(thing) => Some(thing.at),
+        AreaModule::Group(copy) => Some(copy.at),
+        AreaModule::Life(life) => life.at,
+        AreaModule::Building(building) => Some(building.at),
+        _ => None,
+    }
+}
+
+/// The corners of the outline `module` is drawn as, or the points of its line.
+fn corners_of(module: &AreaModule) -> Option<&Vec<Pos<Meters>>> {
+    match module {
+        AreaModule::Floor(floor) => Some(&floor.outline),
+        AreaModule::Life(life) if !life.outline.is_empty() => Some(&life.outline),
+        AreaModule::Place(place) => place.outlines.first(),
+        AreaModule::Wall(run) => Some(&run.points),
+        AreaModule::Way(way) => Some(&way.points),
+        _ => None,
+    }
+}
+
+fn corners_mut(module: &mut AreaModule) -> Option<&mut Vec<Pos<Meters>>> {
+    match module {
+        AreaModule::Floor(floor) => Some(&mut floor.outline),
+        AreaModule::Life(life) if !life.outline.is_empty() => Some(&mut life.outline),
+        AreaModule::Place(place) => place.outlines.first_mut(),
+        AreaModule::Wall(run) => Some(&mut run.points),
+        AreaModule::Way(way) => Some(&mut way.points),
+        _ => None,
+    }
+}
+
+/// What the readout tells of the ground under the pointer, asked beside the frames: the first
 /// ask about a stretch of ground works out where bodies walk on it and reads its ground from the
 /// files, which no frame waits for. The bar tells what was last answered until the next answer
 /// comes.
@@ -142,32 +266,46 @@ impl GroundTold {
 static TELLING: WorkKind =
     WorkKind::new("Telling the ground under the pointer", WorkStep::Refining);
 
+/// What stands at `ground`: whether it can be walked or why not, its terrain, its height, what
+/// a step sounds of, and the liquid that lies there.
 fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
+    let high = |dx: f64, dy: f64| {
+        area.heights
+            .height_at(Pos::new(ground.x + dx, ground.y + dy))
+            .0
+    };
+    let slope = (high(0.5, 0.0) - high(-0.5, 0.0))
+        .hypot(high(0.0, 0.5) - high(0.0, -0.5))
+        .atan()
+        .to_degrees();
+    let lying = area.lying_at(ground);
     let mut what = if area.walk().walkable(ground) {
         "walkable".to_owned()
+    } else if slope > f64::from(area.max_slope.0) {
+        format!("too steep to walk ({slope:.0}°)")
+    } else if lying.is_some() {
+        "not walked: under liquid".to_owned()
     } else {
-        "blocked".to_owned()
+        "not walked: something stands here".to_owned()
     };
     let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
     what.push_str(&format!(
         " · {}",
         file_title(area.terrains[index].path(content))
     ));
-    let height = area.heights.height_at(ground).0;
+    let height = high(0.0, 0.0);
     if height.abs() >= 0.05 {
         what.push_str(&format!(" · {height:+.1} m"));
     }
     if let Some(surface) = area.footstep_at(ground) {
         what.push_str(&format!(" · {}", file_title(surface.path(content))));
     }
+    if let Some(lying) = lying {
+        what.push_str(&format!(
+            " · {}, {:.1} m deep",
+            file_title(lying.liquid.path(content)),
+            lying.depth.0
+        ));
+    }
     what
-}
-
-fn part_count(frame: &AreaFrame, group: &str) -> usize {
-    frame
-        .content
-        .by_path::<area::group::GroupDef>(group)
-        .map_or(0, |id| {
-            super::nodes::modules(&id.get(&frame.content).children).len()
-        })
 }

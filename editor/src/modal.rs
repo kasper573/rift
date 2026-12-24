@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::deletion::Deletion;
-use crate::views::area::{ResizeDialog, SaveForReuseDialog};
+use crate::views::area::SaveForReuseDialog;
 use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
 
 /// The words of the button that backs out of a dialog.
@@ -12,12 +12,12 @@ pub const CANCEL: &str = "Cancel";
 pub enum ModalDialog {
     NewGame(NewGameDialog),
     Confirm(ConfirmDialog),
-    Resize(ResizeDialog),
     SaveForReuse(SaveForReuseDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
     LinkNode(LinkNodeDialog),
     Import(crate::import::ImportDialog),
+    ImportHeights(crate::views::area::heights::ImportHeightsDialog),
 }
 
 pub struct PickRowDialog {
@@ -30,10 +30,6 @@ pub struct PickRowDialog {
 }
 
 pub enum PickRowThen {
-    ReplaceGroup {
-        area: String,
-        node: String,
-    },
     /// Moves the files into the group picked, or into a new one of the name typed.
     MoveInto {
         paths: Vec<String>,
@@ -43,26 +39,13 @@ pub enum PickRowThen {
     /// Has what named the things deleted name the one picked.
     UseInstead(Deletion),
     /// Has `thing` name the file picked instead of `missing`.
-    PointTo {
-        thing: String,
-        missing: String,
-    },
+    PointTo { thing: String, missing: String },
     /// Moves rows of a scene graph into the folder picked, by its labels.
     MoveNodes {
         bundle: String,
         ids: Vec<String>,
         folders: Vec<(String, String)>,
     },
-}
-
-impl PickRowThen {
-    /// The file the picked row is written into, when it is one.
-    pub(crate) fn editing(&self) -> Option<&str> {
-        match self {
-            PickRowThen::ReplaceGroup { area, .. } => Some(area),
-            _ => None,
-        }
-    }
 }
 
 /// The box that asks a new game's name.

@@ -1373,12 +1373,68 @@ fn unwrap_lines(schema: &mut Value) {
     }
 }
 
+/// Calls the field `name` of what lies at the path `of` within `shape`, the shape's own for `""`,
+/// `title` on screen: whether there is such a field.
+pub(crate) fn call_field(shape: &mut Value, of: &str, name: &str, title: &str) -> bool {
+    let field = held_at(shape, of)
+        .and_then(|held| held.get_mut("properties")?.get_mut(name)?.as_object_mut());
+    field
+        .map(|field| field.insert("title".to_owned(), title.into()))
+        .is_some()
+}
+
+/// Calls the word `word` of those the field at the path `of` within `shape` lists `title` on
+/// screen: whether it lists that word.
+pub(crate) fn call_word(shape: &mut Value, of: &str, word: &str, title: &str) -> bool {
+    let listed = held_at(shape, of).and_then(|held| {
+        let key = ["oneOf", "anyOf"]
+            .into_iter()
+            .find(|key| held.get(key).is_some())?;
+        held.get_mut(key)?
+            .as_array_mut()?
+            .iter_mut()
+            .find(|choice| choice.get("const").and_then(Value::as_str) == Some(word))?
+            .as_object_mut()
+    });
+    listed
+        .map(|listed| listed.insert("title".to_owned(), title.into()))
+        .is_some()
+}
+
+/// What holds the fields or the words at the path of field names `of` within `shape`.
+fn held_at<'a>(shape: &'a mut Value, of: &str) -> Option<&'a mut Value> {
+    let mut held = entered(shape)?;
+    for name in of.split('/').skip(1) {
+        held = entered(held.get_mut("properties")?.get_mut(name)?)?;
+    }
+    Some(held)
+}
+
+/// `shape`, or what it holds where it is an optional or a list.
+fn entered(shape: &mut Value) -> Option<&mut Value> {
+    let null = |held: &Value| held.get("type").and_then(Value::as_str) == Some("null");
+    let optional = ["anyOf", "oneOf"].into_iter().find_map(|key| {
+        let among = shape.get(key)?.as_array()?;
+        let stated = among.iter().position(|held| !null(held))?;
+        (among.len() == 2 && among.iter().any(null)).then_some((key, stated))
+    });
+    if let Some((key, stated)) = optional {
+        return entered(shape.get_mut(key)?.get_mut(stated)?);
+    }
+    if shape.get("items").is_some() {
+        return entered(shape.get_mut("items")?);
+    }
+    Some(shape)
+}
+
 /// The schema of `T` as the game reads it, made once per type.
 pub fn of_type<T: schemars::JsonSchema + 'static>() -> &'static Value {
     if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {
         return made;
     }
-    let schema: &'static Value = Box::leak(Box::new(unwrapped(schema_of::<T>())));
+    let mut schema = unwrapped(schema_of::<T>());
+    crate::views::area::words::call(TypeId::of::<T>(), &mut schema);
+    let schema: &'static Value = Box::leak(Box::new(schema));
     made_schemas().entry(TypeId::of::<T>()).or_insert(schema)
 }
 

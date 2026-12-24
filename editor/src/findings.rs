@@ -470,6 +470,15 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         let fields = vec![in_words(place_in_thing(project, error))];
         return Some(told(fields, said, Some(mend), error));
     }
+    let others = match errors.len() - 1 {
+        0 => String::new(),
+        1 => ". One more thing is wrong with it".to_owned(),
+        more => format!(". {more} more things are wrong with it"),
+    };
+    if let Some(hint) = of_rule(problems::DOOR_HINT) {
+        let said = format!("{}{others}", hint.problem.found);
+        return Some(told(Vec::new(), said, None, hint));
+    }
     let problem = Problem::of(first);
     let mut fields: Vec<String> = errors
         .iter()
@@ -477,11 +486,6 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         .filter(|field| !field.is_empty())
         .collect();
     fields.dedup();
-    let others = match errors.len() - 1 {
-        0 => String::new(),
-        1 => ". One more thing is wrong with it".to_owned(),
-        more => format!(". {more} more things are wrong with it"),
-    };
     let expected = &first.problem.expected;
     let index = project.files.index();
     let found: Vec<String> = first

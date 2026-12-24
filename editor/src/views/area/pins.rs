@@ -1,26 +1,30 @@
+//! The pins of a stage: where each door of another area arrives here, the game's start, and
+//! the slots characters wait in on the character select screen. None is a placed thing: a pin
+//! is read from the file that says it, and dragging it writes that file.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use engine::core::content::Content;
 use engine::core::content::{SETTINGS_FILE, name_of};
+use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::field;
 use engine::systems::GameSettings;
-use engine::systems::area;
 use engine::systems::area::Place;
-use engine::systems::area::{AreaDef, AreaId, check_place};
+use engine::systems::area::character_select::CharacterPlace;
+use engine::systems::area::{AreaDef, AreaId, AreaModule, check_place};
 use ui::egui;
-use ui::egui::{Color32, Pos2, Sense, Stroke as EStroke, Ui, Vec2};
+use ui::egui::{Color32, Pos2, Stroke as EStroke, Vec2};
 use ui::theme;
-use ui::{controls, face, form, sheet};
 
-use super::{AreaFrame, nodes};
+use super::{AreaFrame, AreaSnapshot, nodes, warps};
 use crate::app::{Editor, PlacePick};
-use crate::forms;
-use crate::keymap::EditorKey;
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, scene_kept_in};
 use crate::scene_graph;
 use crate::tabs::shown_path;
-use crate::views::navigation::{self, PX_PER_METER};
 
 const INITIAL_SPAWN: &str = field!(GameSettings, start);
 
@@ -32,10 +36,34 @@ pub struct ArrivalPin {
     pub initial_spawn: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PinHit {
     InitialSpawn,
-    Place { file: String, pointer: String },
+    Place {
+        file: String,
+        pointer: String,
+    },
+    /// A slot of the character select screen, by its place among the area's.
+    Slot(usize),
+}
+
+impl PinHit {
+    /// What the pin stands for, as its tag and the panel say it.
+    pub fn name(&self, editor: &Editor, names: &HashMap<String, String>) -> String {
+        match self {
+            PinHit::InitialSpawn => "The game's start".to_owned(),
+            PinHit::Slot(slot) => format!("Slot {}", slot + 1),
+            PinHit::Place { file, pointer } => {
+                let arrival = ArrivalPin {
+                    file: file.clone(),
+                    pointer: pointer.clone(),
+                    at: Pos::new(0.0, 0.0),
+                    initial_spawn: false,
+                };
+                chip_label(editor, names, &arrival)
+            }
+        }
+    }
 }
 
 /// Every arrival into `area_key`: each place in the files that leads there.
@@ -83,11 +111,15 @@ fn arrivals_where(
 
 impl ArrivalPin {
     /// Whose file the arrival is in, and the object leading to it when a scene's object does.
-    pub fn names(&self, editor: &Editor) -> (String, Option<String>) {
-        let owner = content_of(&self.file)
-            .map(|(_, key)| name_of(key))
-            .unwrap_or_else(|| shown_path(&self.file))
-            .to_owned();
+    pub fn names(
+        &self,
+        editor: &Editor,
+        names: &HashMap<String, String>,
+    ) -> (String, Option<String>) {
+        let owner = match content_of(&self.file) {
+            Some((_, key)) => (names.get(key).cloned()).unwrap_or_else(|| name_of(key).to_owned()),
+            None => shown_path(&self.file).to_owned(),
+        };
         let spot = scene_kept_in(&self.file)
             .and_then(|bundle| nodes::bundle_of(editor, bundle))
             .and_then(|bundle| {
@@ -157,40 +189,91 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     }
 }
 
-pub(crate) fn draw_arrivals(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
+/// Draws the pins of the stage: each arrival with where it comes from, the game's start with
+/// its flag, and the slots of the character select screen by their numbers.
+pub(crate) fn draw_pins(
+    editor: &Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
     let canvas = &frame.canvas;
+    let picked = editor.views.area.view(view_key).pin.clone();
     for arrival in arrivals_at_hand(editor, &frame.bundle) {
         let at = canvas.to_screen(arrival.at);
-        let color = if arrival.initial_spawn {
-            Color32::from_rgb(120, 255, 160)
+        let hit = if arrival.initial_spawn {
+            PinHit::InitialSpawn
         } else {
-            Color32::from_rgb(255, 190, 90)
+            PinHit::Place {
+                file: arrival.file.clone(),
+                pointer: arrival.pointer.clone(),
+            }
         };
-        pin(painter, at, color);
-        if canvas.scale() >= 4.0 {
-            let text = if arrival.initial_spawn {
-                "initial spawn".to_owned()
-            } else {
-                chip_label(editor, &arrival)
-            };
-            frame
-                .labels
-                .chip(at + Vec2::new(8.0, -10.0), text, Color32::WHITE);
+        let lit = picked.as_ref() == Some(&hit);
+        if arrival.initial_spawn {
+            flag(painter, at, START_INK);
+        } else {
+            pin(painter, at, ARRIVAL_INK, lit);
+        }
+        if canvas.scale() >= 4.0 || lit {
+            let name = hit.name(editor, &frame.names);
+            (frame.labels).chip(at + Vec2::new(8.0, -10.0), name, Color32::WHITE);
         }
     }
-}
-
-fn chip_label(editor: &Editor, arrival: &ArrivalPin) -> String {
-    let (owner, spot) = arrival.names(editor);
-    match spot {
-        Some(spot) => format!("← {owner} · {spot}"),
-        None => format!("← {owner}"),
+    for (slot, place) in slots(frame).iter().enumerate() {
+        let at = canvas.to_screen(place.at);
+        let lit = picked == Some(PinHit::Slot(slot));
+        pin(painter, at, SLOT_INK, lit);
+        painter.text(
+            at + Vec2::new(0.0, -14.0),
+            egui::Align2::CENTER_CENTER,
+            (slot + 1).to_string(),
+            egui::FontId::proportional(13.0),
+            Color32::WHITE,
+        );
+        let way = place.facing.radians().heading();
+        let tip = canvas.to_screen(place.at + way * 0.8);
+        painter.line_segment([at, tip], EStroke::new(1.5, SLOT_INK));
     }
 }
 
-fn pin(painter: &egui::Painter, at: Pos2, color: Color32) {
+const START_INK: Color32 = Color32::from_rgb(120, 255, 160);
+const ARRIVAL_INK: Color32 = Color32::from_rgb(255, 190, 90);
+const SLOT_INK: Color32 = Color32::from_rgb(150, 200, 255);
+
+/// The slots characters wait in, where the area pictured is the character select screen's.
+pub(crate) fn slots(frame: &AreaSnapshot) -> Arc<[CharacterPlace]> {
+    let overlook = (frame.content.by_path::<AreaDef>(&frame.bundle))
+        .and_then(|area| area.get(&frame.content).overlook.as_ref());
+    overlook.map_or_else(|| Arc::from([]), |overlook| overlook.slots.clone().into())
+}
+
+fn chip_label(editor: &Editor, names: &HashMap<String, String>, arrival: &ArrivalPin) -> String {
+    let (owner, spot) = arrival.names(editor, names);
+    match spot {
+        Some(spot) => format!("from {owner} · {spot}"),
+        None => format!("from {owner}"),
+    }
+}
+
+fn pin(painter: &egui::Painter, at: Pos2, color: Color32, lit: bool) {
     painter.circle_filled(at, 4.0, color);
     painter.circle_stroke(at, 4.0, EStroke::new(1.0, Color32::BLACK));
+    if lit {
+        painter.circle_stroke(at, 8.0, EStroke::new(1.5, color));
+    }
+}
+
+/// A pin with a flag, for where the game starts.
+fn flag(painter: &egui::Painter, at: Pos2, color: Color32) {
+    let top = at + Vec2::new(0.0, -18.0);
+    painter.line_segment([at, top], EStroke::new(2.0, Color32::BLACK));
+    painter.add(egui::Shape::convex_polygon(
+        vec![top, top + Vec2::new(11.0, 4.0), top + Vec2::new(0.0, 8.0)],
+        color,
+        EStroke::new(1.0, Color32::BLACK),
+    ));
+    painter.circle_filled(at, 3.0, color);
 }
 
 pub(crate) fn pin_at(editor: &Editor, frame: &AreaFrame, pointer: Pos2) -> Option<PinHit> {
@@ -200,14 +283,15 @@ pub(crate) fn pin_at(editor: &Editor, frame: &AreaFrame, pointer: Pos2) -> Optio
         .map(|(_, pin)| pin)
 }
 
-/// Every pin of an arrival the canvas shows, with the rect a press picks it in.
+/// Every pin the canvas shows, with the rect a press picks it in.
 pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect, PinHit)> {
-    arrivals_at_hand(editor, &frame.bundle)
+    let hit_at = |at: Pos<Meters>| {
+        let at = frame.canvas.to_screen(at);
+        egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0))
+    };
+    let arrivals = arrivals_at_hand(editor, &frame.bundle)
         .into_iter()
         .map(|arrival| {
-            let at = frame.canvas.to_screen(arrival.at);
-            let hit =
-                egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0));
             let pin = if arrival.initial_spawn {
                 PinHit::InitialSpawn
             } else {
@@ -216,26 +300,53 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
                     pointer: arrival.pointer,
                 }
             };
-            (hit, pin)
-        })
-        .collect()
+            (hit_at(arrival.at), pin)
+        });
+    let slots = slots(frame);
+    let slots =
+        (slots.iter().enumerate()).map(|(slot, place)| (hit_at(place.at), PinHit::Slot(slot)));
+    arrivals.chain(slots).collect()
 }
 
-pub(crate) fn open_pin(editor: &mut Editor, pin: PinHit) {
+/// The panel of the pin picked: what it stands for, and where to go from it.
+pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) {
+    let Some(pin) = editor.views.area.view(view_key).pin.clone() else {
+        return;
+    };
+    let names = editor.shown_names();
+    ui.label(theme::strong(pin.name(editor, &names)));
+    ui.add_space(4.0);
     match pin {
-        PinHit::InitialSpawn => editor.tell(format!(
-            "The game's spawn: set in {SETTINGS_FILE}; drag the pin to move it"
-        )),
+        PinHit::InitialSpawn => {
+            ui::form::hint(ui, "Where a new character begins. Drag the pin to move it.");
+        }
+        PinHit::Slot(_) => {}
         PinHit::Place { file, pointer } => {
-            if let Some((table, key)) = content_of(&file) {
-                let (table, key) = (table.to_owned(), key.to_owned());
-                editor.open_row(&table, &key);
-                editor.tell(format!("{} {pointer}", shown_path(&key)));
+            ui::form::hint(ui, "Where the door arrives. Drag the pin to move it.");
+            ui.add_space(4.0);
+            if ui::controls::button(ui, "Go to that door").clicked() {
+                go_to_door(editor, &file, &pointer);
             }
         }
     }
 }
 
+/// Opens the scene that holds the door whose arrival is at `pointer` of `file`, with the door
+/// selected; the page of the file where it is no scene.
+fn go_to_door(editor: &mut Editor, file: &str, pointer: &str) {
+    let Some((table, key)) = content_of(file) else {
+        return;
+    };
+    let (table, key) = (table.to_owned(), key.to_owned());
+    editor.open_row(&table, &key);
+    if scene_kept_in(file).is_some() {
+        let node = scene_graph::node_pointer(pointer);
+        nodes::select(editor, &key, vec![node]);
+    }
+}
+
+/// Moves the arrival at `pointer` of `file` to `at`, as one step. An arrival dropped inside a
+/// door is refused, since whoever arrived would be sent on at once.
 pub(crate) fn move_pin(
     editor: &mut Editor,
     frame: &AreaFrame,
@@ -243,6 +354,17 @@ pub(crate) fn move_pin(
     pointer: &str,
     at: Pos<Meters>,
 ) {
+    let in_a_door = frame.doc.modules().any(|module| match module.module {
+        AreaModule::Place(place) => {
+            warps::is_door(module.module, frame.reader.as_ref())
+                && (place.outlines.iter()).any(|outline| inside_outline(outline, at))
+        }
+        _ => false,
+    });
+    if in_a_door {
+        editor.warn("They would walk straight back out");
+        return;
+    }
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -255,6 +377,21 @@ pub(crate) fn move_pin(
         return;
     }
     editor.apply(edit);
+}
+
+/// Moves the slot `slot` of the character select screen pictured to `at`, as one step.
+pub(crate) fn move_slot(editor: &mut Editor, frame: &AreaFrame, slot: usize, at: Pos<Meters>) {
+    let Some(Ok(area)) = editor.read::<AreaDef>(&frame.bundle) else {
+        return;
+    };
+    let mut moved = (*area).clone();
+    let Some(place) = (moved.overlook.as_mut()).and_then(|overlook| overlook.slots.get_mut(slot))
+    else {
+        return;
+    };
+    place.at = at;
+    let label = format!("Move slot {}", slot + 1);
+    editor.write_area_fields(&label, &frame.bundle, Arc::new(moved));
 }
 
 pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
@@ -278,126 +415,4 @@ pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
         return;
     }
     editor.apply(edit);
-}
-
-/// The panel a place is picked in for a file's field: an area chosen, then a spot on its map.
-pub(crate) fn place_pick_panel(editor: &mut Editor, ui: &mut Ui) {
-    let Some(pick) = editor.pick.clone() else {
-        return;
-    };
-    let Some(project) = editor.project.as_ref() else {
-        return;
-    };
-    let Some(content) = project.content.clone() else {
-        return;
-    };
-    let mut area_key = pick.area.clone().or_else(|| {
-        let place = project.value_at::<Place>(&pick.file, &pick.pointer)?;
-        project.reader().path_of(place.area).map(str::to_owned)
-    });
-    let mut areas: Vec<String> = content
-        .ids::<area::AreaDef>()
-        .map(|id| id.path(&content).to_owned())
-        .collect();
-    areas.sort();
-    sheet::section(ui, "Pick a place");
-    controls::combo("pick-area")
-        .width(ui.available_width())
-        .selected_text(face::mono(
-            area_key
-                .clone()
-                .unwrap_or_else(|| "choose an area".to_owned()),
-        ))
-        .show_ui(ui, |ui| {
-            for key in &areas {
-                if ui
-                    .selectable_label(area_key.as_deref() == Some(key.as_str()), key)
-                    .clicked()
-                {
-                    area_key = Some(key.clone());
-                }
-            }
-        });
-    if area_key != pick.area
-        && let Some(pick) = editor.pick.as_mut()
-    {
-        pick.area = area_key.clone();
-    }
-    let Some(area_key) = area_key else {
-        return;
-    };
-    let Some(area_id) = content.by_path::<area::AreaDef>(&area_key) else {
-        return;
-    };
-    let area = area::load(&content, area_id);
-    let width = ui.available_width();
-    let height =
-        (f64::from(width) * area.size.height / area.size.width.max(1.0)).clamp(80.0, 360.0) as f32;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let zoom = navigation::fit_zoom(
-        rect.size(),
-        Vec2::new(area.size.width as f32, area.size.height as f32),
-    );
-    let center = Pos::new(area.size.width / 2.0 - 0.5, area.size.height / 2.0 - 0.5);
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme::INPUT);
-    crate::thumbs::areas::draw_area(
-        editor,
-        &painter,
-        &area_key,
-        rect,
-        center,
-        zoom * PX_PER_METER,
-    );
-    let canvas = navigation::Viewport {
-        screen: rect,
-        center,
-        zoom,
-    };
-    for arrival in arrivals_at_hand(editor, &area_key) {
-        let at = canvas.to_screen(arrival.at);
-        painter.circle_filled(at, 3.0, egui::Color32::from_rgb(255, 190, 90));
-        painter.circle_stroke(at, 3.0, egui::Stroke::new(1.0, egui::Color32::BLACK));
-    }
-    painter.rect_stroke(
-        rect,
-        4.0,
-        egui::Stroke::new(1.0, theme::BORDER),
-        egui::StrokeKind::Inside,
-    );
-    let alt = ui.input(|i| EditorKey::Unsnapped.held(i));
-    if let Some(pointer) = response.hover_pos() {
-        let ground = canvas.to_ground(pointer);
-        let picked = PickedPlace::at(&content, area_id, ground, alt);
-        let at = picked.at;
-        let (ok, why) = match &picked.verdict {
-            Ok(()) => (true, "outside every warp object".to_owned()),
-            Err(problem) => (false, problem.expected.clone()),
-        };
-        painter.circle_stroke(
-            canvas.to_screen(at),
-            5.0,
-            egui::Stroke::new(2.0, picked.color()),
-        );
-        response.clone().on_hover_ui(|ui| {
-            ui.label(theme::strong(format!(
-                "{}, {} · {}",
-                forms::metres(at.x),
-                forms::metres(at.y),
-                if ok { "walkable" } else { "refused" }
-            )));
-            ui.label(theme::muted(format!("{why} · click to pick")).size(12.0));
-        });
-        if response.clicked() {
-            picked.commit(editor, &area_key);
-        }
-    }
-    form::hint(
-        ui,
-        &format!(
-            "Click a cell for its centre, {} click for any point, in 1/16 m. {} keeps the old place.",
-            EditorKey::Unsnapped.name(),
-            EditorKey::Cancel.name()
-        ),
-    );
 }

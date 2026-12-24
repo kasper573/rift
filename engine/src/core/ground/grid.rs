@@ -333,6 +333,140 @@ impl<T: Value> Window<T> {
     }
 }
 
+impl GroundGrid<u8> {
+    /// Takes back, at every level, what is said of the ground under the pixels of `level` that
+    /// `picked` picks in the `columns` × `rows` block from `first`: what finer levels say there
+    /// goes, and what a coarser pixel says of more ground than that is said by the finer pixels
+    /// round it instead.
+    pub fn unsay(
+        &mut self,
+        level: u8,
+        first: (u32, u32),
+        columns: u32,
+        rows: u32,
+        picked: impl Fn(u32, u32) -> bool,
+    ) {
+        let top = self.top();
+        if level > top {
+            return;
+        }
+        let picked: HashSet<(u32, u32)> = (first.1..first.1 + rows)
+            .flat_map(|row| (first.0..first.0 + columns).map(move |column| (column, row)))
+            .filter(|&(column, row)| picked(column, row))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        self.own();
+        let mut written = HashMap::new();
+        let mut over_picked = vec![picked.clone()];
+        for _ in level..top {
+            let below = &over_picked[over_picked.len() - 1];
+            let above = below.iter().map(|&(column, row)| (column / 2, row / 2));
+            over_picked.push(above.collect());
+        }
+        let (last_column, last_row) = self.last();
+        for (above, pixels) in (level + 1..=top).zip(&over_picked[1..]).rev() {
+            for &(column, row) in pixels {
+                let value = self.said_alone(&mut written, above, column, row);
+                if value == u8::UNSAID {
+                    continue;
+                }
+                self.say_alone(&mut written, above, column, row, u8::UNSAID);
+                let below = above - 1;
+                for (column, row) in [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(across, down)| (column * 2 + across, row * 2 + down))
+                {
+                    if column <= last_column >> below
+                        && row <= last_row >> below
+                        && self.said_alone(&mut written, below, column, row) == u8::UNSAID
+                    {
+                        self.say_alone(&mut written, below, column, row, value);
+                    }
+                }
+            }
+        }
+        for &(column, row) in &picked {
+            if self.said_alone(&mut written, level, column, row) != u8::UNSAID {
+                self.say_alone(&mut written, level, column, row, u8::UNSAID);
+            }
+        }
+        for key in self.sources().into_iter().filter(|key| key.level < level) {
+            let shift = level - key.level;
+            let origin = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
+            let reaches = |from: u32, first: u32, count: u32| {
+                from >> shift < first + count && (from + TILE_PIXELS - 1) >> shift >= first
+            };
+            if !reaches(origin.0, first.0, columns) || !reaches(origin.1, first.1, rows) {
+                continue;
+            }
+            for y in 0..TILE_PIXELS {
+                for x in 0..TILE_PIXELS {
+                    let (column, row) = (origin.0 + x, origin.1 + y);
+                    if picked.contains(&(column >> shift, row >> shift))
+                        && self.said_alone(&mut written, key.level, column, row) != u8::UNSAID
+                    {
+                        self.say_alone(&mut written, key.level, column, row, u8::UNSAID);
+                    }
+                }
+            }
+        }
+        let edits = Arc::make_mut(&mut self.edits);
+        let mut keys = Vec::new();
+        for (key, (tile, changed)) in written {
+            if changed {
+                edits.insert(key, Arc::new(tile));
+                keys.push(key);
+            }
+        }
+        Arc::make_mut(&mut self.over_said).extend(over(keys.iter().copied(), top));
+        for key in keys {
+            self.forget_over(key);
+        }
+        self.cache.remove_where(|_, made| made);
+        self.blocks.clear();
+    }
+
+    /// What the tile holding the pixel `(column, row)` of `level` says of it itself, whatever the
+    /// levels under it say there, as `written` has it where it is being written.
+    fn said_alone(
+        &self,
+        written: &mut HashMap<TileKey, (Tile<u8>, bool)>,
+        level: u8,
+        column: u32,
+        row: u32,
+    ) -> u8 {
+        let (key, x, y) = self.locate(level, column, row);
+        let (tile, _) = written.entry(key).or_insert_with(|| {
+            let begun = self.base(key).unwrap_or_else(|problem| {
+                warn!(
+                    "ground tile {} doesn't load, and is set anew: {problem}",
+                    key.name()
+                );
+                None
+            });
+            let tile = begun.map_or_else(|| Tile::filled(u8::UNSAID), |tile| (*tile).clone());
+            (tile, false)
+        });
+        tile.at(x, y)
+    }
+
+    fn say_alone(
+        &self,
+        written: &mut HashMap<TileKey, (Tile<u8>, bool)>,
+        level: u8,
+        column: u32,
+        row: u32,
+        value: u8,
+    ) {
+        let (key, x, y) = self.locate(level, column, row);
+        if let Some((tile, changed)) = written.get_mut(&key) {
+            tile.set(x, y, value);
+            *changed = true;
+        }
+    }
+}
+
 impl<T: Value> GroundGrid<T> {
     /// A ground of `size` that nothing says anything of: all of it what nothing says.
     pub fn new(size: GroundSize, relief: Relief) -> GroundGrid<T> {
@@ -402,6 +536,23 @@ impl<T: Value> GroundGrid<T> {
 
     pub fn relief(&self) -> Relief {
         self.relief
+    }
+
+    /// This ground held within `relief`: what its files and edits say stands, and what is made
+    /// of the rest is made anew.
+    pub fn with_relief(&self, relief: Relief) -> GroundGrid<T> {
+        GroundGrid {
+            relief,
+            cache: Cache::new(&DRAWN, self.top()),
+            blocks: Blocks::new(&BLOCK_AGES),
+            versions: Arc::default(),
+            working: Arc::default(),
+            reading: Arc::default(),
+            missed: Arc::default(),
+            last_top: Arc::default(),
+            earlier: Arc::default(),
+            ..self.clone()
+        }
     }
 
     /// The ground's coarsest level.
@@ -695,11 +846,15 @@ impl<T: Value> GroundGrid<T> {
 
     /// Whether this ground says just what `other` does, tile for tile, by the same files and edits.
     pub fn says_as(&self, other: &GroundGrid<T>) -> bool {
-        if Arc::ptr_eq(&self.edits, &other.edits) && Arc::ptr_eq(&self.stored, &other.stored) {
+        if self.relief == other.relief
+            && Arc::ptr_eq(&self.edits, &other.edits)
+            && Arc::ptr_eq(&self.stored, &other.stored)
+        {
             return true;
         }
         let sources = self.sources();
         self.size == other.size
+            && self.relief == other.relief
             && sources == other.sources()
             && sources.into_iter().all(|key| self.same_source(other, key))
     }

@@ -7,8 +7,7 @@ use ui::input;
 use ui::panel;
 use ui::theme;
 
-use engine::core::content::{ContentFile, valid_name};
-use engine::systems::area::group::GroupDef;
+use engine::core::content::valid_name;
 use ui::egui::Context;
 use ui::glyph::Mark;
 use ui::sheet;
@@ -28,7 +27,7 @@ use crate::widgets;
 
 use crate::tabs::shown_path;
 use crate::templates;
-use crate::views::area::{placement, resize, reuse};
+use crate::views::area::{heights, reuse};
 use crate::views::script;
 use ui::input::InputField;
 
@@ -189,8 +188,8 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
         }
         ModalDialog::NewGame(dialog) => new_game(editor, ctx, dialog),
         ModalDialog::Import(dialog) => crate::import::dialog(editor, ctx, dialog),
-        ModalDialog::Resize(dialog) => {
-            resize::resize_dialog(editor, ctx, dialog).map(ModalDialog::Resize)
+        ModalDialog::ImportHeights(dialog) => {
+            heights::dialog(editor, ctx, dialog).map(ModalDialog::ImportHeights)
         }
         ModalDialog::SaveForReuse(dialog) => {
             reuse::save_for_reuse_dialog(editor, ctx, dialog).map(ModalDialog::SaveForReuse)
@@ -213,10 +212,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 } else {
                     dialog.options.clone()
                 };
-                let editing = dialog.then.editing();
-                candidates.sort_by_cached_key(|key| {
-                    (crate::forms::seen_from(editing, key).0, key.clone())
-                });
+                candidates.sort();
                 let search = input::search(ui, &mut dialog.search, "search", None);
                 input::default_focus(ui, &search);
                 let needle = dialog.search.trim().to_lowercase();
@@ -231,39 +227,25 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                         (key, name)
                     })
                     .collect();
-                let mut listed: Vec<(String, String, Option<String>)> = named
+                let mut listed: Vec<(String, String)> = named
                     .into_iter()
                     .filter(|(key, name)| {
                         let found = |text: &str| text.to_lowercase().contains(&needle);
                         found(key) || name.as_deref().is_some_and(found)
                     })
                     .map(|(key, name)| {
-                        if let Some(name) = name {
-                            return (key, name, None);
-                        }
-                        let shown = match (key.as_str(), editing) {
-                            ("", _) => "the game folder".to_owned(),
-                            (key, Some(_)) => crate::forms::seen_from(editing, key).1,
-                            (key, None) => key.to_owned(),
+                        let shown = match (name, key.as_str()) {
+                            (Some(name), _) => name,
+                            (None, "") => "the game folder".to_owned(),
+                            (None, key) => shown_path(key).to_owned(),
                         };
-                        let refused = editing
-                            .filter(|_| dialog.table == GroupDef::TABLE)
-                            .zip(editor.project.as_ref())
-                            .and_then(|(into, project)| {
-                                placement::holds_itself(project, into, &key)
-                            });
-                        let shown = shown_path(&shown).to_owned();
-                        (key, shown, refused)
+                        (key, shown)
                     })
                     .collect();
                 if let PickRowThen::MoveInto { above, .. } = &dialog.then {
                     listed.extend(new_group(above, &dialog.search, &listed));
                 }
-                let pickable: Vec<&str> = listed
-                    .iter()
-                    .filter(|(_, _, refused)| refused.is_none())
-                    .map(|(key, ..)| key.as_str())
-                    .collect();
+                let pickable: Vec<&str> = listed.iter().map(|(key, _)| key.as_str()).collect();
                 let at = dialog
                     .picked
                     .as_deref()
@@ -285,12 +267,11 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                     .max_height(320.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for (key, shown, refused) in &listed {
+                        for (key, shown) in &listed {
                             let kind = match &dialog.then {
                                 PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
                                     Mark::Folder.into()
                                 }
-                                PickRowThen::ReplaceGroup { .. } => icons::of_table(&dialog.table),
                                 PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
                                     match rules::table_of_thing(key) {
                                         Some(table) => icons::of_table(table),
@@ -298,32 +279,17 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                     }
                                 }
                             };
-                            let mut tell = |rect: egui::Rect, lit: bool| {
-                                told.push(ShownPickerRow {
-                                    group: None,
-                                    name: shown.clone(),
-                                    file: Some(key.clone()),
-                                    lit,
-                                    refused: refused.clone(),
-                                    rect,
-                                });
-                            };
-                            if let Some(reason) = refused {
-                                let drawn = ui.add_enabled_ui(false, |ui| {
-                                    widgets::kind_option(
-                                        ui,
-                                        kind,
-                                        &format!("{shown} · {reason}"),
-                                        false,
-                                    )
-                                });
-                                tell(drawn.response.rect, false);
-                                continue;
-                            }
                             let picked = dialog.picked.as_deref() == Some(key.as_str());
                             let response = widgets::kind_option(ui, kind, shown, picked)
                                 .on_hover_text(shown_path(key));
-                            tell(response.rect, picked);
+                            told.push(ShownPickerRow {
+                                group: None,
+                                name: shown.clone(),
+                                file: Some(key.clone()),
+                                lit: picked,
+                                refused: None,
+                                rect: response.rect,
+                            });
                             if picked && step.is_some() {
                                 response.scroll_to_me(None);
                             }
@@ -389,9 +355,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 editor.warn(error);
                             }
                         }
-                        PickRowThen::ReplaceGroup { area, node } => {
-                            placement::replace_with(editor, &area, &node, &picked)
-                        }
                     }
                     None
                 }
@@ -403,18 +366,14 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
 }
 
 /// The group the name typed makes, in the folder `above`, where no group listed has it.
-fn new_group(
-    above: &str,
-    typed: &str,
-    listed: &[(String, String, Option<String>)],
-) -> Option<(String, String, Option<String>)> {
+fn new_group(above: &str, typed: &str, listed: &[(String, String)]) -> Option<(String, String)> {
     let name = rows::name_from(typed);
     let folder = match above {
         "" => name.clone(),
         above => format!("{above}/{name}"),
     };
-    let known = listed.iter().any(|(path, ..)| *path == folder);
-    (valid_name(&name) && !known).then(|| (folder, format!("New group: {}", typed.trim()), None))
+    let known = listed.iter().any(|(path, _)| *path == folder);
+    (valid_name(&name) && !known).then(|| (folder, format!("New group: {}", typed.trim())))
 }
 
 fn confirmed(editor: &mut Editor, action: ConfirmAction) {

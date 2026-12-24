@@ -45,6 +45,7 @@ pub struct ShownPass {
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
     pub catalogue: Option<ShownCatalogue>,
+    pub stage_strip: Option<ShownStageStrip>,
     pub timelines: Vec<ShownTimeline>,
     pub preview: Option<ShownPreview>,
     pub strip: Option<ShownStrip>,
@@ -306,6 +307,8 @@ pub struct ShownRow {
     pub rect: Rect,
     pub folder: bool,
     pub open: bool,
+    /// Whether what it stands for is hidden on the stage.
+    pub hidden: bool,
 }
 
 #[derive(Clone)]
@@ -323,18 +326,58 @@ pub struct ShownStage {
     /// Where each spot a probe asked about shows: none for one out of the stage's rect.
     pub spots: Vec<Option<Pos2>>,
     pub drawing: ShownDrawing,
+    /// The handles of what is selected, by what each changes.
+    pub handles: Vec<ShownHandle>,
+    /// The pins standing on the stage, by what each stands for.
+    pub pins: Vec<(String, Pos2)>,
+    /// What *Show* paints over the picture.
+    pub ticks: Vec<&'static str>,
+    /// The hour the picture is seen at, where it is looked at away from the day's own.
+    pub hour: Option<f32>,
+    /// The spell of weather the picture is seen in.
+    pub spell: Option<String>,
+    /// How many things of the scene are hidden.
+    pub hidden: usize,
+    /// The line under the stage, as it reads.
+    pub readout: String,
 }
 
-/// What is being drawn on the stage: the kind armed, what its ghost says and why it is
-/// refused, the points of the gesture not yet ended, and the storey and building worked in.
+/// What is being drawn on the stage: the card in hand, what its ghost says and why it is
+/// refused, what the gesture would lay or take, and the storey and building worked in.
 #[derive(Clone, Default)]
 pub struct ShownDrawing {
     pub armed: Option<String>,
     pub tip: Option<String>,
     pub refused: Option<String>,
-    pub points: usize,
+    /// What is to look at in what the gesture lays all the same.
+    pub notes: Vec<String>,
+    /// The amount the card lays at.
+    pub amount: Option<f64>,
+    /// Whether the gesture takes away.
+    pub takes_away: bool,
+    /// What the gesture would take away, by where each is written in the scene.
+    pub takes: Vec<String>,
+    /// The level a liquid would stand at, and how deep it would be at its deepest.
+    pub water: Option<(Meters, Meters)>,
+    /// The box round what the ghost shows.
+    pub ghost: Option<Rect>,
     pub storey: u8,
     pub inside: Option<String>,
+}
+
+/// The strip over the stage: its controls, and the ticks of *Show* while its list is open.
+#[derive(Clone, Default)]
+pub struct ShownStageStrip {
+    pub controls: Vec<ShownControl>,
+    pub ticks: Vec<ShownControl>,
+}
+
+/// Something of the strip that is pressed: what it reads, where, and whether it is on.
+#[derive(Clone)]
+pub struct ShownControl {
+    pub name: String,
+    pub rect: Rect,
+    pub on: bool,
 }
 
 #[derive(Clone)]
@@ -344,6 +387,12 @@ pub struct ShownCatalogue {
     pub search: Rect,
     pub cards: Vec<ShownCard>,
     pub hotbar: Vec<ShownSlot>,
+    /// What the list at the shelf's right end is narrowed to, and where the list stands.
+    pub narrowing: Option<(String, Rect)>,
+    /// Whether every card is browsed over the stage, and where the button that says so stands.
+    pub browse_all: Option<(bool, Rect)>,
+    /// Where *Keep* stands.
+    pub keep: Option<Rect>,
 }
 
 #[derive(Clone)]
@@ -359,7 +408,7 @@ pub struct ShownCard {
 pub struct ShownSlot {
     pub digit: u8,
     pub kind: String,
-    pub pinned: bool,
+    pub kept: bool,
     pub armed: bool,
     pub rect: Rect,
 }
@@ -374,7 +423,7 @@ pub struct ShownPreview {
     pub pieces: Vec<Pos2>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ShownHandle {
     pub moves: String,
     pub picked: bool,
@@ -674,9 +723,30 @@ pub fn catalogue(ctx: &Context, change: impl FnOnce(&mut ShownCatalogue)) {
                 search: Rect::NOTHING,
                 cards: Vec::new(),
                 hotbar: Vec::new(),
+                narrowing: None,
+                browse_all: None,
+                keep: None,
             }));
         });
     }
+}
+
+/// Tells the pass of the strip over the stage, where a probe asked for it.
+pub fn stage_strip(ctx: &Context, change: impl FnOnce(&mut ShownStageStrip)) {
+    if probed(ctx) {
+        with_pass(ctx, |pass| change(pass.stage_strip.get_or_insert_default()));
+    }
+}
+
+/// Tells the pass of a tick of *Show* in its open list.
+pub fn show_tick(ctx: &Context, name: &str, on: bool, rect: Rect) {
+    stage_strip(ctx, |strip| {
+        strip.ticks.push(ShownControl {
+            name: name.to_owned(),
+            rect,
+            on,
+        });
+    });
 }
 
 pub fn overlays(ctx: &Context, took: Duration) {

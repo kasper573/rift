@@ -302,7 +302,8 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-brush-wide` | Its terrain sculpted with the brush at its largest, from farther back. |
 | `editor-place` | Props put down with a click each. |
 | `editor-move` | What the stage holds near its middle dragged about. |
-| `editor-pack` | Outlines drawn for packs of its first creature to live in. |
+| `editor-pack` | Boxes drawn for packs of its first creature to live in. |
+| `editor-strew` | Boxes drawn for a scatter of one of its props. |
 | `editor-clipboard` | What the stage holds picked, copied, pasted beside it and deleted. |
 | `editor-undo` | Strokes of the brush undone, then done again. |
 | `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
@@ -316,9 +317,9 @@ would, through the program's own bindings, confirming each input through the pro
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
-`editor-liquid` without a terrain or a liquid, `editor-pack` without a creature, `editor-draw`
-without a floor, a way or a building, `editor-drag-built` without a building,
-`editor-switch` without another area.
+`editor-liquid` without a terrain or a liquid, `editor-pack` without a creature, `editor-strew`
+without a prop, `editor-draw` without a floor, a way or a building, `editor-drag-built` without a
+building, `editor-switch` without another area.
 
 These flags choose what runs:
 

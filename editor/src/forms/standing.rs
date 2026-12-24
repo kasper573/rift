@@ -79,9 +79,11 @@ impl LaidFields {
         }
     }
 
-    /// Whether the thing itself states the value at `pointer`.
+    /// Whether the thing itself states the value at `pointer`: one stands there, and it is not
+    /// what a file under the thing's own says.
     pub(crate) fn is_own(&self, pointer: &str) -> bool {
-        self.from.of(pointer) == Layer::Own
+        let stands = self.groups.contains(pointer) || self.values.iter().any(|at| at == pointer);
+        stands && self.from.of(pointer) == Layer::Own
     }
 
     /// The fields of a part that says `own` over what lies `beneath` it, the lowest first, drawn at

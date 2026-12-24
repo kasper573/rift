@@ -375,7 +375,10 @@ impl EditRefusal {
     }
 
     fn of_errors(errors: &[LoadError]) -> EditRefusal {
-        let first = errors.first().cloned().unwrap_or(LoadError {
+        let refuses = errors
+            .iter()
+            .find(|error| error.problem.weight == Weight::Refused);
+        let first = refuses.or(errors.first()).cloned().unwrap_or(LoadError {
             file: String::new(),
             at: WholeFile,
             problem: ContentProblem::new("not loaded", "", "a folder that loads"),
@@ -1255,12 +1258,25 @@ impl Project {
             amends,
             moves,
             next,
-            changes,
+            mut changes,
             scenes,
             checked,
             read,
             ..
         } = checked;
+        // A scene file the edit also writes whole is that file change's to hold, as the edit
+        // leaves it: taking the edit back then leaves the file as it stood, or no file.
+        let written_whole: HashSet<String> = scenes
+            .iter()
+            .filter(|scene| !scene.changes.is_empty())
+            .map(|scene| scene_file(&scene.bundle))
+            .filter(|file| changes.iter().any(|change| &change.file == file))
+            .collect();
+        for change in &mut changes {
+            if written_whole.contains(&change.file) {
+                change.bytes = next.get(&change.file);
+            }
+        }
         let continues = merge || amends.is_some();
         self.checked = checked;
         let before: Vec<FileChange> = changes
@@ -1287,6 +1303,7 @@ impl Project {
         let scene_steps: Vec<SceneStep> = scenes
             .iter()
             .filter(|scene| !scene.changes.is_empty())
+            .filter(|scene| !written_whole.contains(&scene_file(&scene.bundle)))
             .map(|scene| {
                 let file = scene_file(&scene.bundle);
                 let written_alike = self.files.writes_alike(&file);
@@ -1426,10 +1443,24 @@ impl Project {
             return None;
         }
         let mut next = self.files.with(changes);
-        let reader = self.reader();
+        let standing = self.reader();
+        let left = self.reader_of(&next);
+        // A scene meets its changes among the paths of both sides: what it held may name a file
+        // the step takes away, and what the changes put in it a file the step makes.
+        let made_files: Vec<FileChange> = changes
+            .iter()
+            .filter(|change| change.bytes.is_some())
+            .cloned()
+            .collect();
+        let reader = self.reader_of(&self.files.with(&made_files));
         let mut made = Vec::new();
         for scene in scenes.iter_mut() {
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
+            let read = if standing.scope().same_ids(reader.scope()) {
+                read
+            } else {
+                read.read_among(&standing, &reader).ok()?
+            };
             let ops = match &scene.ops {
                 SceneOps::Held { ops, scope } if scope.same_ids(reader.scope()) => ops.clone(),
                 SceneOps::Held { ops, scope } => {
@@ -1440,10 +1471,16 @@ impl Project {
             let moves = NodeMove::of(&ops);
             let mut nodes = read.nodes().to_vec();
             let back = apply_all(&mut nodes, ops).ok()?;
+            let read = read.with_nodes(nodes);
+            let read = if left.scope().same_ids(reader.scope()) {
+                read
+            } else {
+                read.read_among(&reader, &left).ok()?
+            };
             let changed = SceneChange::of(
-                &reader,
+                &left,
                 &scene.bundle,
-                read.with_nodes(nodes),
+                read,
                 SceneChanges {
                     moves,
                     ..SceneChanges::default()
@@ -2100,7 +2137,11 @@ impl Loaded {
         }
         Ok(Loaded {
             clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
-            flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
+            flaws: (purpose == LoadPurpose::Check).then(|| {
+                let mut flaws = content.flaws().to_vec();
+                flaws.extend(crate::views::area::problems::door_hints(&content));
+                flaws.into()
+            }),
             unfinished: unfinished_models(&content),
             gaps,
             vouched,

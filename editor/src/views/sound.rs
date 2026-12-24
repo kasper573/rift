@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use ui::egui::{self, Vec2};
-use ui::face;
 use ui::theme;
 
 use bevy::prelude::{Assets, Entity, Time, World};
@@ -29,9 +28,7 @@ use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
-use crate::project::{
-    ContentEdit, FileBytes, FileStamp, Project, ProjectFiles, RowSelection, clip_of,
-};
+use crate::project::{ContentEdit, FileBytes, FileStamp, Project, ProjectFiles, clip_of};
 use crate::row_form::tune::{self, SFX_TUNE_FIELDS};
 use crate::schema;
 use crate::tabs::EditorPage;
@@ -324,104 +321,6 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     {
         world.despawn(speaker);
         views.babbler = None;
-    }
-}
-
-pub fn panel(editor: &mut Editor, ui: &mut Ui) {
-    let Some(listening) = &editor.views.sound.listening else {
-        return;
-    };
-    let (pos, storey) = (listening.at.pos, listening.at.storey);
-    let indoors = if listening.hush.0.is_some() {
-        format!(" · indoors, storey {}", storey.0)
-    } else {
-        String::new()
-    };
-    let mut stop = false;
-    let mut solo = listening.solo;
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.label(theme::muted(format!(
-            "Heard at {:.1}, {:.1} in {}{indoors} · what a player there hears at the default settings · {} click moves the listener",
-            pos.x,
-            pos.y,
-            listening.area,
-            EditorKey::Listen.name()
-        )));
-        stop = controls::button(ui, "Stop").clicked();
-    });
-    ui.add_space(6.0);
-    if listening.heard.is_empty() {
-        ui.label(theme::muted(
-            "Silence: nothing sounds that reaches this spot.",
-        ));
-    }
-    let rows = heard_rows(listening);
-    let total: f32 = rows.iter().map(|row| row.power).sum();
-    egui::Grid::new("listen")
-        .num_columns(3)
-        .spacing([28.0, 8.0])
-        .striped(true)
-        .show(ui, |ui| {
-            for row in &rows {
-                let heard = &listening.heard[row.zone];
-                let layer = &heard.zone.layers[row.layer];
-                let share = if total > 0.0 { row.power / total } else { 0.0 };
-                ui.vertical(|ui| {
-                    ui.label(face::mono(stem(layer.src.as_str())));
-                    ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(180.0, 6.0), egui::Sense::hover());
-                        ui::paint::ticked_bar(ui.painter(), rect, share, theme::ACCENT, 1);
-                        ui.label(theme::muted(format!("{:.0}%", share * 100.0)));
-                    });
-                });
-                ui.vertical(|ui| {
-                    let name = &heard.source.name;
-                    match &heard.source.pick {
-                        Some(pick) => {
-                            if ui.link(name).clicked() {
-                                picked = Some(pick.clone());
-                            }
-                        }
-                        None => {
-                            ui.label(name);
-                        }
-                    }
-                    let said = if heard.hushed {
-                        format!("{} · hushed by the building's style", heard.source.said)
-                    } else {
-                        heard.source.said.clone()
-                    };
-                    ui.label(theme::muted(said));
-                });
-                let mut alone = solo == Some((row.zone, row.layer));
-                if controls::toggle(ui, "Solo", &mut alone).changed() {
-                    solo = alone.then_some((row.zone, row.layer));
-                }
-                ui.end_row();
-            }
-        });
-    if stop {
-        editor.views.sound.listening = None;
-        return;
-    }
-    if let Some(listening) = &mut editor.views.sound.listening {
-        listening.solo = solo;
-    }
-    match picked {
-        Some(SourcePick::Node(node)) => {
-            if let Some(EditorPage::Area { key } | EditorPage::Group { key }) =
-                crate::tabs::page_in_front(editor)
-            {
-                let table = engine::core::content::table_of(&key)
-                    .unwrap_or_default()
-                    .to_owned();
-                editor.select(RowSelection::parts(&table, &key, vec![node]));
-            }
-        }
-        Some(SourcePick::File(path)) => editor.open_path(&path),
-        None => {}
     }
 }
 
@@ -738,15 +637,15 @@ fn play_clip(world: &mut World, clip: AudioRef, tune: SfxTune) {
 }
 
 /// A layer of a zone heard, by its place, and its power in the mix.
-struct HeardRow {
-    zone: usize,
-    layer: usize,
-    power: f32,
+pub(crate) struct HeardRow {
+    pub zone: usize,
+    pub layer: usize,
+    pub power: f32,
 }
 
 /// Every layer heard at the point, loudest first, each with its power as the soundscape mixes
 /// it: the square of how near it is heard, times its share now.
-fn heard_rows(listening: &ListeningPoint) -> Vec<HeardRow> {
+pub(crate) fn heard_rows(listening: &ListeningPoint) -> Vec<HeardRow> {
     let mut rows: Vec<HeardRow> = listening
         .heard
         .iter()
@@ -836,7 +735,7 @@ fn source_said(source: &ZoneSource, off: Meters) -> String {
     }
 }
 
-fn stem(src: &str) -> String {
+pub(crate) fn stem(src: &str) -> String {
     Path::new(src)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())

@@ -1,77 +1,290 @@
-//! What a gesture of each kind lays: the scene changes it makes as one step, or why it lays
-//! nothing.
+//! What a gesture of each tool lays: the changes it makes as one step with what they come to in
+//! words, or why it lays nothing.
 
 use std::collections::{BTreeMap, HashSet};
 
 use bevy::math::DVec2;
-use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
+use engine::core::content::{Content, ContentFile, ContentScope, Over, Said, numbered, table_of};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::script::{ScriptId, ScriptModule};
 use engine::core::units::{Degrees, Meters, Radians, Storey};
 use engine::systems::area::group::{GroupCopy, GroupDef, GroupId};
-use engine::systems::area::prop::{PropId, PropStance};
-use engine::systems::area::scene;
+use engine::systems::area::prop::{PropId, PropStance, Scatter};
+use engine::systems::area::scene::{self, SceneGroup, SceneNode};
 use engine::systems::area::{
-    AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog, ShowsName,
-    Thing,
+    Area, AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog,
+    ShowsName, Thing,
 };
 use engine::systems::build::{
-    Building, BuildingId, BuildingOpening, BuildingStairs, Floor, FloorId, Lattice, MadeOf,
-    RisesTo, StepsOf, WallId, WallRun, clear_of_wall, climb_lead,
+    Building, BuildingId, BuildingOpening, BuildingPartition, BuildingStairs, Floor, FloorId,
+    Lattice, MadeOf, RisesTo, StepsOf, WallId, WallRun, clear_of_wall, climb_lead,
 };
 use engine::systems::interact::ThingUse;
 use engine::systems::liquid::LiquidId;
 use engine::systems::way::{Way, WayId};
 
-use super::draw::{DrawCx, DrawShape, Drawn, DrawnChange, Gesture, Refused, box_outline};
-use super::enclose::{self, Enclosure};
-use super::kinds::{Kind, PlainKind};
+use super::area_places::Heading;
+use super::copy_card::NamedPart;
+use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline};
+use super::enclose::{self, Cut, Enclosure};
+use super::kinds::{self, GroupCard, Kind, PlaceCard, ThingCard};
 use super::pour::{Pour, RiverBed, runs_off};
-
-type Laid = Result<Vec<DrawnChange>, Refused>;
+use super::{nodes, reuse, scene_tree, shapes, warps};
 
 /// How near the pointer a thing lies to be the one a gesture means, in metres.
 const NEAR: f64 = 1.5;
 
-pub fn prop(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        return nearest(cx, at, |module| match module {
-            AreaModule::Thing(thing) if thing.prop == Some(prop) => Some(thing.at),
-            _ => None,
-        })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("None of these stands here to take away"));
+/// How long the wall or the way a click lays is.
+pub const CLICK_LENGTH: Meters = Meters(4.0);
+/// How wide and deep the floor, place, scatter or room a click lays outside a room is.
+pub const CLICK_BOX: Meters = Meters(4.0);
+/// How wide and deep the building a click lays is, where its stairs take no more.
+pub const CLICK_HOUSE: (Meters, Meters) = (Meters(12.0), Meters(16.0));
+/// How wide a river a drag lays is at first.
+pub const RIVER_WIDTH: Meters = Meters(2.0);
+
+/// What `gesture` with the card of `kind` in hand lays.
+pub fn of(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    match kind {
+        Kind::Thing(ThingCard::Prop(prop)) => thing(Some(*prop), kind, gesture, cx),
+        Kind::Thing(ThingCard::Spot) => thing(None, kind, gesture, cx),
+        Kind::Thing(ThingCard::Opening(prop)) => opening(*prop, kind, gesture, cx),
+        Kind::Life(what) => life(*what, kind, gesture, cx),
+        Kind::Wall(wall) => self::wall(*wall, kind, gesture, cx),
+        Kind::Way(way) => self::way(*way, kind, gesture, cx),
+        Kind::Floor(floor) => self::floor(*floor, kind, gesture, cx),
+        Kind::Building(building) => self::building(*building, kind, gesture, cx),
+        Kind::Place(card) => place(Laying::Place(*card), kind, gesture, cx),
+        Kind::Scatter => place(Laying::Scatter, kind, gesture, cx),
+        Kind::Group(GroupCard::Saved { group, outlined }) => {
+            copy(*group, *outlined, kind, gesture, cx)
+        }
+        Kind::Group(GroupCard::Door) => warps::door(gesture, cx),
+        Kind::Group(card) => plain_group(card, kind, gesture, cx),
+        Kind::Liquid(liquid) => self::liquid(*liquid, kind, gesture, cx),
+        Kind::Terrain(_) | Kind::Shape => Ok(Lays::of(Vec::new(), String::new())),
     }
-    let def = cx.def(prop).ok_or_else(unloaded)?;
-    if def.stands == PropStance::Afloat && cx.area.lying_at(at).is_none() {
-        return Err(Refused::because(format!(
-            "{} floats: it goes only where liquid lies",
-            Kind::Prop(prop).name(cx.reader)
-        )));
-    }
-    let scale = Kind::Prop(prop)
-        .amount()
-        .map_or(1.0, |amount| amount.at(gesture.amount)) as f32;
-    Ok(vec![DrawnChange::Add(AreaModule::Thing(Thing {
-        turn: aimed(gesture).map_or(cx.turn, model_yaw),
-        scale,
-        storey: gesture.storey,
-        ..Thing::of(prop, at)
-    }))])
 }
 
-/// A door or a window: set in the wall of a building under the pointer, in the side of the
-/// room nearest it, or slid along that wall to where a drag ends.
-pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = *gesture.points.last().ok_or_else(nothing)?;
-    let (pointer, mut building, on) =
-        enclose::on_wall(cx, at, gesture.storey).ok_or_else(|| {
-            Refused::because("A door or a window is set in a building's wall: none stands here")
-        })?;
-    let storey = &mut building.storeys[gesture.storey.index()];
+/// The size a click of the card of `kind` lays, for what has an extent: what was set on the
+/// card, else what its kind lays.
+pub fn click_lays(kind: &Kind, cx: &DrawCx) -> Option<Size<Meters>> {
+    if !kind.has_extent() {
+        return None;
+    }
+    Some(cx.card.click_lays.unwrap_or(match kind {
+        Kind::Wall(_) | Kind::Way(_) => Size::new(CLICK_LENGTH.0, 0.0),
+        Kind::Building(building) => house_size(cx, *building),
+        Kind::Group(GroupCard::Door) => Size::new(warps::DOOR_PLACE.0.0, warps::DOOR_PLACE.1.0),
+        _ => Size::new(CLICK_BOX.0, CLICK_BOX.0),
+    }))
+}
+
+/// What the card of `kind` lays before a gesture says where: the fields the next one has, plain,
+/// as the panel shows them to be set. None for a card that lays no node of its own.
+pub fn plain(kind: &Kind, content: &Content) -> Option<AreaModule> {
+    let nowhere = Pos::new(0.0, 0.0);
+    Some(match kind {
+        Kind::Thing(ThingCard::Prop(prop)) => AreaModule::Thing(Thing::of(*prop, nowhere)),
+        Kind::Thing(ThingCard::Spot) => AreaModule::Thing(spot(content, nowhere)),
+        Kind::Life(what) => AreaModule::Life(Life {
+            who: vec![LifeShare {
+                what: *what,
+                share: 1,
+                when: None,
+            }],
+            ..Life::default()
+        }),
+        Kind::Wall(wall) => AreaModule::Wall(WallRun {
+            name: None,
+            wall: *wall,
+            points: Vec::new(),
+            left_out: Vec::new(),
+        }),
+        Kind::Way(way) => AreaModule::Way(Way {
+            name: None,
+            way: *way,
+            points: Vec::new(),
+            width: None,
+            storeys: [Storey::GROUND; 2],
+            left_out: Vec::new(),
+        }),
+        Kind::Floor(floor) => AreaModule::Floor(Floor {
+            name: None,
+            floor: *floor,
+            outline: Vec::new(),
+            height: Meters(0.0),
+            storey: Storey::GROUND,
+            left_out: Vec::new(),
+        }),
+        Kind::Place(card) => AreaModule::Place(match card {
+            PlaceCard::Name => AreaPlace {
+                name: Some(String::new()),
+                shows_name: Some(ShowsName::Border),
+                ..AreaPlace::default()
+            },
+            PlaceCard::Safe => AreaPlace {
+                safe: true,
+                ..AreaPlace::default()
+            },
+            PlaceCard::Fog => AreaPlace {
+                fog: Some(LIGHT_FOG),
+                ..AreaPlace::default()
+            },
+            PlaceCard::Sound | PlaceCard::Trigger => AreaPlace::default(),
+        }),
+        Kind::Scatter => AreaModule::Place(AreaPlace {
+            scatter: Some(Scatter {
+                props: Vec::new(),
+                per_square_meter: 0.5,
+                size: Default::default(),
+                wading: None,
+                seed: 0,
+            }),
+            ..AreaPlace::default()
+        }),
+        Kind::Group(GroupCard::Saved { group, .. }) => AreaModule::Group(GroupCopy {
+            name: None,
+            based_on: *group,
+            at: nowhere,
+            turn: Degrees(0.0),
+            own: BTreeMap::new(),
+        }),
+        Kind::Thing(ThingCard::Opening(_))
+        | Kind::Building(_)
+        | Kind::Group(_)
+        | Kind::Terrain(_)
+        | Kind::Liquid(_)
+        | Kind::Shape => return None,
+    })
+}
+
+/// What is missing of what the card of `kind` lays, which only its designer can say: the ghost
+/// says it and a click lays nothing until it is set.
+fn lacking(kind: &Kind, set: &AreaModule) -> Option<&'static str> {
+    match (kind, set) {
+        (Kind::Place(PlaceCard::Name), AreaModule::Place(place))
+            if place
+                .name
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty()) =>
+        {
+            Some("Say what it is called")
+        }
+        (Kind::Place(PlaceCard::Sound), AreaModule::Place(place)) if place.sounds.is_empty() => {
+            Some("Say which sound")
+        }
+        (Kind::Scatter, AreaModule::Place(place))
+            if place
+                .scatter
+                .as_ref()
+                .is_none_or(|scatter| scatter.props.is_empty()) =>
+        {
+            Some("Say what is strewn")
+        }
+        _ => None,
+    }
+}
+
+/// The fields set on the card of `kind`, plain where none were.
+fn set_on(kind: &Kind, cx: &DrawCx) -> Result<AreaModule, Refused> {
+    let plain = plain(kind, cx.content).ok_or_else(unloaded)?;
+    let set = match &cx.card.next {
+        Some(next) if next.kind() == plain.kind() => next.clone(),
+        _ => plain,
+    };
+    match lacking(kind, &set) {
+        Some(lacks) => Err(Refused::because(lacks)),
+        None => Ok(set),
+    }
+}
+
+/// What a gesture that takes the module at `pointer` away comes to.
+fn takes(pointer: String, name: &str) -> Lays {
+    Lays::one(DrawnChange::Remove(pointer), format!("takes away {name}"))
+}
+
+/// A spot to click at `at`: a thing with nothing to see, used with an empty title.
+fn spot(content: &Content, at: Pos<Meters>) -> Thing {
+    Thing {
+        name: None,
+        prop: None,
+        at,
+        turn: Degrees(0.0),
+        scale: 1.0,
+        storey: Storey::GROUND,
+        lift: Meters(0.0),
+        light: None,
+        when: None,
+        used: Some(Over::whole(
+            &ContentScope::of(content),
+            &ThingUse::default(),
+        )),
+        scripts: Vec::new(),
+    }
+}
+
+/// A thing: a click lays one, a drag lays one turned to face where it ends, and Ctrl takes the
+/// one of its kind under the pointer.
+fn thing(prop: Option<PropId>, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = first(gesture)?;
+    let name = cx.name(kind);
     if gesture.take_away {
+        return nearest(cx, at, |module| match module {
+            AreaModule::Thing(thing) if thing.prop == prop => Some(thing.at),
+            _ => None,
+        })
+        .map(|pointer| takes(pointer, &name))
+        .ok_or_else(|| Refused::because(format!("No {name} stands here to take away")));
+    }
+    let mut notes = Vec::new();
+    if let Some(prop) = prop {
+        let def = cx.def(prop).ok_or_else(unloaded)?;
+        if def.stands == PropStance::Afloat && cx.area.lying_at(at).is_none() {
+            return Err(Refused::because(format!(
+                "{name} floats: it goes only where liquid lies"
+            )));
+        }
+        let block = cx.area.lights_on_block(at);
+        if def.light.is_some() && block.lights.len() >= block.most {
+            notes.push(format!(
+                "{} lights reach this spot, {} are drawn",
+                block.lights.len() + 1,
+                block.most
+            ));
+        }
+    }
+    let AreaModule::Thing(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    let scale = cx.amount(kind).unwrap_or(1.0) as f32;
+    let says = if (scale - 1.0).abs() > 1e-3 {
+        format!("{name}, {scale:.1} ×")
+    } else {
+        name
+    };
+    Ok(Lays {
+        changes: vec![DrawnChange::Add(AreaModule::Thing(Thing {
+            at,
+            turn: aimed(gesture).map_or(cx.card.turn, model_yaw),
+            scale,
+            storey: gesture.storey,
+            ..set
+        }))],
+        says,
+        notes,
+    })
+}
+
+/// A door or a window: set in the wall of a building under the pointer, where a click or the end
+/// of a drag names it. Ctrl takes the one there, and the wall closes again.
+fn opening(prop: PropId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = *gesture.points.last().ok_or_else(nothing)?;
+    let name = cx.name(kind);
+    let (pointer, mut building, on) = enclose::on_wall(cx, at, gesture.storey)
+        .ok_or_else(|| Refused::because(format!("{name} needs a wall")))?;
+    let storey = &mut building.storeys[gesture.storey.index()];
+    let says = if gesture.take_away {
         let set = storey
             .openings
             .iter()
@@ -81,6 +294,7 @@ pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
             })
             .ok_or_else(|| Refused::because("No door or window is set here to take away"))?;
         storey.openings.remove(set);
+        format!("takes away {name}")
     } else {
         storey.openings.push(BuildingOpening {
             at: on,
@@ -89,22 +303,27 @@ pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
             passes: None,
             when: None,
         });
-    }
-    Ok(vec![DrawnChange::Set(
-        pointer,
-        AreaModule::Building(building),
-    )])
+        name
+    };
+    Ok(Lays::one(
+        DrawnChange::Set(pointer, AreaModule::Building(building)),
+        says,
+    ))
 }
 
-pub fn group(group: GroupId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// A copy of a saved group: a click lays one, a drag one turned to face where it ends, and Ctrl
+/// takes the copy of it under the pointer. A drag of an `outlined` group draws the outline of its
+/// one life or place in place of facing it.
+fn copy(group: GroupId, outlined: bool, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
+    let name = cx.name(kind);
     if gesture.take_away {
         return nearest(cx, at, |module| match module {
             AreaModule::Group(placed) if placed.based_on == group => Some(placed.at),
             _ => None,
         })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("None of these is placed here to take away"));
+        .map(|pointer| takes(pointer, &name))
+        .ok_or_else(|| Refused::because(format!("No {name} is placed here to take away")));
     }
     if let Some(laid) = cx.reader.path_of(group)
         && places(cx.content, laid, cx.bundle)
@@ -113,66 +332,354 @@ pub fn group(group: GroupId, gesture: &Gesture, cx: &DrawCx) -> Laid {
             "A saved group can't hold itself: this one is, or has a copy of, the group drawn in",
         ));
     }
-    Ok(vec![DrawnChange::Add(AreaModule::Group(GroupCopy {
-        name: None,
-        based_on: group,
-        at,
-        turn: aimed(gesture).map_or(cx.turn, model_yaw),
-        own: BTreeMap::new(),
-    }))])
+    let AreaModule::Group(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    if outlined && !gesture.is_click() {
+        return drawn_copy(set, gesture, cx, name);
+    }
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Group(GroupCopy {
+            at,
+            turn: aimed(gesture).map_or(cx.card.turn, model_yaw),
+            ..set
+        })),
+        name,
+    ))
 }
 
-/// What lives somewhere: one where a click puts it, or as many as the wheel says within a box or
-/// an outline.
-pub fn life(what: LifeKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        return nearest_within(cx, at, f64::MAX, |module| {
-            let AreaModule::Life(life) = module else {
-                return None;
-            };
-            life.shares().find(|(_, share)| share.what == what)?;
-            match life.at {
-                Some(stands) => (stands.distance_to(at) <= NEAR).then_some(stands),
-                None => engine::core::geometry::inside_outline(&life.outline, at).then_some(at),
-            }
-        })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("Nobody of this kind lives here to take away"));
-    }
-    let who = vec![LifeShare {
-        what,
-        share: 1,
-        when: None,
-    }];
-    let harvested = matches!(what, LifeKind::Prop(_));
-    let life = if gesture.shape == DrawShape::Patch {
-        let outline = patch_of(gesture)?;
-        let count = Kind::Life(what)
-            .amount()
-            .map_or(1.0, |amount| amount.at(gesture.amount)) as u32;
-        let middle = gesture.bounds().center();
-        Life {
-            who,
-            outline,
-            count: Some(count),
-            on_water: harvested && cx.area.lying_at(middle).is_some(),
-            ..Life::default()
+/// A copy of a saved group that holds one life or one place, laid round the middle of the box
+/// dragged, with the box as that one's outline: the copy says it as its own, by the part's name,
+/// which the part is given in the group's file where it had none.
+fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> Laid {
+    let outline = patch_of(gesture)?;
+    let bounds = gesture.bounds();
+    let (at, turn) = (bounds.center(), cx.card.turn);
+    let def = cx.def(set.based_on).ok_or_else(unloaded)?;
+    let (pointer, part) = kinds::outlined_part(&def.children).ok_or_else(unloaded)?;
+    let back = Degrees((360.0 - turn.0).rem_euclid(360.0));
+    let own: Vec<Pos<Meters>> = (outline.iter())
+        .map(|corner| Pos::origin() + back.rotate(*corner - at))
+        .collect();
+    let drawn = match part {
+        AreaModule::Life(life) => {
+            let counted =
+                life.count.is_some() || life.per_square_km.is_some() || life.waves.is_some();
+            AreaModule::Life(Life {
+                at: None,
+                outline: own,
+                count: if counted { life.count } else { Some(1) },
+                ..life.clone()
+            })
         }
-    } else {
-        Life {
-            who,
-            at: Some(at),
-            storey: gesture.storey,
-            facing: match what {
-                LifeKind::Npc(_) => aimed(gesture).map_or(cx.turn, faced),
-                LifeKind::Prop(_) => Degrees::default(),
-            },
-            on_water: harvested && cx.area.lying_at(at).is_some(),
-            ..Life::default()
+        AreaModule::Place(place) => {
+            if place.fog.is_some() && turn.quarter_turns().is_none() {
+                return Err(Refused::because("Fog takes boxes only"));
+            }
+            AreaModule::Place(AreaPlace {
+                outlines: vec![own],
+                ..place.clone()
+            })
+        }
+        _ => return Err(unloaded()),
+    };
+    let scope = cx.reader.scope();
+    let stated = part.fields(scope);
+    let says = (part.lays()).own_after(
+        &Default::default(),
+        &stated,
+        Some(&stated),
+        &drawn.fields(scope),
+    );
+    let mut changes = Vec::new();
+    let called = match part.name() {
+        Some(called) => called.to_owned(),
+        None => {
+            let label = shapes::label(part, cx.reader);
+            let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
+            let called = crate::rows::free_name(&label, &taken);
+            changes.push(DrawnChange::NamePart(NamedPart {
+                group: cx
+                    .reader
+                    .path_of(set.based_on)
+                    .ok_or_else(unloaded)?
+                    .to_owned(),
+                part: pointer,
+                name: called.clone(),
+            }));
+            called
         }
     };
-    Ok(vec![DrawnChange::Add(AreaModule::Life(life))])
+    let mut copy = GroupCopy { at, turn, ..set };
+    copy.own.insert(called, Said::Differs(says));
+    changes.push(DrawnChange::Add(AreaModule::Group(copy)));
+    Ok(Lays::of(
+        changes,
+        format!("{name} in {}", across(bounds.size)),
+    ))
+}
+
+/// A group of an area, or what was copied, laid again as plain things round the pointer: a click
+/// lays it, a drag lays it turned to face where the drag ends, and Ctrl takes the group of its
+/// name under the pointer.
+fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = first(gesture)?;
+    let name = cx.name(kind);
+    if gesture.take_away {
+        let GroupCard::Of { name: held, .. } = card else {
+            return Err(Refused::because("What was copied takes nothing away"));
+        };
+        return group_at(cx, at, held)
+            .map(|pointer| takes(pointer, &name))
+            .ok_or_else(|| Refused::because(format!("No group {name} lies here to take away")));
+    }
+    let (held, grouped) = match card {
+        GroupCard::Of { area, name } => {
+            let def = cx
+                .reader
+                .read::<AreaDef>(area)
+                .map_err(|_| Refused::because("The area this group lies in doesn't load"))?;
+            let group = named_group(&def.scene, name)
+                .ok_or_else(|| Refused::because(format!("{name} is gone from its area")))?;
+            (group.children().to_vec(), Some(name.clone()))
+        }
+        _ => (
+            cx.copied
+                .ok_or_else(|| Refused::because("Nothing is copied"))?
+                .to_vec(),
+            None,
+        ),
+    };
+    if held.is_empty() {
+        return Err(Refused::because(format!("{name} holds nothing to lay")));
+    }
+    let bounds = nodes::modules(&held)
+        .iter()
+        .filter_map(|module| shapes::bounds(&module.module, None))
+        .reduce(|one, other| one.union(&other));
+    let middle = bounds.map_or(Pos::new(0.0, 0.0), |bounds| bounds.center());
+    let turn = aimed(gesture).map_or(cx.card.turn, model_yaw);
+    let quarters = (turn.0 / 90.0).round() as i32;
+    let mut taken = (cx.taken)();
+    let mut laid: Vec<SceneNode> = held
+        .into_iter()
+        .map(|mut node| {
+            reuse::shift_tree(&mut node, -middle.x, -middle.y);
+            for _ in 0..quarters.rem_euclid(4) {
+                turn_tree(&mut node);
+            }
+            reuse::shift_tree(&mut node, at.x, at.y);
+            scene_tree::rename_objects(&mut node, &mut taken);
+            node
+        })
+        .collect();
+    let count = nodes::modules(&laid).len();
+    if let Some(name) = grouped {
+        let siblings = nodes::children_in(cx.nodes, cx.card.goes_into.as_deref().unwrap_or(""))
+            .unwrap_or_default();
+        laid = vec![SceneNode::Group(SceneGroup {
+            name: Some(nodes::free_name(&name, siblings)),
+            children: laid,
+        })];
+    }
+    Ok(Lays::one(
+        DrawnChange::AddNodes(laid),
+        format!("{name}, {count} thing{}", ui::words::plural(count)),
+    ))
+}
+
+/// The group named `name` among `nodes`, however deep.
+fn named_group<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a SceneNode> {
+    let mut found = None;
+    nodes::walk(nodes, &mut |_, node| {
+        if found.is_none() && nodes::is_group(node) && node.name() == Some(name) {
+            found = Some(node);
+        }
+    });
+    found
+}
+
+/// The group of the scene laid as `name`, numbered or not, that holds something round `at`, by
+/// where it is written.
+fn group_at(cx: &DrawCx, at: Pos<Meters>, name: &str) -> Option<String> {
+    let laid_as = |called: &str| numbered(called).map_or(called, |(base, _)| base) == name;
+    let mut found = None;
+    nodes::walk(cx.nodes, &mut |pointer, node| {
+        if found.is_some() || !nodes::is_group(node) || !node.name().is_some_and(laid_as) {
+            return;
+        }
+        let holds = nodes::modules(node.children()).iter().any(|module| {
+            shapes::bounds(&module.module, None)
+                .is_some_and(|bounds| bounds.inflate(NEAR, NEAR).contains(at))
+        });
+        if holds {
+            found = Some(pointer.to_owned());
+        }
+    });
+    found
+}
+
+/// Turns every module under `node` a quarter turn round the point they were moved to lie round.
+fn turn_tree(node: &mut SceneNode) {
+    match node {
+        SceneNode::Group(group) => group.children.iter_mut().for_each(turn_tree),
+        SceneNode::Module(module) => {
+            module.land(|at| Pos::new(-at.y, at.x));
+            shapes::turn(module, true);
+        }
+    }
+}
+
+/// What lives somewhere: a click lays one who stands here, facing the designer, and a drag as
+/// many as the card counts in the box. Shift joins the box to the ground those of its kind live
+/// on, and Ctrl takes the one who stands there, or the box from their ground.
+fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = first(gesture)?;
+    let name = cx.name(kind);
+    let lives = |module: &AreaModule| match module {
+        AreaModule::Life(life) => life.shares().any(|(_, share)| share.what == what),
+        _ => false,
+    };
+    if gesture.is_click() && gesture.take_away {
+        return nearest(cx, at, |module| match module {
+            AreaModule::Life(life) if lives(module) => life.at,
+            _ => None,
+        })
+        .map(|pointer| takes(pointer, &name))
+        .ok_or_else(|| {
+            Refused::because(format!(
+                "No {name} stands here: drag a box to take ground from theirs"
+            ))
+        });
+    }
+    if gesture.adds || gesture.take_away {
+        let piece = patch_of(gesture)?;
+        let grounds: Vec<(&str, &Life)> = cx
+            .modules()
+            .filter(|(_, module)| lives(module))
+            .filter_map(|(pointer, module)| match module {
+                AreaModule::Life(life) if !life.outline.is_empty() => Some((pointer, life)),
+                _ => None,
+            })
+            .collect();
+        if grounds.is_empty() {
+            return Err(Refused::because(if gesture.adds {
+                "Nothing to add to"
+            } else {
+                "Nothing to take from"
+            }));
+        }
+        for (pointer, life) in grounds {
+            if gesture.adds {
+                let Some(outline) = enclose::joined(&life.outline, &piece) else {
+                    continue;
+                };
+                let joined = Life {
+                    outline,
+                    ..life.clone()
+                };
+                return Ok(Lays::one(
+                    DrawnChange::Set(pointer.to_owned(), AreaModule::Life(joined)),
+                    format!("adds to {name}"),
+                ));
+            }
+            match enclose::cut(&life.outline, &piece) {
+                Cut::Untouched => continue,
+                Cut::All => return Ok(takes(pointer.to_owned(), &name)),
+                Cut::Hole => return Err(Refused::because(WOULD_LEAVE_A_HOLE)),
+                Cut::Kept(left) => {
+                    let [outline] = <[Vec<Pos<Meters>>; 1]>::try_from(left)
+                        .map_err(|_| Refused::because("Would split their ground in two"))?;
+                    let cut = Life {
+                        outline,
+                        ..life.clone()
+                    };
+                    return Ok(Lays::one(
+                        DrawnChange::Set(pointer.to_owned(), AreaModule::Life(cut)),
+                        format!("takes ground from {name}"),
+                    ));
+                }
+            }
+        }
+        return Err(Refused::because(if gesture.adds {
+            "Doesn't touch their ground"
+        } else {
+            "None of their ground lies in the box"
+        }));
+    }
+    let AreaModule::Life(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    let harvested = matches!(what, LifeKind::Prop(_));
+    if gesture.is_click() {
+        let slope = slope_at(cx.area, at);
+        if !harvested && slope.0 > cx.area.max_slope.0 {
+            return Err(Refused::because(format!(
+                "Too steep to stand on here ({:.0}°)",
+                slope.0
+            )));
+        }
+        if let LifeKind::Npc(npc) = &what
+            && cx.modules().any(|(_, module)| {
+                matches!(module, AreaModule::Life(life)
+                    if super::shapes::standing(life).is_some_and(|(lives, _)| lives == *npc))
+            })
+        {
+            return Err(Refused::because(format!(
+                "{name} already lives in this area: drag a box for more of them"
+            )));
+        }
+        let facing = match what {
+            LifeKind::Npc(_) => Degrees(
+                (faced(Offset::new(-gesture.across.y, gesture.across.x)).0 + cx.card.turn.0)
+                    .rem_euclid(360.0),
+            ),
+            LifeKind::Prop(_) => Degrees::default(),
+        };
+        return Ok(Lays::one(
+            DrawnChange::Add(AreaModule::Life(Life {
+                at: Some(at),
+                storey: gesture.storey,
+                facing,
+                on_water: set.on_water || harvested && cx.area.lying_at(at).is_some(),
+                outline: Vec::new(),
+                count: None,
+                ..set
+            })),
+            name,
+        ));
+    }
+    let outline = patch_of(gesture)?;
+    let count = cx.amount(kind).unwrap_or(1.0) as u32;
+    let bounds = gesture.bounds();
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Life(Life {
+            at: None,
+            outline,
+            count: set.per_square_km.is_none().then_some(count),
+            on_water: set.on_water || harvested && cx.area.lying_at(bounds.center()).is_some(),
+            ..set
+        })),
+        format!("{name} × {count} in {}", across(bounds.size)),
+    ))
+}
+
+const WOULD_LEAVE_A_HOLE: &str = "Would leave a hole. Cut in from an edge";
+
+/// A size as a label says it: 12 × 8 m.
+fn across(size: Size<Meters>) -> String {
+    format!(
+        "{} × {} m",
+        crate::forms::metres(size.width),
+        crate::forms::metres(size.height)
+    )
+}
+
+/// How steep the ground of `area` is at `at`.
+fn slope_at(area: &Area, at: Pos<Meters>) -> Degrees {
+    let high = |dx: f64, dy: f64| area.heights.height_at(Pos::new(at.x + dx, at.y + dy)).0;
+    let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
+    Degrees(fall.atan().to_degrees() as f32)
 }
 
 /// The level a body laid in `hollow` stands at, `over` metres above the ground at its point: to
@@ -182,81 +689,157 @@ pub fn body_level(hollow: &Hollow, over: f64) -> Meters {
     Meters(hollow.rim().map_or(asked, |rim| asked.min(rim.0)))
 }
 
-/// A liquid: a click fills the hollow under the pointer, a drag cuts a river. With Ctrl a click
-/// takes away the liquid under the pointer with all it is joined to, and a drag all the liquid in
-/// the box.
-pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// A liquid: a click fills the hollow under the pointer up to the card's level, a drag lays a
+/// river. With Ctrl a click empties the liquid under the pointer with all it is joined to, and a
+/// drag dries a strip as wide as a river.
+fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
+    let name = cx.name(kind);
     if table_of(cx.bundle) != Some(AreaDef::TABLE) {
         return Err(Refused::because(
             "A saved group has no ground for liquid to lie on: lay it in an area",
         ));
     }
-    let pour = |pour: Pour, points: Vec<Pos<Meters>>| Ok(vec![DrawnChange::Pour(pour, points)]);
+    let pour = |pour: Pour, points: Vec<Pos<Meters>>, says: String| {
+        Ok(Lays::one(DrawnChange::Pour(pour, points), says))
+    };
+    let deep = cx.amount(kind).unwrap_or(1.0);
+    let width = cx
+        .card
+        .click_lays
+        .map_or(RIVER_WIDTH.0, |size| size.width.max(0.5));
     if gesture.take_away {
-        if gesture.shape == DrawShape::Patch {
+        if gesture.is_click() {
             return match cx.area.lying_at(at) {
-                Some(_) => pour(Pour::Drain, vec![at]),
+                Some(_) => pour(Pour::Drain, vec![at], "empties the liquid here".to_owned()),
                 None => Err(Refused::because("No liquid lies here to take away")),
             };
         }
-        let dry = Rect::from_points(gesture.points.iter().copied());
-        if dry.size.width < 1.0 || dry.size.height < 1.0 {
-            return Err(Refused::because(
-                "Drag a box at least a metre across to dry it",
-            ));
+        let strip = enclose::swept(&gesture.points, width / 2.0);
+        if strip.len() < 3 {
+            return Err(Refused::because("Drag farther to dry a strip"));
         }
-        return pour(Pour::Dry, box_outline(dry));
+        return pour(
+            Pour::Dry,
+            strip,
+            format!("dries a strip {} m wide", crate::forms::metres(width)),
+        );
     }
-    let over = Kind::Liquid(liquid)
-        .amount()
-        .map_or(1.0, |amount| amount.at(gesture.amount));
-    match gesture.shape {
-        DrawShape::Patch => {
-            if let Some(lying) = cx.area.lying_at(at) {
-                return Err(Refused::because(format!(
-                    "Liquid already stands here, {:.2} m deep: Ctrl takes it away",
-                    lying.depth.0
-                )));
-            }
-            let Some(hollow) = cx.hollow else {
-                return Ok(Vec::new());
-            };
-            let level = body_level(hollow, over);
-            let within = hollow.within(level).ok_or_else(|| runs_off(hollow.falls))?;
-            pour(
-                Pour::Body {
-                    liquid,
-                    level,
-                    within,
-                },
-                vec![at],
-            )
+    if gesture.is_click() {
+        if let Some(lying) = cx.area.lying_at(at) {
+            return Err(Refused::because(format!(
+                "Liquid already stands here, {:.2} m deep: Ctrl takes it away",
+                lying.depth.0
+            )));
         }
-        _ => {
-            let points = enclose::thinned(&gesture.points, PATH_STEP);
-            if points.len() < 2 {
-                return Err(Refused::because("Drag farther to draw a river"));
-            }
-            let bed = RiverBed {
-                width: Meters(over * 2.0),
-                depth: Meters(0.5),
-                bank: Meters(2.0),
-                deepest: Meters(4.0),
-            };
-            pour(Pour::River { liquid, bed }, points)
-        }
+        let Some(hollow) = cx.hollow else {
+            return Ok(Lays::of(Vec::new(), name));
+        };
+        let level = body_level(hollow, deep);
+        let within = hollow.within(level).ok_or_else(|| runs_off(hollow.falls))?;
+        return pour(
+            Pour::Body {
+                liquid,
+                level,
+                within,
+            },
+            vec![at],
+            format!(
+                "{name}, {} m deep here",
+                crate::forms::metres(level.0 - hollow.ground.0)
+            ),
+        );
     }
+    let points = enclose::thinned(&gesture.points, PATH_STEP);
+    if points.len() < 2 {
+        return Err(Refused::because("Drag farther to draw a river"));
+    }
+    let bed = RiverBed {
+        width: Meters(width),
+        depth: Meters(deep),
+        bank: Meters(2.0),
+        deepest: Meters(deep.max(4.0)),
+    };
+    pour(
+        Pour::River { liquid, bed },
+        points,
+        format!(
+            "{name}, a river {} m wide and {} m deep",
+            crate::forms::metres(width),
+            crate::forms::metres(deep)
+        ),
+    )
 }
 
-/// How far apart the points of a drawn path or way are kept, in metres.
+/// How far apart the points of a drawn river or way are kept, in metres.
 const PATH_STEP: f64 = 4.0;
 
-pub fn way(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// The length a click lays: as long as the card says, centred on the pointer, running left to
+/// right on the screen, turned to the nearest quarter of the area, or of the building the stage
+/// is inside of.
+fn click_length(gesture: &Gesture, cx: &DrawCx, length: f64) -> Result<[Pos<Meters>; 2], Refused> {
+    let at = first(gesture)?;
+    let quarters = cx
+        .inside
+        .and_then(|inside| match cx.module(inside) {
+            Some(AreaModule::Building(building)) => Some(building.turn),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let faced = gesture.across.y.atan2(gesture.across.x).to_degrees() as f32 - quarters.0;
+    let along = Degrees((faced / 90.0).round() * 90.0 + quarters.0).rotate(Offset::new(1.0, 0.0));
+    let half = Offset::new(along.x * length / 2.0, along.y * length / 2.0);
+    Ok([at - half, at + half])
+}
+
+/// The line among those `line` gives that the first point of `gesture` touches, by where it is
+/// written, its points, and whether the gesture begins nearer its end than its beginning.
+fn touched_line<'a>(
+    cx: &'a DrawCx,
+    at: Pos<Meters>,
+    line: impl Fn(&AreaModule) -> Option<&Vec<Pos<Meters>>>,
+) -> Option<(&'a str, &'a AreaModule, bool)> {
+    cx.modules()
+        .filter_map(|(pointer, module)| {
+            let points = line(module)?;
+            let far = enclose::distance_to_line(points, at);
+            let (first, last) = (points.first()?, points.last()?);
+            (far <= NEAR).then(|| {
+                let at_end = last.distance_to(at) <= first.distance_to(at);
+                (far, pointer, module, at_end)
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, pointer, module, at_end)| (pointer, module, at_end))
+}
+
+/// The points of a line that goes on from an end of `stands` through `drawn`.
+fn gone_on(stands: &[Pos<Meters>], at_end: bool, drawn: &[Pos<Meters>]) -> Vec<Pos<Meters>> {
+    let mut points = stands.to_vec();
+    let rest = drawn.iter().skip(1).copied();
+    if at_end {
+        points.extend(rest);
+    } else {
+        points.reverse();
+        points.extend(rest);
+    }
+    points
+}
+
+/// A way: a click lays a length of it, a drag follows the pointer. Shift goes on from the way of
+/// its kind the gesture begins on, and Ctrl takes the stretch away. A way that is only its steps
+/// runs straight from its foot to its top.
+fn way(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let def = cx.def(way).ok_or_else(unloaded)?;
+    if def.is_steps() {
+        return steps(way, kind, gesture, cx);
+    }
+    let name = cx.name(kind);
     if gesture.take_away {
         return cut_lines(
             cx,
             gesture,
+            &name,
             |module| match module {
                 AreaModule::Way(laid) if laid.way == way => Some(laid.points.clone()),
                 _ => None,
@@ -266,37 +849,70 @@ pub fn way(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
                     laid.points = points;
                 }
             },
-            "No way of this kind lies under the stroke",
         );
     }
-    let points = enclose::thinned(&gesture.points, PATH_STEP);
-    if points.len() < 2 {
+    let length = click_lays(kind, cx).map_or(CLICK_LENGTH.0, |size| size.width);
+    let drawn = if gesture.is_click() && !gesture.adds {
+        click_length(gesture, cx, length)?.to_vec()
+    } else {
+        enclose::thinned(&gesture.points, PATH_STEP)
+    };
+    if gesture.adds {
+        let at = first(gesture)?;
+        let (pointer, module, at_end) = touched_line(cx, at, |module| match module {
+            AreaModule::Way(laid) if laid.way == way => Some(&laid.points),
+            _ => None,
+        })
+        .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        let AreaModule::Way(stands) = module else {
+            return Err(unloaded());
+        };
+        if drawn.len() < 2 {
+            return Err(Refused::because("Drag from the way to where it goes on to"));
+        }
+        let longer = Way {
+            points: gone_on(&stands.points, at_end, &drawn),
+            ..stands.clone()
+        };
+        return Ok(Lays::one(
+            DrawnChange::Set(pointer.to_owned(), AreaModule::Way(longer)),
+            format!("{name} goes on"),
+        ));
+    }
+    if drawn.len() < 2 {
         return Err(Refused::because("A way takes two points or more"));
     }
-    let def = cx.def(way).ok_or_else(unloaded)?;
-    let wider = Kind::Way(way)
-        .amount()
-        .map_or(0.0, |amount| amount.at(gesture.amount));
-    Ok(vec![DrawnChange::Add(AreaModule::Way(Way {
-        name: None,
-        way,
-        points,
-        width: (wider != 0.0).then(|| Meters((def.width.0 + wider).max(0.5))),
-        storeys: [Storey::GROUND; 2],
-        left_out: Vec::new(),
-    }))])
+    let AreaModule::Way(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Way(Way {
+            points: drawn,
+            ..set
+        })),
+        name,
+    ))
 }
 
-/// A wall: a run along a line, or with Shift a yard of four runs round a box. Inside a
-/// building a line is a wall that parts nothing and a box is a room.
-pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// A wall: a click lays a length of it, a drag a straight run. Shift goes on from the wall of its
+/// kind the gesture begins on, and Ctrl takes the stretch away. Inside a building it parts a
+/// room.
+fn wall(wall: WallId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let name = cx.name(kind);
+    let length = click_lays(kind, cx).map_or(CLICK_LENGTH.0, |size| size.width);
+    let ends = if gesture.is_click() {
+        click_length(gesture, cx, length)?
+    } else {
+        [first(gesture)?, *gesture.points.last().ok_or_else(nothing)?]
+    };
     if let Some(inside) = cx.inside {
-        return enclose::in_building(cx, inside, wall, gesture);
+        return partition(cx, inside, wall, gesture, ends, &name);
     }
     if gesture.take_away {
         return cut_lines(
             cx,
             gesture,
+            &name,
             |module| match module {
                 AreaModule::Wall(run) if run.wall == wall => Some(run.points.clone()),
                 _ => None,
@@ -306,120 +922,497 @@ pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
                     run.points = points;
                 }
             },
-            "No wall of this kind stands under the stroke",
         );
     }
-    let points = match gesture.shape {
-        DrawShape::Patch => {
-            let mut round = gesture.outline();
-            round.extend(round.first().copied());
-            round
-        }
-        _ => gesture.points.clone(),
-    };
-    if points.len() < 2
-        || points[0].distance_to(points[points.len() - 1]) < 0.25 && points.len() < 4
-    {
-        return Err(Refused::because("A wall takes two points apart or more"));
-    }
-    Ok(vec![DrawnChange::Add(AreaModule::Wall(WallRun {
-        name: None,
-        wall,
-        points,
-        left_out: Vec::new(),
-    }))])
-}
-
-/// A floor: a click fills what encloses the pointer, a room with this floor or a walled yard
-/// with a floor of its outline, and a drag lays a box. It lies as high as the height taken with
-/// its kind, else the ground where the gesture began, and the wheel sets how far over that.
-pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        return nearest_within(cx, at, f64::MAX, |module| match module {
-            AreaModule::Floor(laid)
-                if laid.floor == floor
-                    && engine::core::geometry::inside_outline(&laid.outline, at) =>
-            {
-                Some(at)
-            }
+    if gesture.adds {
+        let at = first(gesture)?;
+        let (pointer, module, at_end) = touched_line(cx, at, |module| match module {
+            AreaModule::Wall(run) if run.wall == wall => Some(&run.points),
             _ => None,
         })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("No floor of this kind lies here to take away"));
+        .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        let AreaModule::Wall(stands) = module else {
+            return Err(unloaded());
+        };
+        if gesture.is_click() {
+            return Err(Refused::because(
+                "Drag from the wall to where it goes on to",
+            ));
+        }
+        let longer = WallRun {
+            points: gone_on(&stands.points, at_end, &ends),
+            ..stands.clone()
+        };
+        return Ok(Lays::one(
+            DrawnChange::Set(pointer.to_owned(), AreaModule::Wall(longer)),
+            format!("{name} goes on"),
+        ));
     }
-    let outline = match gesture.points.len() {
-        1 => match enclose::around(cx, at, gesture.storey) {
-            Some(Enclosure::Room {
-                pointer,
-                mut building,
-                storey,
-                room,
-                ..
-            }) => {
-                building
-                    .lay_floor(storey, room, Some(floor))
-                    .map_err(Refused::because)?;
-                return Ok(vec![DrawnChange::Set(
-                    pointer,
-                    AreaModule::Building(*building),
-                )]);
-            }
-            Some(enclosure) => enclosure.outline(),
-            None => {
-                return Err(Refused::because(
-                    "Nothing encloses the pointer here: drag a box to lay a floor",
-                ));
-            }
-        },
-        _ => gesture.outline(),
+    if ends[0].distance_to(ends[1]) < 0.25 {
+        return Err(Refused::because("A wall takes two points apart"));
+    }
+    let AreaModule::Wall(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
     };
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Wall(WallRun {
+            points: ends.to_vec(),
+            ..set
+        })),
+        format!(
+            "{name}, {} m",
+            crate::forms::metres(ends[0].distance_to(ends[1]))
+        ),
+    ))
+}
+
+/// A wall drawn inside the building at `inside`, between the two `ends`: a wall that parts a
+/// room, on the lattice of the building. Ctrl takes the inner walls the ends lie on.
+fn partition(
+    cx: &DrawCx,
+    inside: &str,
+    wall: WallId,
+    gesture: &Gesture,
+    ends: [Pos<Meters>; 2],
+    name: &str,
+) -> Laid {
+    let Some(AreaModule::Building(stands)) = cx.module(inside) else {
+        return Err(Refused::because(
+            "The building the stage is inside of is gone",
+        ));
+    };
+    let mut building = stands.clone();
+    let kind = cx
+        .def(building.building)
+        .ok_or_else(|| Refused::because("The building's kind doesn't load"))?;
+    let local = |at: Pos<Meters>| lattice_at(stands.local(at));
+    let Some(storey) = building.storeys.get_mut(gesture.storey.index()) else {
+        return Err(Refused::because(
+            "The building has no such storey: add one first",
+        ));
+    };
+    let (from, to) = (local(ends[0]), local(ends[1]));
+    let says = if gesture.take_away {
+        let before = storey.partitions.len();
+        storey.partitions.retain(|partition| {
+            let line = [partition.from.meters(), partition.to.meters()];
+            let near = |at: Lattice| {
+                let (a, b, p) = (line[0], line[1], at.meters());
+                let share = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                (a + (b - a) * share).distance(p) <= 0.5
+            };
+            !near(from) && !near(to)
+        });
+        if storey.partitions.len() == before {
+            return Err(Refused::because("No inner wall stands here to take away"));
+        }
+        format!("takes away {name}")
+    } else {
+        if from == to {
+            return Err(Refused::because(
+                "Drag from one end of the wall to the other",
+            ));
+        }
+        storey.partitions.push(BuildingPartition {
+            wall: (wall != kind.inner).then_some(wall),
+            from,
+            to,
+        });
+        format!("{name} between two points")
+    };
+    Ok(Lays::one(
+        DrawnChange::Set(inside.to_owned(), AreaModule::Building(building)),
+        says,
+    ))
+}
+
+/// The box a gesture lays: the box dragged, or for a click the room the pointer is in, and
+/// outside a room a box of the size a click lays, round the pointer.
+fn box_of(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Result<Vec<Pos<Meters>>, Refused> {
+    if !gesture.is_click() {
+        return patch_of(gesture);
+    }
+    let at = first(gesture)?;
+    if cx.card.click_lays.is_none()
+        && let Some(enclosure) = enclose::around(cx, at, gesture.storey)
+    {
+        return Ok(enclosure.outline());
+    }
+    let size = click_lays(kind, cx).unwrap_or(Size::new(CLICK_BOX.0, CLICK_BOX.0));
+    let half = Offset::new(size.width / 2.0, size.height / 2.0);
+    Ok(box_outline(Rect::new(at - half, size)))
+}
+
+/// A floor: a click lays a box, or fills the room the pointer is in, and a drag lays a box. Shift
+/// joins the box to the floor of its kind it touches, and Ctrl cuts the box out. It lies as high
+/// as the height taken with its card, else the ground where the gesture began, and the card's
+/// amount sets how far over that.
+fn floor(floor: FloorId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = first(gesture)?;
+    let name = cx.name(kind);
+    let laid = |module: &AreaModule| matches!(module, AreaModule::Floor(laid) if laid.floor == floor && laid.storey == gesture.storey);
+    if gesture.adds || gesture.take_away {
+        let piece = box_of(kind, gesture, cx)?;
+        let floors: Vec<(&str, &Floor)> = cx
+            .modules()
+            .filter(|(_, module)| laid(module))
+            .filter_map(|(pointer, module)| match module {
+                AreaModule::Floor(floor) => Some((pointer, floor)),
+                _ => None,
+            })
+            .collect();
+        if floors.is_empty() {
+            return Err(Refused::because(if gesture.adds {
+                "Nothing to add to"
+            } else {
+                "No floor of this kind lies here to take away"
+            }));
+        }
+        if gesture.adds {
+            let (pointer, joined) = floors
+                .iter()
+                .find_map(|(pointer, floor)| {
+                    Some((
+                        *pointer,
+                        Floor {
+                            outline: enclose::joined(&floor.outline, &piece)?,
+                            ..(*floor).clone()
+                        },
+                    ))
+                })
+                .ok_or_else(|| Refused::because("Doesn't touch the floor"))?;
+            return Ok(Lays::one(
+                DrawnChange::Set(pointer.to_owned(), AreaModule::Floor(joined)),
+                format!("adds to {name}"),
+            ));
+        }
+        let mut changes = Vec::new();
+        for (pointer, floor) in floors {
+            match enclose::cut(&floor.outline, &piece) {
+                Cut::Untouched => {}
+                Cut::All => changes.push(DrawnChange::Remove(pointer.to_owned())),
+                Cut::Hole => return Err(Refused::because(WOULD_LEAVE_A_HOLE)),
+                Cut::Kept(left) => {
+                    let mut left = left.into_iter();
+                    if let Some(outline) = left.next() {
+                        changes.push(DrawnChange::Set(
+                            pointer.to_owned(),
+                            AreaModule::Floor(Floor {
+                                outline,
+                                ..floor.clone()
+                            }),
+                        ));
+                    }
+                    changes.extend(left.map(|outline| {
+                        DrawnChange::Add(AreaModule::Floor(Floor {
+                            outline,
+                            ..floor.clone()
+                        }))
+                    }));
+                }
+            }
+        }
+        if changes.is_empty() {
+            return Err(Refused::because(
+                "No floor of this kind lies in the box to take away",
+            ));
+        }
+        return Ok(Lays::of(changes, format!("takes the box from {name}")));
+    }
+    if gesture.is_click()
+        && cx.card.click_lays.is_none()
+        && let Some(Enclosure::Room {
+            pointer,
+            mut building,
+            storey,
+            room,
+            ..
+        }) = enclose::around(cx, at, gesture.storey)
+    {
+        building
+            .lay_floor(storey, room, Some(floor))
+            .map_err(Refused::because)?;
+        return Ok(Lays::one(
+            DrawnChange::Set(pointer, AreaModule::Building(*building)),
+            format!("{name} in this room"),
+        ));
+    }
+    let outline = box_of(kind, gesture, cx)?;
     let bounds = Rect::from_points(outline.iter().copied());
     if bounds.size.width < 0.5 || bounds.size.height < 0.5 {
         return Err(Refused::because(
             "A floor is half a metre across at the least",
         ));
     }
-    let over = Kind::Floor(floor)
-        .amount()
-        .map_or(0.0, |amount| amount.at(gesture.amount));
-    let ground = gesture
+    let over = cx.amount(kind).unwrap_or(0.0);
+    let ground = cx
+        .card
         .height
         .unwrap_or_else(|| cx.area.heights.height_at(at))
         .0;
-    Ok(vec![DrawnChange::Add(AreaModule::Floor(Floor {
-        name: None,
-        floor,
-        outline,
-        height: Meters(((ground + over) * 4.0).round() / 4.0),
-        storey: gesture.storey,
-        left_out: Vec::new(),
-    }))])
+    let AreaModule::Floor(set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    let says = if over == 0.0 {
+        format!("{name}, {}", across(bounds.size))
+    } else {
+        format!("{name}, {} m up", crate::forms::metres(over))
+    };
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Floor(Floor {
+            outline,
+            height: Meters(((ground + over) * 4.0).round() / 4.0),
+            storey: gesture.storey,
+            ..set
+        })),
+        says,
+    ))
 }
 
-/// A house: a box of the kind's walls, a floor, a roof, the kind's door on the side that
-/// faces the nearest way, turned on by the turn key, and its stairs between the storeys.
-pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// What a card of the place tool lays: a place with one part filled in, or a scatter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Laying {
+    Place(PlaceCard),
+    Scatter,
+}
+
+impl Laying {
+    /// Whether `place` is one the card lays, which Ctrl takes from.
+    fn lays(self, place: &AreaPlace) -> bool {
+        match self {
+            Laying::Scatter => place.scatter.is_some(),
+            Laying::Place(PlaceCard::Fog) => place.fog.is_some(),
+            Laying::Place(PlaceCard::Sound) => !place.sounds.is_empty(),
+            Laying::Place(PlaceCard::Safe) => place.safe,
+            Laying::Place(PlaceCard::Trigger) => !place.scripts.is_empty(),
+            Laying::Place(PlaceCard::Name) => place.name.is_some(),
+        }
+    }
+}
+
+/// A place: a click lays a box, or the room the pointer is in, and a drag lays a box. Shift adds
+/// a piece to the place the box touches, else to the one the card names, and Ctrl cuts the box
+/// out of the places the card lays.
+fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let name = cx.name(kind);
+    let piece = box_of(kind, gesture, cx)?;
+    let bounds = Rect::from_points(piece.iter().copied());
+    let places = || {
+        cx.modules().filter_map(|(pointer, module)| match module {
+            AreaModule::Place(place) => Some((pointer, place)),
+            _ => None,
+        })
+    };
+    let called = |place: &AreaPlace| place.name.clone().unwrap_or_else(|| name.clone());
+    if gesture.adds {
+        let touched = places().find_map(|(pointer, place)| {
+            let (at, outline) = place
+                .outlines
+                .iter()
+                .enumerate()
+                .find_map(|(at, outline)| Some((at, enclose::joined(outline, &piece)?)))?;
+            Some((pointer, place, Some((at, outline))))
+        });
+        let named = || {
+            let pointer = cx.card.adds_to.as_deref()?;
+            let (pointer, place) = places().find(|(at, _)| *at == pointer)?;
+            Some((pointer, place, None))
+        };
+        let (pointer, place, joined) = touched
+            .or_else(named)
+            .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        if place.fog.is_some() {
+            return Err(Refused::because("Fog takes boxes only"));
+        }
+        let mut longer = place.clone();
+        match joined {
+            Some((at, outline)) => longer.outlines[at] = outline,
+            None => longer.outlines.push(piece),
+        }
+        let pieces = longer.outlines.len();
+        return Ok(Lays::one(
+            DrawnChange::Set(pointer.to_owned(), AreaModule::Place(longer)),
+            format!(
+                "adds to {} ({pieces} piece{})",
+                called(place),
+                ui::words::plural(pieces)
+            ),
+        ));
+    }
+    if gesture.take_away {
+        let mut changes = Vec::new();
+        let mut said = None;
+        for (pointer, place) in places().filter(|(_, place)| laying.lays(place)) {
+            let mut left = Vec::new();
+            let mut touched = false;
+            for outline in &place.outlines {
+                match enclose::cut(outline, &piece) {
+                    Cut::Untouched => left.push(outline.clone()),
+                    Cut::All => touched = true,
+                    Cut::Hole => return Err(Refused::because(WOULD_LEAVE_A_HOLE)),
+                    Cut::Kept(kept) => {
+                        touched = true;
+                        left.extend(kept);
+                    }
+                }
+            }
+            if !touched {
+                continue;
+            }
+            if place.fog.is_some() && !left.iter().all(|outline| is_box(outline)) {
+                return Err(Refused::because("Fog takes boxes only"));
+            }
+            said.get_or_insert_with(|| called(place));
+            changes.push(if left.is_empty() {
+                DrawnChange::Remove(pointer.to_owned())
+            } else {
+                DrawnChange::Set(
+                    pointer.to_owned(),
+                    AreaModule::Place(AreaPlace {
+                        outlines: left,
+                        ..place.clone()
+                    }),
+                )
+            });
+        }
+        let said = said
+            .ok_or_else(|| Refused::because(format!("No {name} lies in the box to take away")))?;
+        return Ok(Lays::of(changes, format!("takes the box from {said}")));
+    }
+    if bounds.size.width < 0.5 || bounds.size.height < 0.5 {
+        return Err(Refused::because(
+            "A place is half a metre across at the least",
+        ));
+    }
+    let AreaModule::Place(mut set) = set_on(kind, cx)? else {
+        return Err(unloaded());
+    };
+    if set.fog.is_some() && !is_box(&piece) {
+        return Err(Refused::because("Fog takes boxes only"));
+    }
+    let says = match (&mut set.scatter, laying) {
+        (Some(scatter), Laying::Scatter) => {
+            scatter.per_square_meter = cx.amount(kind).unwrap_or(0.5) as f32;
+            let count = (f64::from(scatter.per_square_meter) * enclose::area_of(&piece)).round();
+            format!("{count} strewn in {}", across(bounds.size))
+        }
+        _ => match &set.name {
+            Some(called) => format!("{called}, {}", across(bounds.size)),
+            None => format!("{name}, {}", across(bounds.size)),
+        },
+    };
+    let place = AreaPlace {
+        outlines: vec![piece],
+        ..set
+    };
+    let laid = match laying {
+        Laying::Place(PlaceCard::Trigger) => DrawnChange::Answering(place, Heading::Enters),
+        _ => DrawnChange::Add(AreaModule::Place(place)),
+    };
+    let mut lays = Lays::one(laid, says);
+    if laying == Laying::Place(PlaceCard::Name) && cx.modules().any(|(_, module)| {
+        matches!(module, AreaModule::Place(place) if place.name == lays_name(&lays))
+    }) {
+        lays = lays.noting("Another place has this name: both are one place to the game");
+    }
+    Ok(lays)
+}
+
+/// The name of the place `lays` adds.
+fn lays_name(lays: &Lays) -> Option<String> {
+    lays.changes.iter().find_map(|change| match change {
+        DrawnChange::Add(AreaModule::Place(place)) => place.name.clone(),
+        _ => None,
+    })
+}
+
+/// Whether `outline` is a box along the area's axes.
+fn is_box(outline: &[Pos<Meters>]) -> bool {
+    engine::core::geometry::boxed(outline).is_some()
+}
+
+/// The size of the house a click of the building kind `kind` lays: the size set on the card,
+/// else twelve by sixteen metres, or the smallest house that holds its stairs when that is larger.
+fn house_size(cx: &DrawCx, kind: BuildingId) -> Size<Meters> {
+    if let Some(set) = cx.card.click_lays {
+        return set;
+    }
+    let storeys = cx.amount(&Kind::Building(kind)).unwrap_or(2.0) as usize;
+    let least =
+        least_side(cx, kind, storeys).map_or(0.0, |least| f64::from(least) * Lattice::STEP.0);
+    Size::new(CLICK_HOUSE.0.0.max(least), CLICK_HOUSE.1.0.max(least))
+}
+
+/// The fewest steps of the lattice the longer side of a house of `kind` with `storeys` storeys
+/// is across, for its stairs to stand clear of its walls.
+fn least_side(cx: &DrawCx, kind: BuildingId, storeys: usize) -> Option<i32> {
+    let stand = flight_stand(cx, kind)?;
+    Some(LEAST_ROOM.max(flight_run(cx, kind, storeys).map_or(0, |run| run + 2 * stand)))
+}
+
+/// A building: a click lays a house of the size a click lays, a drag one over the box, its door
+/// facing the nearest way, turned by the card's turn. Shift adds a wing to the building of its
+/// kind the box touches, or a room inside one; Ctrl takes the building, or inside one the box
+/// from its rooms.
+fn building(kind_id: BuildingId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
+    let name = cx.name(kind);
+    if let Some(inside) = cx.inside {
+        return rooms(cx, inside, gesture, &name);
+    }
     if gesture.take_away {
         return enclose::building_at(cx, at)
-            .filter(|(_, building)| building.building == kind)
-            .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
-            .ok_or_else(|| Refused::because("No building of this kind stands here"));
+            .filter(|(_, building)| building.building == kind_id)
+            .map(|(pointer, _)| takes(pointer, &name))
+            .ok_or_else(|| Refused::because(format!("No {name} stands here to take away")));
     }
-    let (corner, across, turn) = house_box(gesture, cx);
+    if gesture.adds {
+        let piece = patch_of(gesture)?;
+        let (pointer, stands) = cx
+            .modules()
+            .find_map(|(pointer, module)| match module {
+                AreaModule::Building(building) if building.building == kind_id => {
+                    let touches = enclose::outlines(building, Storey::GROUND)
+                        .iter()
+                        .any(|room| enclose::joined(room, &piece).is_some());
+                    touches.then_some((pointer, building))
+                }
+                _ => None,
+            })
+            .ok_or_else(|| Refused::because("Nothing to add to"))?;
+        let mut longer = stands.clone();
+        let (low, high) = lattice_box(stands, &piece);
+        longer.add_room(0, low, high).map_err(Refused::because)?;
+        return Ok(Lays::one(
+            DrawnChange::Set(pointer.to_owned(), AreaModule::Building(longer)),
+            format!("a wing of {name}"),
+        ));
+    }
+    let click = house_size(cx, kind_id);
+    let dragged;
+    let boxed = if gesture.is_click() {
+        let yaw = if gesture.unsnapped {
+            Degrees(0.0)
+        } else {
+            way_square(cx, at).unwrap_or(Degrees(0.0))
+        };
+        let yaw = Degrees(yaw.0 + cx.card.turn.0);
+        let half = yaw.rotate(Offset::new(click.width / 2.0, click.height / 2.0));
+        (at - half, click, yaw)
+    } else {
+        dragged = house_box(gesture, cx);
+        dragged
+    };
+    let (corner, across_box, turn) = boxed;
     let steps = |meters: f64| (meters / Lattice::STEP.0).round() as i32;
-    let size = Lattice(steps(across.width), steps(across.height));
-    let def = cx.def(kind).ok_or_else(unloaded)?;
-    let storeys = Kind::Building(kind)
-        .amount()
-        .map_or(1.0, |amount| amount.at(gesture.amount)) as usize;
-    let stand = flight_stand(cx, kind).ok_or_else(unloaded)?;
-    let least = LEAST_ROOM.max(flight_run(cx, kind, storeys).map_or(0, |run| run + 2 * stand));
+    let size = Lattice(steps(across_box.width), steps(across_box.height));
+    let def = cx.def(kind_id).ok_or_else(unloaded)?;
+    let storeys = cx.amount(kind).unwrap_or(2.0) as usize;
+    let stand = flight_stand(cx, kind_id).ok_or_else(unloaded)?;
+    let least = least_side(cx, kind_id, storeys).ok_or_else(unloaded)?;
     if size.0.max(size.1) < least || size.0.min(size.1) < LEAST_ROOM {
         return Err(Refused::because(format!(
-            "{} is {:.1} m by {:.1} m at the least",
-            Kind::Building(kind).name(cx.reader),
+            "{name} is {:.1} m by {:.1} m at the least",
             f64::from(least) * Lattice::STEP.0,
             f64::from(LEAST_ROOM) * Lattice::STEP.0
         )));
@@ -428,7 +1421,7 @@ pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let middle = corner + turn.rotate(Offset::new(half.x, half.y));
     let mut house = Building {
         turn,
-        ..Building::boxed(kind, middle, size, storeys)
+        ..Building::boxed(kind_id, middle, size, storeys)
     };
     let [low, _, high, _] = house.rooms(0)[0][..] else {
         return Err(unloaded());
@@ -439,7 +1432,7 @@ pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         Lattice(0, high.1),
         Lattice(low.0, 0),
     ];
-    let facing = (0..4usize)
+    let door = (0..4usize)
         .min_by(|a, b| {
             let off = |side: &usize| {
                 let middle = house.place(sides[*side].meters());
@@ -449,8 +1442,6 @@ pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         })
         .filter(|side| enclose::nearest_way(cx, house.place(sides[*side].meters())).is_some())
         .unwrap_or(2);
-    let turned = (cx.turn.0 / TURN_A_SIDE).round() as i32;
-    let door = (facing as i32 + turned).rem_euclid(4) as usize;
     house.storeys[0].openings.push(BuildingOpening {
         at: sides[door],
         prop: None,
@@ -475,14 +1466,119 @@ pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
             });
         }
     }
-    Ok(vec![DrawnChange::Add(AreaModule::Building(house))])
+    let says = format!(
+        "{name}, {}, {storeys} storey{}",
+        across(Size::new(
+            f64::from(size.0) * Lattice::STEP.0,
+            f64::from(size.1) * Lattice::STEP.0
+        )),
+        ui::words::plural(storeys)
+    );
+    Ok(Lays::one(
+        DrawnChange::Add(AreaModule::Building(house)),
+        says,
+    ))
+}
+
+/// The corners of the lattice of `building` the box round `piece` spans.
+fn lattice_box(building: &Building, piece: &[Pos<Meters>]) -> (Lattice, Lattice) {
+    let corners: Vec<Lattice> = piece
+        .iter()
+        .map(|at| lattice_at(building.local(*at)))
+        .collect();
+    let low = |pick: fn(&Lattice) -> i32| corners.iter().map(pick).min().unwrap_or(0);
+    let high = |pick: fn(&Lattice) -> i32| corners.iter().map(pick).max().unwrap_or(0);
+    (
+        Lattice(low(|at| at.0), low(|at| at.1)),
+        Lattice(high(|at| at.0), high(|at| at.1)),
+    )
+}
+
+/// A building's card inside the building at `inside`: a click or a drag with Shift adds a room
+/// over the box on the storey worked on, and with Ctrl cuts the box out of its rooms.
+fn rooms(cx: &DrawCx, inside: &str, gesture: &Gesture, name: &str) -> Laid {
+    let Some(AreaModule::Building(stands)) = cx.module(inside) else {
+        return Err(Refused::because(
+            "The building the stage is inside of is gone",
+        ));
+    };
+    let piece = if gesture.is_click() {
+        let at = first(gesture)?;
+        let size = cx
+            .card
+            .click_lays
+            .unwrap_or(Size::new(CLICK_BOX.0, CLICK_BOX.0));
+        let half = Offset::new(size.width / 2.0, size.height / 2.0);
+        box_outline(Rect::new(at - half, size))
+    } else {
+        patch_of(gesture)?
+    };
+    let storey = gesture.storey.index();
+    if stands.storeys.len() <= storey {
+        return Err(Refused::because(
+            "The building has no such storey: add one first",
+        ));
+    }
+    let (low, high) = lattice_box(stands, &piece);
+    let mut changed = stands.clone();
+    let says = if gesture.take_away {
+        let cut: Vec<Pos<Meters>> = [low, Lattice(high.0, low.1), high, Lattice(low.0, high.1)]
+            .iter()
+            .map(|corner| {
+                let at = corner.meters();
+                Pos::new(at.x, at.y)
+            })
+            .collect();
+        let held = changed.rooms(storey).to_vec();
+        let mut left = Vec::new();
+        let mut touched = false;
+        for room in held {
+            let outline: Vec<Pos<Meters>> = room
+                .iter()
+                .map(|corner| {
+                    let at = corner.meters();
+                    Pos::new(at.x, at.y)
+                })
+                .collect();
+            match enclose::cut(&outline, &cut) {
+                Cut::Untouched => left.push(room),
+                Cut::All => touched = true,
+                Cut::Hole => return Err(Refused::because(WOULD_LEAVE_A_HOLE)),
+                Cut::Kept(kept) => {
+                    touched = true;
+                    left.extend(kept.into_iter().map(|outline| {
+                        outline
+                            .into_iter()
+                            .map(|at| lattice_at(DVec2::new(at.x, at.y)))
+                            .collect::<Vec<Lattice>>()
+                    }));
+                }
+            }
+        }
+        if !touched {
+            return Err(Refused::because("No room lies in the box to take away"));
+        }
+        if left.is_empty() {
+            return Err(Refused::because(
+                "A building keeps a room: take the building itself away from outside",
+            ));
+        }
+        changed.storeys[storey].rooms = left;
+        format!("takes the box from {name}")
+    } else {
+        changed
+            .add_room(storey, low, high)
+            .map_err(Refused::because)?;
+        "a room".to_owned()
+    };
+    Ok(Lays::one(
+        DrawnChange::Set(inside.to_owned(), AreaModule::Building(changed)),
+        says,
+    ))
 }
 
 /// The fewest steps of the lattice a room is across.
 const LEAST_ROOM: i32 = 4;
-
-/// How far the turn key turns a house's door to the next side.
-const TURN_A_SIDE: f32 = 15.0;
 
 /// The house a box drag lays: its corner, its size and its turn. On the snap it stands square to
 /// the nearest way, and a side that comes near a neighbouring house's wall standing square to it
@@ -632,28 +1728,40 @@ fn flight_run(cx: &DrawCx, kind: BuildingId, storeys: usize) -> Option<i32> {
     Some((run / Lattice::STEP.0).ceil() as i32)
 }
 
-/// Steps standing by themselves: from their foot to their top, up to the storey over the one
-/// worked on where a floor of it lies at their top.
-pub fn steps(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let foot = first(gesture)?;
+/// Steps standing by themselves: a drag runs them from their foot to their top, up to the storey
+/// over the one worked on where a floor of it lies at their top. A click stands steps that are
+/// climbed against the wall under the pointer, and lays a length of those that are walked, their
+/// foot at its lower end.
+fn steps(way: WayId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let at = first(gesture)?;
+    let name = cx.name(kind);
     if gesture.take_away {
-        return nearest(cx, foot, |module| match module {
+        return nearest(cx, at, |module| match module {
             AreaModule::Way(laid) if laid.way == way => laid.points.first().copied(),
             _ => None,
         })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("No steps of this kind have their foot here"));
+        .map(|pointer| takes(pointer, &name))
+        .ok_or_else(|| Refused::because(format!("No {name} has its foot here to take away")));
     }
     let def = cx.def(way).ok_or_else(unloaded)?;
     let steps = def.steps.as_ref().ok_or_else(unloaded)?;
-    let top = *gesture.points.last().ok_or_else(nothing)?;
-    if foot.distance_to(top) < 0.25 {
-        if steps.climbed.is_none() {
-            return Err(Refused::because(
-                "Stairs are walked: drag from their foot to their top",
-            ));
+    let height = |at: Pos<Meters>| cx.area.height_at(at, gesture.storey).0;
+    let (foot, top) = if gesture.is_click() {
+        if steps.climbed.is_some() {
+            return ladder(way, at, gesture.storey, cx, name);
         }
-        return ladder(way, foot, gesture.storey, cx);
+        let length = click_lays(kind, cx).map_or(CLICK_LENGTH.0, |size| size.width);
+        let [one, other] = click_length(gesture, cx, length)?;
+        if height(one) <= height(other) {
+            (one, other)
+        } else {
+            (other, one)
+        }
+    } else {
+        (at, *gesture.points.last().ok_or_else(nothing)?)
+    };
+    if foot.distance_to(top) < 0.25 {
+        return Err(Refused::because("Drag from their foot to their top"));
     }
     let above = Storey(gesture.storey.0 + 1);
     let floored = cx.modules().any(|(_, module)| match module {
@@ -664,33 +1772,34 @@ pub fn steps(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     });
     if let (MadeOf::Material(_), Some(rise), None) = (&steps.made_of, steps.rise, &steps.climbed)
         && !floored
+        && height(top) - height(foot) < rise.0
     {
-        let height = |at: Pos<Meters>| cx.area.height_at(at, gesture.storey).0;
-        if height(top) - height(foot) < rise.0 {
-            return Err(Refused::because(
-                "Stairs lead up: end their top on a floor of the storey above, or on higher ground",
-            ));
-        }
+        return Err(Refused::because(
+            "Stairs lead up: end their top on a floor of the storey above, or on higher ground",
+        ));
     }
     let to = if floored { above } else { gesture.storey };
-    Ok(flight(way, [foot, top], [gesture.storey, to]))
+    Ok(Lays::one(
+        flight(way, [foot, top], [gesture.storey, to]),
+        name,
+    ))
 }
 
 /// Steps of the kind `way` from the first of `points` to the last, on the storeys `storeys`.
-fn flight(way: WayId, points: [Pos<Meters>; 2], storeys: [Storey; 2]) -> Vec<DrawnChange> {
-    vec![DrawnChange::Add(AreaModule::Way(Way {
+fn flight(way: WayId, points: [Pos<Meters>; 2], storeys: [Storey; 2]) -> DrawnChange {
+    DrawnChange::Add(AreaModule::Way(Way {
         name: None,
         way,
         points: points.to_vec(),
         width: None,
         storeys,
         left_out: Vec::new(),
-    }))]
+    }))
 }
 
-/// Steps that are climbed, stood by a click on a wall: from the ground on the pointer's side of the wall
-/// nearest it, over the wall, to the highest floor that lies on the far side.
-fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid {
+/// Steps that are climbed, stood by a click on a wall: from the ground on the pointer's side of
+/// the wall nearest it, over the wall, to the highest floor that lies on the far side.
+fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx, name: String) -> Laid {
     let mut walls: Vec<[Pos<Meters>; 2]> = Vec::new();
     for (_, module) in cx.modules() {
         match module {
@@ -733,16 +1842,16 @@ fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid {
         })
         .max();
     let to = floored.unwrap_or(storey).max(storey);
-    Ok(flight(way, [foot, top], [storey, to]))
+    Ok(Lays::one(flight(way, [foot, top], [storey, to]), name))
 }
 
 /// The sides of the closed outline through `corners`.
-fn closed_sides(corners: &[Pos<Meters>]) -> impl Iterator<Item = [Pos<Meters>; 2]> + '_ {
+pub(super) fn closed_sides(corners: &[Pos<Meters>]) -> impl Iterator<Item = [Pos<Meters>; 2]> + '_ {
     (0..corners.len()).map(|at| [corners[at], corners[(at + 1) % corners.len()]])
 }
 
 /// The point of the segment from `from` to `to` nearest `at`.
-fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
+pub(super) fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
     let along = DVec2::new(to.x - from.x, to.y - from.y);
     let share = if along.length_squared() > 0.0 {
         (DVec2::new(at.x - from.x, at.y - from.y).dot(along) / along.length_squared())
@@ -757,31 +1866,6 @@ fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters
 const LADDER_REACH: Meters = Meters(2.0);
 /// How far either side of the wall's line a ladder's foot and top lie.
 const LADDER_CLEAR: Meters = Meters(0.75);
-
-pub fn script(script: ScriptId, cx: &DrawCx) -> Laid {
-    let runs = cx
-        .modules()
-        .any(|(_, module)| matches!(module, AreaModule::Script(laid) if laid.script == script));
-    if runs {
-        return Err(Refused::because("The area already runs this script"));
-    }
-    Ok(vec![DrawnChange::Add(AreaModule::Script(ScriptModule {
-        script,
-        values: BTreeMap::new(),
-    }))])
-}
-
-/// A name no place of the scene goes by yet, beginning with `name`.
-fn unused_name(cx: &DrawCx, name: &str) -> String {
-    let taken: HashSet<&str> = cx
-        .modules()
-        .filter_map(|(_, module)| module.name())
-        .collect();
-    std::iter::once(name.to_owned())
-        .chain((2..).map(|nth| format!("{name} {nth}")))
-        .find(|name| !taken.contains(name.as_str()))
-        .unwrap_or_default()
-}
 
 /// A bank of light fog.
 const LIGHT_FOG: PlaceFog = PlaceFog {
@@ -798,63 +1882,6 @@ const LIGHT_FOG: PlaceFog = PlaceFog {
     when: None,
 };
 
-pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        let lays = |module: &AreaModule| match (plain, module) {
-            (PlainKind::Place, AreaModule::Place(place)) => place.fog.is_none(),
-            (PlainKind::Fog, AreaModule::Place(place)) => place.fog.is_some(),
-            (PlainKind::Spot, AreaModule::Thing(thing)) => thing.prop.is_none(),
-            _ => false,
-        };
-        return cx
-            .modules()
-            .filter(|(_, module)| lays(module))
-            .filter_map(|(pointer, module)| {
-                let bounds = super::shapes::bounds(module, None)?;
-                bounds
-                    .inflate(NEAR, NEAR)
-                    .contains(at)
-                    .then(|| (pointer.to_owned(), bounds.center().distance_to(at)))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
-            .ok_or_else(|| {
-                Refused::because(format!("No {} lies here to take away", plain.title()))
-            });
-    }
-    let module = match plain {
-        PlainKind::Place => AreaModule::Place(AreaPlace {
-            name: Some(unused_name(cx, "Place")),
-            shows_name: Some(ShowsName::Border),
-            outlines: vec![patch_of(gesture)?],
-            ..AreaPlace::default()
-        }),
-        PlainKind::Fog => AreaModule::Place(AreaPlace {
-            outlines: vec![patch_of(gesture)?],
-            fog: Some(LIGHT_FOG),
-            ..AreaPlace::default()
-        }),
-        PlainKind::Spot => {
-            let scope = ContentScope::of(cx.content);
-            AreaModule::Thing(Thing {
-                name: None,
-                prop: None,
-                at,
-                turn: aimed(gesture).map_or(cx.turn, model_yaw),
-                scale: 1.0,
-                storey: gesture.storey,
-                lift: Meters(0.0),
-                light: None,
-                when: None,
-                used: Some(Over::whole(&scope, &ThingUse::default())),
-                scripts: Vec::new(),
-            })
-        }
-    };
-    Ok(vec![DrawnChange::Add(module)])
-}
-
 /// The first point of a gesture.
 fn first(gesture: &Gesture) -> Result<Pos<Meters>, Refused> {
     gesture.points.first().copied().ok_or_else(nothing)
@@ -868,13 +1895,13 @@ fn unloaded() -> Refused {
     Refused::because("The kind doesn't load")
 }
 
-/// The outline of a patch gesture: a box at least a metre across, or the corners clicked.
+/// The outline of a box gesture: the box between its two corners, at least a metre across.
 fn patch_of(gesture: &Gesture) -> Result<Vec<Pos<Meters>>, Refused> {
     let bounds = gesture.bounds();
     if gesture.points.len() < 2 || bounds.size.width < 1.0 || bounds.size.height < 1.0 {
         return Err(Refused::because("Drag a box at least a metre across"));
     }
-    Ok(gesture.outline())
+    Ok(box_outline(bounds))
 }
 
 /// Where a spot dragged is aimed from its point, none for one clicked.
@@ -917,14 +1944,15 @@ fn nearest_within(
         .map(|(pointer, _)| pointer.to_owned())
 }
 
-/// Takes away the stretch of every line `line` gives that lies under the gesture's stroke: a
-/// line cut in two becomes two modules, and one cut at an end a shorter one.
+/// Takes away the stretch of every line `line` gives that lies under the gesture: a line cut in
+/// two becomes two modules with the same fields, one cut at an end a shorter one, and a stretch
+/// left shorter than half a metre goes too.
 fn cut_lines(
     cx: &DrawCx,
     gesture: &Gesture,
+    name: &str,
     line: impl Fn(&AreaModule) -> Option<Vec<Pos<Meters>>>,
     set: impl Fn(&mut AreaModule, Vec<Pos<Meters>>),
-    none: &str,
 ) -> Laid {
     let (Some(&from), Some(&to)) = (gesture.points.first(), gesture.points.last()) else {
         return Err(nothing());
@@ -957,9 +1985,11 @@ fn cut_lines(
         }
     }
     if changes.is_empty() {
-        Err(Refused::because(none))
+        Err(Refused::because(format!(
+            "No {name} runs here to take a stretch of"
+        )))
     } else {
-        Ok(changes)
+        Ok(Lays::of(changes, format!("takes a stretch of {name}")))
     }
 }
 

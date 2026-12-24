@@ -432,7 +432,6 @@ pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: Sta
         picture,
         content,
         stroke: None,
-        bare_bed: false,
         ghost: prop,
         stood: Arc::new([]),
         cast: cast.into(),

@@ -1,14 +1,15 @@
-//! The catalogue: the game's kinds as cards on eight shelves, under the stage, with the
-//! hotbar of the kinds a designer uses most. A click on a card arms its kind; the search looks
-//! across every shelf; every shelf ends with a card that makes a new kind of it.
+//! The catalogue: the page's own region under the stage. The hotbar of the cards used last, the
+//! five shelves with the list that narrows the one picked, the search across all of them, and one
+//! row of cards. A click on a card picks it up; a drag from one lays it where it is dropped.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{ContentFile, FolderReader, parent_of, table_of};
-use engine::core::script::ScriptDef;
 use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{AreaDef, GroupDef, TerrainDef, WeatherDef};
+use engine::systems::area::scene::SceneNode;
+use engine::systems::area::{AreaDef, AreaModule, GroupDef, TerrainDef};
 use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
@@ -17,34 +18,51 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::egui;
 use ui::egui::{Rect as ERect, Stroke as EStroke, Ui, Vec2};
+use ui::glyph::Mark;
 use ui::input;
 use ui::theme;
 
-use super::kinds::{Armed, GroundBrush, PlainKind, Shelf};
-use super::{AreaSnapshot, view_key};
+use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
+use super::{AreaSnapshot, nodes, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
+use crate::import::sheet::SheetPlace;
 use crate::keymap::EditorKey;
 use crate::naming;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
 use crate::tabs::file_title;
-use crate::views::area::StagePart;
-use ui::glyph::Mark;
 
-const CARD: Vec2 = Vec2::new(96.0, 104.0);
-const GAP: f32 = 8.0;
+/// How high the catalogue stands under the stage: its three rows and a card, the gaps between
+/// them, and room for the bar that scrolls a shelf of many.
+pub fn height(ui: &Ui) -> f32 {
+    let spacing = ui.spacing();
+    2.0 * MARGIN
+        + 3.0 * (ROW + spacing.item_spacing.y)
+        + OVER_CARDS
+        + CARD.y
+        + spacing.scroll.allocated_width()
+}
 
-/// How many kinds the hotbar holds.
+/// The room the catalogue keeps over its first row and under its cards.
+pub const MARGIN: f32 = 4.0;
+
+const CARD: Vec2 = Vec2::new(88.0, 76.0);
+const GAP: f32 = 6.0;
+const ROW: f32 = ui::controls::CONTROL_HEIGHT;
+const OVER_CARDS: f32 = 2.0;
+
+/// How many cards the hotbar holds.
 pub const SLOTS: usize = 9;
 
-/// The kinds a designer keeps at hand in a game: each slot's kind, and whether it was pinned
-/// there. The slots not pinned hold the kinds used last, most recent first.
+/// The cards a designer keeps at hand in a game: each slot's card, and whether it is kept at its
+/// number. The slots not kept hold the cards used last, most recent first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotbar {
     slots: [Option<Armed>; SLOTS],
-    pinned: [bool; SLOTS],
+    #[serde(alias = "pinned")]
+    kept: [bool; SLOTS],
 }
 
 impl Hotbar {
@@ -52,83 +70,111 @@ impl Hotbar {
         self.slots.get(slot)?.as_ref()
     }
 
-    pub fn pinned(&self, slot: usize) -> bool {
-        self.pinned.get(slot).copied().unwrap_or(false)
+    /// Whether the card of `slot` is kept at its number.
+    pub fn kept(&self, slot: usize) -> bool {
+        self.kept.get(slot).copied().unwrap_or(false)
     }
 
-    /// Whether no slot holds a kind yet.
-    pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(Option::is_none)
+    /// The slot that holds `card`.
+    pub fn slot_of(&self, card: &Armed) -> Option<usize> {
+        (self.slots.iter()).position(|held| held.as_ref() == Some(card))
     }
 
-    /// Takes `kind` as the one used last: it goes first among the slots not pinned, unless a
-    /// slot holds it already.
-    pub fn used(&mut self, kind: Armed) {
-        if self.slots.iter().flatten().any(|held| *held == kind) {
+    /// Takes `card` as the one used last: it goes first among the slots not kept, unless a slot
+    /// holds it already.
+    pub fn used(&mut self, card: Armed) {
+        if !card.kept() || self.slot_of(&card).is_some() {
             return;
         }
-        let free: Vec<usize> = (0..SLOTS).filter(|slot| !self.pinned[*slot]).collect();
+        let free: Vec<usize> = (0..SLOTS).filter(|slot| !self.kept[*slot]).collect();
         let mut held: Vec<Armed> = free
             .iter()
             .filter_map(|slot| self.slots[*slot].take())
             .collect();
-        held.insert(0, kind);
-        for (slot, kind) in free.into_iter().zip(held) {
-            self.slots[slot] = Some(kind);
+        held.insert(0, card);
+        for (slot, card) in free.into_iter().zip(held) {
+            self.slots[slot] = Some(card);
         }
     }
 
-    /// Pins `kind` to `slot`, off whatever other slot held it.
-    pub fn pin(&mut self, slot: usize, kind: Armed) {
-        if slot >= SLOTS {
-            return;
+    /// Keeps the card of `slot` at its number, or lets it go where it was kept.
+    pub fn keep(&mut self, slot: usize) {
+        if self.slot(slot).is_some() {
+            self.kept[slot] = !self.kept[slot];
         }
-        for other in 0..SLOTS {
-            if self.slots[other].as_ref() == Some(&kind) {
-                self.slots[other] = None;
-                self.pinned[other] = false;
-            }
-        }
-        self.slots[slot] = Some(kind);
-        self.pinned[slot] = true;
     }
 
-    /// Keeps the kinds whose files moved, where `moved` tells they went.
+    /// Keeps the cards whose files moved, where `moved` tells they went.
     pub fn follow(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
-        for kind in self.slots.iter_mut().flatten() {
-            if let Armed::File(path) = kind
-                && let Some(to) = moved(path)
-            {
-                *path = to;
+        for card in self.slots.iter_mut().flatten() {
+            match card {
+                Armed::File(path) | Armed::Harvest(path) | Armed::AreaGroup { area: path, .. } => {
+                    if let Some(to) = moved(path) {
+                        *path = to;
+                    }
+                }
+                Armed::Shape | Armed::Ready(_) | Armed::Copied => {}
             }
         }
     }
 }
 
-/// What the catalogue of a view shows: the shelf picked, what is searched for, and its cards
-/// as last listed.
+/// What the catalogue of a view shows: the shelf picked and what narrows it, what is searched
+/// for, whether every card is browsed, the group whose kinds are shown, and its cards as last
+/// listed.
 #[derive(Default)]
 pub struct Catalogue {
     pub shelf: Shelf,
+    pub narrowing: Narrowing,
     pub search: String,
     /// Whether the search takes the keyboard on the next frame.
     pub focus_search: bool,
+    pub browse_all: bool,
+    /// The group whose kinds stand as the row of cards, with what it is called.
+    pub opened: Option<(Armed, String)>,
     listed: Option<Listing>,
 }
 
-/// The cards listed for a snapshot, a shelf and a search.
+/// The cards listed for a snapshot and what was asked of the catalogue.
 struct Listing {
     made: u64,
-    shelf: Shelf,
-    searched: String,
+    asked: Asked,
     cards: Arc<[Card]>,
 }
 
-/// A card: the kind it arms, and why it can't be armed when its file doesn't load.
+#[derive(Clone, PartialEq, Eq)]
+struct Asked {
+    shelf: Shelf,
+    narrowing: Narrowing,
+    searched: String,
+    opened: Option<Armed>,
+    all: bool,
+}
+
+/// What a card bears beside its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardMark {
+    Plain,
+    /// A saved group, with how many copies of it are laid.
+    Saved {
+        copies: usize,
+    },
+    /// A group of an area, with how many things it holds.
+    Group {
+        things: usize,
+    },
+}
+
+/// A card: what it picks up, what it is called, and why it can't be picked up when its file
+/// doesn't load.
 #[derive(Clone)]
 pub struct Card {
     pub armed: Armed,
+    pub name: String,
     pub refused: Option<String>,
+    pub mark: CardMark,
+    /// The folder its file lies in, which the search looks through with its name.
+    folder: String,
 }
 
 /// The hotbar of the open game.
@@ -139,21 +185,25 @@ pub fn hotbar(editor: &Editor) -> Hotbar {
         .unwrap_or_default()
 }
 
-/// Keeps `kind` on the hotbar as the one used last.
-pub fn used(editor: &mut Editor, kind: Armed) {
-    editor.remember(|game| game.hotbar.used(kind));
+/// Keeps `card` on the hotbar as the one used last.
+pub fn used(editor: &mut Editor, card: Armed) {
+    if card.kept() {
+        editor.remember(|game| game.hotbar.used(card));
+    }
 }
 
-/// Pins `kind` to `slot` of the hotbar.
-pub fn pin(editor: &mut Editor, slot: usize, kind: Armed) {
-    editor.remember(|game| game.hotbar.pin(slot, kind));
+/// Keeps the card of `slot` of the hotbar at its number, or lets it go.
+pub fn keep(editor: &mut Editor, slot: usize) {
+    editor.remember(|game| game.hotbar.keep(slot));
 }
 
-/// Arms `kind` in the view at `view_key`.
-pub fn arm(editor: &mut Editor, view_key: &str, kind: Armed) {
+/// Picks `card` up in the view at `view_key`: the drag in hand is dropped, the drawer of every
+/// card closes.
+pub fn arm(editor: &mut Editor, view_key: &str, card: Armed) {
     let view = editor.views.area.view_mut(view_key);
     view.cancel_gesture();
-    view.drawing.arm(kind);
+    view.drawing.arm(card);
+    view.catalogue.browse_all = false;
 }
 
 /// Opens the area worked in last, or the one the game starts in, with the thing at `path` in hand.
@@ -179,100 +229,210 @@ pub(crate) fn put_in_the_world(editor: &mut Editor, path: &str) {
 /// which takes a picture the size of a terrain's several milliseconds.
 const PICTURES_DECODED_PER_FRAME: u32 = 1;
 
+/// What a click in the catalogue asks for.
+enum Picked {
+    Card(Armed),
+    /// A group's card clicked twice: its kinds become the row of cards.
+    Open(Armed, String),
+    Make(&'static str),
+    ImportModel,
+}
+
+/// The catalogue under the stage: the hotbar, the shelves, the search, and one row of cards.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
-    let (shelf, needle, confirmed) = bar(editor, ui, view_key, snapshot);
-    let cards = listed(editor, view_key, snapshot, shelf, &needle);
+    let mut picked = show_hotbar(editor, ui, snapshot, armed.as_ref()).map(Picked::Card);
+    let (asked, confirmed) = bar(editor, ui, view_key, snapshot);
+    let cards = listed(editor, view_key, snapshot, &asked);
     let mut decodes = PICTURES_DECODED_PER_FRAME;
-    ui.add_space(4.0);
-    let mut picked: Option<Armed> = None;
-    let mut made: Option<&'static str> = None;
-    let hotbar_room = 34.0;
-    let room = (ui.available_height() - hotbar_room).max(48.0);
-    ui.allocate_ui(Vec2::new(ui.available_width(), room), |ui| {
+    let opened = editor.views.area.view(view_key).catalogue.opened.clone();
+    ui.add_space(OVER_CARDS);
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
-        let per_row = (((width + GAP) / (CARD.x + GAP)).floor() as usize).max(1);
-        let new: &[&'static str] = if needle.is_empty() {
-            shelf.tables()
-        } else {
-            &[]
-        };
-        let count = cards.len() + new.len();
-        egui::ScrollArea::vertical()
-            .id_salt((view_key, "catalogue"))
-            .show_rows(ui, CARD.y, count.div_ceil(per_row), |ui, shown| {
-                for row in shown {
-                    ui.horizontal(|ui| {
-                        for at in row * per_row..((row + 1) * per_row).min(count) {
-                            match cards.get(at) {
-                                Some(card) => {
-                                    let lit = armed.as_ref() == Some(&card.armed);
-                                    let response =
-                                        show_card(editor, ui, snapshot, card, lit, &mut decodes);
-                                    shown::catalogue(ui.ctx(), |shown| {
-                                        shown.cards.push(ShownCard {
-                                            kind: card.armed.key(),
-                                            name: card.armed.name(),
-                                            rect: response.rect,
-                                            armed: lit,
-                                            refused: card.refused.clone(),
-                                        });
-                                    });
-                                    if response.clicked() && card.refused.is_none() {
-                                        picked = Some(card.armed.clone());
-                                    }
-                                }
-                                None => {
-                                    let table = new[at - cards.len()];
-                                    if new_card(ui, table).clicked() {
-                                        made = Some(table);
-                                    }
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-        if cards.is_empty() {
-            let said = if needle.is_empty() {
-                shelf.says()
-            } else {
-                "No kind on any shelf matches."
-            };
-            ui.label(theme::muted(said).size(12.5));
+        ui.style_mut().always_scroll_the_only_direction = true;
+        if let Some((_, name)) = &opened {
+            let back = ui::controls::marked(ui, Mark::Back, format!("In {name}"));
+            if back.on_hover_text("Back to the shelf").clicked() {
+                editor.views.area.view_mut(view_key).catalogue.opened = None;
+            }
         }
+        egui::ScrollArea::horizontal()
+            .id_salt((view_key, "catalogue"))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let clicked =
+                        card_row(editor, ui, snapshot, &cards, armed.as_ref(), &mut decodes);
+                    picked = clicked.or(picked.take());
+                    if cards.is_empty() {
+                        picked = empty_shelf(ui, &asked).or(picked.take());
+                    }
+                });
+            });
     });
     if confirmed && let Some(first) = cards.iter().find(|card| card.refused.is_none()) {
-        picked = Some(first.armed.clone());
+        picked = Some(Picked::Card(first.armed.clone()));
     }
-    if let Some(slot) = show_hotbar(editor, ui, armed.as_ref()) {
-        picked = Some(slot);
+    take(editor, view_key, picked);
+}
+
+/// Every card by name over the lower part of the stage, with a heading for each first word.
+/// Picking a card up closes it.
+pub fn browse_all(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+    if !editor.views.area.view(view_key).catalogue.browse_all {
+        return;
     }
-    if let Some(kind) = picked {
-        arm(editor, view_key, kind);
-    }
-    if let Some(table) = made {
-        make(editor, view_key, table);
+    let armed = editor.views.area.view(view_key).drawing.armed().cloned();
+    let asked = Asked {
+        all: true,
+        ..asked_of(&editor.views.area.view(view_key).catalogue)
+    };
+    let cards = listed(editor, view_key, snapshot, &asked);
+    let mut decodes = PICTURES_DECODED_PER_FRAME;
+    let mut picked = None;
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(EStroke::new(1.0, theme::BORDER))
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            egui::ScrollArea::vertical()
+                .id_salt((view_key, "browse all"))
+                .show(ui, |ui| {
+                    let mut at = 0;
+                    while at < cards.len() {
+                        let word = first_word(&cards[at].name);
+                        let end = (at..cards.len())
+                            .find(|next| first_word(&cards[*next].name) != word)
+                            .unwrap_or(cards.len());
+                        ui.label(theme::muted(word).size(11.5));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+                            let clicked = card_row(
+                                editor,
+                                ui,
+                                snapshot,
+                                &cards[at..end],
+                                armed.as_ref(),
+                                &mut decodes,
+                            );
+                            picked = clicked.or(picked.take());
+                        });
+                        at = end;
+                    }
+                });
+        });
+    take(editor, view_key, picked);
+}
+
+/// The first word of a card's name, which every card is browsed under.
+fn first_word(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+/// Does what a click in the catalogue asked for.
+fn take(editor: &mut Editor, view_key: &str, picked: Option<Picked>) {
+    match picked {
+        Some(Picked::Card(card)) => arm(editor, view_key, card),
+        Some(Picked::Open(card, name)) => {
+            editor.views.area.view_mut(view_key).catalogue.opened = Some((card, name));
+        }
+        Some(Picked::Make(table)) => make(editor, view_key, table),
+        Some(Picked::ImportModel) => {
+            let folder = crate::lists::current_folder(editor);
+            let picked = rfd::FileDialog::new().set_title("Import a model");
+            if let Some(sources) = rows::picked_files(picked) {
+                crate::import::begin(editor, SheetPlace::Folder(folder), sources);
+            }
+        }
+        None => {}
     }
 }
 
-/// The shelves as chips and the search across them: the shelf picked, what is searched for, and
-/// whether the search was just confirmed.
-fn bar(
+/// The cards of `cards` side by side: what a click on one asks for.
+fn card_row(
     editor: &mut Editor,
     ui: &mut Ui,
-    view_key: &str,
     snapshot: &AreaSnapshot,
-) -> (Shelf, String, bool) {
+    cards: &[Card],
+    armed: Option<&Armed>,
+    decodes: &mut u32,
+) -> Option<Picked> {
+    let mut picked = None;
+    for card in cards {
+        let lit = armed == Some(&card.armed);
+        let response = show_card(editor, ui, snapshot, card, lit, decodes);
+        shown::catalogue(ui.ctx(), |shown| {
+            shown.cards.push(ShownCard {
+                kind: card.armed.key(),
+                name: card.name.clone(),
+                rect: response.rect.intersect(ui.clip_rect()),
+                armed: lit,
+                refused: card.refused.clone(),
+            });
+        });
+        if card.refused.is_some() {
+            continue;
+        }
+        response.dnd_set_drag_payload(card.armed.clone());
+        if response.double_clicked() && card.mark != CardMark::Plain {
+            picked = Some(Picked::Open(card.armed.clone(), card.name.clone()));
+        } else if response.clicked() {
+            picked = Some(Picked::Card(card.armed.clone()));
+        }
+    }
+    picked
+}
+
+/// What an empty shelf says and offers: what belongs there, a new file of each kind it holds,
+/// and a model brought in where it holds things.
+fn empty_shelf(ui: &mut Ui, asked: &Asked) -> Option<Picked> {
+    let mut picked = None;
+    if !asked.searched.is_empty() {
+        ui.label(theme::muted("No card on any shelf matches.").size(12.5));
+        return None;
+    }
+    ui.vertical(|ui| {
+        ui.label(theme::muted(asked.shelf.says()).size(12.5));
+        ui.horizontal(|ui| {
+            for &table in asked.shelf.makes() {
+                let said = format!("New {}", table.replace('_', " "));
+                if ui::controls::marked(ui, Mark::Plus, said).clicked() {
+                    picked = Some(Picked::Make(table));
+                }
+            }
+            if asked.shelf == Shelf::Things && ui::controls::button(ui, "Import a model…").clicked()
+            {
+                picked = Some(Picked::ImportModel);
+            }
+        });
+    });
+    picked
+}
+
+fn asked_of(catalogue: &Catalogue) -> Asked {
+    Asked {
+        shelf: catalogue.shelf,
+        narrowing: catalogue.narrowing.clone(),
+        searched: catalogue.search.trim().to_lowercase(),
+        opened: catalogue.opened.as_ref().map(|(card, _)| card.clone()),
+        all: false,
+    }
+}
+
+/// The shelves, the list that narrows the one picked, the search across all of them and the
+/// button that opens every card: what is asked of the catalogue, and whether the search was just
+/// confirmed.
+fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) -> (Asked, bool) {
     let armed = editor.views.area.view(view_key).drawing.armed();
     let armed_shelf = armed.map(|armed| shelf_of(snapshot, armed));
+    let folders = folders_of(snapshot, editor.views.area.view(view_key).catalogue.shelf);
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let mut confirmed = false;
-    ui.add_space(4.0);
     ui.horizontal(|ui| {
+        ui.set_height(ROW);
         for &shelf in Shelf::VARIANTS {
-            let response = ui::chip::mode(ui, shelf.as_ref(), catalogue.shelf == shelf);
+            let lit = catalogue.shelf == shelf && catalogue.search.is_empty();
+            let response = ui::chip::mode(ui, shelf.as_ref(), lit);
             shown::catalogue(ui.ctx(), |shown| {
                 shown.shelves.push((shelf.into(), response.rect));
             });
@@ -284,13 +444,56 @@ fn bar(
                 );
             }
             if response.clicked() {
+                if catalogue.shelf != shelf {
+                    catalogue.narrowing = Narrowing::All;
+                }
                 catalogue.shelf = shelf;
                 catalogue.search.clear();
+                catalogue.opened = None;
             }
         }
+        let shelf = catalogue.shelf;
+        let choices: Vec<Narrowing> = (shelf.narrowings().iter().cloned())
+            .chain(folders.into_iter().map(Narrowing::Folder))
+            .collect();
+        if choices.is_empty() {
+            return;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let said = catalogue.narrowing.said(shelf);
+            let list = ui::controls::combo((view_key, "catalogue narrowing"))
+                .selected_text(said.clone())
+                .named("Narrow the shelf")
+                .width(150.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for choice in &choices {
+                        let lit = *choice == catalogue.narrowing;
+                        if ui.selectable_label(lit, choice.said(shelf)).clicked() {
+                            catalogue.narrowing = choice.clone();
+                            catalogue.search.clear();
+                            catalogue.opened = None;
+                        }
+                    }
+                });
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.narrowing = Some((said, list.response.rect));
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.set_height(ROW);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let browse = ui::chip::mode(ui, "Browse all", catalogue.browse_all)
+                .on_hover_text("Every card by name, over the stage");
+            if browse.clicked() {
+                catalogue.browse_all = !catalogue.browse_all;
+            }
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.browse_all = Some((catalogue.browse_all, browse.rect));
+            });
             ui.scope(|ui| {
-                ui.set_width(220.0);
+                ui.set_width(ui.available_width());
                 let key = EditorKey::SearchCatalogue.cap();
                 let response = ui
                     .push_id((view_key, "catalogue search"), |ui| {
@@ -304,114 +507,321 @@ fn bar(
                 if std::mem::take(&mut catalogue.focus_search) {
                     response.request_focus();
                 }
+                if response.changed() {
+                    catalogue.opened = None;
+                }
             });
         });
     });
     let shelf = catalogue.shelf;
     shown::catalogue(ui.ctx(), |shown| shown.shelf = shelf.into());
-    (shelf, catalogue.search.to_lowercase(), confirmed)
+    (asked_of(catalogue), confirmed)
 }
 
-/// The cards of `shelf`, or of every shelf when something is searched for: the brushes and the
-/// plain kinds first, then the game's files nearest the bundle's folder first. Worked out again
-/// only when the snapshot, the shelf or the search changes.
+/// The folders the files of `shelf` lie in, where its list narrows to folders: those of props for
+/// the things, of creatures and people for the life.
+fn folders_of(snapshot: &AreaSnapshot, shelf: Shelf) -> Vec<String> {
+    let paths = match shelf {
+        Shelf::Things => snapshot.reader.paths_of::<PropDef>(),
+        Shelf::Life => snapshot.reader.paths_of::<NpcDef>(),
+        Shelf::Ground | Shelf::Build | Shelf::Places => return Vec::new(),
+    };
+    let mut folders: Vec<String> = paths
+        .iter()
+        .map(|path| parent_of(path).to_owned())
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
+/// The cards asked for, worked out again only when the snapshot or what is asked changes: those
+/// of the shelf as its list narrows it, of every shelf when something is searched for or every
+/// card is browsed, or the kinds of the group opened.
 fn listed(
     editor: &mut Editor,
     view_key: &str,
     snapshot: &AreaSnapshot,
-    shelf: Shelf,
-    needle: &str,
+    asked: &Asked,
 ) -> Arc<[Card]> {
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     if let Some(listing) = &catalogue.listed
         && listing.made == snapshot.made
-        && listing.shelf == shelf
-        && listing.searched == needle
+        && listing.asked == *asked
     {
         return listing.cards.clone();
     }
-    let shelves: &[Shelf] = if needle.is_empty() {
-        std::slice::from_ref(&shelf)
-    } else {
-        Shelf::VARIANTS
-    };
-    let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(needle);
-    let mut cards = Vec::new();
-    for &shelf in shelves {
-        if shelf == Shelf::Land {
-            cards.extend(
-                GroundBrush::VARIANTS
-                    .iter()
-                    .map(|brush| Armed::Brush(*brush))
-                    .filter(|armed| matches(&armed.name()))
-                    .map(|armed| Card {
-                        armed,
-                        refused: None,
-                    }),
-            );
-        }
-        cards.extend(
-            PlainKind::VARIANTS
-                .iter()
-                .filter(|plain| plain.shelf() == shelf && matches(plain.title()))
-                .map(|plain| Card {
-                    armed: Armed::Plain(*plain),
-                    refused: None,
-                }),
-        );
-        let mut files: Vec<(usize, String)> = shelf
-            .tables()
-            .iter()
-            .flat_map(|table| paths_of(&snapshot.reader, table).iter())
-            .filter(|path| matches(path))
-            .filter(|path| on_shelf(snapshot, shelf, path))
-            .map(|path| (folders_apart(&snapshot.bundle, path), path.clone()))
-            .collect();
-        files.sort();
-        cards.extend(files.into_iter().map(|(_, path)| {
-            let refused = (!loads(snapshot, &path))
-                .then(|| format!("{} doesn't load; Problems says why", file_title(&path)));
-            Card {
-                armed: Armed::File(path),
-                refused,
+    let mut cards = match &asked.opened {
+        Some(group) => kinds_in(snapshot, group),
+        None => {
+            let whole = asked.all || !asked.searched.is_empty();
+            let shelves: &[Shelf] = if whole {
+                Shelf::VARIANTS
+            } else {
+                std::slice::from_ref(&asked.shelf)
+            };
+            let narrowing = if whole {
+                &Narrowing::All
+            } else {
+                &asked.narrowing
+            };
+            let mut cards = Vec::new();
+            for &shelf in shelves {
+                cards.extend(shelf_cards(snapshot, shelf, narrowing));
             }
-        }));
+            cards
+        }
+    };
+    if !asked.searched.is_empty() {
+        let needle = asked.searched.as_str();
+        cards.retain(|card| {
+            card.name.to_lowercase().contains(needle) || card.folder.to_lowercase().contains(needle)
+        });
+    }
+    if asked.all {
+        cards.sort_by_key(|card| card.name.to_lowercase());
+        cards.dedup_by(|a, b| a.armed == b.armed);
     }
     let cards: Arc<[Card]> = cards.into();
     catalogue.listed = Some(Listing {
         made: snapshot.made,
-        shelf,
-        searched: needle.to_owned(),
+        asked: asked.clone(),
         cards: cards.clone(),
     });
     cards
 }
 
-/// The shelf the card of `armed` lies on.
-fn shelf_of(snapshot: &AreaSnapshot, armed: &Armed) -> Shelf {
-    match armed {
-        Armed::Brush(_) => Shelf::Land,
-        Armed::Plain(plain) => plain.shelf(),
-        Armed::File(path) => (Shelf::VARIANTS.iter().copied())
-            .find(|&shelf| {
-                table_of(path).is_some_and(|table| shelf.tables().contains(&table))
-                    && on_shelf(snapshot, shelf, path)
-            })
-            .unwrap_or(Shelf::Things),
+/// The card of a file at `path`, picked up as `armed`.
+fn file_card(snapshot: &AreaSnapshot, armed: Armed, path: &str) -> Card {
+    let refused = (!loads(snapshot, path))
+        .then(|| format!("{} doesn't load; Problems says why", file_title(path)));
+    Card {
+        name: armed.name(&snapshot.names),
+        armed,
+        refused,
+        mark: CardMark::Plain,
+        folder: parent_of(path).to_owned(),
     }
 }
 
-/// Whether the file at `path` sits on `shelf`: a prop that goes into a wall sits with what is
-/// built, one that is harvested with what lives, every other with the things.
-fn on_shelf(snapshot: &AreaSnapshot, shelf: Shelf, path: &str) -> bool {
-    if table_of(path) != Some(PropDef::TABLE) {
-        return true;
+fn ready_card(card: ReadyCard) -> Card {
+    Card {
+        armed: Armed::Ready(card),
+        name: card.title().to_owned(),
+        refused: None,
+        mark: CardMark::Plain,
+        folder: String::new(),
     }
-    let prop = snapshot.content.by_path::<PropDef>(path);
-    shelf
-        == prop.map_or(Shelf::Things, |prop| {
-            Shelf::of_prop(prop.get(&snapshot.content))
+}
+
+/// The cards of `shelf` in its own order, as `narrowing` narrows it: by name within each kind,
+/// and by how much the area uses each where the list says *In this area*.
+fn shelf_cards(snapshot: &AreaSnapshot, shelf: Shelf, narrowing: &Narrowing) -> Vec<Card> {
+    let content = &snapshot.content;
+    let files = |table: &'static str| -> Vec<Card> {
+        let mut cards: Vec<Card> = paths_of(&snapshot.reader, table)
+            .iter()
+            .filter(|path| {
+                table != PropDef::TABLE
+                    || content
+                        .by_path::<PropDef>(path)
+                        .is_none_or(|prop| Shelf::of_prop(prop.get(content)) == shelf)
+            })
+            .map(|path| file_card(snapshot, Armed::File(path.clone()), path))
+            .collect();
+        cards.sort_by_key(|card| card.name.to_lowercase());
+        cards
+    };
+    let prop_where = |card: &Card, holds: fn(&PropDef) -> bool| match &card.armed {
+        Armed::File(path) | Armed::Harvest(path) => content
+            .by_path::<PropDef>(path)
+            .is_some_and(|prop| holds(prop.get(content))),
+        _ => false,
+    };
+    let mut cards = Vec::new();
+    match shelf {
+        Shelf::Ground => {
+            cards.push(Card {
+                armed: Armed::Shape,
+                name: Armed::Shape.name(&snapshot.names),
+                refused: None,
+                mark: CardMark::Plain,
+                folder: String::new(),
+            });
+            cards.extend(files(TerrainDef::TABLE));
+            cards.extend(files(LiquidDef::TABLE));
+        }
+        Shelf::Build => {
+            for table in [
+                BuildingDef::TABLE,
+                WallDef::TABLE,
+                FloorDef::TABLE,
+                WayDef::TABLE,
+            ] {
+                cards.extend(files(table));
+            }
+            cards.extend(files(PropDef::TABLE));
+        }
+        Shelf::Things => {
+            cards.extend(files(PropDef::TABLE));
+            cards.push(ready_card(ReadyCard::Spot));
+            cards.extend(group_cards(snapshot));
+        }
+        Shelf::Life => {
+            cards.extend(files(NpcDef::TABLE));
+            let mut harvested: Vec<Card> = (snapshot.reader.paths_of::<PropDef>().iter())
+                .filter(|path| {
+                    content
+                        .by_path::<PropDef>(path)
+                        .is_some_and(|prop| prop.get(content).harvest.is_some())
+                })
+                .map(|path| file_card(snapshot, Armed::Harvest(path.clone()), path))
+                .collect();
+            harvested.sort_by_key(|card| card.name.to_lowercase());
+            cards.extend(harvested);
+        }
+        Shelf::Places => cards.extend(
+            (ReadyCard::VARIANTS.iter())
+                .filter(|card| card.shelf() == Shelf::Places)
+                .map(|card| ready_card(*card)),
+        ),
+    }
+    match narrowing {
+        Narrowing::All => {}
+        Narrowing::Table(table) => cards.retain(|card| match &card.armed {
+            Armed::File(path) => table_of(path) == Some(*table),
+            _ => false,
+        }),
+        Narrowing::Openings => cards.retain(|card| prop_where(card, |def| def.opening.is_some())),
+        Narrowing::GivesLight => cards.retain(|card| prop_where(card, |def| def.light.is_some())),
+        Narrowing::Groups => cards.retain(|card| card.mark != CardMark::Plain),
+        Narrowing::Folder(folder) => cards.retain(|card| card.folder == *folder),
+        Narrowing::InThisArea => {
+            let used = used_here(snapshot);
+            cards.retain(|card| used.contains_key(&card.armed));
+            cards.sort_by(|a, b| used[&b.armed].cmp(&used[&a.armed]));
+        }
+    }
+    cards
+}
+
+/// How many times the scene of the snapshot lays what each card lays.
+fn used_here(snapshot: &AreaSnapshot) -> HashMap<Armed, usize> {
+    let mut used = HashMap::new();
+    for module in nodes::modules(snapshot.nodes()) {
+        if let Some(card) = Armed::of_module(&module.module, &snapshot.reader) {
+            *used.entry(card).or_default() += 1;
+        }
+    }
+    used
+}
+
+/// The cards of groups: every named group of every area, which lays plain things, and every
+/// saved group, which lays a copy that follows its file.
+fn group_cards(snapshot: &AreaSnapshot) -> Vec<Card> {
+    let content = &snapshot.content;
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    let mut cards = Vec::new();
+    for (area, def) in content.table::<AreaDef>().iter() {
+        let path = area.path(content);
+        nodes::walk(&def.scene, &mut |_, node| match node {
+            SceneNode::Module(module) => {
+                if let AreaModule::Group(copy) = module.as_ref() {
+                    *copies.entry(copy.based_on.path(content)).or_default() += 1;
+                }
+            }
+            SceneNode::Group(group) => {
+                let things = nodes::modules(&group.children).len();
+                if let (Some(name), true) = (&group.name, things > 0) {
+                    cards.push(Card {
+                        armed: Armed::AreaGroup {
+                            area: path.to_owned(),
+                            name: name.clone(),
+                        },
+                        name: name.clone(),
+                        refused: None,
+                        mark: CardMark::Group { things },
+                        folder: file_title(path).to_owned(),
+                    });
+                }
+            }
+        });
+    }
+    cards.sort_by_key(|card| card.name.to_lowercase());
+    cards.dedup_by(|a, b| a.armed == b.armed);
+    let mut saved: Vec<Card> = (snapshot.reader.paths_of::<GroupDef>().iter())
+        .map(|path| Card {
+            mark: CardMark::Saved {
+                copies: copies.get(path.as_str()).copied().unwrap_or(0),
+            },
+            ..file_card(snapshot, Armed::File(path.clone()), path)
         })
+        .collect();
+    saved.sort_by_key(|card| card.name.to_lowercase());
+    saved.extend(cards);
+    saved
+}
+
+/// The kinds the group of the card `group` holds, one card each.
+fn kinds_in(snapshot: &AreaSnapshot, group: &Armed) -> Vec<Card> {
+    let content = &snapshot.content;
+    let held: Vec<SceneNode> = match group {
+        Armed::AreaGroup { area, name } => content
+            .by_path::<AreaDef>(area)
+            .and_then(|id| {
+                let mut found = None;
+                nodes::walk(&id.get(content).scene, &mut |_, node| {
+                    if found.is_none() && nodes::is_group(node) && node.name() == Some(name) {
+                        found = Some(node.children().to_vec());
+                    }
+                });
+                found
+            })
+            .unwrap_or_default(),
+        Armed::File(path) => content
+            .by_path::<GroupDef>(path)
+            .map(|id| id.get(content).children.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut cards: Vec<Card> = Vec::new();
+    for module in nodes::modules(&held) {
+        let Some(armed) = Armed::of_module(&module.module, &snapshot.reader) else {
+            continue;
+        };
+        if cards.iter().any(|card| card.armed == armed) {
+            continue;
+        }
+        cards.push(match &armed {
+            Armed::File(path) | Armed::Harvest(path) => {
+                let path = path.clone();
+                file_card(snapshot, armed, &path)
+            }
+            Armed::Ready(card) => ready_card(*card),
+            _ => continue,
+        });
+    }
+    cards
+}
+
+/// The shelf the card `armed` lies on.
+fn shelf_of(snapshot: &AreaSnapshot, armed: &Armed) -> Shelf {
+    match armed {
+        Armed::Shape => Shelf::Ground,
+        Armed::Ready(card) => card.shelf(),
+        Armed::Harvest(_) => Shelf::Life,
+        Armed::AreaGroup { .. } | Armed::Copied => Shelf::Things,
+        Armed::File(path) => match table_of(path) {
+            Some(PropDef::TABLE) => (snapshot.content.by_path::<PropDef>(path))
+                .map_or(Shelf::Things, |prop| {
+                    Shelf::of_prop(prop.get(&snapshot.content))
+                }),
+            Some(table) => (Shelf::VARIANTS.iter().copied())
+                .find(|shelf| shelf.tables().contains(&table))
+                .unwrap_or(Shelf::Things),
+            None => Shelf::Things,
+        },
+    }
 }
 
 /// Whether the file at `path` loads in the game the snapshot shows.
@@ -428,8 +838,6 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
             FloorDef::TABLE => content.by_path::<FloorDef>(path).is_some(),
             BuildingDef::TABLE => content.by_path::<BuildingDef>(path).is_some(),
             NpcDef::TABLE => content.by_path::<NpcDef>(path).is_some(),
-            WeatherDef::TABLE => content.by_path::<WeatherDef>(path).is_some(),
-            ScriptDef::TABLE => content.by_path::<ScriptDef>(path).is_some(),
             _ => false,
         }
     };
@@ -448,14 +856,12 @@ fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
         FloorDef::TABLE => reader.paths_of::<FloorDef>(),
         BuildingDef::TABLE => reader.paths_of::<BuildingDef>(),
         NpcDef::TABLE => reader.paths_of::<NpcDef>(),
-        WeatherDef::TABLE => reader.paths_of::<WeatherDef>(),
-        ScriptDef::TABLE => reader.paths_of::<ScriptDef>(),
         _ => &[],
     }
 }
 
-/// A kind's card: its picture over its name, outlined when it is the armed one, and struck
-/// with the reason when its file doesn't load.
+/// A card: its picture over its name, outlined when it is the one held, and crossed out with the
+/// reason when its file doesn't load.
 fn show_card(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -464,10 +870,14 @@ fn show_card(
     lit: bool,
     decodes: &mut u32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
-    let name = card.armed.name();
+    let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click_and_drag());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, card.refused.is_none(), lit, &name)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            card.refused.is_none(),
+            lit,
+            &card.name,
+        )
     });
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::RAISED);
@@ -479,9 +889,10 @@ fn show_card(
         EStroke::new(1.0, theme::BORDER)
     };
     painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+    let side = CARD.y - 22.0;
     let art = ERect::from_min_size(
-        rect.min + Vec2::new(8.0, 6.0),
-        Vec2::new(CARD.x - 16.0, CARD.x - 16.0),
+        egui::pos2(rect.center().x - side / 2.0, rect.min.y + 4.0),
+        Vec2::splat(side),
     );
     art_of(editor, ui, snapshot, &card.armed, art, decodes);
     let ink = if card.refused.is_some() {
@@ -489,30 +900,55 @@ fn show_card(
     } else {
         theme::TEXT
     };
-    painter.text(
-        egui::Pos2::new(rect.center().x, rect.max.y - 11.0),
+    ui::paint::text_within(
+        &painter,
+        egui::Pos2::new(rect.center().x, rect.max.y - 9.0),
         egui::Align2::CENTER_CENTER,
-        &name,
+        &card.name,
         egui::FontId::proportional(11.0),
         ink,
+        CARD.x - 8.0,
     );
-    match (&card.refused, &card.armed) {
-        (Some(why), _) => {
+    if card.mark != CardMark::Plain {
+        let corner =
+            ERect::from_min_size(rect.right_top() + Vec2::new(-18.0, 4.0), Vec2::splat(14.0));
+        let mark = match card.mark {
+            CardMark::Saved { .. } => Mark::Copy,
+            _ => Mark::Folder,
+        };
+        mark.paint(&painter, corner, theme::MUTED);
+    }
+    let says = match (&card.refused, &card.armed, &card.mark) {
+        (Some(why), _, _) => {
             painter.line_segment(
                 [art.left_top(), art.right_bottom()],
                 EStroke::new(1.5, theme::DANGER),
             );
-            response.on_hover_text(why)
+            why.clone()
         }
-        (None, Armed::File(path)) => response.on_hover_text(path),
-        (None, Armed::Plain(plain)) => response.on_hover_text(plain.says()),
-        (None, Armed::Brush(_)) => response,
-    }
+        (None, _, CardMark::Saved { copies }) => format!(
+            "{} · saved · {copies} cop{}",
+            card.name,
+            if *copies == 1 { "y" } else { "ies" }
+        ),
+        (None, _, CardMark::Group { things }) => format!(
+            "{} · a group of {} · {things} thing{}",
+            card.name,
+            card.folder,
+            ui::words::plural(*things)
+        ),
+        (None, Armed::Ready(ready), _) => ready.says().to_owned(),
+        (None, Armed::Harvest(_), _) => {
+            format!("{} · grows again where it is harvested", card.name)
+        }
+        (None, _, _) => card.name.clone(),
+    };
+    response.on_hover_text(says)
 }
 
-/// A kind's picture: a prop's thumbnail, a terrain's picture, else the icon of what it is, which
+/// A card's picture: a prop's thumbnail, a terrain's picture, else the icon of what it is, which
 /// also stands in for a picture until one of the frame's `decodes` is left to decode it with.
-fn art_of(
+pub(super) fn art_of(
     editor: &mut Editor,
     ui: &mut Ui,
     snapshot: &AreaSnapshot,
@@ -522,11 +958,12 @@ fn art_of(
 ) {
     let painter = ui.painter_at(art);
     let table = match armed {
-        Armed::File(path) => table_of(path),
-        Armed::Brush(_) => Some(TerrainDef::TABLE),
-        Armed::Plain(_) => None,
+        Armed::File(path) | Armed::Harvest(path) => table_of(path),
+        Armed::Shape => Some(TerrainDef::TABLE),
+        Armed::Ready(card) => Some(card.icon_table()),
+        Armed::AreaGroup { .. } | Armed::Copied => Some(GroupDef::TABLE),
     };
-    if let Armed::File(path) = armed {
+    if let Armed::File(path) | Armed::Harvest(path) = armed {
         let pictured = match table {
             Some(PropDef::TABLE) => editor.form.renders.props.thumbnail(path),
             Some(TerrainDef::TABLE) => snapshot
@@ -546,65 +983,16 @@ fn art_of(
         }
     }
     painter.rect_filled(art, 3.0, theme::INPUT);
-    if let Armed::Brush(brush) = armed {
-        let mark = match brush {
-            GroundBrush::Raise => Mark::Raise,
-            GroundBrush::Level => Mark::Minus,
-            GroundBrush::Smooth => Mark::Paint,
-        };
-        mark.paint(&painter, art.shrink(art.width() * 0.3), theme::TEXT);
+    if *armed == Armed::Shape {
+        Mark::Raise.paint(&painter, art.shrink(art.width() * 0.3), theme::TEXT);
         return;
     }
-    let icon = match (armed, table) {
-        (Armed::Plain(plain), _) => icons::of_table(plain.icon_table()),
-        (_, Some(table)) => icons::of_table(table),
-        _ => return,
-    };
-    icon.paint(&painter, art.shrink(art.width() * 0.25), IconTone::Normal);
+    if let Some(table) = table {
+        icons::of_table(table).paint(&painter, art.shrink(art.width() * 0.25), IconTone::Normal);
+    }
 }
 
-/// The card that makes a new kind of `table` and opens it.
-fn new_card(ui: &mut Ui, table: &'static str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
-    let said = format!("New {}", table.replace('_', " "));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &said));
-    let painter = ui.painter_at(rect);
-    let stroke = if response.hovered() {
-        EStroke::new(1.0, theme::TEXT)
-    } else {
-        EStroke::new(1.0, theme::BORDER)
-    };
-    ui::paint::dashed_line(
-        &painter,
-        &[
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-            rect.left_top(),
-        ],
-        stroke,
-        5.0,
-        4.0,
-    );
-    painter.text(
-        rect.center() - Vec2::new(0.0, 10.0),
-        egui::Align2::CENTER_CENTER,
-        "+",
-        egui::FontId::proportional(22.0),
-        theme::MUTED,
-    );
-    painter.text(
-        egui::Pos2::new(rect.center().x, rect.max.y - 11.0),
-        egui::Align2::CENTER_CENTER,
-        &said,
-        egui::FontId::proportional(11.0),
-        theme::MUTED,
-    );
-    response
-}
-
-/// Makes a new kind of `table`, arms it, and opens it with its name up for typing.
+/// Makes a new file of `table`, picks its card up, and opens it with its name up for typing.
 fn make(editor: &mut Editor, view_key: &str, table: &str) {
     match rows::new_file(editor, table, &rows::unnamed(table), None) {
         Ok(path) => {
@@ -615,82 +1003,118 @@ fn make(editor: &mut Editor, view_key: &str, table: &str) {
     }
 }
 
-/// The hotbar: nine slots, each armed by its digit. Gives the kind of a slot clicked.
-fn show_hotbar(editor: &mut Editor, ui: &mut Ui, armed: Option<&Armed>) -> Option<Armed> {
+/// The hotbar: nine slots, each picked up by its digit, and *Keep*, which holds the lit slot's
+/// card at its number. Gives the card of a slot clicked.
+fn show_hotbar(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    snapshot: &AreaSnapshot,
+    armed: Option<&Armed>,
+) -> Option<Armed> {
     let hotbar = hotbar(editor);
+    let lit_slot = armed.and_then(|armed| hotbar.slot_of(armed));
     let mut picked = None;
-    ui.add_space(2.0);
+    let mut kept = None;
     ui.horizontal(|ui| {
-        ui.label(theme::muted("Hotbar").size(11.5));
-        if hotbar.is_empty() {
-            ui.label(
-                theme::muted(format!(
-                    "fills with the kinds you use · a digit arms a slot · {} with a digit pins the armed kind there",
-                    EditorKey::ToggleSelection.name()
-                ))
-                .size(11.5),
-            );
-            return;
-        }
+        ui.set_height(ROW);
+        let room = ui.available_width() - 64.0;
+        let width = ((room - GAP * SLOTS as f32) / SLOTS as f32).clamp(40.0, 132.0);
         for slot in 0..SLOTS {
             let held = hotbar.slot(slot);
-            let name = held.map_or_else(|| "·".to_owned(), Armed::name);
-            let lit = held.is_some() && held == armed;
-            let said = format!("{} {name}", slot + 1);
-            let chip = ui::chip::mode(ui, said, lit);
-            let chip = match held {
-                Some(_) if hotbar.pinned(slot) => chip.on_hover_text("pinned"),
-                _ => chip,
+            let lit = held.is_some() && Some(slot) == lit_slot;
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(width, ROW - 2.0), egui::Sense::click());
+            let painter = ui.painter_at(rect);
+            let fill = if lit {
+                theme::ACCENT_SOFT
+            } else {
+                theme::RAISED
             };
-            let Some(kind) = held else {
+            painter.rect_filled(rect, 3.0, fill);
+            if lit {
+                painter.rect_stroke(
+                    rect,
+                    3.0,
+                    EStroke::new(1.0, theme::ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            painter.text(
+                rect.left_center() + Vec2::new(5.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                (slot + 1).to_string(),
+                egui::FontId::proportional(10.5),
+                theme::MUTED,
+            );
+            let Some(card) = held else {
                 continue;
             };
+            let name = card.name(&snapshot.names);
+            ui::paint::text_within(
+                &painter,
+                rect.left_center() + Vec2::new(16.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &name,
+                egui::FontId::proportional(11.5),
+                theme::TEXT,
+                width - 20.0 - if hotbar.kept(slot) { 12.0 } else { 0.0 },
+            );
+            if hotbar.kept(slot) {
+                let pin = ERect::from_center_size(
+                    rect.right_center() - Vec2::new(9.0, 0.0),
+                    Vec2::splat(10.0),
+                );
+                Mark::Pin.paint(&painter, pin, theme::MUTED);
+            }
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, &name)
+            });
             shown::catalogue(ui.ctx(), |shown| {
                 shown.hotbar.push(ShownSlot {
                     digit: slot as u8 + 1,
-                    kind: kind.key(),
-                    pinned: hotbar.pinned(slot),
+                    kind: card.key(),
+                    kept: hotbar.kept(slot),
                     armed: lit,
-                    rect: chip.rect,
+                    rect,
                 });
             });
-            if chip.clicked() {
-                picked = Some(kind.clone());
+            let said = if hotbar.kept(slot) {
+                format!("{name} · kept at {}", slot + 1)
+            } else {
+                name
+            };
+            if response.on_hover_text(said).clicked() {
+                picked = Some(card.clone());
             }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let on = lit_slot.is_some_and(|slot| hotbar.kept(slot));
+            let keep = ui
+                .add_enabled_ui(lit_slot.is_some(), |ui| ui::chip::mode(ui, "Keep", on))
+                .inner
+                .on_hover_text("Holds the lit slot's card at its number")
+                .on_disabled_hover_text("Pick a card up to keep it at its number");
+            shown::catalogue(ui.ctx(), |shown| shown.keep = Some(keep.rect));
+            if keep.clicked() {
+                kept = lit_slot;
+            }
+        });
     });
+    if let Some(slot) = kept {
+        keep(editor, slot);
+    }
     picked
 }
 
-/// The keys of the catalogue over the stage: a digit arms a hotbar slot, with the pin key held
-/// it pins the armed kind there, and the search key puts the cursor in the search.
+/// The keys of the catalogue while the stage has them: a digit picks up a hotbar slot's card,
+/// and the search key puts the caret in the search.
 pub fn keys(editor: &mut Editor, input: &egui::InputState, view_key: &str) {
     if EditorKey::SearchCatalogue.pressed(input) {
-        editor.views.area.under = StagePart::Catalogue;
         editor.views.area.view_mut(view_key).catalogue.focus_search = true;
     }
-    let Some(slot) = EditorKey::Pick.digit(input) else {
-        return;
-    };
-    if EditorKey::ToggleSelection.held(input) {
-        if let Some(armed) = editor.views.area.view(view_key).drawing.armed().cloned() {
-            pin(editor, slot, armed);
-        }
-    } else if let Some(kind) = hotbar(editor).slot(slot).cloned() {
-        arm(editor, view_key, kind);
+    if let Some(slot) = EditorKey::Pick.digit(input)
+        && let Some(card) = hotbar(editor).slot(slot).cloned()
+    {
+        arm(editor, view_key, card);
     }
-}
-
-/// How many folders up from `here` the path of `there` branches off: 0 for a file beside it.
-fn folders_apart(here: &str, there: &str) -> usize {
-    let folders = |path: &str| -> Vec<String> {
-        parent_of(path)
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let (here, there) = (folders(here), folders(there));
-    let shared = here.iter().zip(&there).take_while(|(a, b)| a == b).count();
-    here.len() - shared
 }

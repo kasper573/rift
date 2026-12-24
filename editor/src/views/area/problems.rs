@@ -2,12 +2,21 @@
 //! its stage, and with a way to go there and, when the problem knows where its module would be
 //! fine, to move it there.
 
-use engine::core::content::{ContentFile, ErrorPlace, LoadError, RULES_FILE, table_of};
-use engine::core::math::Pos;
-use engine::core::units::Meters;
-use engine::systems::area::AreaDef;
+use std::collections::HashSet;
 
-use super::nodes;
+use engine::core::content::{
+    Content, ContentFile, ContentProblem, ErrorPlace, LoadError, RULES_FILE, fields_file, table_of,
+};
+use engine::core::geometry::inside_outline;
+use engine::core::math::{Pos, Rect, Size};
+use engine::core::script::{ScriptDef, ScriptId};
+use engine::core::units::Meters;
+use engine::systems::GameSettings;
+use engine::systems::area::scene::{SceneNode, scene_file};
+use engine::systems::area::thing::Thing;
+use engine::systems::area::{AreaDef, AreaId, AreaModule, AreaPlace};
+
+use super::{nodes, warps};
 use crate::app::Editor;
 use crate::landing::PagePlace;
 use crate::project::files::bundle_of;
@@ -83,13 +92,140 @@ pub fn all(editor: &Editor) -> Vec<Problem> {
         .collect()
 }
 
-/// The problems in `bundle`'s files.
-pub(crate) fn in_bundle(editor: &Editor, bundle: &str) -> Vec<Problem> {
-    all(editor)
-        .into_iter()
-        .filter(|problem| problem.bundle() == Some(bundle))
-        .collect()
+/// The rule the hints on the doors of an area go by: what `found` tells is the hint in words.
+pub(crate) const DOOR_HINT: &str = "door";
+
+/// What is worth a look about the doors of every area of `content` and stops nothing: a door
+/// players can't see, an arrival a door there sends straight on, an area nobody can reach, and
+/// one there is no way back from.
+pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
+    let settings = content.try_built::<GameSettings>();
+    let start = settings.map(|settings| settings.start.area);
+    let select = settings.and_then(|settings| settings.interface.character_select_area);
+    let leading_out: HashSet<ScriptId> = (content.table::<ScriptDef>().iter())
+        .filter(|(_, script)| warps::leads_out(script).is_some())
+        .map(|(id, _)| id)
+        .collect();
+    let mut doors: Vec<Door> = Vec::new();
+    let mut ways: HashSet<(AreaId, AreaId)> = HashSet::new();
+    let mut ways_out: HashSet<AreaId> = HashSet::new();
+    for (area, def) in content.table::<AreaDef>().iter() {
+        let mut marks: Vec<Pos<Meters>> = Vec::new();
+        let mut found: Vec<Door> = Vec::new();
+        nodes::walk(&def.scene, &mut |pointer, node| {
+            let SceneNode::Module(module) = node else {
+                return;
+            };
+            if let AreaModule::Thing(Thing {
+                prop: Some(_), at, ..
+            }) = module.as_ref()
+            {
+                marks.push(*at);
+            }
+            let scripts = module.scripts().map_or(&[][..], Vec::as_slice);
+            if scripts
+                .iter()
+                .any(|script| leading_out.contains(&script.script))
+            {
+                ways_out.insert(area);
+            }
+            let leads: Vec<(AreaId, Pos<Meters>)> = warps::warp_destinations(scripts, content)
+                .into_iter()
+                .filter_map(|(path, at)| Some((content.by_path::<AreaDef>(&path)?, at)))
+                .collect();
+            ways.extend(leads.iter().map(|(to, _)| (area, *to)));
+            if let (AreaModule::Place(place), false) = (module.as_ref(), leads.is_empty()) {
+                let group = nodes::place_of(pointer)
+                    .and_then(|(folder, _)| nodes::node(&def.scene, folder))
+                    .and_then(SceneNode::name);
+                found.push(Door {
+                    area,
+                    pointer: pointer.to_owned(),
+                    name: (group.map(str::to_owned))
+                        .or_else(|| place.name.clone())
+                        .unwrap_or_else(|| "the door".to_owned()),
+                    place,
+                    leads,
+                    marked: false,
+                });
+            }
+        });
+        for door in &mut found {
+            let reach = (door.place.outlines.iter().flatten())
+                .fold(None::<Rect<Meters>>, |held, corner| {
+                    let at = Rect::new(*corner, Size::zero());
+                    Some(held.map_or(at, |held| held.union(&at)))
+                })
+                .map(|bounds| bounds.inflate(BY_THE_DOOR, BY_THE_DOOR));
+            door.marked = reach.is_some_and(|reach| marks.iter().any(|at| reach.contains(*at)));
+        }
+        doors.append(&mut found);
+    }
+    let mut hints = Vec::new();
+    let mut hint = |area: AreaId, pointer: &str, said: String| {
+        let path = area.path(content);
+        hints.push(LoadError {
+            file: match pointer {
+                "" => fields_file(path),
+                _ => scene_file(path),
+            },
+            at: ErrorPlace::Json {
+                line: 0,
+                column: 0,
+                pointer: pointer.to_owned(),
+            },
+            problem: ContentProblem::new(DOOR_HINT, said, String::new()).flaw(),
+        });
+    };
+    for door in &doors {
+        if !door.marked {
+            hint(
+                door.area,
+                &door.pointer,
+                format!("players can't see {}", door.name),
+            );
+        }
+        for (to, at) in &door.leads {
+            let sent_on = doors.iter().find(|there| {
+                there.area == *to
+                    && (there.place.outlines.iter()).any(|outline| inside_outline(outline, *at))
+            });
+            if let Some(there) = sent_on {
+                let said = format!(
+                    "whoever arrives through {} is sent straight on by {}",
+                    door.name, there.name
+                );
+                hint(door.area, &door.pointer, said);
+            }
+        }
+    }
+    for (area, def) in content.table::<AreaDef>().iter() {
+        let way_in = ways.iter().any(|(from, to)| *to == area && *from != area);
+        let way_out =
+            ways_out.contains(&area) || ways.iter().any(|(from, to)| *from == area && *to != area);
+        if !way_in && Some(area) != start && Some(area) != select {
+            hint(area, "", format!("nobody can reach {}", def.name));
+        } else if way_in && !way_out {
+            hint(area, "", format!("no way back from {}", def.name));
+        }
+    }
+    hints
 }
+
+/// A place of an area that sends whoever enters it elsewhere.
+struct Door<'a> {
+    area: AreaId,
+    pointer: String,
+    name: String,
+    place: &'a AreaPlace,
+    /// Where it sends them: the area and the spot.
+    leads: Vec<(AreaId, Pos<Meters>)>,
+    /// Whether a thing players see stands by it.
+    marked: bool,
+}
+
+/// How far from a door's place its mark may stand, in metres.
+const BY_THE_DOOR: f64 = 1.0;
 
 /// Opens where the problem is: the bundle's view with its node selected, or the row's own tab.
 pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {

@@ -23,7 +23,6 @@ use engine::systems::skill::SKILL_RUNNER;
 use engine::systems::skill::SkillDef;
 use engine::systems::status::STATUS_EFFECT_RUNNER;
 use engine::systems::status::StatusEffectDef;
-use ui::controls;
 use ui::egui;
 use ui::egui::{Color32, FontId, Rect, Response, RichText, Sense, Ui, Vec2};
 use ui::glyph;
@@ -59,42 +58,12 @@ pub(crate) enum KindMark {
 }
 
 impl KindMark {
-    fn color(self) -> Color32 {
-        match self {
-            KindMark::Icon(icon) => icon.color(IconTone::Normal),
-            KindMark::Badge(badge) => badge.color,
-        }
-    }
-
     fn paint(self, painter: &egui::Painter, rect: Rect) {
         match self {
             KindMark::Icon(icon) => icon.paint(painter, rect, IconTone::Normal),
             KindMark::Badge(badge) => paint_badge(painter, rect, badge),
         }
     }
-}
-
-/// A checkbox reading `label` after a kind's mark, both in the kind's colour.
-pub(crate) fn kind_checkbox(ui: &mut Ui, mark: KindMark, label: &str, on: &mut bool) -> Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let mut response = controls::tick(ui, on);
-        let id = ui.id().with(("kind checkbox", label));
-        let text = egui::RichText::new(label).color(mark.color());
-        let laid = egui::Button::new((egui::Atom::custom(id, Vec2::splat(KIND_ICON)), text))
-            .frame(false)
-            .atom_ui(ui);
-        if let Some(rect) = laid.rect(id) {
-            mark.paint(ui.painter(), rect);
-        }
-        let named = laid.response;
-        if named.clicked() {
-            *on = !*on;
-            response.mark_changed();
-        }
-        response | named
-    })
-    .inner
 }
 
 const KIND_ICON: f32 = 14.0;

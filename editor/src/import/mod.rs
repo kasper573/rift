@@ -39,6 +39,8 @@ use crate::modal::ModalDialog;
 use crate::moves::file_name;
 use crate::project::{ContentEdit, FileBytes, ProjectFiles, clip_of, files};
 use crate::rows::name_from;
+use crate::tabs::{EditorPage, page_in_front};
+use crate::views::area::{self, kinds::Armed};
 use crate::views::prop;
 use crate::views::sound::put_clip;
 
@@ -251,9 +253,16 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
     Ok(made)
 }
 
-/// Opens the page of the prop at `prop`, just brought in, and offers to have its model alone.
+/// Shows the prop at `prop`, just brought in, and offers to have its model alone: on the stage
+/// of an area or a saved group its card is picked up, ready to lay; elsewhere its page opens.
 fn prop_came_in(editor: &mut Editor, prop: &str) {
-    editor.open_row(PropDef::TABLE, prop);
+    match page_in_front(editor) {
+        Some(EditorPage::Area { key } | EditorPage::Group { key }) => {
+            let view = editor.views.area.view_mut(&area::view_key(&key));
+            view.drawing.arm(Armed::File(prop.to_owned()));
+        }
+        _ => editor.open_row(PropDef::TABLE, prop),
+    }
     let Some(project) = &editor.project else {
         return;
     };

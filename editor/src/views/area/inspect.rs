@@ -1,76 +1,89 @@
 use std::collections::{BTreeMap, HashSet};
 
-use engine::core::content::{AssetKind, ContentFile, FolderReader, table_of};
+use engine::core::content::{AssetKind, ContentFile, FolderReader, SchemaMark, table_of};
 use engine::core::jobs::Handoff;
-use engine::core::math::Rng;
+use engine::core::math::{Rect, Rng, Size};
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::ScriptModule;
-use engine::core::units::Meters;
+use engine::core::units::{Degrees, Meters};
 use engine::core::work::Work;
 use engine::field;
 use engine::systems::area::automatic::AutomaticPiece;
-use engine::systems::area::group::GroupDef;
-use engine::systems::area::prop::PropDef;
+use engine::systems::area::character_select;
+use engine::systems::area::prop::{LetsThrough, PropDef, PropId};
 use engine::systems::area::scene::SceneNode;
+use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, LaidModule, Life,
-    OBJECT_RUNNER, Thing,
+    Area, AreaDef, AreaModule, AreaModuleKind, AreaPlace, Flattened, LaidModule, OBJECT_RUNNER,
+    Thing,
 };
-use engine::systems::build::{Building, BuildingDef, FloorDef, FloorId, WallDef};
+use engine::systems::build::{
+    Building, BuildingDef, BuildingPartition, BuildingStairs, FloorDef, FloorId, WallDef,
+};
 use engine::systems::way::{Way, WayDef};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use strum::VariantArray;
-use ui::egui::Ui;
+use ui::egui::{self, Ui};
 use ui::glyph::Mark;
-use ui::{chip, controls, face, form, menu, panel, sheet, theme};
+use ui::input::{InputField, NumberField};
+use ui::{chip, controls, form, menu, panel, sheet, theme};
 
-use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS};
-use super::clipboard::clipboard_panel;
-use super::draw::Drawn;
-use super::kinds::{Armed, Kind};
-use super::life::from_npc;
+use super::area_places::Heading;
+use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
+use super::handles::Fitting;
+use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
+use super::lay::RIVER_WIDTH;
+use super::life::{from_npc, woken_by};
 use super::nodes::SceneBundle;
-use super::over::typed_over;
-use super::pins::place_pick_panel;
-use super::{AreaViewState, copy_card, nodes, scene_tree};
+use super::over::{fields_over, typed_over};
+use super::warps::LeadsTo;
+use super::{AreaViewState, copy_card, nodes, placement, scene_tree, shapes};
 use crate::app::Editor;
-use crate::forms::{self, Beneath, FormAction, FormChange, FormCx};
+use crate::forms::{self, Beneath, FormAction, FormCx};
 use crate::keymap::EditorKey;
-use crate::project::{ContentEdit, IdPaths, RowSelection, file_pointer, scene_file};
+use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
 use crate::tabs::file_title;
 use crate::widgets::{self, Badge};
 use crate::{rows, schema};
 
-/// The view's inspector: a paste or a pick under way, the selected nodes, the parts of a saved group
-/// edited in place, or else the card of the tool in hand.
+/// The page's panel: the piece worked out that is selected, what is selected, the card in hand,
+/// or else the area's own.
 pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if !editor.views.area.views.contains(view_key) {
-        return;
-    }
-    if editor.views.area.view(view_key).paste.is_some() {
-        clipboard_panel(editor, ui);
-        return;
-    }
-    if editor.pick.is_some() {
-        place_pick_panel(editor, ui);
         return;
     }
     let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key) else {
         return;
     };
-    let selection = editor.selection.clone();
-    let in_place = snapshot.in_place.last().map(|place| place.group.clone());
-    if in_place.is_some()
-        && selection.keys.first() == in_place.as_ref()
-        && !selection.parts.is_empty()
-    {
-        show_parts(editor, ui, view_key, &selection);
+    if let Some(pick) = &editor.pick {
+        controls::notice(
+            ui,
+            &format!(
+                "Click the ground to set the place for {}. {} keeps the old one.",
+                file_title(&pick.file),
+                EditorKey::Cancel.name()
+            ),
+        );
+        ui.add_space(6.0);
+    }
+    if let Some(armed) = editor.views.area.view(view_key).drawing.armed().cloned() {
+        armed_card(editor, ui, view_key, &snapshot, &armed);
         return;
     }
+    if editor.views.area.view(view_key).worked.is_some() {
+        super::automatic::panel(editor, ui, view_key, &snapshot);
+        return;
+    }
+    let pin = editor.views.area.view(view_key).pin.as_ref();
+    if pin.is_some_and(|pin| !matches!(pin, super::pins::PinHit::Slot(_))) {
+        super::pins::panel(editor, ui, view_key);
+        return;
+    }
+    let selection = editor.selection.clone();
     let parts: Vec<String> = super::selected_parts_of(editor, &snapshot.bundle)
         .into_iter()
         .cloned()
@@ -78,23 +91,15 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let node = |part: &String| nodes::node(snapshot.nodes(), part);
     match parts.as_slice() {
         [folder] if node(folder).is_some_and(nodes::is_group) => {
-            group_card(editor, ui, &snapshot, folder);
+            group_card(editor, ui, view_key, &snapshot, folder);
         }
-        [] => tool(editor, ui, view_key, &snapshot),
+        [] => super::area_fields::show(editor, ui, view_key),
         _ => show_parts(editor, ui, view_key, &selection),
     }
 }
 
-/// With nothing selected: the card of the kind armed, else the area's own fields.
-fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    match editor.views.area.view(view_key).drawing.armed().cloned() {
-        Some(armed) => armed_card(editor, ui, view_key, snapshot, &armed),
-        None => super::area_fields::show(editor, ui, view_key),
-    }
-}
-
-/// The armed kind: the few things to change for the next gesture, what comes with the kind
-/// without asking, and its file a click away.
+/// The card in hand: its picture and name, then what is set on it before it is laid, and the
+/// fields the next one laid from it has.
 fn armed_card(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -102,198 +107,580 @@ fn armed_card(
     snapshot: &super::AreaSnapshot,
     armed: &Armed,
 ) {
-    let kind = Kind::of(armed, &snapshot.reader);
-    let mut open = None;
-    let view = editor.views.area.view_mut(view_key);
-    tool_card(ui, &armed.name(), |ui| {
-        let Some(kind) = kind else {
-            form::hint(ui, "This kind no longer loads; Problems says why.");
-            return;
-        };
-        if let Some(amount) = kind.amount() {
-            form::kv(ui, amount.word, |ui| {
-                let mut value = amount.at(view.drawing.notches) as f32;
-                if controls::slider(ui, &mut value, amount.least as f32..=amount.most as f32)
-                    .changed()
-                {
-                    view.drawing.notches =
-                        ((f64::from(value) - amount.from) / amount.step).round() as i32;
-                }
-                ui.label(theme::muted("the wheel").size(12.5));
-            });
-        }
-        if kind.turns() {
-            form::kv(ui, "turned", |ui| {
-                ui.label(face::mono(format!("{}°", view.drawing.turn.0.round())));
-                controls::key_hint_text(ui, &EditorKey::TurnClockwise.cap(), "turns");
-            });
-        }
-        if kind.strokes() {
-            brush_fields(ui, &mut view.brush);
-        }
-        if matches!(kind, Kind::Terrain(_)) {
-            form::kv(ui, "lay it on", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for mask in PaintMask::VARIANTS {
-                        if chip::mode(ui, mask.as_ref(), view.paint_mask == *mask).clicked() {
-                            view.paint_mask = *mask;
-                        }
-                    }
-                });
-            });
-        }
-        if matches!(kind, Kind::Terrain(_) | Kind::Liquid(_) | Kind::Brush(_)) {
-            form::kv(ui, "liquid", |ui| {
-                let mut shown = !view.bare_bed;
-                if controls::tick(ui, &mut shown)
-                    .on_hover_text("off, the picture leaves the liquid out and shows the bare bed")
-                    .changed()
-                {
-                    view.bare_bed = !shown;
-                }
-            });
-        }
-        if !kind.strokes() {
-            form::kv(ui, "snap", |ui| {
-                ui.label(theme::muted("half metres").size(12.5));
-                controls::key_hint_text(ui, &EditorKey::Unsnapped.cap(), "off the snap");
-            });
-        }
-        let brings = kind.brings(&snapshot.content, &snapshot.reader);
-        if !brings.is_empty() {
-            ui.add_space(4.0);
-            ui.label(form::section_heading("Comes with it"));
-            for line in brings {
-                form::hint(ui, &line);
-            }
-        }
-        if let Armed::File(path) = armed {
-            ui.add_space(6.0);
-            if controls::button(ui, "Open the kind").clicked() {
-                open = Some(path.clone());
-            }
-        }
+    ui.horizontal(|ui| {
+        let (art, _) =
+            ui.allocate_exact_size(ui::egui::Vec2::splat(40.0), ui::egui::Sense::hover());
+        let mut decodes = 1;
+        super::catalogue::art_of(editor, ui, snapshot, armed, art, &mut decodes);
+        ui.label(theme::strong(format!(
+            "Drawing: {}",
+            armed.name(&snapshot.names)
+        )));
     });
-    if let Some(path) = open {
-        editor.open_path(&path);
+    ui.add_space(6.0);
+    let Some(kind) = Kind::of(armed, &snapshot.reader) else {
+        form::hint(ui, "This card's file no longer loads. Problems says why.");
+        return;
+    };
+    amount_row(editor, ui, view_key, snapshot, &kind);
+    click_lays_row(editor, ui, view_key, snapshot, &kind);
+    if kind.turns() {
+        let view = editor.views.area.view_mut(view_key);
+        form::kv(ui, "Facing", |ui| {
+            let mut turn = view.drawing.set.turn.0;
+            if NumberField::new(&mut turn)
+                .range(-360.0..=360.0)
+                .unit("°")
+                .width(64.0)
+                .show(ui)
+            {
+                view.drawing.set.turn = Degrees(turn.rem_euclid(360.0));
+            }
+            controls::key_hint_text(ui, &EditorKey::TurnClockwise.cap(), "turns by 15°");
+        });
+    }
+    brush_rows(editor, ui, view_key, &kind);
+    if matches!(kind, Kind::Place(_) | Kind::Scatter) {
+        adds_to_row(editor, ui, view_key, snapshot);
+    }
+    if kind.makes_node() {
+        goes_into_row(editor, ui, view_key, snapshot);
+    }
+    if kind == Kind::Group(GroupCard::Door) {
+        door_rows(editor, ui, view_key, snapshot);
+    }
+    next_fields(editor, ui, view_key, snapshot, &kind);
+    let brings = kind.brings(&snapshot.content, &snapshot.reader);
+    if !brings.is_empty() {
+        ui.add_space(6.0);
+        sheet::section(ui, "Comes with it");
+        for line in brings {
+            form::hint(ui, &line);
+        }
+    }
+    if let Armed::File(path) | Armed::Harvest(path) = armed {
+        ui.add_space(8.0);
+        if controls::button(ui, "Open its page").clicked() {
+            editor.open_path(path);
+        }
     }
 }
 
-fn brush_fields(ui: &mut Ui, brush: &mut Brush) {
-    form::kv(ui, "radius", |ui| {
-        let mut radius = brush.radius.0 as f32;
-        if controls::doubling_slider(
-            ui,
-            &mut radius,
-            SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
-        )
-        .changed()
-        {
-            brush.radius = Meters(f64::from(radius));
+/// The card's amount, with the keys that step it.
+fn amount_row(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &super::AreaSnapshot,
+    kind: &Kind,
+) {
+    let Some(amount) = kind.amount(&snapshot.content, &snapshot.reader) else {
+        return;
+    };
+    let view = editor.views.area.view_mut(view_key);
+    form::kv(ui, amount.word, |ui| {
+        if kind.strokes() {
+            let mut across = (view.brush.radius.0 * 2.0) as f32;
+            let widest = (LARGEST_RADIUS.0 * 2.0) as f32;
+            let narrowest = (SMALLEST_RADIUS.0 * 2.0) as f32;
+            if controls::doubling_slider(ui, &mut across, narrowest..=widest).changed() {
+                view.brush.radius = Meters(f64::from(across) / 2.0);
+            }
+            ui.label(format!("{} m across", forms::metres(f64::from(across))));
+        } else {
+            let mut value = amount.at(view.drawing.set.notches);
+            let before = value;
+            let range = amount.least..=amount.most;
+            if NumberField::new(&mut value)
+                .range(range)
+                .width(72.0)
+                .show(ui)
+                && value != before
+            {
+                view.drawing.set.notches = amount.kept(amount.notches_for(value));
+            }
         }
-        controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
-    });
-    form::kv(ui, "falloff", |ui| {
-        controls::slider(ui, &mut brush.falloff, 0.0..=1.0)
-            .on_hover_text("how far in from the rim the brush fades, or a terrain's edge frays");
+        controls::key_hint_text(ui, &EditorKey::Less.cap(), "less");
+        controls::key_hint_text(ui, &EditorKey::More.cap(), "more");
     });
 }
 
-fn group_card(editor: &mut Editor, ui: &mut Ui, snapshot: &super::AreaSnapshot, pointer: &str) {
+/// *A click lays*: the size a click of the card gives what has an extent.
+fn click_lays_row(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &super::AreaSnapshot,
+    kind: &Kind,
+) {
+    let Some(size) = super::draw::click_lays(editor, view_key, snapshot, kind) else {
+        return;
+    };
+    let view = editor.views.area.view_mut(view_key);
+    form::kv(ui, "A click lays", |ui| {
+        let (mut wide, mut deep) = (size.width, size.height);
+        let reach = 0.5..=4096.0;
+        let set = if deep > 0.0 {
+            NumberField::of([&mut wide, &mut deep])
+                .range(reach)
+                .unit("m")
+                .width(96.0)
+                .show(ui)
+        } else {
+            NumberField::new(&mut wide)
+                .range(reach)
+                .unit("m")
+                .width(72.0)
+                .show(ui)
+        };
+        if set {
+            view.drawing.set.click_lays = Some(Size::new(wide, deep));
+        }
+        if matches!(kind, Kind::Floor(_) | Kind::Place(_) | Kind::Scatter) {
+            ui.label(theme::muted("or the room it is in").size(12.5));
+        }
+    });
+}
+
+/// What a brush keeps from card to card: which way it shapes, how hard, how soft its edge, and
+/// what it stops at or paints over.
+fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
+    let view = editor.views.area.view_mut(view_key);
+    match kind {
+        Kind::Shape => {
+            ui.horizontal(|ui| {
+                for (mode, says) in [
+                    (SculptMode::Raise, "Raise"),
+                    (SculptMode::Level, "Level"),
+                    (SculptMode::Smooth, "Smooth"),
+                ] {
+                    if chip::mode(ui, says, view.shape == mode).clicked() {
+                        view.shape = mode;
+                    }
+                }
+            });
+            form::hint(
+                ui,
+                &format!("With {} all three lower", EditorKey::ToggleSelection.name()),
+            );
+            if view.shape == SculptMode::Raise {
+                form::kv(ui, "Stops at", |ui| {
+                    stop_field(ui, &mut view.brush.stops_at);
+                });
+            }
+        }
+        Kind::Terrain(_) => {
+            form::kv(ui, "Paint over", |ui| {
+                controls::combo("paint-over")
+                    .selected_text(view.paint_mask.says())
+                    .show_ui(ui, |ui| {
+                        for mask in PaintMask::VARIANTS {
+                            ui.selectable_value(&mut view.paint_mask, *mask, mask.says());
+                        }
+                    });
+            });
+            form::kv(ui, "Only steeper than", |ui| {
+                steepness_field(ui, &mut view.brush.steeper_than);
+            });
+        }
+        Kind::Liquid(_) => {
+            form::kv(ui, "A river's width", |ui| {
+                let mut width = view
+                    .drawing
+                    .set
+                    .click_lays
+                    .map_or(RIVER_WIDTH.0, |size| size.width);
+                if NumberField::new(&mut width)
+                    .range(0.5..=256.0)
+                    .unit("m")
+                    .width(72.0)
+                    .show(ui)
+                {
+                    view.drawing.set.click_lays = Some(Size::new(width, 0.0));
+                }
+            });
+            return;
+        }
+        _ => return,
+    }
+    form::kv(ui, "Strength", |ui| {
+        controls::slider(ui, &mut view.brush.strength, 0.0..=1.0).on_hover_text(
+            "How fast the ground moves, or how thick the paint lies, while the button is held",
+        );
+    });
+    form::kv(ui, "Soft edge", |ui| {
+        controls::tick(ui, &mut view.brush.soft_edge).on_hover_text("Off gives a sheer side");
+    });
+}
+
+/// A height a brush stops at: empty for none.
+fn stop_field(ui: &mut Ui, stop: &mut Option<Meters>) {
+    let mut typed = stop.map_or_else(String::new, |stop| forms::metres(stop.0));
+    let response = InputField::new(&mut typed).unit("m").width(72.0).show(ui);
+    if response.changed() {
+        *stop = typed.trim().parse::<f64>().ok().map(Meters);
+    }
+    if stop.is_none() {
+        ui.label(theme::muted("no stop").size(12.5));
+    }
+}
+
+/// A slope a brush paints only above: empty for any.
+fn steepness_field(ui: &mut Ui, steeper: &mut Option<Degrees>) {
+    let mut typed = steeper.map_or_else(String::new, |slope| format!("{}", slope.0.round()));
+    let response = InputField::new(&mut typed).unit("°").width(72.0).show(ui);
+    if response.changed() {
+        *steeper = (typed.trim().parse::<f32>().ok())
+            .filter(|slope| (0.0..90.0).contains(slope))
+            .map(Degrees);
+    }
+    if steeper.is_none() {
+        ui.label(theme::muted("any slope").size(12.5));
+    }
+}
+
+/// *Shift adds to*: the place a piece drawn apart from every other joins.
+fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
+    let places: Vec<(String, String)> = (snapshot.doc.modules())
+        .filter_map(|module| match module.module {
+            AreaModule::Place(place) => {
+                let name = shapes::label(module.module, snapshot.reader.as_ref());
+                let pieces = place.outlines.len();
+                let said = format!("{name} ({pieces} piece{})", ui::words::plural(pieces));
+                Some((module.pointer.to_owned(), said))
+            }
+            _ => None,
+        })
+        .collect();
+    let view = editor.views.area.view_mut(view_key);
+    let chosen = (view.drawing.set.adds_to.as_ref())
+        .and_then(|chosen| places.iter().find(|(pointer, _)| pointer == chosen));
+    form::kv(ui, "Shift adds to", |ui| {
+        controls::combo("adds-to")
+            .selected_text(chosen.map_or("the one the drag touches", |(_, said)| said.as_str()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut view.drawing.set.adds_to,
+                    None,
+                    "the one the drag touches",
+                );
+                for (pointer, said) in &places {
+                    ui.selectable_value(&mut view.drawing.set.adds_to, Some(pointer.clone()), said);
+                }
+            });
+    });
+}
+
+/// *Goes into*: the group what is laid joins, the area itself with none.
+fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
+    let mut groups: Vec<(String, String)> = Vec::new();
+    nodes::walk(snapshot.nodes(), &mut |pointer, node| {
+        if nodes::is_group(node) {
+            let depth = pointer.matches("/children").count();
+            let name = shapes::node_label(node, snapshot.reader.as_ref());
+            groups.push((pointer.to_owned(), format!("{}{name}", "  ".repeat(depth))));
+        }
+    });
+    let area = file_title(&snapshot.bundle).to_owned();
+    let view = editor.views.area.view_mut(view_key);
+    let inside = view.inside.as_ref().map(|inside| inside.building.clone());
+    let into = super::draw::goes_into(snapshot, &view.drawing.set, inside.as_deref());
+    let said = (groups.iter().find(|(pointer, _)| *pointer == into))
+        .map_or(area.as_str(), |(_, name)| name.trim_start());
+    form::kv(ui, "Goes into", |ui| {
+        controls::combo("goes-into")
+            .selected_text(said)
+            .show_ui(ui, |ui| {
+                let mut chosen = into.clone();
+                ui.selectable_value(&mut chosen, String::new(), &area);
+                for (pointer, name) in &groups {
+                    ui.selectable_value(&mut chosen, pointer.clone(), name);
+                }
+                if chosen != into {
+                    view.drawing.set.goes_into = Some(chosen);
+                }
+            });
+    });
+}
+
+/// The fields of a door's card: where it leads, what marks it, and where leaving a private
+/// copy comes back to.
+fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
+    let content = &snapshot.content;
+    let here = snapshot.bundle.clone();
+    let mut areas: Vec<(String, String)> = (content.ids::<AreaDef>())
+        .filter(|id| !character_select::is_select(content, *id))
+        .map(|id| id.path(content).to_owned())
+        .filter(|path| *path != here)
+        .map(|path| {
+            let name = (snapshot.names.get(&path).cloned())
+                .unwrap_or_else(|| file_title(&path).to_owned());
+            (path, name)
+        })
+        .collect();
+    areas.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut props: Vec<(String, String)> = (snapshot.reader.paths_of::<PropDef>().iter())
+        .map(|path| {
+            let name =
+                (snapshot.names.get(path).cloned()).unwrap_or_else(|| file_title(path).to_owned());
+            (path.to_owned(), name)
+        })
+        .collect();
+    props.sort_by(|a, b| a.1.cmp(&b.1));
+    let usual = super::warps::usual_mark(content);
+    let view = editor.views.area.view_mut(view_key);
+    let door = &mut view.drawing.set.door;
+    let private = match &door.leads_to {
+        Some(LeadsTo::Area(path)) => content
+            .by_path::<AreaDef>(path)
+            .is_some_and(|area| area.get(content).private.is_some()),
+        _ => false,
+    };
+    form::kv(ui, "Leads to", |ui| {
+        let id = ui.id().with("leads to");
+        let mut typed = ui::draft::draft_of(ui, id).unwrap_or_else(|| match &door.leads_to {
+            Some(LeadsTo::Area(path)) => (areas.iter().find(|(at, _)| at == path))
+                .map_or_else(String::new, |(_, name)| name.clone()),
+            Some(LeadsTo::NewArea(name)) => name.clone(),
+            None => String::new(),
+        });
+        let field = InputField::new(&mut typed)
+            .hint("an area")
+            .width(180.0)
+            .show(ui);
+        if door.leads_to.is_none()
+            && !field.has_focus()
+            && ui.memory(|memory| memory.focused().is_none())
+        {
+            field.request_focus();
+        }
+        if field.changed() {
+            ui::draft::set_draft(ui, id, &typed);
+            door.leads_to = None;
+        }
+        let needle = typed.trim().to_lowercase();
+        let popup = egui::Popup::from_response(&field)
+            .id(id.with("choices"))
+            .open(field.has_focus() && door.leads_to.is_none())
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
+        popup.show(|ui| {
+            ui.set_min_width(220.0);
+            let found = areas
+                .iter()
+                .filter(|(_, name)| name.to_lowercase().contains(&needle));
+            for (path, name) in found.take(12) {
+                if menu::entry(ui, name).clicked() {
+                    door.leads_to = Some(LeadsTo::Area(path.clone()));
+                    ui::draft::clear_draft(ui, id);
+                }
+            }
+            let new = typed.trim();
+            if !new.is_empty() && menu::entry(ui, format!("New area \"{new}\"")).clicked() {
+                door.leads_to = Some(LeadsTo::NewArea(new.to_owned()));
+                ui::draft::clear_draft(ui, id);
+            }
+        });
+    });
+    form::kv(ui, "Marked by", |ui| {
+        let named = |path: &str| {
+            (props.iter().find(|(at, _)| at == path))
+                .map_or_else(|| file_title(path).to_owned(), |(_, name)| name.clone())
+        };
+        let shown = match (door.unmarked, &door.marked_by, &usual) {
+            (true, _, _) | (false, None, None) => "none".to_owned(),
+            (false, Some(path), _) | (false, None, Some(path)) => named(path),
+        };
+        controls::combo("marked-by")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(door.unmarked, "none").clicked() {
+                    door.unmarked = true;
+                    door.marked_by = None;
+                }
+                for (path, name) in &props {
+                    let chosen = !door.unmarked && door.marked_by.as_deref() == Some(path.as_str());
+                    if ui.selectable_label(chosen, name).clicked() {
+                        door.unmarked = false;
+                        door.marked_by = Some(path.clone());
+                    }
+                }
+            });
+    });
+    if private {
+        form::kv(ui, "Back to", |ui| {
+            match door.back_to {
+                Some(at) => {
+                    ui.label(format!("{}, {}", forms::metres(at.x), forms::metres(at.y)));
+                    if controls::button(ui, "Just outside this door").clicked() {
+                        door.back_to = None;
+                    }
+                }
+                None => {
+                    ui.label("just outside this door");
+                }
+            }
+            let picking = view.picks_back_to;
+            if chip::mode(ui, "Pick on the stage", picking).clicked() {
+                view.picks_back_to = !picking;
+            }
+        });
+    }
+}
+
+/// The fields the next one laid from the card has, set here before it is laid, with what it
+/// could have besides and what it does.
+fn next_fields(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &super::AreaSnapshot,
+    kind: &Kind,
+) {
+    let set = editor.views.area.view(view_key).drawing.set.next.clone();
+    let Some(mut next) = set.or_else(|| super::lay::plain(kind, &snapshot.content)) else {
+        return;
+    };
+    let bundle = snapshot.bundle.clone();
+    let table = table_of(&bundle).unwrap_or(AreaDef::TABLE).to_owned();
+    let path = file_pointer(&bundle, "/next");
+    let shapes = editor.shapes;
+    let mut actions = Vec::new();
+    let mut changed = false;
+    ui.add_space(6.0);
+    sheet::section(ui, "The next one");
+    {
+        let Editor {
+            project,
+            form,
+            shapes: editor_shapes,
+            ..
+        } = editor;
+        let Some(project) = project.as_ref() else {
+            return;
+        };
+        let mut cx = FormCx::new(
+            project,
+            &shapes.scene_module,
+            editor_shapes,
+            form,
+            &mut actions,
+        )
+        .editing(&table, Some(&bundle));
+        let drawn = Drawn::Next {
+            turns: kind.turns(),
+            sized: kind.amount(&snapshot.content, &snapshot.reader).is_some(),
+        };
+        if let (Kind::Place(PlaceCard::Sound), AreaModule::Place(place)) = (kind, &mut next)
+            && place.sounds.is_empty()
+        {
+            let sounds = format!("{path}{}", field!(AreaPlace, sounds));
+            changed |= forms::of_type(ui, &mut cx, &mut place.sounds, &sounds).is_some();
+        }
+        changed |= module_fields(ui, &mut cx, &mut next, &path, drawn);
+        if let Some(scripts) = next.scripts_mut() {
+            changed |= what_it_does(ui, &mut cx, scripts, "/next", &path);
+        }
+        if *kind == Kind::Place(PlaceCard::Trigger) {
+            form::hint(
+                ui,
+                &format!(
+                    "{}: a script of its own is made with it, for what happens then.",
+                    Heading::Enters.words()
+                ),
+            );
+        }
+    }
+    if changed {
+        editor.views.area.view_mut(view_key).drawing.set.next = Some(next);
+    }
+    for action in actions {
+        row_form::act(editor, action, &table, &bundle);
+    }
+}
+
+/// A group that is selected: its name, what is in it by kind, and what is done with it whole.
+fn group_card(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &super::AreaSnapshot,
+    pointer: &str,
+) {
     let Some(node) = nodes::node(snapshot.nodes(), pointer).cloned() else {
         return;
     };
-    let label = node.name().unwrap_or("group").to_owned();
+    let label = node.name().unwrap_or("Group").to_owned();
     let mut counts: BTreeMap<AreaModuleKind, usize> = BTreeMap::new();
     nodes::walk(node.children(), &mut |_, child| {
         if let SceneNode::Module(module) = child {
             *counts.entry(module.kind()).or_default() += 1;
         }
     });
-    let flags = snapshot.flags.row(pointer);
     let mut action = None;
-    ui.label(
-        theme::muted(format!("{} › {label}", file_title(&snapshot.bundle)))
-            .monospace()
-            .size(13.0),
-    );
+    ui.label(theme::strong(&label));
     ui.add_space(4.0);
-    panel::tile_across(ui, true, |ui| {
-        let state = if flags.hidden.on() { "hidden" } else { "" };
-        panel::subtitled(ui, &label, state);
-        ui.add_space(4.0);
-        if counts.is_empty() {
-            ui.label(theme::muted("Empty").size(12.5));
-        }
-        for (kind, count) in &counts {
-            ui.horizontal(|ui| {
-                widgets::badge(ui, Badge::of_module(*kind));
-                ui.label(face::mono(format!("{count} × {}", schema::title(kind.tag()))).size(13.0));
-            });
-        }
-        ui.add_space(4.0);
-        form::kv(ui, "shown", |ui| {
-            if controls::tick(ui, &mut !flags.hidden.on()).clicked() {
-                action = Some(GroupAction::Toggle(scene_tree::RowToggle::Hide));
-            }
+    if counts.is_empty() {
+        form::hint(
+            ui,
+            "Nothing in it yet. Things laid with it chosen under Goes into join it.",
+        );
+    }
+    for (kind, count) in &counts {
+        ui.horizontal(|ui| {
+            widgets::badge(ui, Badge::of_module(*kind));
+            ui.label(format!("{count} × {}", schema::title(kind.tag())));
         });
-        form::kv(ui, "locked", |ui| {
-            if controls::tick(ui, &mut flags.locked.on()).clicked() {
-                action = Some(GroupAction::Toggle(scene_tree::RowToggle::Lock));
-            }
-        });
-    });
+    }
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
+        if node.name().is_some() && controls::button(ui, "Lay a copy").clicked() {
+            action = Some(GroupAction::LayACopy);
+        }
         if controls::marked(ui, Mark::Copy, "Save for reuse…").clicked() {
             action = Some(GroupAction::SaveForReuse);
         }
         if controls::button(ui, "Ungroup").clicked() {
             action = Some(GroupAction::Ungroup);
         }
-        if controls::button(ui, "Select what's inside").clicked() {
-            action = Some(GroupAction::SelectInside);
-        }
     });
+    let mut through = Followups::default();
+    if let Some((door, _)) = super::menu::door_of(snapshot, pointer)
+        && let Some(scripts) = snapshot.module(&door).and_then(AreaModule::scripts)
+        && let Some(project) = editor.project.as_ref()
+    {
+        door_extras(
+            ui,
+            project,
+            &snapshot.bundle,
+            scripts,
+            &mut through,
+            pointer,
+        );
+    }
+    for action in through.actions {
+        super::run_action(editor, snapshot, action);
+    }
     let bundle = snapshot.bundle.clone();
     match action {
-        Some(GroupAction::Toggle(toggle)) => {
-            scene_tree::toggle(editor, &bundle, &[pointer.to_owned()], toggle);
+        Some(GroupAction::LayACopy) => {
+            let card = Armed::AreaGroup {
+                area: bundle,
+                name: label,
+            };
+            super::catalogue::arm(editor, view_key, card);
         }
         Some(GroupAction::SaveForReuse) => {
-            if let Some(snapshot) = super::AreaSnapshot::for_bundle(editor, &bundle) {
-                super::run_action(editor, &snapshot, super::AreaAction::SaveForReuse);
-            }
+            super::run_action(editor, snapshot, super::AreaAction::SaveForReuse);
         }
         Some(GroupAction::Ungroup) => scene_tree::ungroup(editor, &bundle, &[pointer.to_owned()]),
-        Some(GroupAction::SelectInside) => {
-            let mut inside = Vec::new();
-            nodes::walk(node.children(), &mut |at, child| {
-                if matches!(child, SceneNode::Module(_)) {
-                    inside.push(format!("{pointer}/children{at}"));
-                }
-            });
-            nodes::select(editor, &bundle, inside);
-        }
         None => {}
     }
 }
 
 enum GroupAction {
-    Toggle(scene_tree::RowToggle),
+    LayACopy,
     SaveForReuse,
     Ungroup,
-    SelectInside,
-}
-
-fn tool_card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    panel::tile_across(ui, true, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(theme::strong(title).monospace());
-        });
-        ui.add_space(4.0);
-        body(ui);
-    });
 }
 
 fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowSelection) {
@@ -315,7 +702,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
     let mut inspected = Inspected::of(&read, &selected);
     let shapes = editor.shapes;
     let table = table_of(&bundle).unwrap_or(AreaDef::TABLE).to_owned();
-    let mut changed = false;
+    let changed;
     let mut actions = Vec::new();
     let mut out = Followups::default();
     let mut group = false;
@@ -357,39 +744,22 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                 &mut out,
             );
         } else {
-            label = format!("{} modules", selected.len());
-            ui.label(
-                theme::muted(format!(
-                    "{} › {} modules",
-                    file_title(&bundle),
-                    selected.len()
-                ))
-                .monospace()
-                .size(13.0),
+            let kinds: HashSet<String> = (selected.iter())
+                .filter_map(|node| inspected.module(node))
+                .map(|module| super::shapes::kind_label(module, reader.as_ref()))
+                .collect();
+            label = format!(
+                "{} things, {} kind{}",
+                selected.len(),
+                kinds.len(),
+                ui::words::plural(kinds.len())
             );
+            ui.label(theme::strong(&label));
             ui.label(theme::muted(spans(read.nodes(), &selected, reader.as_ref())).size(12.5));
-            ui.add_space(4.0);
-            panel::tile_across(ui, true, |ui| {
-                panel::header(ui, &format!("{} modules", selected.len()), "", |ui| {
-                    if menu::entry(ui, "Copy").clicked() {
-                        out.actions.push(super::AreaAction::Copy);
-                        ui.close();
-                    }
-                    if menu::entry(ui, "Duplicate").clicked() {
-                        out.actions.push(super::AreaAction::Duplicate);
-                        ui.close();
-                    }
-                    if ui
-                        .add(widgets::shortcut_button("Remove all", EditorKey::Delete))
-                        .clicked()
-                    {
-                        out.actions.push(super::AreaAction::Delete);
-                        ui.close();
-                    }
-                });
-            });
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            changed = shared_fields(ui, &mut cx, &mut inspected, &file_pointer(&bundle, ""));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add(widgets::shortcut_button("Group", EditorKey::Group))
                     .clicked()
@@ -400,11 +770,6 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                     out.actions.push(super::AreaAction::SaveForReuse);
                 }
             });
-            controls::key_hint_text(
-                ui,
-                &EditorKey::SaveForReuse.cap(),
-                "saves the selection for reuse",
-            );
         }
     }
     if changed && let Some(project) = editor.project.as_ref() {
@@ -421,38 +786,9 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
         }
     }
     for action in actions {
-        let named = match (selected.as_slice(), action) {
-            ([node], FormAction::NewRow { table, path, name }) => {
-                let made = Made::Thing {
-                    table: &table,
-                    name: &name,
-                };
-                name_new(
-                    editor,
-                    ModuleSpot {
-                        bundle: &bundle,
-                        node,
-                    },
-                    &path,
-                    made,
-                )
-            }
-            ([node], FormAction::TakeFile { kind, path }) => {
-                let Some(source) = row_form::file_from_outside(kind) else {
-                    continue;
-                };
-                let made = Made::File { kind, source };
-                name_new(
-                    editor,
-                    ModuleSpot {
-                        bundle: &bundle,
-                        node,
-                    },
-                    &path,
-                    made,
-                )
-            }
-            (_, action) => {
+        let named = match selected.as_slice() {
+            [node] => act_on_module(editor, &bundle, node, action),
+            _ => {
                 row_form::act(editor, action, &table, &bundle);
                 Ok(())
             }
@@ -473,9 +809,43 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             super::run_action(editor, &snapshot, action);
         }
     }
-    if editor.pick.is_some() {
-        ui.add_space(6.0);
-        place_pick_panel(editor, ui);
+    if out.go_inside
+        && let [node] = selected.as_slice()
+        && let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key)
+    {
+        super::select::go_inside(editor, view_key, &snapshot, node, None);
+    }
+    if let Some(page) = out.open {
+        editor.open_path(&page);
+    }
+}
+
+/// Carries out what a form of the module at `node` of `bundle` asked for: what it makes or
+/// brings in is named by the module, in the scene.
+pub(super) fn act_on_module(
+    editor: &mut Editor,
+    bundle: &str,
+    node: &str,
+    action: FormAction,
+) -> Result<(), String> {
+    let spot = ModuleSpot { bundle, node };
+    match action {
+        FormAction::NewRow { table, path, name } => {
+            let made = Made::Thing {
+                table: &table,
+                name: &name,
+            };
+            name_new(editor, spot, &path, made)
+        }
+        FormAction::TakeFile { kind, path } => match row_form::file_from_outside(kind) {
+            Some(source) => name_new(editor, spot, &path, Made::File { kind, source }),
+            None => Ok(()),
+        },
+        action => {
+            let table = table_of(bundle).unwrap_or(AreaDef::TABLE);
+            row_form::act(editor, action, table, bundle);
+            Ok(())
+        }
     }
 }
 
@@ -559,45 +929,80 @@ fn module_inspector(
     };
     cx.placed = (reader.to_json(module).ok()).map(|fields| (path.clone(), fields));
     let kind = module.kind();
-    let shown_kind = kind.tag().replace('_', " ");
-    let crumbs: Vec<String> = std::iter::once(file_title(bundle).to_owned())
-        .chain(folders_above(inspected.scene, node, reader.as_ref()))
-        .chain(std::iter::once(shown_kind.clone()))
-        .collect();
-    ui.label(theme::muted(crumbs.join(" › ")).monospace().size(13.0));
-    ui.add_space(4.0);
-    let in_a_group = table_of(bundle) == Some(GroupDef::TABLE);
+    let shown_kind = schema::title(kind.tag());
+    let name = super::shapes::label(module, reader.as_ref());
     let room = view.as_deref().and_then(|view| {
         let (storey, room) = view.room?;
-        (view.inside.as_deref() == Some(node) && storey == view.storey)
-            .then_some((storey.index(), room))
+        let inside = view.inside.as_ref()?;
+        (inside.building == node && storey == inside.storey).then_some((storey.index(), room))
+    });
+    let fitting = view.as_deref().and_then(|view| {
+        let (storey, fitting) = view.fitting?;
+        let inside = view.inside.as_ref()?;
+        (inside.building == node && storey == inside.storey).then_some((storey.index(), fitting))
+    });
+    let inside = match module {
+        AreaModule::Place(place) => cx.content.as_ref().and_then(|content| {
+            let id = content.by_path::<AreaDef>(bundle)?;
+            inside_of(engine::systems::area::loaded(content, id)?, place)
+        }),
+        _ => None,
+    };
+    let page = Armed::of_module(module, &reader).and_then(|card| match card {
+        Armed::File(path) | Armed::Harvest(path) => Some(path),
+        _ => None,
     });
     let Some(module) = inspected.module_mut(node) else {
         return false;
     };
     let mut changed = false;
-    panel::tile_across(ui, true, |ui| {
-        panel::header(ui, &shown_kind, "", |ui| {
-            if menu::entry(ui, "Copy").clicked() {
-                out.actions.push(super::AreaAction::Copy);
-                ui.close();
+    let pictured = (page.as_deref())
+        .filter(|page| table_of(page) == Some(PropDef::TABLE))
+        .and_then(|prop| cx.state.renders.props.thumbnail(prop));
+    ui.horizontal(|ui| {
+        match pictured {
+            Some(picture) => {
+                let (art, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
+                let whole = crate::thumbs::FULL_UV;
+                ui.painter_at(art)
+                    .image(picture, art, whole, egui::Color32::WHITE);
             }
-            if menu::entry(ui, "Duplicate").clicked() {
-                out.actions.push(super::AreaAction::Duplicate);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .add(widgets::shortcut_button("Remove", EditorKey::Delete))
-                .clicked()
-            {
-                out.actions.push(super::AreaAction::Delete);
-                ui.close();
-            }
-        });
+            None => widgets::badge(ui, Badge::of_module(kind)),
+        }
+        ui.label(theme::strong(&name));
+        ui.label(theme::muted(&shown_kind).size(12.5));
+    });
+    if let AreaModule::Place(place) = &*module {
+        let pieces = place.outlines.len();
+        let pieces = (pieces > 1).then(|| format!("{pieces} pieces"));
+        let inside = inside.map(|name| format!("Inside {name}"));
+        for said in pieces.into_iter().chain(inside) {
+            ui.label(theme::muted(said).size(12.5));
+        }
+    }
+    let kind_changed = match &mut *module {
+        AreaModule::Thing(thing) => {
+            forms::of_type_only(ui, cx, thing, &path, &[field!(Thing, prop)]).is_some()
+        }
+        AreaModule::Building(building) => {
+            forms::of_type_only(ui, cx, building, &path, &[field!(Building, building)]).is_some()
+        }
+        _ => false,
+    };
+    ui.add_space(4.0);
+    if !matches!(module, AreaModule::Group(_)) {
+        sheet::section(ui, "This one");
+    }
+    panel::tile_across(ui, false, |ui| {
         ui.add_space(4.0);
         let area = cx.project.read::<AreaDef>(bundle).ok();
-        changed |= module_fields(ui, cx, module, &path);
+        let ground = area.as_ref().map(|area| area.size.bounds());
+        let before = module.clone();
+        changed |= module_fields(ui, cx, module, &path, Drawn::Standing { ground });
+        if changed {
+            settle(cx, module, &before, bundle);
+        }
         if let (AreaModule::Place(AreaPlace { fog: Some(_), .. }), Some(area)) = (&*module, &area) {
             let built = cx.content.as_ref().and_then(|content| {
                 content
@@ -613,37 +1018,33 @@ fn module_inspector(
                 node,
             );
         }
-        if let (AreaModule::Life(Life { at: None, .. }), Some(view)) = (&*module, view) {
-            let preview = view.life_previews.entry(path.clone()).or_default();
-            form::kv(ui, "preview", |ui| {
-                let mut shown = !preview.hidden;
-                if controls::tick(ui, &mut shown).changed() {
-                    preview.hidden = !shown;
-                }
-                if controls::marked(ui, Mark::Reload, "Re-roll").clicked() {
-                    preview.seed = preview.seed.wrapping_add(1);
-                }
-            });
-        }
     });
+    changed |= kind_changed;
     if let Some(scripts) = module.scripts_mut() {
         ui.add_space(4.0);
-        changed |= object_scripts(ui, cx, scripts, node, &path);
-        warp_extras(ui, scripts, reader.as_ref(), out, node);
+        changed |= what_it_does(ui, cx, scripts, node, &path);
+        door_extras(ui, cx.project, bundle, scripts, out, node);
+    }
+    if let AreaModule::Place(_) = module {
+        let headings = Heading::of_a_place(cx.content.as_ref());
+        if let Some(heading) = Heading::pick(ui, headings) {
+            out.actions
+                .push(super::AreaAction::AddWhen(node.to_owned(), heading));
+        }
     }
     match module {
         AreaModule::Group(copy) => {
-            changed |= copy_card::show(ui, cx, copy, out, node, &path);
+            let picked = (view.as_ref())
+                .and_then(|view| view.copy_part.as_ref())
+                .filter(|part| part.node == node)
+                .map(|part| part.part.as_str());
+            changed |= copy_card::show(ui, cx, copy, out, node, &path, picked);
         }
         AreaModule::Life(life) => {
+            woken_by(ui, cx, life);
             let standing = super::shapes::standing(life);
             if let Some(npc) = standing.and_then(|(npc, _)| reader.path_of(npc)) {
                 from_npc(ui, cx, npc);
-            }
-        }
-        AreaModule::Thing(thing) => {
-            if let Some(stands) = stands_in_words(thing) {
-                form::hint(ui, &stands);
             }
         }
         AreaModule::Building(building) => {
@@ -676,8 +1077,12 @@ fn module_inspector(
                     None => {}
                 }
             });
-            controls::key_hint_text(ui, &EditorKey::Confirm.cap(), "goes inside, to its rooms");
-            if let Some((storey, room)) = room {
+            if room.is_none() && controls::button(ui, "Go inside").clicked() {
+                out.go_inside = true;
+            }
+            if let Some((storey, fitting)) = fitting {
+                changed |= fitting_fields(ui, cx, building, storey, fitting, &path);
+            } else if let Some((storey, room)) = room {
                 changed |= room_fields(ui, cx, &reader, building, storey, room);
             }
         }
@@ -686,21 +1091,36 @@ fn module_inspector(
             ..
         }) => {
             ui.add_space(4.0);
-            if controls::button(ui, "Roll again")
-                .on_hover_text("lays the copies out anew")
-                .clicked()
-            {
-                scatter.seed = Rng::random_seed();
-                changed = true;
-            }
-        }
-        AreaModule::Script(_) if in_a_group => {
-            form::hint(ui, "In a saved group, this script runs once for each copy.");
+            ui.horizontal_wrapped(|ui| {
+                if controls::button(ui, "Lay it another way")
+                    .on_hover_text("lays the copies out anew")
+                    .clicked()
+                {
+                    scatter.seed = Rng::random_seed();
+                    changed = true;
+                }
+                if controls::button(ui, "Make separate things")
+                    .on_hover_text("each copy becomes a thing of its own, where it stands")
+                    .clicked()
+                {
+                    out.actions
+                        .push(super::AreaAction::MakeSeparate(node.to_owned()));
+                }
+            });
         }
         _ => {}
     }
     if let Some(module) = inspected.module_mut(node) {
         changed |= put_back(ui, module);
+    }
+    if let Some(page) = page {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if controls::button(ui, "Open its page").clicked() {
+                out.open = Some(page.clone());
+            }
+            ui.label(theme::muted(placement::placed_count(cx.project, &page)).size(12.5));
+        });
     }
     changed
 }
@@ -785,20 +1205,70 @@ fn room_fields(
     changed
 }
 
-/// Where a thing stands off the ground, in words: none for one that stands on it.
-fn stands_in_words(thing: &Thing) -> Option<String> {
-    let floor = match thing.storey.0 {
-        0 => None,
-        1 => Some("upstairs".to_owned()),
-        storey => Some(format!("{storey} floors up")),
+/// The fields of what is set in a storey of a building besides its rooms: a door's or a window's
+/// kind, whom it lets through and when; what stairs have of their own; the wall a partition is
+/// built as. Where each is set shows on the stage alone.
+fn fitting_fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    building: &mut Building,
+    storey: usize,
+    fitting: Fitting,
+    path: &str,
+) -> bool {
+    let Some(held) = building.storeys.get_mut(storey) else {
+        return false;
     };
-    let lift = thing.lift.0;
-    let off = (lift.abs() >= 0.005).then(|| {
-        let way = if lift > 0.0 { "over" } else { "under" };
-        format!("{} m {way} the floor", forms::metres(lift.abs()))
-    });
-    let said: Vec<String> = floor.into_iter().chain(off).collect();
-    (!said.is_empty()).then(|| said.join(", "))
+    let under = format!("{path}/storeys/{storey}");
+    match fitting {
+        Fitting::Opening(at) => {
+            let Some(opening) = held.openings.get_mut(at) else {
+                return false;
+            };
+            sheet::section(ui, "Door or window");
+            let mut shown = OpeningShown {
+                prop: opening.prop,
+                passes: opening.passes,
+                when: opening.when.clone(),
+            };
+            let changed = forms::of_type(ui, cx, &mut shown, &format!("{under}/openings/{at}"));
+            (opening.prop, opening.passes, opening.when) = (shown.prop, shown.passes, shown.when);
+            changed.is_some()
+        }
+        Fitting::Stairs(at) => {
+            let Some(stairs) = held.stairs.get_mut(at) else {
+                return false;
+            };
+            sheet::section(ui, "Stairs");
+            let own = [field!(BuildingStairs, steps)];
+            forms::of_type_only(ui, cx, stairs, &format!("{under}/stairs/{at}"), &own).is_some()
+        }
+        Fitting::Partition(at) => {
+            let Some(wall) = held.partitions.get_mut(at) else {
+                return false;
+            };
+            sheet::section(ui, "Partition wall");
+            let own = [field!(BuildingPartition, wall)];
+            forms::of_type_only(ui, cx, wall, &format!("{under}/partitions/{at}"), &own).is_some()
+        }
+    }
+}
+
+/// A door or a window set in a wall, as its card words it.
+#[derive(JsonSchema, Serialize, serde::Deserialize)]
+struct OpeningShown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Kind", transform = SchemaMark::Blank.with("the building's door"))]
+    prop: Option<PropId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        title = "Who it lets through",
+        transform = SchemaMark::Blank.with("whom its kind does")
+    )]
+    passes: Option<LetsThrough>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Only when", transform = SchemaMark::Blank.with("when its kind does"))]
+    when: Option<SkyCondition>,
 }
 
 /// The pieces the engine works out of `module` that are left out, each put back at a click:
@@ -928,71 +1398,162 @@ fn fog_extras(
 /// How many banks short of all the picture draws an area's count is warned of.
 const NEARLY_TOO_MANY: usize = 4;
 
+/// What the fields of a module are drawn of.
+#[derive(Clone, Copy)]
+enum Drawn {
+    /// One that stands in a scene, on `ground` where that is an area's.
+    Standing { ground: Option<Rect<Meters>> },
+    /// The next one a card lays, which the card's own rows say the `turns` and the size of.
+    Next { turns: bool, sized: bool },
+}
+
 /// The fields of `module` as the game reads them, without those its kind's own parts of the card
 /// edit and those only the stage does.
-fn module_fields(ui: &mut Ui, cx: &mut FormCx, module: &mut AreaModule, path: &str) -> bool {
+fn module_fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    module: &mut AreaModule,
+    path: &str,
+    drawn: Drawn,
+) -> bool {
     let beneath = beneath(cx, module);
-    let hidden = stage_fields(module);
+    let hidden = panel_hidden(cx, module, drawn);
+    let hidden = hidden.as_slice();
     match module {
         AreaModule::Thing(thing) => typed_over(ui, cx, thing, &beneath, path, hidden),
+        // Its turn stands among what is done with a copy whole.
+        AreaModule::Group(_) if matches!(drawn, Drawn::Standing { .. }) => false,
         AreaModule::Group(copy) => typed_over(ui, cx, copy, &beneath, path, hidden),
         AreaModule::Building(building) => typed_over(ui, cx, building, &beneath, path, hidden),
         AreaModule::Floor(floor) => typed_over(ui, cx, floor, &beneath, path, hidden),
         AreaModule::Wall(run) => typed_over(ui, cx, run, &beneath, path, hidden),
-        AreaModule::Way(way) => {
-            let hidden = if is_steps(cx, way) {
-                hidden
-            } else {
-                &["points", "left_out", "storeys"]
-            };
-            typed_over(ui, cx, way, &beneath, path, hidden)
-        }
-        AreaModule::Life(life) => first_fields(
-            ui,
-            cx,
-            life,
-            path,
-            &[
-                field!(Life, name),
-                field!(Life, who),
-                field!(Life, count),
-                field!(Life, facing),
-                field!(Life, pose),
-                field!(Life, waves),
-            ],
-            hidden,
-        )
-        .is_some(),
-        AreaModule::Place(place) => first_fields(
-            ui,
-            cx,
-            place,
-            path,
-            &[
-                field!(AreaPlace, name),
-                field!(AreaPlace, shows_name),
-                field!(AreaPlace, safe),
-                field!(AreaPlace, sounds),
-                field!(AreaPlace, fog),
-                field!(AreaPlace, scatter),
-            ],
-            hidden,
-        )
-        .is_some(),
+        AreaModule::Way(way) => typed_over(ui, cx, way, &beneath, path, hidden),
+        AreaModule::Life(life) => match drawn {
+            Drawn::Standing { ground } => super::life::fields(ui, cx, life, path, ground, false),
+            Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
+        },
+        AreaModule::Place(place) => typed_over(ui, cx, place, &beneath, path, hidden),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path).is_some(),
     }
+}
+
+/// The fields of `module` its panel leaves out: what the stage sets or another row of the panel,
+/// and what it can't have as it stands.
+fn panel_hidden(cx: &FormCx, module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
+    let next = match drawn {
+        Drawn::Next { turns, sized } => Some((turns, sized)),
+        Drawn::Standing { .. } => None,
+    };
+    let mut hidden = stage_fields(module).to_vec();
+    hidden.push("name");
+    if next.is_some_and(|(turns, _)| turns) {
+        hidden.push("turn");
+    }
+    match module {
+        AreaModule::Thing(_) => {
+            hidden.push("prop");
+            if next.is_some_and(|(_, sized)| sized) {
+                hidden.push("scale");
+            }
+        }
+        AreaModule::Building(_) => hidden.push("building"),
+        AreaModule::Floor(_) => {
+            if next.is_some() {
+                hidden.extend(["floor", "height"]);
+            }
+        }
+        AreaModule::Wall(_) => {
+            if next.is_some() {
+                hidden.push("wall");
+            }
+        }
+        AreaModule::Way(way) => {
+            if next.is_some() {
+                hidden.push("way");
+            }
+            if next.is_some() || !is_steps(cx, way) {
+                hidden.push("storeys");
+            }
+        }
+        // A place's name is one of the things added to it, unlike what the others are called.
+        AreaModule::Place(place) => {
+            hidden.retain(|field| *field != "name");
+            let whole = next.is_none() && place.outlines.is_empty();
+            if whole {
+                hidden.extend(["scatter", "fog"]);
+            }
+            if place.name.is_none() {
+                hidden.push("shows_name");
+            }
+            if whole
+                || place
+                    .shows_name
+                    .is_none_or(|shows| shows.on_map().is_none())
+            {
+                hidden.push("inside");
+            }
+        }
+        AreaModule::Group(_) | AreaModule::Life(_) | AreaModule::Script(_) => {}
+    }
+    hidden
+}
+
+/// Fills in what a part just added to `module` needs and its form can't know: a name no other
+/// object of the scene has, and the height of the ground a building stands on.
+fn settle(cx: &FormCx, module: &mut AreaModule, before: &AreaModule, bundle: &str) {
+    match (module, before) {
+        (AreaModule::Place(place), AreaModule::Place(before))
+            if before.name.is_none() && place.name.as_deref() == Some("") =>
+        {
+            let mut names = HashSet::new();
+            if let Ok(area) = cx.project.read::<AreaDef>(bundle) {
+                nodes::walk(&area.scene, &mut |_, node| {
+                    names.extend(node.name().map(str::to_owned));
+                });
+            }
+            place.name = Some(rows::free_name("Place", &names));
+        }
+        (AreaModule::Building(building), AreaModule::Building(before))
+            if before.base.is_none() && building.base == Some(Meters(0.0)) =>
+        {
+            let ground = cx.content.as_ref().and_then(|content| {
+                let id = content.by_path::<AreaDef>(bundle)?;
+                let area = engine::systems::area::loaded(content, id)?;
+                Some(area.heights.height_at(building.at))
+            });
+            building.base = ground.map(|ground| Meters((ground.0 * 4.0).round() / 4.0));
+        }
+        _ => {}
+    }
+}
+
+/// The name of the place players read that `place` lies in, as the area `built` has it.
+fn inside_of(built: &Area, place: &AreaPlace) -> Option<String> {
+    let regions = &built.regions;
+    let own = place.name.as_deref().and_then(|name| regions.by_name(name));
+    let around = match own {
+        Some(own) => regions.chain(own).get(1).copied(),
+        None => {
+            let points = place.outlines.iter().flatten().copied();
+            (!place.outlines.is_empty())
+                .then(|| regions.holding(Rect::from_points(points)))
+                .flatten()
+        }
+    };
+    around.map(|region| regions.name(region).to_owned())
 }
 
 /// The fields of `module` the stage sets, or another part of its card.
 pub(super) fn stage_fields(module: &AreaModule) -> &'static [&'static str] {
     match module {
-        AreaModule::Thing(_) => &["at", "scripts"],
+        AreaModule::Thing(_) => &["at", "storey", "scripts"],
         AreaModule::Group(_) => &["at", "based_on", "own"],
         AreaModule::Building(_) => &["at", "storeys", "left_out"],
-        AreaModule::Floor(_) => &["outline", "left_out"],
+        AreaModule::Floor(_) => &["outline", "storey", "left_out"],
         AreaModule::Wall(_) | AreaModule::Way(_) => &["points", "left_out"],
-        AreaModule::Place(_) => &["scripts"],
-        AreaModule::Life(_) | AreaModule::Script(_) => &[],
+        AreaModule::Place(_) => &["outlines", "left_out", "scripts"],
+        AreaModule::Life(_) => &["at", "outline", "storey"],
+        AreaModule::Script(_) => &[],
     }
 }
 
@@ -1041,26 +1602,9 @@ fn is_steps(cx: &FormCx, way: &Way) -> bool {
     kind.is_some_and(|kind| kind.is_ok_and(|kind| kind.is_steps()))
 }
 
-/// The form of a module with the few fields at `first` shown, and everything else it holds
-/// under More, but those `elsewhere`.
-fn first_fields<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    typed: &mut T,
-    path: &str,
-    first: &[&str],
-    elsewhere: &[&str],
-) -> FormChange {
-    let mut changed = forms::of_type_only(ui, cx, typed, path, first);
-    ui.collapsing("More", |ui| {
-        changed |= forms::of_type_without(ui, cx, typed, path, &[first, elsewhere].concat());
-    });
-    changed
-}
-
-/// The scripts of the thing or the place at the scene node `node`, at `path` of its file, each as a
-/// card.
-fn object_scripts(
+/// What the thing or the place at the scene node `node` does, at `path` of its file: the one
+/// place every panel of this page shows it, today its fields plainly.
+pub(super) fn what_it_does(
     ui: &mut Ui,
     cx: &mut FormCx,
     scripts: &mut Vec<ScriptModule>,
@@ -1119,22 +1663,115 @@ pub(crate) fn new_object_script(
     editor.try_apply(edit)
 }
 
+/// The fields several selected things of one kind have, as one form: a value they all have stands
+/// plain, one they differ in is told as mixed, and an edit reaches every one of them. Things of
+/// different kinds share none.
+fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: &str) -> bool {
+    macro_rules! of_kind {
+        ($kind:ident) => {{
+            let mut alike = Vec::new();
+            for (_, module) in &mut inspected.modules {
+                match module {
+                    AreaModule::$kind(one) => alike.push(one),
+                    _ => return false,
+                }
+            }
+            shared_over(ui, cx, alike, path)
+        }};
+    }
+    match inspected.modules.first().map(|(_, module)| module.kind()) {
+        Some(AreaModuleKind::Thing) => of_kind!(Thing),
+        Some(AreaModuleKind::Life) => of_kind!(Life),
+        Some(AreaModuleKind::Place) => of_kind!(Place),
+        Some(AreaModuleKind::Wall) => of_kind!(Wall),
+        Some(AreaModuleKind::Floor) => of_kind!(Floor),
+        Some(AreaModuleKind::Way) => of_kind!(Way),
+        Some(AreaModuleKind::Building) => of_kind!(Building),
+        Some(AreaModuleKind::Group) => of_kind!(Group),
+        Some(AreaModuleKind::Script) | None => false,
+    }
+}
+
+/// What a panel never shows of a placed thing: where it lies, its seeds and keys, and what only
+/// one of them can have.
+const NEVER_SHARED: &[&str] = &[
+    "name", "at", "outline", "outlines", "points", "storeys", "left_out", "based_on", "own",
+    "scripts", "seed", "storey",
+];
+
+/// The fields of `several` things of one type as one form, at `path`: whether any changed.
+fn shared_over<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    several: Vec<&mut T>,
+    path: &str,
+) -> bool {
+    let reader = cx.project.reader();
+    let held: Vec<serde_json::Map<String, Value>> = (several.iter())
+        .filter_map(|one| match reader.to_json(&**one) {
+            Ok(Value::Object(fields)) => Some(fields),
+            _ => None,
+        })
+        .collect();
+    let [first, others @ ..] = held.as_slice() else {
+        return false;
+    };
+    if held.len() != several.len() {
+        return false;
+    }
+    let mut alike = serde_json::Map::new();
+    let mut mixed = serde_json::Map::new();
+    for fields in &held {
+        for (name, value) in fields {
+            if held.iter().all(|other| other.get(name) == Some(value)) {
+                alike.insert(name.clone(), value.clone());
+            } else if !mixed.contains_key(name) {
+                let shown = first.get(name).unwrap_or(value);
+                mixed.insert(name.clone(), shown.clone());
+            }
+        }
+    }
+    let beneath = [Beneath {
+        whose: format!("mixed among the {}", others.len() + 1),
+        fields: mixed,
+    }];
+    let Some(said) = fields_over::<T>(ui, cx, &alike, &beneath, path, NEVER_SHARED) else {
+        return false;
+    };
+    let mut changed = false;
+    for (one, mut fields) in several.into_iter().zip(held) {
+        for (name, value) in &said {
+            if alike.get(name) != Some(value) {
+                fields.insert(name.clone(), value.clone());
+            }
+        }
+        fields.retain(|name, _| said.contains_key(name) || !alike.contains_key(name));
+        match reader.from_json(&Value::Object(fields)) {
+            Ok(read) => {
+                *one = read;
+                changed = true;
+            }
+            Err(why) => {
+                cx.state.errors.insert(path.to_owned(), why);
+            }
+        }
+    }
+    changed
+}
+
 /// The selected modules of a scene as the inspector edits them, apart from the scene they lie in:
 /// what a frame copies is what it shows.
-struct Inspected<'a> {
-    /// The scene as the bundle holds it.
-    scene: &'a [SceneNode],
+struct Inspected {
     modules: Vec<(String, AreaModule)>,
 }
 
-impl<'a> Inspected<'a> {
-    fn of(read: &'a SceneBundle, pointers: &[String]) -> Inspected<'a> {
+impl Inspected {
+    fn of(read: &SceneBundle, pointers: &[String]) -> Inspected {
         let module = |pointer: &String| {
             let module = nodes::module(read.nodes(), pointer)?;
             Some((pointer.clone(), module.clone()))
         };
         Inspected {
-            scene: read.nodes(),
             modules: pointers.iter().filter_map(module).collect(),
         }
     }
@@ -1175,52 +1812,55 @@ impl<'a> Inspected<'a> {
 #[derive(Default)]
 pub(super) struct Followups {
     pub actions: Vec<super::AreaAction>,
+    /// The file whose page is opened.
+    pub open: Option<String>,
+    /// Whether the building shown is gone inside of.
+    pub go_inside: bool,
     /// The parts of saved groups that a copy changed for the first time, which had no name.
     pub named: Vec<copy_card::NamedPart>,
 }
 
-fn warp_extras(
+/// What a door of the area at `here` offers beside its fields: going through it, and laying its
+/// other end where the area it leads to has no door back.
+fn door_extras(
     ui: &mut Ui,
+    project: &Project,
+    here: &str,
     scripts: &[ScriptModule],
-    paths: &impl IdPaths,
     out: &mut Followups,
     node: &str,
 ) {
-    let destinations = super::warps::warp_destinations(scripts, paths);
+    let destinations = super::warps::warp_destinations(scripts, project.reader().as_ref());
     if destinations.is_empty() {
         return;
     }
+    let leads_back =
+        (destinations.iter()).any(|(area, _)| super::warps::has_way_back(project, here, area));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         for (area, at) in &destinations {
-            let where_ = format!("{area} · {}, {}", forms::metres(at.x), forms::metres(at.y));
-            if controls::button(ui, "→ Go to destination")
+            let where_ = format!(
+                "{} · {}, {}",
+                file_title(area),
+                forms::metres(at.x),
+                forms::metres(at.y)
+            );
+            if controls::button(ui, "Go through")
                 .on_hover_text(where_)
                 .clicked()
             {
                 out.actions.push(super::AreaAction::GoTo(area.clone(), *at));
             }
         }
-        let hint = "A spot whose scripts lead back here, on the nearest walkable cell outside the destination";
-        if controls::button(ui, "← Return door").on_hover_text(hint).clicked() {
-            out.actions.push(super::AreaAction::ReturnDoor(node.to_owned()));
+        if !leads_back
+            && controls::button(ui, "Make the door back")
+                .on_hover_text("Lays the door that leads back here, beside where this one arrives")
+                .clicked()
+        {
+            out.actions
+                .push(super::AreaAction::ReturnDoor(node.to_owned()));
         }
     });
-}
-
-/// The names of the groups above the node at `pointer`, outermost first.
-fn folders_above(scene: &[SceneNode], pointer: &str, paths: &impl IdPaths) -> Vec<String> {
-    let mut labels: Vec<String> = std::iter::successors(nodes::place_of(pointer), |(folder, _)| {
-        nodes::place_of(folder)
-    })
-    .map(|(folder, _)| folder)
-    .take_while(|folder| !folder.is_empty())
-    .filter_map(|folder| {
-        nodes::node(scene, folder).map(|node| super::shapes::node_label(node, paths))
-    })
-    .collect();
-    labels.reverse();
-    labels
 }
 
 /// Which groups the modules at `pointers` sit in, said in a line.

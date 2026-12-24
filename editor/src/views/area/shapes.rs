@@ -160,7 +160,7 @@ pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths) -> String {
 }
 
 /// What `module` is of: a thing its prop, a copy its saved group, a life who lives there.
-fn kind_label(module: &AreaModule, paths: &impl IdPaths) -> String {
+pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths) -> String {
     let named = |path: Option<&str>| name_of(path.unwrap_or_default()).to_owned();
     match module {
         AreaModule::Thing(thing) => match thing.prop {
@@ -203,51 +203,6 @@ pub(crate) fn counted_label(nodes: &[&SceneNode], paths: &impl IdPaths) -> Strin
     let first = nodes.first().map(|node| kind(node));
     let of_one = first.filter(|first| nodes.iter().all(|node| kind(node) == *first));
     words::counted(nodes.len(), of_one.as_deref().unwrap_or("thing"))
-}
-
-/// What a module node's row says after its name: where a warp leads, how many live somewhere,
-/// where a point stands, or how big a shape is.
-pub(crate) fn node_detail(module: &AreaModule, paths: &impl IdPaths) -> String {
-    if let AreaModule::Thing(thing) = module
-        && let Some((area, _)) = super::warps::warp_destinations(&thing.scripts, paths)
-            .into_iter()
-            .next()
-    {
-        return format!("→ {}", name_of(&area));
-    }
-    let size = |rect: Rect<Meters>| {
-        format!(
-            "{} × {}",
-            crate::forms::metres(rect.size.width),
-            crate::forms::metres(rect.size.height)
-        )
-    };
-    let point = |at: Pos<Meters>| {
-        format!(
-            "{}, {}",
-            crate::forms::metres(at.x),
-            crate::forms::metres(at.y)
-        )
-    };
-    match module {
-        AreaModule::Life(Life { at: Some(at), .. }) => point(*at),
-        AreaModule::Life(Life {
-            waves: Some(waves), ..
-        }) => format!(
-            "{} round{}",
-            waves.rounds.len(),
-            ui::words::plural(waves.rounds.len())
-        ),
-        AreaModule::Life(life) => match (life.count, life.per_square_km) {
-            (Some(count), _) => format!("× {count}"),
-            (None, Some(thick)) => format!("{} a km²", crate::forms::metres(f64::from(thick.0))),
-            (None, None) => String::new(),
-        },
-        AreaModule::Thing(thing) => point(thing.at),
-        AreaModule::Place(place) if place.outlines.is_empty() => "the whole area".to_owned(),
-        AreaModule::Group(_) | AreaModule::Script(_) => String::new(),
-        _ => bounds(module, None).map(size).unwrap_or_default(),
-    }
 }
 
 /// Who lives by `life` and its rounds, each once.

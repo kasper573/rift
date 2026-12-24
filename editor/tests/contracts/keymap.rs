@@ -24,8 +24,8 @@ fn a_chord_claims_its_key_alone_with_more_modifiers_held_and_a_finer_step_keeps_
             vec![EditorKey::StopPlay]
         );
         assert_eq!(
-            pressed_by(Key::P, Modifiers::SHIFT),
-            vec![EditorKey::FootprintsOverlay]
+            pressed_by(Key::R, Modifiers::SHIFT),
+            vec![EditorKey::TurnCounter]
         );
     }
     {

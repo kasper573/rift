@@ -6,12 +6,11 @@ use engine::core::math::Pos;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::AreaModule;
 use engine::systems::area::prop::MAX_POLYGON_POINTS;
-use engine::systems::build::{Building, BuildingPartition, Lattice, WallId};
+use engine::systems::build::{Building, Lattice};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
-use geo::{Area, Buffer, Coord, LineString};
+use geo::{Area, BooleanOps, Buffer, Coord, LineString, Polygon};
 
-use super::draw::{DrawCx, DrawShape, DrawnChange, Gesture, Refused};
-use super::lay::lattice_at;
+use super::draw::DrawCx;
 
 /// What encloses a point: a room of a building, a floor, or a yard a wall runs all round.
 pub enum Enclosure {
@@ -83,7 +82,8 @@ fn closed(points: &[Pos<Meters>]) -> bool {
     points.len() >= 4 && points[0].distance_to(points[points.len() - 1]) < 0.25
 }
 
-fn area_of(outline: &[Pos<Meters>]) -> f64 {
+/// How much ground `outline` takes, in square metres.
+pub fn area_of(outline: &[Pos<Meters>]) -> f64 {
     let twice: f64 = (0..outline.len())
         .map(|at| {
             let (a, b) = (outline[at], outline[(at + 1) % outline.len()]);
@@ -171,82 +171,6 @@ pub fn nearest_way(cx: &DrawCx, at: Pos<Meters>) -> Option<f64> {
             _ => None,
         })
         .min_by(f64::total_cmp)
-}
-
-/// A wall drawn inside the building at `inside`: a line a wall that parts nothing, a box a
-/// room, each on the lattice of the building.
-pub fn in_building(
-    cx: &DrawCx,
-    inside: &str,
-    wall: WallId,
-    gesture: &Gesture,
-) -> Result<Vec<DrawnChange>, Refused> {
-    let Some(AreaModule::Building(building)) = cx
-        .modules()
-        .find(|(pointer, _)| *pointer == inside)
-        .map(|(_, module)| module)
-    else {
-        return Err(Refused::because(
-            "The building the stage is inside of is gone",
-        ));
-    };
-    let stands = building;
-    let mut building = stands.clone();
-    let kind = cx
-        .def(building.building)
-        .ok_or_else(|| Refused::because("The building's kind doesn't load"))?;
-    let local = |at: Pos<Meters>| lattice_at(stands.local(at));
-    let Some(storey) = building.storeys.get_mut(gesture.storey.index()) else {
-        return Err(Refused::because(
-            "The building has no such storey: add one first",
-        ));
-    };
-    let (Some(&from), Some(&to)) = (gesture.points.first(), gesture.points.last()) else {
-        return Err(Refused::because("The gesture names no point"));
-    };
-    let (from, to) = (local(from), local(to));
-    match (gesture.shape, gesture.take_away) {
-        (DrawShape::Patch, false) => {
-            let (low, high) = (
-                Lattice(from.0.min(to.0), from.1.min(to.1)),
-                Lattice(from.0.max(to.0), from.1.max(to.1)),
-            );
-            building
-                .add_room(gesture.storey.index(), low, high)
-                .map_err(Refused::because)?;
-        }
-        (_, false) => {
-            if from == to {
-                return Err(Refused::because(
-                    "Drag from one end of the wall to the other",
-                ));
-            }
-            storey.partitions.push(BuildingPartition {
-                wall: (wall != kind.inner).then_some(wall),
-                from,
-                to,
-            });
-        }
-        (_, true) => {
-            let before = storey.partitions.len();
-            storey.partitions.retain(|partition| {
-                let line = [partition.from.meters(), partition.to.meters()];
-                let near = |at: Lattice| {
-                    let (a, b, p) = (line[0], line[1], at.meters());
-                    let share = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
-                    (a + (b - a) * share).distance(p) <= 0.5
-                };
-                !near(from) && !near(to)
-            });
-            if storey.partitions.len() == before {
-                return Err(Refused::because("No inner wall stands under the stroke"));
-            }
-        }
-    }
-    Ok(vec![DrawnChange::Set(
-        inside.to_owned(),
-        AreaModule::Building(building),
-    )])
 }
 
 /// How far `at` lies from the line through `points`.
@@ -379,4 +303,81 @@ fn banded(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
         .collect();
     outline.pop();
     outline
+}
+
+/// `outline` with `piece` joined to it: one outline round both where they touch or lie over
+/// each other, none where the piece lies apart. Ground the two ring round between them is taken
+/// in, as an outline holds no hole.
+pub fn joined(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> Option<Vec<Pos<Meters>>> {
+    let together = polygon_of(outline).union(&polygon_of(piece));
+    let [one] = together.0.as_slice() else {
+        return None;
+    };
+    Some(corners_of(one.exterior()))
+}
+
+/// What is left of an outline a piece is cut out of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cut {
+    /// The piece lies apart from it.
+    Untouched,
+    /// The pieces left, one or more.
+    Kept(Vec<Vec<Pos<Meters>>>),
+    /// The piece lies inside it, touching no edge.
+    Hole,
+    /// Nothing is left.
+    All,
+}
+
+/// `outline` with `piece` cut out of it. What is left smaller than [`SLIVER`] goes with the cut.
+pub fn cut(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> Cut {
+    let whole = polygon_of(outline);
+    let left = whole.difference(&polygon_of(piece));
+    if left.0.iter().any(|part| !part.interiors().is_empty()) {
+        return Cut::Hole;
+    }
+    let kept: Vec<&Polygon> = (left.0.iter())
+        .filter(|part| part.unsigned_area() >= SLIVER)
+        .collect();
+    let left_over: f64 = kept.iter().map(|part| part.unsigned_area()).sum();
+    if kept.is_empty() {
+        Cut::All
+    } else if kept.len() == 1 && whole.unsigned_area() - left_over < SLIVER {
+        Cut::Untouched
+    } else {
+        Cut::Kept(
+            kept.into_iter()
+                .map(|part| corners_of(part.exterior()))
+                .collect(),
+        )
+    }
+}
+
+/// The least ground a cut leaves as a piece of its own, in square metres.
+const SLIVER: f64 = 0.01;
+
+fn polygon_of(outline: &[Pos<Meters>]) -> Polygon {
+    let ring = LineString::from_iter(outline.iter().map(|at| Coord { x: at.x, y: at.y }));
+    Polygon::new(ring, Vec::new())
+}
+
+/// The corners of a closed ring, without the one that closes it and without those that lie on
+/// the straight line between their neighbours.
+fn corners_of(ring: &LineString) -> Vec<Pos<Meters>> {
+    let mut corners: Vec<Pos<Meters>> = (ring.coords())
+        .map(|coord| Pos::new(coord.x, coord.y))
+        .collect();
+    corners.pop();
+    let mut at = 0;
+    while corners.len() > 3 && at < corners.len() {
+        let before = corners[(at + corners.len() - 1) % corners.len()];
+        let after = corners[(at + 1) % corners.len()];
+        let (along, off) = (after - before, corners[at] - before);
+        if (along.x * off.y - along.y * off.x).abs() < 1e-9 {
+            corners.remove(at);
+        } else {
+            at += 1;
+        }
+    }
+    corners
 }

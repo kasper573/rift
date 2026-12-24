@@ -13,8 +13,9 @@ use ui::{chip, controls, sheet, theme};
 
 use super::inspect::{Followups, beneath, stage_fields};
 use super::nodes::{self, SceneBundle, StagedGroup};
-use super::over::fields_over;
-use super::{AreaAction, placement, shapes};
+use super::over::{fields_over, typed_over};
+use super::{AreaAction, AreaSnapshot, placement, shapes};
+use crate::app::Editor;
 use crate::forms::{Beneath, FormCx};
 use crate::project::{ContentEdit, Project};
 use crate::rows;
@@ -22,10 +23,11 @@ use crate::tabs::file_title;
 
 /// A part of a saved group which had no name until a copy changed it, by where it is in the file of
 /// the group, and the name it is given.
-pub(super) struct NamedPart {
-    group: String,
-    part: String,
-    name: String,
+#[derive(Clone)]
+pub struct NamedPart {
+    pub group: String,
+    pub part: String,
+    pub name: String,
 }
 
 /// The card of `copy`, the node `node` of a scene, drawn at `path` of the form: whether it changed.
@@ -36,6 +38,7 @@ pub(super) fn show(
     out: &mut Followups,
     node: &str,
     path: &str,
+    picked: Option<&str>,
 ) -> bool {
     let reader = cx.project.reader();
     let Some(group) = reader.path_of(copy.based_on).map(str::to_owned) else {
@@ -64,22 +67,98 @@ pub(super) fn show(
             .on_hover_text("Puts what this copy has of its own into the group, for every copy")
             .on_disabled_hover_text("This copy says nothing of its own");
     });
+    let turned = typed_over(ui, cx, copy, &[], path, &["name", "at", "based_on", "own"]);
     let Ok(def) = cx.project.read::<GroupDef>(&group) else {
-        return false;
+        return turned;
     };
     sheet::section(ui, "Its parts");
-    parts(ui, cx, copy, &def, &group, out, path)
+    let of = CopyOf {
+        def: &def,
+        group: &group,
+        path,
+        picked,
+    };
+    parts(ui, cx, copy, of, out) | turned
+}
+
+/// The group a copy's parts are listed from: its file, where the copy is in the form, and the
+/// part picked on the stage.
+struct CopyOf<'a> {
+    def: &'a GroupDef,
+    group: &'a str,
+    path: &'a str,
+    picked: Option<&'a str>,
+}
+
+/// Leaves the part picked on the stage out of its copy, as one step: whether a part was picked.
+pub(super) fn leave_picked_out(editor: &mut Editor, view_key: &str, frame: &AreaSnapshot) -> bool {
+    let Some(picked) = placement::picked_part(editor, view_key, frame) else {
+        return false;
+    };
+    editor.views.area.view_mut(view_key).copy_part = None;
+    let left = leave_out(editor, frame, &picked);
+    if let Err(error) = left {
+        editor.warn(error);
+    }
+    true
+}
+
+fn leave_out(
+    editor: &mut Editor,
+    frame: &AreaSnapshot,
+    picked: &placement::CopyPart,
+) -> Result<(), String> {
+    let (Some(project), Some(read)) = (
+        editor.project.as_ref(),
+        nodes::bundle_of(editor, &frame.bundle),
+    ) else {
+        return Ok(());
+    };
+    let Some(AreaModule::Group(copy)) = frame.module(&picked.node) else {
+        return Ok(());
+    };
+    let reader = project.reader();
+    let group = (reader.path_of(copy.based_on)).ok_or("The copy's group is gone")?;
+    let def = (project.read::<GroupDef>(group)).map_err(|_| format!("{group} doesn't read"))?;
+    let part = (nodes::node(&def.children, &picked.part)).ok_or("The group has no such part")?;
+    let label = shapes::node_label(part, reader.as_ref());
+    let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
+    let (name, named) = match part.name() {
+        Some(name) => (name.to_owned(), Vec::new()),
+        None => {
+            let name = rows::free_name(&label, &taken);
+            let named = vec![NamedPart {
+                group: group.to_owned(),
+                part: picked.part.clone(),
+                name: name.clone(),
+            }];
+            (name, named)
+        }
+    };
+    let mut edit = ContentEdit::new(format!("Leave {label} out of {}", file_title(group)));
+    read.write(&mut edit, project, &frame.bundle, |scene| {
+        if let Some(AreaModule::Group(copy)) = scene.module_mut(&picked.node) {
+            copy.own.insert(name.clone(), Said::TakenOff);
+        }
+    })?;
+    name_parts(&mut edit, project, named)?;
+    editor.apply(edit);
+    Ok(())
 }
 
 fn parts(
     ui: &mut Ui,
     cx: &mut FormCx,
     copy: &mut GroupCopy,
-    def: &GroupDef,
-    group: &str,
+    of: CopyOf,
     out: &mut Followups,
-    path: &str,
 ) -> bool {
+    let CopyOf {
+        def,
+        group,
+        path,
+        picked,
+    } = of;
     let reader = cx.project.reader();
     let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
     let mut listed = Vec::new();
@@ -102,7 +181,9 @@ fn parts(
         let part = node.as_module().filter(|part| can_be_named(part));
         let mut now = PartAct::None;
         let open = egui::Id::new(("part of a copy", path, &pointer));
-        let shown = part.is_some() && ui.data(|data| data.get_temp(open).unwrap_or(false));
+        let picked = picked == Some(pointer.as_str());
+        let shown =
+            part.is_some() && (picked || ui.data(|data| data.get_temp(open).unwrap_or(false)));
         ui.horizontal(|ui| {
             ui.add_space(12.0 * nodes::depth(&pointer).saturating_sub(1) as f32);
             if chip::toggle(ui, &label, shown).clicked() && part.is_some() {

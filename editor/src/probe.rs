@@ -11,25 +11,26 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiPostUpdateSet, PrimaryEguiContext};
 use engine::core::gui;
 use engine::core::math::{Pos, Size};
-use engine::core::units::{Meters, Seconds, WindowPx};
+use engine::core::units::{HourOfDay, Meters, Seconds, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged,
     EditorDrawing, EditorDrop, EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow,
-    EditorFieldState, EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorImportSheet,
-    EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace,
-    EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard,
-    EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
-    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorPicker, EditorPickerRow,
-    EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
-    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorStrip, EditorStripMark, EditorTab,
-    EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
-    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
-    EditorTree, EditorTreeRow, EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance,
-    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorFieldState, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
+    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
+    EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
+    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery,
+    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
+    EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot,
+    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
+    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
+    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing, EditorTimeline,
+    EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree, EditorTreeRow,
+    EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -422,11 +423,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             viewport: at(preview.rect),
             plays: preview.plays,
             handles: (preview.handles.into_iter())
-                .map(|handle| EditorHandle {
-                    moves: handle.moves,
-                    picked: handle.picked,
-                    at: window_pos(ctx, handle.at),
-                })
+                .map(|handle| editor_handle(ctx, handle))
                 .collect(),
             pieces: (preview.pieces.into_iter())
                 .map(|at| window_pos(ctx, at))
@@ -743,6 +740,7 @@ fn window_pos(ctx: &egui::Context, at: egui::Pos2) -> Pos<WindowPx> {
 }
 
 fn editor_stage(ctx: &egui::Context, stage: shown::ShownStage) -> EditorStage {
+    let strip = shown::pass(ctx).stage_strip.unwrap_or_default();
     EditorStage {
         viewport: gui::zoomed_window_rect(ctx, stage.rect),
         view_proj: stage.view_proj,
@@ -766,11 +764,58 @@ fn editor_stage(ctx: &egui::Context, stage: shown::ShownStage) -> EditorStage {
             armed: stage.drawing.armed,
             tip: stage.drawing.tip,
             refused: stage.drawing.refused,
-            points: stage.drawing.points,
+            notes: stage.drawing.notes,
+            amount: stage.drawing.amount,
+            takes_away: stage.drawing.takes_away,
+            takes: stage.drawing.takes,
+            water: (stage.drawing.water).map(|(level, depth)| EditorGhostWater { level, depth }),
+            ghost: (stage.drawing.ghost).map(|rect| gui::zoomed_window_rect(ctx, rect)),
             storey: stage.drawing.storey,
             inside: stage.drawing.inside,
         },
+        handles: stage
+            .handles
+            .into_iter()
+            .map(|handle| editor_handle(ctx, handle))
+            .collect(),
+        pins: stage
+            .pins
+            .into_iter()
+            .map(|(name, at)| EditorStagePin {
+                name,
+                at: window_pos(ctx, at),
+            })
+            .collect(),
+        strip: strip_controls(ctx, strip.controls),
+        shows: stage.ticks.iter().map(|&tick| tick.to_owned()).collect(),
+        show_ticks: strip_controls(ctx, strip.ticks),
+        hour: stage.hour.map(HourOfDay),
+        spell: stage.spell,
+        hidden: stage.hidden,
+        readout: stage.readout,
     }
+}
+
+fn editor_handle(ctx: &egui::Context, handle: shown::ShownHandle) -> EditorHandle {
+    EditorHandle {
+        moves: handle.moves,
+        picked: handle.picked,
+        at: window_pos(ctx, handle.at),
+    }
+}
+
+fn strip_controls(
+    ctx: &egui::Context,
+    controls: Vec<shown::ShownControl>,
+) -> Vec<EditorStripControl> {
+    controls
+        .into_iter()
+        .map(|control| EditorStripControl {
+            name: control.name,
+            on: control.on,
+            rect: gui::zoomed_window_rect(ctx, control.rect),
+        })
+        .collect()
 }
 
 fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> EditorCatalogue {
@@ -802,11 +847,21 @@ fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> Ed
             .map(|slot| EditorHotbarSlot {
                 digit: slot.digit,
                 kind: slot.kind,
-                pinned: slot.pinned,
+                kept: slot.kept,
                 armed: slot.armed,
                 rect: gui::zoomed_window_rect(ctx, slot.rect),
             })
             .collect(),
+        narrowing: catalogue.narrowing.map(|(choice, rect)| EditorNarrowing {
+            choice,
+            rect: gui::zoomed_window_rect(ctx, rect),
+        }),
+        browse_all: catalogue.browse_all.map(|(on, rect)| EditorStripControl {
+            name: "Browse all".to_owned(),
+            on,
+            rect: gui::zoomed_window_rect(ctx, rect),
+        }),
+        keep: (catalogue.keep).map(|rect| gui::zoomed_window_rect(ctx, rect)),
     }
 }
 
@@ -829,6 +884,7 @@ fn trees(ctx: &egui::Context) -> EditorTrees {
                         folder: row.folder,
                         open: row.open,
                         count: row.count,
+                        hidden: row.hidden,
                     })
                     .collect(),
                 selected: tree.selected,

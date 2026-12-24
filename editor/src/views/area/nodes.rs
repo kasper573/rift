@@ -10,7 +10,7 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::Meters;
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use engine::systems::area::scene::{self, SceneGroup, SceneNode};
-use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind, GROUP_FOOT, GROUP_STAGE};
+use engine::systems::area::{AreaDef, AreaModule, GROUP_FOOT, GROUP_STAGE};
 
 use super::copy_names::Renamed;
 use crate::app::Editor;
@@ -276,14 +276,6 @@ pub struct SceneModule {
     pub module: AreaModule,
 }
 
-/// The tag a node is badged and filtered by.
-pub(crate) fn kind_tag(node: &SceneNode) -> &'static str {
-    match node {
-        SceneNode::Group(_) => AreaModuleKind::Group.tag(),
-        SceneNode::Module(module) => module.kind().tag(),
-    }
-}
-
 /// The copy of a saved group a node is, when it is one.
 pub fn copy_of(node: &SceneNode) -> Option<&GroupCopy> {
     match node.as_module() {
@@ -339,6 +331,20 @@ pub fn walk<'a>(nodes: &'a [SceneNode], visit: &mut impl FnMut(&str, &'a SceneNo
 /// Whether `node` is a group of the scene's own, which holds its things itself.
 pub fn is_group(node: &SceneNode) -> bool {
     matches!(node, SceneNode::Group(_))
+}
+
+/// The node of `nodes` at `pointer`, to change.
+pub fn node_mut<'a>(nodes: &'a mut [SceneNode], pointer: &str) -> Option<&'a mut SceneNode> {
+    let path = path_of(pointer)?;
+    let (last, folders) = path.split_last()?;
+    let mut siblings = nodes;
+    for &index in folders {
+        siblings = match siblings.get_mut(index)? {
+            SceneNode::Group(group) => &mut group.children,
+            _ => return None,
+        };
+    }
+    siblings.get_mut(*last)
 }
 
 /// The node of `nodes` at `pointer`.
@@ -435,24 +441,6 @@ pub(crate) fn name_copies(
     }
 }
 
-/// Where new nodes of `bundle` go: the selected folder, or the folder holding the selected node,
-/// and otherwise the top level.
-pub fn insertion_folder(editor: &Editor, bundle: &str) -> String {
-    let selection = &editor.selection;
-    if selection.keys.first().map(String::as_str) != Some(bundle) || selection.parts.len() != 1 {
-        return String::new();
-    }
-    let pointer = &selection.parts[0];
-    let Some(read) = bundle_of(editor, bundle) else {
-        return String::new();
-    };
-    match node(read.nodes(), pointer) {
-        Some(node) if is_group(node) => pointer.clone(),
-        Some(_) => place_of(pointer).map_or_else(String::new, |(folder, _)| folder.to_owned()),
-        None => String::new(),
-    }
-}
-
 /// An edit of `bundle`'s scene: `change` changes its nodes and names the step, or answers `None` to
 /// make no step.
 pub(crate) fn scene_edit(
@@ -478,25 +466,6 @@ pub fn change_scene(
     change: impl FnOnce(&mut SceneEdit) -> Option<String>,
 ) -> bool {
     scene_edit(editor, bundle, change).is_some_and(|edit| editor.apply(edit))
-}
-
-/// Adds `new` to the insertion folder of `bundle` as one step, and selects what it added.
-pub fn add(editor: &mut Editor, bundle: &str, new: Vec<SceneNode>, label: &str) -> bool {
-    let Some(reader) = editor.reader() else {
-        return false;
-    };
-    let folder = insertion_folder(editor, bundle);
-    let mut added = Vec::new();
-    let applied = change_scene(editor, bundle, |scene| {
-        let mut new = new;
-        name_copies(scene.nodes(), &folder, &mut new, &reader);
-        added = SceneTree::new(scene).append(&folder, new);
-        Some(label.to_owned())
-    });
-    if applied {
-        select(editor, bundle, added);
-    }
-    applied
 }
 
 pub fn select(editor: &mut Editor, bundle: &str, pointers: Vec<String>) {

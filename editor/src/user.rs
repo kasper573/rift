@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::app::Editor;
 use crate::doc::ops::{NodeMove, follow_through};
 use crate::doc::{path_of, pointer_of};
-use crate::tree::RowToggle;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::catalogue::Hotbar;
 
@@ -189,12 +188,9 @@ pub struct RememberedGame {
     /// How the scene graph of each area and saved group is shown.
     #[serde(default)]
     pub scene_trees: BTreeMap<String, TreeView>,
-    /// What is hidden or locked in the scene of each area and saved group while it is worked on.
+    /// What is hidden in the scene of each area and saved group while it is worked on.
     #[serde(default)]
     pub scene_rows: BTreeMap<String, SceneRows>,
-    /// Whether the area and group boxes above a scene graph are folded to one line.
-    #[serde(default)]
-    pub boxes_folded: bool,
     /// What was picked last for the boxes of each kind.
     #[serde(default)]
     pub last_used: LastUsed,
@@ -212,7 +208,6 @@ impl RememberedGame {
             hotbar: Hotbar::default(),
             scene_trees: BTreeMap::new(),
             scene_rows: BTreeMap::new(),
-            boxes_folded: false,
             last_used: LastUsed::default(),
         }
     }
@@ -261,8 +256,6 @@ impl TextSize {
 #[serde(default)]
 pub struct TreeView {
     pub open: BTreeSet<String>,
-    pub hidden_kinds: BTreeSet<String>,
-    pub hide_empty_folders: bool,
 }
 
 impl TreeView {
@@ -275,36 +268,24 @@ impl TreeView {
     }
 }
 
-/// The nodes of a scene its user hid or locked, by their pointers in it.
+/// The nodes of a scene its user hid, by their pointers in it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SceneRows {
     pub hidden: BTreeSet<String>,
-    pub locked: BTreeSet<String>,
 }
 
 impl SceneRows {
     pub fn is_empty(&self) -> bool {
-        self.hidden.is_empty() && self.locked.is_empty()
-    }
-
-    pub(crate) fn of(&mut self, toggle: RowToggle) -> &mut BTreeSet<String> {
-        match toggle {
-            RowToggle::Hide => &mut self.hidden,
-            RowToggle::Lock => &mut self.locked,
-        }
+        self.hidden.is_empty()
     }
 
     /// Keeps to the nodes as `moves` moved them, letting go of those taken away.
     pub fn follow(&mut self, moves: &[NodeMove]) {
-        for rows in [&mut self.hidden, &mut self.locked] {
-            *rows = std::mem::take(rows)
-                .into_iter()
-                .filter_map(|pointer| {
-                    Some(pointer_of(&follow_through(moves, &path_of(&pointer)?)?))
-                })
-                .collect();
-        }
+        self.hidden = std::mem::take(&mut self.hidden)
+            .into_iter()
+            .filter_map(|pointer| Some(pointer_of(&follow_through(moves, &path_of(&pointer)?)?)))
+            .collect();
     }
 }
 

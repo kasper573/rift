@@ -1,21 +1,24 @@
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::schema::SchemaShapes;
+use std::collections::BTreeMap;
+
 use editor::views::area::draw::{self, DrawShape, Gesture};
-use editor::views::area::kinds::{Armed, Kind, PlainKind};
+use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
-use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action, view_key};
+use editor::views::area::warps::LeadsTo;
+use editor::views::area::{AreaAction, nodes, run_action};
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{Degrees, MeterSize, Storey};
-use engine::systems::area::group::{GroupCopy, GroupDef};
+use engine::core::units::{MeterSize, Meters};
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{Game, Map, box_footprint, path};
+use testkit::{Game, Map, TURF, box_footprint, path};
 
-use crate::support::{self, area, names, thing};
+use crate::support::{self, area};
 
 #[test]
 fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
@@ -35,70 +38,763 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
     }
 }
 
-/// A kind drawn on the stage lands in the area as the game takes it: a creature where the spot is
-/// clicked, and a pack of it within the outline drawn.
+/// Every row of the gesture table, a case a tool for a click, a drag, Shift and Ctrl: what the
+/// gesture lays in the area's scene, or takes from it, as the game takes it.
 #[test]
-fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
+fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = Game::new()
-        .area(support::AREA, &Map::open(64, 64), json!([]))
-        .hero(support::AREA, 1.0, 1.0)
-        .engine_rows()
-        .whole()
-        .npc("wolf", 20.0, json!([]));
-    let mut editor = support::open(game, &scratch);
-    let spot = vec![Pos::new(2.0, 2.0)];
-    let boxed = vec![Pos::new(2.0, 2.0), Pos::new(5.0, 4.0)];
-    let inner = vec![Pos::new(3.0, 2.5), Pos::new(4.0, 3.5)];
-    let den = vec![
-        Pos::new(10.0, 10.0),
-        Pos::new(16.0, 10.0),
-        Pos::new(13.0, 16.0),
+    let mut editor = support::open(town(), &scratch);
+    let at = |x: f64, y: f64| Pos::new(x, y);
+    let file = |table: &str, name: &str| Armed::File(path(table, name));
+    let click = Gesture::click;
+    let drag = Gesture::drag;
+    let (spot, line, patch) = (DrawShape::Spot, DrawShape::Line, DrawShape::Patch);
+    let barrel = file("prop", "barrel");
+    let wolf = file("npc", "wolf");
+    let wall = file("wall", "plain");
+    let lane = file("way", "lane");
+    let slab = file("floor", "slab");
+    let house = file("building", "house");
+    let pew = file("group", "pew");
+    let trigger = Armed::Ready(ReadyCard::Trigger);
+    let cases: Vec<(&str, &Armed, Gesture, Lays)> = vec![
+        (
+            "a thing clicked",
+            &barrel,
+            click(spot, at(4.0, 4.0)),
+            Lays::One(Thing),
+        ),
+        (
+            "a thing dragged",
+            &barrel,
+            drag(spot, at(8.0, 4.0), at(8.0, 9.0)),
+            Lays::One(Thing),
+        ),
+        (
+            "a thing taken",
+            &barrel,
+            click(spot, at(4.0, 4.0)).taking_away(),
+            Lays::Takes(Thing),
+        ),
+        (
+            "a life clicked",
+            &wolf,
+            click(spot, at(4.0, 14.0)),
+            Lays::One(Life),
+        ),
+        (
+            "a life dragged",
+            &wolf,
+            drag(patch, at(10.0, 12.0), at(18.0, 18.0)),
+            Lays::One(Life),
+        ),
+        (
+            "a life's box joined to theirs",
+            &wolf,
+            drag(patch, at(16.0, 14.0), at(22.0, 20.0)).adding(),
+            Lays::Grows(Life),
+        ),
+        (
+            "a box cut from a life's",
+            &wolf,
+            drag(patch, at(20.0, 12.0), at(24.0, 22.0)).taking_away(),
+            Lays::Shrinks(Life),
+        ),
+        (
+            "a wall clicked",
+            &wall,
+            click(line, at(30.0, 4.0)),
+            Lays::One(Wall),
+        ),
+        (
+            "a wall dragged",
+            &wall,
+            drag(line, at(26.0, 8.0), at(38.0, 8.0)),
+            Lays::One(Wall),
+        ),
+        (
+            "a wall gone on from",
+            &wall,
+            drag(line, at(38.0, 8.0), at(38.0, 14.0)).adding(),
+            Lays::Grows(Wall),
+        ),
+        (
+            "a stretch of a wall taken",
+            &wall,
+            drag(line, at(30.0, 8.0), at(34.0, 8.0)).taking_away(),
+            Lays::One(Wall),
+        ),
+        (
+            "a way clicked",
+            &lane,
+            click(line, at(8.0, 28.0)),
+            Lays::One(Way),
+        ),
+        (
+            "a way dragged",
+            &lane,
+            Gesture::through(line, vec![at(4.0, 34.0), at(12.0, 34.0), at(20.0, 36.0)]),
+            Lays::One(Way),
+        ),
+        (
+            "a way gone on from",
+            &lane,
+            Gesture::through(line, vec![at(20.0, 36.0), at(28.0, 36.0)]).adding(),
+            Lays::Grows(Way),
+        ),
+        (
+            "a stretch of a way taken",
+            &lane,
+            Gesture::through(line, vec![at(10.0, 34.0), at(14.0, 34.4)]).taking_away(),
+            Lays::One(Way),
+        ),
+        (
+            "a floor clicked",
+            &slab,
+            click(patch, at(44.0, 6.0)),
+            Lays::One(Floor),
+        ),
+        (
+            "a floor dragged",
+            &slab,
+            drag(patch, at(40.0, 12.0), at(46.0, 16.0)),
+            Lays::One(Floor),
+        ),
+        (
+            "a box joined to a floor",
+            &slab,
+            drag(patch, at(44.0, 14.0), at(50.0, 20.0)).adding(),
+            Lays::Grows(Floor),
+        ),
+        (
+            "a box cut from a floor",
+            &slab,
+            drag(patch, at(48.0, 18.0), at(52.0, 22.0)).taking_away(),
+            Lays::Shrinks(Floor),
+        ),
+        (
+            "a place clicked",
+            &trigger,
+            click(patch, at(6.0, 44.0)),
+            Lays::One(Place),
+        ),
+        (
+            "a place dragged",
+            &trigger,
+            drag(patch, at(12.0, 42.0), at(18.0, 46.0)),
+            Lays::One(Place),
+        ),
+        (
+            "a piece added to a place",
+            &trigger,
+            drag(patch, at(16.0, 44.0), at(22.0, 50.0)).adding(),
+            Lays::Grows(Place),
+        ),
+        (
+            "a box cut from a place",
+            &trigger,
+            drag(patch, at(20.0, 48.0), at(24.0, 52.0)).taking_away(),
+            Lays::Shrinks(Place),
+        ),
+        (
+            "a building clicked",
+            &house,
+            click(patch, at(40.0, 40.0)),
+            Lays::One(Building),
+        ),
+        (
+            "a building taken",
+            &house,
+            click(patch, at(40.0, 40.0)).taking_away(),
+            Lays::Takes(Building),
+        ),
+        (
+            "a building dragged",
+            &house,
+            drag(patch, at(34.0, 34.0), at(46.0, 46.0)),
+            Lays::One(Building),
+        ),
+        (
+            "a wing added to a building",
+            &house,
+            drag(patch, at(44.0, 38.0), at(54.0, 44.0)).adding(),
+            Lays::Grows(Building),
+        ),
+        (
+            "a group clicked",
+            &pew,
+            click(spot, at(56.0, 6.0)),
+            Lays::One(Group),
+        ),
+        (
+            "a group dragged",
+            &pew,
+            drag(spot, at(56.0, 12.0), at(60.0, 12.0)),
+            Lays::One(Group),
+        ),
+        (
+            "a group taken",
+            &pew,
+            click(spot, at(56.5, 6.5)).taking_away(),
+            Lays::Takes(Group),
+        ),
     ];
-    let wolf = Armed::File(path("npc", "wolf"));
-    let drawn = [
-        (Armed::Plain(PlainKind::Spot), DrawShape::Spot, &spot),
-        (Armed::Plain(PlainKind::Fog), DrawShape::Patch, &boxed),
-        (Armed::Plain(PlainKind::Place), DrawShape::Patch, &boxed),
-        (Armed::Plain(PlainKind::Place), DrawShape::Patch, &inner),
-        (wolf.clone(), DrawShape::Spot, &spot),
-        (wolf, DrawShape::Patch, &den),
+    for (says, card, gesture, lays) in cases {
+        row(&mut editor, says, card, &|_| {}, &gesture, lays);
+    }
+
+    let again = click(spot, at(8.0, 14.0));
+    assert!(
+        !support::lay(&mut editor, &area(), &wolf, |_| {}, &again),
+        "one who lives here already is not laid a second time"
+    );
+    assert!(
+        support::told(&editor).contains("already lives in this area"),
+        "the stage says why: {}",
+        support::told(&editor)
+    );
+
+    let openings = |editor: &Editor| -> usize {
+        nodes::modules(&support::scene(editor, &area()))
+            .iter()
+            .map(|module| match &module.module {
+                AreaModule::Building(building) => building
+                    .storeys
+                    .iter()
+                    .map(|storey| storey.openings.len())
+                    .sum(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let set_in = file("prop", "door");
+    let in_the_open = click(spot, at(4.0, 60.0));
+    assert!(!support::lay(
+        &mut editor,
+        &area(),
+        &set_in,
+        |_| {},
+        &in_the_open
+    ));
+    assert!(
+        support::told(&editor).ends_with("needs a wall"),
+        "{}",
+        support::told(&editor)
+    );
+    let (set, in_the_wall) = (openings(&editor), click(spot, at(34.0, 44.0)));
+    assert!(support::lay(
+        &mut editor,
+        &area(),
+        &set_in,
+        |_| {},
+        &in_the_wall
+    ));
+    assert_eq!(
+        openings(&editor),
+        set + 1,
+        "a door is set in the wall under the pointer"
+    );
+    assert!(support::lay(
+        &mut editor,
+        &area(),
+        &set_in,
+        |_| {},
+        &in_the_wall.clone().taking_away()
+    ));
+    assert_eq!(openings(&editor), set, "Ctrl takes the door there");
+
+    let scatter = Armed::Ready(ReadyCard::Scatter);
+    let strewn = engine::systems::area::prop::Scatter {
+        props: vec![
+            editor
+                .reader()
+                .expect("a game")
+                .id_of(&path("prop", "barrel"))
+                .expect("the prop"),
+        ],
+        per_square_meter: 0.5,
+        size: Default::default(),
+        wading: None,
+        seed: 0,
+    };
+    let barrels = |set: &mut draw::CardSet| {
+        set.next = Some(AreaModule::Place(area::AreaPlace {
+            scatter: Some(strewn.clone()),
+            ..Default::default()
+        }));
+    };
+    let strewn_box = drag(patch, at(4.0, 52.0), at(12.0, 60.0));
+    assert!(!support::lay(
+        &mut editor,
+        &area(),
+        &scatter,
+        |_| {},
+        &strewn_box
+    ));
+    assert_eq!(support::told(&editor), "Say what is strewn");
+    let scatters = [
+        ("a scatter dragged", strewn_box, Lays::One(Place)),
+        (
+            "a piece added to a scatter",
+            drag(patch, at(10.0, 56.0), at(16.0, 62.0)).adding(),
+            Lays::Grows(Place),
+        ),
+        (
+            "a box cut from a scatter",
+            drag(patch, at(14.0, 60.0), at(18.0, 63.0)).taking_away(),
+            Lays::Shrinks(Place),
+        ),
     ];
+    for (says, gesture, lays) in scatters {
+        row(&mut editor, says, &scatter, &barrels, &gesture, lays);
+    }
 
-    for (armed, shape, points) in drawn {
-        let before = support::scene(&editor, &area()).len();
-        let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("a kind the game holds");
-        let gesture = Gesture {
-            shape,
-            points: points.clone(),
-            storey: Storey::GROUND,
-            whole: false,
-            take_away: false,
-            unsnapped: false,
-            amount: 0,
-            height: None,
-        };
-        draw::lay(
-            &mut editor,
-            &view_key(&area()),
-            &snapshot,
-            &armed,
-            &kind,
-            &gesture,
-        );
-        support::files(&mut editor);
+    let camp = Armed::AreaGroup {
+        area: area(),
+        name: "Camp".to_owned(),
+    };
+    row(
+        &mut editor,
+        "a group of an area clicked",
+        &camp,
+        &|_| {},
+        &click(spot, at(24.0, 56.0)),
+        Lays::One(Thing),
+    );
+    row(
+        &mut editor,
+        "a group of an area taken",
+        &camp,
+        &|_| {},
+        &click(spot, at(24.0, 56.0)).taking_away(),
+        Lays::Takes(Thing),
+    );
 
-        let refused = editor
-            .project
-            .as_mut()
-            .and_then(|project| project.take_refused());
+    let files_before = on_disk(&mut editor, &scratch);
+    for x in [48.0, 56.0] {
+        let boxed = drag(patch, at(x, 50.0), at(x + 4.0, 54.0));
         assert!(
-            support::scene(&editor, &area()).len() == before + 1 && refused.is_none(),
-            "{armed:?}: {:?}",
-            refused.map(|taken| taken.refusal.sentence())
+            support::lay(&mut editor, &area(), &trigger, |_| {}, &boxed),
+            "a trigger laid: {}",
+            support::told(&editor)
+        );
+        assert_eq!(
+            support::refused(&mut editor),
+            None,
+            "the game takes a trigger as it is laid"
         );
     }
+    let answered_by: Vec<_> = nodes::modules(&support::scene(&editor, &area()))
+        .iter()
+        .filter_map(|module| match &module.module {
+            AreaModule::Place(place) => place.scripts.first().map(|runs| runs.script),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        answered_by.len() >= 2,
+        "each trigger answers when someone enters"
+    );
+    assert!(
+        (answered_by.iter().enumerate()).all(|(at, script)| !answered_by[..at].contains(script)),
+        "each trigger answers with a script of its own"
+    );
+    editor.undo();
+    editor.undo();
+    assert_eq!(
+        on_disk(&mut editor, &scratch),
+        files_before,
+        "a trigger and the script made for it are one undo"
+    );
+
+    let den = file("group", "den");
+    let files_before = on_disk(&mut editor, &scratch);
+    let drawn = Rect::from_points([at(40.0, 56.0), at(46.0, 62.0)]);
+    row(
+        &mut editor,
+        "a copy drawn of a group that holds one life",
+        &den,
+        &|_| {},
+        &drag(patch, drawn.min(), drawn.max()),
+        Lays::One(Group),
+    );
+    let content = support::content(&mut editor);
+    let here = content.by_path::<AreaDef>(&area()).expect("the area loads");
+    let live_in: Vec<Rect<Meters>> = area::placed(content, here)
+        .iter()
+        .filter(|placed| !placed.chain.is_empty())
+        .filter_map(|placed| match &placed.module {
+            area::LaidModule::Spawner(spawner) => spawner.within.bounds(),
+            area::LaidModule::Population(lives) => lives.within.bounds(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        live_in,
+        [drawn],
+        "the copy's life lives in the box drawn, not at its file's spot"
+    );
+    editor.undo();
+    assert_eq!(
+        on_disk(&mut editor, &scratch),
+        files_before,
+        "the copy and the name its part took in the group's file are one undo"
+    );
+
+    let door = Armed::Ready(ReadyCard::Door);
+    let scene_before = support::scene(&editor, &area()).len();
+    let files_before = on_disk(&mut editor, &scratch);
+    let leads = |set: &mut draw::CardSet| {
+        set.door.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
+    };
+    assert!(
+        !support::lay(
+            &mut editor,
+            &area(),
+            &door,
+            |_| {},
+            &click(spot, at(60.0, 40.0))
+        ),
+        "a door that leads nowhere is not laid"
+    );
+    assert!(support::lay(
+        &mut editor,
+        &area(),
+        &door,
+        leads,
+        &click(spot, at(60.0, 40.0))
+    ));
+    assert_eq!(support::refused(&mut editor), None);
+    let cellar = path("area", "cellar");
+    assert_eq!(
+        support::scene(&editor, &area()).len(),
+        scene_before + 1,
+        "this end of the door"
+    );
+    assert!(
+        !support::scene(&editor, &cellar).is_empty(),
+        "the other end, in the area made for it"
+    );
+    for (from, to) in [(area(), cellar.clone()), (cellar.clone(), area())] {
+        let arrives = support::door_of(&editor, &from)
+            .1
+            .expect("the door says where it leads");
+        let (way_back, _) = support::door_of(&editor, &to);
+        assert!(
+            way_back
+                .iter()
+                .all(|door| !engine::core::geometry::inside_outline(door, arrives)),
+            "who comes through from {from} stands outside the door back, at {arrives:?}"
+        );
+    }
+    let files_with_the_door = on_disk(&mut editor, &scratch);
+    assert!(
+        support::written_as_the_game_writes_it(&mut editor, "a door to a new area") > 0,
+        "the area made for the door holds files the game writes"
+    );
+    editor.undo();
+    assert_eq!(
+        differing(&on_disk(&mut editor, &scratch), &files_before),
+        Vec::<std::path::PathBuf>::new(),
+        "a door with its other end and the area made for it is one undo"
+    );
+    editor.redo();
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(
+        differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
+        Vec::<std::path::PathBuf>::new(),
+        "and done again it stands as it was laid, both ends and the area"
+    );
+}
+
+/// Every row of the table of joining and cutting outlines, for what holds many outlines (a
+/// place) and what holds one (a floor, a life).
+#[test]
+fn joining_and_cutting_an_outline_does_what_its_kind_can_hold() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(town(), &scratch);
+    let cards = [
+        (Place, Armed::Ready(ReadyCard::Trigger), 0.0),
+        (Floor, Armed::File(path("floor", "slab")), 20.0),
+        (Life, Armed::File(path("npc", "wolf")), 40.0),
+    ];
+    for (kind, card, y) in cards {
+        let boxed = |x: f64, top: f64, to_x: f64, bottom: f64| {
+            Gesture::drag(
+                DrawShape::Patch,
+                Pos::new(x, y + top),
+                Pos::new(to_x, y + bottom),
+            )
+        };
+        let count = |editor: &Editor| kinds(editor).get(&kind).copied().unwrap_or(0);
+        let pieces = |editor: &Editor| -> usize {
+            nodes::modules(&support::scene(editor, &area()))
+                .iter()
+                .map(|module| match &module.module {
+                    AreaModule::Place(place) if kind == Place => place.outlines.len(),
+                    _ => 0,
+                })
+                .sum()
+        };
+        let lay = |editor: &mut Editor, gesture: Gesture, adds_to: Option<String>| {
+            let laid = support::lay(
+                editor,
+                &area(),
+                &card,
+                |set| set.adds_to = adds_to,
+                &gesture,
+            );
+            (laid, support::told(editor))
+        };
+        assert!(
+            lay(&mut editor, boxed(2.0, 2.0, 14.0, 14.0), None).0,
+            "{kind:?}"
+        );
+        let own = nodes::modules(&support::scene(&editor, &area()))
+            .iter()
+            .find(|module| module.module.kind() == kind)
+            .map(|module| module.pointer.clone());
+
+        let before = reaches(&mut editor)[&kind];
+        assert!(
+            lay(&mut editor, boxed(12.0, 6.0, 18.0, 10.0).adding(), None).0,
+            "{kind:?}"
+        );
+        assert!(
+            reaches(&mut editor)[&kind] > before,
+            "{kind:?}: a box that touches is joined"
+        );
+        assert_eq!(
+            (count(&editor), pieces(&editor)),
+            (1, usize::from(kind == Place)),
+            "{kind:?}"
+        );
+
+        let (laid, told) = lay(&mut editor, boxed(30.0, 2.0, 34.0, 6.0).adding(), own);
+        match kind {
+            Place => assert_eq!((laid, pieces(&editor)), (true, 2), "a piece of its own"),
+            Floor => assert_eq!((laid, told.as_str()), (false, "Doesn't touch the floor")),
+            _ => assert_eq!((laid, told.as_str()), (false, "Doesn't touch their ground")),
+        }
+
+        let (laid, told) = lay(&mut editor, boxed(6.0, 6.0, 8.0, 8.0).taking_away(), None);
+        assert_eq!(
+            (laid, told.as_str()),
+            (false, "Would leave a hole. Cut in from an edge"),
+            "{kind:?}"
+        );
+
+        let (laid, told) = lay(&mut editor, boxed(4.0, 0.0, 5.0, 16.0).taking_away(), None);
+        match kind {
+            Place => assert_eq!(
+                (laid, pieces(&editor)),
+                (true, 3),
+                "more pieces of the same place"
+            ),
+            Floor => assert_eq!((laid, count(&editor)), (true, 2), "a floor each"),
+            _ => assert_eq!(
+                (laid, told.as_str()),
+                (false, "Would split their ground in two")
+            ),
+        }
+
+        assert!(
+            lay(&mut editor, boxed(0.0, 0.0, 40.0, 16.0).taking_away(), None).0,
+            "{kind:?}"
+        );
+        assert_eq!(
+            count(&editor),
+            0,
+            "{kind:?}: a cut that takes all of it takes it away"
+        );
+    }
+}
+
+/// Every file of the game as it lies on disk once all that was done is written.
+fn on_disk(
+    editor: &mut Editor,
+    scratch: &tempfile::TempDir,
+) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    support::written(editor);
+    support::bytes_under(&scratch.path().join("game"))
+}
+
+/// The files that one of two readings of a folder holds otherwise than the other, or alone.
+fn differing(
+    read: &BTreeMap<std::path::PathBuf, Vec<u8>>,
+    other: &BTreeMap<std::path::PathBuf, Vec<u8>>,
+) -> Vec<std::path::PathBuf> {
+    (read.keys().chain(other.keys()))
+        .filter(|file| read.get(*file) != other.get(*file))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Lays `gesture` with `card` in hand as `set`, and holds the scene to what the row says it
+/// lays, with nothing selected after it.
+fn row(
+    editor: &mut Editor,
+    says: &str,
+    card: &Armed,
+    set: &dyn Fn(&mut draw::CardSet),
+    gesture: &Gesture,
+    lays: Lays,
+) {
+    let before = kinds(editor);
+    let reach = reaches(editor);
+    assert!(
+        support::lay(editor, &area(), card, set, gesture),
+        "{says}: {}",
+        support::told(editor)
+    );
+    assert_eq!(support::refused(editor), None, "{says}");
+    let (after, reached) = (kinds(editor), reaches(editor));
+    let count =
+        |held: &BTreeMap<AreaModuleKind, usize>, kind| held.get(&kind).copied().unwrap_or(0);
+    let (kind, by, grows) = match lays {
+        Lays::One(kind) => (kind, 1, None),
+        Lays::Takes(kind) => (kind, -1, None),
+        Lays::Grows(kind) => (kind, 0, Some(true)),
+        Lays::Shrinks(kind) => (kind, 0, Some(false)),
+    };
+    assert_eq!(
+        count(&after, kind) as i64 - count(&before, kind) as i64,
+        by,
+        "{says}: {kind:?} in the scene"
+    );
+    if let Some(grows) = grows {
+        let (was, is) = (reach[&kind], reached[&kind]);
+        assert!(
+            if grows { is > was } else { is < was },
+            "{says}: covered {was} m², now {is}"
+        );
+    }
+    assert!(
+        editor.selection.parts.is_empty(),
+        "{says}: nothing is selected after laying"
+    );
+}
+
+/// What a row of the gesture table does to the scene: one more of a kind, one fewer, or one of
+/// them covering more ground or less.
+enum Lays {
+    One(AreaModuleKind),
+    Takes(AreaModuleKind),
+    Grows(AreaModuleKind),
+    Shrinks(AreaModuleKind),
+}
+
+use AreaModuleKind::{Building, Floor, Group, Life, Place, Thing, Wall, Way};
+
+/// How many modules of each kind the area's scene holds.
+fn kinds(editor: &Editor) -> BTreeMap<AreaModuleKind, usize> {
+    let scene = support::scene(editor, &area());
+    let mut kinds = BTreeMap::new();
+    for module in nodes::modules(&scene) {
+        *kinds.entry(module.module.kind()).or_default() += 1;
+    }
+    kinds
+}
+
+/// How much ground the modules of each kind cover, by the boxes round them, and for the lines
+/// how far they run.
+fn reaches(editor: &mut Editor) -> BTreeMap<AreaModuleKind, f64> {
+    let snapshot = support::shown(editor, &area());
+    let mut reaches = BTreeMap::new();
+    for module in snapshot.doc.modules() {
+        let covered = match module.module {
+            AreaModule::Wall(run) => length(&run.points),
+            AreaModule::Way(way) => length(&way.points),
+            AreaModule::Place(place) => place.outlines.iter().map(|outline| ground(outline)).sum(),
+            AreaModule::Life(life) => ground(&life.outline),
+            AreaModule::Floor(floor) => ground(&floor.outline),
+            _ => snapshot
+                .module_bounds(module.pointer)
+                .map_or(0.0, |bounds| bounds.area()),
+        };
+        *reaches.entry(module.module.kind()).or_default() += covered;
+    }
+    reaches
+}
+
+fn length(points: &[Pos<Meters>]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| pair[0].distance_to(pair[1]))
+        .sum()
+}
+
+fn ground(outline: &[Pos<Meters>]) -> f64 {
+    let around = outline.iter().zip(outline.iter().cycle().skip(1));
+    (around.map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>() / 2.0).abs()
+}
+
+/// A game with one of every kind a card lays, on a field wide enough for each.
+fn town() -> Game {
+    let stone = json!({ "tile": 2.0, "drawn_by": { "shader": path("shader", "stone") } });
+    let pew = json!([
+        { "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 0.5, "y": 0.5 } }
+    ]);
+    let camp = json!([{ "type": "group", "name": "Camp", "children": [
+        { "type": "thing", "prop": path("prop", "barrel"), "at": { "x": 60.5, "y": 60.5 } }
+    ] }]);
+    Game::new()
+        .area(support::AREA, &Map::open(64, 64), camp)
+        .hero(support::AREA, 1.0, 1.0)
+        .edit_default("area", |area| {
+            area["terrains"] = json!({ "0": path("terrain", TURF) });
+        })
+        .engine_rows()
+        .whole()
+        .npc("wolf", 20.0, json!([]))
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .prop("barrel", box_footprint(1.0, 1.0))
+        .prop("door", json!([]))
+        .edit("prop", "door", |door| {
+            door["opening"] = json!({ "passes": "shut" })
+        })
+        .row("material", "stone", stone)
+        .row(
+            "wall",
+            "plain",
+            json!({ "thick": 0.3, "height": 3.0, "made_of": path("material", "stone") }),
+        )
+        .row("floor", "slab", json!({ "made_of": path("material", "stone") }))
+        .row(
+            "way",
+            "lane",
+            json!({
+                "width": 2.0,
+                "terrain": path("terrain", testkit::TURF),
+                "steepest": 8.0,
+                "shoulder": 1.0,
+            }),
+        )
+        .row(
+            "building",
+            "house",
+            json!({
+                "door": path("prop", "door"),
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": { "shape": "flat", "material": path("material", "stone") },
+                "windows": null,
+                "stairs": {
+                    "made_of": path("material", "stone"),
+                    "rise": 0.2,
+                    "going": 0.25,
+                    "width": 1.0,
+                },
+            }),
+        )
+        .group("pew", pew)
+        .group(
+            "den",
+            json!([{ "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": { "x": 0.0, "y": 0.0 } }]),
+        )
 }
 
 #[test]
@@ -120,27 +816,8 @@ fn a_saved_group_is_never_laid_inside_itself() {
     for (bundle, laid) in [(area(), true), (pew.clone(), false)] {
         let placed = |editor: &Editor| nodes::modules(&support::scene(editor, &bundle)).len();
         let before = placed(&editor);
-        let snapshot = AreaSnapshot::for_bundle(&mut editor, &bundle).expect("the scene opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("the pew is a kind");
-        let gesture = Gesture {
-            shape: DrawShape::Spot,
-            points: vec![Pos::new(1.0, 1.0)],
-            storey: Storey::GROUND,
-            whole: false,
-            take_away: false,
-            unsnapped: false,
-            amount: 0,
-            height: None,
-        };
-        draw::lay(
-            &mut editor,
-            &view_key(&bundle),
-            &snapshot,
-            &armed,
-            &kind,
-            &gesture,
-        );
-        support::files(&mut editor);
+        let gesture = Gesture::click(DrawShape::Spot, Pos::new(1.0, 1.0));
+        support::lay(&mut editor, &bundle, &armed, |_| {}, &gesture);
         assert_eq!(
             placed(&editor),
             before + usize::from(laid),
@@ -149,11 +826,40 @@ fn a_saved_group_is_never_laid_inside_itself() {
     }
 }
 
+/// A place is picked at its edge alone: the ground inside it stays the ground, for what stands
+/// there and for a box drawn over it.
 #[test]
-fn new_nodes_land_in_the_selected_group_or_beside_the_selected_node() {
+fn a_place_is_picked_at_its_edge_and_not_by_the_ground_inside_it() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let quay = json!([{
+        "type": "place",
+        "name": "quay",
+        "safe": true,
+        "outlines": [testkit::box_border([2.0, 2.0, 3.0, 3.0])],
+    }]);
+    let game = support::game().area(support::AREA, &Map::open(8, 8), quay);
+    let mut editor = support::open(game, &scratch);
+    let snapshot = support::shown(&mut editor, &area());
+    assert_eq!(
+        snapshot.hit(Pos::new(3.5, 3.5)),
+        None,
+        "the ground inside a place picks nothing"
+    );
+    assert_eq!(
+        snapshot.hit(Pos::new(2.2, 3.5)).as_deref(),
+        Some("/0"),
+        "its edge picks the place"
+    );
+}
+
+/// What a card lays goes to the end of the group *Goes into* names, else to the end of the area:
+/// the order of what stands there is kept, and a new copy takes its group's name numbered past
+/// its siblings.
+#[test]
+fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let snapshot = support::shown(&mut editor, &area());
     assert_eq!(
         snapshot.module_bounds("/0/children/1"),
         Some(Rect::new(Pos::new(2.0, 4.0), Size::new(2.0, 1.0))),
@@ -164,41 +870,47 @@ fn new_nodes_land_in_the_selected_group_or_beside_the_selected_node() {
         Some("/0/children/1")
     );
 
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
-    assert_eq!(nodes::insertion_folder(&editor, &area()), "/0");
-    nodes::select(&mut editor, &area(), vec!["/0/children/0".to_owned()]);
-    assert_eq!(nodes::insertion_folder(&editor, &area()), "/0");
-    nodes::select(&mut editor, &area(), Vec::new());
-    assert_eq!(nodes::insertion_folder(&editor, &area()), "");
-
-    nodes::select(&mut editor, &area(), vec!["/0/children/1".to_owned()]);
-    assert!(nodes::add(
-        &mut editor,
-        &area(),
-        vec![thing("door")],
-        "Add a door"
-    ));
-    let scene = support::scene(&editor, &area());
-    let added = nodes::node(&scene, "/0/children/2").expect("the door");
-    assert_eq!(names(std::slice::from_ref(added)), ["door"]);
-    assert_eq!(editor.selection.parts, ["/0/children/2"]);
-
-    let reader = editor.reader().expect("a reader");
-    let pew = SceneNode::from(GroupCopy {
-        name: None,
-        based_on: reader.id_of(&path("group", "pew")).expect("the pew"),
-        at: Pos::new(5.0, 5.0),
-        turn: Degrees(0.0),
-        own: Default::default(),
-    });
-    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
-    nodes::add(&mut editor, &area(), vec![pew.clone(), pew], "Add pews");
+    let pew = Armed::File(path("group", "pew"));
+    let into_pews = |set: &mut draw::CardSet| set.goes_into = Some("/0".to_owned());
+    let held = support::scene(&editor, &area())[0].children().len();
+    for at in [Pos::new(5.0, 1.0), Pos::new(5.0, 6.0)] {
+        let click = Gesture::click(DrawShape::Spot, at);
+        assert!(support::lay(&mut editor, &area(), &pew, into_pews, &click));
+    }
     let scene = support::scene(&editor, &area());
     let name = |pointer: &str| nodes::node(&scene, pointer).and_then(SceneNode::name);
+    assert_eq!(scene.len(), 1, "nothing is laid beside the group");
+    assert_eq!(scene[0].children().len(), held + 2);
     assert_eq!(
-        (name("/0/children/3"), name("/0/children/4")),
+        (
+            name(&format!("/0/children/{held}")),
+            name(&format!("/0/children/{}", held + 1))
+        ),
         (Some("pew (2)"), Some("pew (3)")),
-        "a new copy takes its group's name numbered past its siblings"
+        "each goes last in the group, named past its siblings"
+    );
+    assert!(
+        editor.selection.parts.is_empty(),
+        "nothing is selected after laying"
+    );
+
+    let click = Gesture::click(DrawShape::Spot, Pos::new(5.0, 3.0));
+    assert!(support::lay(&mut editor, &area(), &pew, |_| {}, &click));
+    let scene = support::scene(&editor, &area());
+    assert_eq!(
+        scene.len(),
+        2,
+        "without a group named, the area takes it, last"
+    );
+    assert!(!nodes::is_group(&scene[1]));
+
+    let gone = |set: &mut draw::CardSet| set.goes_into = Some("/7".to_owned());
+    let click = Gesture::click(DrawShape::Spot, Pos::new(2.0, 6.0));
+    assert!(support::lay(&mut editor, &area(), &pew, gone, &click));
+    assert_eq!(
+        support::scene(&editor, &area()).len(),
+        3,
+        "a group that is gone leaves what is laid to the area"
     );
 }
 
@@ -209,7 +921,7 @@ fn saving_a_group_for_reuse_leaves_one_copy_and_the_area_as_it_was() {
     let before = shown(support::content(&mut editor));
 
     nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let snapshot = support::shown(&mut editor, &area());
     save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
 
     let made = path("group", "pews");
@@ -242,7 +954,7 @@ fn a_copy_made_to_stand_alone_is_a_group_of_what_it_brought_and_the_area_as_it_w
     let mut editor = open(chapel(), &scratch);
     let before = shown(support::content(&mut editor));
 
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let snapshot = support::shown(&mut editor, &area());
     run_action(
         &mut editor,
         &snapshot,
@@ -296,7 +1008,7 @@ fn a_change_for_every_copy_leaves_what_another_says_and_a_new_name_is_followed()
         turned
     };
 
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let snapshot = support::shown(&mut editor, &area());
     let every = AreaAction::ChangeForEveryCopy("/0".to_owned());
     run_action(&mut editor, &snapshot, every);
     let changed = [(1.5, 30.0), (3.5, 90.0), (5.5, 30.0)];

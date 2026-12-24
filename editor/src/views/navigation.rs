@@ -38,15 +38,6 @@ impl<U: Unit<Scalar = f64>> Viewport<U> {
     }
 }
 
-pub(crate) fn pixels_per_unit(available: Vec2, content: Vec2) -> f32 {
-    (available.x / content.x.max(1.0)).min(available.y / content.y.max(1.0))
-}
-
-/// The zoom that fits `content`, in metres, into `available` pixels.
-pub(crate) fn fit_zoom(available: Vec2, content: Vec2) -> f32 {
-    pixels_per_unit(available, content) / PX_PER_METER
-}
-
 fn offset<U: Unit<Scalar = f64>>(v: Vec2) -> Offset<U> {
     Offset::new(f64::from(v.x), f64::from(v.y))
 }

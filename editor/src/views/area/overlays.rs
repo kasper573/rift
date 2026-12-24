@@ -600,7 +600,6 @@ pub(super) fn overlay_modules(
             );
         }
     }
-    let editing = view.in_place.first().cloned();
     let pointed = if view.draws() {
         None
     } else {
@@ -616,15 +615,8 @@ pub(super) fn overlay_modules(
         hovered: false,
         ..held(pointer)
     };
-    let wash = |module: &AreaModule, pointer: &str, selected: bool| {
-        let alpha = if editing.as_deref().is_some_and(|e| e != pointer) {
-            0.24
-        } else if selected {
-            1.0
-        } else {
-            0.67
-        };
-        ink::wash(color_of(module), alpha)
+    let wash = |module: &AreaModule, selected: bool| {
+        ink::wash(color_of(module), if selected { 1.0 } else { 0.67 })
     };
     let in_sight = frame.told_in_sight();
     let seen: HashSet<NodeId> = in_sight.iter().map(|module| module.id).collect();
@@ -633,7 +625,7 @@ pub(super) fn overlay_modules(
         let mut asked: Vec<&String> = selected.iter().chain(&parts).collect();
         asked.sort_unstable();
         let seen: Vec<NodeId> = in_sight.iter().map(|module| module.id).collect();
-        (frame.made, hovered, &editing, asked, seen).hash(&mut hasher);
+        (frame.made, hovered, asked, seen).hash(&mut hasher);
         hasher.finish()
     };
     let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
@@ -703,7 +695,7 @@ pub(super) fn overlay_modules(
             continue;
         }
         let bounds = footing.bounds;
-        let color = wash(module, node.pointer, held.selected);
+        let color = wash(module, held.selected);
         let width = if held.selected { 2.0 } else { 1.0 };
         if !loads(frame, module) {
             ui::paint::dashed_line(
@@ -755,15 +747,6 @@ pub(super) fn overlay_modules(
                 frame.labels.chip(anchor, label(), color);
             } else {
                 frame.labels.aside(anchor, label, color);
-            }
-        }
-        if held.part && shapes::has_size(module) {
-            for corner in footing.corners(canvas) {
-                painter.rect_filled(
-                    ERect::from_center_size(canvas.point_at(corner), Vec2::splat(6.0)),
-                    0.0,
-                    color,
-                );
             }
         }
     }
@@ -851,7 +834,7 @@ fn pick_outlines<'a>(
     frame: &'a AreaFrame,
     modules: impl Iterator<Item = DocModule<'a>>,
     held: &dyn Fn(&str) -> Option<Held>,
-    wash: &dyn Fn(&AreaModule, &str, bool) -> Color32,
+    wash: &dyn Fn(&AreaModule, bool) -> Color32,
     color: Color32,
 ) -> PickedOutlines {
     let mut standing = HashSet::new();
@@ -869,11 +852,7 @@ fn pick_outlines<'a>(
                 return None;
             }
             frame.footing(node)?;
-            Some((
-                node.id,
-                wash(module, node.pointer, held.selected),
-                held.selected,
-            ))
+            Some((node.id, wash(module, held.selected), held.selected))
         })
         .collect();
     PickedOutlines {

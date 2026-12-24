@@ -1,5 +1,5 @@
-//! The hand on the stage: how the pointer and the keys drive Select and Draw, the camera, and
-//! what each draws over the picture while it works.
+//! The hand on the stage: how the pointer and the keys drive selecting and drawing, the camera,
+//! and what each draws over the picture while it works.
 
 use std::sync::Arc;
 
@@ -11,20 +11,19 @@ use engine::systems::area::{AreaModule, AreaModuleKind, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
-use ui::words;
 
 use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
-use super::draw::{self, Drawn, DrawnChange, Gesture, Refused};
-use super::kinds::{Armed, Click, GroundBrush, Kind, Shelf};
+use super::draw::{self, Gesture, Refused};
+use super::kinds::{Armed, GroupCard, Kind, Shelf};
 use super::liquid::Flood;
-use super::modules::{context_menu_at, show_menu};
+use super::menu::{context_menu_at, show_menu};
 use super::select::{
-    copy_selection, delete_selection, duplicate_selection, move_selection, paste_anchor,
-    paste_in_place, select_input, selected_nodes, snapped_delta, start_paste,
+    copy_selection, delete_selection, duplicate_selection, move_selection, select_input,
+    selected_nodes, snapped_delta,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, AreaOverlay, lay, nodes, pins, placement, shapes};
+use super::{AreaDrag, AreaFrame, Inside, lay, nodes, pins, placement, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -34,7 +33,7 @@ use crate::tabs::file_title;
 /// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
 const PAN_PER_SECOND: f32 = 0.6;
 
-/// How far one press of the turn key turns what is laid next, or a prop selected.
+/// How far one press of the turn key turns what is laid next, or what is selected.
 const TURN_STEP: Degrees = Degrees(15.0);
 
 pub fn input(
@@ -47,7 +46,6 @@ pub fn input(
     let response = frame.response;
     let modifiers = ui.input(|i| i.modifiers);
     lay_strokes(editor, ui, view_key, frame);
-    draw::wheel(editor, ui, view_key, frame);
     if navigate(editor, ui, view_key, frame) {
         return;
     }
@@ -61,14 +59,31 @@ pub fn input(
         );
         return;
     }
-    if let Some(ground) = frame.pointer_ground
-        && let Some(Dragged::Row { table, key }) = response
+    if editor.views.area.view(view_key).picks_back_to {
+        pick_back_to(
+            editor,
+            painter,
+            view_key,
+            frame,
+            EditorKey::Unsnapped.held_among(modifiers),
+        );
+        return;
+    }
+    if let Some(ground) = frame.pointer_ground {
+        let card = response
+            .dnd_release_payload::<Armed>()
+            .map(|card| (*card).clone());
+        let file = || match response
             .dnd_release_payload::<Dragged>()
             .map(|dragged| (*dragged).clone())
-        && Shelf::holds(&table)
-    {
-        drop_file(editor, view_key, frame, key, ground);
-        return;
+        {
+            Some(Dragged::Row { table, key }) if Shelf::holds(&table) => Some(Armed::File(key)),
+            _ => None,
+        };
+        if let Some(card) = card.or_else(file) {
+            drop_card(editor, view_key, frame, card, ground);
+            return;
+        }
     }
     if response.secondary_clicked() {
         context_menu_at(editor, view_key, frame);
@@ -80,41 +95,39 @@ pub fn input(
         select_input(editor, ui, view_key, frame, modifiers);
     }
     show_menu(ui, editor, view_key, frame);
-    super::automatic::show_menu(ui, editor, view_key, frame);
 }
 
-/// A file of a kind dragged from a list and let go of over the stage: what a click of
-/// the kind lays there, or the kind armed when a click of it lays nothing.
-fn drop_file(
+/// A card dragged from the catalogue, or a file from a list, and let go of over the stage: what
+/// a click of it lays there, and the card is put down again. A card that works by strokes is
+/// picked up instead.
+fn drop_card(
     editor: &mut Editor,
     view_key: &str,
     frame: &AreaFrame,
-    path: String,
+    card: Armed,
     ground: Pos<Meters>,
 ) {
-    let armed = Armed::File(path);
-    let Some(kind) = Kind::of(&armed, &frame.reader) else {
+    let Some(kind) = Kind::of(&card, &frame.reader) else {
         editor.warn(format!(
             "{} doesn't load, so nothing of it is laid",
-            armed.name()
+            card.name(&frame.names)
         ));
         return;
     };
-    match kind.click(false) {
-        Click::Lays(shape) => {
-            let gesture = Gesture {
-                shape,
-                points: vec![crate::views::snap(ground, false)],
-                storey: editor.views.area.view(view_key).storey,
-                whole: false,
-                take_away: false,
-                unsnapped: false,
-                amount: 0,
-                height: None,
-            };
-            draw::lay(editor, view_key, frame, &armed, &kind, &gesture);
-        }
-        _ => super::catalogue::arm(editor, view_key, armed),
+    if kind.strokes() {
+        super::catalogue::arm(editor, view_key, card);
+        return;
+    }
+    let held = editor.views.area.view(view_key).drawing.armed().cloned();
+    super::catalogue::arm(editor, view_key, card.clone());
+    let storey = editor.views.area.view(view_key).storey();
+    let mut gesture = Gesture::click(kind.click(), crate::views::snap(ground, false)).on(storey);
+    gesture.across = frame.canvas.across();
+    draw::lay(editor, view_key, frame, &card, &kind, &gesture);
+    let view = editor.views.area.view_mut(view_key);
+    match held {
+        Some(held) => view.drawing.arm(held),
+        None => view.select_mode(),
     }
 }
 
@@ -135,7 +148,7 @@ pub(crate) fn navigate(
     )
 }
 
-/// The shore an armed liquid would reach from under the pointer, spread a little farther every
+/// The shore the liquid in hand would reach from under the pointer, spread a little farther every
 /// frame: begun again where the pointer comes to ground the flood shown doesn't cover, or where
 /// a body laid there would stand at another level.
 pub(super) fn flood_ghost(
@@ -152,8 +165,8 @@ pub(super) fn flood_ghost(
         .map(|project| project.files.revision());
     let view = editor.views.area.view_mut(view_key);
     let over = Kind::Liquid(liquid)
-        .amount()
-        .map_or(1.0, |amount| amount.at(view.drawing.notches));
+        .amount(&frame.content, &frame.reader)
+        .map_or(1.0, |amount| amount.at(view.drawing.set.notches));
     let ghost = &mut view.liquid;
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         ghost.cancel();
@@ -199,18 +212,12 @@ pub(super) fn flood_ghost(
     }
 }
 
-/// How much the flood an armed liquid shows would lay and how deep, as far as it has spread,
-/// and whether it stands as high as its hollow's `rim` lets it.
-pub(super) fn flood_said(flood: &Flood, rim: Option<Meters>) -> String {
+/// What the flood of the liquid `name` in hand would lay, as far as it has spread: how deep it
+/// stands at its deepest.
+pub(super) fn flood_said(name: &str, flood: &Flood) -> String {
     format!(
-        "{} · deepest {} m{}{}",
-        area_said(flood.flooded()),
+        "{name}, {} m at its deepest{}",
         crate::forms::metres(flood.deepest.0),
-        if rim == Some(flood.level) {
-            " · up to its rim"
-        } else {
-            ""
-        },
         if flood.is_whole() {
             ""
         } else {
@@ -219,10 +226,11 @@ pub(super) fn flood_said(flood: &Flood, rim: Option<Meters>) -> String {
     )
 }
 
-/// A stroke of an armed brush or terrain: begun where the button goes down on the ground,
-/// applied every frame the pointer is dragged, written as one step when it comes up. A stroke
-/// begun while the bundle is read again after an edit, or while the stroke before it is laid, is
-/// held as the brush goes and laid on the bundle as it stands once it can be.
+/// A stroke of the card that shapes the ground or of a terrain: begun where the button goes
+/// down on the ground, applied every frame the pointer is dragged, written as one step when it
+/// comes up. A stroke begun while the bundle is read again after an edit, or while the stroke
+/// before it is laid, is held as the brush goes and laid on the bundle as it stands once it can
+/// be.
 pub(super) fn brush_input(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -238,48 +246,21 @@ pub(super) fn brush_input(
         return;
     };
     let take_away = ui.input(|i| EditorKey::ToggleSelection.held(i));
-    let whole = ui.input(|i| EditorKey::ExtendSelection.held(i));
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
-    let filled = match (kind, whole && !take_away && response.clicked()) {
-        (Kind::Terrain(_), true) => {
-            match frame
-                .press_ground(ui)
-                .map(|at| enclosed(editor, view_key, frame, at))
-            {
-                Some(Some(outline)) => Some(outline),
-                Some(None) => {
-                    editor.warn("Nothing encloses the pointer here: a floor, a room or a walled yard is filled");
-                    return;
-                }
-                None => None,
-            }
-        }
-        _ => None,
-    };
     let view = editor.views.area.view_mut(view_key);
-    if let (Kind::Brush(_), Some(amount)) = (kind, kind.amount()) {
-        view.brush.strength = amount.at(view.drawing.notches) as f32;
-    }
-    let Some(what) = stroke_kind(kind, take_away, view.paint_mask) else {
+    let Some(what) = stroke_kind(kind, take_away, view.shape, view.paint_mask) else {
         return;
     };
-    if let Some(outline) = filled {
-        let mut held = HeldStroke::new(what);
-        held.fill(&view.brush, outline);
-        held.end();
-        view.held_strokes.push_back(held);
-    }
     if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
         // A frame is drawn only when something changes, and a brush held still changes nothing
         // but the ground under it.
         ui.ctx().request_repaint();
     }
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
-        && filled_none(whole, kind)
         && let Some(ground) = frame.press_ground(ui)
     {
         if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
-            editor.warn(held_said(&holder));
+            editor.warn(held_said(frame, &holder));
             return;
         }
         let mut held = HeldStroke::new(what);
@@ -354,44 +335,19 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
     }
 }
 
-/// Whether a press with `kind` armed begins a stroke of the brush: all but a Shift click with a
-/// terrain armed, which fills.
-fn filled_none(whole: bool, kind: &Kind) -> bool {
-    !(whole && matches!(kind, Kind::Terrain(_)))
-}
-
-/// The outline of what encloses `at` on the frame's stage: a floor, a room or a walled yard.
-fn enclosed(
-    editor: &Editor,
-    view_key: &str,
-    frame: &AreaFrame,
-    at: Pos<Meters>,
-) -> Option<Vec<Pos<Meters>>> {
-    let view = editor.views.area.view(view_key);
-    let scene = nodes::modules(frame.doc.bundle().nodes());
-    let cx = super::draw::DrawCx {
-        reader: &frame.reader,
-        bundle: &frame.bundle,
-        content: &frame.content,
-        area: frame.area(),
-        scene: &scene,
-        turn: view.drawing.turn,
-        inside: view.inside.as_deref(),
-        hollow: None,
-    };
-    Some(super::enclose::around(&cx, at, view.storey)?.outline())
-}
-
-/// What a stroke of `kind` lays: Ctrl turns raising to lowering, and painting to taking paint
-/// off.
-fn stroke_kind(kind: &Kind, take_away: bool, mask: super::brush::PaintMask) -> Option<StrokeKind> {
+/// What a stroke of `kind` lays: the card that shapes does what `shape` says, and with Ctrl it
+/// lowers whichever that is; a terrain paints, and with Ctrl takes paint off.
+fn stroke_kind(
+    kind: &Kind,
+    take_away: bool,
+    shape: SculptMode,
+    mask: super::brush::PaintMask,
+) -> Option<StrokeKind> {
     Some(match *kind {
         Kind::Terrain(_) if take_away => StrokeKind::Unpaint { mask },
-        Kind::Brush(GroundBrush::Raise) if take_away => StrokeKind::Sculpt(SculptMode::Lower),
-        Kind::Brush(GroundBrush::Raise) => StrokeKind::Sculpt(SculptMode::Raise),
-        Kind::Brush(GroundBrush::Level) => StrokeKind::Sculpt(SculptMode::Level),
-        Kind::Brush(GroundBrush::Smooth) => StrokeKind::Sculpt(SculptMode::Smooth),
         Kind::Terrain(terrain) => StrokeKind::Paint { terrain, mask },
+        Kind::Shape if take_away => StrokeKind::Sculpt(SculptMode::Lower),
+        Kind::Shape => StrokeKind::Sculpt(shape),
         _ => return None,
     })
 }
@@ -437,6 +393,34 @@ fn pick_place(
     }
 }
 
+/// Where leaving a private copy comes back to, picked for the door's card in hand: the ground
+/// under the pointer, taken by a click.
+fn pick_back_to(
+    editor: &mut Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+    fine: bool,
+) {
+    let Some(ground) = frame.pointer_ground else {
+        return;
+    };
+    let at = crate::views::snap(ground, fine);
+    let ink = Color32::from_rgb(255, 230, 120);
+    let on_screen = frame.canvas.to_screen(at);
+    painter.circle_stroke(on_screen, 6.0, EStroke::new(2.0, ink));
+    (frame.labels).chip(
+        on_screen + Vec2::new(10.0, -6.0),
+        "Back to here".to_owned(),
+        ink,
+    );
+    if frame.response.clicked() {
+        let view = editor.views.area.view_mut(view_key);
+        view.drawing.set.door.back_to = Some(at);
+        view.picks_back_to = false;
+    }
+}
+
 pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let canvas = &frame.canvas;
     let view = editor.views.area.view(view_key);
@@ -471,75 +455,6 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
         super::handles::overlay(editor, painter, view_key, frame);
     }
     fog_overlay(editor, painter, frame);
-    if let Some(listener) = view.listener {
-        let at = canvas.to_screen(listener);
-        painter.circle_stroke(at, 8.0, EStroke::new(2.0, Color32::from_rgb(170, 110, 255)));
-        painter.text(
-            at + Vec2::new(10.0, -8.0),
-            egui::Align2::LEFT_TOP,
-            "listening",
-            egui::FontId::proportional(11.0),
-            Color32::from_rgb(170, 110, 255),
-        );
-    }
-    if let Some(ghost) = &view.paste
-        && let Some(ground) = frame.pointer_ground
-    {
-        let at = paste_anchor(ground);
-        let mut whole: Option<Rect<Meters>> = None;
-        let ghosts = nodes::modules(&ghost.nodes);
-        for module in &ghosts {
-            let mut placed = module.module.clone();
-            placed.shift(at.x, at.y);
-            if let Some(bounds) = shapes::bounds(&placed, None) {
-                let kind = placed.kind();
-                let color = super::overlays::module_color(kind);
-                ui::paint::dashed_line(
-                    painter,
-                    &canvas.outline(bounds),
-                    EStroke::new(1.5, color),
-                    6.0,
-                    4.0,
-                );
-                if matches!(kind, AreaModuleKind::Life | AreaModuleKind::Thing) {
-                    frame.labels.chip(
-                        canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
-                        shapes::label(&placed, frame.reader.as_ref()),
-                        color,
-                    );
-                }
-                whole = Some(whole.map_or(bounds, |w| w.union(&bounds)));
-            }
-        }
-        if let Some(whole) = whole {
-            ui::paint::dashed_line(
-                painter,
-                &canvas.outline(whole),
-                EStroke::new(1.0, Color32::from_rgba_unmultiplied(255, 120, 160, 160)),
-                8.0,
-                6.0,
-            );
-        }
-        frame.labels.chip(
-            canvas.to_screen(ground) + Vec2::new(16.0, 8.0),
-            format!(
-                "{} module{} from {}",
-                ghosts.len(),
-                words::plural(ghosts.len()),
-                file_title(&ghost.clip.from)
-            ),
-            Color32::WHITE,
-        );
-        editor.foot.left.push(format!(
-            "click or {} places · {} cancels",
-            EditorKey::Confirm.name(),
-            EditorKey::Cancel.name()
-        ));
-        editor.foot.left.push(format!(
-            "{} pastes at the same spot",
-            EditorKey::PasteInPlace.name()
-        ));
-    }
     draw::overlay(editor, painter, view_key, frame);
 }
 
@@ -602,18 +517,8 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     }
 }
 
-/// A stretch of ground of `square_metres` as a designer reads it: in hectares once it is one
-/// tenth of one.
-fn area_said(square_metres: f64) -> String {
-    if square_metres >= 1000.0 {
-        format!("{:.1} ha", square_metres / 10_000.0)
-    } else {
-        format!("{} m²", square_metres.round())
-    }
-}
-
-/// What the ring of a kind that works by strokes says a stroke does, with Ctrl held when
-/// `take_away`, and the colour it is drawn in: none for a kind that works otherwise.
+/// What the ring of a card that works by strokes says a stroke does, with Ctrl held when
+/// `take_away`, and the colour it is drawn in: none for a card that works otherwise.
 pub(super) fn ring_said(
     editor: &Editor,
     view_key: &str,
@@ -622,64 +527,50 @@ pub(super) fn ring_said(
     take_away: bool,
 ) -> Option<(Color32, String)> {
     let view = editor.views.area.view(view_key);
-    let (color, does) = match *kind {
+    let across = crate::forms::metres(view.brush.radius.0 * 2.0);
+    let at = frame.at();
+    Some(match *kind {
         Kind::Terrain(terrain) => {
             let def = draw::loaded(&frame.content, &frame.reader, terrain)?;
             let [r, g, b, _] = <[u8; 4]>::from(def.color);
-            let name = kind.name(&frame.reader);
-            (
-                Color32::from_rgb(r, g, b),
-                if take_away {
-                    format!("{name} · drag takes hand paint off")
-                } else {
-                    format!(
-                        "{name} · drag paints · {} click fills what encloses the pointer · {} takes \
-                         hand paint off · {}% fray",
-                        EditorKey::ExtendSelection.name(),
-                        EditorKey::ToggleSelection.name(),
-                        (view.brush.falloff * 100.0).round()
-                    )
-                },
-            )
-        }
-        Kind::Brush(_)
-            if let Some(holder) = frame.pointer_ground.and_then(|at| ground_held(frame, at)) =>
-        {
-            (Color32::from_rgb(200, 70, 60), held_said(&holder))
-        }
-        Kind::Brush(brush) => {
-            let does = match (brush, take_away) {
-                (GroundBrush::Raise, true) => "drag lowers".to_owned(),
-                (GroundBrush::Raise, false) => {
-                    format!("drag raises · {} lowers", EditorKey::ToggleSelection.name())
-                }
-                (GroundBrush::Level, _) => "drag levels to where the stroke began".to_owned(),
-                (GroundBrush::Smooth, _) => "drag smooths".to_owned(),
+            let name = kind.name(&frame.reader, &frame.names);
+            let says = if take_away {
+                format!("takes your paint off, back to the area's own ground, {across} m across")
+            } else {
+                format!("{name}, {across} m across")
             };
-            (
-                kind.ink(),
-                format!(
-                    "{} · {does} · {}% strength",
-                    brush.as_ref(),
-                    (view.brush.strength * 100.0).round()
-                ),
-            )
+            (Color32::from_rgb(r, g, b), says)
+        }
+        Kind::Shape if let Some(holder) = at.and_then(|at| ground_held(frame, at)) => {
+            (ui::theme::DANGER, held_said(frame, &holder))
+        }
+        Kind::Shape => {
+            let lowers = take_away || view.shape == SculptMode::Lower;
+            let does = match view.shape {
+                _ if lowers => "Lowers",
+                SculptMode::Raise => "Raises",
+                SculptMode::Level => "Levels to where the stroke begins",
+                SculptMode::Smooth => "Smooths",
+                SculptMode::Lower => "Lowers",
+            };
+            let stops = (view.brush.stops_at)
+                .filter(|_| view.shape == SculptMode::Raise || lowers)
+                .map_or_else(String::new, |stop| {
+                    format!(" to {} m", crate::forms::metres(stop.0))
+                });
+            let wet = if lowers && at.is_some_and(|at| frame.area().lying_at(at).is_some()) {
+                " · the water stays where it is"
+            } else {
+                ""
+            };
+            (kind.ink(), format!("{does}{stops}, {across} m across{wet}"))
         }
         _ => return None,
-    };
-    Some((
-        color,
-        format!(
-            "{does} · {} m · {} {} sizes",
-            crate::forms::metres(view.brush.radius.0),
-            EditorKey::BrushSmaller.name(),
-            EditorKey::BrushLarger.name()
-        ),
-    ))
+    })
 }
 
 /// The brush as a ring on the ground under the pointer, a fainter ring where its strength
-/// starts to fall off, and a tip that says what a stroke does.
+/// starts to fall off, and a label that says what a stroke does.
 pub(super) fn brush_overlay(
     editor: &Editor,
     painter: &egui::Painter,
@@ -688,7 +579,7 @@ pub(super) fn brush_overlay(
     kind: &Kind,
 ) {
     let view = editor.views.area.view(view_key);
-    let Some(ground) = frame.pointer_ground else {
+    let Some(ground) = frame.at() else {
         return;
     };
     let canvas = &frame.canvas;
@@ -700,12 +591,9 @@ pub(super) fn brush_overlay(
         canvas.circle(ground, view.brush.radius.0),
         EStroke::new(2.0, color),
     ));
-    if view.brush.falloff > 0.0 {
+    if view.brush.soft_edge {
         painter.add(egui::Shape::closed_line(
-            canvas.circle(
-                ground,
-                view.brush.radius.0 * f64::from((1.0 - view.brush.falloff).max(0.05)),
-            ),
+            canvas.circle(ground, view.brush.radius.0 / 2.0),
             EStroke::new(1.0, ui::ink::wash(color, 0.5)),
         ));
     }
@@ -716,14 +604,10 @@ pub(super) fn brush_overlay(
     );
 }
 
-/// The prop the armed kind would stand under the pointer, for the viewport to show where it
-/// would land.
+/// The first prop the card in hand would stand under the pointer, for the viewport to show
+/// where it would land.
 pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost> {
-    let changes = draw::would_lay(editor, view_key, frame)?.ok()?;
-    let placed = changes.iter().find_map(|change| match change {
-        DrawnChange::Add(AreaModule::Thing(thing)) => thing.placed(),
-        _ => None,
-    })?;
+    let placed = (draw::ghost_props(editor, view_key, frame).into_iter()).next()?;
     let area = frame.area();
     Some(Ghost {
         prop: placed.prop,
@@ -733,6 +617,7 @@ pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Optio
     })
 }
 
+/// The keys of the stage, while it has them.
 pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
     let input = ui.input(|i| i.clone());
     let pressed = |key: EditorKey| key.pressed(&input);
@@ -743,38 +628,17 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         }
         return;
     }
+    if super::area_size::cut_keys(editor, &input, view_key) {
+        return;
+    }
     super::catalogue::keys(editor, &input, view_key);
-    {
-        let view = editor.views.area.view_mut(view_key);
-        if pressed(EditorKey::SelectTool) {
-            view.select_mode();
-        }
-        for (key, overlay) in [
-            (EditorKey::WalkOverlay, AreaOverlay::Walk),
-            (EditorKey::ContoursOverlay, AreaOverlay::Contours),
-            (EditorKey::FootprintsOverlay, AreaOverlay::Footprints),
-            (EditorKey::AutomaticOverlay, AreaOverlay::Automatic),
-            (EditorKey::FlowOverlay, AreaOverlay::Flow),
-        ] {
-            if pressed(key) {
-                view.toggle(overlay);
-            }
-        }
-        if pressed(EditorKey::BrushSmaller) {
-            view.brush.shrink();
-        }
-        if pressed(EditorKey::BrushLarger) {
-            view.brush.grow();
-        }
-        if pressed(EditorKey::TopDown) {
-            view.camera.top_down();
-        }
-        if pressed(EditorKey::StoreyUp) {
-            view.storey = Storey(view.storey.0.saturating_add(1).min(top_storey(frame).0));
-        }
-        if pressed(EditorKey::StoreyDown) {
-            view.storey = Storey(view.storey.0.saturating_sub(1));
-        }
+    let more = pressed(EditorKey::More);
+    if more || pressed(EditorKey::Less) {
+        amount(editor, view_key, frame, more);
+    }
+    let up = pressed(EditorKey::StoreyUp);
+    if up || pressed(EditorKey::StoreyDown) {
+        storey(editor, view_key, frame, up);
     }
     if pressed(EditorKey::ArmUnderPointer) {
         arm_under_pointer(editor, view_key, frame);
@@ -788,15 +652,28 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     }
     if pressed(EditorKey::Cancel) {
         let view = editor.views.area.view_mut(view_key);
-        if view.cancel_gesture() || view.paste.take().is_some() {
+        if view.cancel_gesture() || view.copy_part.take().is_some() {
             return;
         }
         if view.draws() {
             view.select_mode();
-        } else if view.show_only.take().is_none() && view.inside.take().is_none() {
-            view.in_place.pop();
+        } else if view.catalogue.browse_all {
+            view.catalogue.browse_all = false;
+        } else if !editor.selection.parts.is_empty() {
             editor.selection.parts.clear();
+        } else {
+            view.leave();
         }
+        return;
+    }
+    let pastes = pressed(EditorKey::Paste)
+        || ui.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(_)))
+        });
+    if pastes {
+        super::select::pick_up_copied(editor, view_key);
         return;
     }
     if editor.views.area.view(view_key).draws() {
@@ -806,56 +683,41 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if pressed(EditorKey::Confirm)
         && let [node] = selected_nodes(editor, frame).as_slice()
     {
-        match frame.module(node) {
-            Some(AreaModule::Group(_)) => placement::edit_in_place(editor, view_key, frame, node),
-            Some(AreaModule::Building(_)) => {
-                super::select::go_inside(editor, view_key, frame, node)
-            }
-            _ => {}
-        }
+        super::select::open(editor, view_key, frame, node, None);
     }
-    if pressed(EditorKey::Delete) && !super::handles::remove_point(editor, view_key, frame) {
+    if pressed(EditorKey::Delete)
+        && !super::handles::remove_point(editor, view_key, frame)
+        && !super::copy_card::leave_picked_out(editor, view_key, frame)
+    {
         delete_selection(editor, frame);
     }
-    let (copied, pasted) = ui.input(|i| {
-        (
-            i.events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Copy)),
-            i.events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Paste(_))),
-        )
-    });
-    if copied || pressed(EditorKey::Copy) {
+    if pressed(EditorKey::NextHandle) {
+        super::handles::step(editor, view_key, frame, !input.modifiers.shift);
+    }
+    let event = |wanted: fn(&egui::Event) -> bool| ui.input(|i| i.events.iter().any(wanted));
+    let cut = pressed(EditorKey::Cut) || event(|event| matches!(event, egui::Event::Cut));
+    if cut || pressed(EditorKey::Copy) || event(|event| matches!(event, egui::Event::Copy)) {
         copy_selection(editor, frame);
         if let Some(clip) = editor.clipboard.as_ref().and_then(Clipboard::scene) {
             ui.ctx().copy_text(clip.nodes.text());
         }
-    }
-    if pressed(EditorKey::PasteInPlace) {
-        paste_in_place(editor, frame);
-    } else if pasted || pressed(EditorKey::Paste) {
-        start_paste(editor, view_key);
+        if cut {
+            delete_selection(editor, frame);
+        }
     }
     if pressed(EditorKey::Duplicate) {
         duplicate_selection(editor, frame);
     }
     if pressed(EditorKey::SelectAll) {
-        super::select::select_all(editor, frame);
+        super::select::select_all(editor, view_key, frame);
     }
-    if pressed(EditorKey::SaveForReuse) {
-        super::reuse::ask(editor, frame);
+    if pressed(EditorKey::Group) && !editor.selection.parts.is_empty() {
+        super::panel::group_selected(editor, view_key, frame);
     }
     if editor.selection.parts.is_empty() {
         pan_keys(editor, view_key, &input);
     } else if let Some([x, y]) = EditorKey::Move.arrow(&input) {
-        let step = if EditorKey::FineStep.held(&input) {
-            1.0 / 16.0
-        } else {
-            0.5
-        };
-        move_selection(editor, frame, f64::from(x) * step, f64::from(y) * step);
+        move_selection(editor, frame, f64::from(x) * 0.5, f64::from(y) * 0.5);
     }
     if pressed(EditorKey::ContextMenu) {
         let at = frame.pointer.unwrap_or(frame.canvas.screen.center());
@@ -863,12 +725,124 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
             .pointer_ground
             .unwrap_or(editor.views.area.view(view_key).camera.target);
         let view = editor.views.area.view_mut(view_key);
-        super::modules::open_menu(ui.ctx(), view, view_key, at, ground);
+        super::menu::open_menu(ui.ctx(), view, view_key, at, ground);
+    }
+}
+
+/// Less or more: the amount of the card in hand, a brush's ring among them, else of what is
+/// selected: a thing's size, a building's storeys, how many live, a floor's height, how thick a
+/// scatter lies.
+fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
+    let view = editor.views.area.view_mut(view_key);
+    if let Some(armed) = view.drawing.armed() {
+        let Some(kind) = Kind::of(armed, &frame.reader) else {
+            return;
+        };
+        if kind.strokes() {
+            if more {
+                view.brush.grow();
+            } else {
+                view.brush.shrink();
+            }
+        } else if let Some(amount) = kind.amount(&frame.content, &frame.reader) {
+            let step = if more { 1 } else { -1 };
+            view.drawing.set.notches = amount.kept(view.drawing.set.notches + step);
+        }
+        return;
+    }
+    let selected = selected_nodes(editor, frame);
+    if selected.is_empty() {
+        return;
+    }
+    let reader = frame.reader.clone();
+    let step = if more { 1.0 } else { -1.0 };
+    let mut refused = None;
+    nodes::change_scene(editor, &frame.bundle, |scene| {
+        let mut changed = false;
+        for node in &selected {
+            match scene.module_mut(node)? {
+                AreaModule::Thing(thing) => {
+                    let scale = ((f64::from(thing.scale) + 0.1 * step) * 10.0).round() / 10.0;
+                    thing.scale = scale.clamp(0.1, 10.0) as f32;
+                    changed = true;
+                }
+                AreaModule::Life(life) => {
+                    if let Some(count) = &mut life.count {
+                        *count = (i64::from(*count) + step as i64).max(1) as u32;
+                        changed = true;
+                    }
+                }
+                AreaModule::Floor(floor) => {
+                    floor.height = Meters(floor.height.0 + 0.25 * step);
+                    changed = true;
+                }
+                AreaModule::Building(building) => {
+                    let done = if more {
+                        building.add_storey()
+                    } else {
+                        building.remove_storey(building.storeys.len().saturating_sub(1))
+                    };
+                    match done {
+                        Ok(()) => changed = true,
+                        Err(why) => refused = Some(why),
+                    }
+                }
+                AreaModule::Place(place) => {
+                    if let Some(scatter) = &mut place.scatter {
+                        let by: f32 = if more { 1.25 } else { 0.8 };
+                        scatter.per_square_meter *= by;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            return None;
+        }
+        let what = shapes::nodes_label(scene, &selected, reader.as_ref())?;
+        Some(format!("{what}: {}", if more { "more" } else { "less" }))
+    });
+    if let Some(why) = refused {
+        editor.warn(why);
+    }
+}
+
+/// The storey above or below: inside a building, the storey worked on; else, while a way of
+/// steps is in hand, the storey it is drawn from.
+fn storey(editor: &mut Editor, view_key: &str, frame: &AreaFrame, up: bool) {
+    let top = top_storey(frame);
+    let view = editor.views.area.view_mut(view_key);
+    let moved = |storey: Storey, top: u8| {
+        if up {
+            Storey(storey.0.saturating_add(1).min(top))
+        } else {
+            Storey(storey.0.saturating_sub(1))
+        }
+    };
+    if let Some(inside) = view.inside.clone() {
+        let storeys = match frame.module(&inside.building) {
+            Some(AreaModule::Building(building)) => building.storeys.len(),
+            _ => 1,
+        };
+        let top = u8::try_from(storeys.saturating_sub(1)).unwrap_or(u8::MAX);
+        view.inside = Some(Inside {
+            storey: moved(inside.storey, top),
+            ..inside
+        });
+        view.pick_inside(None, None);
+        return;
+    }
+    let steps = (view.drawing.armed())
+        .and_then(|armed| Kind::of(armed, &frame.reader))
+        .is_some_and(|kind| draw::is_steps(frame, &kind));
+    if steps {
+        view.drawing.storey = moved(view.drawing.storey, top.0);
     }
 }
 
 /// Brings the selection into frame, or the whole area when nothing is selected.
-fn frame_selection(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
+pub(super) fn frame_selection(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let selected = selected_nodes(editor, frame);
     let bounds = selected
         .iter()
@@ -891,7 +865,7 @@ fn pan_keys(editor: &mut Editor, view_key: &str, input: &egui::InputState) {
 }
 
 /// The highest storey anything of the scene stands on.
-pub(super) fn top_storey(frame: &AreaFrame) -> Storey {
+pub(super) fn top_storey(frame: &super::AreaSnapshot) -> Storey {
     top_storey_of(frame)
 }
 
@@ -910,15 +884,32 @@ pub(super) fn top_storey_of(snapshot: &super::AreaSnapshot) -> Storey {
     Storey(u8::try_from(top).unwrap_or(u8::MAX))
 }
 
-/// Arms the kind of whatever is under the pointer, with its turn, its scale and a floor's height:
-/// a module of the scene, else the liquid that lies there, else the terrain of the ground.
+/// Picks up the card of whatever is under the pointer, with its turn, its size and a floor's
+/// height: a module of the scene, else the liquid that lies there, else the terrain of the
+/// ground. Over a place while a place's card is held, that place is the one Shift adds to.
 fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
-    let Some(ground) = frame.pointer_ground else {
+    if let Some(ground) = frame.at() {
+        pick_up_at(editor, view_key, frame, ground);
+    }
+}
+
+/// Picks up the card of whatever stands at `ground`, as the key that does it under the pointer.
+pub(super) fn pick_up_at(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    ground: Pos<Meters>,
+) {
+    let hit = frame.hit(ground);
+    let module = hit.as_ref().and_then(|node| frame.module(node).cloned());
+    let view = editor.views.area.view_mut(view_key);
+    let held = (view.drawing.armed()).and_then(|armed| Kind::of(armed, &frame.reader));
+    if let (Some(node), Some(AreaModule::Place(_)), Some(Kind::Place(_) | Kind::Scatter)) =
+        (&hit, &module, held)
+    {
+        view.drawing.set.adds_to = Some(node.clone());
         return;
-    };
-    let module = frame
-        .hit(ground)
-        .and_then(|node| frame.module(&node).cloned());
+    }
     let area = frame.area();
     let armed = match &module {
         Some(module) => Armed::of_module(module, &frame.reader),
@@ -932,7 +923,7 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             .map(|path| Armed::File(path.to_owned())),
     };
     let Some(armed) = armed else {
-        editor.warn("Nothing here has a kind to arm");
+        editor.warn("Nothing here has a card to pick up");
         return;
     };
     let height = match &module {
@@ -948,27 +939,42 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     super::catalogue::arm(editor, view_key, armed);
     let drawing = &mut editor.views.area.view_mut(view_key).drawing;
     if let Some(turn) = turn {
-        drawing.turn = turn;
+        drawing.set.turn = turn;
     }
-    drawing.height = height;
+    drawing.set.height = height;
     if let (Some(scale), Some(amount)) = (
         scale,
         drawing
             .armed()
             .and_then(|armed| Kind::of(armed, &frame.reader))
-            .and_then(|kind| kind.amount()),
+            .and_then(|kind| kind.amount(&frame.content, &frame.reader)),
     ) {
-        drawing.notches = ((f64::from(scale) - amount.from) / amount.step).round() as i32;
+        drawing.set.notches = amount.kept(amount.notches_for(f64::from(scale)));
     }
 }
 
-/// Turns what is laid next by a step while a kind is armed, else the selection: things
-/// by the step, anything else a quarter.
+/// Turns what is laid next by a step while a card is held, else the selection: things, copies
+/// and whoever stands at a spot by the step, anything else a quarter. A copy that brings fog
+/// turns by quarters too, as fog lies along the area's axes.
 fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
-    let step = Degrees(if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 });
+    let stepped = |turn: Degrees, step: Degrees| {
+        let step = if clockwise { step.0 } else { -step.0 };
+        Degrees((turn.0 + step).rem_euclid(360.0))
+    };
+    let by = |turn: Degrees| stepped(turn, TURN_STEP);
+    let by_quarters = |turn: Degrees| stepped(turn, Degrees(90.0));
     let view = editor.views.area.view_mut(view_key);
     if view.draws() {
-        view.drawing.turn = Degrees((view.drawing.turn.0 + step.0).rem_euclid(360.0));
+        let foggy = (view.drawing.armed())
+            .and_then(|armed| Kind::of(armed, &frame.reader))
+            .is_some_and(|kind| match kind {
+                Kind::Group(GroupCard::Saved { group, .. }) => {
+                    placement::brings_fog(&frame.content, &frame.reader, group)
+                }
+                _ => false,
+            });
+        let turn = view.drawing.set.turn;
+        view.drawing.set.turn = if foggy { by_quarters(turn) } else { by(turn) };
         return;
     }
     let turned = selected_nodes(editor, frame);
@@ -976,12 +982,22 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
         return;
     }
     let reader = frame.reader.clone();
+    let foggy: Vec<&String> = (turned.iter())
+        .filter(|node| {
+            (frame.picture.placed.iter()).any(|placed| {
+                placed.origin == **node && matches!(placed.module, LaidModule::Fog(_))
+            })
+        })
+        .collect();
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &turned {
             match scene.module_mut(node)? {
-                AreaModule::Thing(thing) => {
-                    thing.turn = Degrees((thing.turn.0 + step.0).rem_euclid(360.0));
+                AreaModule::Thing(thing) => thing.turn = by(thing.turn),
+                AreaModule::Group(copy) if foggy.contains(&node) => {
+                    copy.turn = by_quarters(copy.turn);
                 }
+                AreaModule::Group(copy) => copy.turn = by(copy.turn),
+                AreaModule::Life(life) if life.at.is_some() => life.facing = by(life.facing),
                 module => shapes::turn(module, clockwise),
             }
         }
@@ -1007,7 +1023,11 @@ fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
     })
 }
 
-/// What a brush is told over ground `holder` holds.
-fn held_said(holder: &str) -> String {
-    format!("{holder} holds this ground: move or reshape it to change the ground here")
+/// What a brush is told over ground the module at `holder` holds.
+fn held_said(frame: &AreaFrame, holder: &str) -> String {
+    let name = frame.module(holder).map_or_else(
+        || "Something".to_owned(),
+        |module| shapes::label(module, frame.reader.as_ref()),
+    );
+    format!("{name} holds this ground: move or reshape it to change the ground here")
 }

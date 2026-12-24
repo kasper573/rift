@@ -1,28 +1,34 @@
-//! Drawing on the stage: one grammar of gestures for every kind. A kind is armed, the pointer
-//! carries a ghost of what the next gesture lays with a tip that says so in words, and a click,
-//! a drag or a run of clicks lays it as one step. Ctrl takes away, Shift is the whole of it, Alt
-//! goes off the snap, and the wheel sets the kind's amount.
+//! Drawing on the stage: one rule for every card. A card is held, the pointer carries a ghost of
+//! what the next gesture lays at its real size with a label that says the result in words, and a
+//! click puts one here while a drag draws it from here to there, each as one step. Ctrl takes
+//! away, Shift adds to what stands, Alt goes off the snap, and the less and more keys set the
+//! card's amount.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::ground::Hollow;
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, Storey};
+use engine::systems::area::group::{self, GroupCopy};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{Area, AreaModule, AreaPlace, WeatherId};
+use engine::systems::area::{Area, AreaModule, AreaPlace};
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
 
+use super::area_places::{self, Heading};
 use super::brush::HeldStroke;
-use super::kinds::{Armed, Click, Drag, Kind};
+use super::copy_card::{self, NamedPart};
+use super::kinds::{Armed, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
-use super::{AreaFrame, AreaSnapshot, enclose, overlays, shapes};
+use super::warps::{DoorCard, DoorPlan};
+use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::tabs::file_title;
+use crate::project::ContentEdit;
 use crate::views::snap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,39 +38,76 @@ pub enum DrawShape {
     Patch,
 }
 
-/// One gesture on the stage, the same for every kind. A spot is a point, with the point it is
-/// aimed at when it was dragged; a line its points; a patch one point to fill what encloses it,
-/// two the corners of a box, or more an outline.
+/// One gesture on the stage, the same for every card: a click, which names one point, or a drag
+/// from one point to another. A spot dragged faces where the drag ended; a line dragged runs
+/// through its points; a patch dragged is the box between its two corners.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gesture {
     pub shape: DrawShape,
     pub points: Vec<Pos<Meters>>,
+    /// The storey what is laid stands on: that of what is under the pointer.
     pub storey: Storey,
-    /// Shift: the whole of it (a room, a basin, the whole area).
-    pub whole: bool,
-    /// Ctrl: take away what the armed kind lays.
+    /// Shift: add to what stands.
+    pub adds: bool,
+    /// Ctrl: take away what the card in hand lays.
     pub take_away: bool,
-    /// Alt: any point, off the snap.
+    /// Alt: off the snap.
     pub unsnapped: bool,
-    /// Notches of the wheel since the kind was armed: a level, a height, a count of storeys.
-    pub amount: i32,
-    /// A height taken off the stage with the kind, which a floor lies over in place of the
-    /// ground's.
-    pub height: Option<Meters>,
+    /// The way the screen runs from left to right over the ground, which a length a click lays
+    /// follows.
+    pub across: Offset<Meters>,
 }
 
 impl Gesture {
-    /// The box a patch of two corners or more spans.
-    pub fn bounds(&self) -> Rect<Meters> {
-        Rect::from_points(self.points.iter().copied())
+    /// A click at `at` with a card whose click lays `shape`.
+    pub fn click(shape: DrawShape, at: Pos<Meters>) -> Gesture {
+        Gesture::through(shape, vec![at])
     }
 
-    /// The outline of a patch: the box of two corners, corner by corner, else its points.
-    pub fn outline(&self) -> Vec<Pos<Meters>> {
-        match self.points.as_slice() {
-            [_, _] => box_outline(self.bounds()),
-            points => points.to_vec(),
+    /// A drag from `from` to `to` with a card whose drag lays `shape`.
+    pub fn drag(shape: DrawShape, from: Pos<Meters>, to: Pos<Meters>) -> Gesture {
+        Gesture::through(shape, vec![from, to])
+    }
+
+    /// A gesture of `shape` through `points`.
+    pub fn through(shape: DrawShape, points: Vec<Pos<Meters>>) -> Gesture {
+        Gesture {
+            shape,
+            points,
+            storey: Storey::GROUND,
+            adds: false,
+            take_away: false,
+            unsnapped: false,
+            across: Offset::new(1.0, 0.0),
         }
+    }
+
+    /// The same with Shift held.
+    pub fn adding(mut self) -> Gesture {
+        self.adds = true;
+        self
+    }
+
+    /// The same with Ctrl held.
+    pub fn taking_away(mut self) -> Gesture {
+        self.take_away = true;
+        self
+    }
+
+    /// The same on `storey`.
+    pub fn on(mut self, storey: Storey) -> Gesture {
+        self.storey = storey;
+        self
+    }
+
+    /// Whether it is a click: one point, where a drag names two or more.
+    pub fn is_click(&self) -> bool {
+        self.points.len() == 1
+    }
+
+    /// The box its points span.
+    pub fn bounds(&self) -> Rect<Meters> {
+        Rect::from_points(self.points.iter().copied())
     }
 }
 
@@ -78,7 +121,7 @@ pub fn box_outline(rect: Rect<Meters>) -> Vec<Pos<Meters>> {
     ]
 }
 
-/// Why a gesture lays nothing, as a sentence that names what is in the way and what to do.
+/// Why a gesture lays nothing, as the ghost says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused(pub String);
 
@@ -88,50 +131,137 @@ impl Refused {
     }
 }
 
-/// What the wheel sets while a kind is armed: what it counts, as the ghost says it, its value
-/// at no notch, how much a notch moves it, and the bounds it keeps to.
+/// How a press of the less or the more key moves an amount.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AmountStep {
+    By(f64),
+    Times(f64),
+}
+
+/// What the less and more keys set while a card is held: what it counts, as the panel names it,
+/// its value at first, how a press moves it, and the bounds it keeps to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Amount {
     pub word: &'static str,
     pub from: f64,
-    pub step: f64,
+    pub step: AmountStep,
     pub least: f64,
     pub most: f64,
 }
 
 impl Amount {
-    /// The value `notches` of the wheel set.
+    /// The value after `notches` presses of the more key, or of the less key below zero.
     pub fn at(&self, notches: i32) -> f64 {
-        (self.from + self.step * f64::from(notches)).clamp(self.least, self.most)
+        let value = match self.step {
+            AmountStep::By(step) => self.from + step * f64::from(notches),
+            AmountStep::Times(factor) => self.from * factor.powi(notches),
+        };
+        value.clamp(self.least, self.most)
     }
 
-    /// The notches that keep the value within its bounds.
-    fn kept(&self, notches: i32) -> i32 {
-        let span = |bound: f64| ((bound - self.from) / self.step).round() as i32;
-        notches.clamp(
-            span(self.least).min(span(self.most)),
-            span(self.least).max(span(self.most)),
-        )
+    /// The presses that come nearest `value`.
+    pub fn notches_for(&self, value: f64) -> i32 {
+        match self.step {
+            AmountStep::By(step) => ((value - self.from) / step).round() as i32,
+            AmountStep::Times(factor) => ((value / self.from).ln() / factor.ln()).round() as i32,
+        }
+    }
+
+    /// The presses kept within its bounds, so that the keys never run on past either.
+    pub fn kept(&self, notches: i32) -> i32 {
+        let bound = |value: f64| {
+            if value.is_finite() && value.abs() < f64::MAX / 2.0 {
+                Some(self.notches_for(value.max(f64::MIN_POSITIVE)))
+            } else {
+                None
+            }
+        };
+        let (least, most) = (bound(self.least), bound(self.most));
+        let low = least.map_or(-MOST_NOTCHES, |least| least.max(-MOST_NOTCHES));
+        let high = most.map_or(MOST_NOTCHES, |most| most.min(MOST_NOTCHES));
+        notches.clamp(low.min(high), low.max(high))
     }
 }
 
-/// One change a gesture makes to the scene, or to the area that holds it.
+/// How many presses an amount without an end takes either way.
+const MOST_NOTCHES: i32 = 64;
+
+/// One change a gesture makes to the scene, to the area that holds it, or to another file.
 #[derive(Clone)]
 pub enum DrawnChange {
     Add(AreaModule),
+    /// Nodes added as they are: a group laid again as plain things.
+    AddNodes(Vec<SceneNode>),
     /// The module at a pointer of the scene as it stands otherwise.
     Set(String, AreaModule),
     Remove(String),
-    Weather(WeatherId),
     /// Where the area's ground leaves out a prop it grows.
     LeaveOut(Pos<Meters>),
     /// Liquid laid on the area's ground, or taken off it, at the points.
     Pour(Pour, Vec<Pos<Meters>>),
+    /// A door with its other end in another area's file.
+    Door(Box<DoorPlan>),
+    /// A part of a saved group named in the group's file, for a copy to say something of it.
+    NamePart(NamedPart),
+    /// A place that answers a heading with a script of its own, made beside the scene's file.
+    Answering(AreaPlace, Heading),
 }
 
-/// What a kind lays a gesture on: the game, the area as it stands, the modules of the scene
-/// with where each is written, the turn the next thing is laid at, and the building the stage
-/// is inside of.
+/// What a gesture lays: its changes as one step, what it makes in words, and what is to look at
+/// but lays all the same.
+#[derive(Clone)]
+pub struct Lays {
+    pub changes: Vec<DrawnChange>,
+    pub says: String,
+    pub notes: Vec<String>,
+}
+
+impl Lays {
+    pub fn of(changes: Vec<DrawnChange>, says: impl Into<String>) -> Lays {
+        Lays {
+            changes,
+            says: says.into(),
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn one(change: DrawnChange, says: impl Into<String>) -> Lays {
+        Lays::of(vec![change], says)
+    }
+
+    pub fn noting(mut self, note: impl Into<String>) -> Lays {
+        self.notes.push(note.into());
+        self
+    }
+}
+
+pub type Laid = Result<Lays, Refused>;
+
+/// What is set on the card in hand, which every one laid from it has. A card starts plain each
+/// time it is picked up.
+#[derive(Clone, Default)]
+pub struct CardSet {
+    /// Presses of the more key since the card was picked up, less the presses of the less key.
+    pub notches: i32,
+    /// The turn the next one is laid at.
+    pub turn: Degrees,
+    /// The height the next floor lies over, taken with its card off a floor on the stage.
+    pub height: Option<Meters>,
+    /// The size a click lays, where one was set: else what the card's kind lays.
+    pub click_lays: Option<Size<Meters>>,
+    /// The fields the next one has beside where it lies, as the panel set them.
+    pub next: Option<AreaModule>,
+    /// The group what is laid goes into, by where it is written in the scene: the area itself
+    /// without one.
+    pub goes_into: Option<String>,
+    /// The place Shift adds a piece to where the drag touches none, by where it is written.
+    pub adds_to: Option<String>,
+    /// Where a door leads and what marks it.
+    pub door: DoorCard,
+}
+
+/// What a card lays a gesture on: the game, the area as it stands, the modules of the scene
+/// with where each is written, what is set on the card, and the building the stage is inside of.
 pub struct DrawCx<'a> {
     pub reader: &'a FolderReader,
     /// The file of the scene being drawn in.
@@ -139,10 +269,18 @@ pub struct DrawCx<'a> {
     pub content: &'a Content,
     pub area: &'a Area,
     pub scene: &'a [SceneModule],
-    pub turn: Degrees,
+    /// The nodes of the scene, its groups among them.
+    pub nodes: &'a [SceneNode],
+    /// The names players read, by the path of the file that carries each.
+    pub names: &'a HashMap<String, String>,
+    pub card: &'a CardSet,
     pub inside: Option<&'a str>,
     /// The hollow round where the gesture fills one with liquid, once it is found.
     pub hollow: Option<&'a Hollow>,
+    /// What was copied, for the card that lays it again.
+    pub copied: Option<&'a [SceneNode]>,
+    /// The names things of the scene go by, its copies' among them.
+    pub taken: &'a dyn Fn() -> HashSet<String>,
 }
 
 impl<'a> DrawCx<'a> {
@@ -157,6 +295,24 @@ impl<'a> DrawCx<'a> {
             .iter()
             .map(|module| (module.pointer.as_str(), &module.module))
     }
+
+    /// The module written at `pointer`.
+    pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
+        self.modules()
+            .find(|(at, _)| *at == pointer)
+            .map(|(_, module)| module)
+    }
+
+    /// What `kind` is called on a label.
+    pub fn name(&self, kind: &Kind) -> String {
+        kind.name(self.reader, self.names)
+    }
+
+    /// The amount the card of `kind` lays at.
+    pub fn amount(&self, kind: &Kind) -> Option<f64> {
+        kind.amount(self.content, self.reader)
+            .map(|amount| amount.at(self.card.notches))
+    }
 }
 
 /// The file `id` names among the files `reader` reads, as the game `content` loaded it: none
@@ -170,32 +326,18 @@ pub fn loaded<'a, Row: ContentFile>(
     content.table::<Row>().get(content.by_path::<Row>(path)?)
 }
 
-/// What a kind tells the editor so that it can be armed and drawn.
-pub trait Drawn {
-    /// The shapes it takes: a liquid a patch and a line, a prop a spot.
-    fn shapes(&self) -> &'static [DrawShape];
-    /// The scene changes `gesture` makes, as one step to undo; why not, when it can't be laid.
-    fn lay(&self, gesture: &Gesture, cx: &DrawCx) -> Result<Vec<DrawnChange>, Refused>;
-    /// What the wheel sets while it is armed, and the word the ghost shows for it.
-    fn amount(&self) -> Option<Amount>;
-}
-
-/// The kind armed in a view and the gesture in hand: the points clicked so far, where a drag
-/// began and came by, the wheel's notches since the kind was armed, and the turn the next thing
-/// is laid at.
-#[derive(Clone, Debug, Default)]
+/// The card held in a view and the gesture in hand: where a drag began and came by, and what is
+/// set on the card.
+#[derive(Clone, Default)]
 pub struct Drawing {
     armed: Option<Armed>,
-    points: Vec<Pos<Meters>>,
     press: Option<Pos<Meters>>,
     stroke: Vec<Pos<Meters>>,
-    pub notches: i32,
-    pub turn: Degrees,
-    /// The scale the next thing is laid at, taken with a kind armed off the stage.
-    pub scale: Option<f32>,
-    /// The height the next floor lies over, taken with a kind armed off a floor on the stage.
-    pub height: Option<Meters>,
-    scrolled: f32,
+    pub set: CardSet,
+    /// The storey a way of steps is drawn from while the stage is inside no building.
+    pub storey: Storey,
+    /// What was copied when its card was picked up.
+    copied: Option<Arc<[SceneNode]>>,
 }
 
 impl Drawing {
@@ -203,58 +345,90 @@ impl Drawing {
         self.armed.as_ref()
     }
 
-    /// Arms `kind`, dropping the gesture in hand.
-    pub fn arm(&mut self, kind: Armed) {
-        if self.armed.as_ref() != Some(&kind) {
+    /// Picks `card` up, plain, dropping the gesture in hand.
+    pub fn arm(&mut self, card: Armed) {
+        if self.armed.as_ref() != Some(&card) {
             *self = Drawing {
-                armed: Some(kind),
+                armed: Some(card),
                 ..Drawing::default()
             };
         }
     }
 
-    /// Back to Select.
+    /// Picks up what was copied, to be laid where a click puts it.
+    pub fn arm_copied(&mut self, copied: Arc<[SceneNode]>) {
+        *self = Drawing {
+            armed: Some(Armed::Copied),
+            copied: Some(copied),
+            ..Drawing::default()
+        };
+    }
+
+    /// What was copied when its card was picked up.
+    pub fn copied(&self) -> Option<&[SceneNode]> {
+        self.copied.as_deref()
+    }
+
+    /// Puts the card down.
     pub fn disarm(&mut self) {
         *self = Drawing::default();
     }
 
-    /// Drops the gesture in hand: whether there was one.
+    /// Drops the drag in hand: whether there was one.
     pub fn drop_gesture(&mut self) -> bool {
-        let held = !self.points.is_empty() || self.press.is_some();
-        self.points.clear();
+        let held = self.press.is_some();
         self.press = None;
         self.stroke.clear();
         held
     }
 
-    /// How many points the gesture in hand holds so far.
-    pub fn points(&self) -> usize {
-        self.points.len()
-    }
-
-    /// Whether a gesture is in hand.
+    /// Whether a drag is in hand.
     pub fn in_hand(&self) -> bool {
-        !self.points.is_empty() || self.press.is_some()
+        self.press.is_some()
     }
 
-    /// The kinds whose files moved to where `moved` tells stay armed.
+    /// The cards whose files moved to where `moved` tells stay held.
     pub fn follow(&mut self, moved: impl Fn(&str) -> Option<String>) {
-        if let Some(Armed::File(path)) = &mut self.armed
-            && let Some(to) = moved(path)
-        {
-            *path = to;
+        match &mut self.armed {
+            Some(Armed::File(path) | Armed::Harvest(path)) => {
+                if let Some(to) = moved(path) {
+                    *path = to;
+                }
+            }
+            Some(Armed::AreaGroup { area, .. }) => {
+                if let Some(to) = moved(area) {
+                    *area = to;
+                }
+            }
+            _ => {}
         }
     }
 }
 
-/// How many points the wheel scrolls a notch.
-const POINTS_A_NOTCH: f32 = 50.0;
-
-/// How far apart the points of a stroke are taken, in metres.
+/// How far apart the points of a drag that follows the pointer are taken, in metres.
 const STROKE_STEP: f64 = 1.0;
 
-/// The armed kind at work: the wheel sets its amount, a click and a drag lay what its grammar
-/// says, and a run of clicks ended by Enter or a double click lays a line or an outline.
+/// Whether Shift, Ctrl and Alt are held: adding to what stands, taking away, and off the snap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub adds: bool,
+    pub take_away: bool,
+    pub unsnapped: bool,
+}
+
+impl Held {
+    pub fn of(input: &egui::InputState) -> Held {
+        Held {
+            adds: EditorKey::ExtendSelection.held(input),
+            take_away: EditorKey::ToggleSelection.held(input),
+            unsnapped: EditorKey::Unsnapped.held(input),
+        }
+    }
+}
+
+/// The card in hand at work: a click lays what its tool says at the pointer, a drag draws it from
+/// where the button went down to where it came up, and Enter does what a click does, at the
+/// pointer or at the cross in the middle of the stage.
 pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
     let Some(armed) = editor.views.area.view(view_key).drawing.armed().cloned() else {
         return;
@@ -262,8 +436,8 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     let Some(kind) = Kind::of(&armed, &frame.reader) else {
         editor.views.area.view_mut(view_key).drawing.disarm();
         editor.tell(format!(
-            "{} no longer loads, so it is disarmed",
-            armed.name()
+            "{} no longer loads, so its card is put down",
+            armed.name(&frame.names)
         ));
         return;
     };
@@ -275,20 +449,12 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         return;
     }
     let response = frame.response;
-    let (whole, take_away, unsnapped) = ui.input(held);
-    let at = |ground: Pos<Meters>| snap(ground, unsnapped);
+    let held = ui.input(Held::of);
+    let at = |ground: Pos<Meters>| snap(ground, held.unsnapped);
     let primary = egui::PointerButton::Primary;
+    let steps = is_steps(frame, &kind);
+    let confirmed = frame.keys && ui.input(|input| EditorKey::Confirm.pressed(input));
     let drawing = &mut editor.views.area.view_mut(view_key).drawing;
-    let made = |shape: DrawShape, points: Vec<Pos<Meters>>, drawing: &Drawing| Gesture {
-        shape,
-        points,
-        storey: Storey::GROUND,
-        whole,
-        take_away,
-        unsnapped,
-        amount: drawing.notches,
-        height: drawing.height,
-    };
     let mut laid = None;
     if response.drag_started_by(primary)
         && let Some(ground) = frame.press_ground(ui)
@@ -310,97 +476,82 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     {
         let to = frame.drag_ground().map_or(from, at);
         let stroke = std::mem::take(&mut drawing.stroke);
-        match kind.drag(whole) {
-            Drag::Aims => laid = Some(made(DrawShape::Spot, vec![from, to], drawing)),
-            Drag::Boxes => laid = Some(made(DrawShape::Patch, vec![from, to], drawing)),
-            Drag::Draws if !drawing.points.is_empty() => drawing.points.push(to),
-            Drag::Draws => laid = Some(made(DrawShape::Line, vec![from, to], drawing)),
-            Drag::Strokes => {
+        laid = Some(match kind.drag(steps) {
+            Drag::Follows => {
                 let mut points = stroke;
                 points.push(to);
-                laid = Some(made(DrawShape::Line, points, drawing));
+                Gesture::through(DrawShape::Line, points)
             }
-            Drag::Nothing => {}
-        }
-    } else if response.double_clicked() {
-        if let Click::Points(shape) = kind.click(whole)
-            && drawing.points.len() >= least_points(shape)
-        {
-            laid = Some(made(shape, std::mem::take(&mut drawing.points), drawing));
-        }
-    } else if response.clicked()
-        && let Some(ground) = frame.pointer_ground
+            _ => Gesture::drag(kind.drag_shape(steps), from, to),
+        });
+    } else if (response.clicked() || confirmed)
+        && let Some(ground) = frame.at()
     {
-        match kind.click(whole) {
-            Click::Lays(shape) => laid = Some(made(shape, vec![at(ground)], drawing)),
-            Click::Points(_) => drawing.points.push(at(ground)),
-            Click::Nothing => {}
-        }
+        laid = Some(Gesture::click(kind.click(), at(ground)));
     }
-    let (confirm, take_back) = ui.input_mut(|input| {
-        (
-            EditorKey::Confirm.pressed(input),
-            EditorKey::TakeBack.consume(input),
-        )
-    });
-    if take_back {
-        drawing.points.pop();
-    }
-    if confirm
-        && let Click::Points(shape) = kind.click(whole)
-        && drawing.points.len() >= least_points(shape)
-    {
-        laid = Some(made(shape, std::mem::take(&mut drawing.points), drawing));
-    }
-    let Some(mut gesture) = laid else {
+    let Some(gesture) = laid else {
         return;
     };
-    gesture.storey = editor.views.area.view(view_key).storey;
+    let gesture = made_on(editor, view_key, frame, gesture, held);
     lay(editor, view_key, frame, &armed, &kind, &gesture);
     ui.ctx().request_repaint();
 }
 
-/// The fewest points a run of clicks lays a shape from.
-fn least_points(shape: DrawShape) -> usize {
-    match shape {
-        DrawShape::Spot => 1,
-        DrawShape::Line => 2,
-        DrawShape::Patch => 3,
-    }
-}
-
-/// Whether Shift, Ctrl and Alt are held: the whole of it, taking away, and off the snap.
-fn held(input: &egui::InputState) -> (bool, bool, bool) {
-    (
-        EditorKey::ExtendSelection.held(input),
-        EditorKey::ToggleSelection.held(input),
-        EditorKey::Unsnapped.held(input),
-    )
-}
-
-/// The wheel over the stage sets the armed kind's amount, unless the zoom key gives it to the
-/// camera.
-pub fn wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
-    let armed = editor.views.area.view(view_key).drawing.armed();
-    let Some(amount) = armed
-        .and_then(|armed| Kind::of(armed, &frame.reader))
-        .and_then(|kind| kind.amount())
-    else {
-        return;
+/// `gesture` as it is made on the frame's stage with `held` down: on the storey of what is under
+/// its first point, the screen running the way the camera looks at the ground.
+fn made_on(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    gesture: Gesture,
+    held: Held,
+) -> Gesture {
+    let view = editor.views.area.view(view_key);
+    let storey = match (&view.inside, gesture.points.first()) {
+        (Some(inside), _) => inside.storey,
+        (None, Some(at)) => storey_under(frame, *at).max(view.drawing.storey),
+        (None, None) => view.drawing.storey,
     };
-    if !frame.response.hovered() || ui.input(|input| EditorKey::Zoom.held(input)) {
-        return;
+    Gesture {
+        storey,
+        adds: held.adds,
+        take_away: held.take_away,
+        unsnapped: held.unsnapped,
+        across: frame.canvas.across(),
+        ..gesture
     }
-    let scrolled = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta).y);
-    let drawing = &mut editor.views.area.view_mut(view_key).drawing;
-    drawing.scrolled += scrolled;
-    let notches = (drawing.scrolled / POINTS_A_NOTCH).trunc();
-    drawing.scrolled -= notches * POINTS_A_NOTCH;
-    drawing.notches = amount.kept(drawing.notches + notches as i32);
+}
+
+/// The storey of what lies under `at` on the stage: that of the highest floor laid over it, the
+/// ground's without one.
+pub(super) fn storey_under(frame: &AreaSnapshot, at: Pos<Meters>) -> Storey {
+    frame
+        .doc
+        .of_kind(engine::systems::area::AreaModuleKind::Floor)
+        .filter_map(|module| match module.module {
+            AreaModule::Floor(floor)
+                if engine::core::geometry::inside_outline(&floor.outline, at) =>
+            {
+                Some(floor.storey)
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(Storey::GROUND)
+}
+
+/// Whether the way of `kind` is only its steps, which a drag draws straight from foot to top.
+pub(super) fn is_steps(frame: &AreaSnapshot, kind: &Kind) -> bool {
+    match kind {
+        Kind::Way(way) => {
+            loaded(&frame.content, &frame.reader, *way).is_some_and(|def| def.is_steps())
+        }
+        _ => false,
+    }
 }
 
 /// Lays `gesture` of `kind` as one step, saying why at the pointer when it can't be laid, and
-/// keeps the kind on the hotbar.
+/// keeps the card on the hotbar: whether the game took it.
 pub fn lay(
     editor: &mut Editor,
     view_key: &str,
@@ -408,18 +559,23 @@ pub fn lay(
     armed: &Armed,
     kind: &Kind,
     gesture: &Gesture,
-) {
+) -> bool {
     let scene = nodes::modules(frame.doc.bundle().nodes());
     let mut view = editor.views.area.views.get_mut(view_key);
-    let (turn, inside) = view.as_ref().map_or((Degrees::default(), None), |view| {
-        (view.drawing.turn, view.inside.clone())
+    let (card, inside, copied) = view.as_ref().map_or_else(Default::default, |view| {
+        (
+            view.drawing.set.clone(),
+            view.inside.as_ref().map(|inside| inside.building.clone()),
+            view.drawing.copied.clone(),
+        )
     });
     let heights = &frame.area().heights;
     let hollow = fills(kind, gesture).map(|at| match &mut view {
         Some(view) => view.liquid.hollow_now(frame.made, heights, at),
         None => Arc::new(Hollow::round(heights, at)),
     });
-    let changes = kind.lay(
+    let laid = lay::of(
+        kind,
         gesture,
         &DrawCx {
             reader: &frame.reader,
@@ -427,100 +583,207 @@ pub fn lay(
             content: &frame.content,
             area: frame.area(),
             scene: &scene,
-            turn,
+            nodes: frame.nodes(),
+            names: &frame.names,
+            card: &card,
             inside: inside.as_deref(),
             hollow: hollow.as_deref(),
+            copied: copied.as_deref(),
+            taken: &|| frame.object_names(),
         },
     );
-    match changes {
-        Ok(changes) if changes.is_empty() => {}
-        Ok(changes) => {
-            let label = format!(
-                "{} {} in {}",
-                if gesture.take_away {
-                    "Take away"
-                } else {
-                    "Lay"
-                },
-                kind.name(&frame.reader),
-                file_title(&frame.bundle)
-            );
-            if apply(editor, &frame.bundle, changes, &label) {
+    match laid {
+        Ok(lays) if lays.changes.is_empty() => false,
+        Ok(lays) => {
+            let name = kind.name(&frame.reader, &frame.names);
+            let label = if gesture.take_away {
+                format!("{name} taken away")
+            } else {
+                format!("{name} laid")
+            };
+            let folder = goes_into(frame, &card, inside.as_deref());
+            let applied = apply(editor, &frame.bundle, lays.changes, &label, &folder);
+            if applied {
                 super::catalogue::used(editor, armed.clone());
             }
+            applied
         }
-        Err(Refused(why)) => editor.warn(why),
+        Err(Refused(why)) => {
+            editor.warn(why);
+            false
+        }
     }
 }
 
-/// Makes `changes` to `bundle` as one step labelled `label`: whether the game took it.
-pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label: &str) -> bool {
+/// The size a click of the card of `kind` held in a view lays, for what has an extent.
+pub(super) fn click_lays(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+    kind: &Kind,
+) -> Option<Size<Meters>> {
+    let view = editor.views.area.view(view_key);
+    let scene = nodes::modules(frame.doc.bundle().nodes());
+    lay::click_lays(
+        kind,
+        &DrawCx {
+            reader: &frame.reader,
+            bundle: &frame.bundle,
+            content: &frame.content,
+            area: frame.area(),
+            scene: &scene,
+            nodes: frame.nodes(),
+            names: &frame.names,
+            card: &view.drawing.set,
+            inside: view.inside.as_ref().map(|inside| inside.building.as_str()),
+            hollow: None,
+            copied: view.drawing.copied(),
+            taken: &|| frame.object_names(),
+        },
+    )
+}
+
+/// The group what a card lays goes into, by where it is written: the one set on the card while
+/// the scene still holds it, else the group the building the stage is inside of stands in, else
+/// the area itself.
+pub(super) fn goes_into(frame: &AreaSnapshot, card: &CardSet, inside: Option<&str>) -> String {
+    let is_group = |pointer: &str| nodes::node(frame.nodes(), pointer).is_some_and(nodes::is_group);
+    if let Some(set) = card.goes_into.as_deref() {
+        return if is_group(set) {
+            set.to_owned()
+        } else {
+            String::new()
+        };
+    }
+    inside
+        .and_then(nodes::place_of)
+        .map(|(folder, _)| folder.to_owned())
+        .filter(|folder| is_group(folder))
+        .unwrap_or_default()
+}
+
+/// Makes `changes` to `bundle` as one step labelled `label`, what is added going to the end of
+/// the group at `folder`: whether the game took it. Nothing is selected by it.
+pub fn apply(
+    editor: &mut Editor,
+    bundle: &str,
+    changes: Vec<DrawnChange>,
+    label: &str,
+    folder: &str,
+) -> bool {
     let Some(reader) = editor.reader() else {
         return false;
     };
-    let folder = nodes::insertion_folder(editor, bundle);
-    let mut area_changes = Vec::new();
-    let mut added = Vec::new();
+    let mut left_out = Vec::new();
+    let mut door = None;
+    let mut answering = None;
+    let mut named = Vec::new();
     let mut scene_changes = Vec::new();
     for change in changes {
         match change {
-            DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) => area_changes.push(change),
+            DrawnChange::LeaveOut(at) => left_out.push(at),
+            DrawnChange::NamePart(part) => named.push(part),
+            DrawnChange::Answering(place, heading) => answering = Some((place, heading)),
             DrawnChange::Pour(pour, points) => {
                 let view = editor.views.area.view_mut(&super::view_key(bundle));
                 view.held_strokes
                     .push_back(HeldStroke::pouring(pour, points));
             }
+            DrawnChange::Door(plan) => door = Some(plan),
             other => scene_changes.push(other),
         }
     }
-    let mut applied = true;
-    if !scene_changes.is_empty() {
-        applied = nodes::change_scene(editor, bundle, |scene| {
+    if scene_changes.is_empty() && left_out.is_empty() && door.is_none() && answering.is_none() {
+        return true;
+    }
+    let mut edit = ContentEdit::new(label);
+    if !left_out.is_empty() {
+        let Some(nodes::SceneBundle::Area(area)) = nodes::bundle_of(editor, bundle) else {
+            return false;
+        };
+        let mut area = (*area).clone();
+        area.left_out.extend(left_out);
+        if edit
+            .write_area_fields(&reader, bundle, Arc::new(area))
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if let Some(plan) = door {
+        if let Err(why) = plan.write(editor, &mut edit, bundle, folder) {
+            editor.warn(why);
+            return false;
+        }
+    } else if let Some((place, heading)) = answering {
+        if let Err(why) = lay_answering(editor, &mut edit, bundle, folder, place, &heading) {
+            editor.warn(why);
+            return false;
+        }
+    } else if !scene_changes.is_empty() {
+        let Some(project) = editor.project.as_ref() else {
+            return false;
+        };
+        let Some(read) = nodes::bundle_of(editor, bundle) else {
+            return false;
+        };
+        let mut new = Vec::new();
+        let mut found = true;
+        let written = read.write(&mut edit, project, bundle, |scene| {
             let mut removed = Vec::new();
-            let mut new = Vec::new();
             for change in scene_changes {
                 match change {
-                    DrawnChange::Add(module) => {
-                        new.push(SceneNode::module(module));
-                    }
-                    DrawnChange::Set(pointer, module) => {
-                        *scene.module_mut(&pointer)? = module;
-                    }
+                    DrawnChange::Add(module) => new.push(SceneNode::module(module)),
+                    DrawnChange::AddNodes(nodes) => new.extend(nodes),
+                    DrawnChange::Set(pointer, module) => match scene.module_mut(&pointer) {
+                        Some(held) => *held = module,
+                        None => found = false,
+                    },
                     DrawnChange::Remove(pointer) => removed.push(pointer),
-                    DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) | DrawnChange::Pour(..) => {}
+                    DrawnChange::LeaveOut(_)
+                    | DrawnChange::Pour(..)
+                    | DrawnChange::Door(_)
+                    | DrawnChange::NamePart(_)
+                    | DrawnChange::Answering(..) => {}
                 }
             }
-            nodes::name_copies(scene.nodes(), &folder, &mut new, &reader);
+            nodes::name_copies(scene.nodes(), folder, &mut new, &reader);
             let mut tree = nodes::SceneTree::new(scene);
             if !new.is_empty() {
-                added = tree.append(&folder, new);
+                tree.append(folder, new);
             }
             if !removed.is_empty() {
                 tree.remove(&removed);
             }
-            Some(label.to_owned())
         });
-    }
-    if !area_changes.is_empty()
-        && let Some(nodes::SceneBundle::Area(area)) = nodes::bundle_of(editor, bundle)
-    {
-        let mut area = (*area).clone();
-        for change in area_changes {
-            match change {
-                DrawnChange::Weather(weather) => area.weather = weather,
-                DrawnChange::LeaveOut(at) => area.left_out.push(at),
-                _ => {}
-            }
+        if written.is_err() || !found || copy_card::name_parts(&mut edit, project, named).is_err() {
+            return false;
         }
-        applied &= editor.write_area_fields(label, bundle, Arc::new(area));
     }
-    if applied && !added.is_empty() {
-        nodes::select(editor, bundle, added);
-    }
-    applied
+    editor.apply(edit)
 }
 
-/// The gesture in hand, or the next one from under the pointer, of the kind armed in a view.
+/// Writes into `edit` the place `place` at the end of the group at `folder`, answering `heading`
+/// with a script made beside the scene's file.
+fn lay_answering(
+    editor: &Editor,
+    edit: &mut ContentEdit,
+    bundle: &str,
+    folder: &str,
+    mut place: AreaPlace,
+    heading: &Heading,
+) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let read = nodes::bundle_of(editor, bundle).ok_or("The scene doesn't read")?;
+    let (after, module) = area_places::heading_script(edit, project, bundle, heading)?;
+    place.scripts.push(module);
+    let laid = SceneNode::module(AreaModule::Place(place));
+    (read.read_among(&project.reader(), &after)?).write_in(edit, &after, bundle, |scene| {
+        nodes::SceneTree::new(scene).append(folder, vec![laid]);
+    })
+}
+
+/// The gesture in hand, or the next one from under the pointer, of the card held in a view.
 fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, Option<Gesture>)> {
     let view = editor.views.area.view(view_key);
     let drawing = &view.drawing;
@@ -528,47 +791,27 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
     if kind.strokes() {
         return Some((kind, None));
     }
-    let (whole, take_away, unsnapped) = frame.response.ctx.input(held);
-    let Some(pointer) = frame.pointer_ground.map(|ground| snap(ground, unsnapped)) else {
+    let held = frame.response.ctx.input(Held::of);
+    let Some(pointer) = frame.at().map(|ground| snap(ground, held.unsnapped)) else {
         return Some((kind, None));
     };
-    let made = |shape: DrawShape, points: Vec<Pos<Meters>>| Gesture {
-        shape,
-        points,
-        storey: view.storey,
-        whole,
-        take_away,
-        unsnapped,
-        amount: drawing.notches,
-        height: drawing.height,
-    };
-    let gesture = match (drawing.press, kind.drag(whole), kind.click(whole)) {
-        (Some(from), Drag::Aims, _) => Some(made(DrawShape::Spot, vec![from, pointer])),
-        (Some(from), Drag::Boxes, _) => Some(made(DrawShape::Patch, vec![from, pointer])),
-        (Some(from), Drag::Draws, _) => Some(made(DrawShape::Line, vec![from, pointer])),
-        (Some(_), Drag::Strokes, _) => {
+    let steps = is_steps(frame, &kind);
+    let gesture = match (drawing.press, kind.drag(steps)) {
+        (Some(_), Drag::Follows) => {
             let mut points = drawing.stroke.clone();
             points.push(pointer);
-            Some(made(DrawShape::Line, points))
+            Gesture::through(DrawShape::Line, points)
         }
-        (_, _, Click::Points(shape)) if !drawing.points.is_empty() => {
-            let mut points = drawing.points.clone();
-            points.push(pointer);
-            (points.len() >= least_points(shape).min(2)).then(|| made(shape, points))
-        }
-        (None, _, Click::Lays(shape)) => Some(made(shape, vec![pointer])),
-        _ => None,
+        (Some(from), _) => Gesture::drag(kind.drag_shape(steps), from, pointer),
+        (None, _) => Gesture::click(kind.click(), pointer),
     };
-    Some((kind, gesture))
+    let gesture = made_on(editor, view_key, frame, gesture, held);
+    Some((kind, Some(gesture)))
 }
 
 /// What the gesture in hand, or the next one from under the pointer, would lay: none where no
-/// kind is armed, the pointer is off the ground, or the gesture changes nothing of the scene.
-pub fn would_lay(
-    editor: &Editor,
-    view_key: &str,
-    frame: &AreaFrame,
-) -> Option<Result<Vec<DrawnChange>, Refused>> {
+/// card is held, the pointer is off the ground, or the card works by strokes of a ring.
+pub fn would_lay(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Laid> {
     let (kind, gesture) = pending(editor, view_key, frame)?;
     let gesture = gesture?;
     let view = editor.views.area.view(view_key);
@@ -577,7 +820,8 @@ pub fn would_lay(
         view.liquid
             .hollow_found(frame.made, &frame.area().heights, at)
     });
-    Some(kind.lay(
+    Some(lay::of(
+        &kind,
         &gesture,
         &DrawCx {
             reader: &frame.reader,
@@ -585,26 +829,129 @@ pub fn would_lay(
             content: &frame.content,
             area: frame.area(),
             scene: &scene,
-            turn: view.drawing.turn,
-            inside: view.inside.as_deref(),
+            nodes: frame.nodes(),
+            names: &frame.names,
+            card: &view.drawing.set,
+            inside: view.inside.as_ref().map(|inside| inside.building.as_str()),
             hollow: hollow.as_deref(),
+            copied: view.drawing.copied(),
+            taken: &|| frame.object_names(),
         },
     ))
 }
 
 /// Where `gesture` of `kind` fills a hollow with a body of liquid.
 fn fills(kind: &Kind, gesture: &Gesture) -> Option<Pos<Meters>> {
-    (matches!(kind, Kind::Liquid(_)) && gesture.shape == DrawShape::Patch && !gesture.take_away)
+    (matches!(kind, Kind::Liquid(_)) && gesture.is_click() && !gesture.take_away)
         .then(|| gesture.points.first().copied())
         .flatten()
 }
 
-/// The ghost of the armed kind: what the gesture in hand, or the next one from under the
-/// pointer, would lay, outlined dashed with a tip that says what a click and a drag do; or a
-/// hatch and a sentence where it is refused.
-pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
+/// What the ghost of the card in hand shows and says where the pointer is.
+pub struct GhostSaid {
+    /// What the next gesture makes, in words, or why it lays nothing.
+    pub label: String,
+    /// What is to look at, though the gesture lays all the same.
+    pub notes: Vec<String>,
+    pub refused: bool,
+    /// Whether Ctrl is down, so the gesture takes away.
+    pub takes_away: bool,
+    /// What the gesture would take away, each by where it is written in the scene.
+    pub takes: Vec<String>,
+    /// The amount the card lays at.
+    pub amount: Option<f64>,
+    /// The outlines of what the gesture would lay, on the screen.
+    pub outlines: Vec<Vec<egui::Pos2>>,
+    /// The level a liquid would stand at and how deep it would be at the pointer.
+    pub water: Option<(Meters, Meters)>,
+}
+
+impl GhostSaid {
+    /// The box round everything the ghost shows, in the window's points.
+    pub fn bounds(&self) -> Option<egui::Rect> {
+        let mut points = self.outlines.iter().flatten();
+        let first = *points.next()?;
+        Some(
+            points.fold(egui::Rect::from_min_max(first, first), |bounds, at| {
+                bounds.union(egui::Rect::from_min_max(*at, *at))
+            }),
+        )
+    }
+}
+
+/// What the ghost says and shows where the pointer is: nothing with no card held or the pointer
+/// off the stage.
+pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostSaid> {
+    let (kind, gesture) = pending(editor, view_key, frame)?;
+    frame.at()?;
     let view = editor.views.area.view(view_key);
-    let drawing = &view.drawing;
+    let held = frame.response.ctx.input(Held::of);
+    let amount = kind
+        .amount(&frame.content, &frame.reader)
+        .map(|amount| amount.at(view.drawing.set.notches));
+    if kind.strokes() {
+        let (_, label) = super::tools::ring_said(editor, view_key, frame, &kind, held.take_away)?;
+        return Some(GhostSaid {
+            label,
+            notes: Vec::new(),
+            refused: false,
+            takes_away: held.take_away,
+            takes: Vec::new(),
+            amount: Some(view.brush.radius.0 * 2.0),
+            outlines: Vec::new(),
+            water: None,
+        });
+    }
+    let gesture = gesture?;
+    let laid = would_lay(editor, view_key, frame)?;
+    let water = match (&kind, &view.liquid.flood) {
+        (Kind::Liquid(_), Some(flood)) if !held.take_away => Some((flood.level, flood.deepest)),
+        _ => None,
+    };
+    Some(match laid {
+        Ok(lays) => {
+            let label = match (&kind, &view.liquid.flood) {
+                (Kind::Liquid(_), Some(flood)) if !held.take_away && gesture.is_click() => {
+                    super::tools::flood_said(&kind.name(&frame.reader, &frame.names), flood)
+                }
+                _ => lays.says.clone(),
+            };
+            GhostSaid {
+                label,
+                notes: lays.notes.clone(),
+                refused: false,
+                takes_away: held.take_away,
+                takes: lays
+                    .changes
+                    .iter()
+                    .filter_map(|change| match change {
+                        DrawnChange::Remove(pointer) => Some(pointer.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                amount,
+                outlines: ghost_outlines(frame, &lays.changes),
+                water,
+            }
+        }
+        Err(Refused(why)) => GhostSaid {
+            label: why,
+            notes: Vec::new(),
+            refused: true,
+            takes_away: held.take_away,
+            takes: Vec::new(),
+            amount,
+            outlines: gesture_outline(frame, &kind, &gesture),
+            water,
+        },
+    })
+}
+
+/// The ghost of the card in hand: what the gesture in hand, or the next one from under the
+/// pointer, would lay, outlined on the ground at its real size with a label that says the
+/// result in words; crossed out where Ctrl takes it away, and dashed with the reason where it
+/// is refused.
+pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let Some((kind, _)) = pending(editor, view_key, frame) else {
         return;
     };
@@ -612,94 +959,201 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         super::tools::brush_overlay(editor, painter, view_key, frame, &kind);
         return;
     }
-    let (whole, take_away, unsnapped) = painter.ctx().input(held);
-    let Some(pointer) = frame.pointer_ground.map(|ground| snap(ground, unsnapped)) else {
+    let held = painter.ctx().input(Held::of);
+    let Some(pointer) = frame.at().map(|ground| snap(ground, held.unsnapped)) else {
+        return;
+    };
+    let Some(said) = said(editor, view_key, frame) else {
         return;
     };
     let canvas = &frame.canvas;
-    let ink = kind.ink();
+    let ink = if said.refused {
+        theme::DANGER
+    } else {
+        kind.ink()
+    };
     let at = canvas.to_screen(pointer);
-    let tip_at = at + Vec2::new(14.0, -10.0);
-    if !drawing.points.is_empty() {
-        let mut line = canvas.polyline(&drawing.points);
-        line.push(at);
-        ui::paint::dashed_line(painter, &line, EStroke::new(1.5, ink), 6.0, 4.0);
-        for point in &drawing.points {
-            painter.circle_filled(canvas.to_screen(*point), 3.0, ink);
-        }
-    }
-    let tip = tip_of(editor, view_key, frame, &kind, whole, take_away);
-    if matches!(kind, Kind::Liquid(_)) && !take_away {
+    if matches!(kind, Kind::Liquid(_)) && !held.take_away {
         rim_mark(editor, painter, view_key, frame, ink);
     }
-    match would_lay(editor, view_key, frame) {
-        None => {
-            painter.circle_stroke(at, 5.0, EStroke::new(1.5, ink));
-            frame.labels.chip(tip_at, tip, ink);
+    let stroke = EStroke::new(1.5, ink);
+    for outline in &said.outlines {
+        if said.refused {
+            ui::paint::dashed_line(painter, outline, stroke, 6.0, 4.0);
+        } else {
+            painter.add(egui::Shape::line(outline.clone(), stroke));
         }
-        Some(Ok(changes)) => {
-            for change in &changes {
-                match change {
-                    DrawnChange::Add(module) | DrawnChange::Set(_, module) => {
-                        ghost_of(painter, frame, module, ink);
+    }
+    for pointer in &said.takes {
+        if let Some(bounds) = frame.module_bounds(pointer) {
+            let corners = canvas.outline(bounds);
+            let stroke = EStroke::new(2.0, theme::DANGER);
+            painter.add(egui::Shape::closed_line(corners.clone(), stroke));
+            painter.line_segment([corners[0], corners[2]], stroke);
+            painter.line_segment([corners[1], corners[3]], stroke);
+        }
+    }
+    if said.outlines.is_empty() && said.takes.is_empty() {
+        if said.refused {
+            hatch(painter, at);
+        } else {
+            painter.circle_stroke(at, 5.0, stroke);
+        }
+    }
+    let tag = said.bounds().map_or(at + Vec2::new(14.0, -10.0), |bounds| {
+        egui::pos2(bounds.left(), bounds.top() - 6.0)
+    });
+    frame.labels.chip(tag, said.label, ink);
+    for (line, note) in said.notes.iter().enumerate() {
+        frame.labels.chip(
+            tag + Vec2::new(0.0, -18.0 * (line + 1) as f32),
+            note,
+            theme::WARN,
+        );
+    }
+}
+
+/// The outlines of what `changes` lay, on the screen, each closed where it is one.
+fn ghost_outlines(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<Vec<egui::Pos2>> {
+    let mut outlines = Vec::new();
+    for change in changes {
+        match change {
+            DrawnChange::Add(AreaModule::Group(copy)) => match copy_parts(frame, copy, changes) {
+                Some(parts) => {
+                    for part in &parts {
+                        module_outlines(frame, &part.module, &mut outlines);
                     }
-                    DrawnChange::Remove(pointer) => {
-                        if let Some(bounds) = frame.module_bounds(pointer) {
-                            let corners = canvas.outline(bounds);
-                            let stroke = EStroke::new(2.0, theme::DANGER);
-                            painter.add(egui::Shape::closed_line(corners.clone(), stroke));
-                            painter.line_segment([corners[0], corners[2]], stroke);
-                        }
-                    }
-                    DrawnChange::Pour(_, points) => {
-                        let line = canvas.polyline(points);
-                        ui::paint::dashed_line(painter, &line, EStroke::new(1.5, ink), 6.0, 4.0);
-                    }
-                    DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) => {}
+                }
+                None => module_outlines(frame, &AreaModule::Group(copy.clone()), &mut outlines),
+            },
+            DrawnChange::Add(module) | DrawnChange::Set(_, module) => {
+                module_outlines(frame, module, &mut outlines);
+            }
+            DrawnChange::Answering(place, _) => {
+                module_outlines(frame, &AreaModule::Place(place.clone()), &mut outlines);
+            }
+            DrawnChange::AddNodes(added) => {
+                for module in nodes::modules(added) {
+                    module_outlines(frame, &module.module, &mut outlines);
                 }
             }
-            frame.labels.chip(tip_at, tip, ink);
-        }
-        Some(Err(Refused(why))) => {
-            hatch(painter, at);
-            frame.labels.chip(tip_at, why, theme::DANGER);
+            DrawnChange::Door(plan) => {
+                for module in nodes::modules(std::slice::from_ref(&plan.here)) {
+                    module_outlines(frame, &module.module, &mut outlines);
+                }
+            }
+            DrawnChange::Pour(_, points) if points.len() > 1 => {
+                outlines.push(frame.canvas.polyline(points));
+            }
+            DrawnChange::Pour(..)
+            | DrawnChange::Remove(_)
+            | DrawnChange::LeaveOut(_)
+            | DrawnChange::NamePart(_) => {}
         }
     }
+    outlines
 }
 
-/// What the ghost of `kind` says the next click and drag do.
-fn tip_of(
-    editor: &Editor,
-    view_key: &str,
+/// The parts of `copy`, a copy of a saved group not laid yet, as they would stand with what it
+/// says of its own, each part `changes` name going by its new name: none where its group doesn't
+/// load or the parts can't stand so.
+fn copy_parts(
     frame: &AreaFrame,
-    kind: &Kind,
-    whole: bool,
-    take_away: bool,
-) -> String {
-    let view = editor.views.area.view(view_key);
-    if let Some((_, said)) = super::tools::ring_said(editor, view_key, frame, kind, take_away) {
-        return said;
-    }
-    let tip = kind.tip(&frame.reader, &view.drawing, whole, take_away);
-    match (kind, &view.liquid.flood) {
-        (Kind::Liquid(_), Some(flood)) if !take_away => {
-            let rim = hollow_under(editor, view_key, frame).and_then(|hollow| hollow.rim());
-            format!("{tip} · {}", super::tools::flood_said(flood, rim))
+    copy: &GroupCopy,
+    changes: &[DrawnChange],
+) -> Option<Vec<SceneModule>> {
+    let mut def = loaded(&frame.content, &frame.reader, copy.based_on)?.clone();
+    for change in changes {
+        if let DrawnChange::NamePart(named) = change
+            && let Some(name) =
+                nodes::node_mut(&mut def.children, &named.part).and_then(SceneNode::name_mut)
+        {
+            *name = Some(named.name.clone());
         }
-        _ => tip,
+    }
+    let stood = group::standing_alone(frame.reader.scope(), &def, copy).ok()?;
+    Some(nodes::modules(&stood.children))
+}
+
+/// The outlines `module` takes on the ground, on the screen: its own where it has one, the
+/// footprint of its prop where it is a thing, else the box it takes.
+fn module_outlines(frame: &AreaFrame, module: &AreaModule, outlines: &mut Vec<Vec<egui::Pos2>>) {
+    let canvas = &frame.canvas;
+    let closed = |points: &[Pos<Meters>]| {
+        let mut outline = canvas.closed(points);
+        outline.extend(outline.first().copied());
+        outline
+    };
+    match module {
+        AreaModule::Floor(floor) => outlines.push(closed(&floor.outline)),
+        AreaModule::Place(AreaPlace { outlines: held, .. }) => {
+            outlines.extend(held.iter().map(|outline| closed(outline)));
+        }
+        AreaModule::Life(life) if !life.outline.is_empty() => {
+            outlines.push(closed(&life.outline));
+        }
+        AreaModule::Wall(run) => outlines.push(canvas.polyline(&run.points)),
+        AreaModule::Way(way) => outlines.push(canvas.polyline(&way.points)),
+        AreaModule::Building(building) => {
+            outlines.extend(
+                enclose::outlines(building, Storey::GROUND)
+                    .iter()
+                    .map(|room| closed(room)),
+            );
+        }
+        AreaModule::Thing(thing) => {
+            let footprint = (thing.prop)
+                .and_then(|prop| loaded(&frame.content, &frame.reader, prop))
+                .map(|def| def.footprint.outlines(thing.at, thing.turn, thing.scale))
+                .unwrap_or_default();
+            let taken: Vec<_> = (footprint.iter())
+                .filter(|outline| outline.len() >= 3)
+                .map(|outline| closed(outline))
+                .collect();
+            if taken.is_empty() {
+                outlines.push(closed(&box_outline(shapes::cell_rect(thing.at))));
+            }
+            outlines.extend(taken);
+        }
+        _ => {
+            if let Some(bounds) = shapes::bounds(module, None) {
+                outlines.push(closed(&box_outline(bounds)));
+            }
+        }
     }
 }
 
-/// The hollow round the ground under the pointer, where the armed liquid's ghost has found it.
+/// The outline of a gesture that lays nothing, so its refusal has a ghost to be said on: the box
+/// or the line it draws.
+fn gesture_outline(frame: &AreaFrame, kind: &Kind, gesture: &Gesture) -> Vec<Vec<egui::Pos2>> {
+    if gesture.is_click() {
+        return Vec::new();
+    }
+    let canvas = &frame.canvas;
+    match gesture.shape {
+        DrawShape::Patch => {
+            let mut outline = canvas.closed(&box_outline(gesture.bounds()));
+            outline.extend(outline.first().copied());
+            vec![outline]
+        }
+        DrawShape::Line => vec![canvas.polyline(&gesture.points)],
+        DrawShape::Spot => {
+            let _ = kind;
+            Vec::new()
+        }
+    }
+}
+
+/// The hollow round the ground under the pointer, where the held liquid's ghost has found it.
 fn hollow_under(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Arc<Hollow>> {
-    let (_, _, unsnapped) = frame.response.ctx.input(held);
-    let at = snap(frame.pointer_ground?, unsnapped);
+    let held = frame.response.ctx.input(Held::of);
+    let at = snap(frame.at()?, held.unsnapped);
     let view = editor.views.area.view(view_key);
     view.liquid
         .hollow_found(frame.made, &frame.area().heights, at)
 }
 
-/// Marks the lowest point of the rim of the hollow an armed liquid would fill: where it spills
+/// Marks the lowest point of the rim of the hollow a held liquid would fill: where it spills
 /// over once its level passes that.
 fn rim_mark(
     editor: &Editor,
@@ -723,79 +1177,50 @@ fn rim_mark(
     );
 }
 
-/// What the ghost says where the pointer is, and why the gesture is refused there when it
-/// is: nothing with no kind armed or the pointer off the stage.
-pub fn said(
+/// The props the card in hand would stand under the pointer, for the viewport to show each
+/// where it would land: the thing a card lays, the mark of a door, and the things of a group.
+pub(super) fn ghost_props(
     editor: &Editor,
-    ctx: &egui::Context,
     view_key: &str,
     frame: &AreaFrame,
-) -> Option<(String, Option<String>)> {
-    let (kind, _) = pending(editor, view_key, frame)?;
-    frame.pointer_ground?;
-    let (whole, take_away, _) = ctx.input(held);
-    let tip = tip_of(editor, view_key, frame, &kind, whole, take_away);
-    let refused = match would_lay(editor, view_key, frame) {
-        Some(Err(Refused(why))) => Some(why),
-        _ => None,
+) -> Vec<engine::systems::area::prop::PropPlacement> {
+    let Some(Ok(lays)) = would_lay(editor, view_key, frame) else {
+        return Vec::new();
     };
-    Some((tip, refused))
+    let mut placed = Vec::new();
+    let mut take = |module: &AreaModule| {
+        if let AreaModule::Thing(thing) = module {
+            placed.extend(thing.placed());
+        }
+    };
+    for change in &lays.changes {
+        match change {
+            DrawnChange::Add(AreaModule::Group(copy)) => {
+                let parts = copy_parts(frame, copy, &lays.changes).unwrap_or_default();
+                for part in parts.iter().take(MOST_GHOSTS) {
+                    take(&part.module);
+                }
+            }
+            DrawnChange::Add(module) => take(module),
+            DrawnChange::AddNodes(added) => {
+                for module in nodes::modules(added).iter().take(MOST_GHOSTS) {
+                    take(&module.module);
+                }
+            }
+            DrawnChange::Door(plan) => {
+                for module in nodes::modules(std::slice::from_ref(&plan.here)) {
+                    take(&module.module);
+                }
+            }
+            _ => {}
+        }
+    }
+    placed
 }
 
-/// The outline of what `module` lays, dashed.
-fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink: Color32) {
-    let canvas = &frame.canvas;
-    let stroke = EStroke::new(1.5, ink);
-    let outline = match module {
-        AreaModule::Floor(floor) => Some((canvas.closed(&floor.outline), true)),
-        AreaModule::Place(AreaPlace { outlines, .. }) if outlines.len() == 1 => {
-            Some((canvas.closed(&outlines[0]), true))
-        }
-        AreaModule::Life(life) if !life.outline.is_empty() => {
-            Some((canvas.closed(&life.outline), true))
-        }
-        AreaModule::Wall(run) => Some((canvas.polyline(&run.points), false)),
-        AreaModule::Way(way) => Some((canvas.polyline(&way.points), false)),
-        AreaModule::Building(building) => {
-            let rooms = enclose::outlines(building, Storey::GROUND);
-            for room in &rooms {
-                let mut outline = canvas.closed(room);
-                outline.extend(outline.first().copied());
-                ui::paint::dashed_line(painter, &outline, stroke, 6.0, 4.0);
-            }
-            (!rooms.is_empty()).then(|| (Vec::new(), false))
-        }
-        _ => None,
-    };
-    match outline {
-        Some((mut points, closed)) => {
-            if closed && let Some(first) = points.first().copied() {
-                points.push(first);
-            }
-            ui::paint::dashed_line(painter, &points, stroke, 6.0, 4.0);
-        }
-        None => {
-            if let Some(bounds) = shapes::bounds(module, None) {
-                let mut corners = canvas.outline(bounds);
-                corners.push(corners[0]);
-                ui::paint::dashed_line(painter, &corners, stroke, 6.0, 4.0);
-            }
-        }
-    }
-    if let AreaModule::Thing(thing) = module
-        && let Some(def) = (thing.prop).and_then(|prop| loaded(&frame.content, &frame.reader, prop))
-    {
-        shapes::draw_footprint(
-            painter,
-            canvas,
-            &def.footprint,
-            thing.at,
-            thing.turn,
-            thing.scale,
-            EStroke::new(1.5, overlays::module_color(module.kind())),
-        );
-    }
-}
+/// How many things of a group stand as ghosts under the pointer: the rest show by their
+/// outlines alone.
+const MOST_GHOSTS: usize = 64;
 
 /// A refusal's mark at the pointer: a ring hatched across, so it is never told by colour alone.
 fn hatch(painter: &egui::Painter, at: egui::Pos2) {

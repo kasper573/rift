@@ -1,0 +1,333 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use editor::app::Editor;
+use editor::views::area::area_parts::{self, Part};
+use editor::views::area::area_places::{self, Heading};
+use editor::views::area::area_select;
+use editor::views::area::area_size;
+use editor::views::area::area_start::{self, StartAs};
+use editor::views::area::nodes::{self, SceneTree};
+use editor::views::area::{inspect, view_key};
+use engine::core::ground::GroundSize;
+use engine::core::math::Pos;
+use engine::systems::area::scene::SceneNode;
+use engine::systems::area::{AreaDef, AreaModule, TimeOfDayName};
+use ui::egui;
+
+use crate::support::{self, Frames, area};
+
+fn size(width: u32, height: u32) -> GroundSize {
+    GroundSize { width, height }
+}
+
+fn files(editor: &mut Editor, scratch: &tempfile::TempDir) -> BTreeMap<PathBuf, Vec<u8>> {
+    support::written(editor);
+    support::bytes_under(&scratch.path().join("game"))
+}
+
+fn read(editor: &mut Editor) -> std::sync::Arc<AreaDef> {
+    support::settled(editor);
+    editor
+        .read::<AreaDef>(&area())
+        .and_then(Result::ok)
+        .expect("the area reads")
+}
+
+fn things(editor: &mut Editor) -> Vec<(String, Pos<engine::core::units::Meters>)> {
+    support::settled(editor);
+    nodes::modules(&support::scene(editor, &area()))
+        .iter()
+        .filter_map(|module| match &module.module {
+            AreaModule::Thing(thing) => Some((thing.name.clone()?, thing.at)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn thing_at(name: &str, x: f64, y: f64) -> SceneNode {
+    let mut node = support::thing(name);
+    if let SceneNode::Module(module) = &mut node
+        && let AreaModule::Thing(thing) = &mut **module
+    {
+        thing.at = Pos::new(x, y);
+    }
+    node
+}
+
+fn open_with_things(scratch: &tempfile::TempDir) -> Editor {
+    let mut editor = support::open(support::game(), scratch);
+    area_size::resize(&mut editor, &area(), size(16, 16));
+    support::settled(&mut editor);
+    assert!(nodes::change_scene(&mut editor, &area(), |scene| {
+        SceneTree::new(scene).append(
+            "",
+            vec![thing_at("near", 2.0, 2.0), thing_at("far", 12.0, 3.0)],
+        );
+        Some("Add things".to_owned())
+    }));
+    support::settled(&mut editor);
+    editor
+}
+
+#[test]
+fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open_with_things(&scratch);
+    area_size::resize(&mut editor, &area(), size(20, 20));
+    assert_eq!(read(&mut editor).size, size(20, 20));
+    let placed = things(&mut editor);
+    let grown = files(&mut editor, &scratch);
+
+    area_size::resize(&mut editor, &area(), size(10, 10));
+    assert_eq!(
+        files(&mut editor, &scratch),
+        grown,
+        "nothing is written while the cut waits"
+    );
+    assert_eq!(
+        area_size::cut_off(&mut editor, &area(), size(10, 10)).len(),
+        1
+    );
+    assert_eq!(
+        editor.views.area.view(&view_key(&area())).panel.cut(),
+        Some(size(10, 10))
+    );
+    area_size::drop_cut(&mut editor, &area());
+    area_size::confirm_cut(&mut editor, &area());
+    assert_eq!(
+        files(&mut editor, &scratch),
+        grown,
+        "a dropped size is gone"
+    );
+
+    area_size::resize(&mut editor, &area(), size(10, 10));
+    area_size::confirm_cut(&mut editor, &area());
+    assert_eq!(read(&mut editor).size, size(10, 10));
+    assert_eq!(
+        things(&mut editor),
+        placed[..1],
+        "what lies wholly inside stays"
+    );
+    editor.undo();
+    assert_eq!(files(&mut editor, &scratch), grown, "one undo");
+    editor.undo();
+    assert_eq!(read(&mut editor).size, size(16, 16), "growing is one undo");
+    assert_eq!(things(&mut editor), placed, "growing moved nothing");
+}
+
+#[test]
+fn when_makes_the_place_that_is_the_whole_area_with_its_heading_in_one_undo() {
+    for heading in [
+        Heading::Enters,
+        Heading::Leaves,
+        Heading::Begins(TimeOfDayName("Night".to_owned())),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = support::game()
+            .asset("icons/time.png", testkit::png(1, 1))
+            .edit_settings(|settings| {
+                settings["daylight"] = serde_json::json!({
+                    "day_length": 1200.0,
+                    "start": 12.0,
+                    "times": [{ "name": "Night", "from": 21.0, "eases": 0.0,
+                        "color": [0, 0, 0], "icon": "icons/time.png" }],
+                });
+            });
+        let mut editor = support::open(game, &scratch);
+        let before = files(&mut editor, &scratch);
+        assert!(area_places::whole_place(&editor, &area()).is_none());
+
+        area_places::add_when(&mut editor, &area(), &heading).expect("adds");
+        support::settled(&mut editor);
+        let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
+        assert_eq!(place.scripts.len(), 1, "{heading:?}");
+
+        area_places::add_when(&mut editor, &area(), &heading).expect("adds");
+        support::settled(&mut editor);
+        let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
+        assert_eq!(place.scripts.len(), 1, "a heading is answered once");
+
+        editor.undo();
+        assert_eq!(
+            files(&mut editor, &scratch),
+            before,
+            "one undo of {heading:?}"
+        );
+    }
+}
+
+#[test]
+fn character_select_takes_the_stages_view_and_only_its_last_slot_goes() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let select = testkit::path("area", testkit::CHARACTER_SELECT_AREA);
+    let overlook = |editor: &mut Editor| {
+        support::settled(editor);
+        let area = editor.read::<AreaDef>(&select).and_then(Result::ok);
+        let area = area.expect("the area reads");
+        area.overlook.clone().expect("character select")
+    };
+    let start = overlook(&mut editor);
+    let count = start.slots.len();
+    editor.views.area.ensure_view(&select);
+    let view = editor.views.area.view_mut(&view_key(&select));
+    view.camera.look_at(Pos::new(3.0, 5.0));
+
+    area_select::add_slot(&mut editor, &select);
+    let more = overlook(&mut editor);
+    assert_eq!(more.slots[..count], start.slots[..]);
+    assert_eq!(more.slots[count].at, Pos::new(3.0, 5.0), "at the middle");
+    assert_eq!(area_select::open_slot_of(&editor, &select), Some(count));
+
+    area_select::open_slot(&mut editor, &select, None);
+    let view = editor.views.area.view_mut(&view_key(&select));
+    view.camera.distance.0 = 12.0;
+    let camera = view.camera;
+    area_select::set_view(&mut editor, &select);
+    let set = overlook(&mut editor);
+    assert_eq!(set.target, Pos::new(3.0, 5.0));
+    let away = (set.eye.x - set.target.x).hypot(set.eye.y - set.target.y);
+    let straight = away.hypot(set.eye_height.0 - set.target_height.0);
+    assert!((straight - camera.distance.0).abs() < 0.05, "{straight}");
+    assert_eq!(set.fov, camera.lens());
+
+    let view = editor.views.area.view_mut(&view_key(&select));
+    view.camera.look_at(Pos::new(1.0, 1.0));
+    area_select::look_through(&mut editor, &select);
+    area_select::set_view(&mut editor, &select);
+    let again = overlook(&mut editor);
+    assert!(
+        (again.eye.x - set.eye.x).abs() < 0.05 && (again.eye.y - set.eye.y).abs() < 0.05,
+        "looking through it stands where it looks from: {again:?} for {set:?}"
+    );
+
+    area_select::open_slot(&mut editor, &select, Some(0));
+    area_select::set_view(&mut editor, &select);
+    let seen = overlook(&mut editor);
+    assert_ne!(
+        seen.slots[0].view, start.slots[0].view,
+        "an open slot's own view"
+    );
+
+    area_select::remove_last_slot(&mut editor, &select);
+    assert_eq!(overlook(&mut editor).slots, seen.slots[..count]);
+    area_parts::take_part(&mut editor, &select, Part::CharacterSelect);
+    overlook(&mut editor);
+
+    area_parts::add_part(&mut editor, &area(), Part::CharacterSelect);
+    support::settled(&mut editor);
+    assert!(
+        !area_parts::parts(&mut editor, &area()).contains(&Part::CharacterSelect),
+        "only the area the game shows it over can have it"
+    );
+}
+
+#[test]
+fn start_as_shapes_untouched_ground_in_one_undo_and_is_refused_once_touched() {
+    for shape in [
+        StartAs::Flat,
+        StartAs::Hills,
+        StartAs::Valley,
+        StartAs::Island,
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(support::game(), &scratch);
+        let before = files(&mut editor, &scratch);
+        assert!(area_start::untouched(&read(&mut editor)));
+
+        area_start::start_as(&mut editor, &area(), shape).expect("starts");
+        let shaped = read(&mut editor);
+        let flat = shape == StartAs::Flat;
+        assert_eq!(area_start::untouched(&shaped), flat, "{shape:?}");
+        if !flat {
+            let again = area_start::start_as(&mut editor, &area(), shape);
+            assert!(again.is_err(), "{shape:?} over touched ground");
+        }
+        editor.undo();
+        assert_eq!(
+            files(&mut editor, &scratch),
+            before,
+            "one undo of {shape:?}"
+        );
+    }
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open_with_things(&scratch);
+    assert!(area_start::start_as(&mut editor, &area(), StartAs::Hills).is_err());
+}
+
+const PARTS: [(&str, Part); 10] = [
+    ("Private copy", Part::Private),
+    ("Mounts", Part::Mounts),
+    ("Sky", Part::Sky),
+    ("Haze", Part::Haze),
+    ("Lies in another area", Part::LiesIn),
+    ("Steepest walk", Part::SteepestWalk),
+    ("Sharper map", Part::SharperMap),
+    ("Finer ground", Part::FinerGround),
+    ("Colder with height", Part::ColderWithHeight),
+    ("Sound where no place has its own", Part::Sound),
+];
+
+#[test]
+fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
+    for (line, part) in PARTS {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(support::game(), &scratch);
+        let had = area_parts::parts(&mut editor, &area());
+        if had.contains(&part) {
+            continue;
+        }
+        let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
+        let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
+            support::settled(editor);
+            let mut drawn = frames.run(events, |ui| {
+                inspect::sidebar(editor, ui, &view_key(&area()));
+            });
+            while editor.views.area.view(&view_key(&area())).making_doc() {
+                std::thread::yield_now();
+                drawn = frames.run(Vec::new(), |ui| {
+                    inspect::sidebar(editor, ui, &view_key(&area()));
+                });
+            }
+            drawn
+        };
+        editor.views.area.ensure_view(&area());
+        show(&mut editor, Vec::new());
+        show(&mut editor, Vec::new());
+        let add = show(&mut editor, Vec::new()).at("Add");
+        for events in support::click(add) {
+            show(&mut editor, events);
+        }
+        show(&mut editor, vec![egui::Event::Text(line.to_owned())]);
+        let offered = show(&mut editor, Vec::new()).choice(line);
+        for events in support::click(offered) {
+            show(&mut editor, events);
+        }
+        show(&mut editor, Vec::new());
+        let with = area_parts::parts(&mut editor, &area());
+        assert!(
+            with.contains(&part),
+            "{line}: {with:?}, told {:?}, the form says {:?}",
+            support::told(&editor),
+            editor.form.errors
+        );
+
+        area_parts::take_part(&mut editor, &area(), part);
+        show(&mut editor, Vec::new());
+        assert_eq!(area_parts::parts(&mut editor, &area()), had, "{line}");
+    }
+}
+
+#[test]
+fn the_parts_an_areas_file_states_stand_until_their_cross_returns_them_to_the_default() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let stated = [Part::Haze, Part::SteepestWalk];
+    assert_eq!(area_parts::parts(&mut editor, &area()), stated);
+    for (left, part) in stated.into_iter().enumerate() {
+        area_parts::take_part(&mut editor, &area(), part);
+        support::settled(&mut editor);
+        assert_eq!(area_parts::parts(&mut editor, &area()), stated[left + 1..]);
+    }
+}

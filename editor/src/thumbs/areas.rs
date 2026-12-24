@@ -143,33 +143,6 @@ impl AreaThumbnails {
     }
 }
 
-/// Draws the area at `path` into `rect`, `center` in its middle at `px_per_meter`, once it is
-/// rendered; says whether it was.
-pub(crate) fn draw_area(
-    editor: &mut Editor,
-    painter: &egui::Painter,
-    path: &str,
-    rect: egui::Rect,
-    center: Pos<Meters>,
-    px_per_meter: f32,
-) -> bool {
-    let Some(project) = editor.project.as_ref() else {
-        return false;
-    };
-    let stamp = editor.views.areas.stamp(&project.files, path);
-    let Some(art) = editor.views.areas.art(path, &stamp) else {
-        painter.ctx().request_repaint();
-        return false;
-    };
-    let canvas = Viewport {
-        screen: rect,
-        center,
-        zoom: px_per_meter / crate::views::navigation::PX_PER_METER,
-    };
-    art.draw(&painter.with_clip_rect(rect), canvas, Color32::WHITE);
-    true
-}
-
 /// Draws the next queued area, one at a time, and takes finished ones.
 pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(project) = editor.project.as_ref() else {

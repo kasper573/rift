@@ -1,17 +1,17 @@
 use engine::core::content::table_of;
-use engine::core::math::{Offset, Pos, Rect};
+use engine::core::math::{Pos, Rect};
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, sixteenth};
 use ui::egui;
-use ui::egui::{Pos2, Ui};
+use ui::egui::Ui;
 
-use super::flags::RowFlags;
+use super::flags::Flag;
 use super::kinds::Armed;
-use super::placement::{self, PartView, PlacedCopy};
+use super::placement;
 use super::{
-    AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PasteGhost, ResizeCorner, StagePress,
-    automatic, draw, handles, nodes, pick, pins, reuse, scene_tree, shapes,
+    AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, StagePress, automatic, draw, handles, nodes,
+    pins, scene_tree, shapes,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -32,36 +32,18 @@ pub(super) fn select_input(
     frame: &AreaFrame,
     modifiers: egui::Modifiers,
 ) {
-    let scope = match frame.in_place.last() {
-        Some(place) => SelectScope::Group {
-            place,
-            parts: placement::parts_in_place(frame, place),
-        },
-        None => SelectScope::Area,
-    };
     let response = frame.response;
-    let Some(ground) = scope.ground(frame) else {
+    let Some(ground) = frame.pointer_ground else {
         if response.drag_stopped() {
-            finish_select_drag(editor, view_key, &scope, frame, modifiers);
+            finish_select_drag(editor, view_key, frame, modifiers);
         }
         return;
     };
-    if scope.is_area() {
-        if EditorKey::Listen.held_among(modifiers) && response.clicked() {
-            let view = editor.views.area.view_mut(view_key);
-            view.listener = Some(ground);
-            let storey = view.storey;
-            pick::listen(editor, frame, ground, storey);
-            return;
-        }
-        if let Some(ghost) = editor.views.area.view(view_key).paste.clone() {
-            if response.clicked() || ui.input(|i| EditorKey::Confirm.pressed(i)) {
-                finish_paste(editor, view_key, frame, ghost, ground);
-            }
-            return;
-        }
-    }
-    let hit = || scope.hit(frame, ground);
+    let hit = || {
+        (frame.pointer)
+            .and_then(|pointer| frame.hit_screen(pointer))
+            .or_else(|| frame.hit(ground))
+    };
     if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
         editor.views.area.view_mut(view_key).press =
             ui.input(|i| i.pointer.press_origin()).and_then(|at| {
@@ -69,7 +51,7 @@ pub(super) fn select_input(
                 Some(StagePress {
                     at,
                     ground,
-                    hit: scope.hit_at(frame, at, ground),
+                    hit: frame.hit_screen(at).or_else(|| frame.hit(ground)),
                 })
             });
     }
@@ -85,7 +67,7 @@ pub(super) fn select_input(
                 ground,
                 hit: hit(),
             });
-        start_select_drag(editor, view_key, frame, &scope, press);
+        start_select_drag(editor, view_key, frame, press);
         return;
     }
     if response.dragged_by(egui::PointerButton::Primary) {
@@ -93,292 +75,191 @@ pub(super) fn select_input(
         return;
     }
     if response.drag_stopped() {
-        finish_select_drag(editor, view_key, &scope, frame, modifiers);
+        finish_select_drag(editor, view_key, frame, modifiers);
         return;
     }
-    if response.double_clicked() && scope.double_click(editor, view_key, frame, hit()) {
+    if response.double_clicked()
+        && let Some(node) = hit()
+    {
+        open(editor, view_key, frame, &node, frame.pointer_ground);
         return;
     }
     if response.clicked() {
-        if scope.is_area()
-            && let Some(pin) = pins::pin_at(editor, frame, frame.pointer.unwrap_or_default())
-        {
-            pins::open_pin(editor, pin);
+        let table = table_of(&frame.bundle).unwrap_or_default();
+        if let Some(pin) = pins::pin_at(editor, frame, frame.pointer.unwrap_or_default()) {
+            nodes::select(editor, &frame.bundle, Vec::new());
+            let view = editor.views.area.view_mut(view_key);
+            view.worked = None;
+            view.copy_part = None;
+            view.pin = Some(pin);
             return;
         }
-        if scope.is_area() && automatic::click(editor, view_key, frame) {
-            return;
-        }
-        if scope.is_area() {
-            let screen = frame.pointer.unwrap_or_default();
-            if let Some((_, handle)) = handles::at(editor, view_key, frame, screen) {
-                if let handles::Handle::Point(index) = handle {
+        let screen = frame.pointer.unwrap_or_default();
+        if let Some((node, handle)) = handles::at(editor, view_key, frame, screen) {
+            match handle {
+                handles::Handle::Point(index) => {
                     editor.views.area.view_mut(view_key).picked_point = Some(index);
                 }
-                return;
+                handles::Handle::Add(after) => {
+                    handles::add_at(editor, view_key, frame, &node, after);
+                }
+                handles::Handle::Side(_) | handles::Handle::RoomSide { .. } => {}
             }
-            let fine = EditorKey::Unsnapped.held_among(modifiers);
-            if !EditorKey::ExtendSelection.held_among(modifiers)
-                && !EditorKey::ToggleSelection.held_among(modifiers)
-                && handles::add_point(editor, frame, ground, fine)
-            {
-                return;
-            }
-            editor.views.area.view_mut(view_key).picked_point = None;
-            let room = handles::room_under(editor, view_key, frame, ground);
-            let view = editor.views.area.view_mut(view_key);
-            view.room = None;
-            if let Some((node, _, room, _)) = room {
-                view.room = Some((view.storey, room));
-                editor.selection =
-                    RowSelection::parts(scope.table(frame), scope.key(frame), vec![node]);
-                return;
-            }
+            return;
         }
+        editor.views.area.view_mut(view_key).picked_point = None;
+        let fitting = handles::fitting_under(editor, view_key, frame, screen);
+        let room = handles::room_under(editor, view_key, frame, ground);
+        let view = editor.views.area.view_mut(view_key);
+        view.pick_inside(None, None);
+        if let Some((node, fitting)) = fitting {
+            view.pick_inside(None, Some(fitting));
+            editor.selection = RowSelection::parts(table, &frame.bundle, vec![node]);
+            return;
+        }
+        if let Some((node, _, room, _)) = room {
+            view.pick_inside(Some(room), None);
+            editor.selection = RowSelection::parts(table, &frame.bundle, vec![node]);
+            return;
+        }
+        view.worked = None;
+        view.pin = None;
+        let part = view.copy_part.take();
+        let plain = !EditorKey::ExtendSelection.held_among(modifiers)
+            && !EditorKey::ToggleSelection.held_among(modifiers);
         match hit() {
-            Some(node) => {
-                let parts = toggled(
-                    editor,
-                    scope.table(frame),
-                    scope.key(frame),
-                    node,
-                    modifiers,
-                );
-                editor.selection = RowSelection::parts(scope.table(frame), scope.key(frame), parts);
+            // A click on the copy that is selected already picks the part of it under the
+            // pointer, so the first click takes the whole copy and the next one a part.
+            Some(node) if plain && selected_nodes(editor, frame) == [node.clone()] => {
+                let picked = placement::part_at(frame, &node, ground);
+                editor.views.area.view_mut(view_key).copy_part =
+                    picked.filter(|picked| part.as_ref() != Some(picked));
             }
-            None if !EditorKey::ExtendSelection.held_among(modifiers)
-                && !EditorKey::ToggleSelection.held_among(modifiers) =>
-            {
-                scope.clear_selection(editor, frame)
+            Some(node) => {
+                let parts = toggled(editor, table, &frame.bundle, node, modifiers);
+                editor.selection = RowSelection::parts(table, &frame.bundle, parts);
+            }
+            None if plain => {
+                editor.selection = RowSelection::row(table, &frame.bundle);
+                automatic::click(editor, view_key, frame);
             }
             None => {}
         }
     }
 }
 
-enum SelectScope<'a> {
-    Area,
-    Group {
-        place: &'a PlacedCopy,
-        parts: Vec<PartView>,
-    },
+/// What a box over `rect` takes, and how many it passes over because they're hidden.
+fn contained(frame: &AreaFrame, rect: Rect<Meters>) -> (Vec<String>, Skipped) {
+    let mut skipped = Skipped::default();
+    let mut taken: Vec<DocModule> = frame
+        .placed_within(rect)
+        .filter(|module| {
+            super::is_selectable(module.module)
+                && frame
+                    .bounds_of(*module)
+                    .is_some_and(|bounds| rect.contains_rect(&bounds))
+        })
+        .collect();
+    taken.sort_by_key(|module| module.id);
+    let taken = taken
+        .into_iter()
+        .filter(|module| skipped.passes(frame.flags.row(module.pointer)))
+        .map(|module| module.pointer.to_owned())
+        .collect();
+    (taken, skipped)
 }
 
-impl SelectScope<'_> {
-    fn is_area(&self) -> bool {
-        matches!(self, SelectScope::Area)
+/// Opens what stands at `node`, as a double click or the confirm key does: a building is gone
+/// inside of, on the storey over `at` where that is known, else its lowest; a copy of a saved
+/// group opens the group's page; a door is gone through; anything else opens the page of the
+/// file it is made of.
+pub(super) fn open(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+    node: &str,
+    at: Option<Pos<Meters>>,
+) {
+    if let Some((_, (area, to))) = super::menu::door_of(frame, node) {
+        super::run_action(editor, frame, super::AreaAction::GoTo(area, to));
+        return;
     }
-
-    fn ground(&self, frame: &AreaFrame) -> Option<Pos<Meters>> {
-        match self {
-            SelectScope::Area => frame.pointer_ground,
-            SelectScope::Group { .. } => frame.drag_ground(),
+    let Some(module) = frame.module(node) else {
+        return;
+    };
+    match module {
+        AreaModule::Building(_) => {
+            let storey = at.map(|at| draw::storey_under(frame, at));
+            go_inside(editor, view_key, frame, node, storey);
         }
-    }
-
-    fn table<'a>(&'a self, frame: &'a AreaFrame) -> &'a str {
-        table_of(self.key(frame)).unwrap_or_default()
-    }
-
-    fn key<'a>(&'a self, frame: &'a AreaFrame) -> &'a str {
-        match self {
-            SelectScope::Area => &frame.bundle,
-            SelectScope::Group { place, .. } => &place.group,
-        }
-    }
-
-    fn selected(&self, editor: &Editor, frame: &AreaFrame) -> Vec<String> {
-        match self {
-            SelectScope::Area => selected_nodes(editor, frame),
-            SelectScope::Group { place, .. } => placement::selected_in_place(editor, &place.group),
-        }
-    }
-
-    fn hit(&self, frame: &AreaFrame, ground: Pos<Meters>) -> Option<String> {
-        match self {
-            SelectScope::Area => frame
-                .pointer
-                .and_then(|pointer| frame.hit_screen(pointer))
-                .or_else(|| frame.hit(ground)),
-            SelectScope::Group { parts, .. } => part_at(parts, ground),
-        }
-    }
-
-    /// What a press at `screen`, over `ground`, picks.
-    fn hit_at(&self, frame: &AreaFrame, screen: Pos2, ground: Pos<Meters>) -> Option<String> {
-        match self {
-            SelectScope::Area => frame.hit_screen(screen).or_else(|| frame.hit(ground)),
-            SelectScope::Group { parts, .. } => part_at(parts, ground),
-        }
-    }
-
-    /// What a box over `rect` takes, and how many it passes over because they're hidden or locked.
-    fn contained(&self, frame: &AreaFrame, rect: Rect<Meters>) -> (Vec<String>, Skipped) {
-        let mut skipped = Skipped::default();
-        let taken = match self {
-            SelectScope::Area => {
-                let mut taken: Vec<DocModule> = frame
-                    .placed_within(rect)
-                    .filter(|module| {
-                        super::is_selectable(module.module)
-                            && frame
-                                .bounds_of(*module)
-                                .is_some_and(|bounds| rect.contains_rect(&bounds))
-                    })
-                    .collect();
-                taken.sort_by_key(|module| module.id);
-                taken
-                    .into_iter()
-                    .filter(|module| skipped.passes(&frame.flags.row(module.pointer)))
-                    .map(|module| module.pointer.to_owned())
-                    .collect()
-            }
-            SelectScope::Group { parts, .. } => parts
-                .iter()
-                .filter(|part| part.bounds.is_some_and(|b| rect.contains_rect(&b)))
-                .filter(|part| {
-                    skipped.locked += usize::from(part.locked);
-                    !part.locked
-                })
-                .map(|part| part.part.clone())
-                .collect(),
-        };
-        (taken, skipped)
-    }
-
-    fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
-        match self {
-            SelectScope::Area => move_selection(editor, frame, dx, dy),
-            SelectScope::Group { place, .. } => {
-                let parts = self.selected(editor, frame);
-                if !parts.is_empty() {
-                    placement::move_parts_in_place(editor, frame, place, &parts, dx, dy);
-                }
+        AreaModule::Group(copy) => {
+            if let Some(group) = frame.reader.path_of(copy.based_on) {
+                let group = group.to_owned();
+                super::run_action(editor, frame, super::AreaAction::OpenSavedGroup(group));
             }
         }
-    }
-
-    fn clear_selection(&self, editor: &mut Editor, frame: &AreaFrame) {
-        match self {
-            SelectScope::Area => {
-                editor.selection = RowSelection::row(self.table(frame), &frame.bundle)
+        module => {
+            if let Some(Armed::File(path) | Armed::Harvest(path)) =
+                Armed::of_module(module, &frame.reader)
+            {
+                editor.open_path(&path);
             }
-            SelectScope::Group { .. } => editor.selection.parts.clear(),
-        }
-    }
-
-    fn double_click(
-        &self,
-        editor: &mut Editor,
-        view_key: &str,
-        frame: &AreaFrame,
-        hit: Option<String>,
-    ) -> bool {
-        match (self, hit) {
-            (SelectScope::Area, Some(node)) => {
-                match frame.module(&node) {
-                    Some(AreaModule::Group(_)) => {
-                        placement::edit_in_place(editor, view_key, frame, &node);
-                    }
-                    Some(AreaModule::Building(_)) => go_inside(editor, view_key, frame, &node),
-                    _ => {}
-                }
-                true
-            }
-            (SelectScope::Group { parts, .. }, Some(node)) => {
-                let nested = parts
-                    .iter()
-                    .find(|part| part.part == node)
-                    .and_then(|part| part.nested.as_deref());
-                match nested {
-                    Some(group) => {
-                        placement::enter_nested(editor, view_key, &node, group);
-                        true
-                    }
-                    None => false,
-                }
-            }
-            _ => false,
         }
     }
 }
 
-/// Goes inside the building at `node`: the stage works on its rooms, with the inner wall of
-/// its kind armed to draw them.
-pub(super) fn go_inside(editor: &mut Editor, view_key: &str, frame: &AreaFrame, node: &str) {
+/// Goes inside the building at `node`, on `storey` where it has that one, else on its lowest.
+pub(super) fn go_inside(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+    node: &str,
+    storey: Option<Storey>,
+) {
     let Some(AreaModule::Building(building)) = frame.module(node) else {
         return;
     };
-    let inner = draw::loaded(&frame.content, &frame.reader, building.building)
-        .and_then(|kind| frame.reader.path_of(kind.inner))
-        .map(str::to_owned);
+    let top = building.storeys.len().saturating_sub(1);
+    let storey = storey.map_or(0, Storey::index).min(top);
     let view = editor.views.area.view_mut(view_key);
-    view.inside = Some(node.to_owned());
-    view.room = None;
-    view.storey = Storey(
-        view.storey
-            .0
-            .min(building.storeys.len().saturating_sub(1) as u8),
-    );
-    if let Some(inner) = inner {
-        view.drawing.arm(Armed::File(inner));
-    }
+    view.inside = Some(super::Inside {
+        building: node.to_owned(),
+        storey: Storey(u8::try_from(storey).unwrap_or(u8::MAX)),
+    });
+    view.pick_inside(None, None);
+    editor.selection.parts.clear();
 }
 
-fn start_select_drag(
-    editor: &mut Editor,
-    view_key: &str,
-    frame: &AreaFrame,
-    scope: &SelectScope,
-    press: StagePress,
-) {
+fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, press: StagePress) {
     let StagePress { at, ground, hit } = press;
-    if scope.is_area() {
-        if let Some((node, handle)) = handles::at(editor, view_key, frame, at) {
-            let view = editor.views.area.view_mut(view_key);
-            view.picked_point = match handle {
-                handles::Handle::Point(index) => Some(index),
-                _ => None,
-            };
-            view.drag = Some(AreaDrag::Handle {
-                node,
-                handle,
-                from: ground,
-            });
-            return;
-        }
-        let on_handle = scope
-            .selected(editor, frame)
-            .into_iter()
-            .find_map(|node| handle_at(frame, &node, at));
-        if let Some((part, corner, start)) = on_handle {
-            set_drag(
-                editor,
-                view_key,
-                AreaDrag::Resize {
-                    part,
-                    corner,
-                    start,
-                },
-            );
-            return;
-        }
-        if let Some(pin) = pins::pin_at(editor, frame, at) {
-            set_drag(
-                editor,
-                view_key,
-                match pin {
-                    pins::PinHit::InitialSpawn => AreaDrag::InitialSpawn,
-                    pins::PinHit::Place { file, pointer } => AreaDrag::Pin { file, pointer },
-                },
-            );
-            return;
-        }
+    if let Some((node, handle)) = handles::at(editor, view_key, frame, at) {
+        let view = editor.views.area.view_mut(view_key);
+        view.picked_point = match handle {
+            handles::Handle::Point(index) => Some(index),
+            _ => None,
+        };
+        view.drag = Some(AreaDrag::Handle {
+            node,
+            handle,
+            from: ground,
+        });
+        return;
     }
-    let in_folder_box = scope.is_area()
-        && frame
-            .folder_box(&super::selected_parts(editor, &frame.bundle))
-            .is_some_and(|(bounds, _)| bounds.contains(ground));
+    if let Some(pin) = pins::pin_at(editor, frame, at) {
+        set_drag(
+            editor,
+            view_key,
+            match pin {
+                pins::PinHit::InitialSpawn => AreaDrag::InitialSpawn,
+                pins::PinHit::Place { file, pointer } => AreaDrag::Pin { file, pointer },
+                pins::PinHit::Slot(slot) => AreaDrag::Slot(slot),
+            },
+        );
+        return;
+    }
+    let in_folder_box = frame
+        .folder_box(&super::selected_parts(editor, &frame.bundle))
+        .is_some_and(|(bounds, _)| bounds.contains(ground));
     let hit = match hit {
         None if in_folder_box => {
             set_drag(
@@ -395,9 +276,9 @@ fn start_select_drag(
     };
     match hit {
         Some(node) => {
-            if !scope.selected(editor, frame).contains(&node) {
-                editor.selection =
-                    RowSelection::parts(scope.table(frame), scope.key(frame), vec![node]);
+            if !selected_nodes(editor, frame).contains(&node) {
+                let table = table_of(&frame.bundle).unwrap_or_default();
+                editor.selection = RowSelection::parts(table, &frame.bundle, vec![node]);
             }
             set_drag(
                 editor,
@@ -472,34 +353,9 @@ fn kept_parts(editor: &Editor, table: &str, key: &str, keep: bool) -> Vec<String
     }
 }
 
-pub(super) fn handle_at(
-    frame: &AreaFrame,
-    node: &str,
-    pointer: Pos2,
-) -> Option<(String, ResizeCorner, Rect<Meters>)> {
-    let module = frame.module(node)?;
-    if !shapes::has_size(module) {
-        return None;
-    }
-    let bounds = frame.module_bounds(node)?;
-    let (min, max) = (bounds.min(), bounds.max());
-    let at = |x: f64, y: f64| frame.canvas.to_screen(Pos::new(x, y));
-    let corners = [
-        (ResizeCorner::TopLeft, at(min.x, min.y)),
-        (ResizeCorner::TopRight, at(max.x, min.y)),
-        (ResizeCorner::BottomLeft, at(min.x, max.y)),
-        (ResizeCorner::BottomRight, at(max.x, max.y)),
-    ];
-    corners
-        .into_iter()
-        .find(|(_, at)| (*at - pointer).length() <= 7.0)
-        .map(|(corner, _)| (node.to_owned(), corner, bounds))
-}
-
 fn finish_select_drag(
     editor: &mut Editor,
     view_key: &str,
-    scope: &SelectScope,
     frame: &AreaFrame,
     modifiers: egui::Modifiers,
 ) {
@@ -512,17 +368,12 @@ fn finish_select_drag(
     match drag {
         AreaDrag::Box { from } => {
             let rect = Rect::from_points([from, ground]);
-            let (hits, skipped) = scope.contained(frame, rect);
+            let (hits, skipped) = contained(frame, rect);
             let count = hits.len();
-            let parts = boxed(
-                editor,
-                scope.table(frame),
-                scope.key(frame),
-                hits.into_iter(),
-                modifiers,
-            );
-            editor.selection = RowSelection::parts(scope.table(frame), scope.key(frame), parts);
-            skipped.tell(editor, count);
+            let table = table_of(&frame.bundle).unwrap_or_default();
+            let parts = boxed(editor, table, &frame.bundle, hits.into_iter(), modifiers);
+            editor.selection = RowSelection::parts(table, &frame.bundle, parts);
+            skipped.tell(editor, view_key, count);
         }
         AreaDrag::Handle { node, handle, from } => {
             let fine = EditorKey::Unsnapped.held_among(modifiers);
@@ -536,36 +387,7 @@ fn finish_select_drag(
             if dx == 0.0 && dy == 0.0 {
                 return;
             }
-            scope.move_selected(editor, frame, dx, dy);
-        }
-        AreaDrag::Resize {
-            part,
-            corner,
-            start,
-        } => {
-            let (min, max) = (start.min(), start.max());
-            let edge = crate::views::snap(
-                ground + Offset::new(0.5, 0.5),
-                EditorKey::Unsnapped.held_among(modifiers),
-            ) - Offset::new(0.5, 0.5);
-            let (new_min, new_max) = match corner {
-                ResizeCorner::TopLeft => (edge, max),
-                ResizeCorner::TopRight => (Pos::new(min.x, edge.y), Pos::new(edge.x, max.y)),
-                ResizeCorner::BottomLeft => (Pos::new(edge.x, min.y), Pos::new(max.x, edge.y)),
-                ResizeCorner::BottomRight => (min, edge),
-            };
-            let w = (new_max.x - new_min.x).max(1.0);
-            let h = (new_max.y - new_min.y).max(1.0);
-            let reader = frame.reader.clone();
-            nodes::change_scene(editor, &frame.bundle, |scene| {
-                let module = scene.module_mut(&part)?;
-                module.shift(new_min.x - min.x, new_min.y - min.y);
-                shapes::resize(module, w, h);
-                Some(format!(
-                    "{} resized",
-                    shapes::label(module, reader.as_ref())
-                ))
-            });
+            move_selection(editor, frame, dx, dy);
         }
         AreaDrag::Pin { file, pointer } => {
             let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
@@ -574,6 +396,10 @@ fn finish_select_drag(
         AreaDrag::InitialSpawn => {
             let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
             pins::set_spawn(editor, &frame.bundle, at);
+        }
+        AreaDrag::Slot(slot) => {
+            let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
+            pins::move_slot(editor, frame, slot, at);
         }
     }
 }
@@ -588,13 +414,6 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
 }
 
 pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
-    if let Some(place) = frame.in_place.last().cloned() {
-        let parts = placement::selected_in_place(editor, &place.group);
-        if !parts.is_empty() {
-            placement::move_parts_in_place(editor, frame, &place, &parts, dx, dy);
-        }
-        return;
-    }
     let moved = selected_nodes(editor, frame);
     if moved.is_empty() {
         return;
@@ -614,7 +433,8 @@ pub(crate) fn copy_selection(editor: &mut Editor, frame: &AreaSnapshot) {
     scene_tree::copy_rows(editor, frame, &ids);
 }
 
-pub(crate) fn start_paste(editor: &mut Editor, view_key: &str) {
+/// Picks up what was copied as a card, to be laid where a click puts it.
+pub fn pick_up_copied(editor: &mut Editor, view_key: &str) {
     let Some(clip) = editor
         .clipboard
         .as_ref()
@@ -628,56 +448,27 @@ pub(crate) fn start_paste(editor: &mut Editor, view_key: &str) {
         return;
     };
     let view = editor.views.area.view_mut(view_key);
-    view.select_mode();
-    view.paste = Some(PasteGhost { clip, nodes });
+    view.cancel_gesture();
+    view.drawing.arm_copied(nodes.into());
 }
 
-pub(crate) fn paste_in_place(editor: &mut Editor, frame: &AreaFrame) {
-    let Some(clip) = editor
-        .clipboard
-        .as_ref()
-        .and_then(Clipboard::scene)
-        .cloned()
-    else {
+/// Lays what was copied round `at`, as its card laid by a click there does, and puts the card
+/// down again.
+pub(super) fn paste_here(editor: &mut Editor, view_key: &str, frame: &AreaFrame, at: Pos<Meters>) {
+    let held = editor.views.area.view(view_key).drawing.armed().cloned();
+    pick_up_copied(editor, view_key);
+    if editor.views.area.view(view_key).drawing.armed() != Some(&Armed::Copied) {
         return;
-    };
-    paste_at(editor, frame, &clip, clip.origin);
-}
-
-pub(super) fn finish_paste(
-    editor: &mut Editor,
-    view_key: &str,
-    frame: &AreaFrame,
-    ghost: PasteGhost,
-    ground: Pos<Meters>,
-) {
-    editor.views.area.view_mut(view_key).paste = None;
-    paste_at(editor, frame, &ghost.clip, paste_anchor(ground));
-}
-
-pub(super) fn paste_anchor(ground: Pos<Meters>) -> Pos<Meters> {
-    Pos::new(ground.x.round() - 0.5, ground.y.round() - 0.5)
-}
-
-pub(super) fn paste_at(editor: &mut Editor, frame: &AreaFrame, clip: &SceneClip, at: Pos<Meters>) {
-    let Some(pasted) = pasted(editor, clip) else {
-        return;
-    };
-    let mut taken = frame.object_names();
-    let placed: Vec<SceneNode> = pasted
-        .into_iter()
-        .map(|mut node| {
-            reuse::shift_tree(&mut node, at.x, at.y);
-            scene_tree::rename_objects(&mut node, &mut taken);
-            node
-        })
-        .collect();
-    let pasted: Vec<&SceneNode> = placed.iter().collect();
-    let label = format!(
-        "{} added",
-        shapes::counted_label(&pasted, frame.reader.as_ref())
-    );
-    nodes::add(editor, &frame.bundle, placed, &label);
+    }
+    let kind = super::kinds::Kind::Group(super::kinds::GroupCard::Copied);
+    let mut gesture = draw::Gesture::click(kind.click(), at);
+    gesture.across = frame.canvas.across();
+    draw::lay(editor, view_key, frame, &Armed::Copied, &kind, &gesture);
+    let view = editor.views.area.view_mut(view_key);
+    match held {
+        Some(held) => view.drawing.arm(held),
+        None => view.select_mode(),
+    }
 }
 
 /// The nodes of `clip` read among the files there are now.
@@ -706,79 +497,57 @@ pub(crate) fn delete_selection(editor: &mut Editor, frame: &AreaSnapshot) {
     scene_tree::delete_rows(editor, frame, &ids);
 }
 
-/// Selects every module of the scene the map lets the pointer at, passing over what is hidden or
-/// locked.
-pub(crate) fn select_all(editor: &mut Editor, frame: &AreaFrame) {
+/// Selects every module of the scene the map lets the pointer at, or inside a building what
+/// stands on the storey worked on within it, passing over what is hidden.
+pub(crate) fn select_all(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let mut skipped = Skipped::default();
-    let (bundle, parts): (String, Vec<String>) = match frame.in_place.last() {
-        Some(place) => (
-            place.group.clone(),
-            placement::parts_in_place(frame, place)
-                .into_iter()
-                .filter(|part| {
-                    skipped.locked += usize::from(part.locked);
-                    !part.locked
-                })
-                .map(|part| part.part)
-                .collect(),
-        ),
-        None => (
-            frame.bundle.clone(),
-            frame
-                .doc
-                .modules()
-                .filter(|module| super::is_selectable(module.module))
-                .filter(|module| skipped.passes(&frame.flags.row(module.pointer)))
-                .map(|module| module.pointer.to_owned())
-                .collect(),
-        ),
-    };
+    let inside = editor.views.area.view(view_key).inside.clone();
+    let within = inside.as_ref().and_then(|inside| {
+        let bounds = frame.module_bounds(&inside.building)?;
+        Some((bounds, inside.storey))
+    });
+    let parts: Vec<String> = (frame.doc.modules())
+        .filter(|module| super::is_selectable(module.module))
+        .filter(|module| match within {
+            Some((bounds, storey)) => {
+                storey_of(module.module) == Some(storey)
+                    && (frame.bounds_of(*module)).is_some_and(|held| bounds.contains_rect(&held))
+            }
+            None => true,
+        })
+        .filter(|module| skipped.passes(frame.flags.row(module.pointer)))
+        .map(|module| module.pointer.to_owned())
+        .collect();
     let count = parts.len();
-    nodes::select(editor, &bundle, parts);
-    skipped.tell(editor, count);
+    nodes::select(editor, &frame.bundle, parts);
+    skipped.tell(editor, view_key, count);
+}
+
+/// The storey `module` stands on, where it says one.
+fn storey_of(module: &AreaModule) -> Option<Storey> {
+    match module {
+        AreaModule::Thing(thing) => Some(thing.storey),
+        AreaModule::Life(life) => Some(life.storey),
+        AreaModule::Floor(floor) => Some(floor.storey),
+        _ => None,
+    }
 }
 
 /// What a selection over many modules passed over.
 #[derive(Default)]
 struct Skipped {
     hidden: usize,
-    locked: usize,
 }
 
 impl Skipped {
-    fn passes(&mut self, flags: &RowFlags) -> bool {
-        if flags.hidden.on() {
-            self.hidden += 1;
-        } else if flags.locked.on() {
-            self.locked += 1;
-        }
-        !flags.hidden.on() && !flags.locked.on()
+    fn passes(&mut self, flag: Flag) -> bool {
+        self.hidden += usize::from(flag.on());
+        !flag.on()
     }
 
-    fn tell(&self, editor: &mut Editor, selected: usize) {
-        let said: Vec<String> = [(self.locked, "locked"), (self.hidden, "hidden")]
-            .into_iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, what)| format!("{count} {what}"))
-            .collect();
-        if !said.is_empty() {
-            editor.tell(format!(
-                "Selected {selected}, {} skipped",
-                said.join(" and ")
-            ));
-        }
+    /// Says in the readout what the selection passed over, until the next one.
+    fn tell(&self, editor: &mut Editor, view_key: &str, selected: usize) {
+        editor.views.area.view_mut(view_key).readout.skipped = (self.hidden > 0)
+            .then(|| format!("Selected {selected}, {} hidden skipped", self.hidden));
     }
-}
-
-/// The smallest part in place that isn't locked and covers `ground`.
-fn part_at(parts: &[PartView], ground: Pos<Meters>) -> Option<String> {
-    parts
-        .iter()
-        .filter(|part| !part.locked && part.bounds.is_some_and(|b| b.contains(ground)))
-        .min_by(|a, b| {
-            a.bounds
-                .map_or(0.0, |b| b.area())
-                .total_cmp(&b.bounds.map_or(0.0, |b| b.area()))
-        })
-        .map(|part| part.part.clone())
 }

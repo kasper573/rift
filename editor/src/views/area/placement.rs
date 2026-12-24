@@ -6,17 +6,16 @@ use ui::words;
 use engine::core::content::over::Said;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, name_of, table_of};
 use engine::core::math::{Pos, Rect};
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::Meters;
 use engine::systems::area::group::{self, Flattened, FlattenedOnto, GroupCopy, GroupDef, GroupId};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
-use ui::egui::{Stroke as EStroke, Vec2};
+use engine::systems::area::{self, AreaDef, AreaId, AreaModule, LaidModule};
+use ui::egui::Stroke as EStroke;
 
 use super::nodes::StagedGroup;
 use super::{AreaFrame, AreaSnapshot, copy_names, nodes, shapes};
 use crate::app::Editor;
-use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
-use crate::project::{ContentEdit, Project, RowSelection};
+use crate::project::{ContentEdit, Project};
 use crate::tabs::file_title;
 
 /// What each copy of a scene covers on the map, by its node's pointer: the modules it brings, placed.
@@ -80,114 +79,90 @@ pub(crate) fn copy_count(content: &Content, path: &str) -> String {
     }
 }
 
-/// A copy of a saved group worked on where it stands.
-#[derive(Clone)]
-pub struct PlacedCopy {
-    /// The copy's node in the scene that holds it: the area's, or that of the group of the copy
-    /// before it.
+/// How many times the thing at `path` is placed in the game's scenes, and in how many of
+/// them, in words.
+pub(crate) fn placed_count(project: &Project, path: &str) -> String {
+    let mut scenes = BTreeSet::new();
+    let mut placed = 0;
+    for usage in project.usages.of_content(path) {
+        if let Some(scene) = crate::project::scene_kept_in(&usage.file) {
+            placed += 1;
+            scenes.insert(scene.to_owned());
+        }
+    }
+    format!(
+        "{placed} placed in {}",
+        words::counted(scenes.len(), "area")
+    )
+}
+
+/// A part of a copy of a saved group picked on the stage: the copy's node, and where the part is
+/// in the file of its group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyPart {
     pub node: String,
-    pub group: String,
-    pub at: Pos<Meters>,
-    pub turn: Degrees,
-    /// The group as its file reads now.
-    pub def: Arc<GroupDef>,
-}
-
-/// The copies edited in place along `path`, each named by its node's pointer in the scene of
-/// the one before; as many as still resolve.
-pub(crate) fn resolve_in_place(
-    editor: &Editor,
-    scene: &[SceneNode],
-    path: &[String],
-) -> Option<Vec<PlacedCopy>> {
-    let Some((top, nested)) = path.split_first() else {
-        return Some(Vec::new());
-    };
-    let project = editor.project.as_ref()?;
-    let placed = |scene: &[SceneNode], node: &str| match nodes::module(scene, node)? {
-        AreaModule::Group(copy) => PlacedCopy::of(project, node, copy),
-        _ => None,
-    };
-    let mut chain = vec![placed(scene, top)?];
-    for node in nested {
-        let holder = &chain[chain.len() - 1];
-        let Some(mut next) = placed(&holder.def.children, node) else {
-            break;
-        };
-        next.at = holder.at + holder.turn.rotate(next.at.to_vector());
-        next.turn = Degrees((next.turn.0 + holder.turn.0).rem_euclid(360.0));
-        chain.push(next);
-    }
-    Some(chain)
-}
-
-impl PlacedCopy {
-    /// The copy at `node`, `copy`, read among `project`'s files.
-    pub fn of(project: &Project, node: &str, copy: &GroupCopy) -> Option<PlacedCopy> {
-        let group = project.reader().path_of(copy.based_on)?.to_owned();
-        Some(PlacedCopy {
-            node: node.to_owned(),
-            def: project.read::<GroupDef>(&group).ok()?,
-            group,
-            at: copy.at,
-            turn: copy.turn,
-        })
-    }
-}
-
-pub(crate) struct PartView {
     pub part: String,
-    pub module: AreaModule,
-    pub bounds: Option<Rect<Meters>>,
-    pub nested: Option<String>,
-    pub locked: bool,
 }
 
-/// The parts of the innermost copy `frame` edits in place, `place`, each where the copy has it.
-pub(crate) fn parts_in_place(frame: &AreaFrame, place: &PlacedCopy) -> Vec<PartView> {
-    let reader = frame.reader.clone();
-    let row = super::scene_tree::place_row(frame);
-    let covers = part_bounds(frame);
-    let mut out = Vec::new();
-    for part in nodes::modules(&place.def.children) {
-        let flags = frame.flags.row(&format!("{row}/in{}", part.pointer));
-        if flags.hidden.on() {
-            continue;
-        }
-        let nested = match &part.module {
-            AreaModule::Group(copy) => reader.path_of(copy.based_on).map(str::to_owned),
-            _ => None,
-        };
-        out.push(PartView {
-            bounds: covers.get(part.pointer.as_str()).copied(),
-            part: part.pointer,
-            module: part.module,
-            nested,
-            locked: flags.locked.on(),
-        });
-    }
-    out
+/// The part of the copy at `node` under `ground`, the smallest when several cover it.
+pub(crate) fn part_at(frame: &AreaSnapshot, node: &str, ground: Pos<Meters>) -> Option<CopyPart> {
+    part_bounds(frame, node)
+        .into_iter()
+        .filter(|(_, bounds)| bounds.contains(ground))
+        .min_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))
+        .map(|(part, _)| CopyPart {
+            node: node.to_owned(),
+            part,
+        })
 }
 
-/// What each node of the scene of the innermost copy `frame` edits in place covers there, by its
-/// pointer.
-fn part_bounds(frame: &AreaFrame) -> HashMap<String, Rect<Meters>> {
-    let mut covers: HashMap<String, Rect<Meters>> = HashMap::new();
-    let Some((top, nested)) = frame.in_place.split_first() else {
-        return covers;
+/// The part picked of the copy that alone is selected in the view: none once the selection is
+/// anything else.
+pub(crate) fn picked_part(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaSnapshot,
+) -> Option<CopyPart> {
+    let part = editor.views.area.view(view_key).copy_part.clone()?;
+    let selected = super::selected_parts(editor, &frame.bundle);
+    (selected.len() == 1 && selected.contains(&part.node)).then_some(part)
+}
+
+/// Outlines the picked part of a copy where it stands.
+pub(super) fn overlay_part(
+    painter: &egui::Painter,
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
+    let Some(part) = picked_part(editor, view_key, frame) else {
+        return;
     };
+    let covers = part_bounds(frame, &part.node)
+        .into_iter()
+        .find(|(at, _)| *at == part.part);
+    if let Some((_, bounds)) = covers {
+        painter.add(egui::Shape::closed_line(
+            frame.canvas.outline(bounds.inflate(0.25, 0.25)),
+            EStroke::new(2.0, ui::theme::ACCENT),
+        ));
+    }
+}
+
+/// What each part of the copy at `node` covers on the stage, by where the part is in the file of
+/// its group.
+fn part_bounds(frame: &AreaSnapshot, node: &str) -> Vec<(String, Rect<Meters>)> {
+    let mut covers: Vec<(String, Rect<Meters>)> = Vec::new();
     for placed in &frame.picture.placed {
-        let inside = placed.origin == top.node
-            && placed.chain.len() > nested.len()
-            && (placed.chain.iter().zip(nested)).all(|((_, at), next)| *at == next.node);
-        if !inside {
+        let (Some((_, part)), true) = (placed.chain.first(), placed.origin == node) else {
             continue;
-        }
-        if let Some(bounds) = shapes::laid_bounds(&placed.module) {
-            covers
-                .entry(placed.chain[nested.len()].1.clone())
-                .and_modify(|known| *known = known.union(&bounds))
-                .or_insert(bounds);
+        };
+        let Some(bounds) = shapes::laid_bounds(&placed.module) else {
+            continue;
+        };
+        match covers.iter_mut().find(|(known, _)| known == part) {
+            Some((_, known)) => *known = known.union(&bounds),
+            None => covers.push((part.clone(), bounds)),
         }
     }
     covers
@@ -215,136 +190,18 @@ pub(super) fn copy_covers(
     Some(bounds.unwrap_or_else(|| shapes::cell_rect(copy.at)))
 }
 
-fn start_in_place(editor: &mut Editor, view_key: &str, area_key: &str, node: &str) {
-    let Some(read) = nodes::bundle_of(editor, area_key) else {
-        return;
-    };
-    let Some(AreaModule::Group(copy)) = nodes::module(read.nodes(), node) else {
-        return;
-    };
-    let Some(group) = editor
-        .reader()
-        .and_then(|reader| reader.path_of(copy.based_on).map(str::to_owned))
-    else {
-        return;
-    };
-    let view = editor.views.area.view_mut(view_key);
-    view.in_place = vec![node.to_owned()];
-    view.select_mode();
-    editor.selection = RowSelection::row(GroupDef::TABLE, &group);
-}
-
-pub(crate) fn edit_in_place(editor: &mut Editor, view_key: &str, frame: &AreaFrame, node: &str) {
-    start_in_place(editor, view_key, &frame.bundle, node);
-}
-
-pub(crate) fn enter_nested(editor: &mut Editor, view_key: &str, part: &str, group: &str) {
-    editor
-        .views
-        .area
-        .view_mut(view_key)
-        .in_place
-        .push(part.to_owned());
-    editor.selection = RowSelection::row(GroupDef::TABLE, group);
-}
-
-/// The nodes of `group` selected while it is edited in place.
-pub(crate) fn selected_in_place(editor: &Editor, group: &str) -> Vec<String> {
-    if editor.selection.table != GroupDef::TABLE
-        || !editor.selection.keys.iter().any(|k| k == group)
-    {
-        return Vec::new();
-    }
-    editor.selection.parts.clone()
-}
-
-pub(crate) fn overlay_in_place(
-    editor: &Editor,
-    painter: &egui::Painter,
-    frame: &AreaFrame,
-    place: &PlacedCopy,
-) {
-    let canvas = &frame.canvas;
-    let parts = parts_in_place(frame, place);
-    let extent = parts
-        .iter()
-        .filter_map(|part| part.bounds)
-        .reduce(|a, b| a.union(&b))
-        .or_else(|| frame.module_bounds(&place.node));
-    if let Some(bounds) = extent {
-        painter.add(egui::Shape::closed_line(
-            canvas.outline(bounds.inflate(0.5, 0.5)),
-            EStroke::new(
-                2.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 180),
-            ),
-        ));
-    }
-    let selected = selected_in_place(editor, &place.group);
-    for part in parts {
-        let Some(bounds) = part.bounds else {
-            continue;
-        };
-        let is_selected = selected.contains(&part.part);
-        let color = super::overlays::color_of(&part.module);
-        let width = if is_selected { 2.0 } else { 1.0 };
-        painter.add(egui::Shape::closed_line(
-            canvas.outline(bounds),
-            EStroke::new(width, color),
-        ));
-        let text = match &part.nested {
-            Some(nested) => format!("{nested} (double-click to open)"),
-            None => shapes::label(&part.module, frame.reader.as_ref()),
-        };
-        painter.text(
-            canvas.rect(bounds).min + Vec2::new(2.0, 1.0),
-            egui::Align2::LEFT_TOP,
-            text,
-            egui::FontId::proportional(11.0),
-            color,
-        );
-    }
-}
-
-pub(crate) fn move_parts_in_place(
-    editor: &mut Editor,
-    frame: &AreaFrame,
-    place: &PlacedCopy,
-    parts: &[String],
-    dx: f64,
-    dy: f64,
-) {
-    let local = Degrees(-place.turn.0).rotate(engine::core::math::Offset::new(dx, dy));
-    let (bx, by) = (local.x, local.y);
-    let count = copy_count(&frame.content, &place.group);
-    let reader = frame.reader.clone();
-    nodes::change_scene(editor, &place.group, |scene| {
-        for part in parts {
-            scene.module_mut(part)?.shift(bx, by);
-        }
-        let what = shapes::nodes_label(scene, parts, reader.as_ref())?;
-        Some(format!(
-            "{what} moved in {} · {count}",
-            name_of(&place.group)
-        ))
-    });
-}
-
 /// Makes a copy stand alone: a group of its name holding its things as they stand, as one step.
 pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let bundle = frame.bundle.clone();
     let Some(AreaModule::Group(copy)) = frame.module(node).cloned() else {
         return;
     };
-    let Some(place) = editor
-        .project
-        .as_ref()
-        .and_then(|project| PlacedCopy::of(project, node, &copy))
+    let Some((group, def)) = (editor.project.as_ref()).and_then(|project| group_of(project, &copy))
     else {
         return;
     };
-    let name = (copy.name.clone()).unwrap_or_else(|| name_of(&place.group).to_owned());
-    let mut stood = match group::standing_alone(frame.reader.scope(), &place.def, &copy) {
+    let name = (copy.name.clone()).unwrap_or_else(|| name_of(&group).to_owned());
+    let mut stood = match group::standing_alone(frame.reader.scope(), &def, &copy) {
         Ok(stood) => stood,
         Err(errors) => {
             let why = errors
@@ -381,19 +238,16 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
     else {
         return;
     };
-    let Some(place) = PlacedCopy::of(project, node, &copy) else {
+    let Some((group_path, def)) = group_of(project, &copy) else {
         return;
     };
     let reader = project.reader();
     let scope = reader.scope();
-    let mut edit = ContentEdit::new(format!(
-        "Change {} for every copy",
-        file_title(&place.group)
-    ));
-    let group = nodes::SceneBundle::Group(StagedGroup::of(place.def.clone()));
+    let mut edit = ContentEdit::new(format!("Change {} for every copy", file_title(&group_path)));
+    let group = nodes::SceneBundle::Group(StagedGroup::of(def.clone()));
     let mut refused = None;
     let mut gone = copy_names::Renamed::default();
-    let wrote = group.write_in(&mut edit, &reader, &place.group, |scene| {
+    let wrote = group.write_in(&mut edit, &reader, &group_path, |scene| {
         let mut left_out = Vec::new();
         let mut named = Vec::new();
         nodes::walk(scene.nodes(), &mut |pointer, node| match node
@@ -405,7 +259,7 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
             None => {}
         });
         for (pointer, own) in named {
-            let changed = nodes::node(&place.def.children, &pointer)
+            let changed = nodes::node(&def.children, &pointer)
                 .and_then(SceneNode::as_module)
                 .map(|part| part.with_own(scope, &[own]));
             match changed {
@@ -427,9 +281,9 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
             if let Some(AreaModule::Group(copy)) = scene.module_mut(node) {
                 copy.own.clear();
             }
-            gone.follow_in(scene, project, &place.group);
+            gone.follow_in(scene, project, &group_path);
         })?;
-        gone.follow(&mut edit, project, &place.group, Some(&bundle))
+        gone.follow(&mut edit, project, &group_path, Some(&bundle))
     });
     let done = match refused {
         Some(why) => Err(why),
@@ -440,58 +294,22 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
     }
 }
 
-pub(crate) fn replace_dialog(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
-    let placed = match frame.module(node) {
-        Some(AreaModule::Group(copy)) => frame.reader.path_of(copy.based_on),
-        _ => None,
+/// Whether a copy of the saved group `group`, of the files `reader` reads, brings fog, at any
+/// depth: such a copy turns by quarters only.
+pub(super) fn brings_fog(content: &Content, reader: &FolderReader, group: GroupId) -> bool {
+    let Some(group) = (reader.path_of(group)).and_then(|path| content.by_path::<GroupDef>(path))
+    else {
+        return false;
     };
-    editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
-        title: format!("Replace {} with", placed.map_or("the copy", file_title)),
-        table: GroupDef::TABLE.to_owned(),
-        search: String::new(),
-        picked: None,
-        options: Vec::new(),
-        then: PickRowThen::ReplaceGroup {
-            area: frame.bundle.clone(),
-            node: node.to_owned(),
-        },
-    }));
+    let brought = group::flatten_group(content, group, Pos::origin(), &|_| true, &mut Vec::new());
+    (brought.modules.iter()).any(|placed| matches!(placed.module, LaidModule::Fog(_)))
 }
 
-/// Has the copy at `node` follow the saved group at `replacement`, keeping what it says of parts
-/// that group has as well.
-pub(crate) fn replace_with(editor: &mut Editor, bundle: &str, node: &str, replacement: &str) {
-    let (Some(reader), Some(Ok(def))) = (editor.reader(), editor.read::<GroupDef>(replacement))
-    else {
-        return;
-    };
-    let Some(new_id) = reader.id_of::<GroupDef>(replacement) else {
-        return;
-    };
-    let mut dropped = 0;
-    let applied = nodes::change_scene(editor, bundle, |scene| {
-        let AreaModule::Group(copy) = scene.module_mut(node)? else {
-            return None;
-        };
-        let old = reader.path_of(copy.based_on)?.to_owned();
-        let names: HashSet<&str> = def.names().into_iter().collect();
-        let before = copy.own.len();
-        copy.based_on = new_id;
-        copy.own.retain(|name, _| names.contains(name.as_str()));
-        dropped = before - copy.own.len();
-        Some(format!(
-            "{} replaced with {}",
-            file_title(&old),
-            file_title(replacement)
-        ))
-    });
-    if applied && dropped > 0 {
-        editor.tell(format!(
-            "What the copy said of {} is gone: {} has none of that name",
-            words::counted(dropped, "part"),
-            file_title(replacement)
-        ));
-    }
+/// The saved group `copy` is of, by its path, as its file reads now.
+fn group_of(project: &Project, copy: &GroupCopy) -> Option<(String, Arc<GroupDef>)> {
+    let path = project.reader().path_of(copy.based_on)?.to_owned();
+    let def = project.read::<GroupDef>(&path).ok()?;
+    Some((path, def))
 }
 
 /// Why laying a copy of `group` in `bundle` is refused, when it would end up inside itself: the

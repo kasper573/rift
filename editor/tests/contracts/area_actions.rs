@@ -1,19 +1,22 @@
+use std::collections::HashMap;
+
 use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::tabs::EditorPage;
+use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::area::automatic::{self, Worked};
-use editor::views::area::draw::{self, DrawShape, Gesture};
-use editor::views::area::kinds::{Armed, Kind};
+use editor::views::area::draw::{CardSet, DrawShape, Gesture};
+use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::nodes::SceneTree;
 use editor::views::area::pins;
 use editor::views::area::scene_tree;
-use editor::views::area::view_key;
-use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action};
+use editor::views::area::show::ShowTick;
+use editor::views::area::warps::LeadsTo;
+use editor::views::area::{AreaAction, nodes, run_action, select, view_key};
 use engine::core::content::ContentFile;
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::{MeterPos, Meters, Storey, StoreyPos};
+use engine::core::units::{Meters, Storey, StoreyPos};
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::climbs::Goer;
 use engine::systems::area::scene::SceneNode;
@@ -65,7 +68,7 @@ fn doors(editor: &Editor) -> Vec<(Option<String>, Vec<Ring>)> {
 
 fn duplicate(editor: &mut Editor, rows: Vec<String>) {
     editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), rows);
-    let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+    let snapshot = support::shown(editor, &area());
     run_action(editor, &snapshot, AreaAction::Duplicate);
 }
 
@@ -100,7 +103,7 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
 }
 
 #[test]
-fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_name_free_there() {
+fn copied_rows_are_laid_in_the_order_the_scene_lists_them_each_under_a_name_free_there() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = editor_with_a_door(&scratch);
     let reader = editor.reader().expect("a reader");
@@ -114,11 +117,16 @@ fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_name_free_th
         SceneTree::new(scene).append("", more);
         Some("Add doors".to_owned())
     }));
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let snapshot = support::shown(&mut editor, &area());
     scene_tree::copy_rows(&mut editor, &snapshot, &["/9".to_owned(), "/1".to_owned()]);
 
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    scene_tree::paste_rows(&mut editor, &snapshot, "");
+    editor.views.area.ensure_view(&area());
+    select::pick_up_copied(&mut editor, &view_key(&area()));
+    let here = Gesture::click(DrawShape::Spot, Pos::new(5.0, 5.0));
+    assert!(
+        support::lay_held(&mut editor, &area(), &here),
+        "what was copied is laid by a click"
+    );
 
     let names = support::names(&support::scene(&editor, &area()));
     assert_eq!(names[names.len() - 2..], ["door-2 (1)", "door-10 (1)"]);
@@ -227,68 +235,92 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
     }
 }
 
+/// Opening an area's page, holding a card over it, looking at it another way and closing it
+/// again writes nothing: every file of the game is byte for byte as it was.
 #[test]
-fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
+fn opening_and_closing_an_area_changes_no_byte() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(housing(), &scratch);
+    let game = scratch.path().join("game");
+    let before = support::bytes_under(&game);
+
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let view = editor.views.area.ensure_view(&area());
+    view.drawing.arm(Armed::Shape);
+    view.show.insert(ShowTick::Heights);
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    editor.views.area.ensure_view(&area()).drawing.disarm();
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    editor.close_tabs(TabsClosed::All);
+    support::written(&mut editor);
+
+    assert_eq!(support::bytes_under(&game), before);
+}
+
+#[test]
+fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hall = path("area", "hall");
-    let door = json!({
-        "type": "thing",
-        "name": "door",
-        "at": { "x": 4.0, "y": 4.0 }, "use": {},
-        "scripts": [{
-            "script": path("script", "warp"),
-            "values": { "to": { "area": hall, "x": 3.0, "y": 3.0 } },
-        }],
-    });
-    let warp = json!({
-        "runs_on": "object",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } },
-        },
-    });
     let game = Game::new()
-        .row("script", "warp", warp)
-        .area(support::AREA, &Map::open(8, 8), json!([door]))
-        .area("hall", &Map::open(8, 8), json!([]))
+        .area(support::AREA, &Map::open(16, 16), json!([]))
+        .area("hall", &Map::open(16, 16), json!([]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
         .whole();
     let mut editor = support::open(game, &scratch);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let door = Armed::Ready(ReadyCard::Door);
+    let leads = |set: &mut CardSet| set.door.leads_to = Some(LeadsTo::Area(path("area", "hall")));
+    let here = Gesture::click(DrawShape::Spot, Pos::new(8.0, 8.0));
+    assert!(support::lay(&mut editor, &area(), &door, leads, &here));
 
+    let far = support::shown(&mut editor, &hall);
+    nodes::select(&mut editor, &hall, vec!["/0".to_owned()]);
+    run_action(&mut editor, &far, AreaAction::Delete);
+    support::files(&mut editor);
+    assert!(
+        support::scene(&editor, &hall).is_empty(),
+        "the far end goes alone"
+    );
+    assert_eq!(
+        support::scene(&editor, &area()).len(),
+        1,
+        "this end still leads there"
+    );
+
+    let snapshot = support::shown(&mut editor, &area());
     run_action(
         &mut editor,
         &snapshot,
         AreaAction::ReturnDoor("/0".to_owned()),
     );
-    support::files(&mut editor);
-
-    let refused = editor
-        .project
-        .as_mut()
-        .and_then(|project| project.take_refused());
+    assert_eq!(support::refused(&mut editor), None);
+    let told = support::told(&editor);
     assert!(
-        refused.is_none(),
-        "{:?}",
-        refused.map(|taken| taken.refusal.sentence())
+        told.starts_with("The door back stands in"),
+        "the editor says where it stands: {told}"
     );
-    let doors: Vec<Pos<Meters>> = nodes::modules(&support::scene(&editor, &hall))
-        .iter()
-        .filter_map(|module| match &module.module {
-            AreaModule::Thing(thing) => Some(thing.at),
-            _ => None,
-        })
-        .collect();
-    let [back] = doors.as_slice() else {
-        panic!("one door back: {doors:?}");
+    let (this, arrives) = support::door_of(&editor, &area());
+    let (back, returns) = support::door_of(&editor, &hall);
+    let outside = |door: &[Vec<Pos<Meters>>], at: Option<Pos<Meters>>| {
+        let at = at.expect("the door says where it leads");
+        (door.iter()).all(|outline| !engine::core::geometry::inside_outline(outline, at))
     };
-    let door = Pos::<Meters>::new(3.0, 3.0);
-    let spacing = support::spacing(&editor);
     assert!(
-        back.distance(door) >= spacing && back.distance(door) <= Meters(spacing.0 * 3.0),
-        "{back:?}"
+        outside(&back, arrives),
+        "who goes through stands outside the door back"
+    );
+    assert!(
+        outside(&this, returns),
+        "who comes back stands outside this door"
+    );
+
+    editor.undo();
+    support::files(&mut editor);
+    assert!(
+        support::scene(&editor, &hall).is_empty(),
+        "the door back is one undo"
     );
 }
 
@@ -353,7 +385,7 @@ fn what_the_engine_worked_out_is_left_out_where_it_stands() {
     let whole = Rect::new(Pos::new(0.0, 0.0), Size::new(16.0, 8.0));
     let lamps = |editor: &mut Editor| -> Vec<(Pos<Meters>, Worked)> {
         support::settled(editor);
-        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+        let snapshot = support::shown(editor, &area());
         automatic::worked_within(&snapshot, whole)
             .into_iter()
             .filter(|worked| worked.laid.piece == AutomaticPiece::Prop)
@@ -369,7 +401,7 @@ fn what_the_engine_worked_out_is_left_out_where_it_stands() {
 
     for left in [5, 4] {
         let (at, worked) = lamps(&mut editor)[0].clone();
-        let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+        let snapshot = support::shown(&mut editor, &area());
         assert!(automatic::leave_out(&mut editor, &snapshot, &worked));
         let standing: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
         assert!(
@@ -391,26 +423,13 @@ fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
     let armed = Armed::File(path("building", "house"));
     let corner = Pos::new(4.0, 4.0);
     let lay = |editor: &mut Editor, long: f64| {
-        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("the house is a kind");
-        let gesture = Gesture {
-            shape: DrawShape::Patch,
-            points: vec![corner, corner + Offset::new(long, HOUSE_DEEP)],
-            storey: Storey::GROUND,
-            whole: false,
-            take_away: false,
-            unsnapped: true,
-            amount: 1,
-            height: None,
-        };
-        draw::lay(
-            editor,
-            &view_key(&area()),
-            &snapshot,
-            &armed,
-            &kind,
-            &gesture,
+        let mut gesture = Gesture::drag(
+            DrawShape::Patch,
+            corner,
+            corner + Offset::new(long, HOUSE_DEEP),
         );
+        gesture.unsnapped = true;
+        support::lay(editor, &area(), &armed, |set| set.notches = 1, &gesture);
         support::settled(editor);
         !nodes::modules(&support::scene(editor, &area())).is_empty()
     };
@@ -524,11 +543,12 @@ fn an_arrival_is_called_by_its_files_name_not_its_path() {
             .row("script", "warp", warp)
             .area("hall", &testkit::Map::open(4, 4), door);
     let editor = support::open(game, &scratch);
+    let shown = HashMap::new();
 
     let names: Vec<(String, Option<String>)> = pins::arrivals(&editor, &area())
         .iter()
         .filter(|arrival| !arrival.initial_spawn)
-        .map(|arrival| arrival.names(&editor))
+        .map(|arrival| arrival.names(&editor, &shown))
         .collect();
     assert_eq!(names, [("hall".to_owned(), Some("door".to_owned()))]);
 }

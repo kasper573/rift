@@ -121,6 +121,7 @@ pub enum Mark {
     Crown,
     Chat,
     Sort,
+    Link,
 }
 
 impl Mark {
@@ -181,6 +182,7 @@ impl Mark {
             Mark::Crown => "leader",
             Mark::Chat => "chat",
             Mark::Sort => "sort",
+            Mark::Link => "link",
         }
     }
 }
@@ -252,6 +254,7 @@ impl Mark {
             Mark::Crown => phosphor::CROWN,
             Mark::Chat => phosphor::CHAT_TEXT,
             Mark::Sort => phosphor::ARROWS_DOWN_UP,
+            Mark::Link => phosphor::LINK,
         })
     }
 }

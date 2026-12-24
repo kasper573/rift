@@ -1,63 +1,71 @@
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use ui::glyph::phosphor;
 use ui::menu;
 use ui::theme;
 use ui::words;
 
-use crate::widgets::Badge;
 use engine::core::content::{ContentFile, ErrorPlace, table_of};
+use engine::core::script::ScriptDef;
 use engine::systems::area::group::{GroupCopy, GroupDef};
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{MAX_GROUP_DEPTH, SceneNode};
-use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::systems::area::{AreaModule, LifeKind, TerrainDef};
+use engine::systems::build::{BuildingDef, FloorDef, WallDef};
+use engine::systems::liquid::LiquidDef;
+use engine::systems::npc::NpcDef;
+use engine::systems::way::WayDef;
 use ui::egui::Ui;
 use ui::glyph::Mark;
 
 use super::flags::Flag;
+use super::ground_shares::{GroundShare, KeptShares};
 use super::nodes::{self, Landing, Remap};
-use super::{AreaSnapshot, shapes};
+use super::scene_outline::{self, GROUND, Outline, RowId, parent_id, patch_id};
+use super::shown_hours::KeptHours;
+use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
+use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::picker::Dragged;
 use crate::project::{Project, RowSelection, scene_file};
 use crate::scene_graph;
-use crate::tabs::file_title;
-pub use crate::tree::RowToggle;
-use crate::tree::{self, DropAt, RowToggles, ToggleState, TreeDrop, TreeRow, TreeSource};
+use crate::tree::{self, DropAt, Eye, ToggleState, TreeDrop, TreeRow, TreeSource};
 use crate::widgets;
 use engine::core::content::LoadReport;
 
-/// What the scene graph's menus and keys ask for.
+/// What the scene list's menus and keys ask for.
 #[derive(Clone, Debug)]
 pub enum SceneAction {
-    NewFolder(String),
     Rename(String),
-    ShowOnMap(String),
+    /// Frames what the nodes cover and selects them, or frames the area with none.
+    GoTo(Vec<String>),
+    /// Opens a row, as a double click on it does.
+    Open(String),
     OpenSavedGroup(String),
-    EditInPlace(String),
-    DoneEditing,
     Unpack(String),
-    Replace(String),
     ReturnDoor(String),
     MoveTo(Vec<String>),
     Group(Vec<String>),
-    /// Selects the rows, as a row folding modules selects all it folds.
-    Select(Vec<String>),
     Ungroup(Vec<String>),
-    Toggle(Vec<String>, RowToggle),
-    ShowOnly(String),
+    Hide(Vec<String>),
     Copy(Vec<String>),
     Cut(Vec<String>),
-    Paste(String),
+    /// Picks up what was copied as a card.
+    Paste,
     Duplicate(Vec<String>),
     SaveForReuse(Vec<String>),
     Delete(Vec<String>),
     OpenAll,
     CloseAll,
     ShowEverything,
-    UnlockEverything,
+    /// Picks up the card of a terrain or a liquid, by its file.
+    PickUp(String),
+    /// Frames where most of a terrain or a liquid lies, by its file.
+    FrameGround(String),
 }
 
 impl SceneAction {
@@ -65,68 +73,60 @@ impl SceneAction {
     pub fn writes(&self) -> bool {
         !matches!(
             self,
-            SceneAction::ShowOnMap(_)
-                | SceneAction::Select(_)
+            SceneAction::GoTo(_)
+                | SceneAction::Open(_)
                 | SceneAction::OpenSavedGroup(_)
-                | SceneAction::EditInPlace(_)
-                | SceneAction::DoneEditing
-                | SceneAction::ShowOnly(_)
                 | SceneAction::Copy(_)
+                | SceneAction::Paste
                 | SceneAction::OpenAll
                 | SceneAction::CloseAll
+                | SceneAction::PickUp(_)
+                | SceneAction::FrameGround(_)
         )
     }
 }
 
-/// The scene graph of an area or a saved group as a tree: its nodes in order, and while a copy is
-/// edited in place, its saved group's scene opened under its row.
+/// The scene of an area or a saved group as a tree: its nodes in order, neighbours of one kind
+/// folded into a row, buildings opened into storeys, and the ground last.
 pub struct SceneSource<'a> {
     snapshot: &'a AreaSnapshot,
-    /// The rows of the copies edited in place, outermost first.
-    in_place: Vec<String>,
+    outline: Arc<Outline>,
+    ground: Arc<[GroundShare]>,
     narrowed: Option<Arc<Narrowed>>,
     needle: String,
     holding: HashSet<String>,
     problems: Arc<HashMap<String, String>>,
     /// What the sky the view is shown under makes of each module that follows it.
     pub by_sky: Arc<super::SkyMarks>,
-    pub lit: Option<String>,
+    /// The times each module that shows only at times does.
+    pub hours: Arc<HashMap<String, String>>,
     read_only: Option<String>,
     can_paste: bool,
-    /// How many modules of each kind folded into one row each folder holds, counted once asked.
-    grouped_counts: RefCell<HashMap<String, HashMap<AreaModuleKind, usize>>>,
 }
 
-/// What the filter and Show leave of a scene, kept while neither nor the scene changes: finding
-/// it walks every row.
-pub struct Narrowed {
-    from: NarrowedFrom,
+/// What a scene's rows are found from, kept between frames while what it was found from stays.
+#[derive(Default)]
+pub struct SceneKept {
+    outline: Option<((u64, bool), Arc<Outline>)>,
+    narrowed: Option<Arc<Narrowed>>,
+    problems: Option<KeptProblems>,
+    pub(super) shares: KeptShares,
+    pub(super) hours: KeptHours,
+}
+
+/// What the filter leaves of a scene, kept while neither changes: finding it walks every row.
+struct Narrowed {
+    from: (u64, String),
     /// The rows shown, and the folders above them.
     shown: HashSet<String>,
-    /// The rows that pass the filter and Show, among those shown.
+    /// The rows that pass the filter, among those shown.
     hits: HashSet<String>,
     counted: (usize, usize),
 }
 
-#[derive(PartialEq, Hash)]
-struct NarrowedFrom {
-    made: u64,
-    needle: String,
-    hidden_kinds: BTreeSet<String>,
-    hide_empty_folders: bool,
-}
-
-/// What narrows the scene's rows: the filter typed, what Show hides, and what they left of the
-/// scene last.
-pub struct SceneNarrowing<'b> {
-    pub filter: &'b str,
-    pub view: &'b crate::user::TreeView,
-    pub kept: &'b mut Option<Arc<Narrowed>>,
-}
-
 /// The problems a scene's rows show, kept while the load report and the scene stay the same:
 /// finding them reads every error of the report.
-pub struct KeptProblems {
+struct KeptProblems {
     report: Option<Arc<LoadReport>>,
     made: u64,
     problems: Arc<HashMap<String, String>>,
@@ -137,11 +137,11 @@ impl<'a> SceneSource<'a> {
         project: &Project,
         snapshot: &'a AreaSnapshot,
         selection: &RowSelection,
-        narrowing: SceneNarrowing,
-        kept_problems: &mut Option<KeptProblems>,
+        filter: &str,
+        kept: &mut SceneKept,
         can_paste: bool,
     ) -> SceneSource<'a> {
-        let kept = kept_problems.take().filter(|kept| {
+        let problems = kept.problems.take().filter(|kept| {
             kept.made == snapshot.made
                 && match (&kept.report, &project.report) {
                     (Some(kept), Some(now)) => Arc::ptr_eq(kept, now),
@@ -149,225 +149,271 @@ impl<'a> SceneSource<'a> {
                     _ => false,
                 }
         });
-        let kept = kept.unwrap_or_else(|| KeptProblems {
+        let problems = problems.unwrap_or_else(|| KeptProblems {
             report: project.report.clone(),
             made: snapshot.made,
-            problems: Arc::new(problems(project, snapshot)),
+            problems: Arc::new(self::problems(project, snapshot)),
         });
-        let problems = kept.problems.clone();
-        *kept_problems = Some(kept);
-        let SceneNarrowing { filter, view, kept } = narrowing;
-        let in_place: Vec<String> = (1..=snapshot.in_place.len())
-            .map(|depth| super::place_id(&snapshot.in_place[..depth]))
-            .collect();
+        let found = problems.problems.clone();
+        kept.problems = Some(problems);
+        let needle = filter.trim().to_lowercase();
+        // Nothing folds while the rows are narrowed, which lists every hit as it is.
+        let from = (snapshot.made, needle.is_empty());
+        let outline = match kept.outline.take() {
+            Some((made, outline)) if made == from => outline,
+            _ => Arc::new(Outline::of(snapshot.nodes(), &snapshot.reader, from.1)),
+        };
+        kept.outline = Some((from, outline.clone()));
         let mut source = SceneSource {
             snapshot,
-            in_place,
+            outline,
+            ground: kept.shares.last(),
             narrowed: None,
-            needle: filter.trim().to_lowercase(),
+            needle,
             holding: HashSet::new(),
-            problems,
+            problems: found,
             by_sky: Arc::default(),
-            lit: None,
+            hours: Arc::default(),
             read_only: project.read_only.clone(),
             can_paste,
-            grouped_counts: RefCell::default(),
         };
-        let selected = selected_ids(snapshot, selection);
-        for id in &selected {
-            let mut parent = source.parent(id);
+        for id in selected_ids(snapshot, selection) {
+            let mut parent = source.parent(&id);
             while !parent.is_empty() {
-                source.holding.insert(parent.clone());
-                parent = source.parent(&parent);
+                let above = source.parent(&parent);
+                source.holding.insert(parent);
+                parent = above;
             }
         }
-        if !source.needle.is_empty() || !view.hidden_kinds.is_empty() || view.hide_empty_folders {
-            let from = NarrowedFrom {
-                made: snapshot.made,
-                needle: source.needle.clone(),
-                hidden_kinds: view.hidden_kinds.clone(),
-                hide_empty_folders: view.hide_empty_folders,
-            };
-            let narrowed = match kept.take() {
+        if !source.needle.is_empty() {
+            let from = (snapshot.made, source.needle.clone());
+            let narrowed = match kept.narrowed.take() {
                 Some(kept) if kept.from == from => kept,
-                _ => Arc::new(source.narrow(from, view)),
+                _ => Arc::new(source.narrow(from)),
             };
-            *kept = Some(narrowed.clone());
+            kept.narrowed = Some(narrowed.clone());
             source.narrowed = Some(narrowed);
         }
         source
     }
 
-    fn narrow(&self, from: NarrowedFrom, view: &crate::user::TreeView) -> Narrowed {
-        let mut shown = HashSet::new();
-        let mut hits = HashSet::new();
-        let mut stack = vec![String::new()];
-        while let Some(id) = stack.pop() {
-            for child in self.all_children(&id) {
-                if self.is_folder(&child) {
-                    if self.needle.is_empty() && !view.hide_empty_folders {
-                        shown.insert(child.clone());
+    /// The nodes the rows `ids` stand for, in the order given, each once.
+    pub fn nodes_of(&self, ids: &[String]) -> Vec<String> {
+        let mut seen = HashSet::new();
+        ids.iter()
+            .flat_map(|id| self.outline.nodes_of(id))
+            .filter(|node| seen.insert(node.clone()))
+            .collect()
+    }
+
+    /// The rows that stand for the selected `nodes`: a closed fold all of whose members are
+    /// selected stands for them.
+    pub(crate) fn rows_for(&self, nodes: &[String], open: &BTreeSet<String>) -> Vec<String> {
+        let selected: HashSet<&str> = nodes.iter().map(String::as_str).collect();
+        let mut whole: HashMap<String, bool> = HashMap::new();
+        let mut rows = Vec::new();
+        for node in nodes {
+            let folder = self.outline.parent(node);
+            let folded = matches!(RowId::of(&folder), RowId::Fold)
+                && !open.contains(&folder)
+                && match whole.get(&folder) {
+                    Some(true) => continue,
+                    Some(false) => false,
+                    None => {
+                        let all = self
+                            .outline
+                            .gathered(&folder)
+                            .all(|member| selected.contains(member));
+                        whole.insert(folder.clone(), all);
+                        all
                     }
-                    stack.push(child.clone());
-                }
-                let Some(node) = self.snapshot.scene_node(&child) else {
-                    continue;
                 };
-                let kind = nodes::kind_tag(node);
-                let label = self.label_of(&child).to_lowercase();
-                let passes = !nodes::is_group(node)
-                    && !view.hidden_kinds.contains(kind)
-                    && (self.needle.is_empty() || label.contains(&self.needle));
-                let folder_matches = nodes::is_group(node)
-                    && !self.needle.is_empty()
-                    && label.contains(&self.needle);
-                if passes || folder_matches {
-                    hits.insert(child.clone());
-                    shown.insert(child.clone());
-                    let mut parent = self.parent(&child);
-                    while !parent.is_empty() {
-                        shown.insert(parent.clone());
-                        parent = self.parent(&parent);
-                    }
-                }
-            }
+            rows.push(if folded { folder } else { node.clone() });
         }
-        let leaves = hits.iter().filter(|id| !self.is_folder(id)).count();
-        Narrowed {
-            from,
-            shown,
-            hits,
-            counted: (leaves, self.count_rows()),
-        }
+        rows
     }
 
-    fn count_rows(&self) -> usize {
-        let mut total = 0;
-        let mut stack = vec![String::new()];
-        while let Some(id) = stack.pop() {
-            for child in self.all_children(&id) {
-                if self.is_folder(&child) {
-                    stack.push(child);
-                } else {
-                    total += 1;
-                }
-            }
-        }
-        total
+    /// The share of the ground row `id`, when it is one.
+    pub(crate) fn patch(&self, id: &str) -> Option<&GroundShare> {
+        let RowId::Patch(path) = RowId::of(id) else {
+            return None;
+        };
+        self.ground.iter().find(|share| share.path == path)
     }
 
-    /// How many rows pass the filter and Show, and how many there are.
+    /// How many modules pass the filter, and how many there are.
     pub(crate) fn hit_count(&self) -> Option<(usize, usize)> {
         self.narrowed.as_ref().map(|narrowed| narrowed.counted)
     }
 
-    fn all_children(&self, id: &str) -> Vec<String> {
-        let count = rows_in(self.snapshot, id).len();
-        let prefix = match id {
-            "" => String::new(),
-            id if self.in_place.iter().any(|place| place == id) => format!("{id}/in"),
-            id => format!("{id}/children"),
+    /// Where a drop lands among the nodes: beside the node a row stands for, or why nothing is
+    /// dropped there.
+    pub(crate) fn landing(&self, drop: &TreeDrop) -> Result<TreeDrop, String> {
+        let node = |id: &str, last: bool| match RowId::of(id) {
+            RowId::Node(pointer) => Ok(pointer.to_owned()),
+            RowId::Storey { building, .. } => Ok(building.to_owned()),
+            RowId::Fold => {
+                let members = self.outline.rows(id).unwrap_or_default();
+                let end = if last {
+                    members.last()
+                } else {
+                    members.first()
+                };
+                end.cloned()
+                    .ok_or_else(|| "Nothing to drop beside".to_owned())
+            }
+            RowId::Ground | RowId::Patch(_) => Err(GROUND_STAYS.to_owned()),
         };
-        (0..count)
-            .map(|index| format!("{prefix}/{index}"))
-            .collect()
-    }
-
-    /// The kind of module `id` is, when the folder holding it folds the modules of that kind into
-    /// one row. Nothing folds while the rows are narrowed, which lists every hit as it is.
-    fn grouped_kind(&self, id: &str) -> Option<AreaModuleKind> {
-        if self.narrowed.is_some() {
-            return None;
-        }
-        let kind = self
-            .module_kind(id)
-            .filter(|kind| GROUPED_KINDS.contains(kind))?;
-        let folder = parent_id(id);
-        let count = *self
-            .grouped_counts
-            .borrow_mut()
-            .entry(folder.clone())
-            .or_insert_with(|| {
-                let mut counts = HashMap::new();
-                for child in self.all_children(&folder) {
-                    if let Some(kind) = self.module_kind(&child) {
-                        *counts.entry(kind).or_default() += 1;
-                    }
+        let beside = |pointer: String, at: DropAt| TreeDrop {
+            folder: parent_id(&pointer),
+            at,
+            onto: None,
+        };
+        let onto = drop
+            .onto
+            .clone()
+            .filter(|onto| matches!(RowId::of(onto), RowId::Node(_)));
+        let landing = match &drop.at {
+            DropAt::Before(id) | DropAt::After(id) if id == GROUND => TreeDrop {
+                folder: String::new(),
+                at: DropAt::End,
+                onto: None,
+            },
+            DropAt::Before(id) => {
+                let pointer = node(id, false)?;
+                beside(pointer.clone(), DropAt::Before(pointer))
+            }
+            DropAt::After(id) => {
+                let pointer = node(id, true)?;
+                beside(pointer.clone(), DropAt::After(pointer))
+            }
+            at @ (DropAt::First | DropAt::End) => match RowId::of(&drop.folder) {
+                RowId::Storey { .. } => {
+                    return Err(
+                        "A storey lists what stands in it: move that on the stage".to_owned()
+                    );
                 }
-                counts
-            })
-            .get(&kind)
-            .unwrap_or(&0);
-        (count >= GROUPED_FROM).then_some(kind)
+                RowId::Node(folder) if self.snapshot.module(folder).is_none() => TreeDrop {
+                    folder: folder.to_owned(),
+                    at: at.clone(),
+                    onto: None,
+                },
+                _ if *at == DropAt::First && matches!(RowId::of(&drop.folder), RowId::Fold) => {
+                    let pointer = node(&drop.folder, false)?;
+                    beside(pointer.clone(), DropAt::Before(pointer))
+                }
+                _ => {
+                    let pointer = node(&drop.folder, true)?;
+                    beside(pointer.clone(), DropAt::After(pointer))
+                }
+            },
+        };
+        Ok(TreeDrop { onto, ..landing })
     }
 
-    fn module_kind(&self, id: &str) -> Option<AreaModuleKind> {
-        match self.snapshot.scene_node(id)? {
-            SceneNode::Module(module) => Some(module.kind()),
-            SceneNode::Group(_) => None,
+    fn narrow(&self, from: (u64, String)) -> Narrowed {
+        let mut shown = HashSet::new();
+        let mut hits = HashSet::new();
+        let mut modules = 0;
+        let mut stack = self.all_children("");
+        while let Some(id) = stack.pop() {
+            stack.extend(self.all_children(&id));
+            let named = !matches!(RowId::of(&id), RowId::Storey { .. } | RowId::Ground);
+            if !named || !self.name_of(&id).to_lowercase().contains(&self.needle) {
+                continue;
+            }
+            modules += usize::from(self.snapshot.module(&id).is_some());
+            hits.insert(id.clone());
+            shown.insert(id.clone());
+            let mut parent = self.parent(&id);
+            while !parent.is_empty() {
+                let above = self.parent(&parent);
+                shown.insert(parent);
+                parent = above;
+            }
+        }
+        Narrowed {
+            from,
+            shown,
+            hits,
+            counted: (modules, self.snapshot.doc.module_count()),
         }
     }
 
-    /// The modules of `kind` that the row folding them in `folder` holds, in order.
-    fn group_members(&self, folder: &str, kind: AreaModuleKind) -> Vec<String> {
-        self.all_children(folder)
-            .into_iter()
-            .filter(|child| self.grouped_kind(child) == Some(kind))
+    fn all_children(&self, id: &str) -> Vec<String> {
+        if id == GROUND {
+            return (self.ground.iter())
+                .map(|share| patch_id(&share.path))
+                .collect();
+        }
+        let ground = (id.is_empty() && !self.ground.is_empty()).then(|| GROUND.to_owned());
+        (self.outline.rows(id).unwrap_or_default().iter())
+            .cloned()
+            .chain(ground)
             .collect()
     }
 
-    fn group_row(&self, id: &str, folder: &str, kind: AreaModuleKind) -> TreeRow {
-        let count = self.group_members(folder, kind).len();
-        let name = match kind {
-            AreaModuleKind::Life => "Lives".to_owned(),
-            AreaModuleKind::Place => "Places".to_owned(),
-            kind => format!("{} modules", kind.tag().replace('_', " ")),
+    /// What the row `id` is called.
+    pub(crate) fn name_of(&self, id: &str) -> String {
+        match RowId::of(id) {
+            RowId::Node(pointer) => (self.snapshot.scene_node(pointer))
+                .map(|node| self.node_name(node))
+                .unwrap_or_default(),
+            RowId::Fold => {
+                let first = self.outline.rows(id).and_then(<[String]>::first);
+                first.map(|first| self.name_of(first)).unwrap_or_default()
+            }
+            RowId::Storey { storey, .. } => format!("Storey {}", storey.index() + 1),
+            RowId::Ground => "Ground".to_owned(),
+            RowId::Patch(path) => {
+                (self.snapshot.names.get(path).cloned()).unwrap_or_else(|| title_of_file(path))
+            }
+        }
+    }
+
+    fn node_name(&self, node: &SceneNode) -> String {
+        scene_outline::row_name(node, &self.snapshot.reader, &self.snapshot.names)
+    }
+
+    fn icon_of(&self, node: &SceneNode) -> Option<KindIcon> {
+        let door = |module: &AreaModule| warps::is_door(module, self.snapshot.reader.as_ref());
+        let SceneNode::Module(module) = node else {
+            let holds_door = node
+                .children()
+                .iter()
+                .any(|child| matches!(child, SceneNode::Module(module) if door(module)));
+            return holds_door.then(|| KindIcon::plain(phosphor::DOOR));
         };
-        TreeRow {
-            folder: true,
-            detail: count.to_string(),
-            spoken: Some(format!("{name}, {count} inside")),
-            holds_selected: self.holding.contains(id),
-            name,
-            ..TreeRow::default()
-        }
-    }
-
-    fn group_menu(&self, ui: &mut Ui, folder: &str, kind: AreaModuleKind) -> Option<SceneAction> {
-        let members = self.group_members(folder, kind);
-        let picked = menu::entry(ui, format!("Select all {}", members.len()))
-            .clicked()
-            .then_some(SceneAction::Select(members));
-        if picked.is_some() {
-            ui.close();
-        }
-        picked
-    }
-
-    fn is_copy(&self, id: &str) -> bool {
-        self.snapshot
-            .scene_node(id)
-            .and_then(nodes::copy_of)
-            .is_some()
-    }
-
-    /// Whether the row sits outside the copy edited in place, so it acts locked.
-    fn outside(&self, id: &str) -> bool {
-        self.in_place
-            .last()
-            .is_some_and(|place| !id.starts_with(&format!("{place}/in/")))
+        Some(match module.as_ref() {
+            AreaModule::Thing(_) => icons::of_table(PropDef::TABLE),
+            AreaModule::Life(life) => {
+                let what = life.shares().next().map(|(_, share)| share.what);
+                icons::of_table(match what {
+                    Some(LifeKind::Prop(_)) => PropDef::TABLE,
+                    _ => NpcDef::TABLE,
+                })
+            }
+            module @ AreaModule::Place(_) if door(module) => KindIcon::plain(phosphor::DOOR),
+            AreaModule::Place(_) => KindIcon::plain(phosphor::POLYGON),
+            AreaModule::Group(_) => icons::of_table(GroupDef::TABLE),
+            AreaModule::Script(_) => icons::of_table(ScriptDef::TABLE),
+            AreaModule::Building(_) => icons::of_table(BuildingDef::TABLE),
+            AreaModule::Wall(_) => icons::of_table(WallDef::TABLE),
+            AreaModule::Floor(_) => icons::of_table(FloorDef::TABLE),
+            AreaModule::Way(_) => icons::of_table(WayDef::TABLE),
+        })
     }
 
     /// What a copy's row says on hover: which group it is of, how many copies stand here, and the
-    /// ways into it.
-    fn copy_tip(&self, id: &str, copy: &GroupCopy) -> String {
+    /// way into it.
+    fn copy_tip(&self, copy: &GroupCopy) -> String {
         let group = self
             .snapshot
             .reader
             .path_of(copy.based_on)
-            .map_or_else(String::new, |path| file_title(path).to_owned());
+            .map_or_else(String::new, title_of_file);
         let mut count = 0;
-        nodes::walk(scene_at(self.snapshot, Self::level(id)), &mut |_, node| {
+        nodes::walk(self.snapshot.nodes(), &mut |_, node| {
             if let SceneNode::Module(module) = node
                 && let AreaModule::Group(other) = module.as_ref()
                 && other.based_on == copy.based_on
@@ -376,28 +422,125 @@ impl<'a> SceneSource<'a> {
             }
         });
         format!(
-            "Based on {group}, {} here.\nDouble-click changes the group in place; {} opens its page.",
-            words::counted(count, "copy"),
-            EditorKey::OpenSavedGroup.name()
+            "Based on {group}, {} here.\nA double click opens the group's page.",
+            words::counted(count, "copy")
         )
     }
 
-    fn count_inside(&self, id: &str) -> usize {
-        self.snapshot.count_inside(id)
+    /// The eye of a row gathering `nodes`: closed when all of them are hidden.
+    fn eye<'n>(&self, nodes: impl Iterator<Item = &'n str>) -> Option<Eye> {
+        let mut flags = nodes.map(|node| self.snapshot.flags.row(node));
+        let first = flags.next()?;
+        let (all, own) = flags.fold((first.on(), first == Flag::Own), |(all, own), flag| {
+            (all && flag.on(), own || flag == Flag::Own)
+        });
+        let hidden = match (all, own) {
+            (false, _) => ToggleState::Off,
+            (true, true) => ToggleState::Own,
+            (true, false) => ToggleState::Inherited,
+        };
+        Some(Eye {
+            hidden,
+            disabled: self.read_only.is_some(),
+        })
     }
 
-    fn label_of(&self, id: &str) -> String {
-        self.snapshot
-            .scene_node(id)
-            .map(|node| shapes::node_label(node, self.snapshot.reader.as_ref()))
-            .unwrap_or_default()
-    }
-
-    fn what(&self, ids: &[String]) -> String {
-        match ids {
-            [one] => self.label_of(one),
-            many => format!("{} rows", many.len()),
+    /// The hours at the end of a row gathering `nodes`, when they all share them.
+    fn hours_of<'n>(&self, nodes: impl Iterator<Item = &'n str>) -> String {
+        let mut hours = nodes.map(|node| self.hours.get(node));
+        match hours.next() {
+            Some(Some(first)) if hours.all(|other| other == Some(first)) => first.clone(),
+            _ => String::new(),
         }
+    }
+
+    /// The row of the fold or the storey `id`, called `name`.
+    fn gathered_row(&self, id: &str, name: String) -> TreeRow {
+        let nodes = self.outline.gathered(id);
+        let count = nodes.clone().count();
+        let eye = self.eye(nodes.clone());
+        TreeRow {
+            folder: true,
+            spoken: Some(format!("{name}, {count} inside")),
+            matched: tree::matched(&name, &self.needle),
+            name,
+            count: Some(count),
+            detail: self.hours_of(nodes.clone()),
+            dim: eye.is_some_and(|eye| eye.hidden != ToggleState::Off),
+            eye,
+            problem: nodes
+                .clone()
+                .find_map(|node| self.problems.get(node).cloned()),
+            holds_selected: self.holding.contains(id),
+            tip: self.read_only.clone(),
+            ..TreeRow::default()
+        }
+    }
+
+    fn node_row(&self, id: &str, node: &SceneNode) -> TreeRow {
+        let mut name = self.node_name(node);
+        if let SceneNode::Module(module) = node
+            && let AreaModule::Life(life) = module.as_ref()
+            && let Some(count) = life.count.filter(|count| *count > 1)
+        {
+            name = format!("{name} × {count}");
+        }
+        let flag = self.snapshot.flags.row(id);
+        let folder = self.is_folder(id);
+        let mut row = TreeRow {
+            folder,
+            matched: tree::matched(&name, &self.needle),
+            name: name.clone(),
+            icon: self.icon_of(node),
+            eye: Some(Eye {
+                hidden: match flag {
+                    Flag::Off => ToggleState::Off,
+                    Flag::Own => ToggleState::Own,
+                    Flag::Inherited => ToggleState::Inherited,
+                },
+                disabled: self.read_only.is_some(),
+            }),
+            detail: self.hours.get(id).cloned().unwrap_or_default(),
+            dim: flag.on()
+                || self
+                    .narrowed
+                    .as_ref()
+                    .is_some_and(|narrowed| !narrowed.hits.contains(id)),
+            problem: self.problems.get(id).cloned(),
+            holds_selected: self.holding.contains(id),
+            ..TreeRow::default()
+        };
+        match node {
+            SceneNode::Group(_) => {
+                let count = self.snapshot.count_inside(id);
+                row.count = Some(count);
+                row.spoken = Some(format!("{name}, group, {count} inside"));
+            }
+            SceneNode::Module(module) => {
+                let kind = module.kind().tag().replace('_', " ");
+                row.spoken = Some(format!("{name}, {kind}"));
+                if let AreaModule::Group(copy) = module.as_ref() {
+                    row.mark = Some((Mark::Link, theme::MUTED));
+                    row.tip = Some(self.copy_tip(copy));
+                }
+            }
+        }
+        if let Some(following) = self.by_sky.get(id) {
+            row.dim |= following.away;
+            let said = if following.away {
+                format!("Not there at the hour shown: {}", following.words)
+            } else {
+                format!("Follows the sky: {}", following.words)
+            };
+            row.tip = Some(match row.tip.take() {
+                Some(tip) => format!("{tip}\n\n{said}"),
+                None => said,
+            });
+        }
+        if let Some(reason) = &self.read_only {
+            row.tip = Some(reason.clone());
+        }
+        row
     }
 
     fn module_menu(&self, ui: &mut Ui, id: &str, node: &SceneNode) -> Option<SceneAction> {
@@ -414,15 +557,6 @@ impl<'a> SceneSource<'a> {
             }
         };
         let copy = nodes::copy_of(node).is_some();
-        let opened = self.in_place.iter().any(|place| place == id);
-        if opened {
-            item(
-                ui,
-                "Done editing",
-                Some(EditorKey::Cancel),
-                SceneAction::DoneEditing,
-            );
-        }
         item(
             ui,
             "Rename",
@@ -431,39 +565,32 @@ impl<'a> SceneSource<'a> {
         );
         item(
             ui,
-            "Show on the map",
-            Some(EditorKey::Confirm),
-            SceneAction::ShowOnMap(id.to_owned()),
+            "Go to",
+            Some(EditorKey::FrameSelection),
+            SceneAction::GoTo(one()),
         );
         if copy {
             item(
                 ui,
                 "Open its page",
-                Some(EditorKey::OpenSavedGroup),
+                Some(EditorKey::Confirm),
                 SceneAction::OpenSavedGroup(id.to_owned()),
             );
-            if !opened {
-                item(
-                    ui,
-                    "Edit in place",
-                    None,
-                    SceneAction::EditInPlace(id.to_owned()),
-                );
-            }
             item(
                 ui,
                 "Make it stand alone",
                 None,
                 SceneAction::Unpack(id.to_owned()),
             );
+        } else {
             item(
                 ui,
-                "Replace with…",
-                None,
-                SceneAction::Replace(id.to_owned()),
+                "Open",
+                Some(EditorKey::Confirm),
+                SceneAction::Open(id.to_owned()),
             );
-            ui.separator();
         }
+        ui.separator();
         item(ui, "Move to group…", None, SceneAction::MoveTo(one()));
         item(
             ui,
@@ -472,18 +599,7 @@ impl<'a> SceneSource<'a> {
             SceneAction::Group(one()),
         );
         ui.separator();
-        item(
-            ui,
-            "Hide",
-            Some(EditorKey::Hide),
-            SceneAction::Toggle(one(), RowToggle::Hide),
-        );
-        item(
-            ui,
-            "Lock",
-            Some(EditorKey::Lock),
-            SceneAction::Toggle(one(), RowToggle::Lock),
-        );
+        item(ui, "Hide", None, SceneAction::Hide(one()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(one()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(one()));
@@ -497,7 +613,7 @@ impl<'a> SceneSource<'a> {
             item(
                 ui,
                 "Save for reuse…",
-                Some(EditorKey::SaveForReuse),
+                None,
                 SceneAction::SaveForReuse(one()),
             );
             ui.separator();
@@ -508,7 +624,7 @@ impl<'a> SceneSource<'a> {
             let scripts = module.and_then(AreaModule::scripts);
             let door = scripts.is_some_and(|scripts| {
                 let paths = self.snapshot.reader.as_ref();
-                !super::warps::warp_destinations(scripts, paths).is_empty()
+                !warps::warp_destinations(scripts, paths).is_empty()
             });
             if menu::entry_if(ui, door, "Return door…").clicked() {
                 picked = Some(SceneAction::ReturnDoor(id.to_owned()));
@@ -516,27 +632,19 @@ impl<'a> SceneSource<'a> {
             }
         }
         ui.separator();
-        let mut delete = |ui: &mut Ui| {
-            if ui
-                .add(widgets::shortcut_button("Delete", EditorKey::Delete))
-                .clicked()
-            {
-                picked = Some(SceneAction::Delete(one()));
-                ui.close();
-            }
-        };
-        delete(ui);
+        if ui
+            .add(widgets::shortcut_button("Delete", EditorKey::Delete))
+            .clicked()
+        {
+            picked = Some(SceneAction::Delete(one()));
+            ui.close();
+        }
         picked
     }
 
     fn folder_menu(&self, ui: &mut Ui, id: &str) -> Option<SceneAction> {
         let one = || vec![id.to_owned()];
         let mut picked = None;
-        menu::submenu(ui, "Add", |ui| {
-            if let Some(action) = self.add_menu(ui, id) {
-                picked = Some(action);
-            }
-        });
         let mut item = |ui: &mut Ui, text: &str, key: Option<EditorKey>, action: SceneAction| {
             let clicked = match key {
                 Some(key) => ui.add(widgets::shortcut_button(text, key)).clicked(),
@@ -547,7 +655,6 @@ impl<'a> SceneSource<'a> {
                 ui.close();
             }
         };
-        ui.separator();
         item(
             ui,
             "Rename",
@@ -556,46 +663,25 @@ impl<'a> SceneSource<'a> {
         );
         item(
             ui,
+            "Go to",
+            Some(EditorKey::FrameSelection),
+            SceneAction::GoTo(one()),
+        );
+        item(
+            ui,
             "Group",
             Some(EditorKey::Group),
             SceneAction::Group(one()),
         );
-        item(
-            ui,
-            "Ungroup",
-            Some(EditorKey::Ungroup),
-            SceneAction::Ungroup(one()),
-        );
+        item(ui, "Ungroup", None, SceneAction::Ungroup(one()));
         item(ui, "Move to group…", None, SceneAction::MoveTo(one()));
         ui.separator();
-        item(
-            ui,
-            "Hide",
-            Some(EditorKey::Hide),
-            SceneAction::Toggle(one(), RowToggle::Hide),
-        );
-        item(
-            ui,
-            "Lock",
-            Some(EditorKey::Lock),
-            SceneAction::Toggle(one(), RowToggle::Lock),
-        );
-        item(
-            ui,
-            "Show only this",
-            Some(EditorKey::ShowOnly),
-            SceneAction::ShowOnly(id.to_owned()),
-        );
+        item(ui, "Hide", None, SceneAction::Hide(one()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(one()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(one()));
         if self.can_paste {
-            item(
-                ui,
-                "Paste into",
-                Some(EditorKey::Paste),
-                SceneAction::Paste(id.to_owned()),
-            );
+            item(ui, "Paste", Some(EditorKey::Paste), SceneAction::Paste);
         }
         item(
             ui,
@@ -606,11 +692,11 @@ impl<'a> SceneSource<'a> {
         item(
             ui,
             "Save for reuse…",
-            Some(EditorKey::SaveForReuse),
+            None,
             SceneAction::SaveForReuse(one()),
         );
         ui.separator();
-        let count = self.count_inside(id);
+        let count = self.snapshot.count_inside(id);
         item(
             ui,
             &format!(
@@ -639,24 +725,19 @@ impl<'a> SceneSource<'a> {
         ui.label(theme::muted(format!("{} rows", ids.len())).size(12.0));
         item(
             ui,
+            "Go to",
+            Some(EditorKey::FrameSelection),
+            SceneAction::GoTo(all()),
+        );
+        item(
+            ui,
             "Group",
             Some(EditorKey::Group),
             SceneAction::Group(all()),
         );
         item(ui, "Move to group…", None, SceneAction::MoveTo(all()));
         ui.separator();
-        item(
-            ui,
-            "Hide",
-            Some(EditorKey::Hide),
-            SceneAction::Toggle(all(), RowToggle::Hide),
-        );
-        item(
-            ui,
-            "Lock",
-            Some(EditorKey::Lock),
-            SceneAction::Toggle(all(), RowToggle::Lock),
-        );
+        item(ui, "Hide", None, SceneAction::Hide(all()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(all()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(all()));
@@ -669,7 +750,7 @@ impl<'a> SceneSource<'a> {
         item(
             ui,
             "Save for reuse…",
-            Some(EditorKey::SaveForReuse),
+            None,
             SceneAction::SaveForReuse(all()),
         );
         ui.separator();
@@ -682,14 +763,31 @@ impl<'a> SceneSource<'a> {
         picked
     }
 
-    fn empty_menu(&self, ui: &mut Ui) -> Option<SceneAction> {
-        let folder = self.top();
+    fn patch_menu(&self, ui: &mut Ui, path: &str) -> Option<SceneAction> {
         let mut picked = None;
-        menu::submenu(ui, "Add", |ui| {
-            if let Some(action) = self.add_menu(ui, &folder) {
+        let entries = [
+            (
+                "Pick up",
+                EditorKey::ArmUnderPointer,
+                SceneAction::PickUp(path.to_owned()),
+            ),
+            (
+                "Go to",
+                EditorKey::FrameSelection,
+                SceneAction::FrameGround(path.to_owned()),
+            ),
+        ];
+        for (text, key, action) in entries {
+            if ui.add(widgets::shortcut_button(text, key)).clicked() {
                 picked = Some(action);
+                ui.close();
             }
-        });
+        }
+        picked
+    }
+
+    fn empty_menu(&self, ui: &mut Ui) -> Option<SceneAction> {
+        let mut picked = None;
         let mut item = |ui: &mut Ui, text: &str, key: Option<EditorKey>, action: SceneAction| {
             let clicked = match key {
                 Some(key) => ui.add(widgets::shortcut_button(text, key)).clicked(),
@@ -700,54 +798,15 @@ impl<'a> SceneSource<'a> {
                 ui.close();
             }
         };
-        item(
-            ui,
-            "New group",
-            Some(EditorKey::NewFolder),
-            SceneAction::NewFolder(folder.clone()),
-        );
         if self.can_paste {
-            item(
-                ui,
-                "Paste",
-                Some(EditorKey::Paste),
-                SceneAction::Paste(folder.clone()),
-            );
+            item(ui, "Paste", Some(EditorKey::Paste), SceneAction::Paste);
         }
         ui.separator();
         item(ui, "Open all", None, SceneAction::OpenAll);
         item(ui, "Close all", None, SceneAction::CloseAll);
         ui.separator();
-        item(
-            ui,
-            "Show everything",
-            Some(EditorKey::ShowEverything),
-            SceneAction::ShowEverything,
-        );
-        item(
-            ui,
-            "Unlock everything",
-            Some(EditorKey::UnlockEverything),
-            SceneAction::UnlockEverything,
-        );
+        item(ui, "Show everything", None, SceneAction::ShowEverything);
         picked
-    }
-
-    /// The row whose scene empty space stands for: the copy edited in place, or the top.
-    fn top(&self) -> String {
-        self.in_place.last().cloned().unwrap_or_default()
-    }
-
-    /// The Add menu into `folder`: a new folder, a ground layer, then the map's own groups of
-    /// module kinds.
-    pub fn add_menu(&self, ui: &mut Ui, folder: &str) -> Option<SceneAction> {
-        add_menu(ui, folder)
-    }
-
-    /// The scene a row belongs to: the bundle's own at level 0, then the saved group of each
-    /// copy edited in place.
-    fn level(id: &str) -> usize {
-        id.matches("/in/").count()
     }
 }
 
@@ -757,172 +816,135 @@ impl TreeSource for SceneSource<'_> {
     fn listing(&self) -> u64 {
         let mut hasher = std::hash::DefaultHasher::new();
         self.snapshot.made.hash(&mut hasher);
-        self.narrowed
-            .as_ref()
-            .map(|narrowed| &narrowed.from)
-            .hash(&mut hasher);
-        self.in_place.hash(&mut hasher);
+        self.needle.hash(&mut hasher);
+        for share in self.ground.iter() {
+            share.path.hash(&mut hasher);
+        }
         hasher.finish()
     }
 
     fn children(&self, id: &str) -> Vec<String> {
-        if let Some((folder, kind)) = group_of(id) {
-            return self.group_members(&folder, kind);
-        }
-        let all = self.all_children(id);
+        let mut children = self.all_children(id);
         if let Some(narrowed) = &self.narrowed {
-            return all
-                .into_iter()
-                .filter(|child| narrowed.shown.contains(child))
-                .collect();
+            children.retain(|child| narrowed.shown.contains(child));
         }
-        let mut folded = HashSet::new();
-        all.into_iter()
-            .filter_map(|child| match self.grouped_kind(&child) {
-                Some(kind) => folded.insert(kind).then(|| group_id(id, kind)),
-                None => Some(child),
-            })
-            .collect()
+        children
     }
 
     fn parent(&self, id: &str) -> String {
-        if let Some((folder, _)) = group_of(id) {
-            return folder;
-        }
-        let parent = parent_id(id);
-        match self.grouped_kind(id) {
-            Some(kind) => group_id(&parent, kind),
-            None => parent,
+        match RowId::of(id) {
+            RowId::Patch(_) => GROUND.to_owned(),
+            RowId::Ground => String::new(),
+            _ => self.outline.parent(id),
         }
     }
 
     fn is_folder(&self, id: &str) -> bool {
-        group_of(id).is_some()
-            || self.in_place.iter().any(|place| place == id)
-            || self.snapshot.scene_node(id).is_some_and(nodes::is_group)
+        id == GROUND || self.outline.rows(id).is_some()
     }
 
     fn row(&self, id: &str) -> TreeRow {
-        if let Some((folder, kind)) = group_of(id) {
-            return self.group_row(id, &folder, kind);
-        }
-        let Some(node) = self.snapshot.scene_node(id) else {
-            return TreeRow::default();
-        };
-        let flags = self.snapshot.flags.row(id);
-        let state = |flag: Flag| match flag {
-            Flag::Off => ToggleState::Off,
-            Flag::Own => ToggleState::Own,
-            Flag::Inherited => ToggleState::Inherited,
-        };
-        let name = self.label_of(id);
-        let kind = nodes::kind_tag(node);
-        let folder = self.is_folder(id);
-        let mut row = TreeRow {
-            folder,
-            name: name.clone(),
-            toggles: Some(RowToggles {
-                hidden: state(flags.hidden),
-                locked: state(flags.locked),
-                disabled: self.read_only.is_some(),
-            }),
-            dim: flags.hidden.on()
-                || self.outside(id)
-                || self
-                    .narrowed
-                    .as_ref()
-                    .is_some_and(|narrowed| !narrowed.hits.contains(id)),
-            problem: self.problems.get(id).cloned(),
-            holds_selected: self.holding.contains(id),
-            lit: self.lit.as_deref() == Some(id),
-            matched: tree::matched(&name, &self.needle),
-            ..TreeRow::default()
-        };
-        if nodes::is_group(node) {
-            let count = self.count_inside(id);
-            row.detail = count.to_string();
-            row.spoken = Some(format!("{name}, group, {count} inside"));
-        } else if let SceneNode::Module(module) = node {
-            row.badge = Some(Badge::of_module(module.kind()));
-            row.detail = shapes::node_detail(module, self.snapshot.reader.as_ref());
-            row.spoken = Some(format!("{name}, {}", kind.replace('_', " ")));
-            if let AreaModule::Group(copy) = module.as_ref() {
-                row.tip = Some(self.copy_tip(id, copy));
+        match RowId::of(id) {
+            RowId::Node(pointer) => (self.snapshot.scene_node(pointer))
+                .map(|node| self.node_row(pointer, node))
+                .unwrap_or_default(),
+            RowId::Fold => {
+                let count = self.outline.gathered(id).count();
+                let mut row = self.gathered_row(id, format!("{} × {count}", self.name_of(id)));
+                row.icon = (self.outline.gathered(id).next())
+                    .and_then(|first| self.snapshot.scene_node(first))
+                    .and_then(|first| self.icon_of(first));
+                row
+            }
+            RowId::Storey { .. } => {
+                let mut row = self.gathered_row(id, self.name_of(id));
+                row.icon = Some(KindIcon::plain(phosphor::STAIRS));
+                row
+            }
+            RowId::Ground => TreeRow {
+                folder: true,
+                name: self.name_of(id),
+                ..TreeRow::default()
+            },
+            RowId::Patch(path) => {
+                let name = self.name_of(id);
+                let share = self.patch(id).map_or(0.0, |share| share.share);
+                let detail = match (share * 100.0).round() as u32 {
+                    0 => "<1 %".to_owned(),
+                    percent => format!("{percent} %"),
+                };
+                let table = table_of(path);
+                TreeRow {
+                    icon: Some(icons::of_table(if table == Some(LiquidDef::TABLE) {
+                        LiquidDef::TABLE
+                    } else {
+                        TerrainDef::TABLE
+                    })),
+                    matched: tree::matched(&name, &self.needle),
+                    spoken: Some(format!("{name}, {detail} of the ground")),
+                    name,
+                    detail,
+                    ..TreeRow::default()
+                }
             }
         }
-        if folder && !nodes::is_group(node) {
-            row.icon = None;
-        }
-        if let Some(following) = self.by_sky.get(id) {
-            row.mark = Some((Mark::Clock, theme::MUTED));
-            row.dim |= following.away;
-            let said = if following.away {
-                format!("Not there at the hour shown: {}", following.words)
-            } else {
-                format!("Follows the sky: {}", following.words)
-            };
-            row.tip = Some(match row.tip.take() {
-                Some(tip) => format!("{tip}\n\n{said}"),
-                None => said,
-            });
-        }
-        if let Some(reason) = &self.read_only {
-            row.tip = Some(reason.clone());
-        }
-        row
     }
 
     fn menu(&self, ui: &mut Ui, ids: &[String]) -> Option<SceneAction> {
+        if let [one] = ids
+            && let RowId::Patch(path) = RowId::of(one)
+        {
+            return self.patch_menu(ui, path);
+        }
         if self.read_only.is_some() {
             ui.label(theme::muted("The game folder is open in another editor").size(12.5));
             return None;
         }
         match ids {
             [] => self.empty_menu(ui),
-            [one] if let Some((folder, kind)) = group_of(one) => self.group_menu(ui, &folder, kind),
-            [one] => {
-                let node = self.snapshot.scene_node(one)?.clone();
-                if self.outside(one) && !self.in_place.contains(one) {
-                    ui.label(theme::muted("Done editing in place to change this").size(12.5));
-                    return None;
-                }
+            [one] if let RowId::Node(pointer) = RowId::of(one) => {
+                let node = self.snapshot.scene_node(pointer)?.clone();
                 if nodes::is_group(&node) {
-                    self.folder_menu(ui, one)
+                    self.folder_menu(ui, pointer)
                 } else {
-                    self.module_menu(ui, one, &node)
+                    self.module_menu(ui, pointer, &node)
                 }
             }
-            many => self.many_menu(ui, many),
+            rows => {
+                let nodes = self.nodes_of(rows);
+                if nodes.is_empty() {
+                    ui.label(theme::muted("The ground is painted, not placed").size(12.5));
+                    return None;
+                }
+                self.many_menu(ui, &nodes)
+            }
         }
     }
 
     fn drop_tip(&self, dragged: &[String], drop: &TreeDrop) -> Result<String, String> {
-        let drop = &unfolded(drop);
-        if dragged.iter().any(|id| group_of(id).is_some()) {
-            return Err("A row folding modules moves with its group".to_owned());
+        for id in dragged {
+            match RowId::of(id) {
+                RowId::Ground | RowId::Patch(_) => return Err(GROUND_STAYS.to_owned()),
+                RowId::Storey { .. } => {
+                    return Err("A storey is changed on the stage, not moved".to_owned());
+                }
+                RowId::Node(_) | RowId::Fold => {}
+            }
         }
         if let Some(reason) = &self.read_only {
             return Err(reason.clone());
         }
-        if dragged
-            .iter()
-            .any(|id| self.outside(id) || self.in_place.contains(id))
-        {
-            return Err("Done editing in place to move this".to_owned());
-        }
-        let level = match self.in_place.iter().position(|place| *place == drop.folder) {
-            Some(depth) => depth + 1,
-            None => Self::level(&drop.folder),
-        };
-        if dragged.iter().any(|id| Self::level(id) != level) {
-            return Err("Rows move within their own scene".to_owned());
-        }
+        let drop = self.landing(drop)?;
+        let dragged = self.nodes_of(dragged);
         if let Some(onto) = &drop.onto
-            && self.is_copy(onto)
-            && !self.in_place.contains(onto)
+            && self
+                .snapshot
+                .scene_node(onto)
+                .and_then(nodes::copy_of)
+                .is_some()
         {
             return Err(
-                "A copy holds nothing of its own: double-click it to change its saved group in place"
+                "A copy holds nothing of its own: double-click it to change its saved group"
                     .to_owned(),
             );
         }
@@ -932,8 +954,7 @@ impl TreeSource for SceneSource<'_> {
         {
             return Err("A group can't go inside itself".to_owned());
         }
-        let below = local(&drop.folder);
-        let folder_depth = match below {
+        let folder_depth = match drop.folder.as_str() {
             "" => 0,
             folder => nodes::depth(folder) + 1,
         };
@@ -948,13 +969,21 @@ impl TreeSource for SceneSource<'_> {
         }
         let into = match drop.folder.as_str() {
             "" => "the top level".to_owned(),
-            folder => self.label_of(folder),
+            folder => self.name_of(folder),
         };
-        Ok(format!("Move {} into {into}", self.what(dragged)))
+        let what = match dragged.as_slice() {
+            [one] => self.name_of(one),
+            many => format!("{} rows", many.len()),
+        };
+        Ok(format!("Move {what} into {into}"))
     }
 
     fn ordered(&self) -> bool {
         true
+    }
+
+    fn click_folds(&self) -> bool {
+        false
     }
 
     fn narrowed(&self) -> bool {
@@ -970,128 +999,22 @@ impl TreeSource for SceneSource<'_> {
     }
 }
 
-/// The Add menu into `folder` of a scene: a new folder. Everything else is drawn into the
-/// folder selected, from the catalogue.
-pub fn add_menu(ui: &mut Ui, folder: &str) -> Option<SceneAction> {
-    let mut picked = None;
-    ui.set_min_width(220.0);
-    ui.label(theme::faint("ADD").size(11.0));
-    if ui
-        .add(widgets::shortcut_button("New group", EditorKey::NewFolder))
-        .clicked()
-    {
-        picked = Some(SceneAction::NewFolder(folder.to_owned()));
-        ui.close();
-    }
-    ui.label(
-        theme::muted("Arm a kind in the catalogue to draw it into the group selected.").size(12.0),
-    );
-    picked
-}
-
-/// The kinds of module a folder holding many of folds into one row each, so they don't bury what
-/// else it holds.
-const GROUPED_KINDS: [AreaModuleKind; 2] = [AreaModuleKind::Life, AreaModuleKind::Place];
-/// How many modules of a kind a folder holds before they fold into one row.
-const GROUPED_FROM: usize = 10;
-const GROUP: &str = "/folded/";
-
-/// The row folding the modules of `kind` that `folder` holds.
-fn group_id(folder: &str, kind: AreaModuleKind) -> String {
-    format!("{folder}{GROUP}{}", kind.tag())
-}
-
-/// The folder and kind of module the row `id` folds, when it is such a row.
-pub(crate) fn group_of(id: &str) -> Option<(String, AreaModuleKind)> {
-    let at = id.rfind(GROUP)?;
-    let kind = id[at + GROUP.len()..].parse().ok()?;
-    Some((id[..at].to_owned(), kind))
-}
-
-/// `drop` with a row folding modules taken for the folder holding them.
-pub(crate) fn unfolded(drop: &TreeDrop) -> TreeDrop {
-    match group_of(&drop.folder) {
-        Some((folder, _)) => TreeDrop {
-            folder,
-            at: match &drop.at {
-                DropAt::First => DropAt::End,
-                at => at.clone(),
-            },
-            onto: drop.onto.clone(),
-        },
-        None => drop.clone(),
-    }
-}
-
-/// The row of the node holding the row `id`, "" at the top.
-pub(crate) fn parent_id(id: &str) -> String {
-    let children = id.rfind("/children/");
-    let opened = id.rfind("/in/");
-    match (children, opened) {
-        (Some(c), Some(o)) if c > o => id[..c].to_owned(),
-        (Some(c), None) => id[..c].to_owned(),
-        (_, Some(o)) => id[..o].to_owned(),
-        (None, None) => String::new(),
-    }
-}
-
-/// A row's node pointer within its own scene.
-pub fn local(id: &str) -> &str {
-    match id.rfind("/in/") {
-        Some(at) => &id[at + 3..],
-        None => id,
-    }
-}
+/// Why the ground's rows take no move, rename or delete.
+pub(crate) const GROUND_STAYS: &str =
+    "The ground isn't moved, renamed or deleted: paint it with its card";
 
 /// The rows the editor's selection names in the tree of `snapshot`.
 pub(crate) fn selected_ids(snapshot: &AreaSnapshot, selection: &RowSelection) -> Vec<String> {
-    let Some(key) = selection.keys.first() else {
-        return Vec::new();
-    };
-    if *key == snapshot.bundle {
-        return selection.parts.clone();
-    }
-    match snapshot.in_place.last() {
-        Some(place) if place.group == *key => {
-            let prefix = super::place_id(&snapshot.in_place);
-            selection
-                .parts
-                .iter()
-                .map(|part| format!("{prefix}/in{part}"))
-                .collect()
-        }
+    match selection.keys.first() {
+        Some(key) if *key == snapshot.bundle => selection.parts.clone(),
         _ => Vec::new(),
     }
 }
 
-/// The selection the rows `ids` of the tree of `snapshot` make: rows of one scene, the scene of the
-/// first.
+/// The selection the nodes `ids` of the scene of `snapshot` make.
 pub(crate) fn selection_of(snapshot: &AreaSnapshot, ids: &[String]) -> RowSelection {
-    let level = ids.first().map_or(0, |id| SceneSource::level(id));
-    let parts: Vec<String> = ids
-        .iter()
-        .filter(|id| SceneSource::level(id) == level)
-        .map(|id| local(id).to_owned())
-        .collect();
-    let bundle = match level {
-        0 => snapshot.bundle.clone(),
-        depth => snapshot
-            .in_place
-            .get(depth - 1)
-            .map_or_else(|| snapshot.bundle.clone(), |place| place.group.clone()),
-    };
-    RowSelection::parts(table_of(&bundle).unwrap_or_default(), &bundle, parts)
-}
-
-/// The bundle whose scene holds the rows at `level`.
-fn bundle_at(snapshot: &AreaSnapshot, level: usize) -> String {
-    match level {
-        0 => snapshot.bundle.clone(),
-        depth => snapshot
-            .in_place
-            .get(depth - 1)
-            .map_or_else(|| snapshot.bundle.clone(), |place| place.group.clone()),
-    }
+    let table = table_of(&snapshot.bundle).unwrap_or_default();
+    RowSelection::parts(table, &snapshot.bundle, ids.to_vec())
 }
 
 /// Problems the loader found in the scene, on the rows of the nodes they're in and on every
@@ -1163,43 +1086,30 @@ fn owning_bundle(file: &str) -> Option<String> {
     None
 }
 
-/// Turns `toggle` over on the rows `ids` of `bundle`'s scene: on for all unless all have it on
-/// already.
-pub fn toggle(editor: &mut Editor, bundle: &str, ids: &[String], toggle: RowToggle) {
+/// Hides the nodes `ids` of `bundle`'s scene, or shows them when all of them are hidden already.
+pub fn toggle_hidden(editor: &mut Editor, bundle: &str, ids: &[String]) {
     editor.remember(|game| {
-        let flagged = game.scene_rows.entry(bundle.to_owned()).or_default();
-        let rows = flagged.of(toggle);
-        let all_on = ids.iter().all(|id| rows.contains(local(id)));
+        let rows = &mut game.scene_rows.entry(bundle.to_owned()).or_default().hidden;
+        let all_hidden = ids.iter().all(|id| rows.contains(id));
         for id in ids {
-            if all_on {
-                rows.remove(local(id));
+            if all_hidden {
+                rows.remove(id);
             } else {
-                rows.insert(local(id).to_owned());
+                rows.insert(id.clone());
             }
         }
-        if flagged.is_empty() {
+        if rows.is_empty() {
             game.scene_rows.remove(bundle);
         }
     });
 }
 
-/// Clears `toggle` on every row of `bundle`'s scene.
-pub(crate) fn clear_all(editor: &mut Editor, bundle: &str, toggle: RowToggle) {
-    let mut cleared = false;
-    editor.remember(|game| {
-        if let Some(flagged) = game.scene_rows.get_mut(bundle) {
-            cleared = !std::mem::take(flagged.of(toggle)).is_empty();
-            if flagged.is_empty() {
-                game.scene_rows.remove(bundle);
-            }
-        }
-    });
-    if !cleared {
-        let verb = match toggle {
-            RowToggle::Hide => "show",
-            RowToggle::Lock => "unlock",
-        };
-        editor.warn(format!("Nothing in {} to {verb}", file_title(bundle)));
+/// Shows every row of `bundle`'s scene again.
+pub(crate) fn show_everything(editor: &mut Editor, bundle: &str) {
+    let mut shown = false;
+    editor.remember(|game| shown = game.scene_rows.remove(bundle).is_some());
+    if !shown {
+        editor.warn(format!("Nothing in {} to show", title_of_file(bundle)));
     }
 }
 
@@ -1210,30 +1120,23 @@ pub fn group(
     snapshot: &AreaSnapshot,
     ids: &[String],
 ) -> Option<(String, String)> {
-    let level = SceneSource::level(ids.first()?);
-    let bundle = bundle_at(snapshot, level);
-    let pointers: Vec<String> = ids
-        .iter()
-        .filter(|id| SceneSource::level(id) == level)
-        .map(|id| local(id).to_owned())
-        .collect();
+    let bundle = snapshot.bundle.clone();
     let mut made = None;
     let mut remap = Remap::new();
     let mut step = String::new();
     nodes::change_scene(editor, &bundle, |scene| {
-        let (folder, moved) = nodes::restructure(scene, |tree| tree.group(&pointers, NEW_GROUP));
+        let (folder, moved) = nodes::restructure(scene, |tree| tree.group(ids, NEW_GROUP));
         remap = moved;
         let folder = folder?;
         let label = nodes::node(scene, &folder)?.name()?.to_owned();
         made = Some(folder);
-        step = group_step(pointers.len(), &label);
+        step = group_step(ids.len(), &label);
         Some(step.clone())
     });
     let folder = made?;
-    follow(editor, snapshot, level, &remap);
-    let prefix = level_prefix(snapshot, level);
+    follow(editor, snapshot, &remap);
     nodes::select(editor, &bundle, vec![folder.clone()]);
-    Some((format!("{prefix}{folder}"), step))
+    Some((folder, step))
 }
 
 fn group_step(count: usize, label: &str) -> String {
@@ -1249,9 +1152,8 @@ pub fn rename_grouped(
     step: &str,
 ) {
     let typed = typed.trim();
-    let level = SceneSource::level(id);
-    let bundle = bundle_at(snapshot, level);
-    let pointer = local(id).to_owned();
+    let bundle = snapshot.bundle.clone();
+    let pointer = id.to_owned();
     let Some(mut edit) = nodes::scene_edit(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;
         let siblings = nodes::children_in(scene, folder)?;
@@ -1277,7 +1179,7 @@ pub fn rename_grouped(
 
 /// Takes the folders `ids` away, what each held taking its place, as one step.
 pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
-    let pointers: Vec<String> = ids.iter().map(|id| local(id).to_owned()).collect();
+    let pointers = ids.to_vec();
     let mut remap = Remap::new();
     let Some(reader) = editor.reader() else {
         return;
@@ -1309,46 +1211,34 @@ pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
 
 const NEW_GROUP: &str = "New group";
 
-/// Moves the rows `ids` into the folder row `folder` at `at`, as one step, the selection and open
+/// Moves the nodes `ids` into the group at `folder` at `at`, as one step, the selection and open
 /// folders following them.
-pub(crate) fn move_rows(
+pub fn move_rows(
     editor: &mut Editor,
     snapshot: &AreaSnapshot,
     ids: &[String],
     folder: &str,
     at: &DropAt,
 ) -> Result<(), String> {
-    let level = ids.first().map_or(0, |id| SceneSource::level(id));
-    let bundle = bundle_at(snapshot, level);
-    let pointers: Vec<String> = ids.iter().map(|id| local(id).to_owned()).collect();
-    let into = if folder.is_empty()
-        || !folder.contains('/')
-        || folder_is_level_top(snapshot, folder, level)
-    {
-        String::new()
-    } else {
-        local(folder).to_owned()
-    };
     let landing = match at {
         DropAt::First => Landing::First,
         DropAt::End => Landing::End,
-        DropAt::Before(id) => Landing::Before(local(id).to_owned()),
-        DropAt::After(id) => Landing::After(local(id).to_owned()),
+        DropAt::Before(id) => Landing::Before(id.clone()),
+        DropAt::After(id) => Landing::After(id.clone()),
     };
     let reader = snapshot.reader.clone();
     let into_label = match folder {
         "" => "the top level".to_owned(),
         folder => snapshot
             .scene_node(folder)
-            .map(|node| shapes::node_label(node, reader.as_ref()))
+            .map(|node| scene_outline::row_name(node, &reader, &snapshot.names))
             .unwrap_or_default(),
     };
     let mut remap = Remap::new();
     let mut landed = Vec::new();
-    let applied = nodes::change_scene(editor, &bundle, |scene| {
-        let what = shapes::nodes_label(scene, &pointers, reader.as_ref())?;
-        let (moved, map) =
-            nodes::restructure(scene, |tree| tree.move_nodes(&pointers, &into, &landing));
+    let applied = nodes::change_scene(editor, &snapshot.bundle, |scene| {
+        let what = shapes::nodes_label(scene, ids, reader.as_ref())?;
+        let (moved, map) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
         landed = moved?;
         remap = map;
         Some(format!("{what} moved into {into_label}"))
@@ -1356,32 +1246,18 @@ pub(crate) fn move_rows(
     if !applied {
         return Err("Nothing moved".to_owned());
     }
-    follow(editor, snapshot, level, &remap);
-    editor.selection = RowSelection::parts(table_of(&bundle).unwrap_or_default(), &bundle, landed);
+    follow(editor, snapshot, &remap);
+    editor.selection = selection_of(snapshot, &landed);
     Ok(())
 }
 
-fn folder_is_level_top(snapshot: &AreaSnapshot, folder: &str, level: usize) -> bool {
-    level > 0 && super::place_id(&snapshot.in_place[..level]) == folder
-}
-
-fn level_prefix(snapshot: &AreaSnapshot, level: usize) -> String {
-    match level {
-        0 => String::new(),
-        depth => format!("{}/in", super::place_id(&snapshot.in_place[..depth])),
-    }
-}
-
-/// Keeps the open folders of the scene at `level` open where a restructure moved them.
-fn follow(editor: &mut Editor, snapshot: &AreaSnapshot, level: usize, remap: &Remap) {
-    let prefix = level_prefix(snapshot, level);
+/// Keeps the open folders open where a restructure moved their nodes.
+fn follow(editor: &mut Editor, snapshot: &AreaSnapshot, remap: &Remap) {
     let trees = editor.remembered_mut().map(|game| &mut game.scene_trees);
     if let Some(view) = trees.and_then(|trees| trees.get_mut(&snapshot.bundle)) {
         view.moved(&|id: &str| {
-            let pointer = id
-                .strip_prefix(prefix.as_str())
-                .filter(|_| SceneSource::level(id) == level)?;
-            nodes::remapped(remap, pointer).map(|now| format!("{prefix}{now}"))
+            let (pointer, suffix) = id.split_at(id.find('#').unwrap_or(id.len()));
+            nodes::remapped(remap, pointer).map(|now| format!("{now}{suffix}"))
         });
     }
     let view_key = super::view_key(&snapshot.bundle);
@@ -1398,94 +1274,9 @@ pub(crate) fn tree_view(editor: &Editor, bundle: &str) -> crate::user::TreeView 
         .unwrap_or_default()
 }
 
-fn folder_is_place(snapshot: &AreaSnapshot, id: &str) -> bool {
-    is_place_row(snapshot, id)
-}
-
-/// Whether the row `id` is a copy edited in place, opened on its saved group's scene.
-fn is_place_row(snapshot: &AreaSnapshot, id: &str) -> bool {
-    (1..=snapshot.in_place.len()).any(|depth| super::place_id(&snapshot.in_place[..depth]) == id)
-}
-
-/// The row of the innermost copy edited in place, "" for none.
-pub(crate) fn place_row(snapshot: &AreaSnapshot) -> String {
-    match snapshot.in_place.len() {
-        0 => String::new(),
-        depth => super::place_id(&snapshot.in_place[..depth]),
-    }
-}
-
-/// The bundle whose scene holds the row `id`.
-pub(crate) fn bundle_of_row(snapshot: &AreaSnapshot, id: &str) -> String {
-    bundle_at(snapshot, SceneSource::level(id))
-}
-
-/// The pointer within its own scene of the folder row `folder` new rows go into: "" for the top
-/// of a scene, the bundle's or a saved group's edited in place.
-fn folder_pointer(snapshot: &AreaSnapshot, folder: &str) -> String {
-    if folder.is_empty() || is_place_row(snapshot, folder) {
-        String::new()
-    } else {
-        local(folder).to_owned()
-    }
-}
-
-/// The rows directly inside the row `parent`, "" for the top, whatever narrows the tree.
-pub(crate) fn rows_in(snapshot: &AreaSnapshot, parent: &str) -> Vec<String> {
-    let (list, prefix): (&[SceneNode], String) = if parent.is_empty() {
-        (snapshot.nodes(), String::new())
-    } else if is_place_row(snapshot, parent) {
-        let depth = SceneSource::level(parent);
-        (
-            &snapshot.in_place[depth].def.children,
-            format!("{parent}/in"),
-        )
-    } else {
-        match snapshot.scene_node(parent) {
-            Some(SceneNode::Group(group)) => (&group.children, format!("{parent}/children")),
-            _ => return Vec::new(),
-        }
-    };
-    (0..list.len())
-        .map(|index| format!("{prefix}/{index}"))
-        .collect()
-}
-
-/// The scene whose nodes are the rows at `level`: the bundle's own, then the saved group of each
-/// copy edited in place.
-fn scene_at(snapshot: &AreaSnapshot, level: usize) -> &[SceneNode] {
-    match level {
-        0 => snapshot.nodes(),
-        depth => &snapshot.in_place[depth - 1].def.children,
-    }
-}
-
-/// Every row of the tree, depth first in order.
-pub(crate) fn rows_in_order(snapshot: &AreaSnapshot) -> Vec<String> {
-    fn inner(snapshot: &AreaSnapshot, parent: &str, out: &mut Vec<String>) {
-        for row in rows_in(snapshot, parent) {
-            out.push(row.clone());
-            inner(snapshot, &row, out);
-        }
-    }
-    let mut out = Vec::new();
-    inner(snapshot, "", &mut out);
-    out
-}
-
-/// The folder row a paste into `folder` lands in.
-pub(crate) fn paste_target(snapshot: &AreaSnapshot, folder: &str) -> String {
-    match snapshot.scene_node(folder) {
-        Some(node) if nodes::is_group(node) => folder.to_owned(),
-        _ if is_place_row(snapshot, folder) => folder.to_owned(),
-        Some(_) => parent_id(folder),
-        None => place_row(snapshot),
-    }
-}
-
 /// The topmost of the rows `ids` of one scene, by their pointers in it.
 fn topmost(ids: &[String]) -> Vec<String> {
-    let mut pointers: Vec<String> = ids.iter().map(|id| local(id).to_owned()).collect();
+    let mut pointers = ids.to_vec();
     nodes::sort_in_scene_order(&mut pointers);
     pointers.dedup();
     let all = pointers.clone();
@@ -1499,10 +1290,10 @@ fn topmost(ids: &[String]) -> Vec<String> {
 /// Copies the rows `ids`, folders with all they hold, placed from the top-left of what they
 /// cover.
 pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
-    let Some(first) = ids.first() else {
+    if ids.is_empty() {
         return;
-    };
-    let bundle = bundle_of_row(snapshot, first);
+    }
+    let bundle = snapshot.bundle.clone();
     let read = nodes::bundle_of(editor, &bundle);
     let scene = read.as_ref().map_or(&[][..], nodes::SceneBundle::nodes);
     let copied: Vec<SceneNode> = topmost(ids)
@@ -1537,60 +1328,13 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
     editor.tell(format!("Copied {count} row{}", words::plural(count)));
 }
 
-/// Pastes what was copied into the folder row `folder`, where it was copied from.
-pub fn paste_rows(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) {
-    let Some(clip) = editor
-        .clipboard
-        .as_ref()
-        .and_then(Clipboard::scene)
-        .cloned()
-    else {
-        editor.warn("Nothing copied");
-        return;
-    };
-    let folder = paste_target(snapshot, folder);
-    let into = match folder.as_str() {
-        "" => String::new(),
-        folder => format!("{folder}/children/0"),
-    };
-    let bundle = if folder.is_empty() || is_place_row(snapshot, &folder) {
-        bundle_at(
-            snapshot,
-            if folder.is_empty() {
-                0
-            } else {
-                SceneSource::level(&folder) + 1
-            },
-        )
-    } else {
-        bundle_of_row(snapshot, &into)
-    };
-    let Some(mut nodes_in) = super::select::pasted(editor, &clip) else {
-        return;
-    };
-    for node in &mut nodes_in {
-        super::reuse::shift_tree(node, clip.origin.x, clip.origin.y);
-    }
-    let parts = match folder_pointer(snapshot, &folder).as_str() {
-        "" => Vec::new(),
-        pointer => vec![pointer.to_owned()],
-    };
-    nodes::select(editor, &bundle, parts);
-    let pasted: Vec<&SceneNode> = nodes_in.iter().collect();
-    let label = format!(
-        "{} added",
-        shapes::counted_label(&pasted, snapshot.reader.as_ref())
-    );
-    nodes::add(editor, &bundle, nodes_in, &label);
-}
-
 /// Copies each of the rows `ids` right after itself, a module a metre down and right of its
 /// original, as one step.
 pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
-    let Some(first) = ids.first() else {
+    if ids.is_empty() {
         return;
-    };
-    let bundle = bundle_of_row(snapshot, first);
+    }
+    let bundle = snapshot.bundle.clone();
     let pointers = topmost(ids);
     let reader = snapshot.reader.clone();
     let mut taken: HashSet<String> = snapshot.object_names();
@@ -1647,10 +1391,10 @@ pub(super) fn rename_objects(node: &mut SceneNode, taken: &mut HashSet<String>) 
 
 /// Deletes the rows `ids`, a folder with all it holds, as one step that says what went.
 pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
-    let Some(first) = ids.first() else {
+    if ids.is_empty() {
         return;
-    };
-    let bundle = bundle_of_row(snapshot, first);
+    }
+    let bundle = snapshot.bundle.clone();
     let pointers = topmost(ids);
     let reader = snapshot.reader.clone();
     let Some(edit) = nodes::scene_edit(editor, &bundle, |scene| {
@@ -1692,16 +1436,11 @@ pub(crate) fn reorder_rows(
     ids: &[String],
     step: i32,
 ) {
-    let Some(first) = ids.first() else {
+    if ids.is_empty() {
         return;
-    };
-    let level = SceneSource::level(first);
-    let bundle = bundle_at(snapshot, level);
-    let pointers: Vec<String> = ids
-        .iter()
-        .filter(|id| SceneSource::level(id) == level)
-        .map(|id| local(id).to_owned())
-        .collect();
+    }
+    let bundle = snapshot.bundle.clone();
+    let pointers = ids.to_vec();
     let mut remap = Remap::new();
     let reader = snapshot.reader.clone();
     let applied = nodes::change_scene(editor, &bundle, |scene| {
@@ -1720,38 +1459,13 @@ pub(crate) fn reorder_rows(
         ))
     });
     if applied {
-        follow(editor, snapshot, level, &remap);
+        follow(editor, snapshot, &remap);
         let parts = pointers
             .iter()
             .filter_map(|pointer| nodes::remapped(&remap, pointer))
             .collect();
         nodes::select(editor, &bundle, parts);
     }
-}
-
-/// Adds a folder labelled "New group" at the end of the folder row `folder`, selected, its name
-/// ready to type; answers its row.
-pub fn new_folder(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) -> Option<String> {
-    let level = match folder {
-        "" => 0,
-        folder if folder_is_place(snapshot, folder) => SceneSource::level(folder) + 1,
-        folder => SceneSource::level(folder),
-    };
-    let bundle = bundle_at(snapshot, level);
-    let into = if folder_is_place(snapshot, folder) {
-        String::new()
-    } else {
-        local(folder).to_owned()
-    };
-    let mut made = Vec::new();
-    nodes::change_scene(editor, &bundle, |scene| {
-        let label = nodes::free_name(NEW_GROUP, nodes::children_in(scene, &into)?);
-        made = nodes::SceneTree::new(scene).append(&into, vec![nodes::group(label.clone())]);
-        Some(format!("{label} added"))
-    });
-    let pointer = made.first()?.clone();
-    nodes::select(editor, &bundle, vec![pointer.clone()]);
-    Some(format!("{}{pointer}", level_prefix(snapshot, level)))
 }
 
 /// Writes the name typed for the row `id`, a group's or a module's, as one step.
@@ -1761,12 +1475,12 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
         return;
     };
     let reader = snapshot.reader.clone();
-    if typed.is_empty() || shapes::node_label(&node, reader.as_ref()) == typed {
+    let shown = scene_outline::row_name(&node, &reader, &snapshot.names);
+    if typed.is_empty() || shown == typed {
         return;
     }
-    let level = SceneSource::level(id);
-    let bundle = bundle_at(snapshot, level);
-    let pointer = local(id).to_owned();
+    let bundle = snapshot.bundle.clone();
+    let pointer = id.to_owned();
     let mut refused = None;
     nodes::change_scene(editor, &bundle, |scene| {
         let (folder, index) = nodes::place_of(&pointer)?;
@@ -1783,7 +1497,7 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
             ));
             return None;
         }
-        let was = shapes::node_label(siblings.get(index)?, reader.as_ref());
+        let was = scene_outline::row_name(siblings.get(index)?, &reader, &snapshot.names);
         scene.rename(&pointer, Some(typed.to_owned()))?;
         Some(format!("{was} renamed to {typed}"))
     });
@@ -1792,30 +1506,22 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
     }
 }
 
-/// Every folder row of the scene at `level` a row could move into, by its labels from the top, the
-/// top itself first.
-pub(crate) fn folders_of(snapshot: &AreaSnapshot, level: usize) -> Vec<(String, String)> {
-    let scene = scene_at(snapshot, level);
-    let prefix = level_prefix(snapshot, level);
-    let mut out = vec![(
-        "(top level)".to_owned(),
-        match level {
-            0 => String::new(),
-            depth => super::place_id(&snapshot.in_place[..depth]),
-        },
-    )];
+/// Every group of the scene a row could move into, by its labels from the top, the top itself
+/// first.
+pub(crate) fn folders_of(snapshot: &AreaSnapshot) -> Vec<(String, String)> {
+    let mut out = vec![("(top level)".to_owned(), String::new())];
     let mut labels: HashMap<String, String> = HashMap::new();
-    nodes::walk(scene, &mut |pointer, node| {
+    nodes::walk(snapshot.nodes(), &mut |pointer, node| {
         if nodes::is_group(node) {
             let (parent, _) = nodes::place_of(pointer).unwrap_or(("", 0));
             let above = labels.get(parent).cloned();
-            let label = shapes::node_label(node, snapshot.reader.as_ref());
+            let label = scene_outline::row_name(node, &snapshot.reader, &snapshot.names);
             let path = match above {
                 Some(above) => format!("{above} › {label}"),
                 None => label,
             };
             labels.insert(pointer.to_owned(), path.clone());
-            out.push((path, format!("{prefix}{pointer}")));
+            out.push((path, pointer.to_owned()));
         }
     });
     out

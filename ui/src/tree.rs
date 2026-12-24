@@ -193,6 +193,7 @@ pub struct VirtualTree<'a> {
     indent: f32,
     room: usize,
     list_look: Option<ListLook>,
+    caret_folds: bool,
 }
 
 /// How a tree reads as a list of things under the headings of their groups: marking a stretch
@@ -220,6 +221,7 @@ impl<'a> VirtualTree<'a> {
             indent: 14.0,
             room: 3,
             list_look: None,
+            caret_folds: false,
         }
     }
 
@@ -233,6 +235,14 @@ impl<'a> VirtualTree<'a> {
 
     pub fn empty_room(self, rows: usize) -> Self {
         VirtualTree { room: rows, ..self }
+    }
+
+    /// Leaves folding to the caret and the keys: a click on a folder only selects it.
+    pub fn caret_folds(self) -> Self {
+        VirtualTree {
+            caret_folds: true,
+            ..self
+        }
     }
 
     pub fn as_list(self, look: ListLook) -> Self {
@@ -266,6 +276,7 @@ impl<'a> VirtualTree<'a> {
             indent,
             room,
             list_look,
+            caret_folds,
         } = self;
         let places = Places::of(list, height, list_look.and_then(|look| look.cards));
         ui.interact(
@@ -358,7 +369,8 @@ impl<'a> VirtualTree<'a> {
                         if toggled {
                             out.opened.push((line.id.clone(), !line.open));
                         } else {
-                            pressed(ui, id, &places, state, line, &response, &mut out);
+                            let folds = line.folder && !caret_folds;
+                            pressed(ui, id, &places, state, (line, folds), &response, &mut out);
                         }
                         if state
                             .key_menu
@@ -571,15 +583,15 @@ fn caret_ui(ui: &mut Ui, id: Id, line: &TreeLine, caret: Rect) -> bool {
 }
 
 /// Takes a press on `line`'s row: a click selects it, alone, toggled with the command key or as
-/// the range from the anchor with shift; a plain click opens or closes a folder; a double click
-/// activates; a right click on a row not selected selects it alone; a drag starts dragging the
-/// selection, or the row alone when it isn't selected.
+/// the range from the anchor with shift; a plain click on a row that `folds` opens or closes it;
+/// a double click activates; a right click on a row not selected selects it alone; a drag starts
+/// dragging the selection, or the row alone when it isn't selected.
 fn pressed(
     ui: &Ui,
     id: Id,
     places: &Places,
     state: &mut TreeState,
-    line: &TreeLine,
+    (line, folds): (&TreeLine, bool),
     response: &Response,
     out: &mut TreeOutput,
 ) {
@@ -603,9 +615,9 @@ fn pressed(
     if response.clicked() {
         let picked = picked(list, state, &line.id, modifiers);
         if modifiers.is_none() {
-            if line.folder {
+            if folds {
                 out.opened.push((line.id.clone(), !line.open));
-            } else {
+            } else if !line.folder {
                 out.clicked = Some(line.id.clone());
             }
         }

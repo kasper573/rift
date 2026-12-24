@@ -5,10 +5,8 @@ use ui::chip;
 use ui::drag;
 use ui::egui;
 use ui::ink;
-use ui::paint;
 use ui::theme;
 
-use ui::controls;
 use ui::egui::{
     Align, Align2, Color32, FontId, Id, Layout, Pos2, Rangef, Rect, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2,
@@ -17,12 +15,10 @@ use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::tree::{self as rows, DropSpot, ListCards, ListLook, TreeLine, TreeList, VirtualTree};
 
-use super::widgets::{self, KindMark};
 use crate::icons::{self, IconTone, KindIcon, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::picker::Dragged;
 use crate::shown::{self, ShownRow, ShownTree};
-use crate::widgets::Badge;
 
 /// What a tree lists and what may be done to its rows. The game folder and a scene each implement
 /// it; the tree brings the behaviour, the keys and the looks once.
@@ -46,6 +42,10 @@ pub trait TreeSource {
     fn drop_tip(&self, dragged: &[String], drop: &TreeDrop) -> Result<String, String>;
     /// Whether rows keep an order of their own, so a drop may land between two of them.
     fn ordered(&self) -> bool;
+    /// Whether a click on a folder's row opens or closes it, besides its caret.
+    fn click_folds(&self) -> bool {
+        true
+    }
     /// Whether the rows shown are narrowed to what matches, every folder opening on what it holds.
     fn narrowed(&self) -> bool;
     /// What the pointer carries out of the tree when `ids` are dragged out of it.
@@ -71,7 +71,7 @@ pub enum TreeLook {
 #[derive(Clone, Debug, Default)]
 pub struct TreeRow {
     pub folder: bool,
-    /// The row's icon; a folder's is the folder's own.
+    /// The row's icon; a folder without one shows as a folder.
     pub icon: Option<KindIcon>,
     /// A picture of what the row holds, drawn in place of its icon.
     pub preview: Option<PictureTexture>,
@@ -94,14 +94,10 @@ pub struct TreeRow {
     pub locked: Option<String>,
     /// What assistive tech reads for the row, when more than its name.
     pub spoken: Option<String>,
-    /// A letter in a coloured square in place of the icon, as the editor marks module kinds.
-    pub badge: Option<Badge>,
-    /// The row's eye and padlock, when it has them.
-    pub toggles: Option<RowToggles>,
+    /// The row's eye, when it has one: it stands while the row is pointed at, marked or hidden.
+    pub eye: Option<Eye>,
     /// A closed folder with something selected inside.
     pub holds_selected: bool,
-    /// Lit for what the pointer is over elsewhere, such as on the map.
-    pub lit: bool,
     /// The part of the name a search matched.
     pub matched: Option<Range<usize>>,
     /// Said when the pointer rests on the row, after its problem.
@@ -111,10 +107,8 @@ pub struct TreeRow {
 impl TreeRow {
     /// The words for the signs the row bears.
     fn signs(&self) -> Vec<&'static str> {
-        let toggles = self.toggles.unwrap_or_default();
         [
-            (toggles.hidden != ToggleState::Off).then_some("hidden"),
-            (toggles.locked != ToggleState::Off).then_some("locked"),
+            self.hidden().then_some("hidden"),
             self.mark.map(|(mark, _)| mark.word()),
             self.problem.is_some().then_some("problem"),
         ]
@@ -122,13 +116,16 @@ impl TreeRow {
         .flatten()
         .collect()
     }
+
+    fn hidden(&self) -> bool {
+        self.eye.is_some_and(|eye| eye.hidden != ToggleState::Off)
+    }
 }
 
-/// A row's hide and lock, each off, set on the row, or set by a folder above it.
+/// A row's eye: open, closed on the row, or closed by a folder above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RowToggles {
+pub struct Eye {
     pub hidden: ToggleState,
-    pub locked: ToggleState,
     /// Shown but not pressable; the row's tip says why.
     pub disabled: bool,
 }
@@ -139,20 +136,6 @@ pub enum ToggleState {
     Off,
     Own,
     Inherited,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowToggle {
-    Hide,
-    Lock,
-}
-
-/// A press on a row's eye or padlock, and whether Show only was held.
-#[derive(Clone, Debug)]
-pub struct RowToggled {
-    pub id: String,
-    pub toggle: RowToggle,
-    pub only: bool,
 }
 
 /// Where dragged rows land: in `folder`, at `at` among what it holds. `onto` is the row that
@@ -285,7 +268,8 @@ pub struct TreeResponse<A> {
     pub dropped: Option<(Vec<String>, TreeDrop)>,
     /// A row renamed in place, with the name typed.
     pub renamed: Option<(String, String)>,
-    pub toggled: Option<RowToggled>,
+    /// The row whose eye was pressed.
+    pub toggled: Option<String>,
     /// Whether the keys go to the tree.
     pub focused: bool,
     /// The row under the pointer.
@@ -378,10 +362,16 @@ pub fn show<S: TreeSource>(
         renamed: None,
         toggled: None,
         rename_tip: rename_tip.as_deref(),
+        marked: rows.selected().to_vec(),
     };
     let mut picked = None;
     let look = source.look();
     let tree = VirtualTree::new(id, list).indent(INDENT);
+    let tree = if source.click_folds() {
+        tree
+    } else {
+        tree.caret_folds()
+    };
     let tree = match look {
         TreeLook::Rows => tree.row_height(ROW).empty_room(EMPTY_ROWS),
         TreeLook::List { columns, told } => tree
@@ -509,6 +499,7 @@ pub fn show<S: TreeSource>(
                 id: row.id.clone(),
                 count: read.count,
                 marks: read.signs(),
+                hidden: read.hidden(),
                 name: read.name,
                 rect: row.rect(&said.rect),
                 folder: row.folder,
@@ -548,7 +539,8 @@ const ICON: f32 = 15.0;
 const ICON_GAP: f32 = 2.0;
 const TOGGLE: f32 = 17.0;
 const TOGGLE_GLYPH: f32 = 14.0;
-const SHOW_MENU_WIDTH: f32 = 220.0;
+/// The gap between a row's name and the mark after it.
+const AFTER_NAME: f32 = 4.0;
 
 /// Opens or closes `folder`, both while the rows are narrowed and while they aren't: whether the
 /// folders open while they aren't changed.
@@ -626,8 +618,9 @@ enum RenameEnd {
 struct RowsCx<'a> {
     renaming: &'a mut Option<Renaming>,
     renamed: Option<RenameEnd>,
-    toggled: Option<RowToggled>,
+    toggled: Option<String>,
     rename_tip: Option<&'a str>,
+    marked: Vec<String>,
 }
 
 /// Draws `line`'s row as `source` says it reads: its icon, then its name and marks.
@@ -729,7 +722,6 @@ struct NameInk {
 impl NameInk {
     fn tree(row: &TreeRow, open: bool) -> NameInk {
         NameInk {
-            role: TextRole::Mono,
             inside: !row.folder || !open,
             ..NameInk::list(row)
         }
@@ -746,29 +738,10 @@ impl NameInk {
 
 fn row_icon(ui: &Ui, room: Rect, row: &TreeRow, open: bool) {
     let center = room.center();
-    let badge = row.badge.as_ref().filter(|_| !row.folder);
-    if let Some(&Badge { letter, color }) = badge {
-        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
-        let color = if row.dim {
-            color.gamma_multiply(0.5)
-        } else {
-            color
-        };
-        ui.painter().rect_filled(rect, 3.0, color);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            letter,
-            FontId::monospace(10.0),
-            ui::ink::CREAM,
-        );
-        return;
-    }
-    let icon = match (row.folder, open) {
-        (true, true) => Some(KindIcon::from(Mark::FolderOpen)),
-        (true, false) => Some(KindIcon::from(Mark::Folder)),
-        (false, _) => row.icon,
-    };
+    let icon = row.icon.or_else(|| {
+        let mark = if open { Mark::FolderOpen } else { Mark::Folder };
+        row.folder.then(|| KindIcon::from(mark))
+    });
     if let Some(icon) = icon {
         let tone = if row.dim {
             IconTone::Dim
@@ -783,24 +756,24 @@ fn row_icon(ui: &Ui, room: Rect, row: &TreeRow, open: bool) {
 fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, ink: NameInk) {
     let rect = ui.max_rect();
     ui.add_space(ICON_GAP);
-    if row.lit {
-        paint::row_wash(ui.painter(), rect.expand2(Vec2::new(2.0, 1.0)));
-    }
     let mut right = rect.right() - 6.0;
-    if let Some(toggles) = row.toggles {
-        right = row_toggles(ui, cx, id, row, toggles, right);
+    if let Some(eye) = row.eye {
+        right = row_eye(ui, cx, id, row, eye, right);
     }
     let marks = row_marks(row, ink.inside);
-    let mut reserved = rect.right() - right + MARK * (marks.len() as f32 + 1.0) + 6.0;
-    let detail = (!row.detail.is_empty()).then(|| {
-        ui.painter()
-            .layout_no_wrap(row.detail.clone(), FontId::proportional(12.0), theme::FAINT)
-    });
-    if let Some(detail) = &detail {
-        reserved += detail.size().x + 4.0;
-    }
     let left = ui.cursor().min.x;
-    let width = (right - reserved - left).max(24.0);
+    let detail = (!row.detail.is_empty()).then(|| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            row.detail.clone(),
+            FontId::proportional(12.0),
+            theme::FAINT,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - left) / 2.0);
+        ui.painter().layout_job(job)
+    });
+    let marked = MARK * marks.len() as f32;
+    let detailed = detail.as_ref().map_or(0.0, |detail| detail.size().x + 6.0);
+    let width = (right - left - marked - detailed - 4.0).max(0.0);
     let mut x = right;
     for (index, mark) in marks.iter().enumerate() {
         let at = egui::pos2(x - MARK / 2.0, rect.center().y);
@@ -815,10 +788,7 @@ fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, ink: NameInk
         x -= MARK;
     }
     if let Some(detail) = detail {
-        let at = egui::pos2(
-            right - MARK * marks.len().max(1) as f32 - 4.0,
-            rect.center().y,
-        );
+        let at = egui::pos2(right - marked - 2.0, rect.center().y);
         ui.painter().galley(
             Align2::RIGHT_CENTER.anchor_size(at, detail.size()).min,
             detail,
@@ -866,17 +836,11 @@ fn name_label(ui: &mut Ui, row: &TreeRow, width: f32, ink: NameInk) {
             egui::TextFormat::simple(FontId::monospace(13.0), color),
         );
     }
-    if let Some((mark, color)) = row.mark {
-        let icon = mark.icon();
-        job.append(
-            icon.glyph,
-            6.0,
-            egui::TextFormat::simple(FontId::new(12.0, icon.weight.family()), color),
-        );
-    }
     let spoken = row.spoken.clone().unwrap_or_else(|| row.name.clone());
+    let after = row.mark.map_or(0.0, |_| MARK + AFTER_NAME);
+    let room = Vec2::new((width - after).max(0.0), ui.available_height());
     let response = ui
-        .allocate_ui(Vec2::new(width, ui.available_height()), |ui| {
+        .allocate_ui(room, |ui| {
             let name = egui::Label::new(job).selectable(false).truncate();
             let Some(under) = &row.under else {
                 return ui.add(name);
@@ -892,6 +856,17 @@ fn name_label(ui: &mut Ui, row: &TreeRow, width: f32, ink: NameInk) {
             .inner
         })
         .inner;
+    if let Some((mark, color)) = row.mark {
+        let at = egui::pos2(
+            response.rect.right() + AFTER_NAME + MARK / 2.0,
+            response.rect.center().y,
+        );
+        mark.paint(
+            ui.painter(),
+            Rect::from_center_size(at, Vec2::splat(12.0)),
+            color,
+        );
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
     let tip: Vec<&str> = [row.problem.as_deref(), row.tip.as_deref()]
         .into_iter()
@@ -987,79 +962,61 @@ struct RowMark {
     tip: String,
 }
 
-/// Draws a row's eye and padlock at its right end and takes presses on them; answers where the
-/// rest of the row ends.
-fn row_toggles(
-    ui: &mut Ui,
-    cx: &mut RowsCx,
-    id: &str,
-    row: &TreeRow,
-    toggles: RowToggles,
-    right: f32,
-) -> f32 {
-    let center_y = ui.max_rect().center().y;
-    let mut x = right;
-    for (toggle, state) in [
-        (RowToggle::Lock, toggles.locked),
-        (RowToggle::Hide, toggles.hidden),
-    ] {
-        let rect =
-            Rect::from_center_size(egui::pos2(x - TOGGLE / 2.0, center_y), Vec2::splat(TOGGLE));
-        let sense = if toggles.disabled {
-            egui::Sense::hover()
-        } else {
-            egui::Sense::click()
-        };
-        let response = ui.interact(rect, ui.id().with(("tree toggle", id, toggle as u8)), sense);
-        let (on, off, verb, undo) = match toggle {
-            RowToggle::Hide => (Mark::EyeSlash, Mark::Eye, "Hide", "Show"),
-            RowToggle::Lock => (Mark::Lock, Mark::Unlock, "Lock", "Unlock"),
-        };
-        let (mark, color) = match state {
-            ToggleState::Off if toggles.disabled => (off, ink::wash(theme::FAINT, 0.47)),
-            ToggleState::Own | ToggleState::Inherited if toggles.disabled => (on, theme::FAINT),
-            ToggleState::Off if response.hovered() => (off, theme::MUTED),
-            ToggleState::Off => (off, ink::wash(theme::FAINT, 0.47)),
-            ToggleState::Own => (on, theme::TEXT),
-            ToggleState::Inherited => (on, theme::FAINT),
-        };
-        mark.paint(
-            ui.painter(),
-            Rect::from_center_size(rect.center(), Vec2::splat(TOGGLE_GLYPH)),
-            color,
-        );
-        if state == ToggleState::Inherited {
-            let y = rect.center().y + TOGGLE_GLYPH / 2.0 + 1.5;
-            for dot in 0..3 {
-                ui.painter().circle_filled(
-                    egui::pos2(rect.center().x - 4.0 + dot as f32 * 4.0, y),
-                    0.8,
-                    theme::FAINT,
-                );
-            }
-        }
-        let said = match state {
-            ToggleState::Own => format!("{undo} {}", row.name),
-            ToggleState::Inherited => format!("{verb} {}, now set by a folder above", row.name),
-            ToggleState::Off => format!("{verb} {}", row.name),
-        };
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, !toggles.disabled, &said)
-        });
-        let said = match (&row.tip, toggles.disabled) {
-            (Some(why), true) => why.clone(),
-            _ => said,
-        };
-        if response.on_hover_text(&said).clicked() {
-            cx.toggled = Some(RowToggled {
-                id: id.to_owned(),
-                toggle,
-                only: ui.input(|i| EditorKey::ShowOnly.held(i)),
-            });
-        }
-        x -= TOGGLE;
+/// Draws a row's eye at its right end while the row is pointed at, marked or hidden, and takes
+/// presses on it; answers where the rest of the row ends, the same whether the eye shows.
+fn row_eye(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, eye: Eye, right: f32) -> f32 {
+    let whole = Rect::from_x_y_ranges(ui.clip_rect().x_range(), ui.max_rect().y_range());
+    let left = right - TOGGLE - 4.0;
+    let marked = cx.marked.iter().any(|marked| marked == id);
+    if eye.hidden == ToggleState::Off && !marked && !ui.rect_contains_pointer(whole) {
+        return left;
     }
-    x - 4.0
+    let rect = Rect::from_center_size(
+        egui::pos2(right - TOGGLE / 2.0, ui.max_rect().center().y),
+        Vec2::splat(TOGGLE),
+    );
+    let sense = if eye.disabled {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click()
+    };
+    let response = ui.interact(rect, ui.id().with(("tree eye", id)), sense);
+    let (mark, color) = match eye.hidden {
+        ToggleState::Off if response.hovered() && !eye.disabled => (Mark::Eye, theme::MUTED),
+        ToggleState::Off => (Mark::Eye, ink::wash(theme::FAINT, 0.47)),
+        ToggleState::Own if !eye.disabled => (Mark::EyeSlash, theme::TEXT),
+        ToggleState::Own | ToggleState::Inherited => (Mark::EyeSlash, theme::FAINT),
+    };
+    mark.paint(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(TOGGLE_GLYPH)),
+        color,
+    );
+    if eye.hidden == ToggleState::Inherited {
+        let y = rect.center().y + TOGGLE_GLYPH / 2.0 + 1.5;
+        for dot in 0..3 {
+            ui.painter().circle_filled(
+                egui::pos2(rect.center().x - 4.0 + dot as f32 * 4.0, y),
+                0.8,
+                theme::FAINT,
+            );
+        }
+    }
+    let said = match eye.hidden {
+        ToggleState::Own => format!("Show {}", row.name),
+        ToggleState::Inherited => format!("Hide {}, now set by a folder above", row.name),
+        ToggleState::Off => format!("Hide {}", row.name),
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !eye.disabled, &said));
+    let said = match (&row.tip, eye.disabled) {
+        (Some(why), true) => why.clone(),
+        _ => said,
+    };
+    if response.on_hover_text(&said).clicked() {
+        cx.toggled = Some(id.to_owned());
+    }
+    left
 }
 
 /// Where `needle`, lowercased, first shows in `name`, to highlight it.
@@ -1069,78 +1026,6 @@ pub fn matched(name: &str, needle: &str) -> Option<Range<usize>> {
     }
     let start = name.to_lowercase().find(needle)?;
     Some(start..start + needle.len()).filter(|range| name.is_char_boundary(range.end))
-}
-
-/// A tree's search field, filling the row, with Show ▾ at its right. Answers what `search`
-/// answers and whether the menu changed what the tree keeps in the user's settings.
-pub(crate) fn filter_row<R>(
-    ui: &mut Ui,
-    search: impl FnOnce(&mut Ui) -> R,
-    menu: impl FnOnce(&mut Ui) -> bool,
-) -> (R, bool) {
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let changed = menu(ui);
-            let searched = ui
-                .with_layout(Layout::left_to_right(Align::Center), search)
-                .inner;
-            (searched, changed)
-        })
-        .inner
-    })
-    .inner
-}
-
-/// Show ▾: which kinds of row a tree lists, each after its mark, and whether folders with nothing
-/// shown stay. Answers whether what the user's settings keep changed.
-pub(crate) fn show_menu(
-    ui: &mut Ui,
-    view: &mut crate::user::TreeView,
-    kinds: &[String],
-    mark_of: &dyn Fn(&str) -> KindMark,
-) -> bool {
-    let shown = kinds
-        .iter()
-        .filter(|kind| !view.hidden_kinds.contains(*kind))
-        .count();
-    let mut changed = false;
-    let button = controls::dropdown(ui, "Show");
-    let menu = egui::Popup::from_toggle_button_response(&button)
-        .width(SHOW_MENU_WIDTH)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    menu.show(|ui| {
-        let mut all = shown == kinds.len();
-        if controls::check(ui, &mut all, "All").changed() {
-            view.hidden_kinds = if all {
-                BTreeSet::new()
-            } else {
-                kinds.iter().cloned().collect()
-            };
-            changed = true;
-        }
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(360.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for kind in kinds {
-                    let mut on = !view.hidden_kinds.contains(kind);
-                    if widgets::kind_checkbox(ui, mark_of(kind), kind, &mut on).changed() {
-                        if on {
-                            view.hidden_kinds.remove(kind);
-                        } else {
-                            view.hidden_kinds.insert(kind.clone());
-                        }
-                        changed = true;
-                    }
-                }
-            });
-        ui.separator();
-        changed |= ui
-            .checkbox(&mut view.hide_empty_folders, "Hide empty folders")
-            .changed();
-    });
-    changed
 }
 
 /// Where a drag would land. A tree without an order of its own always drops into a folder: the

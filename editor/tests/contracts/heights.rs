@@ -1,0 +1,254 @@
+use std::io::Cursor;
+use std::path::Path;
+
+use editor::app::Editor;
+use editor::views::area::heights::{
+    HeightNote, HeightPicture, HeightSettings, MetresPerPixel, import, review,
+};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
+use engine::core::math::Pos;
+use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::systems::area::AreaDef;
+use image::{DynamicImage, ImageBuffer, ImageFormat, Luma, LumaA, Rgb};
+use testkit::HEIGHTS;
+
+use crate::support::{self, area};
+
+#[test]
+fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
+    an_empty_area_takes_the_pictures_size();
+    a_picture_that_cannot_be_heights_is_refused_by_name();
+    what_is_doubted_is_said();
+    a_picture_laid_on_a_shaped_area_moves_its_water_when_asked();
+}
+
+fn an_empty_area_takes_the_pictures_size() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let before = files(&mut editor, &scratch);
+    let picture = read(ramp(331, 201));
+    let settings = HeightSettings {
+        metres_per_pixel: MetresPerPixel(0.25),
+        black: Meters(-10.0),
+        white: Meters(30.0),
+        ..HeightSettings::default()
+    };
+    assert_eq!(
+        said(&editor, &picture, &settings),
+        ["Covers 82.5 × 50 m; the area becomes 83 × 50 m"]
+    );
+    import(&mut editor, &area(), &picture, &settings).expect("the picture imports");
+    support::settled(&mut editor);
+    let imported = terrain(&editor);
+    assert_eq!(
+        imported.size,
+        GroundSize {
+            width: 83,
+            height: 50
+        }
+    );
+    assert_eq!(
+        (imported.relief.lowest, imported.relief.highest),
+        (Meters(-10.0), Meters(30.0)),
+        "the limits widen to what black and white stand for"
+    );
+    for (along, height) in [(0.0, -10.0), (41.25, 10.0), (82.5, 30.0), (83.0, 30.0)] {
+        let found = (imported.heights).height_at(Pos::new(GROUND_ORIGIN.x + along, 25.0));
+        assert!(
+            (found.0 - height).abs() < 0.05,
+            "{found:?} at {along} m from the area's corner"
+        );
+    }
+    editor.undo();
+    assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+fn a_picture_that_cannot_be_heights_is_refused_by_name() {
+    let tile = Heightfield::from_fn(
+        GroundSize {
+            width: 8,
+            height: 8,
+        },
+        HEIGHTS,
+        |column, _| Meters(f64::from(column % 4)),
+    )
+    .encode_tile(TileKey {
+        level: 0,
+        column: 0,
+        row: 0,
+    })
+    .expect("a tile of heights");
+    let colour = ImageBuffer::from_fn(4, 4, |x, _| Rgb([x as u8, 0, 0]));
+    let holed = ImageBuffer::from_fn(4, 4, |x, _| {
+        LumaA([x as u16, if x == 0 { 0 } else { u16::MAX }])
+    });
+    let flat = ImageBuffer::from_pixel(4, 4, Luma([7u16]));
+    for (file, bytes, sentence) in [
+        (
+            "land.png",
+            png(colour),
+            "land.png is a colour picture. Saving in colour can bend the heights. Save it as \
+             greyscale, 16 bits.",
+        ),
+        (
+            "land.png",
+            png(holed),
+            "land.png is see-through in parts. A height needs every pixel solid.",
+        ),
+        (
+            "land.png",
+            png(flat),
+            "land.png is one flat grey. It holds no hills or hollows.",
+        ),
+        (
+            "land.png",
+            tile.to_vec(),
+            "land.png is a ground tile of the engine's own, not a heightmap.",
+        ),
+        (
+            "start.area/paint/0_0_0.png",
+            png(ImageBuffer::from_fn(4, 4, |x, _| Luma([x as u8]))),
+            "0_0_0.png is a ground tile of the engine's own, not a heightmap.",
+        ),
+    ] {
+        let refused = HeightPicture::read(Path::new(file), &bytes).expect_err("refused");
+        assert_eq!(refused.says(), sentence);
+    }
+}
+
+fn what_is_doubted_is_said() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let before = files(&mut editor, &scratch);
+    let gentle = HeightSettings {
+        white: Meters(4.0),
+        ..HeightSettings::default()
+    };
+
+    let level = HeightSettings {
+        white: Meters(0.0),
+        ..gentle
+    };
+    assert_eq!(
+        import(&mut editor, &area(), &read(ramp(33, 17)), &level),
+        Err("White is not above black. Make White is higher than Black is.".to_owned())
+    );
+
+    let eight_bit = read(ImageBuffer::from_fn(33, 17, |x, _| Luma([x as u8 * 7])));
+    let sentence = "Holds 33 heights in all, so slopes become steps.";
+    assert_eq!(said(&editor, &eight_bit, &gentle), [sentence]);
+    assert_eq!(
+        import(&mut editor, &area(), &eight_bit, &gentle),
+        Err(sentence.to_owned())
+    );
+    assert_eq!(files(&mut editor, &scratch), before, "nothing was written");
+    let anyway = HeightSettings {
+        use_it_anyway: true,
+        ..gentle
+    };
+    import(&mut editor, &area(), &eight_bit, &anyway).expect("used anyway");
+    support::settled(&mut editor);
+    editor.undo();
+
+    let few = read(ramp(33, 17));
+    assert_eq!(said(&editor, &few, &gentle), [sentence]);
+    import(&mut editor, &area(), &few, &gentle).expect("only a warning");
+    support::settled(&mut editor);
+    editor.undo();
+
+    let steep = HeightSettings::default();
+    assert_eq!(
+        said(&editor, &few, &steep),
+        [sentence, "100 % is too steep to walk on"]
+    );
+    import(&mut editor, &area(), &few, &steep).expect("only a warning");
+    support::settled(&mut editor);
+    editor.undo();
+    assert_eq!(files(&mut editor, &scratch), before);
+}
+
+fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
+    let size = GroundSize {
+        width: 8,
+        height: 8,
+    };
+    let ground = Heightfield::from_fn(size, HEIGHTS, |_, _| Meters(1.0));
+    let pond = LiquidSurface::from_fn(size, HEIGHTS, |_, _| Meters(2.0));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .ground(support::AREA, &ground)
+        .liquid(support::AREA, &pond);
+    let mut editor = support::open(game, &scratch);
+    let before = files(&mut editor, &scratch);
+    let picture = read(ramp(5, 5));
+    let settings = HeightSettings {
+        black: Meters(3.0),
+        white: Meters(4.0),
+        at: Pos::new(GROUND_ORIGIN.x + 4.5, GROUND_ORIGIN.y + 4.5),
+        move_water: true,
+        ..HeightSettings::default()
+    };
+    let reviewed = review(&editor, &area(), &picture, &settings).expect("an area");
+    assert!(!reviewed.fills && reviewed.over_water);
+    import(&mut editor, &area(), &picture, &settings).expect("the picture imports");
+    assert_eq!(
+        support::refused(&mut editor),
+        None,
+        "the game loads with the picture"
+    );
+    let laid = terrain(&editor);
+    assert_eq!(laid.size, size, "a shaped area keeps its size");
+    for (sample, ground, water) in [((9, 9), 3.0, 4.0), ((13, 13), 4.0, 5.0), ((4, 4), 1.0, 2.0)] {
+        assert_eq!(laid.heights.sample(sample.0, sample.1), Meters(ground));
+        assert_eq!(laid.liquid.sample(sample.0, sample.1), Meters(water));
+    }
+    editor.undo();
+    assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+/// Every file of the game as it lies on disk.
+fn files(
+    editor: &mut Editor,
+    scratch: &tempfile::TempDir,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    support::written(editor);
+    support::bytes_under(&scratch.path().join("game"))
+}
+
+fn terrain(editor: &Editor) -> AreaDef {
+    editor
+        .read::<AreaDef>(&area())
+        .expect("the area is in the project")
+        .expect("the area reads")
+        .as_ref()
+        .clone()
+}
+
+fn said(editor: &Editor, picture: &HeightPicture, settings: &HeightSettings) -> Vec<String> {
+    review(editor, &area(), picture, settings)
+        .expect("an area")
+        .notes
+        .iter()
+        .map(HeightNote::says)
+        .collect()
+}
+
+/// A 16-bit picture running evenly from black in the west to white in the east.
+fn ramp(width: u32, height: u32) -> ImageBuffer<Luma<u16>, Vec<u16>> {
+    ImageBuffer::from_fn(width, height, |x, _| {
+        Luma([(x * u32::from(u16::MAX) / (width - 1)) as u16])
+    })
+}
+
+fn read(picture: impl Into<DynamicImage>) -> HeightPicture {
+    HeightPicture::read(Path::new("land.png"), &png(picture)).expect("a heightmap")
+}
+
+fn png(picture: impl Into<DynamicImage>) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    picture
+        .into()
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("a png writes to memory");
+    bytes.into_inner()
+}

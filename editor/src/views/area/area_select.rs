@@ -1,0 +1,375 @@
+//! Character select, on the area the game shows it over: where its camera looks from, and the
+//! numbered slots an account's characters wait in, whose order a saved character holds.
+
+use engine::core::math::Pos;
+use engine::core::units::{Degrees, Meters, Radians};
+use engine::systems::area::character_select::{CharacterPlace, Overlook};
+use engine::systems::area::{AreaDef, AreaId};
+use ui::egui::{self, Ui};
+use ui::field::{FieldRoom, FieldState};
+use ui::fold::FoldCard;
+use ui::input::NumberField;
+use ui::{controls, form, menu};
+
+use super::area_parts::{self, Part};
+use super::camera::OrbitCamera;
+use super::pins::PinHit;
+use super::{area_fields, view_key};
+use crate::app::Editor;
+use crate::forms::{self, FormChange};
+
+/// Whether the game's settings name the area at `bundle` as the one character select shows.
+pub fn is_named(editor: &Editor, bundle: &str) -> bool {
+    let Some(project) = editor.project.as_ref() else {
+        return false;
+    };
+    let named: Option<AreaId> =
+        (project.settings().ok()).and_then(|settings| settings.interface.character_select_area);
+    named.is_some() && named == project.reader().id_of::<AreaDef>(bundle)
+}
+
+/// Gives the area character select, its view the stage's and its one slot where the stage looks.
+pub(super) fn add_character_select(editor: &mut Editor, bundle: &str) {
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let camera = camera(editor, bundle);
+    let overlook = viewed(&camera, &area, vec![slot_at(camera.target)]);
+    area_fields::change(editor, "Add character select", bundle, |area| {
+        area.overlook = Some(overlook);
+    });
+}
+
+/// Takes character select off the area, which the game's settings must no longer name.
+pub(super) fn take_character_select(editor: &mut Editor, bundle: &str) {
+    if let Some(why) = kept_on(editor, bundle) {
+        editor.warn(why);
+        return;
+    }
+    area_fields::change(editor, "Take character select off", bundle, |area| {
+        area.overlook = None;
+    });
+}
+
+/// Sets the view character select looks from to the stage's; with a slot open, sets the side that
+/// slot is seen from instead.
+pub fn set_view(editor: &mut Editor, bundle: &str) {
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let Some(overlook) = area.overlook.clone() else {
+        return;
+    };
+    let camera = camera(editor, bundle);
+    let slot = open_slot_of(editor, bundle).filter(|&slot| slot < overlook.slots.len());
+    let (label, set) = match slot {
+        Some(slot) => {
+            let place = &overlook.slots[slot];
+            let eye = camera.eye(&area.heights).0;
+            let toward = Radians::of(eye - place.at);
+            let from = (toward.0.to_degrees() - place.facing.0).rem_euclid(360.0);
+            let mut set = overlook.clone();
+            set.slots[slot].view = Degrees(from.round());
+            (format!("Set the view of slot {}", slot + 1), set)
+        }
+        None => {
+            let set = viewed(&camera, &area, overlook.slots.clone());
+            ("Set the view of character select".to_owned(), set)
+        }
+    };
+    area_fields::change(editor, &label, bundle, |area| area.overlook = Some(set));
+}
+
+/// Puts the stage's camera where character select looks from, seeing as widely.
+pub fn look_through(editor: &mut Editor, bundle: &str) {
+    let Some(area) = area_fields::read(editor, bundle) else {
+        return;
+    };
+    let Some(overlook) = &area.overlook else {
+        return;
+    };
+    let camera = OrbitCamera::looking_through(
+        &area.heights,
+        (overlook.eye, overlook.eye_height),
+        (overlook.target, overlook.target_height),
+        overlook.fov,
+    );
+    editor.views.area.view_mut(&view_key(bundle)).camera = camera;
+}
+
+/// Adds a slot at the middle of the stage, last in the list, and opens it.
+pub fn add_slot(editor: &mut Editor, bundle: &str) {
+    let place = slot_at(camera(editor, bundle).target);
+    let mut last = None;
+    area_fields::change(editor, "Add a character slot", bundle, |area| {
+        if let Some(overlook) = &mut area.overlook {
+            overlook.slots.push(place);
+            last = Some(overlook.slots.len() - 1);
+        }
+    });
+    if last.is_some() {
+        open_slot(editor, bundle, last);
+    }
+}
+
+/// Removes the last slot, the only one that can go: the others' numbers are held by saved
+/// characters.
+pub fn remove_last_slot(editor: &mut Editor, bundle: &str) {
+    let count = area_fields::read(editor, bundle)
+        .and_then(|area| area.overlook.as_ref().map(|overlook| overlook.slots.len()))
+        .unwrap_or_default();
+    if let Some(why) = count
+        .checked_sub(1)
+        .and_then(|last| slot_stays(editor, bundle, last, count))
+    {
+        editor.warn(why);
+        return;
+    }
+    open_slot(editor, bundle, None);
+    area_fields::change(editor, "Remove the last character slot", bundle, |area| {
+        if let Some(overlook) = &mut area.overlook {
+            overlook.slots.pop();
+        }
+    });
+}
+
+/// Opens `slot`, which lights its pin on the stage.
+pub fn open_slot(editor: &mut Editor, bundle: &str, slot: Option<usize>) {
+    editor.views.area.ensure_view(bundle);
+    if slot.is_some() {
+        editor.selection.parts.clear();
+    }
+    editor.views.area.view_mut(&view_key(bundle)).pin = slot.map(PinHit::Slot);
+}
+
+/// The slot that is open.
+pub fn open_slot_of(editor: &Editor, bundle: &str) -> Option<usize> {
+    match editor.views.area.view(&view_key(bundle)).pin {
+        Some(PinHit::Slot(slot)) => Some(slot),
+        _ => None,
+    }
+}
+
+pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    if !area_parts::parts(editor, bundle).contains(&Part::CharacterSelect) {
+        return;
+    }
+    let Some(overlook) = area_fields::read(editor, bundle).and_then(|area| area.overlook.clone())
+    else {
+        return;
+    };
+    let kept = kept_on(editor, bundle);
+    let open = !editor
+        .views
+        .area
+        .view(&view_key(bundle))
+        .panel
+        .select_folded;
+    let slot_open = open_slot_of(editor, bundle);
+    let last = overlook.slots.len().saturating_sub(1);
+    let last_stays = slot_stays(editor, bundle, last, overlook.slots.len());
+    let count = overlook.slots.len();
+    let sentence = format!("{count} slot{}", ui::words::plural(count));
+    let mut edited = overlook.clone();
+    let mut asked = None;
+    let mut taken = false;
+    let mut turned = false;
+    let changed = area_fields::area_form(editor, bundle, |cx| {
+        let mut changed = FormChange::default();
+        turned = FoldCard {
+            id: egui::Id::new(("character select", bundle)),
+            title: "Character select",
+            about: None,
+            sentence: &sentence,
+            state: FieldState::Empty,
+            said: None,
+            open,
+            marked: false,
+            room: FieldRoom::Narrow,
+        }
+        .show(
+            ui,
+            |ui| {
+                let cross = ui
+                    .add_enabled_ui(kept.is_none(), |ui| {
+                        controls::remove(ui, "Character select")
+                    })
+                    .inner;
+                taken = menu::refused(cross, kept).clicked();
+            },
+            |ui| {
+                if controls::primary(ui, "Set the view from here").clicked() {
+                    asked = Some(Asked::SetView);
+                }
+                if controls::button(ui, "Look through it").clicked() {
+                    asked = Some(Asked::LookThrough);
+                }
+                for (words, value, unit, path) in [
+                    ("Eye height", &mut edited.eye_height.0, "m", "eye_height"),
+                    (
+                        "Looks at height",
+                        &mut edited.target_height.0,
+                        "m",
+                        "target_height",
+                    ),
+                ] {
+                    form::kv(ui, words, |ui| {
+                        ui.push_id(path, |ui| {
+                            if NumberField::new(value).unit(unit).width(96.0).show(ui) {
+                                changed |= FormChange::at(&format!("/overlook/{path}"));
+                            }
+                        });
+                    });
+                }
+                form::kv(ui, "View angle", |ui| {
+                    if NumberField::new(&mut edited.fov.0)
+                        .range(1.0..=170.0)
+                        .unit("°")
+                        .width(96.0)
+                        .show(ui)
+                    {
+                        changed |= FormChange::at("/overlook/fov");
+                    }
+                });
+                ui.separator();
+                ui.label(ui::theme::muted("Character slots"));
+                for (index, slot) in edited.slots.iter_mut().enumerate() {
+                    let path = format!("/overlook/slots/{index}");
+                    let is_open = slot_open == Some(index);
+                    ui.horizontal(|ui| {
+                        let pose = match slot.pose.as_ref() {
+                            "idle" => String::new(),
+                            pose => format!(" · {pose}"),
+                        };
+                        let said = format!("{} · faces {}°{pose}", index + 1, slot.facing.0);
+                        if ui.selectable_label(is_open, said).clicked() {
+                            asked = Some(Asked::Open(index));
+                        }
+                        if index == last {
+                            let cross = ui
+                                .add_enabled_ui(last_stays.is_none(), |ui| {
+                                    controls::remove(ui, "the last slot")
+                                })
+                                .inner;
+                            if menu::refused(cross, last_stays).clicked() {
+                                asked = Some(Asked::RemoveLast);
+                            }
+                        } else {
+                            let cross = ui
+                                .add_enabled_ui(false, |ui| controls::remove(ui, "this slot"))
+                                .inner;
+                            menu::refused(cross, Some(ONLY_THE_LAST));
+                        }
+                    });
+                    if is_open {
+                        for (words, value, name) in [
+                            ("Facing", &mut slot.facing.0, "facing"),
+                            ("View", &mut slot.view.0, "view"),
+                        ] {
+                            form::kv(ui, words, |ui| {
+                                ui.push_id(name, |ui| {
+                                    if NumberField::new(value).unit("°").width(96.0).show(ui) {
+                                        changed |= FormChange::at(&format!("{path}/{name}"));
+                                    }
+                                });
+                            });
+                        }
+                        form::kv(ui, "Pose", |ui| {
+                            changed |=
+                                forms::of_type(ui, cx, &mut slot.pose, &format!("{path}/pose"));
+                        });
+                    }
+                }
+                if controls::button(ui, "+ Another slot").clicked() {
+                    asked = Some(Asked::Another);
+                }
+            },
+        )
+        .turned;
+        changed
+    });
+    if turned {
+        let view = editor.views.area.view_mut(&view_key(bundle));
+        view.panel.select_folded = open;
+    }
+    if let Some(label) = changed.and_then(|changed| changed.label(&editor.name_of(bundle))) {
+        area_fields::change(editor, &label, bundle, |area| area.overlook = Some(edited));
+    }
+    match asked {
+        Some(Asked::SetView) => set_view(editor, bundle),
+        Some(Asked::LookThrough) => look_through(editor, bundle),
+        Some(Asked::Open(slot)) => open_slot(editor, bundle, Some(slot)),
+        Some(Asked::Another) => add_slot(editor, bundle),
+        Some(Asked::RemoveLast) => remove_last_slot(editor, bundle),
+        None => {}
+    }
+    if taken {
+        area_parts::take_part(editor, bundle, Part::CharacterSelect);
+    }
+}
+
+/// What a press on the card asks for.
+#[derive(Clone, Copy)]
+enum Asked {
+    SetView,
+    LookThrough,
+    Open(usize),
+    Another,
+    RemoveLast,
+}
+
+const ONLY_THE_LAST: &str =
+    "A saved character holds the number of its slot, so only the last one goes.";
+
+/// Why the last of `count` slots can't go.
+fn slot_stays(editor: &Editor, bundle: &str, slot: usize, count: usize) -> Option<&'static str> {
+    if slot + 1 != count {
+        Some(ONLY_THE_LAST)
+    } else if count == 1 && is_named(editor, bundle) {
+        Some("Character select needs a slot.")
+    } else {
+        None
+    }
+}
+
+/// Why the area can't be without character select.
+fn kept_on(editor: &Editor, bundle: &str) -> Option<&'static str> {
+    is_named(editor, bundle).then_some("The game shows character select over this area.")
+}
+
+fn camera(editor: &mut Editor, bundle: &str) -> OrbitCamera {
+    editor.views.area.ensure_view(bundle);
+    editor.views.area.view(&view_key(bundle)).camera
+}
+
+/// The view of `camera` over the ground of `area`, to the centimetre, with `slots`.
+fn viewed(camera: &OrbitCamera, area: &AreaDef, slots: Vec<CharacterPlace>) -> Overlook {
+    let (eye, eye_height) = camera.eye(&area.heights);
+    Overlook {
+        eye: centimetres(eye),
+        eye_height: Meters(hundredth(eye_height.0)),
+        target: centimetres(camera.target),
+        target_height: Meters(hundredth(
+            camera.through.map_or(0.0, |through| through.lift.0),
+        )),
+        fov: camera.lens(),
+        slots,
+    }
+}
+
+fn slot_at(at: Pos<Meters>) -> CharacterPlace {
+    CharacterPlace {
+        at: centimetres(at),
+        facing: Degrees(0.0),
+        pose: Default::default(),
+        view: Degrees(0.0),
+    }
+}
+
+fn centimetres(at: Pos<Meters>) -> Pos<Meters> {
+    Pos::new(hundredth(at.x), hundredth(at.y))
+}
+
+fn hundredth(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}

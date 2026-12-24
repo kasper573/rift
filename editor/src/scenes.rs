@@ -30,8 +30,6 @@ use crate::shell;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, ThingAction};
 use crate::user::TableFilter;
-use crate::views::area::StagePart;
-use crate::views::area::resize::ResizeDialog;
 use crate::views::area::{self as area_view, reuse};
 use crate::views::body::motion::PlayedMotion;
 use crate::views::body::{self as body_view, Tried};
@@ -47,9 +45,10 @@ pub enum SceneStep {
     Area(String),
     Group(String),
     Prop(String),
-    /// Arms a kind in the open area view, or goes back to Select without one.
+    /// Picks up a card in the open area view, or puts the card in hand down.
     Arm(#[serde(default)] Option<area_view::kinds::Armed>),
-    Overlay(area_view::AreaOverlay),
+    /// Paints this over the open area's picture, as its tick of *Show* does.
+    Show(area_view::show::ShowTick),
     /// Shows the open area under the spell at `index` of its weather.
     Spell {
         index: usize,
@@ -73,7 +72,6 @@ pub enum SceneStep {
     Hover {
         row: String,
     },
-    Resize(String),
     Row {
         table: String,
         key: String,
@@ -138,8 +136,6 @@ pub enum SceneStep {
     },
     /// Shows this under the canvas of a script.
     ScriptPart(ScriptPart),
-    /// Shows this under the stage of an area or a saved group.
-    StagePart(StagePart),
     Body(BodyStep),
     /// Opens the item at `key` on `page`.
     Item {
@@ -319,9 +315,13 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 }
             }
         }
-        SceneStep::Overlay(overlay) => {
+        SceneStep::Show(tick) => {
             if let Some(bundle) = bundle_in_front(editor) {
-                editor.views.area.ensure_view(&bundle).toggle(*overlay);
+                editor
+                    .views
+                    .area
+                    .ensure_view(&bundle)
+                    .set_shown(*tick, true);
             }
         }
         SceneStep::Spell { index } => {
@@ -361,16 +361,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 parts: nodes.clone(),
             });
             editor.open_page(EditorPage::for_row(table, key));
-        }
-        SceneStep::Resize(key) => {
-            editor.open_page(EditorPage::Area { key: key.clone() });
-            if let Some(Ok(area)) = editor.read::<AreaDef>(key) {
-                editor
-                    .dialogs
-                    .push(ModalDialog::Resize(ResizeDialog::for_bundle(
-                        key, area.size,
-                    )));
-            }
         }
         SceneStep::Row { table, key } => {
             editor.open_row(table, key);
@@ -454,7 +444,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             },
         ),
         SceneStep::ScriptPart(part) => editor.views.script.part = *part,
-        SceneStep::StagePart(part) => editor.views.area.under = *part,
         SceneStep::Body(step) => body_step(editor, step),
         SceneStep::Item { key, page } => {
             editor.open_row(ItemDef::TABLE, key);

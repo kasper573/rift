@@ -12,18 +12,21 @@ use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
 use editor::tabs::EditorPage;
 use editor::user::{EditorSettings, UserFolder};
-use editor::views::area::AreaSnapshot;
+use editor::views::area::draw::{self, CardSet, Gesture};
+use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::nodes::SceneTree;
+use editor::views::area::{AreaSnapshot, view_key};
 use engine::core::content::files::without_extension;
 use engine::core::content::over::Over;
 use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
+use engine::core::script::VarValue;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
 use engine::systems::GameSettings;
-use engine::systems::area::AreaModule;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::thing::Thing;
+use engine::systems::area::{AreaModule, AreaPlace, Place};
 use engine::systems::interact::ThingUse;
 use engine::systems::movement::Bodies;
 use engine::systems::registry;
@@ -147,6 +150,11 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) -> EditorMessage {
     editor.messages.newest().expect("the line tells it").clone()
 }
 
+/// What the editor's line says last, such as why a gesture laid nothing.
+pub fn told(editor: &Editor) -> String {
+    (editor.messages.newest()).map_or_else(String::new, |told| told.text.clone())
+}
+
 /// Why the last edit was taken back, where the game didn't load with it.
 pub fn refused(editor: &mut Editor) -> Option<String> {
     files(editor);
@@ -253,6 +261,34 @@ fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
     editor::views::area::show(editor, ui, bundle);
 }
 
+/// Lays `gesture` on the stage of `bundle` with `card` in hand, as it was picked up and then
+/// `set`: whether the gesture laid or took anything. The folder is settled after it.
+pub fn lay(
+    editor: &mut Editor,
+    bundle: &str,
+    card: &Armed,
+    set: impl FnOnce(&mut CardSet),
+    gesture: &Gesture,
+) -> bool {
+    let view = editor.views.area.ensure_view(bundle);
+    view.drawing.disarm();
+    view.drawing.arm(card.clone());
+    set(&mut view.drawing.set);
+    lay_held(editor, bundle, gesture)
+}
+
+/// Lays `gesture` on the stage of `bundle` with the card its view holds: whether the gesture
+/// laid or took anything. The folder is settled after it.
+pub fn lay_held(editor: &mut Editor, bundle: &str, gesture: &Gesture) -> bool {
+    let view = editor.views.area.ensure_view(bundle);
+    let card = view.drawing.armed().cloned().expect("a card in hand");
+    let snapshot = shown(editor, bundle);
+    let kind = Kind::of(&card, &snapshot.reader).expect("a card the game holds");
+    let laid = draw::lay(editor, &view_key(bundle), &snapshot, &card, &kind, gesture);
+    files(editor);
+    laid
+}
+
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
 /// frames after a change show it.
 pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
@@ -340,6 +376,31 @@ pub fn names(nodes: &[SceneNode]) -> Vec<String> {
 pub fn scene(editor: &Editor, bundle: &str) -> Vec<SceneNode> {
     editor::views::area::nodes::bundle_of(editor, bundle)
         .map_or_else(Vec::new, |read| read.nodes().to_vec())
+}
+
+/// The door of the area at `bundle`, the one place of it that sends who steps in somewhere: its
+/// outlines, and where it sends them.
+pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<Pos<Meters>>) {
+    let leads = |place: &AreaPlace| {
+        (place.scripts.iter())
+            .flat_map(|script| script.values.values())
+            .find_map(|value| match value {
+                VarValue::Place(place) => place.downcast_ref::<Place>().map(|place| place.at),
+                _ => None,
+            })
+    };
+    let modules = editor::views::area::nodes::modules(&scene(editor, bundle));
+    let doors: Vec<&AreaPlace> = modules
+        .iter()
+        .filter_map(|module| match &module.module {
+            AreaModule::Place(place) if leads(place).is_some() => Some(place),
+            _ => None,
+        })
+        .collect();
+    let [door] = doors.as_slice() else {
+        panic!("one door in {bundle}, found {}", doors.len());
+    };
+    (door.outlines.clone(), leads(door))
 }
 
 /// What the project open in `editor` loads once what it is loading settles.

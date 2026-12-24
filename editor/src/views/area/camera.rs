@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
 use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Offset, Pos, Rect};
 use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
@@ -56,6 +56,17 @@ pub struct OrbitCamera {
     /// reach, so a target roaming to and fro where two origins meet moves it once.
     #[serde(skip)]
     pub origin: RenderOrigin,
+    /// What the camera has over the designer's own while it looks through a picture, until it
+    /// is moved.
+    #[serde(skip)]
+    pub through: Option<LookedThrough>,
+}
+
+/// How high over the ground under its target a camera looks, and how wide it sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookedThrough {
+    pub lift: Meters,
+    pub fov: Degrees,
 }
 
 impl Default for OrbitCamera {
@@ -66,6 +77,7 @@ impl Default for OrbitCamera {
             pitch: PITCH.radians(),
             distance: Meters(30.0),
             origin: RenderOrigin::CORNER,
+            through: None,
         }
     }
 }
@@ -87,6 +99,7 @@ impl OrbitCamera {
 
     /// Looks at `at` from where it stands off it.
     pub fn look_at(&mut self, at: Pos<Meters>) {
+        self.through = None;
         self.target = at;
         self.origin = self.origin();
     }
@@ -106,6 +119,7 @@ impl OrbitCamera {
 
     /// Turns by `delta.x` and tilts by `delta.y` pixels of drag.
     pub fn orbit(&mut self, delta: Vec2) {
+        self.through = None;
         self.yaw = Radians(self.yaw.0 - delta.x.to_radians() * ORBIT_PER_PIXEL);
         self.pitch = Radians(
             (self.pitch.0 + delta.y.to_radians() * ORBIT_PER_PIXEL)
@@ -115,6 +129,7 @@ impl OrbitCamera {
 
     /// Slides the target along the ground by `delta` metres across and away from the camera.
     pub fn pan(&mut self, delta: DVec2) {
+        self.through = None;
         let (sin, cos) = f64::from(self.yaw.0).sin_cos();
         let right = DVec2::new(cos, -sin);
         let forward = DVec2::new(-sin, -cos);
@@ -125,6 +140,7 @@ impl OrbitCamera {
 
     /// Draws back by `factor` (closer under one), no farther than `farthest`.
     pub fn zoom(&mut self, factor: f32, farthest: Meters) {
+        self.through = None;
         self.distance = Meters(
             (self.distance.0 * f64::from(factor))
                 .min(farthest.0.max(self.distance.0))
@@ -132,9 +148,48 @@ impl OrbitCamera {
         );
     }
 
+    /// The field of view it sees, top to bottom.
+    pub fn lens(&self) -> Degrees {
+        self.through.map_or(LENS, |through| through.fov)
+    }
+
+    /// The camera that stands `eye_height` over the ground at `eye` and looks at the point
+    /// `target_height` over the ground at `target`, seeing `fov`.
+    pub fn looking_through(
+        heights: &Heightfield,
+        (eye, eye_height): (Pos<Meters>, Meters),
+        (target, target_height): (Pos<Meters>, Meters),
+        fov: Degrees,
+    ) -> OrbitCamera {
+        let east = eye.x - target.x;
+        let south = eye.y - target.y;
+        let up =
+            (heights.height_at(eye) + eye_height).0 - (heights.height_at(target) + target_height).0;
+        let away = east.hypot(south).hypot(up);
+        let mut camera = OrbitCamera {
+            yaw: Radians(east.atan2(south) as f32),
+            pitch: Radians((up / away.max(f64::EPSILON)).asin() as f32),
+            distance: Meters(away),
+            ..OrbitCamera::default()
+        };
+        camera.look_at(target);
+        camera.through = Some(LookedThrough {
+            lift: target_height,
+            fov,
+        });
+        camera
+    }
+
+    /// Where its eye stands on the ground of `heights`, and how high over it.
+    pub fn eye(&self, heights: &Heightfield) -> (Pos<Meters>, Meters) {
+        let eye = self.transform(heights).translation;
+        let at = self.origin().ground_pos(eye);
+        (at, Meters(f64::from(eye.y) - heights.height_at(at).0))
+    }
+
     /// Metres of ground a pixel of the viewport spans at the target, over `height` pixels.
     fn metres_per_pixel(&self, height: f32) -> f64 {
-        2.0 * self.distance.0 * (f64::from(LENS.radians().0) / 2.0).tan()
+        2.0 * self.distance.0 * (f64::from(self.lens().radians().0) / 2.0).tan()
             / f64::from(height.max(1.0))
     }
 
@@ -152,8 +207,9 @@ impl OrbitCamera {
     /// under it.
     pub fn transform(&self, heights: &Heightfield) -> Transform {
         let origin = self.origin();
+        let lift = self.through.map_or(Meters(0.0), |through| through.lift);
         let orbit = Orbit {
-            target: origin.world_point(self.target, heights.height_at(self.target)),
+            target: origin.world_point(self.target, heights.height_at(self.target) + lift),
             yaw: self.yaw,
             pitch: self.pitch,
             distance: self.distance,
@@ -167,13 +223,13 @@ impl OrbitCamera {
     }
 
     pub fn view(&self, heights: &Heightfield, viewport: Vec2) -> View {
-        view_from(self.transform(heights), viewport)
+        view_from(self.transform(heights), viewport, self.lens())
     }
 }
 
 /// What the area camera standing at `transform` sees over a `viewport` of pixels.
-pub fn view_from(transform: Transform, viewport: Vec2) -> View {
-    View::new(transform, viewport, LENS)
+pub fn view_from(transform: Transform, viewport: Vec2, lens: Degrees) -> View {
+    View::new(transform, viewport, lens)
 }
 
 /// Moves `camera` as the pointer asks of `response`: the right button orbits, the middle button or
@@ -227,10 +283,20 @@ pub struct AreaCanvas {
 }
 
 impl AreaCanvas {
+    /// The way the screen runs from left to right over the ground, one metre long.
+    pub fn across(&self) -> Offset<Meters> {
+        let (sin, cos) = f64::from(self.camera.yaw.0).sin_cos();
+        Offset::new(cos, -sin)
+    }
+
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
         let ground = area.heights.at_hand();
         let transform = camera.transform(&ground);
-        let view = view_from(transform, Vec2::new(screen.width(), screen.height()));
+        let view = view_from(
+            transform,
+            Vec2::new(screen.width(), screen.height()),
+            camera.lens(),
+        );
         AreaCanvas {
             screen,
             camera,

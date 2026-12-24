@@ -10,7 +10,7 @@ use strum::VariantArray;
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::units::{Bytes, Meters, Millis, Radians, Seconds, WindowPx};
+use crate::core::units::{Bytes, HourOfDay, Meters, Millis, Radians, Seconds, WindowPx};
 use crate::core::work::ProbeWork;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -169,6 +169,13 @@ pub enum EditorRegion {
     Page,
     /// What stands beside a page and shows the thing it is about.
     Preview,
+    /// The row of controls over a stage.
+    Strip,
+    Stage,
+    /// The cards under a stage.
+    Catalogue,
+    /// What stands beside a stage and holds what is selected or in hand.
+    Panel,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -860,26 +867,79 @@ pub struct EditorStage {
     #[schemars(with = "Option<PosSchema>")]
     pub pointer: Option<Pos<Meters>>,
     pub drawing: EditorDrawing,
+    /// The handles of what is selected, each where it is dragged.
+    pub handles: Vec<EditorHandle>,
+    /// The pins that stand on the stage, each where it is pressed.
+    pub pins: Vec<EditorStagePin>,
+    /// The controls of the strip over the stage, in reading order.
+    pub strip: Vec<EditorStripControl>,
+    /// What is painted over the picture, each by the name its tick bears.
+    pub shows: Vec<String>,
+    /// The ticks of what can be painted over the picture, while their list is open.
+    pub show_ticks: Vec<EditorStripControl>,
+    /// The hour of the day the picture is seen at: none as it is in play.
+    pub hour: Option<HourOfDay>,
+    /// The spell of weather the picture is seen in, by its name.
+    pub spell: Option<String>,
+    /// How many things of the scene are hidden.
+    pub hidden: usize,
+    /// The line under the stage, as it reads.
+    pub readout: String,
 }
 
-/// What is being drawn on a stage: the kind armed, what its ghost says, and where the view
+/// What is being drawn on a stage: the card in hand, what its ghost says, and where the view
 /// works.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct EditorDrawing {
-    /// The kind armed, as a card names its kind: none in Select mode.
+    /// The card in hand, as a card names its kind: none in Select mode.
     pub armed: Option<String>,
     /// What the ghost says the next click and drag do, when the pointer is over the stage.
     pub tip: Option<String>,
     /// Why the gesture is refused where the pointer is, when it is.
     pub refused: Option<String>,
-    /// How many points the gesture not yet ended holds.
-    pub points: usize,
+    /// What the ghost says to look at in what the gesture lays all the same.
+    pub notes: Vec<String>,
+    /// The amount the card lays at, in the measure its panel names.
+    pub amount: Option<f64>,
+    /// Whether the gesture takes away rather than lays.
+    pub takes_away: bool,
+    /// The rows of the scene tree the gesture would take away.
+    pub takes: Vec<String>,
+    /// The liquid the gesture would pour.
+    pub water: Option<EditorGhostWater>,
+    /// The box round what the ghost shows.
+    #[schemars(with = "Option<RectSchema>")]
+    pub ghost: Option<Rect<WindowPx>>,
     /// The storey worked on.
     pub storey: u8,
     /// The row of the building the view is inside of.
     pub inside: Option<String>,
 }
 
+/// The liquid a ghost would pour: the level it would stand at, and how deep it would be at its
+/// deepest.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+pub struct EditorGhostWater {
+    pub level: Meters,
+    pub depth: Meters,
+}
+
+/// A pin on a stage: what it stands for, such as a place's name or a way in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStagePin {
+    pub name: String,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<WindowPx>,
+}
+
+/// Something pressed on the strip over a stage: what it reads, and whether it is on.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStripControl {
+    pub name: String,
+    pub on: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
 /// The catalogue under a stage: its shelves, the cards it shows and the hotbar.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorCatalogue {
@@ -893,6 +953,21 @@ pub struct EditorCatalogue {
     pub cards: Vec<EditorCard>,
     /// The hotbar's slots that hold a kind.
     pub hotbar: Vec<EditorHotbarSlot>,
+    /// What the shelf's list narrows its cards to, where the shelf has one.
+    pub narrowing: Option<EditorNarrowing>,
+    /// The button that browses every card over the stage, and whether it does.
+    pub browse_all: Option<EditorStripControl>,
+    /// Where the button stands that keeps the card in hand in its slot.
+    #[schemars(with = "Option<RectSchema>")]
+    pub keep: Option<Rect<WindowPx>>,
+}
+
+/// The list at the end of a shelf's tabs: what it is set to, and where it is pressed.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorNarrowing {
+    pub choice: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -903,7 +978,7 @@ pub struct EditorShelf {
 }
 
 /// A card of the catalogue. Its kind is the path of its file in the game folder, or the name
-/// of a brush or of a module that has no file.
+/// of a card that has no file: a ready-made one, or a group of an area.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorCard {
     pub kind: String,
@@ -921,7 +996,8 @@ pub struct EditorCard {
 pub struct EditorHotbarSlot {
     pub digit: u8,
     pub kind: String,
-    pub pinned: bool,
+    /// Whether the slot keeps its card, whatever is picked up after it.
+    pub kept: bool,
     pub armed: bool,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
@@ -968,7 +1044,7 @@ pub struct EditorPreview {
     pub pieces: Vec<Pos<WindowPx>>,
 }
 
-/// A handle of a preview that can be picked and dragged.
+/// A handle over a preview or a stage that can be picked and dragged.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorHandle {
     /// What it moves, such as the name of a hand or of an effect.
@@ -1156,6 +1232,8 @@ pub struct EditorTreeRow {
     pub rect: Rect<WindowPx>,
     pub folder: bool,
     pub open: bool,
-    /// How many things a group shows.
+    /// How many things a group shows, or a row that folds alike neighbours into one.
     pub count: Option<usize>,
+    /// Whether what it stands for is hidden on the stage.
+    pub hidden: bool,
 }

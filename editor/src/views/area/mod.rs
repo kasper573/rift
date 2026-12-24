@@ -1,63 +1,67 @@
 pub mod area_fields;
+pub mod area_parts;
+pub mod area_places;
+pub mod area_select;
+pub mod area_size;
+pub mod area_start;
 pub mod automatic;
 pub mod brush;
 pub mod camera;
 pub mod catalogue;
-pub mod clipboard;
 pub mod contours;
 mod copy_card;
 mod copy_names;
 pub mod draw;
 pub mod enclose;
 pub mod flags;
+mod ground_shares;
 pub mod handles;
+pub mod heights;
 pub mod hour;
 pub mod inspect;
 pub mod kinds;
 pub mod lay;
 pub mod life;
 pub mod liquid;
-pub mod modules;
+pub mod menu;
 pub mod nodes;
 pub mod over;
 pub mod overlays;
+pub mod page;
 pub mod panel;
-pub mod pick;
 pub mod pins;
 pub mod placement;
 pub mod pour;
 pub mod problems;
 pub mod render_sync;
-pub mod resize;
 pub mod reuse;
+mod scene_outline;
 pub mod scene_tree;
 pub mod select;
 pub mod shapes;
-pub mod sky_strip;
+pub mod show;
+mod shown_hours;
 pub mod status;
+pub mod strip;
 pub mod tools;
 pub mod viewport;
 pub mod walkable;
 pub mod warps;
+pub(crate) mod words;
 
-pub use resize::ResizeDialog;
+pub use page::{left, show};
 pub use reuse::SaveForReuseDialog;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
-use std::iter;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use ui::controls;
 use ui::egui;
-use ui::face;
-use ui::sheet::{self, Tab, TabSize};
 
 use ui::theme;
-use ui::words;
 
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
@@ -70,7 +74,7 @@ use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
 use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
-use engine::core::units::{Degrees, MeterSize, Meters, Storey};
+use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
@@ -87,13 +91,11 @@ use engine::systems::area::{
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
 use engine::systems::spawner::Stocked;
-use serde::{Deserialize, Serialize};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
-use ui::glyph::{self, Mark};
 
 use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
-use self::flags::{SceneFlags, SceneLevel};
+use self::flags::SceneFlags;
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
 use self::life::PreviewPlace;
 use self::overlays::{
@@ -101,11 +103,10 @@ use self::overlays::{
     overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
-use self::status::status_bar;
+use self::show::ShowTick;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
-use crate::keymap::EditorKey;
 use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
 use crate::tabs::{EditorPage, file_title};
@@ -125,7 +126,6 @@ pub struct AreaViews {
     pub active: Option<String>,
     /// The hour every area view is shown at.
     pub day: DayPreview,
-    pub under: StagePart,
 }
 
 /// What the sky a view is shown under makes of each module of its scene that follows the sky,
@@ -148,22 +148,19 @@ pub enum AreaAction {
     GoTo(String, Pos<Meters>),
     Unpack(String),
     ChangeForEveryCopy(String),
-    Replace(String),
     ReturnDoor(String),
+    /// Turns the scatter at this row into the things it strews.
+    MakeSeparate(String),
+    /// Has the place at this row answer a heading with a script of its own.
+    AddWhen(String, area_places::Heading),
 }
 
-/// What the view can draw over its picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AreaOverlay {
-    Walk,
-    Contours,
-    Footprints,
-    Modules,
-    /// What the engine worked out, dotted.
-    Automatic,
-    /// Which way liquid runs, and how fast.
-    Flow,
+/// The building a stage is inside of, by where it is written in the scene, and the storey of
+/// it worked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inside {
+    pub building: String,
+    pub storey: Storey,
 }
 
 #[derive(Default)]
@@ -172,28 +169,36 @@ pub struct AreaViewState {
     pub bundle: String,
     /// The spell of the area's weather the stage is shown under: its first without one.
     pub shown_spell: Option<usize>,
-    pub in_place: Vec<String>,
+    /// The part of the selected copy of a saved group picked on the stage.
+    pub copy_part: Option<placement::CopyPart>,
     pub camera: OrbitCamera,
-    /// The kind armed and the gesture in hand: Select mode while none is.
+    /// The card held and the gesture in hand: the stage selects while none is.
     pub drawing: draw::Drawing,
-    /// The storey worked on.
-    pub storey: Storey,
-    /// The building the stage is inside of, by where it is written in the scene.
-    pub inside: Option<String>,
+    /// The building the stage is inside of, on one storey of it.
+    pub inside: Option<Inside>,
     /// The room selected of the building the stage is inside of, with the storey it is on.
     pub room: Option<(Storey, usize)>,
+    /// The door, window, stairs or partition wall selected there in place of a room.
+    pub fitting: Option<(Storey, handles::Fitting)>,
     /// The point picked of the line selected alone, which the delete key takes away.
     pub picked_point: Option<usize>,
     pub catalogue: catalogue::Catalogue,
-    pub overlays: HashSet<AreaOverlay>,
+    /// The ticks of *Show* that are on.
+    pub show: HashSet<ShowTick>,
+    /// Where the ground of the area isn't walked, as the list beside *Show* says it.
+    pub surveyed: show::Surveyed,
+    /// What the readout says under the stage.
+    pub readout: status::Readout,
+    /// How the camera was turned and tilted before the map button looked straight down.
+    pub looked_from: Option<(Radians, Radians)>,
     pub drag: Option<AreaDrag>,
     /// What the last press on the stage found under the pointer, for the drag it may start.
     pub(crate) press: Option<StagePress>,
     pub brush: Brush,
+    /// Which of raising, levelling and smoothing the card that shapes the ground does.
+    pub shape: brush::SculptMode,
     /// Which ground a terrain painted is laid on.
     pub paint_mask: PaintMask,
-    /// Whether the picture leaves the liquid out, to show the bare bed.
-    pub bare_bed: bool,
     pub stroke: Option<Stroke>,
     /// The strokes the brush has begun that wait to be laid, in order: each on the bundle as it
     /// stands once it is read again, after the stroke before it.
@@ -204,18 +209,18 @@ pub struct AreaViewState {
     /// ground never falls back to what the load before it read.
     pub written: Option<StrokeTerrain>,
     pub liquid: liquid::FloodGhost,
-    pub listener: Option<Pos<Meters>>,
-    pub paste: Option<PasteGhost>,
-    pub menu: Option<modules::AreaMenuAnchor>,
-    /// What worked out a click on the stage opened the menu of.
-    pub worked_menu: Option<automatic::WorkedMenu>,
-    pub life_previews: HashMap<String, LifePreview>,
-    pub skipped: Option<String>,
+    pub menu: Option<menu::AreaMenuAnchor>,
+    /// Whether the next click on the stage picks where leaving a private copy comes back to,
+    /// for the door's card in hand.
+    pub picks_back_to: bool,
+    /// The piece the engine worked out that is selected, in place of anything placed.
+    pub worked: Option<automatic::Worked>,
+    /// The pin picked, in place of anything placed.
+    pub(crate) pin: Option<pins::PinHit>,
+    pub panel: area_fields::PanelState,
     pub(crate) ground_told: status::GroundTold,
     /// Whether the ground the canvas found missing is being worked out beside the frames.
     grounding: Arc<AtomicBool>,
-    /// The row shown alone for now, every other row's own flags kept as they are.
-    pub show_only: Option<String>,
     pub scene: panel::ScenePanel,
     pub contours: contours::ContourCache,
     /// The row of the scene tree the pointer is over.
@@ -270,7 +275,6 @@ impl AreaViewState {
     fn new(bundle: &str) -> AreaViewState {
         AreaViewState {
             bundle: bundle.to_owned(),
-            overlays: HashSet::from([AreaOverlay::Modules]),
             ..AreaViewState::default()
         }
     }
@@ -302,15 +306,34 @@ impl AreaViewState {
         area.weather.held(self.shown_spell.unwrap_or(0))
     }
 
-    /// Back to Select: disarms the kind armed and drops the gesture in hand.
+    /// Puts the card down and drops the gesture in hand: the stage selects again.
     pub(crate) fn select_mode(&mut self) {
         self.drawing.disarm();
         self.cancel_gesture();
     }
 
-    /// Whether a kind is armed, so the stage draws in place of selecting.
+    /// Whether a card is held, so the stage draws in place of selecting.
     pub fn draws(&self) -> bool {
         self.drawing.armed().is_some()
+    }
+
+    /// The storey worked on: the one the stage is inside of, else the one a way of steps is
+    /// drawn from.
+    pub fn storey(&self) -> Storey {
+        (self.inside.as_ref()).map_or(self.drawing.storey, |inside| inside.storey)
+    }
+
+    /// Out of the building the stage is inside of.
+    pub fn leave(&mut self) {
+        self.inside = None;
+        self.pick_inside(None, None);
+    }
+
+    /// Selects a room or what is set in the storey worked on, or neither.
+    pub fn pick_inside(&mut self, room: Option<usize>, fitting: Option<handles::Fitting>) {
+        let storey = self.storey();
+        self.room = room.map(|room| (storey, room));
+        self.fitting = fitting.map(|fitting| (storey, fitting));
     }
 
     /// Fits the camera anew, looking at the middle as `look` says.
@@ -324,14 +347,18 @@ impl AreaViewState {
         self.tree_hover.as_deref().or(self.held_hover.as_deref())
     }
 
-    pub fn toggle(&mut self, overlay: AreaOverlay) {
-        if !self.overlays.remove(&overlay) {
-            self.overlays.insert(overlay);
+    /// Ticks `tick` of *Show*, or takes its tick off.
+    pub fn set_shown(&mut self, tick: ShowTick, on: bool) {
+        if on {
+            self.show.insert(tick);
+        } else {
+            self.show.remove(&tick);
         }
     }
 
     pub(crate) fn cancel_gesture(&mut self) -> bool {
-        self.drag.take().is_some()
+        std::mem::take(&mut self.picks_back_to)
+            | self.drag.take().is_some()
             | self.drawing.drop_gesture()
             | self.stroke.take().is_some()
             | !std::mem::take(&mut self.held_strokes).is_empty()
@@ -339,19 +366,12 @@ impl AreaViewState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LifePreview {
-    pub hidden: bool,
-    pub seed: u64,
-}
-
-/// What a spawner's preview stands and where, kept until the content, the spawner, the
-/// preview's seed or which of its shares hold change: placing them draws from the walk field, too
-/// slow for a frame, so they are worked out off it.
+/// What a spawner's preview stands and where, kept until the content, the spawner or which of
+/// its shares hold change: placing them draws from the walk field, too slow for a frame, so they
+/// are worked out off it.
 struct PreviewPlaces {
     generation: u64,
     stocked: Stocked,
-    seed: u64,
     /// Which of the spawner's shares held under the sky, when it follows the sky.
     holds: Option<Vec<bool>>,
     places: Arc<[PreviewPlace]>,
@@ -379,11 +399,6 @@ pub enum AreaDrag {
         from: Pos<Meters>,
         moved: bool,
     },
-    Resize {
-        part: String,
-        corner: ResizeCorner,
-        start: Rect<Meters>,
-    },
     /// A handle of the module at `node`, taken hold of over `from`.
     Handle {
         node: String,
@@ -395,22 +410,8 @@ pub enum AreaDrag {
         pointer: String,
     },
     InitialSpawn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResizeCorner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-#[derive(Clone)]
-/// What is being pasted, following the pointer until a click places it: the nodes as they read
-/// when the paste started, drawn as a ghost.
-pub struct PasteGhost {
-    pub clip: crate::clipboard::SceneClip,
-    pub nodes: Vec<SceneNode>,
+    /// A slot of the character select screen, by its place among the area's.
+    Slot(usize),
 }
 
 impl AreaViews {
@@ -455,141 +456,10 @@ impl AreaViews {
     }
 }
 
-/// The tab of an area or a saved group: the stage with the sky strip over it, and the inspector.
-/// Its scene graph is the list panel's.
-pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    let view_key = view_key(bundle);
-    editor.views.area.ensure_view(bundle);
-    if !editor.lists.shows_scene() {
-        panel::unshown(editor, &view_key);
-    }
-    ui::panel::inspector(ui, editor, "area", |editor, ui| {
-        inspect::sidebar(editor, ui, &view_key)
-    });
-    under_stage(editor, ui, &view_key);
-    show_canvas(editor, ui, &view_key);
-}
-
-/// What stands under the stage of an area or a saved group: what may be laid on it, or what is
-/// heard where the designer listens.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StagePart {
-    #[default]
-    Catalogue,
-    Listening,
-}
-
-const UNDER_STAGE: f32 = 248.0;
-
 /// How much of the ground round what a saved group holds is seen as it opens.
 const ROUND_A_GROUP: Meters = Meters(4.0);
 
-fn under_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let mut parts = vec![Tab::new(StagePart::Catalogue, "Catalogue")];
-    if editor.views.sound.listening.is_some() {
-        parts.push(Tab::new(StagePart::Listening, "Listen"));
-    } else {
-        editor.views.area.under = StagePart::Catalogue;
-    }
-    let under = egui::Panel::bottom("under-stage")
-        .exact_size(UNDER_STAGE)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(ui, |ui| {
-            if parts.len() > 1 {
-                let width = ui.available_width();
-                sheet::tabs(
-                    ui,
-                    TabSize::Sub,
-                    &parts,
-                    &mut editor.views.area.under,
-                    width,
-                );
-            }
-            ui::panel::rest(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(ui::panel::PADDING)
-                    .show(ui, |ui| {
-                        ui.set_min_height(ui.available_height());
-                        match editor.views.area.under {
-                            StagePart::Catalogue => shelves(editor, ui, view_key),
-                            StagePart::Listening => super::sound::panel(editor, ui),
-                        }
-                    });
-            });
-        });
-    ui::panel::divide(ui, under.response.rect, ui::panel::Edge::Top);
-}
-
-pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    editor.views.area.ensure_view(bundle);
-    panel::show(editor, ui, &view_key(bundle));
-}
-
-fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    if editor
-        .project
-        .as_ref()
-        .is_none_or(|project| project.content.is_none())
-    {
-        ui.label(theme::muted("The folder does not load."));
-        return;
-    }
-    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
-        return;
-    };
-    catalogue::show(editor, ui, view_key, &snapshot);
-}
-
-fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
-        let bundle = editor.views.area.view(view_key).bundle.clone();
-        let reading = editor
-            .project
-            .as_ref()
-            .is_some_and(|project| !nodes::read_yet(project, &bundle));
-        if reading || editor.views.area.view(view_key).making_doc() {
-            ui.centered_and_justified(|ui| ui.spinner());
-            return;
-        }
-        if let Some(Err(errors)) = nodes::read_bundle(editor, &bundle) {
-            crate::views::unread(editor, ui, &bundle, &errors);
-            return;
-        }
-        let loads = editor
-            .project
-            .as_ref()
-            .is_some_and(|project| project.content.is_some());
-        let said = if loads {
-            "This doesn't load; Problems says why."
-        } else {
-            "The folder does not load; the view waits for it."
-        };
-        ui.label(egui::RichText::new(said).weak());
-        return;
-    };
-    fit_once(editor, view_key, &snapshot);
-    let full = ui.available_rect_before_wrap();
-    let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
-    canvas(editor, &mut canvas_ui, view_key, snapshot);
-    let under = sky_strip::show(editor, ui, view_key, full);
-    sky_strip::empty_ground(editor, ui, view_key, full);
-    if ui.rect_contains_pointer(full)
-        && !ui.ctx().text_edit_focused()
-        && !editor.views.area.day.pointed()
-    {
-        sky_strip::key_hints(editor, ui, view_key, full);
-    }
-    banners(
-        editor,
-        ui,
-        view_key,
-        ERect::from_min_max(Pos2::new(full.min.x, under - 4.0), full.max),
-    );
-}
-
-fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
+pub(super) fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
     let remembered = editor
         .remembered()
         .and_then(|game| game.cameras.get(&snapshot.bundle))
@@ -617,90 +487,9 @@ fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
     view.fitted = true;
 }
 
-fn banners(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas_rect: ERect) {
-    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
-        return;
-    };
-    let origin = canvas_rect.min + Vec2::new(8.0, 8.0);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(ERect::from_min_max(origin, canvas_rect.max))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    let chip = |ui: &mut Ui, body: &mut dyn FnMut(&mut Ui)| {
-        ui::slip::show(ui, |ui| {
-            ui.horizontal(|ui| body(ui));
-        });
-        ui.add_space(4.0);
-    };
-    let mut done = false;
-    if let Some(place) = snapshot.in_place.last() {
-        let copies = placement::copy_count(&snapshot.content, &place.group);
-        let label = snapshot
-            .scene_node(&place_id(&snapshot.in_place))
-            .and_then(|node| node.name().map(str::to_owned))
-            .unwrap_or_else(|| file_title(&place.group).to_owned());
-        chip(&mut child, &mut |ui| {
-            glyph::show(ui, Mark::Grid, 14.0, theme::WARN);
-            ui.label(
-                face::mono(format!("Changing the saved group of {label} · {copies}"))
-                    .size(13.0)
-                    .color(theme::TEXT),
-            );
-            if controls::primary(ui, "Done").clicked() {
-                done = true;
-            }
-            controls::key_hint(ui, &EditorKey::Cancel.cap());
-        });
-    }
-    let view = editor.views.area.view(view_key);
-    if let Some(only) = view.show_only.clone() {
-        let name = snapshot
-            .scene_node(&only)
-            .map(|node| shapes::node_label(node, snapshot.reader.as_ref()))
-            .unwrap_or_default();
-        let mut back = false;
-        chip(&mut child, &mut |ui| {
-            glyph::show(ui, Mark::Eye, 13.0, theme::MUTED);
-            ui.label(
-                face::mono(format!("Showing only {name}"))
-                    .size(13.0)
-                    .color(theme::TEXT),
-            );
-            if controls::button(ui, "Show the rest").clicked() {
-                back = true;
-            }
-            controls::key_hint(ui, &EditorKey::Cancel.cap());
-        });
-        if back {
-            editor.views.area.view_mut(view_key).show_only = None;
-        }
-    }
-    let hidden = snapshot.flags.hidden;
-    if editor.play.running.is_some() && hidden > 0 {
-        chip(&mut child, &mut |ui| {
-            glyph::show(ui, Mark::Play, 13.0, theme::MUTED);
-            ui.label(
-                face::mono(format!(
-                    "{hidden} hidden module{} play{} too",
-                    words::plural(hidden),
-                    if hidden == 1 { "s" } else { "" }
-                ))
-                .size(13.0)
-                .color(theme::TEXT),
-            );
-        });
-    }
-    if done {
-        let view = editor.views.area.view_mut(view_key);
-        view.in_place.pop();
-        editor.selection.parts.clear();
-    }
-}
-
 /// The map of the bundle under the view's camera: on the scene page worked on with the view's
 /// tools; on another page only looked around.
-fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapshot) {
+pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapshot) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::CANVAS);
@@ -747,6 +536,10 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         });
     }
     let is_area = matches!(snapshot.pictured, Pictured::Area(_));
+    if response.clicked() || response.drag_started() {
+        response.request_focus();
+    }
+    let keys = (response.hovered() || response.has_focus()) && !ui.ctx().text_edit_focused();
     let frame = AreaFrame {
         snapshot,
         canvas,
@@ -757,6 +550,7 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         pixels_per_point: ui.ctx().pixels_per_point(),
         response: &response,
         labels: AreaLabels::default(),
+        keys,
     };
     if shown::probed(ui.ctx()) {
         shown::stage(
@@ -768,7 +562,6 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     overlay_bounds(&painter, &frame);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
     tools::input(editor, ui, &painter, view_key, &frame);
-    locked_tip(editor, view_key, &frame);
     let overlays_began = Instant::now();
     if is_area {
         editor.views.area.active = Some(bundle.clone());
@@ -777,57 +570,56 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     show_inside(editor, &painter, view_key, &frame);
     overlay_lights_over(&painter, &frame);
     let view = editor.views.area.view(view_key);
-    let shows = |overlay| view.overlays.contains(&overlay);
-    let (walk, footprints, contours, modules) = (
-        shows(AreaOverlay::Walk),
-        shows(AreaOverlay::Footprints),
-        shows(AreaOverlay::Contours),
-        shows(AreaOverlay::Modules),
+    let shows = |tick| view.show.contains(&tick);
+    let (walk, heights, flow) = (
+        shows(ShowTick::Walk),
+        shows(ShowTick::Heights),
+        shows(ShowTick::Flow),
     );
-    let flow = shows(AreaOverlay::Flow);
-    let (worked, selecting) = (shows(AreaOverlay::Automatic), !view.draws());
     if walk {
         overlay_walk(editor, &painter, view_key, &frame);
-    }
-    if footprints {
         overlay_footprints(&painter, &frame);
     }
     if flow {
         overlays::overlay_flow(&painter, &frame);
     }
-    if worked {
-        automatic::overlay(&painter, &frame, selecting);
-    }
-    if contours {
+    if heights {
         overlay_contours(editor, &painter, view_key, &frame);
     }
-    if modules {
-        let marks = sky_marks(editor, &frame);
-        overlays::overlay_away(&painter, &frame, &marks);
-    }
-    if modules || !editor.selection.parts.is_empty() {
-        overlay_modules(editor, &painter, view_key, &frame);
-    } else {
-        editor.views.area.view_mut(view_key).outlines = overlays::Outlines::default();
-    }
-    if let Some(place) = frame.in_place.last() {
-        placement::overlay_in_place(editor, &painter, &frame, place);
-    }
+    let marks = sky_marks(editor, &frame);
+    overlays::overlay_away(&painter, &frame, &marks);
+    overlay_modules(editor, &painter, view_key, &frame);
+    automatic::overlay(&painter, editor, view_key, &frame);
+    placement::overlay_part(&painter, editor, view_key, &frame);
     if is_area {
-        pins::draw_arrivals(editor, &painter, &frame);
+        pins::draw_pins(editor, &painter, view_key, &frame);
+        area_size::draw_cut(editor, &painter, view_key, &frame);
     }
     tools::overlay(editor, &painter, view_key, &frame);
     frame.labels.draw(&painter);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
-    status_bar(editor, view_key, &frame);
-    if response.hovered() && !ui.ctx().text_edit_focused() && !editor.views.area.day.pointed() {
+    status::tell(editor, view_key, &frame);
+    if frame.keys {
         tools::keys(editor, ui, view_key, &frame);
-        ui.input(|input| hour::keys(editor, input));
+        if !frame.response.hovered() && !editor.views.area.view(view_key).draws() {
+            cross(&painter, rect);
+        }
     }
-    hear_again(editor, &frame);
+    if frame.keys && frame.pointer_ground.is_none() && editor.views.area.view(view_key).draws() {
+        cross(&painter, rect);
+    }
+    show::hear(editor, view_key, &frame);
     request_viewport(editor, ui, view_key, &frame, rect);
     ground_beside(editor, ui, view_key, &frame);
     remember_camera(editor, view_key);
+}
+
+/// The cross in the middle of the stage, where the keys act while the pointer is elsewhere.
+fn cross(painter: &egui::Painter, stage: ERect) {
+    let (at, arm) = (stage.center(), 7.0);
+    let stroke = egui::Stroke::new(1.5, theme::TEXT);
+    painter.line_segment([at - Vec2::new(arm, 0.0), at + Vec2::new(arm, 0.0)], stroke);
+    painter.line_segment([at - Vec2::new(0.0, arm), at + Vec2::new(0.0, arm)], stroke);
 }
 
 /// Dims everything the stage shows outside the building the view is inside of, so its rooms
@@ -835,10 +627,10 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
 /// that stand open.
 fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
-    let Some(inside) = view.inside.as_deref() else {
+    let Some(inside) = view.inside.as_ref() else {
         return;
     };
-    let Some(AreaModule::Building(building)) = frame.module(inside) else {
+    let Some(AreaModule::Building(building)) = frame.module(&inside.building) else {
         return;
     };
     let on_screen = |corner: &engine::systems::build::Lattice| {
@@ -850,7 +642,7 @@ fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         &footprint,
         OUTSIDE_DIM,
     ));
-    let rooms = building.rooms_laid(view.storey.index());
+    let rooms = building.rooms_laid(inside.storey.index());
     for (index, room) in rooms.iter().enumerate() {
         let corners: Vec<egui::Pos2> = room.outline.iter().map(on_screen).collect();
         for &side in &room.open {
@@ -868,13 +660,27 @@ fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
                 );
             }
         }
-        if view.room == Some((view.storey, index)) {
+        if view.room == Some((inside.storey, index)) {
             let mut outline = corners;
             outline.extend(outline.first().copied());
             painter.add(egui::Shape::line(
                 outline,
                 egui::Stroke::new(2.5, handles::HANDLE_INK),
             ));
+        }
+    }
+    if let Some((storey, fitting)) = view.fitting.filter(|(storey, _)| *storey == inside.storey) {
+        let stroke = egui::Stroke::new(2.5, handles::HANDLE_INK);
+        let points: Vec<egui::Pos2> = (fitting.points(building, storey.index()).into_iter())
+            .map(|at| frame.canvas.to_screen(at))
+            .collect();
+        match points.as_slice() {
+            [at] => {
+                painter.circle_stroke(*at, 12.0, stroke);
+            }
+            stretch => {
+                painter.add(egui::Shape::line(stretch.to_vec(), stroke));
+            }
         }
     }
 }
@@ -1007,25 +813,55 @@ fn shown_stage(
             .into_iter()
             .map(|spot| Some(frame.canvas.to_screen_read(spot)).filter(|at| rect.contains(*at)))
             .collect(),
-        drawing: shown_drawing(editor, ctx, view_key, frame),
+        drawing: shown_drawing(editor, view_key, frame),
+        handles: handles::shown(editor, view_key, frame),
+        pins: pins
+            .iter()
+            .map(|(rect, pin)| (pin.name(editor, &frame.names), rect.center()))
+            .collect(),
+        ticks: {
+            use strum::VariantArray;
+            let view = editor.views.area.view(view_key);
+            (ShowTick::VARIANTS.iter())
+                .filter(|tick| view.show.contains(tick))
+                .map(|tick| tick.says())
+                .collect()
+        },
+        hour: editor.views.area.day.hour().map(|hour| hour.0),
+        spell: (editor.views.area.view(view_key).shown_spell)
+            .filter(|_| frame.area_id().is_some())
+            .and_then(|spell| frame.area().weather.spells.get(spell))
+            .map(|spell| spell.name.clone()),
+        hidden: frame.flags.hidden,
+        readout: editor.views.area.view(view_key).readout.said(),
     }
 }
 
-fn shown_drawing(
-    editor: &Editor,
-    ctx: &egui::Context,
-    view_key: &str,
-    frame: &AreaFrame,
-) -> shown::ShownDrawing {
+fn shown_drawing(editor: &Editor, view_key: &str, frame: &AreaFrame) -> shown::ShownDrawing {
     let view = editor.views.area.view(view_key);
-    let (tip, refused) = draw::said(editor, ctx, view_key, frame).unzip();
+    let said = draw::said(editor, view_key, frame);
+    let ghost = said.as_ref().and_then(draw::GhostSaid::bounds);
+    let (tip, refused) = match &said {
+        Some(said) if said.refused => (None, Some(said.label.clone())),
+        Some(said) => (Some(said.label.clone()), None),
+        None => (None, None),
+    };
     shown::ShownDrawing {
         armed: view.drawing.armed().map(kinds::Armed::key),
         tip,
-        refused: refused.flatten(),
-        points: view.drawing.points(),
-        storey: view.storey.0,
-        inside: view.inside.clone(),
+        refused,
+        notes: said
+            .as_ref()
+            .map_or_else(Vec::new, |said| said.notes.clone()),
+        amount: said.as_ref().and_then(|said| said.amount),
+        takes_away: said.as_ref().is_some_and(|said| said.takes_away),
+        takes: said
+            .as_ref()
+            .map_or_else(Vec::new, |said| said.takes.clone()),
+        water: said.as_ref().and_then(|said| said.water),
+        ghost,
+        storey: view.storey().0,
+        inside: view.inside.as_ref().map(|inside| inside.building.clone()),
     }
 }
 
@@ -1078,17 +914,16 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .or(view.liquid.flood.as_ref().map(|flood| &flood.stroke))
         .map(Stroke::terrain)
         .or_else(|| view.written.clone());
-    let bare_bed = view.bare_bed;
     let camera = view.camera;
-    let lifted = view.inside.as_deref().and_then(|inside| {
-        let AreaModule::Building(building) = frame.module(inside)? else {
+    let lifted = view.inside.as_ref().and_then(|inside| {
+        let AreaModule::Building(building) = frame.module(&inside.building)? else {
             return None;
         };
         let area = frame.area();
         let stood = (0u32..)
             .map_while(|index| area.building(index))
             .position(|stood| stood.at == building.at && stood.yaw == building.turn)?;
-        Some(Housed::on(stood as u32, view.storey.0))
+        Some(Housed::on(stood as u32, inside.storey.0))
     });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.hour();
@@ -1104,7 +939,6 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         hour,
         content: frame.content.clone(),
         stroke,
-        bare_bed,
         ghost,
         cast,
         effect: None,
@@ -1174,20 +1008,6 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
 }
 
 /// Hears the listening point of the area again once the sky it was heard under has moved on.
-fn hear_again(editor: &mut Editor, frame: &AreaFrame) {
-    let sky = shown_sky(editor, frame);
-    let stale = editor
-        .views
-        .sound
-        .listening
-        .as_ref()
-        .filter(|listening| listening.area == frame.bundle && listening.sky != sky.sky())
-        .map(|listening| listening.at);
-    if let Some(at) = stale {
-        pick::hear(editor, frame, at);
-    }
-}
-
 fn ghost_moves(view: &AreaViewState) -> bool {
     view.draws()
 }
@@ -1218,18 +1038,13 @@ fn cast(
             by_sky
         }
     };
-    let made_for = (
-        frame.made,
-        generation,
-        view.life_previews.clone(),
-        by_sky.clone(),
-    );
+    let made_for = (frame.made, generation, by_sky.clone());
     if view
         .cast
         .as_ref()
         .is_none_or(|cast| cast.made_for != made_for)
     {
-        let spots = cast_spots(view, frame, &by_sky);
+        let spots = cast_spots(frame, &by_sky);
         view.cast = Some(Cast {
             made_for,
             spots,
@@ -1259,14 +1074,9 @@ fn cast(
         let Some(stocked) = frame.picture.area.stocked(*module) else {
             continue;
         };
-        let seed = cast
-            .made_for
-            .2
-            .get(pointer)
-            .map_or(0, |preview| preview.seed);
         let holds = by_sky.spawns.get(pointer);
         let kept = preview_of(
-            &work, previews, frame, generation, pointer, stocked, seed, holds, &sky,
+            &work, previews, frame, generation, pointer, stocked, holds, &sky,
         );
         near.extend(
             (kept.places.iter().enumerate())
@@ -1318,7 +1128,7 @@ fn cast(
 /// The rigs of a view's cast, made for what the view holds, the content and its previews, and
 /// those in sight last.
 struct Cast {
-    made_for: (u64, u64, HashMap<String, LifePreview>, Arc<BySky>),
+    made_for: (u64, u64, Arc<BySky>),
     /// Everyone the scene may stand, wherever in the area.
     spots: Vec<CastSpot>,
     /// Who stands near enough the eye to be told: the spot, which of a preview's places, and the
@@ -1404,7 +1214,7 @@ struct Standing {
 /// Everyone the scene may stand under the sky it is shown under: each resident that is there,
 /// the sign of each that is away, each object the sky shows, and each spawner whose preview
 /// shows, over the ground it draws its places from.
-fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
+fn cast_spots(frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
     let content = &frame.content;
     let figure = |npc: engine::systems::npc::NpcId| {
         let npc = frame
@@ -1449,8 +1259,7 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
         }
     }
     for (pointer, module, stocked) in stocked_of(frame) {
-        let preview = view.life_previews.get(pointer);
-        if frame.flags.hidden(pointer) || preview.is_some_and(|preview| preview.hidden) {
+        if frame.flags.hidden(pointer) {
             continue;
         }
         let extent = stocked
@@ -1594,17 +1403,11 @@ fn preview_of<'a>(
     generation: u64,
     pointer: &str,
     stocked: &Stocked,
-    seed: u64,
     holds: Option<&Vec<bool>>,
     sky: &ShownSky,
 ) -> &'a PreviewPlaces {
     let fresh = previews.get(pointer).is_some_and(|kept| {
-        (
-            kept.generation,
-            &kept.stocked,
-            kept.seed,
-            kept.holds.as_ref(),
-        ) == (generation, stocked, seed, holds)
+        (kept.generation, &kept.stocked, kept.holds.as_ref()) == (generation, stocked, holds)
     });
     if !fresh {
         let (area, drawn) = (frame.picture.area.clone(), stocked.clone());
@@ -1615,7 +1418,7 @@ fn preview_of<'a>(
             .cloned()
             .collect();
         let working = work.spawn(&PREVIEWING, async move {
-            life::preview_places(&area, &drawn, seed, |share| holding.contains(share))
+            life::preview_places(&area, &drawn, |share| holding.contains(share))
         });
         let stood = previews.remove(pointer);
         previews.insert(
@@ -1623,7 +1426,6 @@ fn preview_of<'a>(
             PreviewPlaces {
                 generation,
                 stocked: stocked.clone(),
-                seed,
                 holds: holds.cloned(),
                 places: stood
                     .as_ref()
@@ -1685,35 +1487,6 @@ fn in_sight(view: &View, middle: bevy::math::Vec3, extent: Meters) -> bool {
 /// How many pixels tall the cast's figures must show to stand in the view.
 const CAST_PIXELS: f32 = 16.0;
 
-/// Says what locks the module under the pointer, since a click passes through it.
-fn locked_tip(editor: &Editor, view_key: &str, frame: &AreaFrame) {
-    if editor.views.area.view(view_key).draws() {
-        return;
-    }
-    let Some(locked) = frame.locked_hit() else {
-        return;
-    };
-    let by = std::iter::successors(Some(locked.clone()), |id| {
-        Some(scene_tree::parent_id(id)).filter(|parent| !parent.is_empty())
-    })
-    .find(|id| frame.flags.row(id).locked == flags::Flag::Own)
-    .filter(|id| *id != locked)
-    .and_then(|id| {
-        frame
-            .scene_node(&id)
-            .map(|node| shapes::node_label(node, frame.reader.as_ref()))
-    });
-    let what = frame
-        .module(&locked)
-        .map(|module| shapes::label(module, frame.reader.as_ref()))
-        .unwrap_or_default();
-    let text = match by {
-        Some(folder) => format!("{what} is locked by {folder}: a click selects what's under it"),
-        None => format!("{what} is locked: a click selects what's under it"),
-    };
-    frame.response.clone().on_hover_text_at_pointer(text);
-}
-
 /// What a view shows of its bundle: the scene as the editor holds it, the picture it makes with
 /// what is hidden left out, and the copies being edited in place.
 #[derive(Clone)]
@@ -1738,8 +1511,6 @@ impl Deref for AreaSnapshot {
 struct SnapshotCache {
     generation: u64,
     revision: u64,
-    show_only: Option<String>,
-    in_place: Vec<String>,
     snapshot: SnapshotParts,
 }
 
@@ -1754,12 +1525,10 @@ pub struct SnapshotParts {
     pub doc: Arc<SceneDoc>,
     pub reader: Arc<FolderReader>,
     pub flags: Arc<SceneFlags>,
-    /// The rows hidden and locked in each scene of the tree: the bundle's own, then that of each
-    /// copy edited in place.
-    flagged: Vec<SceneRows>,
-    /// The row asked to show alone, when one is.
-    shown_only: Option<String>,
-    pub in_place: Arc<[placement::PlacedCopy]>,
+    /// The rows of the scene its user hid.
+    flagged: SceneRows,
+    /// The names players read, by the path of the file that carries each.
+    pub names: Arc<HashMap<String, String>>,
     pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
     mapped: Arc<Mapped>,
 }
@@ -1794,11 +1563,12 @@ struct Placed {
 struct MapTarget {
     /// Whether the pointer may pick it at all.
     selectable: bool,
+    /// Whether the pointer picks it at its edge alone: a place, which other things stand in.
+    edged: bool,
     /// How high it stands over the ground under its bounds, for a pick to catch it above the
     /// ground: nothing for what lies flat.
     stands: f64,
     shown: bool,
-    locked: bool,
 }
 
 pub struct AreaFrame<'a> {
@@ -1813,6 +1583,9 @@ pub struct AreaFrame<'a> {
     pixels_per_point: f32,
     pub response: &'a egui::Response,
     pub labels: AreaLabels,
+    /// Whether the stage has the keys: the pointer is over it or it was clicked last, and no
+    /// text is being typed.
+    pub keys: bool,
 }
 
 impl Deref for AreaFrame<'_> {
@@ -1838,14 +1611,10 @@ impl AreaSnapshot {
         if view.cache.is_none() && !nodes::read_yet(project, &bundle) {
             return None;
         }
-        let alike = view
-            .cache
-            .as_ref()
-            .filter(|cache| cache.show_only == view.show_only && cache.in_place == view.in_place);
+        let alike = view.cache.as_ref();
         let current = alike.filter(|cache| cache.generation == generation);
         let mut behind = false;
-        let as_flagged =
-            |parts: &SnapshotParts| parts.flagged == flagged_rows(editor, &bundle, &parts.in_place);
+        let as_flagged = |parts: &SnapshotParts| parts.flagged == flagged_rows(editor, &bundle);
         let parts = match current
             .filter(|cache| cache.revision == revision && as_flagged(&cache.snapshot))
         {
@@ -1863,8 +1632,6 @@ impl AreaSnapshot {
                     parts: cache.snapshot.clone(),
                     same_content: cache.generation == generation,
                 });
-                let show_only = view.show_only.clone();
-                let path = view.in_place.clone();
                 let def = nodes::bundle_of(editor, &bundle)?;
                 let drawn_doc = drawn.as_ref().map(|drawn| &drawn.parts.doc);
                 let doc = match drawn_doc {
@@ -1886,28 +1653,17 @@ impl AreaSnapshot {
                         }
                     },
                 };
-                let made = SnapshotParts::read(
-                    editor,
-                    &content,
-                    &bundle,
-                    (&path, show_only.as_deref()),
-                    doc,
-                    drawn.as_ref(),
-                );
+                let names = editor.shown_names();
+                let made =
+                    SnapshotParts::read(editor, &content, &bundle, names, doc, drawn.as_ref());
                 let view = editor.views.area.view_mut(view_key);
                 let Some(parts) = made else {
-                    view.in_place.clear();
                     view.cache = None;
                     return None;
                 };
-                if parts.in_place.len() != path.len() {
-                    view.in_place.truncate(parts.in_place.len());
-                }
                 let drawn = view.cache.replace(SnapshotCache {
                     generation,
                     revision,
-                    show_only,
-                    in_place: view.in_place.clone(),
                     snapshot: parts.clone(),
                 });
                 crate::project::drop_in_background(drawn);
@@ -1923,9 +1679,16 @@ impl AreaSnapshot {
         if editor.views.area.views.contains(&key) {
             return Self::for_view(editor, &key);
         }
+        Self::read_now(editor, bundle)
+    }
+
+    /// The snapshot of `bundle` as its files stand now, read here and now: for what decides by the
+    /// scene before it writes, which a view may show a change late.
+    pub fn read_now(editor: &mut Editor, bundle: &str) -> Option<Self> {
         let content = editor.project.as_ref()?.content.clone()?;
         let doc = Arc::new(SceneDoc::of(nodes::bundle_of(editor, bundle)?));
-        let parts = SnapshotParts::read(editor, &content, bundle, (&[], None), doc, None)?;
+        let names = editor.shown_names();
+        let parts = SnapshotParts::read(editor, &content, bundle, names, doc, None)?;
         Some(Self::from_parts(content, bundle.to_owned(), parts, false))
     }
 
@@ -1979,29 +1742,14 @@ impl AreaSnapshot {
         self.doc.nodes()
     }
 
-    /// The node of the scene a tree row stands for, through the copies edited in place.
+    /// The node of the scene a tree row stands for.
     pub(crate) fn scene_node(&self, id: &str) -> Option<&SceneNode> {
-        let mut levels = id.split("/in/");
-        let top = levels.next()?;
-        let mut node = self.doc.at(top)?;
-        for (pointer, place) in levels.zip(self.in_place.iter()) {
-            node = nodes::node(&place.def.children, &format!("/{pointer}"))?;
-        }
-        Some(node)
+        self.doc.at(id)
     }
 
     /// How many modules the folder of the tree row `id` holds, however deep.
     pub(crate) fn count_inside(&self, id: &str) -> usize {
-        if !id.contains("/in/") {
-            return self.doc.id(id).map_or(0, |id| self.doc.inside(id));
-        }
-        let mut count = 0;
-        if let Some(node) = self.scene_node(id) {
-            nodes::walk(node.children(), &mut |_, child| {
-                count += usize::from(!nodes::is_group(child));
-            });
-        }
-        count
+        self.doc.id(id).map_or(0, |id| self.doc.inside(id))
     }
 
     pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
@@ -2081,18 +1829,14 @@ impl AreaSnapshot {
             .filter_map(|(id, _, _)| self.doc.doc_module(*id))
     }
 
-    /// Whether the map lets the pointer at the module: not hidden, not locked, and not outside the
-    /// placement edited in place.
+    /// Whether the map lets the pointer at the module: not hidden.
     pub(crate) fn pickable(&self, pointer: &str) -> bool {
-        !self.flags.hidden(pointer) && !self.flags.locked(pointer) && self.in_place.is_empty()
+        !self.flags.hidden(pointer)
     }
 
     /// The module under `ground`, the smallest when several cover it.
     pub fn hit(&self, ground: Pos<Meters>) -> Option<String> {
-        if !self.in_place.is_empty() {
-            return None;
-        }
-        self.smallest_at(self.placed_now(), ground, false)
+        self.smallest_at(self.placed_now(), ground, EDGE_REACH)
     }
 
     /// The module the pointer at `screen` picks: the one standing the prop the picture shows there,
@@ -2106,9 +1850,6 @@ impl AreaSnapshot {
         ground: Option<Pos<Meters>>,
         stage: Option<&StagePick>,
     ) -> Option<String> {
-        if !self.in_place.is_empty() {
-            return None;
-        }
         let shown = stage
             .and_then(|stage| stage.origin.as_deref())
             .filter(|origin| self.doc.module_at(origin).is_some() && self.pickable(origin));
@@ -2117,7 +1858,8 @@ impl AreaSnapshot {
         }
         let placed = placed()?;
         let standing = self.entered(placed, canvas.origin().ray(canvas.ray(screen)));
-        standing.or_else(|| self.smallest_at(placed, ground?, false))
+        let reach = Meters(f64::from(EDGE_PIXELS / canvas.scale().max(f32::EPSILON)));
+        standing.or_else(|| self.smallest_at(placed, ground?, reach))
     }
 
     /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters:
@@ -2148,7 +1890,7 @@ impl AreaSnapshot {
             // from there, so a pick along a far ray makes no ground the view doesn't show.
             let spacing = Meters(end / PICK_FINENESS);
             for (id, bounds, target) in placed.grid.within(reach) {
-                if !target.selectable || !target.shown || target.locked || target.stands <= 0.0 {
+                if !target.selectable || !target.shown || target.stands <= 0.0 {
                     continue;
                 }
                 let body = StandingBox::on(
@@ -2172,19 +1914,35 @@ impl AreaSnapshot {
             .map(str::to_owned)
     }
 
-    /// The smallest module the map shows under `ground`, among the locked ones or the others.
-    fn smallest_at(&self, placed: &Placed, ground: Pos<Meters>, locked: bool) -> Option<String> {
+    /// The smallest module the map shows under `ground`: a place only from within `reach` of its
+    /// edge, so what stands in it and the ground it covers stay in the pointer's reach.
+    fn smallest_at(&self, placed: &Placed, ground: Pos<Meters>, reach: Meters) -> Option<String> {
         placed
             .grid
             .at(ground)
-            .filter(|(_, _, target)| target.selectable && target.shown && target.locked == locked)
+            .filter(|(_, _, target)| target.selectable && target.shown)
+            .filter(|(id, _, target)| !target.edged || self.at_edge(*id, ground, reach))
             .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
             .and_then(|(id, _, _)| self.doc.pointer(*id))
             .map(str::to_owned)
     }
 
-    /// The modules the selection `parts` takes on the map: those selected, and every visible,
-    /// unlocked module inside a selected folder, in tree order.
+    /// Whether `ground` lies within `reach` of a side of the place at `id`.
+    fn at_edge(&self, id: NodeId, ground: Pos<Meters>, reach: Meters) -> bool {
+        self.doc
+            .doc_module(id)
+            .is_some_and(|module| match module.module {
+                AreaModule::Place(place) => place.outlines.iter().any(|outline| {
+                    lay::closed_sides(outline).any(|[from, to]| {
+                        lay::nearest_on(from, to, ground).distance_to(ground) <= reach.0
+                    })
+                }),
+                _ => true,
+            })
+    }
+
+    /// The modules the selection `parts` takes on the map: those selected, and every visible
+    /// module inside a selected folder, in tree order.
     pub fn selected_modules(&self, parts: &HashSet<String>) -> Vec<String> {
         let mut taken: Vec<DocModule> = Vec::new();
         for part in parts {
@@ -2250,12 +2008,6 @@ impl AreaSnapshot {
         self.placed().is_some()
     }
 
-    /// The locked module under `ground` a click passes through, for the tip that says what locks
-    /// it; none until the map is worked out.
-    pub(crate) fn locked_hit_at(&self, ground: Pos<Meters>) -> Option<String> {
-        self.smallest_at(self.placed()?, ground, true)
-    }
-
     /// What the map finds where, once it is worked out: none until then, while it is worked out
     /// off the frame, so a frame never waits on mapping a scene that just changed.
     fn placed(&self) -> Option<&Placed> {
@@ -2288,9 +2040,9 @@ impl AreaSnapshot {
                 .map(|&(module, bounds)| {
                     let target = MapTarget {
                         selectable: is_selectable(module.module),
+                        edged: matches!(module.module, AreaModule::Place(_)),
                         stands: standing_height(&self.mapped.content, &self.reader, module.module),
                         shown: !self.flags.hidden(module.pointer),
-                        locked: self.flags.locked(module.pointer),
                     };
                     (module.id, bounds, target)
                 })
@@ -2323,6 +2075,11 @@ impl AreaSnapshot {
 /// How far along the ground a pick looks at a time.
 const PICK_STEP: Meters = Meters(32.0);
 
+/// How near a place's edge the pointer picks it: on the screen, and on the ground where no screen
+/// says how near that is.
+const EDGE_PIXELS: f32 = 8.0;
+const EDGE_REACH: Meters = Meters(0.5);
+
 /// How many times farther along its ray than the ground's samples lie apart a pick reads the
 /// ground under a body: about what a pixel takes in from there.
 const PICK_FINENESS: f64 = 512.0;
@@ -2348,15 +2105,14 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
 }
 
 impl SnapshotParts {
-    /// The snapshot of `bundle` as its files read now, its scene's document `doc`, entered at
-    /// `in_place` and showing `show_only` alone. Of `drawn`, made with the same rows asked to
-    /// show alone, it keeps what the scene's rows show, and, made from the same content, the
-    /// picture when the same rows are hidden and what the map worked out when it keeps both.
+    /// The snapshot of `bundle` as its files read now, its scene's document `doc`. Of `drawn` it
+    /// keeps what the scene's rows show, and, made from the same content, the picture when the
+    /// same rows are hidden and what the map worked out when it keeps both.
     fn read(
         editor: &Editor,
         content: &Content,
         bundle: &str,
-        (in_place, show_only): (&[String], Option<&str>),
+        names: Arc<HashMap<String, String>>,
         doc: Arc<SceneDoc>,
         drawn: Option<&Drawn>,
     ) -> Option<SnapshotParts> {
@@ -2368,34 +2124,11 @@ impl SnapshotParts {
             _ => return None,
         };
         let reader = editor.reader()?;
-        let in_place: Arc<[placement::PlacedCopy]> =
-            placement::resolve_in_place(editor, doc.nodes(), in_place)
-                .unwrap_or_default()
-                .into();
-        let flagged = flagged_rows(editor, bundle, &in_place);
-        let flags = match drawn.filter(|drawn| {
-            drawn.doc.reads_as(&doc)
-                && drawn.flagged == flagged
-                && drawn.shown_only.as_deref() == show_only
-                && same_places(&drawn.in_place, &in_place)
-        }) {
+        let flagged = flagged_rows(editor, bundle);
+        let flags = match drawn.filter(|drawn| drawn.doc.reads_as(&doc) && drawn.flagged == flagged)
+        {
             Some(drawn) => drawn.flags.clone(),
-            None => {
-                let copies = in_place.iter().enumerate().map(|(depth, place)| {
-                    let under = place_id(&in_place[..=depth]);
-                    (under, place.def.children.as_slice())
-                });
-                let levels: Vec<SceneLevel> = iter::once((String::new(), doc.nodes()))
-                    .chain(copies)
-                    .zip(flagged.iter().cloned())
-                    .map(|((under, scene), flagged)| SceneLevel {
-                        under,
-                        scene,
-                        flagged,
-                    })
-                    .collect();
-                Arc::new(SceneFlags::of(&levels, show_only))
-            }
+            None => Arc::new(SceneFlags::of(doc.nodes(), &flagged.hidden)),
         };
         let drawn_alike = drawn.filter(|drawn| same_content && drawn.flags.hides_alike(&flags));
         let (picture, copy_bounds) = match drawn_alike {
@@ -2433,8 +2166,7 @@ impl SnapshotParts {
             doc,
             reader,
             flags,
-            shown_only: show_only.map(str::to_owned),
-            in_place,
+            names,
             copy_bounds,
             mapped,
         })
@@ -2447,36 +2179,12 @@ struct Drawn {
     same_content: bool,
 }
 
-/// What the user hid and locked in the scene of `bundle`, then in that of each copy edited in place.
-fn flagged_rows(
-    editor: &Editor,
-    bundle: &str,
-    in_place: &[placement::PlacedCopy],
-) -> Vec<SceneRows> {
-    let rows = editor.remembered().map(|game| &game.scene_rows);
-    iter::once(bundle)
-        .chain(in_place.iter().map(|place| place.group.as_str()))
-        .map(|scene| rows.and_then(|rows| rows.get(scene)).cloned())
-        .map(Option::unwrap_or_default)
-        .collect()
-}
-
-/// Whether the copies edited in place along `a` and `b` are the same ones, each of the same read
-/// of its saved group.
-fn same_places(a: &[placement::PlacedCopy], b: &[placement::PlacedCopy]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| a.node == b.node && Arc::ptr_eq(&a.def, &b.def))
-}
-
-/// The tree row of the copy edited in place at the end of `chain`.
-pub(super) fn place_id(chain: &[placement::PlacedCopy]) -> String {
-    chain
-        .iter()
-        .map(|place| place.node.as_str())
-        .collect::<Vec<_>>()
-        .join("/in")
+/// What the user hid in the scene of `bundle`.
+fn flagged_rows(editor: &Editor, bundle: &str) -> SceneRows {
+    (editor.remembered())
+        .and_then(|game| game.scene_rows.get(bundle))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// How tall a module stands over the ground, for picking it by its body: one who stands somewhere by
@@ -2515,6 +2223,12 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
 }
 
 impl AreaFrame<'_> {
+    /// Where a key acts on the ground: under the pointer, or under the cross in the middle of
+    /// the stage while the stage has the keys and the pointer is elsewhere.
+    pub fn at(&self) -> Option<Pos<Meters>> {
+        (self.pointer_ground).or_else(|| self.keys.then_some(self.canvas.camera.target))
+    }
+
     /// The ground the canvas may show, as far as the map goes: what lies between the eye and where
     /// the rays through the canvas's corners come down to the lowest ground, or the whole map when
     /// one of them never does.
@@ -2588,15 +2302,6 @@ impl AreaFrame<'_> {
         }
     }
 
-    /// Where the scene being edited stands on the map, and how it is turned: the copy edited
-    /// in place, or the bundle's own origin.
-    pub fn origin(&self) -> (Pos<Meters>, Degrees) {
-        match self.in_place.last() {
-            Some(place) => (place.at, place.turn),
-            None => (Pos::new(0.0, 0.0), Degrees::default()),
-        }
-    }
-
     /// The ground under where the button went down that began the drag starting now: a drag is
     /// known only once the pointer has moved some way from there, and it begins where it was
     /// pressed, not where it is known.
@@ -2657,11 +2362,6 @@ impl AreaFrame<'_> {
             picked.at.as_ivec2().distance_squared(pixel.as_ivec2()) <= STAGE_SLACK * STAGE_SLACK
         })
     }
-
-    /// The locked module a click under the pointer passes through.
-    fn locked_hit(&self) -> Option<String> {
-        self.snapshot.locked_hit_at(self.pointer_ground?)
-    }
 }
 
 /// Whether a click on the map picks the module: never a life bound to no stretch of ground, nor a
@@ -2670,9 +2370,7 @@ impl AreaFrame<'_> {
 fn is_selectable(module: &AreaModule) -> bool {
     match module {
         AreaModule::Life(life) => life.anchor().is_some(),
-        AreaModule::Place(place) => {
-            !place.outlines.is_empty() && (place.scatter.is_some() || place.fog.is_some())
-        }
+        AreaModule::Place(place) => !place.outlines.is_empty(),
         _ => true,
     }
 }
@@ -2749,8 +2447,15 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::ChangeForEveryCopy(node) => {
             placement::change_for_every_copy(editor, frame, &node);
         }
-        AreaAction::Replace(node) => placement::replace_dialog(editor, frame, &node),
         AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),
+        AreaAction::MakeSeparate(node) => {
+            automatic::make_separate(editor, frame, &node);
+        }
+        AreaAction::AddWhen(node, heading) => {
+            if let Err(why) = area_places::add_when_to(editor, &frame.bundle, &node, &heading) {
+                editor.warn(why);
+            }
+        }
     }
 }
 

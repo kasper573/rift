@@ -1,5 +1,7 @@
 mod acts;
 mod area_actions;
+mod area_panel;
+mod area_words;
 mod body_view;
 mod brought_in;
 mod built_kinds;
@@ -9,6 +11,7 @@ mod content_integrity;
 mod day;
 mod default_page;
 mod fit;
+mod heights;
 
 mod icons;
 mod import;
@@ -45,6 +48,7 @@ mod script_actions;
 mod search;
 mod several_page;
 mod spans;
+mod stage_probe;
 mod support;
 mod tables;
 mod tabs;

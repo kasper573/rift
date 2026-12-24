@@ -1,0 +1,156 @@
+//! How the page of an area or a saved group is laid out. Nothing docks or moves: the strip over
+//! the stage, the readout and the catalogue under it, and the panel on the right, which can be
+//! pulled wider. The scene list is the shell's list panel.
+
+use engine::systems::probe::EditorRegion;
+use ui::egui::{self, Rect as ERect, Ui};
+use ui::panel::Edge;
+use ui::theme;
+
+use super::{AreaSnapshot, catalogue, inspect, nodes, panel, status, strip, view_key};
+use crate::app::Editor;
+use crate::shell;
+
+/// How wide the panel stands, and how far it can be pulled.
+const PANEL: std::ops::RangeInclusive<f32> = 320.0..=560.0;
+
+/// How much of the stage, from its foot, the drawer of every card stands over.
+const DRAWER_SHARE: f32 = 0.6;
+
+/// The page of an area or a saved group: the panel, the strip, the stage, the readout and the
+/// catalogue.
+pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let view_key = view_key(bundle);
+    editor.views.area.ensure_view(bundle);
+    if !editor.lists.shows_scene() {
+        panel::unshown(editor, &view_key);
+    }
+    let column = ui::panel::resizable(
+        ui,
+        egui::Id::new("area panel"),
+        Edge::Right,
+        *PANEL.start(),
+        PANEL,
+        |ui| {
+            ui::panel::rest(ui, |ui| {
+                shell::region(ui, EditorRegion::Panel, ui.max_rect());
+                ui::panel::scrolled(ui, |ui| inspect::sidebar(editor, ui, &view_key));
+            });
+        },
+    );
+    ui::panel::divide(ui, column.response.rect, Edge::Left);
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+    let bare = |id: &'static str, high: f32, bottom: bool| {
+        let panel = if bottom {
+            egui::Panel::bottom(id)
+        } else {
+            egui::Panel::top(id)
+        };
+        panel
+            .exact_size(high)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE)
+    };
+    let under = bare("area catalogue", catalogue::height(ui), true).show(ui, |ui| {
+        ui::panel::rest(ui, |ui| {
+            shell::region(ui, EditorRegion::Catalogue, ui.max_rect());
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(8, catalogue::MARGIN as i8))
+                .show(ui, |ui| shelves(editor, ui, &view_key));
+        });
+    });
+    ui::panel::divide(ui, under.response.rect, Edge::Top);
+    let readout = bare("area readout", status::HEIGHT, true)
+        .show(ui, |ui| ui.max_rect())
+        .inner;
+    let over = bare("area strip", strip::HEIGHT, false).show(ui, |ui| {
+        ui::panel::rest(ui, |ui| {
+            shell::region(ui, EditorRegion::Strip, ui.max_rect());
+            strip::show(editor, ui, &view_key);
+        });
+    });
+    ui::panel::divide(ui, over.response.rect, Edge::Bottom);
+    let stage = ui.available_rect_before_wrap();
+    show_stage(editor, ui, &view_key);
+    drawer(editor, ui, &view_key, stage);
+    ui.painter().rect_filled(readout, 0.0, theme::PANEL);
+    ui::panel::divide(ui, readout, Edge::Top);
+    if let Some(snapshot) = AreaSnapshot::for_view(editor, &view_key) {
+        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(readout));
+        status::show(editor, &mut line, &view_key, &snapshot);
+    }
+}
+
+/// The scene list of an area or a saved group, in the shell's list panel.
+pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    editor.views.area.ensure_view(bundle);
+    panel::show(editor, ui, &view_key(bundle));
+}
+
+fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+    if editor
+        .project
+        .as_ref()
+        .is_none_or(|project| project.content.is_none())
+    {
+        ui.label(theme::muted("The folder does not load."));
+        return;
+    }
+    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
+        return;
+    };
+    catalogue::show(editor, ui, view_key, &snapshot);
+}
+
+/// Every card by name, over the lower part of the stage, while *Browse all* is open.
+fn drawer(editor: &mut Editor, ui: &mut Ui, view_key: &str, stage: ERect) {
+    if !editor.views.area.view(view_key).catalogue.browse_all {
+        return;
+    }
+    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
+        return;
+    };
+    let over = ERect::from_min_max(
+        egui::pos2(stage.left(), stage.bottom() - stage.height() * DRAWER_SHARE),
+        stage.max,
+    );
+    crate::shown::cover(ui.ctx(), over);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(over));
+    catalogue::browse_all(editor, &mut child, view_key, &snapshot);
+}
+
+/// The stage: the game's own renderer with handles, pins and the ghost over it, or what is in
+/// the way of showing it.
+fn show_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+    shell::region(ui, EditorRegion::Stage, ui.available_rect_before_wrap());
+    let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
+        let bundle = editor.views.area.view(view_key).bundle.clone();
+        let reading = editor
+            .project
+            .as_ref()
+            .is_some_and(|project| !nodes::read_yet(project, &bundle));
+        if reading || editor.views.area.view(view_key).making_doc() {
+            ui.centered_and_justified(|ui| ui.spinner());
+            return;
+        }
+        if let Some(Err(errors)) = nodes::read_bundle(editor, &bundle) {
+            crate::views::unread(editor, ui, &bundle, &errors);
+            return;
+        }
+        let loads = editor
+            .project
+            .as_ref()
+            .is_some_and(|project| project.content.is_some());
+        let said = if loads {
+            "This doesn't load; Problems says why."
+        } else {
+            "The folder does not load; the view waits for it."
+        };
+        ui.label(egui::RichText::new(said).weak());
+        return;
+    };
+    super::fit_once(editor, view_key, &snapshot);
+    let full = ui.available_rect_before_wrap();
+    let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+    super::canvas(editor, &mut canvas_ui, view_key, snapshot);
+}

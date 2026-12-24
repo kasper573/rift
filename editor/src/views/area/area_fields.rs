@@ -1,29 +1,52 @@
-//! The area's own fields, shown in the inspector while nothing is selected and no kind is
-//! armed: its name, the weather it names and its light, and under More what else it states, the
-//! ground it lies on and the terrains its paint lays.
+//! The area's own panel, shown while nothing is selected and no card is held: what every area
+//! states, the parts it has besides, what happens in it, and the doors into it and out of it. A
+//! saved group has none of these.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use engine::core::content::ContentFile;
-use engine::core::ground::Air;
-use engine::systems::area::{AreaDef, MadeGround, Overlook, TerrainDef};
-use engine::systems::area_instance::AreaInstanceRules;
-use engine::systems::area_map::pictures::MapDetail;
-use engine::systems::mount::MountsAllowed;
-use engine::systems::region::AreaInside;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use ui::egui::{self, Color32, Ui};
-use ui::{form, paint, panel, sheet, theme};
+use engine::core::content::{ContentFile, SETTINGS_FILE, table_of};
+use engine::core::ground::{self, GroundSize};
+use engine::field;
+use engine::systems::GameSettings;
+use engine::systems::area::AreaDef;
+use engine::systems::interface::InterfaceSettings;
+use ui::egui::{self, Ui};
+use ui::glyph::Mark;
+use ui::input::NumberField;
+use ui::{controls, form, menu, theme};
 
+use super::area_start::{self, StartAs};
+use super::{area_parts, area_places, area_select, area_size, heights};
 use crate::app::Editor;
-use crate::forms::{self, FormChange, FormCx};
+use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
+use crate::landing::PagePlace;
+use crate::moves::fixed_place;
+use crate::thing_menu::{self, ThingAction};
 use crate::{picker, row_form};
 
+/// What the panel remembers of a view from one frame to the next.
+#[derive(Default)]
+pub struct PanelState {
+    /// The parts added that the area's file states nothing of yet.
+    pub(super) added: BTreeSet<&'static str>,
+    pub(super) waiting: area_parts::WaitingParts,
+    /// The smaller size asked for, which waits to be confirmed for what it cuts off.
+    pub(super) cut: Option<GroundSize>,
+    pub(super) light_open: bool,
+    pub(super) select_folded: bool,
+}
+
+impl PanelState {
+    /// The size that waits to be confirmed.
+    pub fn cut(&self) -> Option<GroundSize> {
+        self.cut
+    }
+}
+
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let view = editor.views.area.view(view_key);
-    let bundle = view.bundle.clone();
-    if engine::core::content::table_of(&bundle) != Some(AreaDef::TABLE) {
+    let bundle = editor.views.area.view(view_key).bundle.clone();
+    if table_of(&bundle) != Some(AreaDef::TABLE) {
         form::nothing_selected(
             ui,
             "Select nodes in the scene or on the stage, or arm a kind in the catalogue, to see \
@@ -31,164 +54,265 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         );
         return;
     }
-    let Some(Ok(area)) = editor.read::<AreaDef>(&bundle) else {
+    let Some(area) = read(editor, &bundle) else {
         ui.label(theme::muted("This area doesn't load; Problems says why.").size(12.5));
         return;
     };
-    let mut edited = (*area).clone();
+    head(editor, ui, &bundle);
+    shown_as(editor, ui, &bundle);
+    fields(editor, ui, &bundle, &area);
+    size(editor, ui, &bundle, &area);
+    if area_start::untouched(&area) {
+        start_as(editor, ui, &bundle);
+    }
+    place_and_light(editor, ui, view_key, &bundle);
+    ui.add_space(8.0);
+    area_select::card(editor, ui, &bundle);
+    area_places::sound_card(editor, ui, &bundle);
+    area_parts::extras(editor, ui, &bundle);
+    area_places::whens(editor, ui, &bundle);
+    ui.add_space(8.0);
+    area_places::ways(editor, ui, &bundle);
+}
+
+/// The area at `bundle` as its files read now.
+pub(super) fn read(editor: &Editor, bundle: &str) -> Option<Arc<AreaDef>> {
+    editor.read::<AreaDef>(bundle).and_then(Result::ok)
+}
+
+/// Writes the fields of the area at `bundle` as `change` leaves them, as a step labelled `label`.
+pub(super) fn change(
+    editor: &mut Editor,
+    label: &str,
+    bundle: &str,
+    change: impl FnOnce(&mut AreaDef),
+) -> bool {
+    let Some(area) = read(editor, bundle) else {
+        return false;
+    };
+    let mut changed = (*area).clone();
+    change(&mut changed);
+    editor.write_area_fields(label, bundle, Arc::new(changed))
+}
+
+/// Draws with `add` the forms of values the area's own file states, then does what they asked for.
+pub(super) fn area_form<R>(
+    editor: &mut Editor,
+    bundle: &str,
+    add: impl FnOnce(&mut FormCx) -> R,
+) -> Option<R> {
     let mut actions = Vec::new();
-    let mut changed = FormChange::default();
-    {
+    let made = {
         let Editor {
             project,
             form,
             shapes,
             ..
         } = editor;
-        let Some(project) = project.as_ref() else {
-            return;
-        };
+        let project = project.as_ref()?;
         let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
-            .editing(AreaDef::TABLE, Some(&bundle));
-        sheet::section(ui, "The area");
-        panel::tile_across(ui, false, |ui| {
-            form::kv(ui, "name", |ui| {
-                changed |= forms::of_type(ui, &mut cx, &mut edited.name, "/name");
-            });
-            form::kv(ui, "weather", |ui| {
-                if picker::content(ui, &mut cx, &mut edited.weather, "/weather") {
-                    changed = FormChange::at("/weather");
-                }
-            });
-            form::kv(ui, "walks up to", |ui| {
-                changed |= forms::of_type(ui, &mut cx, &mut edited.steepest_walk, "/steepest_walk");
-            });
-        });
-        ui.add_space(8.0);
-        sheet::section(ui, "Light");
-        panel::tile_across(ui, false, |ui| {
-            changed |= forms::of_type(ui, &mut cx, &mut edited.light, "/light");
-        });
-        ui.add_space(8.0);
-        ui.collapsing("More", |ui| {
-            panel::tile_across(ui, false, |ui| {
-                let mut stated = Stated::of(&edited);
-                let changing = forms::of_type(ui, &mut cx, &mut stated, "");
-                if changing.is_some() {
-                    stated.set(&mut edited);
-                    changed |= changing;
-                }
-            });
-            ui.add_space(8.0);
-            sheet::section(ui, "Ground");
-            panel::tile_across(ui, false, |ui| {
-                changed |= forms::of_type(ui, &mut cx, &mut edited.relief, "/relief");
-                form::hint(
-                    ui,
-                    "How low and how high the ground and its liquid may reach, which shaping \
-                     never passes.",
-                );
-            });
-            ui.add_space(8.0);
-            sheet::section(ui, "Terrains");
-            panel::tile_across(ui, false, |ui| {
-                for (number, terrain) in &mut edited.terrains.0 {
-                    let path = format!("/terrains/{number}");
-                    let def = project
-                        .reader()
-                        .path_of(*terrain)
-                        .and_then(|key| project.read::<TerrainDef>(key).ok());
-                    form::kv(ui, if *number == 0 { "ground" } else { "" }, |ui| {
-                        swatch(ui, def.as_deref());
-                        if picker::content(ui, &mut cx, terrain, &path) {
-                            changed = FormChange::at(&path);
-                        }
-                        if let Some(silt) = def
-                            .as_deref()
-                            .map(|def| def.silt)
-                            .filter(|&silt| silt > 0.0)
-                        {
-                            ui::chip::plain(ui, format!("silts {silt}")).on_hover_text(
-                                "how much of itself this terrain gives the liquid over it",
-                            );
-                        }
-                    });
-                }
-            });
-            form::hint(
-                ui,
-                "The first terrain lies wherever nothing is painted. A terrain joins the list \
-                 the first time it is painted; picking another file here lays it wherever this \
-                 one lies.",
-            );
-        });
-    }
+            .editing(AreaDef::TABLE, Some(bundle));
+        add(&mut cx)
+    };
     for action in actions {
-        row_form::act(editor, action, AreaDef::TABLE, &bundle);
+        row_form::act(editor, in_the_file(action), AreaDef::TABLE, bundle);
     }
-    if let Some(label) = changed.label(&editor.name_of(&bundle)) {
-        editor.write_area_fields(&label, &bundle, Arc::new(edited));
+    Some(made)
+}
+
+/// The sky's part is drawn under a name of its own, while the area's file keeps it in its light.
+fn in_the_file(action: FormAction) -> FormAction {
+    let moved = |path: String| match path.strip_prefix("/sky/") {
+        Some(rest) => format!("/light/{rest}"),
+        None => path,
+    };
+    match action {
+        FormAction::NewRow { table, path, name } => FormAction::NewRow {
+            table,
+            path: moved(path),
+            name,
+        },
+        FormAction::TakeFile { kind, path } => FormAction::TakeFile {
+            kind,
+            path: moved(path),
+        },
+        action => action,
     }
 }
 
-/// What an area states now and then: each field as the area has it, set and taken away by itself.
-#[derive(JsonSchema, Serialize, Deserialize)]
-struct Stated {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    air: Option<Air>,
-    #[serde(default)]
-    mounts: MountsAllowed,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    inside: Option<AreaInside>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    private: Option<AreaInstanceRules>,
-    map_detail: MapDetail,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    overlook: Option<Overlook>,
-    #[serde(default)]
-    made: MadeGround,
+/// The area's name over the panel, with what is done to the area whole.
+fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let name = editor
+        .project
+        .as_ref()
+        .map(|project| name_of_thing(project, bundle))
+        .unwrap_or_default();
+    let fixed = fixed_place(bundle);
+    let mut picked = None;
+    let mut import = false;
+    ui.horizontal(|ui| {
+        ui.label(theme::strong(&name).size(18.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(Mark::More.text(16.0), |ui| {
+                for (words, action) in [
+                    ("Rename", ThingAction::Rename),
+                    ("Duplicate", ThingAction::Duplicate),
+                    ("Delete", ThingAction::Delete),
+                ] {
+                    let refusal = fixed.filter(|_| action != ThingAction::Duplicate);
+                    let entry = menu::entry_if(ui, refusal.is_none(), words);
+                    if menu::refused(entry, refusal).clicked() {
+                        picked = Some(action);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if menu::entry(ui, "Start ground from a heightmap…").clicked() {
+                    import = true;
+                    ui.close();
+                }
+            });
+        });
+    });
+    if let Some(action) = picked {
+        thing_menu::act(editor, bundle, action);
+    }
+    if import {
+        heights::ask(editor, bundle);
+    }
 }
 
-impl Stated {
-    fn of(area: &AreaDef) -> Stated {
-        Stated {
-            air: area.air,
-            mounts: area.mounts.clone(),
-            inside: area.inside.clone(),
-            private: area.private.clone(),
-            map_detail: area.map_detail,
-            overlook: area.overlook.clone(),
-            made: area.made.clone(),
-        }
+/// That the game's settings name the area for character select, with the way to that setting.
+fn shown_as(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    if !area_select::is_named(editor, bundle) {
+        return;
     }
-
-    fn set(self, area: &mut AreaDef) {
-        area.air = self.air;
-        area.mounts = self.mounts;
-        area.inside = self.inside;
-        area.private = self.private;
-        area.map_detail = self.map_detail;
-        area.overlook = self.overlook;
-        area.made = self.made;
-    }
-}
-
-/// The colour a terrain is painted in on the map, hatched where nobody walks on it.
-fn swatch(ui: &mut Ui, def: Option<&TerrainDef>) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 14.0), egui::Sense::hover());
-    let Some(def) = def else {
-        ui.painter().rect_stroke(
-            rect,
-            3.0,
-            egui::Stroke::new(1.0, theme::MUTED),
-            egui::StrokeKind::Inside,
+    let mut go = false;
+    form::kv(ui, "Shown", |ui| {
+        ui.label("as");
+        ui::chip::plain(ui, "Character select".to_owned());
+        go = controls::tool(ui, Mark::Arrow, "Open the setting", true).clicked();
+    });
+    if go {
+        let setting = format!(
+            "{}{}",
+            field!(GameSettings, interface),
+            field!(InterfaceSettings, character_select_area)
         );
+        editor.open_at(
+            &PagePlace {
+                file: SETTINGS_FILE.to_owned(),
+                pointer: setting,
+            },
+            false,
+        );
+    }
+}
+
+/// The name and the weather.
+fn fields(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &Arc<AreaDef>) {
+    let mut edited = (**area).clone();
+    let changed = area_form(editor, bundle, |cx| {
+        let mut changed = FormChange::default();
+        form::kv(ui, "Name", |ui| {
+            changed |= forms::of_type(ui, cx, &mut edited.name, "/name");
+        });
+        form::kv(ui, "Weather", |ui| {
+            if picker::content(ui, cx, &mut edited.weather, "/weather") {
+                changed |= FormChange::at("/weather");
+            }
+        });
+        changed
+    });
+    if let Some(label) = changed.and_then(|changed| changed.label(&editor.name_of(bundle))) {
+        editor.write_area_fields(&label, bundle, Arc::new(edited));
+    }
+}
+
+/// The light, and the ground that lies where nothing is painted.
+fn place_and_light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &str) {
+    area_parts::light(editor, ui, view_key, bundle);
+    let Some(area) = read(editor, bundle) else {
         return;
     };
-    let [r, g, b, _] = def.color.0.to_be_bytes();
-    ui.painter()
-        .rect_filled(rect, 3.0, Color32::from_rgb(r, g, b));
-    if def.blocks {
-        paint::hatched(ui.painter(), rect, ui::ink::wash(theme::TEXT, 0.4), 8.0);
+    let mut edited = (*area).clone();
+    let changed = area_form(editor, bundle, |cx| {
+        let mut changed = false;
+        form::kv(ui, "Ground", |ui| {
+            if let Some(ground) = edited.terrains.0.get_mut(&0) {
+                changed = picker::content(ui, cx, ground, "/terrains/0");
+            }
+        });
+        changed
+    });
+    if changed == Some(true) {
+        let label = FormChange::at("/terrains/0")
+            .label(&editor.name_of(bundle))
+            .unwrap_or_default();
+        editor.write_area_fields(&label, bundle, Arc::new(edited));
+    }
+}
+
+/// How wide the sign between the two sides of a size stands, and each side at its widest.
+const TIMES: f32 = 12.0;
+const WIDEST_SIDE: f32 = 96.0;
+
+fn size(editor: &mut Editor, ui: &mut Ui, bundle: &str, area: &AreaDef) {
+    let asked = editor
+        .views
+        .area
+        .view(&super::view_key(bundle))
+        .panel
+        .cut
+        .unwrap_or(area.size);
+    let GroundSize {
+        mut width,
+        mut height,
+    } = asked;
+    let mut changed = false;
+    form::kv(ui, "Size", |ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let side_width = ((ui.available_width() - TIMES - 2.0 * gap) / 2.0).min(WIDEST_SIDE);
+        for (nth, side) in [&mut width, &mut height].into_iter().enumerate() {
+            if nth > 0 {
+                ui.add_sized(
+                    egui::vec2(TIMES, ui.spacing().interact_size.y),
+                    egui::Label::new("×"),
+                );
+            }
+            ui.push_id(nth, |ui| {
+                changed |= NumberField::new(side)
+                    .range(ground::MIN_SIDE..=ground::MAX_SIDE)
+                    .unit("m")
+                    .width(side_width)
+                    .show(ui);
+            });
+        }
+    });
+    if changed {
+        area_size::resize(editor, bundle, GroundSize { width, height });
+    }
+}
+
+fn start_as(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let mut picked = None;
+    form::kv(ui, "Start as", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (words, shape) in [
+                ("Flat", StartAs::Flat),
+                ("Hills", StartAs::Hills),
+                ("Valley", StartAs::Valley),
+                ("Island", StartAs::Island),
+            ] {
+                if controls::button(ui, words).clicked() {
+                    picked = Some(shape);
+                }
+            }
+        });
+    });
+    if let Some(shape) = picked
+        && let Err(why) = area_start::start_as(editor, bundle, shape)
+    {
+        editor.warn(why);
     }
 }
