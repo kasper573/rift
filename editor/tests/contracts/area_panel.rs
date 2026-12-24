@@ -60,10 +60,7 @@ fn open_with_things(scratch: &tempfile::TempDir) -> Editor {
     area_size::resize(&mut editor, &area(), size(16, 16));
     support::settled(&mut editor);
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append(
-            "",
-            vec![thing_at("near", 2.0, 2.0), thing_at("far", 12.0, 3.0)],
-        );
+        SceneTree::new(scene).append(vec![thing_at("near", 2.0, 2.0), thing_at("far", 12.0, 3.0)]);
         Some("Add things".to_owned())
     }));
     support::settled(&mut editor);

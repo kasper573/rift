@@ -192,15 +192,6 @@ impl AreaBuilding {
         }
     }
 
-    /// The storey whose rooms `at` lies in, `high` over the sea: none for a point outside
-    /// them, or above or under all of them.
-    fn storey_holding(&self, at: Pos<Meters>, high: Meters) -> Option<usize> {
-        self.storeys.iter().position(|storey| {
-            (storey.low.0..storey.high.0).contains(&high.0)
-                && storey.rooms.iter().any(|room| inside_outline(room, at))
-        })
-    }
-
     /// Whether a wall, a floor or the roof of the building stands in the straight line between
     /// two points, each so high, under the sky of `sky`.
     fn blocks(&self, from: (Pos<Meters>, f64), to: (Pos<Meters>, f64), sky: SkyOver) -> bool {
@@ -430,14 +421,6 @@ impl Area {
                     .get(storey.index())
                     .is_some_and(|held| held.rooms.iter().any(|room| inside_outline(room, at)))
             })
-    }
-
-    /// The building a point `high` over the sea lies inside, under its roof or a storey of its,
-    /// with its place among the area's and the storey the point lies in.
-    pub fn building_round(&self, at: Pos<Meters>, high: Meters) -> Option<(u32, usize)> {
-        self.storeys
-            .buildings_within(Rect::from_points([at]))
-            .find_map(|(index, building)| Some((index, building.storey_holding(at, high)?)))
     }
 
     /// The building whoever stands at `at` stands inside, as far as their picture shows it:

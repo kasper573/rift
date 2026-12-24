@@ -44,7 +44,7 @@ fn editor_with_a_door(scratch: &tempfile::TempDir) -> Editor {
     let reader = editor.reader().expect("a reader");
     let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", vec![SceneNode::module(door)]);
+        SceneTree::new(scene).append(vec![SceneNode::module(door)]);
         Some("Add a door".to_owned())
     }));
     editor
@@ -114,7 +114,7 @@ fn copied_rows_are_laid_in_the_order_the_scene_lists_them_each_under_a_name_free
     };
     let more: Vec<SceneNode> = (2..=10).map(|n| named(&format!("door-{n}"))).collect();
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", more);
+        SceneTree::new(scene).append(more);
         Some("Add doors".to_owned())
     }));
     let snapshot = support::shown(&mut editor, &area());

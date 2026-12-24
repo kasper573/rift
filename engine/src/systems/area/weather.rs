@@ -1548,8 +1548,4 @@ impl Wind {
         let (sin, cos) = self.direction.radians().0.sin_cos();
         Vec2::new(sin, -cos) * self.strength
     }
-
-    pub fn is_calm(&self) -> bool {
-        self.strength <= 0.0
-    }
 }

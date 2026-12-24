@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use engine::core::content::{ContentScope, Said};
+use engine::field_names;
 use engine::systems::area::AreaModule;
 use engine::systems::area::group::{GroupCopy, GroupDef};
 use serde_json::{Map, Value};
@@ -11,7 +12,7 @@ use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
 use ui::{chip, controls, sheet, theme};
 
-use super::inspect::{Followups, beneath, stage_fields, without_kinds};
+use super::inspect::{Followups, beneath, name_field, stage_fields, without_kinds};
 use super::nodes::{self, SceneBundle, StagedGroup};
 use super::over::{fields_over, typed_over};
 use super::{AreaAction, AreaSnapshot, placement, shapes};
@@ -73,7 +74,7 @@ pub(super) fn show(
         copy,
         (&[], &[]),
         path,
-        &["name", "at", "based_on", "own"],
+        field_names!(GroupCopy, name, at, based_on, own),
     );
     let Ok(def) = cx.project.read::<GroupDef>(&group) else {
         return turned;
@@ -267,7 +268,7 @@ fn part_fields(
         fields: groups,
     });
     let alone = without_kinds(ui, cx, part, &under)?;
-    let mut hidden = vec!["name"];
+    let mut hidden = vec![name_field(part)];
     hidden.extend(stage_fields(part));
     let of = match part {
         AreaModule::Thing(_) => fields_over::<engine::systems::area::Thing>,

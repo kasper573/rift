@@ -302,11 +302,13 @@ impl DoorPlan {
             vec![there_step.trigger()],
         );
         there_read.write_in(edit, &after, &there_path, |scene| {
-            nodes::SceneTree::new(scene).append("", vec![there]);
+            nodes::SceneTree::new(scene).append(vec![there]);
         })?;
+        let mut added = Ok(Vec::new());
         read(bundle)?.write_in(edit, &after, bundle, |scene| {
-            nodes::SceneTree::new(scene).append(folder, vec![here]);
-        })
+            added = nodes::SceneTree::new(scene).append_in(folder, vec![here]);
+        })?;
+        added.map(drop)
     }
 }
 
@@ -577,7 +579,7 @@ fn door_back(
         vec![step.trigger()],
     );
     there_read.write_in(&mut edit, &after, &there_path, |scene| {
-        nodes::SceneTree::new(scene).append("", vec![there]);
+        nodes::SceneTree::new(scene).append(vec![there]);
     })?;
     let there_name = frame.called(&there_path);
     Ok((edit, format!("The door back stands in {there_name}")))

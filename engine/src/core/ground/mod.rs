@@ -175,15 +175,6 @@ impl GroundSize {
         }
     }
 
-    /// Every finest tile holding any ground of `rect`, row by row.
-    pub fn tiles_within(self, rect: Rect<Meters>) -> impl Iterator<Item = TileAt> {
-        let low = self.tile_at(rect.origin);
-        let high = self.tile_at(Pos::new(rect.max_x(), rect.max_y()));
-        (low.row..=high.row).flat_map(move |row| {
-            (low.column..=high.column).map(move |column| TileAt { column, row })
-        })
-    }
-
     /// Every tile of `level` holding any ground of `rect`, row by row.
     pub fn keys_within(self, level: u8, rect: Rect<Meters>) -> impl Iterator<Item = TileKey> {
         let (across, down) = self.tiles_at(level);
@@ -201,12 +192,6 @@ impl GroundSize {
         );
         (top..=bottom)
             .flat_map(move |row| (left..=right).map(move |column| TileKey { level, column, row }))
-    }
-
-    /// How many finest tiles the ground spans, past the edge included.
-    pub fn tile_count(self) -> u64 {
-        let (across, down) = self.tiles();
-        u64::from(across) * u64::from(down)
     }
 
     pub fn check(self, pointer: &str, min_side: u32, cx: &mut RowCheck) {

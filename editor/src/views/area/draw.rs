@@ -798,6 +798,7 @@ pub fn apply(
         };
         let mut new = Vec::new();
         let mut found = true;
+        let mut added = Ok(Vec::new());
         let written = read.write(&mut edit, project, bundle, |scene| {
             let mut removed = Vec::new();
             for change in scene_changes {
@@ -818,12 +819,16 @@ pub fn apply(
             nodes::name_copies(scene.nodes(), folder, &mut new, &reader);
             let mut tree = nodes::SceneTree::new(scene);
             if !new.is_empty() {
-                tree.append(folder, new);
+                added = tree.append_in(folder, new);
             }
             if !removed.is_empty() {
                 tree.remove(&removed);
             }
         });
+        if let Err(why) = added {
+            editor.warn(why);
+            return false;
+        }
         if written.is_err() || !found || copy_card::name_parts(&mut edit, project, named).is_err() {
             return false;
         }

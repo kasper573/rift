@@ -2109,7 +2109,7 @@ pub(super) fn may_do(ui: &mut Ui, cx: &FormCx) {
     let (Some(content), Some(table), Some(key)) = (&cx.content, &cx.row_table, &cx.row_key) else {
         return;
     };
-    let Some(owner) = crate::views::script::run::owner_row(content, table, key, "") else {
+    let Some(owner) = crate::views::steps::run::owner_row(content, table, key, "") else {
         return;
     };
     let may = content.built::<Scripts>().may_do(owner.row);

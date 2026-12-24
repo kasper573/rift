@@ -9,7 +9,6 @@ use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::Behaviour;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
-use engine::field;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::character_select;
 use engine::systems::area::life::LifeGround;
@@ -26,6 +25,7 @@ use engine::systems::build::{
 };
 use engine::systems::interact::ThingUse;
 use engine::systems::way::{Way, WayDef};
+use engine::{field, field_name, field_names};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1725,48 +1725,56 @@ fn panel_hidden(module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
         Drawn::Next { turns, sized } => Some((turns, sized)),
         Drawn::Standing { .. } => None,
     };
+    let turns = next.is_some_and(|(turns, _)| turns);
     let mut hidden = stage_fields(module).to_vec();
-    hidden.push("name");
     let does = BEHAVIOUR.iter().map(|field| field.trim_start_matches('/'));
     hidden.extend(does.filter(|_| module.behaviour().is_some()));
-    if next.is_some_and(|(turns, _)| turns) {
-        hidden.push("turn");
-    }
     match module {
         AreaModule::Thing(_) => {
-            hidden.push("prop");
+            hidden.push(field_name!(Thing, prop));
+            if turns {
+                hidden.push(field_name!(Thing, turn));
+            }
             if next.is_some_and(|(_, sized)| sized) {
-                hidden.push("scale");
+                hidden.push(field_name!(Thing, scale));
             }
         }
-        AreaModule::Building(_) => hidden.push("building"),
+        AreaModule::Group(_) if turns => hidden.push(field_name!(GroupCopy, turn)),
+        AreaModule::Building(_) => {
+            hidden.push(field_name!(Building, building));
+            if turns {
+                hidden.push(field_name!(Building, turn));
+            }
+        }
         AreaModule::Floor(_) => {
-            hidden.push("floor");
+            hidden.push(field_name!(Floor, floor));
             if next.is_some() {
-                hidden.push("height");
+                hidden.push(field_name!(Floor, height));
             }
         }
-        AreaModule::Wall(_) => hidden.push("wall"),
-        AreaModule::Way(_) => hidden.extend(["way", "storeys"]),
-        // A place's name is one of the things added to it, unlike what the others are called.
+        AreaModule::Wall(_) => hidden.push(field_name!(WallRun, wall)),
+        AreaModule::Way(_) => hidden.extend(field_names!(Way, way, storeys)),
         AreaModule::Place(place) => {
-            hidden.retain(|field| *field != "name");
             let whole = next.is_none() && place.outlines.is_empty();
             if whole {
-                hidden.extend(["scatter", "fog"]);
+                hidden.extend(field_names!(AreaPlace, scatter, fog));
             }
             if place.name.is_none() {
-                hidden.push("shows_name");
+                hidden.push(field_name!(AreaPlace, shows_name));
             }
             if whole
                 || place
                     .shows_name
                     .is_none_or(|shows| shows.on_map().is_none())
             {
-                hidden.push("inside");
+                hidden.push(field_name!(AreaPlace, inside));
             }
         }
         AreaModule::Group(_) | AreaModule::Life(_) => {}
+    }
+    // A place's name is one of the things added to it, unlike what the others are called.
+    if !matches!(module, AreaModule::Place(_)) {
+        hidden.push(name_field(module));
     }
     hidden
 }
@@ -1819,13 +1827,28 @@ fn inside_of(built: &Area, place: &AreaPlace) -> Option<String> {
 /// The fields of `module` the stage sets, or another part of its card.
 pub(super) fn stage_fields(module: &AreaModule) -> &'static [&'static str] {
     match module {
-        AreaModule::Thing(_) => &["at", "storey"],
-        AreaModule::Group(_) => &["at", "based_on", "own"],
-        AreaModule::Building(_) => &["at", "storeys", "left_out"],
-        AreaModule::Floor(_) => &["outline", "storey", "left_out"],
-        AreaModule::Wall(_) | AreaModule::Way(_) => &["points", "left_out"],
-        AreaModule::Place(_) => &["outlines", "left_out"],
-        AreaModule::Life(_) => &["at", "outline", "storey"],
+        AreaModule::Thing(_) => field_names!(Thing, at, storey),
+        AreaModule::Group(_) => field_names!(GroupCopy, at, based_on, own),
+        AreaModule::Building(_) => field_names!(Building, at, storeys, left_out),
+        AreaModule::Floor(_) => field_names!(Floor, outline, storey, left_out),
+        AreaModule::Wall(_) => field_names!(WallRun, points, left_out),
+        AreaModule::Way(_) => field_names!(Way, points, left_out),
+        AreaModule::Place(_) => field_names!(AreaPlace, outlines, left_out),
+        AreaModule::Life(_) => field_names!(Life, at, outline, storey),
+    }
+}
+
+/// The field of `module` holding what it is called.
+pub(super) fn name_field(module: &AreaModule) -> &'static str {
+    match module {
+        AreaModule::Thing(_) => field_name!(Thing, name),
+        AreaModule::Group(_) => field_name!(GroupCopy, name),
+        AreaModule::Building(_) => field_name!(Building, name),
+        AreaModule::Floor(_) => field_name!(Floor, name),
+        AreaModule::Wall(_) => field_name!(WallRun, name),
+        AreaModule::Way(_) => field_name!(Way, name),
+        AreaModule::Place(_) => field_name!(AreaPlace, name),
+        AreaModule::Life(_) => field_name!(Life, name),
     }
 }
 

@@ -1005,20 +1005,6 @@ impl<T: Value> GroundGrid<T> {
         self.resolve(key).map(|tile| tile.values.clone())
     }
 
-    /// Calls `read` with the values of the tile at `key`, read into memory where they aren't.
-    pub fn read_tile<R>(
-        &self,
-        key: TileKey,
-        read: impl FnOnce(&[T]) -> R,
-    ) -> Result<R, ContentProblem> {
-        self.resolve(key).map(|tile| read(&tile.values))
-    }
-
-    /// Whether the tile at `key` is in memory whole.
-    pub fn is_resident(&self, key: TileKey) -> bool {
-        self.cache.contains(key)
-    }
-
     /// The `columns` × `rows` values of `level` from `first`, row by row, which may begin before
     /// the level does: each the nearest within the level, as its files and edits say it and made
     /// from the level above where they say nothing, with which of them were made. What nothing
@@ -1157,20 +1143,6 @@ impl<T: Value> GroundGrid<T> {
             tiles: self.said.len() + self.cache.len(),
             blocks: self.blocks.len(),
             bytes: Bytes(self.said.bytes().0 + self.cache.bytes().0 + self.blocks.bytes().0),
-        }
-    }
-
-    /// The highest value of the coarsest level: as high as anything the ground holds stands,
-    /// give or take what finer levels make of it.
-    pub fn highest_said(&self) -> T {
-        let key = TileKey {
-            level: self.top(),
-            column: 0,
-            row: 0,
-        };
-        match self.resolve(key) {
-            Ok(tile) => tile.values.iter().copied().max().unwrap_or(T::BLANK),
-            Err(_) => T::BLANK,
         }
     }
 
@@ -3105,11 +3077,6 @@ impl GroundGrid<super::LiquidLevel> {
     ) -> Option<Meters> {
         let surface = self.height_at_spacing(at, spacing);
         (surface.0 > ground.height_at_spacing(at, spacing).0).then_some(surface)
-    }
-
-    /// Sets sample `(column, row)` dry.
-    pub fn set_dry(&mut self, column: u32, row: u32) {
-        self.put(column, row, super::LiquidLevel::DRY);
     }
 }
 

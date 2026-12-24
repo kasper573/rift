@@ -36,7 +36,9 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
         |scene| { scene.rename("/0", Some("Gate".to_owned())) }
     ));
     assert!(change_scene(&mut editor, "newcomer added", |scene| {
-        SceneTree::new(scene).append("/1", vec![support::thing("newcomer")]);
+        SceneTree::new(scene)
+            .append_in("/1", vec![support::thing("newcomer")])
+            .expect("the group is there");
         Some(())
     }));
     delete(&mut editor, &path("npc", "goblin"));
@@ -357,7 +359,9 @@ fn a_step_of_a_large_scene_is_kept_by_what_it_changed() {
     let before = history_of(&scratch).metadata().expect("the history").len();
     let edits: [&SceneChange; 3] = [
         &|scene| {
-            SceneTree::new(scene).append("/1", vec![support::thing("newcomer")]);
+            SceneTree::new(scene)
+                .append_in("/1", vec![support::thing("newcomer")])
+                .expect("the group is there");
             Some(())
         },
         &|scene| scene.rename("/2/children/5", Some("Changed".to_owned())),

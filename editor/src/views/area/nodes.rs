@@ -583,20 +583,28 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         self.pointers_in_order(made)
     }
 
-    /// Adds `new` at the end of `folder`, answering where each landed; a name a sibling there
+    /// Adds `new` at the end of the top level, answering where each landed; a name a sibling there
     /// has already gets the next free number.
-    pub fn append(&mut self, folder: &str, new: Vec<SceneNode>) -> Vec<String> {
-        let Some(folder) = self.folder_path(folder) else {
-            return Vec::new();
-        };
+    pub fn append(&mut self, new: Vec<SceneNode>) -> Vec<String> {
+        self.append_at(&[], new)
+    }
+
+    /// [`SceneTree::append`] at the end of `folder`, "" for the top level: refused where the scene
+    /// holds no such group.
+    pub fn append_in(&mut self, folder: &str, new: Vec<SceneNode>) -> Result<Vec<String>, String> {
+        let folder = (self.folder_path(folder)).ok_or("The group it goes into is gone")?;
+        Ok(self.append_at(&folder, new))
+    }
+
+    fn append_at(&mut self, folder: &[usize], new: Vec<SceneNode>) -> Vec<String> {
         let mut made = Vec::new();
         for mut node in new {
-            let siblings = siblings_at(self.edit.nodes(), &folder).unwrap_or_default();
+            let siblings = siblings_at(self.edit.nodes(), folder).unwrap_or_default();
             if let Some(name) = node.name().map(str::to_owned) {
                 set_name(&mut node, free_name(&name, siblings));
             }
             let end = siblings.len();
-            made.extend(self.insert(&folder, end, node));
+            made.extend(self.insert(folder, end, node));
         }
         made.iter().filter_map(|&mark| self.pointer(mark)).collect()
     }

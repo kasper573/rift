@@ -140,7 +140,7 @@ pub fn add_when(editor: &mut Editor, bundle: &str, heading: &Heading) -> Result<
                 does: vec![heading.trigger()],
                 ..AreaPlace::default()
             }));
-            nodes::SceneTree::new(scene).append("", vec![place]);
+            nodes::SceneTree::new(scene).append(vec![place]);
         }
     })?;
     editor.try_apply(edit)
@@ -234,7 +234,7 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                 let area = editor.name_of(bundle);
                 nodes::change_scene(editor, bundle, |scene| {
                     let place = SceneNode::module(AreaModule::Place(place));
-                    nodes::SceneTree::new(scene).append("", vec![place]);
+                    nodes::SceneTree::new(scene).append(vec![place]);
                     Some(format!("Add sounds to {area}"))
                 });
             }

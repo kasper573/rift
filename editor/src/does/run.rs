@@ -13,8 +13,8 @@ use crate::forms::PageHeading;
 use crate::keymap::EditorKey;
 use crate::row_form::preview;
 use crate::shown;
-use crate::views::script::run::{self, RunOwner, ScriptRun};
-use crate::views::script::session::PlayAsk;
+use crate::views::steps::run::{self, RunOwner, StepsRun};
+use crate::views::steps::session::PlayAsk;
 
 /// Where the play of a page stands: under what shows the thing, on a page that has such a
 /// preview beside it, and else as the last part of the page itself.
@@ -106,7 +106,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
     }
     if ui.input_mut(|input| EditorKey::TryIt.consume(input)) {
         let pass = ui.ctx().cumulative_pass_nr();
-        editor.views.script.ask(owner, PlayAsk::PlayOrStop, pass);
+        editor.views.steps.ask(owner, PlayAsk::PlayOrStop, pass);
         // The keys leave the box that had them, so what is typed in it is written and played.
         if let Some(caret) = ui.memory(|memory| memory.focused()) {
             ui.data_mut(|data| data.insert_temp(caret_id(), caret));
@@ -114,10 +114,10 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         }
     }
     run::panel(editor, ui, owner, shared.as_deref());
-    let play = editor.views.script.run_of(owner);
+    let play = editor.views.steps.run_of(owner);
     let talks = play.is_some_and(|play| play.conversation.is_some());
     if !talks
-        && !editor.views.script.asked_of(owner)
+        && !editor.views.steps.asked_of(owner)
         && let Some(caret) = ui.data(|data| data.get_temp::<Id>(caret_id()))
     {
         ui.data_mut(|data| data.remove::<Id>(caret_id()));
@@ -155,7 +155,7 @@ fn caret_id() -> Id {
 
 /// The row of `file`, which says what `owner` does, the `play` is at: the step it came to last,
 /// and in a conversation the line on show, which its box may hold with the lines said after it.
-fn row_of(file: &str, play: &ScriptRun, laid: Option<&Value>) -> Option<String> {
+fn row_of(file: &str, play: &StepsRun, laid: Option<&Value>) -> Option<String> {
     if !play.plays() {
         return None;
     }

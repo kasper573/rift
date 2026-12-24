@@ -183,19 +183,6 @@ impl<'a> AreaWalk<'a> {
         self.field().random_point_within(rng, bounds, fits)
     }
 
-    /// A point within `bounds` that `fits` and that a walk leads to from `from` without straying
-    /// far from the two, drawn as [`AreaWalk::random_point_within`] draws.
-    pub fn random_reachable(
-        &self,
-        rng: &mut Rng,
-        from: Pos<Meters>,
-        bounds: Rect<Meters>,
-        fits: impl Fn(Pos<Meters>) -> bool,
-    ) -> Option<Pos<Meters>> {
-        let reached = self.reach_around(from, bounds);
-        self.random_point_within(rng, bounds, |at| fits(at) && reached.holds(self, at))
-    }
-
     /// A point anywhere in the area a body stands at that `fits`, drawn as
     /// [`AreaWalk::random_point_within`] draws.
     pub fn random_point(

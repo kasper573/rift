@@ -104,11 +104,6 @@ impl<K: Copy + Eq + Hash, S: PartialEq> Residency<K, S> {
         }
     }
 
-    /// Whether `key` holds a slot or could take one this frame.
-    pub fn has_room(&self, key: K) -> bool {
-        self.by_key.contains_key(&key) || self.vacancy().is_some()
-    }
-
     /// A free slot, else the one wanted longest ago before this frame.
     fn vacancy(&self) -> Option<u32> {
         let free = self.slots.iter().position(Option::is_none);

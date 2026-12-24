@@ -146,7 +146,7 @@ fn random_change(edit: &mut SceneEdit, rng: &mut Rng) {
         .filter_map(|_| pick(rng))
         .collect();
     let Some(one) = picked.first().cloned() else {
-        SceneTree::new(edit).append("", vec![thing("added")]);
+        SceneTree::new(edit).append(vec![thing("added")]);
         return;
     };
     match rng.rand_range(0..8) {

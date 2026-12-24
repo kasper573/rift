@@ -22,7 +22,6 @@ use crate::core::content::Content;
 use crate::core::content::ImageRef;
 use crate::core::geometry::Shape;
 use crate::core::gui::{self, Tier};
-use crate::core::script::{OwnerRow, Scripts};
 use crate::core::text::{self, TextLook};
 use crate::core::text::{LineText, SpanText};
 use crate::core::time;
@@ -49,8 +48,7 @@ use crate::systems::requirement;
 use crate::systems::settings::{BarKey, BarShape, UserSettings};
 use crate::systems::skill::{CastAim, aim};
 use crate::systems::stat::{self, Vital};
-use crate::systems::status::effects::Cleanses;
-use crate::systems::status::{AspectSource, Attempt, StatusEffectId, traits};
+use crate::systems::status::{AspectSource, Attempt, traits};
 use crate::systems::terminal::chat;
 use crate::systems::{GameSettings, messages, notification};
 use ui::paint;
@@ -1051,30 +1049,6 @@ fn denied_shake(ui: &Ui, world: &World, slot: HotbarSlot) -> f32 {
     ui.ctx().request_repaint();
     let fades = 1.0 - age / SHAKE_SECONDS;
     (age * 50.0).sin() * SHAKE_REACH * fades
-}
-
-/// The first slot whose key, pressed now, uses a skill that takes the status `effect` off:
-/// the key and the skill's name.
-pub fn break_out(world: &World, effect: StatusEffectId) -> Option<(KeyCap, String)> {
-    let me = session::me(world)?;
-    let content = world.resource::<Content>();
-    let scripts = content.built::<Scripts>();
-    let hotbar = world.get::<Hotbar>(me)?;
-    (0..shown(world)).map(HotbarSlot).find_map(|slot| {
-        let entry = hotbar.entry(slot);
-        let HotbarEntry::Skill(skill) = entry else {
-            return None;
-        };
-        let frees = scripts
-            .may_do(OwnerRow::of_row(skill))
-            .reaching::<Cleanses>()
-            .any(|cleanses| cleanses.0.passes(content, effect));
-        let view = SlotView::of(world, entry);
-        if !frees || !key_uses(world, entry, &view) {
-            return None;
-        }
-        Some((key_cap(world, slot)?, view.name))
-    })
 }
 
 fn press_mark(ui: &Ui, world: &World, slot: HotbarSlot, rect: Rect) {

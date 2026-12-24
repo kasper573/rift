@@ -235,15 +235,6 @@ impl ColorGradient {
     }
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FrameSize {
-    #[schemars(extend("minimum" = 1))]
-    pub width: u32,
-    #[schemars(extend("minimum" = 1))]
-    pub height: u32,
-}
-
 // The shapes the math types take in JSON, for the schemas of the types holding them: euclid's and
 // glam's types know no JSON Schema of their own.
 

@@ -94,7 +94,7 @@ impl Default for RunSetup {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ScriptRunState {
+pub enum StepsRunState {
     Running,
     Dialogue,
     Waiting { left: Duration },
@@ -103,7 +103,7 @@ pub enum ScriptRunState {
     Ended,
 }
 
-pub struct ScriptRun {
+pub struct StepsRun {
     pub of: RunOwner,
     pub generation: u64,
     world: World,
@@ -116,7 +116,7 @@ pub struct ScriptRun {
     pub visited: Vec<String>,
     /// What the game told whoever plays, the first first.
     pub notices: Vec<String>,
-    pub state: ScriptRunState,
+    pub state: StepsRunState,
     flow: Option<FlowKey>,
     inputs: InputMap,
     pub conversation: Option<Conversation>,
@@ -201,7 +201,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
 pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<&str>) {
     sync_with_content(editor);
     let procedures = procedures_of(editor, owner.row);
-    let mut setup: RunSetup = editor.views.script.setup_of(owner);
+    let mut setup: RunSetup = editor.views.steps.setup_of(owner);
     let events = events_of(editor, owner, &procedures, shared);
     if !events.iter().any(|event| event.name == setup.event) {
         setup.event = events
@@ -214,13 +214,13 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
         .project
         .as_ref()
         .is_some_and(|project| !project.loading());
-    let asked = editor.views.script.take_asked(owner, pass, ready);
-    if editor.views.script.asked_of(owner) {
+    let asked = editor.views.steps.take_asked(owner, pass, ready);
+    if editor.views.steps.asked_of(owner) {
         ui.ctx().request_repaint();
     }
-    let run = editor.views.script.run_of(owner);
-    let playing = run.is_some_and(ScriptRun::plays);
-    let choosing = run.is_some_and(ScriptRun::choosing);
+    let run = editor.views.steps.run_of(owner);
+    let playing = run.is_some_and(StepsRun::plays);
+    let choosing = run.is_some_and(StepsRun::choosing);
     let mut ask = None;
     ui.add_enabled_ui(!events.is_empty(), |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -252,21 +252,21 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     });
     ui.add_space(4.0);
     if let Some(ask) = ask {
-        editor.views.script.ask(owner, ask, pass);
+        editor.views.steps.ask(owner, ask, pass);
     }
     match asked {
-        Some(PlayAsk::PlayOrStop) if playing => editor.views.script.run = None,
+        Some(PlayAsk::PlayOrStop) if playing => editor.views.steps.run = None,
         Some(PlayAsk::PlayOrStop) => start(editor, owner, &setup, false),
         Some(PlayAsk::Restart) => start(editor, owner, &setup, false),
         Some(PlayAsk::Step) if playing => {
-            if let Some(run) = editor.views.script.run_of_mut(owner) {
+            if let Some(run) = editor.views.steps.run_of_mut(owner) {
                 run.step_on();
             }
         }
         Some(PlayAsk::Step) => start(editor, owner, &setup, true),
         None => {}
     }
-    let said = match editor.views.script.run_of_mut(owner) {
+    let said = match editor.views.steps.run_of_mut(owner) {
         None if events.is_empty() => {
             "Nothing here answers anything yet, so there is nothing to play.".to_owned()
         }
@@ -281,7 +281,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     };
     // The line is there whether it says something or not, so what stands under it stays put.
     ui.add(egui::Label::new(theme::muted(said).size(12.5)).truncate());
-    let notices = editor.views.script.run_of(owner).map(|run| &run.notices);
+    let notices = editor.views.steps.run_of(owner).map(|run| &run.notices);
     for notice in notices.into_iter().flatten() {
         ui.add(egui::Label::new(theme::muted(notice).size(12.5)).wrap());
     }
@@ -289,13 +289,13 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
     ui.add_enabled_ui(!playing, |ui| {
         starts_from(editor, ui, owner, (&events, &procedures), &mut setup);
     });
-    editor.views.script.set_setup(owner, setup);
+    editor.views.steps.set_setup(owner, setup);
 }
 
 /// The conversation the play of `owner` is in, as the game shows it: a line at a time, and the
 /// answers once the last one shows. While it has the keys, the game's own go on in it.
 fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
-    let Some(run) = editor.views.script.run_of_mut(owner) else {
+    let Some(run) = editor.views.steps.run_of_mut(owner) else {
         return;
     };
     let Some(conversation) = run.conversation.clone() else {
@@ -448,7 +448,7 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
             run.leave();
             run.resume();
         }
-        Some(TalkKey::Stop) => editor.views.script.run = None,
+        Some(TalkKey::Stop) => editor.views.steps.run = None,
         None => {}
     }
 }
@@ -852,7 +852,7 @@ fn start(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup, stepped: bool)
             run.apply_steering(setup);
             run.set_step(stepped);
             run.resume();
-            editor.views.script.run = Some(run);
+            editor.views.steps.run = Some(run);
         }
         Err(error) => editor.warn(error),
     }
@@ -900,7 +900,7 @@ fn sync_with_content(editor: &mut Editor) {
         .project
         .as_ref()
         .map_or(0, |project| project.generation);
-    let views = &mut editor.views.script;
+    let views = &mut editor.views.steps;
     if views
         .run
         .as_ref()
@@ -910,7 +910,7 @@ fn sync_with_content(editor: &mut Editor) {
     }
 }
 
-fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<ScriptRun, String> {
+fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<StepsRun, String> {
     let project = editor.project.as_ref().ok_or("no project")?;
     let content = project.content.clone().ok_or("the folder does not load")?;
     let generation = project.generation;
@@ -954,7 +954,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     systems::from_client(&mut world, conn, AreaDrawn);
     live::tick(&mut world);
     let world_owner = locate_owner(&mut world, owner, area_id, at)?;
-    let mut run = ScriptRun {
+    let mut run = StepsRun {
         of: owner.clone(),
         generation,
         world,
@@ -966,7 +966,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         traced: 0,
         visited: Vec::new(),
         notices: Vec::new(),
-        state: ScriptRunState::Running,
+        state: StepsRunState::Running,
         flow: None,
         inputs,
         conversation: None,
@@ -1103,7 +1103,7 @@ fn snapshot_for(
         .map_err(|_| format!("test character {} does not read", shown_path(key)))
 }
 
-impl ScriptRun {
+impl StepsRun {
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -1166,7 +1166,7 @@ impl ScriptRun {
 
     /// Whether it has yet to come to its end.
     pub(crate) fn plays(&self) -> bool {
-        self.state != ScriptRunState::Ended
+        self.state != StepsRunState::Ended
     }
 
     /// Whether the conversation it is in shows its answers: its last line is on show.
@@ -1180,18 +1180,18 @@ impl ScriptRun {
     fn goes_on_alone(&self) -> bool {
         let waits = matches!(
             self.state,
-            ScriptRunState::Waiting { .. } | ScriptRunState::Paused { .. }
+            StepsRunState::Waiting { .. } | StepsRunState::Paused { .. }
         );
-        !self.stepped && (waits || (self.endless && self.state == ScriptRunState::Running))
+        !self.stepped && (waits || (self.endless && self.state == StepsRunState::Running))
     }
 
     /// What it says of where it stands, in a line.
     fn said(&self) -> String {
         match &self.state {
-            ScriptRunState::Ended => "Played to its end".to_owned(),
-            ScriptRunState::Dialogue => String::new(),
+            StepsRunState::Ended => "Played to its end".to_owned(),
+            StepsRunState::Dialogue => String::new(),
             _ if self.stepped => "Waits for the next Step".to_owned(),
-            ScriptRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),
+            StepsRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),
             _ => String::new(),
         }
     }
@@ -1204,7 +1204,7 @@ impl ScriptRun {
             self.owed -= tick;
             self.tick();
             self.read();
-            if self.state == ScriptRunState::Running && !self.endless {
+            if self.state == StepsRunState::Running && !self.endless {
                 self.go();
             }
         }
@@ -1214,8 +1214,8 @@ impl ScriptRun {
     fn step_on(&mut self) {
         self.set_step(true);
         match self.state {
-            ScriptRunState::Dialogue => self.next_line(),
-            ScriptRunState::Waiting { .. } => {
+            StepsRunState::Dialogue => self.next_line(),
+            StepsRunState::Waiting { .. } => {
                 self.skip_wait();
                 self.read();
             }
@@ -1232,7 +1232,7 @@ impl ScriptRun {
             self.read();
             let goes = matches!(
                 self.state,
-                ScriptRunState::Running | ScriptRunState::Stepping | ScriptRunState::Paused { .. }
+                StepsRunState::Running | StepsRunState::Stepping | StepsRunState::Paused { .. }
             );
             if self.row_in(None) != from || !goes {
                 break;
@@ -1313,7 +1313,7 @@ impl ScriptRun {
             self.tick();
             self.read();
             match self.state {
-                ScriptRunState::Running => {}
+                StepsRunState::Running => {}
                 _ => return,
             }
         }
@@ -1344,7 +1344,7 @@ impl ScriptRun {
     }
 
     fn skip_wait(&mut self) {
-        if let ScriptRunState::Waiting { left } = self.state {
+        if let StepsRunState::Waiting { left } = self.state {
             let jump = left + Duration::from_millis(50);
             self.clock.now = self.clock.now.after(Seconds(jump.as_secs_f32()));
             self.world_mut()
@@ -1403,20 +1403,20 @@ impl ScriptRun {
         let live = instances.live_flows(self.owner);
         let pause = self.flow.and_then(|key| instances.pause_of(key));
         self.state = if self.conversation.is_some() {
-            ScriptRunState::Dialogue
+            StepsRunState::Dialogue
         } else {
             match pause {
-                Some(Pause::Wait { until }) => ScriptRunState::Waiting {
+                Some(Pause::Wait { until }) => StepsRunState::Waiting {
                     left: until.saturating_sub(now),
                 },
-                Some(Pause::NextTick { .. }) => ScriptRunState::Running,
-                Some(Pause::Step { .. }) => ScriptRunState::Stepping,
-                Some(Pause::Dialogue) => ScriptRunState::Dialogue,
-                Some(Pause::Effect { .. }) => ScriptRunState::Paused {
+                Some(Pause::NextTick { .. }) => StepsRunState::Running,
+                Some(Pause::Step { .. }) => StepsRunState::Stepping,
+                Some(Pause::Dialogue) => StepsRunState::Dialogue,
+                Some(Pause::Effect { .. }) => StepsRunState::Paused {
                     what: self.visited.last().cloned().unwrap_or_default(),
                 },
-                None if live == 0 && !self.casts() => ScriptRunState::Ended,
-                None => ScriptRunState::Running,
+                None if live == 0 && !self.casts() => StepsRunState::Ended,
+                None => StepsRunState::Running,
             }
         };
     }

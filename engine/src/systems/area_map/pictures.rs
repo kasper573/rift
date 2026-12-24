@@ -60,17 +60,6 @@ impl MapTile {
         format!("{}_{}_{}", self.level, self.column, self.row)
     }
 
-    /// The square named `key`, written as [`MapTile::key`] writes it.
-    pub fn from_key(key: &str) -> Option<MapTile> {
-        let mut numbers = key.split('_');
-        let tile = MapTile {
-            level: numbers.next()?.parse().ok()?,
-            column: numbers.next()?.parse().ok()?,
-            row: numbers.next()?.parse().ok()?,
-        };
-        (tile.key() == key).then_some(tile)
-    }
-
     /// How far a square of `level` reaches each way.
     pub fn side(level: u8, detail: MapDetail) -> Meters {
         Meters(f64::from(MAP_PICTURE_PIXELS) / f64::from(detail.0) * f64::from(level).exp2())

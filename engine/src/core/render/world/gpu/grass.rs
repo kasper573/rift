@@ -296,10 +296,6 @@ pub fn grass_random(stream: u32, draw: u32) -> f32 {
     (pcg(stream.wrapping_add(draw)) >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// How many draws a blade takes, after its pixel's first: across, down, its turn, its size, its
-/// tint and its seed.
-pub const BLADE_DRAWS: u32 = 6;
-
 /// A blade as the kernel lays it out: where its root stands, east and south of its cell's corner
 /// and at its height, its size, the ground's normal under it, its turn about the up axis, how far
 /// its colour lies from its piece's first to its second, how heavily its pixel is painted, its

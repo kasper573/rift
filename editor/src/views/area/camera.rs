@@ -696,22 +696,6 @@ impl AreaCanvas {
             })
             .collect()
     }
-
-    /// An ellipse filling `rect` on the ground, bent over the terrain.
-    pub fn ellipse(&self, rect: Rect<Meters>) -> Vec<Pos2> {
-        let center = rect.center();
-        let (rx, ry) = (rect.size.width / 2.0, rect.size.height / 2.0);
-        let segments = ((rx.max(ry) * 8.0).ceil() as usize).clamp(16, 96);
-        (0..segments)
-            .map(|step| {
-                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
-                self.to_screen(Pos::new(
-                    center.x + rx * angle.cos(),
-                    center.y + ry * angle.sin(),
-                ))
-            })
-            .collect()
-    }
 }
 
 /// A box standing on the terrain, as a pick finds a module's body above the ground, in the world's

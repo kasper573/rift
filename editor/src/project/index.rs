@@ -43,14 +43,6 @@ impl FolderIndex {
             .map(String::as_str)
     }
 
-    pub fn children_of(&self, folder: &str) -> impl Iterator<Item = &str> {
-        self.children
-            .get(folder)
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-    }
-
     pub(crate) fn count_of(&self, folder: &str) -> usize {
         self.counts.get(folder).copied().unwrap_or(0)
     }

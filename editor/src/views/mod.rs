@@ -15,7 +15,6 @@ pub(crate) mod own_row;
 pub mod prop;
 pub mod recipe_book;
 pub(crate) mod returned;
-pub mod script;
 pub(crate) mod sheet;
 pub mod shop;
 pub mod skill;
@@ -23,6 +22,7 @@ pub mod sound;
 pub mod spreadsheet;
 pub mod stage;
 pub mod status;
+pub mod steps;
 pub mod text;
 mod view_map;
 pub use view_map::ViewMap;
@@ -72,7 +72,7 @@ pub struct EditorViews {
     /// The files the world reads its assets from, as they stood at the generation beside them.
     shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
-    pub script: script::ScriptViews,
+    pub steps: steps::StepsViews,
     pub body: body::BodyViews,
     pub prop: prop::PropViews,
     pub returned: crate::import::returning::ReturnedModels,
@@ -98,7 +98,7 @@ pub struct EditorViews {
 impl EditorViews {
     pub fn close(&mut self) {
         self.area.close();
-        self.script.close();
+        self.steps.close();
     }
 
     pub(crate) fn camera_state(&self) -> Option<AreaCameraState> {

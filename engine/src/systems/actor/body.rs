@@ -489,11 +489,6 @@ impl ClipMarks {
         usize::from(self.hit.is_some()) + self.steps.len() + self.sounds.len()
     }
 
-    /// Whether any moment is marked, so the clip begins at its start to keep time.
-    pub fn keeps_time(&self) -> bool {
-        self.count() > 0
-    }
-
     /// When the sound at `index` is heard: at its own moment, at the hit, or as the clip starts.
     pub fn heard_at(&self, sound: &ClipSound) -> Millis {
         sound.at.or(self.hit).unwrap_or(Millis(0.0))

@@ -864,17 +864,6 @@ pub fn standing(world: &World) -> bool {
     sceneries_standing(world) > 0
 }
 
-/// Whether any scenery an eye looks at has yet to stand what its view shows: all its sight
-/// takes in but the far field out of the view, which stands up behind it.
-pub fn view_standing(world: &World) -> bool {
-    let drawn = frames_drawn(world);
-    world
-        .resource::<Streams>()
-        .0
-        .values()
-        .any(|streaming| streaming.seen && !streaming.shows(drawn))
-}
-
 pub static RAISING_GROUND: WorkKind = WorkKind::new("Raising the ground", WorkStep::Standing);
 pub static BUILDING: WorkKind = WorkKind::new("Building a shape", WorkStep::Standing);
 pub static PLACING_PROPS: WorkKind = WorkKind::new("Placing props", WorkStep::Standing);

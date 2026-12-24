@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::run::{RunOwner, RunSetup, ScriptRun};
+use super::run::{RunOwner, RunSetup, StepsRun};
 
 /// What a designer asks of the play of a thing.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,8 +12,8 @@ pub(crate) enum PlayAsk {
 }
 
 #[derive(Default)]
-pub struct ScriptViews {
-    pub run: Option<ScriptRun>,
+pub struct StepsViews {
+    pub run: Option<StepsRun>,
     setups: HashMap<RunOwner, RunSetup>,
     asked: Option<Asked>,
 }
@@ -27,12 +27,12 @@ struct Asked {
     seen: u64,
 }
 
-impl ScriptViews {
-    pub(crate) fn run_of(&self, owner: &RunOwner) -> Option<&ScriptRun> {
+impl StepsViews {
+    pub(crate) fn run_of(&self, owner: &RunOwner) -> Option<&StepsRun> {
         self.run.as_ref().filter(|run| run.of == *owner)
     }
 
-    pub(crate) fn run_of_mut(&mut self, owner: &RunOwner) -> Option<&mut ScriptRun> {
+    pub(crate) fn run_of_mut(&mut self, owner: &RunOwner) -> Option<&mut StepsRun> {
         self.run.as_mut().filter(|run| run.of == *owner)
     }
 

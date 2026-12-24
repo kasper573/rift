@@ -17,7 +17,7 @@ use super::playing::Motion;
 use super::rigging::{self, BodyRig, RigFiles};
 use super::skeleton::{
     self, BodyEasing, BodyRegion, Clasp, ClipCell, ClipJoin, ClipName, Colours, Cue, Hand,
-    JointName, KeptClip, KeptTo, Layer, PlayName, Rung, TintName,
+    KeptClip, KeptTo, Layer, PlayName, Rung, TintName,
 };
 use super::stance::{StanceId, StanceRow};
 use super::{Action, Pose};
@@ -811,11 +811,6 @@ impl ActorModel {
 
     pub fn hitbox(&self) -> Capsule {
         self.def.hitbox.into()
-    }
-
-    /// Whether the model has a joint called `joint`.
-    pub fn has_joint(&self, joint: &JointName) -> bool {
-        self.rig.tree.named(joint.as_str()).is_some()
     }
 
     /// The pieces the body has on of itself.

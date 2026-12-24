@@ -29,8 +29,6 @@ use crate::systems::skill::{self, HotbarEntry, HotbarSlot, Learned, Rank, SkillD
 use crate::systems::stat::Stats;
 use crate::systems::status::StatusEffectId;
 
-pub type TestCharacterId = ContentId<TestCharacterDef>;
-
 /// A character a designer plays the game as to try it, as far along as the file says. It holds what
 /// it still has under way as time left, counted from when it joins.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]

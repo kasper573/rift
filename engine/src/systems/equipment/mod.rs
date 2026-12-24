@@ -243,14 +243,12 @@ pub fn body_slots(world: &World, actor: Entity) -> Vec<EquipmentSlot> {
 }
 
 /// Where items put on one after another are worn on `body`, each as equipping puts it: what it
-/// displaced is not put back on.
+/// displaced is not put back on, and what is worn in a slot the body lacks is not put on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PutOn {
     pub slots: BTreeMap<EquipmentPlace, ItemId>,
     /// What a later item displaced, with the item that displaced it.
     pub displaced: Vec<(ItemId, ItemId)>,
-    /// What is worn in a slot the body does not have, and so is not put on.
-    pub unfit: Vec<ItemId>,
 }
 
 pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
@@ -259,8 +257,7 @@ pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
     let mut put = PutOn::default();
     for &item in items {
         match item.get(content).wear(content) {
-            Some(Wear::Worn { slot, .. }) if !body_slots.contains(slot) => put.unfit.push(item),
-            Some(Wear::Worn { slot, .. }) => {
+            Some(Wear::Worn { slot, .. }) if body_slots.contains(slot) => {
                 if let Some(there) = put.slots.insert(EquipmentPlace::Slot(slot.clone()), item) {
                     put.displaced.push((there, item));
                 }
@@ -286,63 +283,10 @@ pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
                 put.displaced
                     .extend(placement.returned.into_iter().map(|there| (there, item)));
             }
-            None => {}
+            Some(Wear::Worn { .. }) | None => {}
         }
     }
     put
-}
-
-/// What a list of items put on in order must be: equipment, each worn in a slot the body has, every
-/// one still worn once the last is on.
-pub fn check_put_on(
-    content: &Content,
-    body: &ActorModel,
-    items: &[ItemId],
-    pointer: &str,
-    check: &mut crate::core::content::RowCheck,
-) {
-    for (index, &item) in items.iter().enumerate() {
-        if item.get(content).wear(content).is_none() {
-            check.error(
-                format!("{pointer}/{index}"),
-                "not wearable",
-                item.path(content),
-                "an equipment item",
-            );
-        }
-    }
-    let put = put_on(content, body, items);
-    for item in put.unfit {
-        check.error(
-            pointer,
-            "no such slot",
-            format!("{} is worn in a slot the body lacks", item.path(content)),
-            format!(
-                "items worn in the slots of the body: {}",
-                body.def()
-                    .slots
-                    .iter()
-                    .map(EquipmentSlot::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        );
-    }
-    for (there, by) in put.displaced {
-        check.error(
-            pointer,
-            "displaced",
-            format!(
-                "{} takes the place of {}",
-                by.path(content),
-                there.path(content)
-            ),
-            format!(
-                "items worn together, in at most {} hands, one a slot and one tool",
-                body.hands().len().max(1)
-            ),
-        );
-    }
 }
 
 /// Takes off what is worn in `slot`, from every hand it takes, back into the bag. Named a slot
