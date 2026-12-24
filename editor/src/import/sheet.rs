@@ -41,8 +41,10 @@ use crate::tabs::file_title;
 /// Where the files were let go of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SheetPlace {
-    /// On the list of bodies, in this folder.
+    /// In this folder.
     Folder(String),
+    /// Nowhere of their own: each thing made of them lies where most of its kind do.
+    Game,
     /// On the page of this body, the pieces of this group of its clothes in sight.
     Body {
         body: String,
@@ -50,6 +52,12 @@ pub enum SheetPlace {
     },
     /// On the page of this creature or class.
     Wearer(String),
+}
+
+impl SheetPlace {
+    pub(crate) fn is_a_body(&self) -> bool {
+        matches!(self, SheetPlace::Body { .. })
+    }
 }
 
 /// What the files become.
@@ -462,7 +470,9 @@ impl ImportSheet {
         let folder = match &self.place {
             SheetPlace::Folder(folder) => folder.clone(),
             SheetPlace::Body { body, .. } => parent_of(body).to_owned(),
-            SheetPlace::Wearer(_) => rows::home_of(&files.index(), BodyDef::TABLE),
+            SheetPlace::Game | SheetPlace::Wearer(_) => {
+                rows::home_of(&files.index(), BodyDef::TABLE)
+            }
         };
         let path = rows::new_path(&files, &folder, BodyDef::TABLE, &stem);
         let first = self.models.first().ok_or("there is no model")?;

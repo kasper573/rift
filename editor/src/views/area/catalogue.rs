@@ -26,7 +26,6 @@ use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
 use super::{AreaSnapshot, nodes, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
-use crate::import::sheet::SheetPlace;
 use crate::keymap::EditorKey;
 use crate::naming;
 use crate::rows;
@@ -337,10 +336,9 @@ fn take(editor: &mut Editor, view_key: &str, picked: Option<Picked>) {
         }
         Some(Picked::Make(table)) => make(editor, view_key, table),
         Some(Picked::ImportModel) => {
-            let folder = crate::lists::current_folder(editor);
             let picked = rfd::FileDialog::new().set_title("Import a model");
             if let Some(sources) = rows::picked_files(picked) {
-                crate::import::begin(editor, SheetPlace::Folder(folder), sources);
+                crate::drops::bring_in(editor, sources);
             }
         }
         None => {}

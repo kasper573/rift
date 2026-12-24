@@ -7,6 +7,7 @@ use bevy::math::{Quat, Vec3};
 use editor::app::Editor;
 use editor::import;
 use editor::import::sheet::{self, Becomes, SheetPlace};
+use editor::lists;
 use engine::core::content::ContentFile;
 use engine::core::content::files::part_file;
 use engine::core::content::gltf::{self, NodeTree, Rest, TreeNode};
@@ -222,20 +223,53 @@ fn a_file_let_go_of_over_a_creature_becomes_its_body() {
 #[test]
 fn what_letting_go_of_files_does_is_said_while_they_are_held_over_each_counted_once() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(game(), &scratch);
+    let stock = |of: u8| format!("stock/crosshairs/{of}.png");
+    let stocked = (0..20).fold(game(), |game, of| {
+        game.asset(&stock(of), testkit::png(1, 1))
+    });
+    let mut editor = support::open(stocked, &scratch);
     let mut window = Window::new(1600.0);
-    let (beast, bird) = ("/tmp/Beast.glb", "/tmp/Bird.glb");
-    editor.open_row(NpcDef::TABLE, &path("npc", "guard"));
-    for (files, said) in [
-        (vec![beast, beast], "Beast.glb becomes the body of guard"),
-        (
-            vec![beast, bird, beast, bird],
-            "2 files become the body of guard",
-        ),
-    ] {
-        let drawn = window.held_over(&mut editor, &files);
-        assert!(drawn.rect(said).is_some(), "{said}: {drawn:?}");
+    let held = tempfile::tempdir().expect("a folder");
+    let file = |name: &str, bytes: Vec<u8>| {
+        let file = held.path().join(name);
+        std::fs::write(&file, bytes).expect("a file");
+        file.to_string_lossy().into_owned()
+    };
+    let beast = testkit::skin_glb(&beast(), &BEAST_CLIPS);
+    let broken = beast[..beast.len() - 40].to_vec();
+    let candle = testkit::box_glb(Vec3::ONE, "wax", [1.0; 4]);
+    let beast = file("Beast.glb", beast);
+    let broken = file("Broken.glb", broken);
+    let (candle, lamp) = (file("Candle.glb", candle.clone()), file("Lamp.glb", candle));
+    let apple = file("Apple.png", testkit::png(1, 1));
+
+    let mut said = |editor: &mut Editor, files: &[&String], said: &str| {
+        let files: Vec<&str> = files.iter().map(|file| file.as_str()).collect();
+        let drawn = window.held_over(editor, &files);
+        let told = drawn.0.iter().any(|(text, _)| text.starts_with(said));
+        assert!(told, "{said}: {drawn:?}");
+    };
+    let guard = path("npc", "guard");
+    for beside in [None, Some(guard.as_str()), Some(&stock(3))] {
+        if let Some(listed) = beside {
+            lists::reveal(&mut editor, listed);
+        }
+        said(&mut editor, &[&apple], "Apple.png comes into Interface");
+        said(&mut editor, &[&beast], "Beast.glb comes in as a body");
+        said(&mut editor, &[&candle], "Candle.glb comes in as a prop");
     }
+    let both = [&candle, &lamp, &candle, &lamp];
+    said(&mut editor, &both, "2 files come in as props");
+    let refused = "Broken.glb can't come in: the model doesn't read";
+    said(&mut editor, &[&broken], refused);
+    let some = "1 of 2 files can't come in, such as Broken.glb: the model doesn't read";
+    said(&mut editor, &[&candle, &broken], some);
+
+    editor.open_row(NpcDef::TABLE, &guard);
+    let becomes = "Beast.glb becomes the body of guard";
+    said(&mut editor, &[&beast, &beast], becomes);
+    said(&mut editor, &[&candle], "Candle.glb comes in as a prop");
+    said(&mut editor, &[&apple], "Apple.png comes into Interface");
 }
 
 #[test]

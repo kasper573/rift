@@ -12,6 +12,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::{
     AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
 };
+use engine::systems::area::prop::PropDef;
 use engine::systems::messages::Messages;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -583,6 +584,72 @@ pub fn new_file(editor: &mut Editor, table: &str) {
     naming::begin_new(editor, table);
 }
 
+/// The list the files called `names` come to stand in: the props' where any is a model, else the
+/// first's. None for files of no kind, as a folder or an archive is.
+fn list_joined(names: &[String]) -> Option<&'static EditorList> {
+    if names.iter().any(|name| is_model_name(name)) {
+        return list_of_kind(PropDef::TABLE);
+    }
+    let name = names.first()?;
+    let holding = |kind: AssetKind| {
+        let ext = extension_of(name);
+        kind.extensions().contains(&ext.as_str())
+    };
+    if holding(AssetKind::Audio) {
+        return list_of_kind(SfxDef::TABLE);
+    }
+    if holding(AssetKind::Image) {
+        let pictures = ListedThings::Media(AssetKind::Image);
+        return LISTS.iter().find(|list| list.holds == pictures);
+    }
+    list_of_kind(table_of(name)?)
+}
+
+/// Whether the names of the files say which list they come to stand in.
+pub(crate) fn is_of_a_kind(names: &[String]) -> bool {
+    list_joined(names).is_some()
+}
+
+/// Whether a file called `name` is a model, or would be if it could be read.
+pub(crate) fn is_model_name(name: &str) -> bool {
+    matches!(extension_of(name).as_str(), "glb" | "gltf" | "fbx")
+}
+
+fn extension_of(name: &str) -> String {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase());
+    ext.unwrap_or_default()
+}
+
+/// The folder the files called `names` land in where nobody says which: the one most things of
+/// their kind lie in, and the top of the game for files of no kind.
+pub(crate) fn folder_joined(editor: &Editor, names: &[String]) -> String {
+    let list = list_joined(names).zip(editor.project.as_ref());
+    list.map_or_else(String::new, |(list, project)| home_in(project, list))
+}
+
+/// What the group `folder` is called in the list the files called `names` come to stand in.
+pub(crate) fn group_joined(editor: &Editor, names: &[String], folder: &str) -> String {
+    let list = list_joined(names).unwrap_or_else(|| open_list(editor));
+    let index = editor.project.as_ref().map(|project| project.files.index());
+    index.map_or_default(|index| group_name(&index, list, folder))
+}
+
+/// The folder most things of `list` lie in. A media file nothing uses is no thing of the game yet,
+/// and a set of them brought in to pick from may outnumber all that are.
+fn home_in(project: &Project, list: &EditorList) -> String {
+    let index = project.files.index();
+    if let ListedThings::Kind(table) = list.holds {
+        return rows::home_of(&index, table);
+    }
+    let rows = list.rows(&index);
+    let used: Vec<String> = (rows.iter())
+        .filter(|path| !project.unused.has_asset(path))
+        .cloned()
+        .collect();
+    let folder = rows::fullest_folder(used).or_else(|| rows::fullest_folder(rows));
+    folder.unwrap_or_default()
+}
+
 /// The folder files brought into the open list land in: the group marked, or the one of what is
 /// marked, or the one most of the list's things lie in.
 pub fn current_folder(editor: &Editor) -> String {
@@ -602,7 +669,7 @@ pub(crate) fn folder_of_list(editor: &Editor, list: &EditorList) -> String {
     if list.is_fixed() {
         return String::new();
     }
-    rows::fullest_folder(list.rows(&index)).unwrap_or_default()
+    home_in(project, list)
 }
 
 fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage> {

@@ -16,12 +16,12 @@ pub mod rig;
 pub mod sheet;
 pub(crate) mod taking;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::files::{GameFile, classify, part_file, without_extension};
+use engine::core::content::files::{FileType, GameFile, classify, part_file, without_extension};
 use engine::core::content::media;
-use engine::core::content::{AssetKind, ContentFile, fields_file, parent_of, table_of};
+use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
@@ -67,6 +67,60 @@ pub struct Incoming {
     prop: Option<Model>,
 }
 
+/// Files read off the disk to come into the game, and what they come in as.
+pub struct Arrival {
+    sorted: Sorted,
+    comes_as: ComesAs,
+}
+
+/// What files brought into the game come in as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComesAs {
+    /// A body, or the part of one, all of them together.
+    Body,
+    /// A prop each.
+    Props,
+    /// Files of the game as they are, or props among such files.
+    Files,
+    /// This many of them don't come in, the first of them called `name`.
+    Refused {
+        count: usize,
+        name: String,
+        why: String,
+    },
+}
+
+impl Arrival {
+    /// Reads `sources`, let go of over the page of a body where `on_a_body`, `reading` told the
+    /// path of each file before it is read.
+    pub fn read(sources: &[impl AsRef<Path>], on_a_body: bool, reading: &dyn Fn(&str)) -> Arrival {
+        Arrival::of(gather(sources, reading), on_a_body)
+    }
+
+    fn of(gathered: Gathered, on_a_body: bool) -> Arrival {
+        let sorted = sorted(on_a_body, gathered);
+        let comes_as = match &sorted {
+            Sorted::Rigged { .. } => ComesAs::Body,
+            Sorted::Apart(gathered) => come_apart(gathered),
+        };
+        Arrival { sorted, comes_as }
+    }
+
+    pub fn comes_as(&self) -> &ComesAs {
+        &self.comes_as
+    }
+
+    /// The bytes of the one file it is, where it is one.
+    pub(crate) fn into_only_file(self) -> Option<Vec<u8>> {
+        match self.sorted {
+            Sorted::Apart(mut gathered) if gathered.files.len() == 1 => {
+                gathered.files.pop().map(|file| file.bytes)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Reads `sources`, the editor waiting for it, then takes them in where they were let go of: models
 /// with joints, files of clips and masks as the body, or the part of one, they become, and anything
 /// else from a list of what they hold.
@@ -75,35 +129,48 @@ pub fn begin(editor: &mut Editor, place: SheetPlace, sources: Vec<PathBuf>) {
         editor.warn("Open a game folder to import files into it");
         return;
     }
+    let on_a_body = place.is_a_body();
     editor.run_busy(
-        "Reading the files to import",
+        READING,
         move |progress| {
             progress.doing("Reading files", None);
-            gather(&sources, &|_| progress.one_more())
+            Arrival::read(&sources, on_a_body, &|_| progress.one_more())
         },
-        move |editor, gathered| take(editor, place, gathered),
+        move |editor, arrival| take_in(editor, place, arrival),
     );
 }
 
+/// What the editor says it waits on while it reads the files let go of.
+pub(crate) const READING: &str = "Reading the files to import";
+
 /// Takes in what was read of the files let go of at `place`.
 pub fn take(editor: &mut Editor, place: SheetPlace, gathered: Gathered) {
-    let gathered = match rigged(&place, gathered) {
-        Rigged::Yes { models, pictures } => {
+    let arrival = Arrival::of(gathered, place.is_a_body());
+    take_in(editor, place, arrival);
+}
+
+/// Takes in the files let go of at `place`.
+pub(crate) fn take_in(editor: &mut Editor, place: SheetPlace, arrival: Arrival) {
+    let gathered = match arrival.sorted {
+        Sorted::Rigged { models, pictures } => {
             if let Err(reason) = sheet::begin(editor, place, models, pictures) {
                 editor.warn(format!("It can't come in: {reason}"));
             }
             return;
         }
-        Rigged::No(gathered) => gathered,
-    };
-    let folder = match &place {
-        SheetPlace::Folder(folder) => folder.clone(),
-        SheetPlace::Body { body: thing, .. } | SheetPlace::Wearer(thing) => {
-            parent_of(thing).to_owned()
-        }
+        Sorted::Apart(gathered) => gathered,
     };
     let Some(project) = &editor.project else {
         return;
+    };
+    let folder = match &place {
+        SheetPlace::Folder(folder) => folder.clone(),
+        SheetPlace::Game | SheetPlace::Body { .. } | SheetPlace::Wearer(_) => {
+            let names: Vec<String> = (gathered.files.iter())
+                .map(|file| file.path.clone())
+                .collect();
+            lists::folder_joined(editor, &names)
+        }
     };
     let (files, failed) = review(&project.files, &folder, gathered);
     let plain = |file: &Incoming| file.take && without_extension(&file.path).is_some();
@@ -125,51 +192,102 @@ pub fn take(editor: &mut Editor, place: SheetPlace, gathered: Gathered) {
     }));
 }
 
-/// What was gathered, where all of it goes into one body.
-enum Rigged {
-    Yes {
+/// What was gathered, by whether all of it goes into one body.
+enum Sorted {
+    Rigged {
         models: Vec<(String, Model)>,
         pictures: Vec<(String, Vec<u8>)>,
     },
-    No(Gathered),
+    Apart(Gathered),
 }
 
-fn rigged(place: &SheetPlace, gathered: Gathered) -> Rigged {
-    let on_a_body = matches!(place, SheetPlace::Body { .. });
-    let mut models = Vec::new();
-    let mut pictures = Vec::new();
-    for found in &gathered.files {
-        let name = file_name(&found.path);
-        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-        match ext.to_lowercase().as_str() {
-            "glb" => match Model::read(&found.bytes) {
-                Ok(model) => models.push((stem.to_owned(), model)),
-                Err(_) => return Rigged::No(gathered),
-            },
-            "png" if on_a_body => pictures.push((stem.to_owned(), found.bytes.clone())),
-            _ => return Rigged::No(gathered),
+fn sorted(on_a_body: bool, gathered: Gathered) -> Sorted {
+    let is_picture = |file: &GatheredFile| {
+        let name = file.path.to_lowercase();
+        on_a_body && name.ends_with(".png")
+    };
+    let models: Vec<&Model> = (gathered.files.iter())
+        .filter_map(|file| file.model.as_ref()?.as_ref().ok())
+        .collect();
+    let pictures = gathered.files.iter().filter(|file| is_picture(file));
+    let only_those = models.len() + pictures.count() == gathered.files.len();
+    let jointed = |model: &&Model| model.has_joints() || model.shows_nothing();
+    let drawn = || models.iter().filter(|model| !model.shows_nothing());
+    // Several bodies at once are each their own, told apart by nobody but whoever brings them.
+    let moving = drawn().filter(|model| !model.clips().is_empty()).count();
+    let known = drawn()
+        .next()
+        .map(|model| model.names())
+        .unwrap_or_default();
+    let apart = drawn().filter(|model| {
+        let top = model.top_joint();
+        top.is_some_and(|(top, _)| known.contains(&top))
+    });
+    let one_body = moving <= 1 && apart.count() <= 1;
+    let drawn_first = on_a_body || models.iter().any(|model| model.has_joints());
+    let rigged = gathered.failed.is_empty()
+        && !gathered.files.is_empty()
+        && only_those
+        && models.iter().all(jointed)
+        && drawn_first
+        && (one_body || on_a_body);
+    if !rigged {
+        return Sorted::Apart(gathered);
+    }
+    let (mut models, mut pictures) = (Vec::new(), Vec::new());
+    for file in gathered.files {
+        let name = file_name(&file.path);
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let stem = stem.to_owned();
+        match file.model {
+            Some(Ok(model)) => models.push((stem, model)),
+            _ => pictures.push((stem, file.bytes)),
         }
     }
-    let has_joints = |model: &Model| model.has_joints() || model.shows_nothing();
-    let jointed = models.iter().all(|(_, model)| has_joints(model));
-    let drawn = models.iter().filter(|(_, model)| !model.shows_nothing());
-    // Several bodies at once are each their own, told apart by nobody but whoever brings them.
-    let one_body = drawn.filter(|(_, model)| !model.clips().is_empty()).count() <= 1;
-    let first = models.iter().find(|(_, model)| !model.shows_nothing());
-    let known = first.map(|(_, model)| model.names()).unwrap_or_default();
-    let apart = models.iter().filter(|(_, model)| {
-        !model.shows_nothing()
-            && model
-                .top_joint()
-                .is_some_and(|(top, _)| known.contains(&top))
-    });
-    let one_body = one_body && apart.count() <= 1;
-    let any = !models.is_empty() || !pictures.is_empty();
-    let drawn_first = on_a_body || models.iter().any(|(_, model)| model.has_joints());
-    if gathered.failed.is_empty() && any && jointed && drawn_first && (one_body || on_a_body) {
-        Rigged::Yes { models, pictures }
-    } else {
-        Rigged::No(gathered)
+    Sorted::Rigged { models, pictures }
+}
+
+/// What the files `gathered` come in as, each by itself.
+fn come_apart(gathered: &Gathered) -> ComesAs {
+    let types = registry().file_types();
+    let mut props = 0;
+    let mut refused: Vec<(&str, String)> = (gathered.failed.iter())
+        .map(|failure| (failure.path.as_str(), failure.why.clone()))
+        .collect();
+    for file in &gathered.files {
+        match verdict(&file.path, file.model.as_ref(), &types) {
+            Verdict::Prop => props += 1,
+            Verdict::File => {}
+            Verdict::Refused(why) => refused.push((&file.path, why)),
+        }
+    }
+    let count = refused.len();
+    match refused.into_iter().next() {
+        Some((name, why)) => ComesAs::Refused {
+            count,
+            name: file_name(name).to_owned(),
+            why,
+        },
+        None if props > 0 && props == gathered.files.len() => ComesAs::Props,
+        None => ComesAs::Files,
+    }
+}
+
+/// What a file comes in as by itself.
+enum Verdict {
+    Prop,
+    File,
+    Refused(String),
+}
+
+/// What the file at `path` comes in as, `model` what it holds where it is one.
+fn verdict(path: &str, model: Option<&Result<Model, String>>, types: &[FileType]) -> Verdict {
+    match model {
+        Some(Err(why)) => Verdict::Refused(format!("the model doesn't read: {why}")),
+        Some(Ok(model)) if is_prop(model) => {
+            not_a_prop(model).map_or(Verdict::Prop, Verdict::Refused)
+        }
+        _ => refusal(path, types).map_or(Verdict::File, Verdict::Refused),
     }
 }
 
@@ -191,20 +309,16 @@ pub fn review(
             } else {
                 format!("{folder}/{named}")
             };
-            let model = path.ends_with(".glb").then(|| Model::read(&found.bytes));
-            let (path, prop, broken) = match model {
-                Some(Ok(model)) if is_prop(&model) => {
-                    let prop = prop_path(&path);
-                    let heavy = not_a_prop(&model);
-                    (part_file(&prop, ".glb"), Some(model), heavy)
-                }
-                Some(Err(why)) => (path, None, Some(format!("the model doesn't read: {why}"))),
-                _ => (path, None, None),
+            let verdict = verdict(&path, found.model.as_ref(), &types);
+            let prop = found.model.and_then(Result::ok).filter(is_prop);
+            let path = match &prop {
+                Some(_) => part_file(&prop_path(&path), ".glb"),
+                None => path,
             };
-            let refused = broken.or_else(|| match &prop {
-                Some(_) => None,
-                None => refusal(&path, &types),
-            });
+            let refused = match verdict {
+                Verdict::Refused(why) => Some(why),
+                Verdict::Prop | Verdict::File => None,
+            };
             let sound = without_extension(&path);
             let replaces =
                 files.contains(&path) || sound.is_some_and(|sound| clip_of(files, sound).is_some());
@@ -377,7 +491,8 @@ fn stated_by(project: &Project, path: &str) -> Vec<String> {
 
 pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> Option<ModalDialog> {
     let mut outcome = None;
-    let into = lists::group_in_open_list(editor, &dialog.folder);
+    let names: Vec<String> = dialog.files.iter().map(|file| file.path.clone()).collect();
+    let into = lists::group_joined(editor, &names, &dialog.folder);
     dialog::card(ctx, "import", 760.0, |ui| {
         dialog::title(ui, &format!("Import into {into}"));
         ui.add_space(4.0);
@@ -564,7 +679,7 @@ fn is_prop(model: &Model) -> bool {
 
 /// Why the file at `path` is never imported: the game would read it as content or settings, or
 /// refuse its name, or never see it.
-fn refusal(path: &str, types: &[engine::core::content::files::FileType]) -> Option<String> {
+fn refusal(path: &str, types: &[FileType]) -> Option<String> {
     if path.split('/').any(|part| part.starts_with('.')) {
         return Some("hidden: the game never sees it".to_owned());
     }

@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use super::fbx::glb_of_fbx;
+use super::model::Model;
 
 /// Every file found, by its path under the folder it is imported into, and every one that could
 /// not be read or converted.
@@ -19,6 +20,20 @@ pub struct GatheredFile {
     pub path: String,
     pub bytes: Vec<u8>,
     pub came: Came,
+    /// What it holds where it is a model, or why it doesn't read.
+    pub(super) model: Option<Result<Model, String>>,
+}
+
+impl GatheredFile {
+    fn read(path: String, bytes: Vec<u8>, came: Came) -> GatheredFile {
+        let is_model = extension(&path).as_deref() == Some("glb");
+        GatheredFile {
+            model: is_model.then(|| Model::read(&bytes)),
+            path,
+            bytes,
+            came,
+        }
+    }
 }
 
 /// How a found file came to be what is imported.
@@ -97,14 +112,14 @@ fn take(gathered: &mut Gathered, path: String, bytes: Vec<u8>, came: Came, readi
     match extension(&path).as_deref() {
         Some("zip") => unpack(gathered, &path, &bytes, reading),
         Some("fbx") => match glb_of_fbx(&bytes) {
-            Ok(glb) => gathered.files.push(GatheredFile {
-                path: format!("{}.glb", &path[..path.len() - ".fbx".len()]),
-                bytes: glb,
-                came: Came::Converted { from: path },
-            }),
+            Ok(glb) => gathered.files.push(GatheredFile::read(
+                format!("{}.glb", &path[..path.len() - ".fbx".len()]),
+                glb,
+                Came::Converted { from: path },
+            )),
             Err(why) => gathered.failed.push(GatherFailure { path, why }),
         },
-        _ => gathered.files.push(GatheredFile { path, bytes, came }),
+        _ => gathered.files.push(GatheredFile::read(path, bytes, came)),
     }
 }
 

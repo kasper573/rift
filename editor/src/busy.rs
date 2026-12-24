@@ -239,6 +239,7 @@ impl Editor {
     /// Waits out every step the editor waits on, blocking: for what must hold before going on,
     /// such as a test's next step.
     pub fn finish_busy(&mut self) {
+        self.finish_held();
         while self.busy.is_busy() {
             if let Some(step) = self.busy.steps.front_mut() {
                 step.wait.get().block(&mut self.project);
@@ -336,7 +337,7 @@ impl<T: Send + 'static> Wait for OffFrame<T> {
 }
 
 /// What the thread `running` made, or its panic, carried on here.
-fn joined<T>(running: JoinHandle<T>) -> T {
+pub(crate) fn joined<T>(running: JoinHandle<T>) -> T {
     running
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))

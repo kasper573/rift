@@ -9,9 +9,7 @@ use ui::{controls, ends, face, ink, menu, panel, theme, words};
 use super::{history, region, request_close, start};
 use crate::app::Editor;
 use crate::findings;
-use crate::import::sheet::SheetPlace;
 use crate::keymap::EditorKey;
-use crate::lists;
 use crate::modal::CloseThen;
 use crate::play;
 use crate::scenes::WindowMenu;
@@ -128,10 +126,9 @@ fn game_menu(editor: &mut Editor, ui: &mut Ui) {
         }
         let has_game = editor.project.is_some();
         if menu::entry_if(ui, has_game, "Import…").clicked() {
-            let folder = lists::current_folder(editor);
             let picked = rfd::FileDialog::new().set_title("Import files");
             if let Some(sources) = crate::rows::picked_files(picked) {
-                crate::import::begin(editor, SheetPlace::Folder(folder), sources);
+                crate::drops::bring_in(editor, sources);
             }
             ui.close();
         }

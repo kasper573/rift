@@ -754,6 +754,18 @@ pub enum EditorDrop {
     /// They fill the set of letters in a folder: the one in front, or the one the creature in front
     /// speaks with.
     FillsLetters { folder: String },
+    /// The models among them are still being read, so what they become isn't known yet.
+    Read,
+    /// They become a new body.
+    BecomesBody,
+    /// Each becomes a new prop.
+    BecomesProps,
+    /// This many of them don't come in, the first of them called `name`.
+    Refused {
+        count: usize,
+        name: String,
+        why: String,
+    },
     /// They are imported into a folder of the game.
     ComesIn { folder: String },
 }

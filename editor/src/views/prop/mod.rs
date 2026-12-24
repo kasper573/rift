@@ -6,7 +6,6 @@ pub(crate) mod doubt;
 pub mod footprint;
 pub mod turntable;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use engine::core::content::Content;
@@ -35,7 +34,6 @@ use crate::views::ViewMap;
 #[derive(Default)]
 pub struct PropViews {
     pub views: ViewMap<PropView>,
-    pub drops: Vec<PathBuf>,
 }
 
 pub struct PropView {
@@ -76,7 +74,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     ensure_view(editor, key);
-    take_drops(editor, key);
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
@@ -415,24 +412,4 @@ fn outline_act(ui: &mut Ui, row: &PropDef, drawing: bool, fitted: bool) -> Optio
     ];
     let mut acts = acts.into_iter();
     acts.find_map(|(button, act)| button.clicked().then_some(act))
-}
-
-/// Takes the files dropped on the view: a glTF binary replaces the model.
-fn take_drops(editor: &mut Editor, key: &str) {
-    let drops = std::mem::take(&mut editor.views.prop.drops);
-    for path in drops {
-        let glb = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
-        if !glb {
-            editor.warn("Drop a .glb to replace the model");
-            continue;
-        }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                replace_model(editor, key, bytes);
-            }
-            Err(error) => editor.warn(format!("{}: {error}", path.display())),
-        }
-    }
 }

@@ -435,6 +435,8 @@ pub struct Editor {
     pub play: play::PlayTest,
     pub pick: Option<PlacePick>,
     pub busy: crate::busy::Busy,
+    /// The files another program holds over the window, where they need reading.
+    pub(crate) held: Option<crate::drops::HeldFiles>,
     pub quit: bool,
 }
 
@@ -504,6 +506,7 @@ impl Editor {
             play: PlayTest::default(),
             pick: None,
             busy: Default::default(),
+            held: None,
             quit: false,
         }
     }
