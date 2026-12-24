@@ -27,6 +27,9 @@ pub(crate) struct NumberedRow {
     pub beside: Option<String>,
     /// Whether its numbers follow from something else on the page, so that none is typed here.
     pub worked_out: bool,
+    /// What on the page its numbers follow from, on a line under them, where rows of one name
+    /// follow from more than one thing.
+    pub follows: Option<String>,
 }
 
 /// What a number is at each step: one for all of them, or one each.
@@ -167,9 +170,18 @@ const BETWEEN: f32 = 8.0;
 /// The room of the mark beside a row's name.
 const MARK: f32 = 18.0;
 const LINE: f32 = controls::CONTROL_HEIGHT + 6.0;
+/// The line under a row that says what its numbers follow from.
+const FOLLOWS: f32 = 16.0;
 /// The least room for what a row is for to stand beside it.
 const ABOUT: f32 = 170.0;
 const ADDER: f32 = 84.0;
+
+/// How far under the top of the table the row at `index` of `rows` begins, or where they end.
+fn top_of(rows: &[NumberedRow], index: usize) -> f32 {
+    let before = rows[..index].iter();
+    let said = before.filter(|row| row.follows.is_some()).count();
+    LINE * (index + 1) as f32 + FOLLOWS * said as f32
+}
 
 impl NumberedTable<'_> {
     pub fn show(self, ui: &mut Ui, cx: &mut FormCx, rows: &mut [NumberedRow]) -> NumberedShown {
@@ -178,7 +190,7 @@ impl NumberedTable<'_> {
         let whole = self.steps as f32 * (CELL + BETWEEN) + adder;
         let room = ui.available_width() - LABELS;
         let bar = if whole > room { 12.0 } else { 0.0 };
-        let height = LINE * (rows.len() + 1) as f32 + bar;
+        let height = top_of(rows, rows.len()) + bar;
         let size = Vec2::new(ui.available_width(), height);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         shown.act = self.labels(ui, rect, rows, whole + ABOUT <= room);
@@ -190,12 +202,12 @@ impl NumberedTable<'_> {
             .auto_shrink([false, false])
             .show(&mut within, |ui| {
                 ui.set_width(whole.min(whole.max(1.0)));
-                ui.set_height(LINE * (rows.len() + 1) as f32);
+                ui.set_height(top_of(rows, rows.len()));
                 let origin = ui.min_rect().min;
                 self.headings(ui, origin, &mut shown);
-                for (index, row) in rows.iter_mut().enumerate() {
-                    let top = origin + Vec2::new(0.0, LINE * (index + 1) as f32);
-                    if self.numbers(ui, cx, top, row, &mut shown.changed) {
+                for index in 0..rows.len() {
+                    let top = origin + Vec2::new(0.0, top_of(rows, index));
+                    if self.numbers(ui, cx, top, &mut rows[index], &mut shown.changed) {
                         shown.row = Some(index);
                     }
                 }
@@ -203,7 +215,7 @@ impl NumberedTable<'_> {
         if whole + ABOUT <= room {
             for (index, row) in rows.iter().enumerate() {
                 let left = cells.left() + whole;
-                let top = cells.top() + LINE * (index + 1) as f32;
+                let top = cells.top() + top_of(rows, index);
                 let place = Rect::from_min_max(
                     egui::pos2(left, top),
                     egui::pos2(rect.right(), top + controls::CONTROL_HEIGHT),
@@ -244,19 +256,28 @@ impl NumberedTable<'_> {
         told: bool,
     ) -> Option<NumberedAct> {
         let mut act = None;
-        let name = |ui: &mut Ui, index: usize, add: &mut dyn FnMut(&mut Ui)| {
+        let name = |ui: &mut Ui, top: f32, add: &mut dyn FnMut(&mut Ui)| {
             let place = Rect::from_min_size(
-                rect.min + Vec2::new(0.0, LINE * index as f32),
+                rect.min + Vec2::new(0.0, top),
                 Vec2::new(LABELS - 6.0, controls::CONTROL_HEIGHT),
             );
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             add(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout)));
         };
-        name(ui, 0, &mut |ui| {
+        name(ui, 0.0, &mut |ui| {
             ui.label(face::small_faint(ui::words::capitalised(self.step)));
         });
         for (index, row) in rows.iter().enumerate() {
-            name(ui, index + 1, &mut |ui| {
+            let top = top_of(rows, index);
+            if let Some(follows) = &row.follows {
+                let place = Rect::from_min_size(
+                    rect.min + Vec2::new(0.0, top + controls::CONTROL_HEIGHT),
+                    Vec2::new(rect.width(), FOLLOWS),
+                );
+                let mut under = ui.new_child(UiBuilder::new().max_rect(place));
+                under.add(egui::Label::new(face::small_faint(follows)).truncate());
+            }
+            name(ui, top, &mut |ui| {
                 let label = theme::muted(&row.label).color(ui::ink::INK);
                 let room = (ui.available_width() - MARK - 4.0).max(20.0);
                 let label = ui.scope(|ui| {

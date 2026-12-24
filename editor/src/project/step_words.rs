@@ -2,6 +2,7 @@
 //! their files before it and after it.
 
 use engine::core::content::files::{may_be_left_out, without_extension};
+use engine::core::content::locate;
 use engine::core::content::{
     FolderReader, How, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, parent_of, table_of,
 };
@@ -347,6 +348,46 @@ fn fields_apart(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<Field
         let mut label = String::new();
         let field = told.held(name, &mut label, shaped);
         differences(&field, (before, value), found);
+    }
+}
+
+/// Where `now` first holds something else than `was`: the row that came to a list, or the list one
+/// went from. None where they read alike.
+pub(super) fn first_apart(was: &Value, now: &Value) -> Option<String> {
+    let mut at = String::new();
+    let (mut was, mut now) = (was, now);
+    if alike(was, now) {
+        return None;
+    }
+    loop {
+        let (name, held, holds) = match (was, now) {
+            (Value::Object(before), Value::Object(after)) => {
+                let held = |name: &String| before.get(name).unwrap_or(&Value::Null);
+                let changed = after.iter().find(|(name, now)| !alike(held(name), now));
+                let gone = || before.keys().find(|name| !after.contains_key(*name));
+                let Some(name) = changed.map(|(name, _)| name).or_else(gone) else {
+                    return Some(at);
+                };
+                let holds = after.get(name).unwrap_or(&Value::Null);
+                (locate::escape(name), held(name), holds)
+            }
+            (Value::Array(before), Value::Array(after)) => {
+                let mut unlike = before.iter().zip(after);
+                let first = unlike.position(|(was, now)| !alike(was, now));
+                let same = first.unwrap_or(before.len().min(after.len()));
+                let moved = unlike.any(|(was, now)| !alike(was, now));
+                if after.len() < before.len() {
+                    return Some(at);
+                }
+                if after.len() > before.len() || moved {
+                    return Some(format!("{at}/{same}"));
+                }
+                (same.to_string(), &before[same], &after[same])
+            }
+            _ => return Some(at),
+        };
+        at = format!("{at}/{name}");
+        (was, now) = (held, holds);
     }
 }
 

@@ -9,7 +9,7 @@ use ui::egui::{Key, Modifiers, PointerButton};
 
 use crate::page::Page;
 use crate::script_actions::add_step;
-use crate::support::{self, Window};
+use crate::support::{self, Drawn, Window};
 
 fn camp() -> Game {
     ["orc", "goblin", "troll"]
@@ -150,6 +150,25 @@ fn undo_and_redo_go_to_what_they_changed_and_a_page_stays_with_the_thing_it_is_a
     editor.open_path(&goblin);
     editor.redo();
     assert_eq!(front(&editor).as_ref(), Some(&orc));
+
+    let leash = |drawn: &Drawn| drawn.seen("Leash");
+    let turns_to_it = |editor: &mut Editor, window: &mut Window| {
+        support::come(&editor.work.clone(), "the value in sight", || {
+            leash(&window.frame(editor, Vec::new()))
+        })
+    };
+    turns_to_it(&mut editor, &mut Window::low());
+    editor.open_path(&goblin);
+    editor.open_path(&orc);
+    let mut window = Window::low();
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert_eq!(leash(&drawn), None, "opened anew it stands at its top");
+    editor.undo();
+    turns_to_it(&mut editor, &mut window);
+    let turned = leash(&window.frame(&mut editor, Vec::new()));
+    editor.redo();
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert_eq!(leash(&drawn), turned, "it stays while the value shows");
 
     let named = editor::rows::rename(&mut editor, &orc, "chief").expect("renamed");
     editor.finish_busy();

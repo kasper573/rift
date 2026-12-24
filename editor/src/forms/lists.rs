@@ -785,7 +785,8 @@ fn keyed_line(
                 *changed |= FormChange::at(entry_path);
             } else if let Some(held) = entry.get_mut(word.as_str()) {
                 let room = ui.available_width() - PRESSED;
-                ui.allocate_ui(egui::vec2(room, controls::CONTROL_HEIGHT), |ui| {
+                let size = egui::vec2(room, controls::CONTROL_HEIGHT);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
                     *changed |= cells(ui, cx, body, held, &held_at);
                 });
             }

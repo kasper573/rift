@@ -15,7 +15,7 @@ use crate::project::scene_file;
 use crate::row_form;
 use crate::rules;
 use crate::scene_graph;
-use crate::tabs::EditorPage;
+use crate::tabs::{EditorPage, page_in_front};
 use crate::views::area::problems;
 use crate::views::spreadsheet;
 
@@ -34,6 +34,10 @@ pub struct PageLanding {
     /// The heading of the page it was opened under, where the place is the file as a whole.
     heading: Option<&'static str>,
     nearest: Option<DrawnPart>,
+    /// What was drawn nearest the place in the pass before.
+    before: Option<DrawnPart>,
+    /// Whether the page turns to the place only where it is out of sight.
+    only_out_of_sight: bool,
     /// Whether the page has shown or selected anything at the place.
     found: bool,
     arrived: bool,
@@ -51,6 +55,9 @@ struct DrawnPart {
 /// How long a part must stand where it does before the page has come to it: what is above it may
 /// still be finding its height.
 const STILL: u32 = 3;
+
+/// How much of the page shows round a place it turned to because that was out of sight.
+const AROUND: f32 = 24.0;
 
 /// Something new on a page, brought in sight once and followed until it stands still. What moves
 /// it out of sight after that is its user's own doing.
@@ -89,6 +96,12 @@ impl PageLanding {
             place: Some(place),
             ..PageLanding::default()
         };
+    }
+
+    /// Has the page come to `place` if that is out of sight, and stay as it is if not.
+    pub(crate) fn in_sight(&mut self, place: PagePlace) {
+        self.at(place);
+        self.only_out_of_sight = true;
     }
 
     /// Has the page come to its heading `title`, once it is opened at a file as a whole.
@@ -137,17 +150,18 @@ impl PageLanding {
     /// something deeper was drawn in this pass.
     fn come_to(&mut self, ui: &Ui, depth: usize, rect: Rect) {
         let pass = ui.ctx().cumulative_pass_nr();
-        let last = self.nearest.take();
         self.found = true;
-        if let Some(last) = last.as_ref().filter(|last| last.pass == pass)
-            && last.depth >= depth
-        {
-            self.nearest = Some(DrawnPart { ..*last });
-            return;
+        match &self.nearest {
+            Some(nearest) if nearest.pass == pass => {
+                if nearest.depth >= depth {
+                    return;
+                }
+            }
+            _ => self.before = self.nearest.take(),
         }
-        let stood =
-            last.filter(|last| last.depth == depth && last.rect.min.distance(rect.min) < 1.0);
-        let still = stood.map_or(0, |last| last.still + 1);
+        let stood = (self.before.as_ref())
+            .filter(|before| before.depth == depth && before.rect.min.distance(rect.min) < 1.0);
+        let still = stood.map_or(0, |before| before.still + 1);
         self.nearest = Some(DrawnPart {
             pass,
             depth,
@@ -158,15 +172,13 @@ impl PageLanding {
         if self.arrived {
             return;
         }
-        if still >= STILL {
-            self.arrived = true;
-            return;
-        }
-        ui.scroll_to_rect_animation(
-            rect,
-            Some(Align::Center),
-            egui::style::ScrollAnimation::none(),
-        );
+        self.arrived = still >= STILL;
+        let (shown, align) = if self.only_out_of_sight {
+            (rect.expand(AROUND), None)
+        } else {
+            (rect, Some(Align::Center))
+        };
+        ui.scroll_to_rect_animation(shown, align, egui::style::ScrollAnimation::none());
         ui.ctx().request_repaint();
     }
 
@@ -176,7 +188,9 @@ impl PageLanding {
     }
 
     /// Lets go of the place once the designer goes on: a press anywhere after the page came to it.
-    pub(crate) fn end_with(&mut self, ctx: &egui::Context) {
+    /// A turn of the wheel leaves it marked, and the page where the wheel takes it.
+    pub fn end_with(&mut self, ctx: &egui::Context) {
+        self.arrived |= ctx.input(|i| i.smooth_scroll_delta != Vec2::ZERO);
         if self.place.is_some() && ctx.input(|i| i.pointer.any_pressed()) {
             self.leave();
         }
@@ -244,6 +258,29 @@ impl Editor {
             }
             _ => {}
         }
+    }
+}
+
+impl Editor {
+    /// Has the page in front show the first of `places` it is about.
+    pub(crate) fn show_in_front(&mut self, places: Vec<PagePlace>) {
+        self.form.landing.leave();
+        let Some(front) = page_in_front(self) else {
+            return;
+        };
+        let shown = places.into_iter().find(|place| {
+            let thing = content_holding(&place.file).unwrap_or(&place.file);
+            front.shows(thing) || page_of(place).as_ref() == Some(&front)
+        });
+        let Some(place) = shown else {
+            return;
+        };
+        let thing = content_holding(&place.file).unwrap_or(&place.file);
+        let around = place.pointer.rsplit_once('/').map(|(around, _)| around);
+        if let Some(around) = around.filter(|around| !around.is_empty()) {
+            row_form::unfold_to(self, thing, around);
+        }
+        self.form.landing.in_sight(place);
     }
 }
 

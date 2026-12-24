@@ -793,9 +793,9 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
                 let mut told_rows = Vec::new();
                 for at in within {
                     let line = &lines[*at];
-                    let about = line.grey.as_deref().unwrap_or(&line.about);
                     let lit = first == Some(*at) && !typed.is_empty();
-                    let pressed = menu_line(ui, &line.title, about, line.grey.is_some(), lit);
+                    let pressed =
+                        menu_line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
                     if pressed.clicked() {
                         picked = Some(*at);
                     }
@@ -834,13 +834,15 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
 }
 
 /// A line of a menu: what it is, and under that what it does in small.
+/// An entry of a menu with what it is `about` under its title, or why it is `refused`.
 pub(super) fn menu_line(
     ui: &mut Ui,
     title: &str,
     about: &str,
-    blocked: bool,
+    refused: Option<&str>,
     lit: bool,
 ) -> Response {
+    let about = refused.unwrap_or(about);
     let mut said = egui::text::LayoutJob::default();
     said.append(title, 0.0, face::TextRole::Body.format(ink::INK));
     if !about.is_empty() {
@@ -851,8 +853,13 @@ pub(super) fn menu_line(
     let line = egui::Button::selectable(lit, said)
         .wrap()
         .min_size(egui::vec2(ui.available_width(), 0.0));
-    let response = ui.add_enabled(!blocked, line);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, title));
+    let response = ui.add_enabled(refused.is_none(), line);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, refused.is_none(), title)
+    });
+    if let Some(reason) = refused {
+        ui::menu::tell_refused(&response, reason);
+    }
     response
 }
 

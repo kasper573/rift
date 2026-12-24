@@ -158,10 +158,15 @@ pub fn refused(response: Response, reason: Option<&str>) -> Response {
     let Some(reason) = reason else {
         return response;
     };
+    tell_refused(&response, reason);
+    response.on_disabled_hover_text(reason)
+}
+
+/// Tells assistive tech why the entry `response`, which shows its `reason` itself, can't be picked.
+pub fn tell_refused(response: &Response, reason: &str) {
     response
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_description(reason));
-    response.on_disabled_hover_text(reason)
 }
 
 /// An entry of an open menu that may be picked only while `enabled`.

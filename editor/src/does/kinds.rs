@@ -278,13 +278,13 @@ pub(super) fn fights(
             .width(WAYS_WIDTH)
             .show(|ui| {
                 let (title, about) = NEW_WAY;
-                if super::menu::menu_line(ui, title, about, false, false).clicked() {
+                if super::menu::menu_line(ui, title, about, None, false).clicked() {
                     picked = Some(Way::New);
                 }
                 for fighting in &known.fighting {
                     let on = now.is_some_and(|now| now.path == fighting.path);
                     let line =
-                        super::menu::menu_line(ui, &fighting.name, &fighting.words(), false, on);
+                        super::menu::menu_line(ui, &fighting.name, &fighting.words(), None, on);
                     ui.painter().text(
                         line.rect.right_center() - egui::vec2(8.0, 0.0),
                         egui::Align2::RIGHT_CENTER,
@@ -297,7 +297,7 @@ pub(super) fn fights(
                     }
                 }
                 let (title, about) = DOESNT_FIGHT;
-                if super::menu::menu_line(ui, title, about, false, now.is_none()).clicked() {
+                if super::menu::menu_line(ui, title, about, None, now.is_none()).clicked() {
                     picked = Some(Way::None);
                 }
             });

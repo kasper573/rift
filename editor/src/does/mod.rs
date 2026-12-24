@@ -96,27 +96,60 @@ pub(crate) fn rows_of(root: &Value, items: &Value) -> Option<Rows> {
     }
 }
 
-/// What each damage step of the skill `value`, the form being of it, comes to at each of its
-/// `ranks`, by where the step's amount stands in the file: a plain number is the same at every
-/// rank, and a step whose amount only a cast can answer is left out.
-pub(crate) fn damage_at_ranks(
-    cx: &mut FormCx,
-    value: &Value,
-    ranks: usize,
-) -> Vec<(String, Vec<f64>)> {
+/// What the damage steps of a skill that read alike come to at each of its ranks.
+pub(crate) struct DamageAtRanks {
+    /// Where the amount of the first of them stands in the file.
+    pub at: String,
+    /// How the page words each of them.
+    pub said: String,
+    pub steps: usize,
+    pub results: Vec<f64>,
+}
+
+/// What the damage steps of the skill `value`, the form being of it, come to at each of its
+/// `ranks`: a plain number is the same at every rank, and a step whose amount only a cast can
+/// answer is left out.
+pub(crate) fn damage_at_ranks(cx: &mut FormCx, value: &Value, ranks: usize) -> Vec<DamageAtRanks> {
     let mut asked = Vec::new();
     for (name, held) in value.as_object().into_iter().flatten() {
         amounts(&format!("/{}", locate::escape(name)), held, &mut asked);
     }
-    let mut found = Vec::new();
+    let mut found: Vec<DamageAtRanks> = Vec::new();
     for (at, amount) in asked {
         let results = match amount.as_f64() {
             Some(number) => Some(vec![number; ranks]),
             None => ranks::at_ranks(cx, &at, amount),
         };
-        found.extend(results.map(|results| (at, results)));
+        let Some(results) = results else {
+            continue;
+        };
+        let said = said_at(cx, value, &at).unwrap_or_default();
+        let alike = |other: &&mut DamageAtRanks| other.said == said && other.results == results;
+        match found.iter_mut().find(alike) {
+            Some(other) => other.steps += 1,
+            None => found.push(DamageAtRanks {
+                at,
+                said,
+                steps: 1,
+                results,
+            }),
+        }
     }
     found
+}
+
+/// How the page of `value`, the form being of it, words the step that holds the value at `at`.
+fn said_at(cx: &FormCx, value: &Value, at: &str) -> Option<String> {
+    let (step, _) = at.rsplit_once('/')?;
+    let (_, word) = step.rsplit_once('/')?;
+    let shape = schema::resolve(cx.root, schema::field_at(cx.root, value, step)?);
+    let body = value.pointer(step)?;
+    let owner = Owner::of(cx, "");
+    let under = step.match_indices('/').nth(2).map(|(end, _)| &step[..end]);
+    let heading = under.and_then(|heading| value.pointer(heading));
+    let answers = heading.and_then(|heading| owner.answers(cx.project, heading));
+    let them = answers.is_none_or(|(_, about_someone)| about_someone);
+    Some(row::lay(cx, row::step_said(word)?, shape, body, owner.knows(them)).words())
 }
 
 /// Every amount a damage step under `value`, at `at` of its file, states.

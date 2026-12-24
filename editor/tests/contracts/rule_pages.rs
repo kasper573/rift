@@ -67,7 +67,8 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
     slash["power"] = json!([10.0, 12.0, 14.0]);
     slash["mana"] = json!([5.0, 5.0, 6.0]);
     let blow = json!({ "damage": { "type": "none", "amount": 7.5 } });
-    slash["does"] = json!([{ "when_used": { "do": [blow] } }]);
+    let other = json!({ "damage": { "type": "none", "amount": 3.25 } });
+    slash["does"] = json!([{ "when_used": { "do": [blow, blow, other] } }]);
     let game = support::game().row("skill", "slash", slash);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", "slash");
@@ -79,6 +80,21 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
         let said = dealt(&page, rank);
         assert_eq!(said.as_deref(), Some("7.5"), "what its blow comes to");
     }
+    let steps = "/does/0/when_used/do";
+    let list = page.thing.lists.iter().find(|list| list.pointer == steps);
+    let steps = &list.expect("its steps").rows;
+    let lines = |step: usize| {
+        let said = |(drawn, _): &&(String, egui::Rect)| *drawn == steps[step].said;
+        page.drawn.0.iter().filter(said).count()
+    };
+    let shown = page.thing.fields.iter();
+    let shown = shown.filter(|field| field.pointer.ends_with("/amount/0"));
+    assert_eq!(shown.count(), 2, "one line for the steps that read alike");
+    assert_eq!(
+        [lines(0), lines(2)],
+        [1, 1],
+        "each says which step it is of"
+    );
 
     page.type_over(&mut editor, "12", "13");
     assert_eq!(page.file(&mut editor)["power"], json!([10.0, 13.0, 14.0]));
@@ -227,7 +243,8 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
     );
 
     page.settle(&mut editor);
-    page.click_on(&mut editor, "Skill");
+    let adder = page.drawn.rect("Skill").expect("what adds a skill");
+    page.click(&mut editor, adder.center());
     page.pick(&mut editor, "Lunge");
     let tree = page.file(&mut editor)["tree"].clone();
     assert_eq!(tree[2]["skill"], path("skill", "lunge"), "{tree}");

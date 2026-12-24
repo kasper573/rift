@@ -110,6 +110,7 @@ impl Page {
         let mut pass = shown::ShownPass::default();
         self.drawn = self.frames.run(events, |ui| {
             shown::begin(ui.ctx(), true, Vec::new());
+            editor.form.landing.end_with(ui.ctx());
             (self.show)(editor, ui, self.table, &self.keys);
             pass = shown::pass(ui.ctx());
         });

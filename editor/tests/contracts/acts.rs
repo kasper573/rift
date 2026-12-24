@@ -13,7 +13,7 @@ use engine::core::content::default_file;
 use engine::systems::npc::NpcDef;
 use serde_json::{Value, json};
 use testkit::{Game, path};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
 use crate::page::Page;
@@ -445,6 +445,13 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     };
     assert!(needed(&page, 1), "{:?}", page.drawn);
     assert!(!needed(&page, 0), "the others stand");
+    let narrow = egui::vec2(560.0, 3000.0);
+    let narrow = Page::in_window(&mut editor, "quest", vec![hunt], narrow);
+    let said = narrow
+        .drawn
+        .rect("Creature: needed, the game waits for it")
+        .expect("what the goal lacks");
+    assert!(said.width() > said.height(), "in lines of words: {said}");
 
     page.type_in(&mut editor, "/blurb", "Cull them.");
     let left = page.file(&mut editor);

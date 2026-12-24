@@ -783,6 +783,7 @@ impl Editor {
     /// place and tells of that one.
     pub(crate) fn undo_quietly(&mut self) {
         self.revisit(UNDO);
+        self.form.landing.leave();
     }
 
     pub fn redo(&mut self) {
@@ -820,6 +821,7 @@ impl Editor {
         self.show_where_made(&applied);
         self.selection = applied.viewpoint.selection;
         self.views.restore_camera(applied.viewpoint.camera);
+        self.show_in_front(applied.changed);
     }
 
     /// Opens the page `applied` was made on. Where that is gone, or was there only to make

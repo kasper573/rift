@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use ui::egui::Ui;
 
+use crate::does::{self, DamageAtRanks};
 use crate::forms::{
     self, FormChange, FormCx, LaidFields, NumberedAct, NumberedRow, NumberedTable, Numbers,
     PageTerms, Standing,
@@ -128,10 +129,23 @@ fn ranks(ui: &mut Ui, cx: &mut FormCx, skill: &mut Map<String, Value>) -> FormCh
     forms::headed(ui, cx, "Ranks");
     let mut rows: Vec<NumberedRow> = held.iter().map(|held| held.row(cx, skill)).collect();
     let laid = Value::Object(skill.clone());
-    for (at, results) in crate::does::damage_at_ranks(cx, &laid, steps) {
+    let damage = does::damage_at_ranks(cx, &laid, steps);
+    let one_line = damage.len() == 1;
+    for DamageAtRanks {
+        at,
+        said,
+        steps: of,
+        results,
+    } in damage
+    {
+        let from = match of {
+            1 => "the damage step".to_owned(),
+            of => format!("each of the {of} damage steps"),
+        };
         rows.push(NumberedRow {
             label: "Damage".to_owned(),
-            about: Some("Worked out from the damage step: it can't be typed here.".to_owned()),
+            about: Some(format!("Worked out from {from}: it can't be typed here.")),
+            follows: (!one_line).then_some(said),
             of: Value::Null,
             at,
             held: Numbers::of(Some(&Value::from(results))),
@@ -266,6 +280,7 @@ impl Held {
             stands: forms::stands_at(cx, field, pointed(skill, &self.at), &self.at),
             beside: None,
             worked_out: false,
+            follows: None,
         }
     }
 

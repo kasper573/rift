@@ -63,6 +63,7 @@ use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::{NodeMove, apply_all};
 use crate::inbox::ChannelInbox;
+use crate::landing::PagePlace;
 use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
 use crate::tabs::{EditorPage, file_title};
@@ -453,6 +454,8 @@ pub struct AppliedStep {
     pub label: String,
     /// The things and other files the last of them changed.
     pub touched: Vec<String>,
+    /// Where in each file of values the last of them changed something first.
+    pub changed: Vec<PagePlace>,
     /// Where each of them took what moved, in the order they were gone over.
     pub moves: Vec<Vec<PathMove>>,
 }
@@ -472,6 +475,7 @@ impl AppliedStep {
             },
             label: step.words.clone(),
             touched: scenes.chain(written).collect(),
+            changed: Vec::new(),
             moves: Vec::new(),
         }
     }
@@ -1459,13 +1463,14 @@ impl Project {
     /// or its place not what they were, is let go of, and those before it with it.
     pub fn undo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.undo_step()?.clone();
-        let applied = AppliedStep::undone(&step);
+        let mut applied = AppliedStep::undone(&step);
         for after in &mut step.after {
             if let HeldAfter::Hash(_) = after.held {
                 after.held = HeldAfter::Bytes(self.files.get(&after.file));
             }
         }
         let changes = step.before.clone();
+        applied.changed = self.places_apart(&changes);
         if self
             .revisit(&changes, &mut step.scenes, StepSide::Before)
             .is_none()
@@ -1481,7 +1486,7 @@ impl Project {
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
-        let applied = AppliedStep::redone(&step);
+        let mut applied = AppliedStep::redone(&step);
         let changes: Vec<FileChange> = step
             .after
             .iter()
@@ -1493,6 +1498,7 @@ impl Project {
                 HeldAfter::Hash(_) => None,
             })
             .collect();
+        applied.changed = self.places_apart(&changes);
         if self
             .revisit(&changes, &mut step.scenes, StepSide::After)
             .is_none()
@@ -1503,6 +1509,24 @@ impl Project {
         self.paths_moved(step.moves.iter().cloned());
         self.history.redone(step);
         Some(applied)
+    }
+
+    /// Where each file of values first holds something else once `changes` are written: a scene's
+    /// things aside, which its view selects.
+    fn places_apart(&self, changes: &[FileChange]) -> Vec<PagePlace> {
+        let read = |bytes: &FileBytes| serde_json::from_slice::<serde_json::Value>(bytes).ok();
+        let place = |change: &FileChange| {
+            let file = &change.file;
+            if content_holding(file).is_some_and(|thing| *file == scene_file(thing)) {
+                return None;
+            }
+            let (was, now) = (self.files.get(file)?, change.bytes.as_ref()?);
+            Some(PagePlace {
+                pointer: step_words::first_apart(&read(&was)?, &read(now)?)?,
+                file: file.clone(),
+            })
+        };
+        changes.iter().filter_map(place).collect()
     }
 
     pub fn jump(&mut self, index: usize) -> Option<AppliedStep> {

@@ -9,7 +9,7 @@ use engine::systems::area::scene::scene_file;
 use engine::systems::npc::NpcDef;
 use serde_json::json;
 use testkit::{Game, path, png};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Window, of_table};
 
@@ -324,6 +324,31 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     window.frame(&mut editor, Vec::new());
     let (_, rect) = editor.form.landing.marked().expect("a place");
     assert!(rect.is_some(), "the routine it runs is marked");
+
+    let mut low = Window::low();
+    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    search::follow(&mut editor, spoken[0].clone(), false);
+    let stands = |editor: &Editor| {
+        let marked = editor.form.landing.marked();
+        marked.and_then(|(_, rect)| rect).expect("the line shows")
+    };
+    low.frame(&mut editor, Vec::new());
+    let came = stands(&editor);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -60.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    let over = egui::Event::PointerMoved(came.center());
+    low.frame(&mut editor, vec![over, wheel]);
+    let turned = stands(&editor);
+    assert!(turned.top() < came.top() - 1.0, "the wheel turns the page");
+    low.frame(&mut editor, Vec::new());
+    assert!(
+        stands(&editor).top() <= turned.top(),
+        "which stays where it is turned to"
+    );
 }
 
 #[test]
