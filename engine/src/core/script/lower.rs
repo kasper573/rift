@@ -1734,6 +1734,9 @@ impl<'a> Lowering<'a> {
         };
         let (choices, next) = match after {
             After::Answers(choices) => (choices, Arrow::default()),
+            // A line with something after it goes on at once: where all that is left is to end,
+            // leaving the line does.
+            After::Stop => (Vec::new(), Arrow::default()),
             after => (Vec::new(), self.arrow(&after)),
         };
         let stop = self.stop();

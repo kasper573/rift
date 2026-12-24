@@ -169,6 +169,41 @@ fn a_failure_is_told_unless_it_is_answered_and_goes_on_only_where_it_says_so() {
     }
 }
 
+/// A line that answers a failure ends the talk, wherever the step that failed stands, and is on
+/// show until the player leaves it.
+#[test]
+fn a_line_that_answers_a_failure_shows_until_it_is_left() {
+    let mut pay = take("gold", 5);
+    pay["take"]["else"] = json!([say("Come back with gold.")]);
+    let pays = json!([pay, remember("sided")]);
+    for (stands, steps, topics) in [
+        ("at the top", pays.clone(), json!({})),
+        (
+            "in a topic",
+            json!([{ "go_to": { "topic": "pay" } }]),
+            json!({ "pay": pays }),
+        ),
+        (
+            "in a pass",
+            json!([{ "repeat": { "times": 2, "do": pays } }]),
+            json!({}),
+        ),
+    ] {
+        let (mut sim, player, _) = talked(&steps, topics);
+        sim.run(0.5);
+        let now = sim.conversation(1).map(|now| sim.lines(&now));
+        assert_eq!(
+            now,
+            Some(vec!["Come back with gold.".to_owned()]),
+            "{stands}"
+        );
+        sim.leave(1);
+        sim.run(0.5);
+        assert!(sim.conversation(1).is_none(), "{stands}: left, it is over");
+        assert!(!sim.remembers(player, "sided"), "{stands}");
+    }
+}
+
 #[test]
 fn a_failed_step_at_the_end_of_a_pass_that_goes_on_begins_the_next_pass() {
     let mut last = take("gold", 5);
