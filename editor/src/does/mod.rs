@@ -496,6 +496,12 @@ impl Owner {
         }
     }
 
+    /// The heading the page of a thing of the kind just made begins with, beside the one of what
+    /// lasts: left empty, it is gone the next time the page is opened.
+    fn begins(&self) -> Option<&'static str> {
+        (self.table == ItemDef::TABLE).then_some("when_used")
+    }
+
     /// Whether what it keeps for good is one value for everyone, there being one of it for all.
     pub fn keeps_for_all(&self) -> bool {
         [ItemDef::TABLE, SkillDef::TABLE, StatusEffectDef::TABLE].contains(&self.table.as_str())
@@ -735,6 +741,24 @@ impl Waiting {
         self.came = None;
     }
 
+    /// Has the headings the page of a new thing of the kind begins with stand on it, empty.
+    fn begin(&mut self, owner: &Owner, parts: &Parts, value: &Value) {
+        let (Some(word), Some((name, _))) = (owner.begins(), parts.headings) else {
+            return;
+        };
+        self.lasting = true;
+        let written = value.get(name).and_then(Value::as_array);
+        let mut held = (written.into_iter().flatten())
+            .chain(self.headings.iter().map(|heading| &heading.row))
+            .filter_map(keyed);
+        if held.all(|(held, _)| held != word)
+            && let Some(fresh) = menu::fresh_heading(word)
+        {
+            let list = format!("/{}", locate::escape(name));
+            self.headings.push(Draft::new(&list, fresh));
+        }
+    }
+
     /// Brings `part` in sight, drawn from `top` to where the page now stands, where it just came.
     fn bring(&mut self, ui: &Ui, part: CamePart, top: egui::Pos2) {
         if self.came == Some(part) {
@@ -748,6 +772,7 @@ impl Waiting {
 fn waiting_id(cx: &FormCx, path: &str) -> Id {
     Id::new((
         "does waiting",
+        cx.row_table.as_deref().unwrap_or_default(),
         cx.row_key.as_deref().unwrap_or_default(),
         path,
     ))
@@ -786,6 +811,9 @@ pub(crate) fn show(
             &list_at(lasting),
         );
         ui.data_mut(|data| data.insert_temp(waiting_at, waiting.clone()));
+    }
+    if path.is_empty() && cx.begins_page() {
+        waiting.begin(&owner, &parts, value);
     }
     if owner.starts_silent() && does_nothing(&parts, value, &waiting) {
         return FormChange::default();

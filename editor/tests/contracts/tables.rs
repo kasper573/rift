@@ -705,6 +705,37 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
 }
 
 #[test]
+fn a_column_found_by_its_name_is_ticked_by_enter_and_comes_in_sight() {
+    const WIDTH: f32 = 800.0;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(boosting(), &scratch);
+    editor.remember(|game| {
+        let view = game.tables.entry("item".to_owned()).or_default();
+        view.columns = ["category", "rarity", "stack", "used_up"]
+            .map(str::to_owned)
+            .into();
+    });
+    let mut sheet = Sheet::within(&mut editor, "item", WIDTH);
+    let open = sheet.shown.columns_button.expect("the list of columns");
+    sheet.click(&mut editor, open.center());
+    sheet.send(&mut editor, egui::Event::Text(ARMOR.to_owned()));
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.press(&mut editor, Key::Escape, Modifiers::NONE);
+    let cuirass = path("item", "cuirass");
+    let (said, rect) = sheet.cell(&cuirass, ARMOR);
+    assert_eq!(said, "20");
+    assert!(rect.width() > 100.0 && rect.right() < WIDTH, "{rect:?}");
+
+    sheet.mark(&mut editor, &cuirass, ARMOR);
+    sheet.press(&mut editor, Key::ArrowRight, Modifiers::NONE);
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let line = sheet.drawn.at("per cent");
+    assert!(sheet.covered(line), "the units are listed");
+    let edge = egui::pos2(WIDTH - 2.0, line.y);
+    assert!(!sheet.covered(edge), "the list ends within the window");
+}
+
+#[test]
 fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_number() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(boosting(), &scratch);

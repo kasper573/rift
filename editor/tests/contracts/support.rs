@@ -498,6 +498,12 @@ impl Frames {
         ui::keys::focused(&self.ctx).map(|at| at.rect)
     }
 
+    /// Whether something open over what is drawn covers `at`.
+    pub fn covered(&self, at: egui::Pos2) -> bool {
+        let over = self.ctx.layer_id_at(at);
+        over.is_some_and(|over| over.order != egui::Order::Background)
+    }
+
     /// Draws a frame of `events` with `show`, giving the texts it drew: while the forms it shows
     /// have their schemas made beside the frames, the frames after, until the editor shows them.
     pub fn run(&mut self, events: Vec<egui::Event>, mut show: impl FnMut(&mut egui::Ui)) -> Drawn {

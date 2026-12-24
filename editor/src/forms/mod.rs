@@ -22,6 +22,7 @@ use engine::core::content::{
     parent_of, table_of,
 };
 use engine::core::stage::card::StagedCard;
+use engine::systems::area::AreaModule;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -301,6 +302,22 @@ impl<'a> FormCx<'a> {
         self
     }
 
+    /// Has the form be that of `module`, which stands in a scene, or will, at `path` of the form.
+    pub(crate) fn places(&mut self, module: &AreaModule, path: &str) {
+        let written = self.project.reader().to_json(module).ok();
+        self.placed = written.map(|written| (path.to_owned(), written));
+    }
+
+    /// Whether the form is the page of a thing just made, as it is first drawn, or of one still
+    /// being named, which has no file yet.
+    pub(crate) fn begins_page(&mut self) -> bool {
+        let made = match &self.row_key {
+            Some(key) => self.state.just_made.remove(key),
+            None => true,
+        };
+        made && self.is_page && self.several.is_none()
+    }
+
     /// Whether a probe is told of what the form draws: a page, or the panel of what stands in a
     /// scene.
     pub(crate) fn is_told(&self, ui: &Ui) -> bool {
@@ -466,6 +483,8 @@ pub struct FormState {
     made_last: Option<MadeLast>,
     /// The fields brought onto the page in front though the thing states none of its own yet.
     brought: HashSet<String>,
+    /// The things just made whose pages are yet to be drawn, by their paths.
+    just_made: HashSet<String>,
     /// Whether the page in front is asked to open what its thing can be based on.
     pub(crate) base_asked: bool,
     /// The things used last in each kind's picker, the latest first.
@@ -550,6 +569,11 @@ impl FormState {
         self.add_refused = None;
         self.made_last = None;
         self.brought.clear();
+    }
+
+    /// Has the page of the thing just made at `path` begin with the headings its kind begins with.
+    pub(crate) fn begins(&mut self, path: &str) {
+        self.just_made.insert(path.to_owned());
     }
 
     /// Forgets what was wrong with the form as a whole, once an edit went through: a box that holds

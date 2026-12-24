@@ -264,8 +264,13 @@ pub struct Sheet {
 
 impl Sheet {
     pub fn of(editor: &mut Editor, table: &'static str) -> Sheet {
+        Sheet::within(editor, table, 1800.0)
+    }
+
+    /// The table of `table` in a window `width` wide.
+    pub fn within(editor: &mut Editor, table: &'static str, width: f32) -> Sheet {
         let mut sheet = Sheet {
-            frames: Frames::new(egui::vec2(1800.0, 900.0)),
+            frames: Frames::new(egui::vec2(width, 900.0)),
             table,
             shown: ShownTable::default(),
             asked: Vec::new(),
@@ -332,6 +337,11 @@ impl Sheet {
         let row = names.find(|(_, called, _)| called == name);
         let (path, _, rect) = row.unwrap_or_else(|| panic!("a row {name}"));
         (path.clone(), *rect)
+    }
+
+    /// Whether something open over the table covers `at`.
+    pub fn covered(&self, at: egui::Pos2) -> bool {
+        self.frames.covered(at)
     }
 
     pub fn mark(&mut self, editor: &mut Editor, row: &str, column: &str) {

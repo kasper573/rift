@@ -80,6 +80,8 @@ pub struct SpreadsheetState {
     sought: Option<String>,
     /// Whether the marked cell is still to be brought in sight.
     bring: bool,
+    /// The column just added to those shown, still to be brought in sight.
+    bring_column: Option<String>,
     form: FormState,
     waiting: Option<paste::WaitingPaste>,
     written: Option<names::AlsoWritten>,
@@ -163,6 +165,9 @@ fn sheet(editor: &mut Editor, ui: &mut Ui, table: &str) {
     formula_box(editor, ui, table, &sheet, &mut view);
     paste::ask(editor, ui, table);
     if view != sheet.view {
+        let mut columns = view.columns.iter();
+        let added = columns.find(|id| !sheet.view.columns.contains(id)).cloned();
+        editor.views.spreadsheet.view_or_default(table).bring_column = added;
         save_view(editor, table, view.clone());
         match sheet_of(editor, table) {
             Some(again) => sheet = again,
@@ -254,15 +259,12 @@ fn pick_columns(ui: &mut Ui, sheet: &SheetShown, view: &mut TableView) {
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
     let search = input::search(ui, &mut typed, "Find a column", None);
+    let entered = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     input::default_focus(ui, &search);
     if search.changed() {
         set_draft(ui, id, &typed);
     }
     let typed = typed.trim().to_lowercase();
-    let entered = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    if entered {
-        search.request_focus();
-    }
     let mut takes_first = entered && !typed.is_empty();
     egui::ScrollArea::vertical()
         .max_height(420.0)
@@ -501,6 +503,9 @@ fn body(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown) {
     let typed = state.typing.as_ref().and_then(CellTyping::over);
     let typed = typed.map(str::to_owned);
     let sought = std::mem::take(&mut state.bring).then_some(range).flatten();
+    let sought = sought.map(|range| range.to);
+    let added = state.bring_column.take();
+    let added = added.and_then(|added| picked.iter().position(|column| column.id == added));
     let sorted = sheet.view.sorted_by.as_ref().map(|by| {
         let column = picked.iter().position(|column| column.id == *by);
         (column, sheet.view.descending)
@@ -548,7 +553,8 @@ fn body(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown) {
                 marked: range,
                 marked_names: &named,
                 sorted: sorted.or((!rules::lists(table)).then_some((None, false))),
-                sought: sought.map(|range| range.to),
+                sought_row: sought.map(|[row, _]| row),
+                sought_column: added.or(sought.map(|[_, column]| column)),
             }
             .show(ui, &mut drawn)
         })
@@ -1111,8 +1117,10 @@ fn opened(
     } else {
         (rect.left_bottom(), egui::Align2::LEFT_TOP)
     };
+    let window = ui.ctx().content_rect();
     let area = egui::Area::new(egui::Id::new(("cell opened", table)))
         .order(egui::Order::Middle)
+        .constrain_to(window.shrink2(Vec2::new(OPENED_CLEAR, 0.0)))
         .pivot(pivot.1)
         .fixed_pos(pivot.0)
         .show(ui.ctx(), |ui| {
@@ -1181,6 +1189,8 @@ fn opened(
 
 const OPENED: f32 = 440.0;
 const OPENED_ROOM: f32 = 360.0;
+/// How far what opens over a cell stays from the sides of the window.
+const OPENED_CLEAR: f32 = 8.0;
 
 fn edit_opened(
     editor: &mut Editor,

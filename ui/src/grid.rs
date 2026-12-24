@@ -109,7 +109,9 @@ pub struct Grid<'g> {
     /// last.
     pub sorted: Option<(Option<usize>, bool)>,
     /// A row to bring in sight.
-    pub sought: Option<[usize; 2]>,
+    pub sought_row: Option<usize>,
+    /// A column to bring in sight.
+    pub sought_column: Option<usize>,
 }
 
 /// Where a table drew what it shows.
@@ -176,12 +178,10 @@ impl Grid<'_> {
         let under = Rect::from_min_max(top.left_bottom(), outer.max);
         let mut inner = ui.new_child(UiBuilder::new().max_rect(under));
         inner.spacing_mut().item_spacing = Vec2::ZERO;
-        let mut area = ScrollArea::both()
+        let area = ScrollArea::both()
             .id_salt(self.id)
             .auto_shrink([false, false]);
-        if let Some(sought) = self.sought {
-            area = self.bring(ui, area, under, sought);
-        }
+        let area = self.bring(ui, area, under);
         let output = area.show_viewport(&mut inner, |ui, view| {
             let whole = self.names_width + self.columns.iter().map(|c| c.width).sum::<f32>();
             let least = under.width();
@@ -221,26 +221,21 @@ impl Grid<'_> {
         self.names_width + before.sum::<f32>()
     }
 
-    fn bring(
-        &self,
-        ui: &Ui,
-        area: ScrollArea,
-        under: Rect,
-        [row, column]: [usize; 2],
-    ) -> ScrollArea {
+    fn bring(&self, ui: &Ui, mut area: ScrollArea, under: Rect) -> ScrollArea {
         let id = ui.id().with(self.id).with("offset");
         let offset: Vec2 = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-        let top = ROW * row as f32;
-        let y = offset
-            .y
-            .clamp((top + ROW * 2.0 - under.height()).max(0.0).min(top), top);
-        let Some(shown) = self.columns.get(column) else {
-            return area.vertical_scroll_offset(y);
-        };
-        let left = self.left_of(column) - self.names_width;
-        let least = (left + shown.width + self.names_width - under.width()).max(0.0);
-        let x = offset.x.clamp(least.min(left), left);
-        area.vertical_scroll_offset(y).horizontal_scroll_offset(x)
+        if let Some(row) = self.sought_row {
+            let top = ROW * row as f32;
+            let least = (top + ROW * 2.0 - under.height()).max(0.0);
+            area = area.vertical_scroll_offset(offset.y.clamp(least.min(top), top));
+        }
+        let column = self.sought_column;
+        if let Some((column, shown)) = column.and_then(|at| Some((at, self.columns.get(at)?))) {
+            let left = self.left_of(column) - self.names_width;
+            let least = (left + shown.width + self.names_width - under.width()).max(0.0);
+            area = area.horizontal_scroll_offset(offset.x.clamp(least.min(left), left));
+        }
+        area
     }
 
     fn cells_of(

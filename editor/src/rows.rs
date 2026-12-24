@@ -199,6 +199,7 @@ pub fn new_file(
     let mut edit = ContentEdit::new(format!("New {name}"));
     make::content_file(&mut edit, project, table, &path, name)?;
     editor.try_apply(edit)?;
+    editor.form.begins(&path);
     Ok(path)
 }
 
@@ -246,6 +247,7 @@ pub(crate) fn make_thing(
 /// Opens the page of the thing `made` of `table` in the next tab, now the one used last.
 pub(crate) fn show_made(editor: &mut Editor, table: &str, made: &str) {
     editor.form.last_used.used(table, made);
+    editor.form.begins(made);
     editor.open_page_behind(EditorPage::for_row(table, made));
 }
 
@@ -268,6 +270,7 @@ pub(crate) fn new_base(
     edit.write(fields_file(key), FileBytes::from(based));
     editor.try_apply(edit)?;
     editor.form.last_used.used(table, &path);
+    editor.form.begins(&path);
     editor.open_page_behind(EditorPage::for_row(table, &path));
     Ok(())
 }

@@ -4,7 +4,7 @@ use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::shown::{ShownFormula, ShownList};
+use editor::shown::{ShownFormula, ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::area::automatic::{self, Worked};
 use editor::views::area::draw::{CardSet, DrawShape, Gesture};
@@ -681,6 +681,59 @@ fn a_round_open(
     stand(&mut window, &mut editor);
     window.click(&mut editor, "Round 1");
     (editor, window)
+}
+
+/// The rounds of a life, one standing or the next one to be laid, are told to a probe as the rows
+/// of any list: each goes where its header is dragged, and its cross takes it off.
+#[test]
+fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
+    let round = |count: u32| json!({ "who": [{ "what": path("npc", "wolf") }], "count": count });
+    let life = json!({
+        "type": "life", "name": "pack", "waves": { "rounds": [round(2), round(3), round(4)] },
+    });
+    let game = support::game()
+        .npc("wolf", 10.0, json!({}))
+        .edit_scene(support::AREA, |scene| *scene = json!([life]));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut window = support::Window::tall();
+    support::shown(&mut editor, &area());
+    let list = "/waves/rounds";
+    let counts = |editor: &mut Editor| -> Vec<Value> {
+        let scene = scene_file(editor, &scratch);
+        let rounds = scene.pointer("/0/waves/rounds").and_then(Value::as_array);
+        let rounds = rounds.expect("the rounds").iter();
+        rounds.map(|round| round["count"].clone()).collect()
+    };
+
+    let rows = list_shown(&mut window, &mut editor, list).rows;
+    let from = rows[0]
+        .marks
+        .grip
+        .expect("a round is carried by its header");
+    let to = egui::pos2(from.center().x, rows[2].rect.bottom() - 2.0);
+    for events in support::drag(from.center(), to) {
+        window.frame(&mut editor, events);
+    }
+    assert_eq!(counts(&mut editor), [3, 4, 2]);
+
+    let rows = list_shown(&mut window, &mut editor, list).rows;
+    let cross = rows[1].marks.remove.expect("a round has its cross");
+    window.click_at(&mut editor, cross.center(), egui::PointerButton::Primary);
+    assert_eq!(counts(&mut editor), [3, 2]);
+
+    let standing = support::scene(&editor, &area());
+    let Some(SceneNode::Module(life)) = standing.first() else {
+        panic!("the life stands in the scene");
+    };
+    let drawing = &mut editor.views.area.ensure_view(&area()).drawing;
+    drawing.arm(Armed::File(path("npc", "wolf")));
+    drawing.set.next = Some(life.as_ref().clone());
+    let rows = list_shown(&mut window, &mut editor, list).rows;
+    let told = |row: &ShownListRow| row.marks.grip.is_some() && row.marks.remove.is_some();
+    assert!(rows.len() == 2 && rows.iter().all(told), "of the next one");
 }
 
 /// Nobody is known where a round is cleared: a step added there says from the start that it needs

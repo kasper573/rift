@@ -3,6 +3,7 @@
 
 use editor::app::Editor;
 use editor::forms;
+use editor::lists;
 use editor::project::ContentEdit;
 use editor::row_form;
 use editor::rows;
@@ -1457,5 +1458,46 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     assert!(
         needs.is_some_and(|needs| needs.contains("leash")),
         "who shares it is told to say it"
+    );
+}
+
+#[test]
+fn a_new_items_page_stands_with_its_two_headings_which_write_nothing_while_empty() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().item("rag", json!({}));
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::tall();
+    let headings = ["When used", "While worn or carried"];
+    let standing = |window: &mut Window, editor: &mut Editor| {
+        let drawn = window.frame(editor, Vec::new());
+        headings.map(|heading| drawn.any(|text| text == heading))
+    };
+    editor.open_path(&path("item", "rag"));
+    assert_eq!(standing(&mut window, &mut editor), [false; 2]);
+
+    lists::show_list(&mut editor, lists::list_of_kind("item").expect("a list"));
+    window.press(&mut editor, Key::N, Modifiers::COMMAND);
+    window.type_text(&mut editor, "Ember blade");
+    assert_eq!(
+        standing(&mut window, &mut editor),
+        [true; 2],
+        "as it is named"
+    );
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        standing(&mut window, &mut editor),
+        [true; 2],
+        "once it is made"
+    );
+    let made = support::files(&mut editor).json(&path("item", "ember_blade"));
+    assert_eq!(*made.expect("a file"), json!({ "name": "Ember blade" }));
+
+    editor.open_path(&path("item", "rag"));
+    assert_eq!(standing(&mut window, &mut editor), [false; 2]);
+    editor.open_path(&path("item", "ember_blade"));
+    assert_eq!(
+        standing(&mut window, &mut editor),
+        [false; 2],
+        "left empty, they are gone once it is opened again"
     );
 }

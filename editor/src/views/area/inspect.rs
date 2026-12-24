@@ -666,6 +666,7 @@ fn next_fields(
             let sounds = format!("{path}{}", field!(AreaPlace, sounds));
             changed |= forms::of_type(ui, &mut cx, &mut place.sounds, &sounds).is_some();
         }
+        cx.places(&next, &path);
         changed |= module_fields(ui, &mut cx, &mut next, &path, drawn);
         changed |= what_it_does(ui, &mut cx, &mut next, &path);
     }
@@ -1052,7 +1053,7 @@ fn module_inspector(
     let Some(module) = inspected.module(node) else {
         return false;
     };
-    cx.placed = (reader.to_json(module).ok()).map(|fields| (path.clone(), fields));
+    cx.places(module, &path);
     let kind = module.kind();
     let shown_kind = schema::title(kind.tag());
     let name = super::shapes::label(module, reader.as_ref(), cx.project);
@@ -1898,8 +1899,7 @@ pub(super) fn what_it_does(
     module: &mut AreaModule,
     path: &str,
 ) -> bool {
-    let written = cx.project.reader().to_json(&*module).ok();
-    cx.placed = written.map(|written| (path.to_owned(), written));
+    cx.places(module, path);
     let changed = match module {
         AreaModule::Thing(thing) => forms::of_type_only(ui, cx, thing, path, BEHAVIOUR),
         AreaModule::Place(place) => forms::of_type_only(ui, cx, place, path, BEHAVIOUR),
