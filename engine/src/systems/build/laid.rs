@@ -250,7 +250,7 @@ impl LaidBuilder {
         for corner in &outline {
             let top = plane[0] + plane[1] * corner[0] + plane[2] * corner[1];
             self.grow(Vec3::new(corner[0], top - thick.0 as f32, corner[1]));
-            self.grow(Vec3::new(corner[0], top + PROUD, corner[1]));
+            self.grow(Vec3::new(corner[0], top, corner[1]));
         }
         self.parts.push(LaidPart::Slab {
             material,
@@ -347,10 +347,6 @@ impl LaidBuilder {
 
 /// Less than any length of what is built.
 const NO_LENGTH: f32 = 1.0e-3;
-
-/// How far over the ground a slab lying on it, and the top of a footing round one, are drawn: the
-/// ground may lie level at the slab's own height, and the two would be drawn through one another.
-pub(super) const PROUD: f32 = 0.01;
 
 /// How many times its distance from the line a wall's corner lies from the line's own corner at
 /// the most, where the line turns sharply.
@@ -670,7 +666,7 @@ fn slab(
     let lay = Lay::tiled(tile);
     let [base, east, south] = plane;
     let top = Face {
-        origin: Vec3::new(0.0, base + PROUD, 0.0),
+        origin: Vec3::new(0.0, base, 0.0),
         right: Vec3::new(1.0, east, 0.0),
         up: Vec3::new(0.0, -south, -1.0),
     };
@@ -714,8 +710,8 @@ fn slab(
             &[
                 Vec2::new(0.0, height(to) - thick),
                 Vec2::new(run, height(from) - thick),
-                Vec2::new(run, height(from) + PROUD),
-                Vec2::new(0.0, height(to) + PROUD),
+                Vec2::new(run, height(from)),
+                Vec2::new(0.0, height(to)),
             ],
             &[],
             &lay,

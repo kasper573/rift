@@ -198,14 +198,8 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
     );
     let (low, high) = world_bounds(&content, yard);
     assert!(
-        low.y < -3.0,
+        low.y < -3.0 && (high.y - deck as f32).abs() < 0.01,
         "its posts stand on the ground under the liquid: {low} to {high}"
-    );
-    let over = high.y - deck as f32;
-    assert!(
-        over > 0.0 && over < 0.02,
-        "it is drawn a hair over where it is stood on, so ground as high never shows through it: \
-         {over}"
     );
 }
 
