@@ -71,7 +71,7 @@ impl FoldCard<'_> {
                 )
             });
             let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-            let ((), aside) = ends::show(
+            let (sentence_beside, aside) = ends::show(
                 &mut line,
                 &mut *state,
                 |_, ui| self.titled(ui),
@@ -88,6 +88,13 @@ impl FoldCard<'_> {
             shown.turned = head
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked();
+            if !self.open && !sentence_beside {
+                let sentence = Label::new(face::small(self.sentence)).truncate();
+                let under = ui
+                    .add(sentence.sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                shown.turned |= under.clicked();
+            }
             if self.open {
                 if let Some(about) = self.about {
                     ui.add(Label::new(face::small_faint(about)).wrap());
@@ -100,7 +107,9 @@ impl FoldCard<'_> {
         shown
     }
 
-    fn titled(&self, ui: &mut Ui) {
+    /// The title's line, and whether the sentence stands on it: in a narrow column it goes on a
+    /// line of its own rather than be cut.
+    fn titled(&self, ui: &mut Ui) -> bool {
         ui.spacing_mut().item_spacing.x = 8.0;
         let caret = if self.open {
             Mark::CaretDown
@@ -112,9 +121,18 @@ impl FoldCard<'_> {
         if let Some(said) = self.said {
             ui.label(face::small_faint(said));
         }
-        if !self.open {
-            ui.add(Label::new(face::small(self.sentence)).truncate());
+        let sentence = egui::WidgetText::from(face::small(self.sentence));
+        let whole = sentence.clone().into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        let beside = !self.room.is_narrow() || whole.size().x <= ui.available_width();
+        if !self.open && beside {
+            ui.add(Label::new(sentence).truncate());
         }
+        beside
     }
 
     fn aside(&self, ui: &mut Ui) -> Beside {
@@ -126,12 +144,12 @@ impl FoldCard<'_> {
                 | FieldState::NotHere { .. },
                 _,
             ) => return Beside::default(),
-            (FieldState::HeldBySome { .. }, FieldRoom::Narrow) => 40.0,
+            (FieldState::HeldBySome { .. }, FieldRoom::Narrow | FieldRoom::Named) => 40.0,
             (FieldState::HeldBySome { .. }, _) => 116.0,
             (FieldState::Lacking { .. }, FieldRoom::Page) => 168.0,
             (FieldState::Lacking { .. }, _) => 18.0,
             (FieldState::Set { off: true } | FieldState::SetForAll { .. }, _)
-            | (_, FieldRoom::Narrow) => 18.0,
+            | (_, FieldRoom::Narrow | FieldRoom::Named) => 18.0,
             (FieldState::Changed { .. } | FieldState::TakenOff { .. }, _) => 132.0,
             (FieldState::Needed, _) => 190.0,
             (FieldState::Inherited { .. }, _) => 150.0,

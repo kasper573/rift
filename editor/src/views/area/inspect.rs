@@ -1125,7 +1125,7 @@ fn module_inspector(
         }
         AreaModule::Building(building) => {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(theme::muted(format!(
                     "{} storey{}",
                     building.storeys.len(),
@@ -1334,7 +1334,7 @@ struct OpeningShown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         title = "Who it lets through",
-        transform = SchemaMark::Blank.with("whom its kind does")
+        transform = SchemaMark::Blank.with("as its kind does")
     )]
     passes: Option<LetsThrough>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

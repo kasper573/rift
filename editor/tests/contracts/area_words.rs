@@ -128,6 +128,10 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
     };
     frame(Vec::new());
     let mut drawn = frame(Vec::new());
+    assert!(
+        drawn.rect("1 × wolf · 1 step").is_some(),
+        "a folded round says who, how many and what it does: {drawn:?}"
+    );
     for (press, expected) in [
         ("Round 1", [false, true]),
         ("When…", [true, true]),

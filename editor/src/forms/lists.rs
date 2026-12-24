@@ -837,7 +837,8 @@ fn entry_card(
         |variant| schema::title(&variant.tag),
     );
     let about = kind.and_then(|variant| schema::description(variant.schema));
-    let sentence = sentence(cx, item, entry);
+    let own = cx.lines.get(path).cloned();
+    let sentence = own.unwrap_or_else(|| sentence(cx, item, entry));
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
     let mut edit = None;

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use ui::chip;
 use ui::egui;
 use ui::form;
 use ui::theme;
@@ -47,7 +46,8 @@ pub fn unshown(editor: &mut Editor, view_key: &str) {
     }
 }
 
-/// The scene of a view, in the list panel: its head, its filter, then its rows.
+/// The scene of a view, in the list panel: its head, its filter, its rows, then what acts on the
+/// whole of it.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
         && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
@@ -62,42 +62,48 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         }
         return;
     };
-    header(editor, ui, view_key, &snapshot);
+    let across = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (_, head) = ui.allocate_space(across);
     ui.add_space(4.0);
     filter_row(editor, ui, view_key);
     ui.add_space(4.0);
-    scene_graph(editor, ui, view_key, &snapshot);
+    let rows = ui.spacing().item_spacing.y + controls::CONTROL_HEIGHT;
+    let foot = 4.0 + rows * if snapshot.flags.hidden > 0 { 2.0 } else { 1.0 };
+    let room = egui::vec2(
+        ui.available_width(),
+        (ui.available_height() - foot).max(0.0),
+    );
+    ui.allocate_ui(room, |ui| {
+        ui.set_min_size(room);
+        scene_graph(editor, ui, view_key, &snapshot, head);
+    });
+    footer(editor, ui, view_key, &snapshot);
 }
 
-/// The head of the scene list: how much it holds, how much of it is hidden with the button that
-/// shows it again, and the button that groups what is marked.
-fn header(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let count = snapshot.doc.module_count();
+/// The foot of the scene list: how much of it is hidden with the button that shows it again, and
+/// the button that groups what is marked.
+fn footer(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let selected = scene_tree::selected_ids(snapshot, &editor.selection);
     let hidden = snapshot.flags.hidden;
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.label(form::section_heading(&format!("Scene · {count}")));
-        if hidden > 0
-            && chip::plain(ui, format!("{hidden} hidden · Show"))
-                .on_hover_text("Shows everything again")
-                .clicked()
-        {
-            action = Some(SceneAction::ShowEverything);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let group = ui.add_enabled_ui(!selected.is_empty(), |ui| {
-                controls::marked(ui, Mark::Plus, "Group")
-            });
-            let hint = format!(
-                "Puts the marked rows into a new group ({})",
-                EditorKey::Group.name()
-            );
-            if group.inner.on_hover_text(hint).clicked() {
-                action = Some(SceneAction::Group(selected.clone()));
-            }
-        });
+    ui.add_space(4.0);
+    if hidden > 0
+        && controls::marked(ui, Mark::EyeSlash, format!("{hidden} hidden · Show"))
+            .on_hover_text("Shows everything again")
+            .clicked()
+    {
+        action = Some(SceneAction::ShowEverything);
+    }
+    let group = ui.add_enabled_ui(!selected.is_empty(), |ui| {
+        controls::marked(ui, Mark::Plus, "Group")
     });
+    let hint = format!(
+        "Puts the marked rows into a new group ({})",
+        EditorKey::Group.name()
+    );
+    if group.inner.on_hover_text(hint).clicked() {
+        action = Some(SceneAction::Group(selected.clone()));
+    }
     if let Some(action) = action {
         act(editor, view_key, snapshot, action);
     }
@@ -122,7 +128,14 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
 }
 
-fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+/// The rows of the scene that pass the filter, and in `head` how many the filter found.
+fn scene_graph(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+    head: egui::Rect,
+) {
     let mut shown = scene_tree::tree_view(editor, &snapshot.bundle);
     let by_sky = super::sky_marks(editor, snapshot);
     let hours = shown_hours::hours(editor, view_key, snapshot, &by_sky);
@@ -156,9 +169,14 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
         }
         panel.shown = selected.clone();
     }
-    if let Some((hits, total)) = source.hit_count() {
-        ui.label(theme::faint(format!("{hits} of {total}")).size(12.0));
-    }
+    let counted = match source.hit_count() {
+        Some(hits) => format!("Scene · {hits} found"),
+        None => format!("Scene · {}", snapshot.doc.module_count()),
+    };
+    let heading = egui::UiBuilder::new()
+        .max_rect(head)
+        .layout(Layout::left_to_right(Align::Center));
+    ui.new_child(heading).label(form::section_heading(&counted));
     let mut open = shown.open.clone();
     let empty = snapshot.nodes().is_empty();
     let room = egui::vec2(

@@ -119,7 +119,6 @@ struct Narrowed {
     shown: HashSet<String>,
     /// The rows that pass the filter, among those shown.
     hits: HashSet<String>,
-    counted: (usize, usize),
 }
 
 /// The problems a scene's rows show, kept while the load report and the scene stay the same:
@@ -239,9 +238,12 @@ impl<'a> SceneSource<'a> {
         self.ground.iter().find(|share| share.path == path)
     }
 
-    /// How many modules pass the filter, and how many there are.
-    pub(crate) fn hit_count(&self) -> Option<(usize, usize)> {
-        self.narrowed.as_ref().map(|narrowed| narrowed.counted)
+    /// How many the filter found, a row of several alike as each of them.
+    pub(crate) fn hit_count(&self) -> Option<usize> {
+        self.narrowed.as_ref().map(|narrowed| {
+            let folded = |id: &&String| matches!(RowId::of(id), RowId::Fold);
+            narrowed.hits.len() - narrowed.hits.iter().filter(folded).count()
+        })
     }
 
     /// Where a drop lands among the nodes: beside the node a row stands for, or why nothing is
@@ -312,7 +314,6 @@ impl<'a> SceneSource<'a> {
     fn narrow(&self, from: (u64, String)) -> Narrowed {
         let mut shown = HashSet::new();
         let mut hits = HashSet::new();
-        let mut modules = 0;
         let mut stack = self.all_children("");
         while let Some(id) = stack.pop() {
             stack.extend(self.all_children(&id));
@@ -320,7 +321,6 @@ impl<'a> SceneSource<'a> {
             if !named || !self.name_of(&id).to_lowercase().contains(&self.needle) {
                 continue;
             }
-            modules += usize::from(self.snapshot.module(&id).is_some());
             hits.insert(id.clone());
             shown.insert(id.clone());
             let mut parent = self.parent(&id);
@@ -330,12 +330,7 @@ impl<'a> SceneSource<'a> {
                 parent = above;
             }
         }
-        Narrowed {
-            from,
-            shown,
-            hits,
-            counted: (modules, self.snapshot.doc.module_count()),
-        }
+        Narrowed { from, shown, hits }
     }
 
     fn all_children(&self, id: &str) -> Vec<String> {

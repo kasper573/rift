@@ -55,7 +55,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 /// *Select*: lit while no card is held, and puts the card down.
 fn select(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let draws = editor.views.area.view(view_key).draws();
-    let response = chip::mode(ui, "Select", !draws);
+    let response = chip::mode_marked(ui, Mark::Pointer.icon(), "Select", !draws);
     told(ui, "Select", &response, !draws);
     let response = if draws {
         response.on_hover_text(format!("Puts the card down ({})", EditorKey::Cancel.name()))

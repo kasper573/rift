@@ -356,12 +356,15 @@ pub(super) fn sides(root: &Value, field: &Value) -> bool {
     }
 }
 
-/// The room beside a field: three numbers side by side take all of its row.
+/// The room beside a field: three numbers side by side take all of its row, and in a narrow column
+/// so does what is chosen by its name.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
     let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
     if spreads && cx.room == FieldRoom::Page {
         FieldRoom::Spread
+    } else if cx.room == FieldRoom::Narrow && width_of(cx.root, field) == Some(REFERENCE) {
+        FieldRoom::Named
     } else {
         cx.room
     }

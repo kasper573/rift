@@ -47,6 +47,7 @@ pub const MARGIN: f32 = 4.0;
 
 const CARD: Vec2 = Vec2::new(88.0, 76.0);
 const GAP: f32 = 6.0;
+const UNDER_NAME: f32 = 12.0;
 const ROW: f32 = ui::controls::CONTROL_HEIGHT;
 const OVER_CARDS: f32 = 2.0;
 
@@ -161,6 +162,18 @@ pub enum CardMark {
     Group {
         things: usize,
     },
+}
+
+impl CardMark {
+    /// What stands under the card's name.
+    fn says(&self) -> Option<String> {
+        match self {
+            CardMark::Plain => None,
+            CardMark::Saved { copies: 1 } => Some("saved · 1 copy".to_owned()),
+            CardMark::Saved { copies } => Some(format!("saved · {copies} copies")),
+            CardMark::Group { .. } => Some("group".to_owned()),
+        }
+    }
 }
 
 /// A card: what it picks up, what it is called, and why it can't be picked up when its file
@@ -429,7 +442,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
         ui.set_height(ROW);
         for &shelf in Shelf::VARIANTS {
             let lit = catalogue.shelf == shelf && catalogue.search.is_empty();
-            let response = ui::chip::mode(ui, shelf.as_ref(), lit);
+            let response = ui::chip::mode_marked(ui, shelf.icon(), shelf.as_ref(), lit);
             shown::catalogue(ui.ctx(), |shown| {
                 shown.shelves.push((shelf.into(), response.rect));
             });
@@ -887,7 +900,8 @@ fn show_card(
         EStroke::new(1.0, theme::BORDER)
     };
     painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
-    let side = CARD.y - 22.0;
+    let under = card.mark.says();
+    let side = CARD.y - 22.0 - under.as_ref().map_or(0.0, |_| UNDER_NAME);
     let art = ERect::from_min_size(
         egui::pos2(rect.center().x - side / 2.0, rect.min.y + 4.0),
         Vec2::splat(side),
@@ -900,18 +914,29 @@ fn show_card(
     };
     ui::paint::text_within(
         &painter,
-        egui::Pos2::new(rect.center().x, rect.max.y - 9.0),
+        egui::Pos2::new(rect.center().x, art.max.y + 9.0),
         egui::Align2::CENTER_CENTER,
         &card.name,
         egui::FontId::proportional(11.0),
         ink,
         CARD.x - 8.0,
     );
+    if let Some(under) = under {
+        ui::paint::text_within(
+            &painter,
+            egui::Pos2::new(rect.center().x, rect.max.y - 8.0),
+            egui::Align2::CENTER_CENTER,
+            &under,
+            egui::FontId::proportional(10.0),
+            theme::MUTED,
+            CARD.x - 8.0,
+        );
+    }
     if card.mark != CardMark::Plain {
         let corner =
             ERect::from_min_size(rect.right_top() + Vec2::new(-18.0, 4.0), Vec2::splat(14.0));
         let mark = match card.mark {
-            CardMark::Saved { .. } => Mark::Copy,
+            CardMark::Saved { .. } => Mark::Link,
             _ => Mark::Folder,
         };
         mark.paint(&painter, corner, theme::MUTED);
@@ -924,11 +949,9 @@ fn show_card(
             );
             why.clone()
         }
-        (None, _, CardMark::Saved { copies }) => format!(
-            "{} · saved · {copies} cop{}",
-            card.name,
-            if *copies == 1 { "y" } else { "ies" }
-        ),
+        (None, _, CardMark::Saved { .. }) => {
+            format!("{} · {}", card.name, card.mark.says().unwrap_or_default())
+        }
         (None, _, CardMark::Group { things }) => format!(
             "{} · a group of {} · {things} thing{}",
             card.name,
@@ -1088,7 +1111,9 @@ fn show_hotbar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let on = lit_slot.is_some_and(|slot| hotbar.kept(slot));
             let keep = ui
-                .add_enabled_ui(lit_slot.is_some(), |ui| ui::chip::mode(ui, "Keep", on))
+                .add_enabled_ui(lit_slot.is_some(), |ui| {
+                    ui::chip::mode_marked(ui, Mark::Lock.icon(), "Keep", on)
+                })
                 .inner
                 .on_hover_text("Holds the lit slot's card at its number")
                 .on_disabled_hover_text("Pick a card up to keep it at its number");

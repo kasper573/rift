@@ -7,7 +7,9 @@ use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::actor::Pose;
-use engine::systems::area::life::{ComesBack, Life, LifeKind, LifeRound, LifeShare, RoundCount};
+use engine::systems::area::life::{
+    ComesBack, Life, LifeKind, LifeRound, LifeShare, LifeWaves, RoundCount,
+};
 use engine::systems::area::{self, AreaDef};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
@@ -42,7 +44,15 @@ pub(super) fn fields(
 ) -> bool {
     let before = life.clone();
     let mut changed = match &mut life.waves {
-        Some(waves) => forms::of_type(ui, cx, waves, &format!("{path}{}", field!(Life, waves))),
+        Some(waves) => {
+            let path = format!("{path}{}", field!(Life, waves));
+            let rounds = field!(LifeWaves, rounds);
+            for (at, round) in waves.rounds.iter().enumerate() {
+                let line = said_round(cx.project, round);
+                cx.lines.insert(format!("{path}{rounds}/{at}"), line);
+            }
+            forms::of_type(ui, cx, waves, &path)
+        }
         None => forms::of_type_only(ui, cx, life, path, &[field!(Life, who)]),
     }
     .is_some();
@@ -77,6 +87,28 @@ pub(super) fn fields(
         keep_rounds(life, &before, ground);
     }
     changed
+}
+
+/// A round in a line: *6 × Vault Leech · 1 step*.
+fn said_round(project: &Project, round: &LifeRound) -> String {
+    let reader = project.reader();
+    let who: Vec<String> = (round.who.iter())
+        .filter_map(|share| match share.what {
+            LifeKind::Npc(npc) => reader.path_of(npc),
+            LifeKind::Prop(prop) => reader.path_of(prop),
+        })
+        .map(|path| forms::name_of_thing(project, path))
+        .collect();
+    let who = who.join(", ");
+    let many = match round.count {
+        RoundCount::Of(count) => format!("{count} × {who}"),
+        RoundCount::Without(_) => format!("endless {who}"),
+    };
+    let does = [&round.when_started, &round.when_cleared];
+    match does.into_iter().flatten().map(|steps| steps.len()).sum() {
+        0 => many,
+        steps => format!("{many} · {steps} step{}", ui::words::plural(steps)),
+    }
 }
 
 /// The switch of where a life lives, with what each place of it asks.

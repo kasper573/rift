@@ -95,6 +95,8 @@ pub struct FormCx<'a> {
     named: Option<(String, String)>,
     /// What the field being drawn says while it is empty.
     empty: Option<String>,
+    /// What the line of an entry of a list says of it, by pointer, where a view words it itself.
+    pub(crate) lines: HashMap<String, String>,
     /// The value that holds for the field being drawn while it is empty, where it is known.
     begins: Option<Value>,
     /// The module of a scene the form is of, and where it is in the scene's file.
@@ -223,6 +225,7 @@ impl<'a> FormCx<'a> {
             follows: None,
             named: None,
             empty: None,
+            lines: HashMap::new(),
             begins: None,
             placed: None,
             mixed: HashSet::new(),
@@ -2353,7 +2356,7 @@ pub fn error_line(ui: &mut Ui, cx: &mut FormCx, path: &str) {
 pub(crate) fn label_column(ui: &mut Ui, room: FieldRoom) -> Ui {
     let width = match room {
         FieldRoom::Page | FieldRoom::Spread => 138.0,
-        FieldRoom::Narrow => 106.0,
+        FieldRoom::Narrow | FieldRoom::Named => 106.0,
     };
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, ui.spacing().interact_size.y),

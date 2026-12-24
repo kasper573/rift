@@ -58,6 +58,15 @@ pub enum FieldRoom {
     Spread,
     /// A narrow column: the mark alone beside the box, and the rest under the pointer.
     Narrow,
+    /// A narrow column, for a box whose value is a name: it takes a line of its own under the
+    /// label wherever the room beside the label would cut names short.
+    Named,
+}
+
+impl FieldRoom {
+    pub(crate) fn is_narrow(self) -> bool {
+        matches!(self, FieldRoom::Narrow | FieldRoom::Named)
+    }
 }
 
 pub struct FieldRow<'a> {
@@ -86,13 +95,17 @@ impl FieldRow<'_> {
         let (labels, aside) = match self.room {
             FieldRoom::Page => (PAGE_LABELS, PAGE_ASIDE),
             FieldRoom::Spread => (PAGE_LABELS, NARROW_ASIDE),
-            FieldRoom::Narrow => (NARROW_LABELS, NARROW_ASIDE),
+            FieldRoom::Narrow | FieldRoom::Named => (NARROW_LABELS, NARROW_ASIDE),
         };
+        let beside_label = ui.available_width() - labels - aside - 2.0 * GAP;
+        let above = self.room == FieldRoom::Named && beside_label < LEAST_NAME;
+        let labels = if above { 0.0 } else { labels };
         let mut beside = Beside::default();
         let shown = ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let room = ui.available_width();
-            let widest = (room - labels - aside - 2.0 * GAP).max(LEAST_BOX);
+            let gaps = if above { GAP } else { 2.0 * GAP };
+            let widest = (room - labels - aside - gaps).max(LEAST_BOX);
             let instead = match self.state {
                 FieldState::TakenOff { gone } => Some(gone),
                 FieldState::NotHere { said } => Some(said),
@@ -111,9 +124,14 @@ impl FieldRow<'_> {
                 (_, Some(width)) => width.min(widest),
                 (_, None) => widest,
             };
+            if above {
+                self.label(ui, room, 0.0);
+            }
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                self.label(ui, labels);
+                if !above {
+                    self.label(ui, labels, CONTROL_HEIGHT);
+                }
                 let faded = matches!(self.state, FieldState::Inherited { .. });
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, CONTROL_HEIGHT),
@@ -145,7 +163,8 @@ impl FieldRow<'_> {
         }
     }
 
-    fn label(&self, ui: &mut Ui, width: f32) {
+    /// The label within `width`, its first line in the middle of `height` where that is taller.
+    fn label(&self, ui: &mut Ui, width: f32, height: f32) {
         let words = egui::WidgetText::from(theme::muted(self.label).color(ink::INK)).into_galley(
             ui,
             Some(egui::TextWrapMode::Wrap),
@@ -153,7 +172,7 @@ impl FieldRow<'_> {
             egui::TextStyle::Body,
         );
         let line = words.rows.first().map_or(0.0, |row| row.height());
-        let over = (CONTROL_HEIGHT - line).max(0.0);
+        let over = (height - line).max(0.0);
         let size = Vec2::new(width, words.size().y + over);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let mut within = ui.new_child(
@@ -162,7 +181,7 @@ impl FieldRow<'_> {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         within.add(Label::new(words));
-        if self.room == FieldRoom::Narrow
+        if self.room.is_narrow()
             && let Some(about) = self.about
         {
             response.on_hover_text(about);
@@ -177,12 +196,14 @@ impl FieldRow<'_> {
             _ => None,
         };
         let about = counted.as_deref().or(self.about);
-        let about = about.filter(|_| self.room != FieldRoom::Narrow);
+        let about = about.filter(|_| !self.room.is_narrow());
         if self.refused.is_none() && about.is_none() {
             return;
         }
         ui.horizontal_top(|ui| {
-            ui.add_space(labels + GAP);
+            if labels > 0.0 {
+                ui.add_space(labels + GAP);
+            }
             ui.vertical(|ui| match (self.refused, about) {
                 (Some(reason), _) => refusal(ui, reason),
                 (None, Some(about)) => {
@@ -191,7 +212,7 @@ impl FieldRow<'_> {
                 _ => {}
             });
         });
-        if self.room != FieldRoom::Narrow {
+        if !self.room.is_narrow() {
             ui.add_space(4.0);
         }
     }
@@ -201,7 +222,7 @@ impl FieldRow<'_> {
 pub fn under_box<R>(ui: &mut Ui, room: FieldRoom, add: impl FnOnce(&mut Ui) -> R) -> R {
     let labels = match room {
         FieldRoom::Page | FieldRoom::Spread => PAGE_LABELS,
-        FieldRoom::Narrow => NARROW_LABELS,
+        FieldRoom::Narrow | FieldRoom::Named => NARROW_LABELS,
     };
     ui.horizontal_top(|ui| {
         ui.add_space(labels + GAP);
@@ -545,6 +566,9 @@ const PAGE_ASIDE: f32 = 176.0;
 const NARROW_LABELS: f32 = 104.0;
 const NARROW_ASIDE: f32 = 18.0;
 const LEAST_BOX: f32 = 80.0;
+/// The least room a box that shows a name, with its icon and the way to its page, stands beside
+/// its label in.
+const LEAST_NAME: f32 = 200.0;
 const GAP: f32 = 8.0;
 const ARROW: f32 = 16.0;
 const CROSS: f32 = 22.0;

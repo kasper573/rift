@@ -26,6 +26,7 @@ use engine::systems::way::{WayDef, WayId};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, IntoStaticStr, VariantArray};
 use ui::egui::Color32;
+use ui::glyph::{Icon, phosphor};
 
 use super::draw::{Amount, AmountStep, DrawShape, loaded};
 use crate::names::title_of_file;
@@ -246,6 +247,16 @@ impl Shelf {
             Shelf::Life => &[NpcDef::TABLE, PropDef::TABLE],
             Shelf::Places => &[],
         }
+    }
+
+    pub fn icon(self) -> Icon {
+        Icon::regular(match self {
+            Shelf::Ground => phosphor::MOUNTAINS,
+            Shelf::Build => phosphor::HOUSE_SIMPLE,
+            Shelf::Things => phosphor::TREE,
+            Shelf::Life => phosphor::PAW_PRINT,
+            Shelf::Places => phosphor::POLYGON,
+        })
     }
 
     /// The content types a new file of which the shelf offers, where it stands empty.

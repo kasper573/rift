@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::controls::{self, Pill};
-use crate::glyph::{self, Mark};
+use crate::glyph::{self, Icon, Mark};
 use crate::{ink, theme};
 
 pub fn plain(ui: &mut Ui, text: impl Into<RichText>) -> Response {
@@ -14,12 +14,12 @@ pub fn plain(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 }
 
 pub fn colored(ui: &mut Ui, text: impl Into<RichText>, fill: Color32, ink: Color32) -> Response {
-    framed(ui, text.into(), fill, ink, false)
+    framed(ui, None, text.into(), fill, ink, false)
 }
 
 /// A chip that opens a list to choose from, its caret on the right.
 pub fn picker(ui: &mut Ui, text: impl Into<RichText>, fill: Color32, ink: Color32) -> Response {
-    framed(ui, text.into(), fill, ink, true)
+    framed(ui, None, text.into(), fill, ink, true)
 }
 
 /// A chip that is on or off, such as a filter.
@@ -74,12 +74,22 @@ pub fn emblem(
 
 /// One of a few chips of which one is the mode in use.
 pub fn mode(ui: &mut Ui, text: impl Into<RichText>, on: bool) -> Response {
-    let (fill, ink) = if on {
+    let (fill, ink) = mode_look(on);
+    colored(ui, text, fill, ink)
+}
+
+/// One of a few chips of which one is the mode in use, its `icon` before its name.
+pub fn mode_marked(ui: &mut Ui, icon: Icon, text: impl Into<RichText>, on: bool) -> Response {
+    let (fill, ink) = mode_look(on);
+    framed(ui, Some(icon), text.into(), fill, ink, false)
+}
+
+fn mode_look(on: bool) -> (Color32, Color32) {
+    if on {
         (ink::LIGHT, ink::RUBRIC)
     } else {
         (ink::ink_wash(0.05), ink::INK2)
-    };
-    colored(ui, text, fill, ink)
+    }
 }
 
 /// A pill of what narrows something, and whether its cross was clicked to take it away.
@@ -135,13 +145,21 @@ pub fn floating(
 
 const HEIGHT: f32 = 20.0;
 const EMBLEM: f32 = 16.0;
+const ICON: f32 = 13.0;
 const RADIUS: f32 = 3.0;
 const PADDING: f32 = 6.0;
 const GAP: f32 = 4.0;
 
 /// Drawn at a fixed height under the controls' own, so a chip appearing in a row of controls
 /// never makes the row taller.
-fn framed(ui: &mut Ui, text: RichText, fill: Color32, ink: Color32, caret: bool) -> Response {
+fn framed(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: RichText,
+    fill: Color32,
+    ink: Color32,
+    caret: bool,
+) -> Response {
     let galley = |text: RichText| {
         egui::WidgetText::from(text.color(ink)).into_galley(
             ui,
@@ -153,7 +171,8 @@ fn framed(ui: &mut Ui, text: RichText, fill: Color32, ink: Color32, caret: bool)
     let label = galley(text.size(12.5));
     let mark = caret.then(|| galley(Mark::CaretDown.text(10.0)));
     let marked = mark.as_ref().map_or(0.0, |mark| mark.size().x + GAP);
-    let size = Vec2::new(label.size().x + marked + 2.0 * PADDING, HEIGHT);
+    let led = icon.map_or(0.0, |_| ICON + GAP);
+    let size = Vec2::new(led + label.size().x + marked + 2.0 * PADDING, HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label.text())
@@ -166,7 +185,11 @@ fn framed(ui: &mut Ui, text: RichText, fill: Color32, ink: Color32, caret: bool)
         Stroke::new(1.0, theme::BORDER),
         egui::StrokeKind::Inside,
     );
-    let left = rect.left() + PADDING;
+    if let Some(icon) = icon {
+        let at = egui::pos2(rect.left() + PADDING, rect.center().y - ICON / 2.0);
+        icon.paint(painter, Rect::from_min_size(at, Vec2::splat(ICON)), ink);
+    }
+    let left = rect.left() + PADDING + led;
     let at = |x: f32, height: f32| egui::pos2(x, rect.center().y - height / 2.0);
     let mark_x = left + label.size().x + GAP;
     painter.galley(at(left, label.size().y), label, ink);
