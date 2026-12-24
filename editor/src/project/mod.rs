@@ -507,6 +507,9 @@ pub struct Project {
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
     pub flaws: Arc<[LoadError]>,
+    /// What the editor itself finds worth a look in the game as that load found it, which no
+    /// rule of the game's holds it to: a door players can't see, an area with no way back.
+    pub hints: Arc<[LoadError]>,
     /// The models another program saved that aren't taken in yet: the game plays with them as they
     /// are.
     pub unfinished: Arc<[LoadError]>,
@@ -614,6 +617,8 @@ struct Loaded {
     vouched: Option<Arc<Vouched>>,
     /// What it found wrong that the game loads with, when it held the files to every rule.
     flaws: Option<Arc<[LoadError]>>,
+    /// What the editor finds worth a look besides, when it held the files to every rule.
+    hints: Option<Arc<[LoadError]>>,
     unfinished: Arc<[LoadError]>,
     gaps: Arc<[LoadError]>,
     asset_copies: Arc<AssetCopies>,
@@ -685,6 +690,7 @@ impl Project {
             content: None,
             report: None,
             flaws: Arc::default(),
+            hints: Arc::default(),
             unfinished: Arc::default(),
             gaps: Arc::default(),
             history: EditHistory::default(),
@@ -959,9 +965,7 @@ impl Project {
         match outcome {
             Ok(loaded) if verified => {
                 self.report = None;
-                if let Some(flaws) = &loaded.flaws {
-                    self.flaws = flaws.clone();
-                }
+                self.keep_found(&loaded);
                 self.keep_rows(&loaded);
                 if self.flaws.is_empty() && self.gaps.is_empty() {
                     self.content = self.content.as_ref().map(Content::passed_thorough);
@@ -973,9 +977,7 @@ impl Project {
                     self.unverified = None;
                 }
                 self.report = None;
-                if let Some(flaws) = &loaded.flaws {
-                    self.flaws = flaws.clone();
-                }
+                self.keep_found(&loaded);
                 self.install(loaded);
             }
             Err(_) if self.stale => {}
@@ -998,6 +1000,17 @@ impl Project {
         }
         if std::mem::take(&mut self.stale) {
             self.begin_load();
+        }
+    }
+
+    /// Keeps what `loaded` found wrong that the game loads with, where it held the files to
+    /// every rule.
+    fn keep_found(&mut self, loaded: &Loaded) {
+        if let Some(flaws) = &loaded.flaws {
+            self.flaws = flaws.clone();
+        }
+        if let Some(hints) = &loaded.hints {
+            self.hints = hints.clone();
         }
     }
 
@@ -2151,11 +2164,9 @@ impl Loaded {
         }
         Ok(Loaded {
             clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
-            flaws: (purpose == LoadPurpose::Check).then(|| {
-                let mut flaws = content.flaws().to_vec();
-                flaws.extend(crate::views::area::problems::door_hints(&content));
-                flaws.into()
-            }),
+            flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
+            hints: (purpose == LoadPurpose::Check)
+                .then(|| crate::views::area::problems::door_hints(&content).into()),
             unfinished: unfinished_models(&content),
             gaps,
             vouched,

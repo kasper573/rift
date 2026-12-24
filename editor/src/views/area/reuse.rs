@@ -5,7 +5,7 @@ use ui::egui::{self, RichText};
 use ui::input::InputField;
 use ui::{dialog, form, theme, words};
 
-use engine::core::content::{Content, ContentFile, FolderReader, name_of, parent_of};
+use engine::core::content::{Content, ContentFile, FolderReader, parent_of};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::group::{GroupCopy, GroupDef};
@@ -16,6 +16,7 @@ use super::{AreaSnapshot, nodes, placement, shapes};
 use crate::app::Editor;
 use crate::modal::ModalDialog;
 use crate::moves::free_path;
+use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::rows;
 
@@ -108,7 +109,7 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
     if let Some(ground) = ground_under(frame, foot) {
         nodes::raise(&mut held, Meters(-ground.0));
     }
-    name_apart(&mut held, reader.as_ref());
+    name_apart(&mut held, frame);
     let project = editor.project.as_ref().ok_or_else(gone)?;
     let path = free_path(
         &project.files,
@@ -118,7 +119,7 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
     );
     let made = GroupDef { children: held };
     let count = nodes::modules(&made.children).len();
-    let mut edit = ContentEdit::new(format!("Save {} for reuse", name_of(&path)));
+    let mut edit = ContentEdit::new(format!("Save {} for reuse", title_of_file(&path)));
     edit.write_content(project, &path, &made)?;
     let after = project.reader_after(&edit);
     let based_on = after
@@ -152,9 +153,7 @@ pub(crate) fn proposed_name(editor: &Editor, frame: &AreaSnapshot) -> Option<Str
     let scene = frame.nodes();
     match selected_nodes(editor, &frame.bundle, scene).as_slice() {
         [] => None,
-        [only] => {
-            nodes::node(scene, only).map(|node| shapes::node_label(node, frame.reader.as_ref()))
-        }
+        [only] => nodes::node(scene, only).map(|node| frame.node_label(node)),
         _ => Some(String::new()),
     }
 }
@@ -173,18 +172,18 @@ fn held_by(scene: &[SceneNode], selected: &[String]) -> Vec<SceneNode> {
 
 /// Calls each of `nodes`, however deep, something none of the others is called, since a copy names
 /// the things of its group.
-fn name_apart(nodes: &mut [SceneNode], paths: &FolderReader) {
-    fn each(nodes: &mut [SceneNode], paths: &FolderReader, known: &mut Vec<SceneNode>) {
+fn name_apart(nodes: &mut [SceneNode], frame: &AreaSnapshot) {
+    fn each(nodes: &mut [SceneNode], frame: &AreaSnapshot, known: &mut Vec<SceneNode>) {
         for node in nodes {
-            let name = shapes::node_label(node, paths);
+            let name = frame.node_label(node);
             nodes::set_name(node, nodes::free_name(&name, known));
             known.push(nodes::group(node.name().unwrap_or_default().to_owned()));
             if let SceneNode::Group(group) = node {
-                each(&mut group.children, paths, known);
+                each(&mut group.children, frame, known);
             }
         }
     }
-    each(nodes, paths, &mut Vec::new());
+    each(nodes, frame, &mut Vec::new());
 }
 
 /// How high the ground lies under `foot`, which the heights a saved group's file gives count from:

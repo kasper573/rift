@@ -519,7 +519,7 @@ fn housing() -> Game {
 }
 
 #[test]
-fn an_arrival_is_called_by_its_files_name_not_its_path() {
+fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
     let scratch = tempfile::tempdir().expect("scratch");
     let warp = json!({
         "runs_on": "object",
@@ -550,5 +550,5 @@ fn an_arrival_is_called_by_its_files_name_not_its_path() {
         .filter(|arrival| !arrival.initial_spawn)
         .map(|arrival| arrival.names(&editor, &shown))
         .collect();
-    assert_eq!(names, [("hall".to_owned(), Some("door".to_owned()))]);
+    assert_eq!(names, [("Hall".to_owned(), Some("door".to_owned()))]);
 }

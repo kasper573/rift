@@ -223,13 +223,14 @@ pub(super) fn take_sounds(editor: &mut Editor, bundle: &str) {
         && place.scatter.is_none()
         && place.fog.is_none()
         && place.scripts.is_empty();
+    let area = editor.name_of(bundle);
     nodes::change_scene(editor, bundle, |scene| {
         if bare {
             nodes::SceneTree::new(scene).remove(std::slice::from_ref(&node));
         } else {
             *scene.module_mut(&node)? = AreaModule::Place(place);
         }
-        Some(format!("Take the sounds off {}", name_of(bundle)))
+        Some(format!("Take the sounds off {area}"))
     });
 }
 
@@ -289,10 +290,11 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
             Some(_) => write_place(editor, bundle, &node, place, "Edit sounds of"),
             None if place.sounds.is_empty() => {}
             None => {
+                let area = editor.name_of(bundle);
                 nodes::change_scene(editor, bundle, |scene| {
                     let place = SceneNode::module(AreaModule::Place(place));
                     nodes::SceneTree::new(scene).append("", vec![place]);
-                    Some(format!("Add sounds to {}", name_of(bundle)))
+                    Some(format!("Add sounds to {area}"))
                 });
             }
         }
@@ -358,9 +360,10 @@ fn module_form<R>(
 }
 
 fn write_place(editor: &mut Editor, bundle: &str, node: &str, place: AreaPlace, verb: &str) {
+    let area = editor.name_of(bundle);
     nodes::change_scene(editor, bundle, |scene| {
         *scene.module_mut(node)? = AreaModule::Place(place);
-        Some(format!("{verb} {}", name_of(bundle)))
+        Some(format!("{verb} {area}"))
     });
 }
 

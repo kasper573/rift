@@ -363,7 +363,14 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
         support::shown(&mut editor, &area());
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
         let drawn = window.frame(&mut editor, Vec::new());
-        window.click_at(&mut editor, drawn.at(&shown), PointerButton::Primary);
+        // The panel's head, the tag on the stage and the readout say the name too: the box
+        // that picks it stands rightmost.
+        let named = drawn.0.iter().filter(|(text, _)| *text == shown);
+        let picker = named
+            .map(|(_, rect)| rect.center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("what it is of shows");
+        window.click_at(&mut editor, picker, PointerButton::Primary);
         let drawn = window.type_text(&mut editor, "Fresh one");
         let line = format!("New {table} “Fresh one”");
         assert!(drawn.any(|text| text == line), "{table}: {drawn:?}");

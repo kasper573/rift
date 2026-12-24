@@ -300,29 +300,39 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
     if had || WaitingParts::takes(part) {
         let label = changed.and_then(|changed| changed.label(&editor.name_of(bundle)));
-        let stated = state(editor, bundle, part, &extras, &label.unwrap_or_default());
+        let stated = match state(editor, bundle, part, &extras, &label.unwrap_or_default()) {
+            Ok(stated) => stated,
+            Err(lacks) => {
+                // On the change that adds a card, nobody has had the chance to type what it lacks.
+                if had {
+                    editor.form.errors.insert(lacks.at.to_owned(), lacks.why);
+                }
+                false
+            }
+        };
         let view = editor.views.area.view_mut(&view_key);
         view.panel.waiting.keep(part, &extras, stated);
     }
 }
 
-/// Has the area's file state the part as `extras` holds it: whether it does now. What still
-/// keeps the part from being is told at the field that lacks it.
-fn state(editor: &mut Editor, bundle: &str, part: Part, extras: &Extras, label: &str) -> bool {
+/// Has the area's file state the part as `extras` holds it: whether it does now, or what still
+/// keeps the part from being.
+fn state(
+    editor: &mut Editor,
+    bundle: &str,
+    part: Part,
+    extras: &Extras,
+    label: &str,
+) -> Result<bool, Lacks> {
     let Some(area) = area_fields::read(editor, bundle) else {
-        return false;
+        return Ok(false);
     };
     for at in PrivateCopy::WORDS {
         editor.form.errors.remove(at);
     }
     let mut stated = (*area).clone();
-    match extras.set(part, &mut stated) {
-        Ok(()) => editor.write_area_fields(label, bundle, Arc::new(stated)),
-        Err(lacks) => {
-            editor.form.errors.insert(lacks.at.to_owned(), lacks.why);
-            false
-        }
-    }
+    extras.set(part, &mut stated)?;
+    Ok(editor.write_area_fields(label, bundle, Arc::new(stated)))
 }
 
 /// What a part still lacks before it can be: where on its card, and why.
@@ -338,7 +348,11 @@ fn mark(editor: &mut Editor, bundle: &str, part: Part) {
 
 /// Has the area's file no longer state the part, in one step however many values it is.
 fn unstate(editor: &mut Editor, bundle: &str, part: Part) {
-    let label = format!("Take {} off {}", part.name().replace('_', " "), bundle);
+    let label = format!(
+        "Take {} off {}",
+        part.name().replace('_', " "),
+        editor.name_of(bundle)
+    );
     let mut first = true;
     for pointer in part.pointers() {
         let Some(project) = editor.project.as_ref() else {
@@ -499,13 +513,21 @@ struct PrivateCopy {
     goals: Vec<AreaInstanceGoal>,
     #[schemars(title = "Starter waits")]
     cooldown: Seconds,
-    #[schemars(title = "Closes when empty after")]
-    empties_after: Seconds,
-    #[schemars(title = "Closes when cleared after")]
-    closes_after: Seconds,
+    #[schemars(title = "It closes")]
+    closes: Closes,
+}
+
+/// When a private copy closes: so long after it empties, so long after it is cleared, and
+/// however it stands once it has been open so long.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+struct Closes {
+    #[schemars(title = "Empty for")]
+    empty_for: Seconds,
+    #[schemars(title = "Cleared for")]
+    cleared_for: Seconds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(title = "Time limit", transform = SchemaMark::Blank.with("while anyone returns"))]
-    lasts: Option<Seconds>,
+    #[schemars(title = "Open for", transform = SchemaMark::Blank.with("no limit"))]
+    open_for: Option<Seconds>,
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -538,9 +560,11 @@ impl PrivateCopy {
             },
             goals: rules.goals.clone(),
             cooldown: rules.cooldown,
-            empties_after: rules.empties_after,
-            closes_after: rules.closes_after,
-            lasts: rules.lasts,
+            closes: Closes {
+                empty_for: rules.empties_after,
+                cleared_for: rules.closes_after,
+                open_for: rules.lasts,
+            },
         }
     }
 
@@ -560,9 +584,9 @@ impl PrivateCopy {
             },
             cooldown: self.cooldown,
             goals: self.goals.clone(),
-            empties_after: self.empties_after,
-            closes_after: self.closes_after,
-            lasts: self.lasts,
+            empties_after: self.closes.empty_for,
+            closes_after: self.closes.cleared_for,
+            lasts: self.closes.open_for,
         })
     }
 }

@@ -142,6 +142,60 @@ fn a_number_field_takes_what_is_typed_only_once_it_reads_and_is_confirmed() {
     }
 }
 
+/// A field of no known length of numbers widens to hold them: they show whole, before the unit.
+#[test]
+fn a_number_field_that_widens_shows_numbers_longer_than_its_width_whole() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+        ..RawInput::default()
+    };
+    let (mut east, mut south) = (813_960.5_f64, 6_197_778.0_f64);
+    let mut field = Rect::NOTHING;
+    let output = ctx.run_ui(input, |ui| {
+        ui.horizontal(|ui| {
+            NumberField::of([&mut east, &mut south])
+                .unit("m")
+                .width(64.0)
+                .widening()
+                .show(ui);
+            field = ui.min_rect();
+        });
+    });
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        texts_of(&clipped.shape, &mut texts);
+    }
+    let rect_of = |text: &str| {
+        let found = texts.iter().find(|(drawn, _)| drawn == text);
+        found
+            .unwrap_or_else(|| panic!("{text:?} is drawn: {texts:?}"))
+            .1
+    };
+    let (numbers, unit) = (rect_of("813960.5, 6197778"), rect_of("m"));
+    assert!(
+        field.left() <= numbers.left() && numbers.right() <= unit.left(),
+        "the numbers stand whole in the field, before its unit: {numbers:?}, {unit:?} in {field:?}"
+    );
+    assert!(unit.right() <= field.right(), "{unit:?} in {field:?}");
+}
+
+fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::Shape::Text(text) => texts.push((
+            text.galley.text().to_owned(),
+            text.galley.rect.translate(text.pos.to_vec2()),
+        )),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                texts_of(shape, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn a_slider_keeps_a_value_outside_its_range_until_slid_then_takes_a_plain_one() {
     let ctx = Context::default();

@@ -328,15 +328,20 @@ pub(super) fn shown(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<S
 /// How many things selected at once bear a name tag: more would hide what they stand on.
 const MOST_TAGGED: usize = 16;
 
+/// Whether each of `selected` things bears its name tag.
+pub(super) fn tags(selected: usize) -> bool {
+    selected <= MOST_TAGGED
+}
+
 /// The name tag of each thing selected, where it stands over its box on the screen.
 fn name_tags(editor: &Editor, frame: &AreaFrame) -> Vec<(String, Pos2)> {
     let selected = selected_nodes(editor, frame);
-    if selected.len() > MOST_TAGGED {
+    if !tags(selected.len()) {
         return Vec::new();
     }
     (selected.iter())
         .filter_map(|node| {
-            let name = shapes::node_label(frame.scene_node(node)?, frame.reader.as_ref());
+            let name = frame.node_label(frame.scene_node(node)?);
             let bounds = frame.module_bounds(node)?;
             let top =
                 (frame.canvas.outline(bounds).into_iter()).min_by(|a, b| a.y.total_cmp(&b.y))?;
@@ -452,7 +457,7 @@ pub(super) fn finish(
     };
     match dragged(module, handle, from, to, fine) {
         Ok(changed) => {
-            let label = format!("Reshape {}", shapes::label(&changed, frame.reader.as_ref()));
+            let label = format!("Reshape {}", frame.label(&changed));
             nodes::change_scene(editor, &frame.bundle, |scene| {
                 *scene.module_mut(node)? = changed;
                 Some(label)
@@ -516,7 +521,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
     }
     let least = if closed { 3 } else { 2 };
     if points.len() <= least {
-        let what = shapes::kind_label(&module, frame.reader.as_ref());
+        let what = shapes::kind_label(&module, frame.reader.as_ref(), frame.names.as_ref());
         editor.warn(format!("Delete {what} itself to take it away"));
         return true;
     }

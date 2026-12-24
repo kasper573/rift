@@ -57,7 +57,7 @@ pub fn start_as(editor: &mut Editor, bundle: &str, shape: StartAs) -> Result<(),
         let at = Heightfield::sample_pos(column << level, row << level);
         Some(GroundHeight::of(ground.height(at.x, at.y)))
     });
-    let label = format!("Start the ground of {}", file_title(bundle));
+    let label = format!("Start the ground of {}", editor.name_of(bundle));
     heights::write_ground(editor, &label, bundle, &shaped)
 }
 

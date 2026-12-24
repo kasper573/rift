@@ -107,9 +107,10 @@ use self::show::ShowTick;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
+use crate::names::Naming;
 use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
-use crate::tabs::{EditorPage, file_title};
+use crate::tabs::EditorPage;
 use crate::user::SceneRows;
 use crate::views::ViewMap;
 
@@ -327,6 +328,13 @@ impl AreaViewState {
     pub fn leave(&mut self) {
         self.inside = None;
         self.pick_inside(None, None);
+    }
+
+    /// Lets go of what was picked in place of anything placed, now that something placed is
+    /// selected: wherever that was done, in the scene's list, by a search or by a step taken back.
+    pub(super) fn yield_to_placed(&mut self) {
+        self.pin = None;
+        self.worked = None;
     }
 
     /// Selects a room or what is set in the storey worked on, or neither.
@@ -1757,6 +1765,21 @@ impl AreaSnapshot {
         self.doc.module_at(pointer).map(|module| module.module)
     }
 
+    /// What `node` reads as wherever it is listed or told of.
+    pub(crate) fn node_label(&self, node: &SceneNode) -> String {
+        shapes::node_label(node, self.reader.as_ref(), self.names.as_ref())
+    }
+
+    /// What `module` is, said by its name or by what it names.
+    pub(crate) fn label(&self, module: &AreaModule) -> String {
+        shapes::label(module, self.reader.as_ref(), self.names.as_ref())
+    }
+
+    /// What the thing at `path` is called: the name players read, or its file's.
+    pub(crate) fn called(&self, path: &str) -> String {
+        self.names.called(path)
+    }
+
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
         self.bounds_of(self.doc.module_at(pointer)?)
     }
@@ -1979,7 +2002,7 @@ impl AreaSnapshot {
             .iter()
             .min_by_key(|&&id| self.doc.pointer(id))
             .and_then(|&id| self.doc.node(id))?;
-        let label = shapes::node_label(first, self.reader.as_ref());
+        let label = self.node_label(first);
         let bounds = folders
             .iter()
             .flat_map(|&folder| self.doc.modules_under(folder))
@@ -2430,7 +2453,10 @@ pub fn drop_gone(editor: &mut Editor) -> Option<String> {
             if n == 1 { " is" } else { "s are" }
         ),
     };
-    Some(format!("{} changed on disk: {what}", file_title(&bundle)))
+    Some(format!(
+        "{} changed on disk: {what}",
+        editor.name_of(&bundle)
+    ))
 }
 
 pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction) {

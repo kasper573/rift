@@ -573,7 +573,7 @@ pub fn import(
                 moved[block.index(column, row)].map(LiquidLevel::of)
             });
     }
-    let label = format!("Import heights into {}", file_title(bundle));
+    let label = format!("Import heights into {}", editor.name_of(bundle));
     write_ground(editor, &label, bundle, &area)
 }
 

@@ -22,6 +22,9 @@ const DRAWER_SHARE: f32 = 0.6;
 pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let view_key = view_key(bundle);
     editor.views.area.ensure_view(bundle);
+    if !super::selected_parts_of(editor, bundle).is_empty() {
+        editor.views.area.view_mut(&view_key).yield_to_placed();
+    }
     if !editor.lists.shows_scene() {
         panel::unshown(editor, &view_key);
     }

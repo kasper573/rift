@@ -15,8 +15,7 @@ use engine::systems::area::{AreaModule, GroupId, LifeKind};
 use engine::systems::build::{BuildingId, FloorId, WallId};
 use engine::systems::way::WayId;
 
-use super::{enclose, warps};
-use crate::names::title_of_file;
+use super::{enclose, nodes, warps};
 
 /// The row of the group of the ground, last in the list.
 pub(crate) const GROUND: &str = "#ground";
@@ -128,10 +127,7 @@ impl Outline {
     }
 
     fn group(&mut self, folder: &str, nodes: &[SceneNode], paths: &FolderReader, folds: bool) {
-        let pointer = |index: usize| match folder {
-            "" => format!("/{index}"),
-            folder => format!("{folder}/children/{index}"),
-        };
+        let pointer = |index: usize| nodes::child(folder, index);
         let buildings: Vec<(usize, Vec<Rooms>)> = nodes
             .iter()
             .enumerate()
@@ -314,55 +310,5 @@ fn standing(node: &SceneNode, paths: &FolderReader) -> Option<(Vec<Pos<Meters>>,
             });
             standing(mark.unwrap_or(place), paths)
         }
-    }
-}
-
-/// What a row calls `node`: the name given to it, else the name players read of what it is made
-/// of.
-pub(crate) fn row_name(
-    node: &SceneNode,
-    paths: &FolderReader,
-    names: &HashMap<String, String>,
-) -> String {
-    if let Some(name) = node.name() {
-        return name.to_owned();
-    }
-    let SceneNode::Module(module) = node else {
-        return "Group".to_owned();
-    };
-    let shown = |path: Option<&str>| {
-        let path = path.unwrap_or_default();
-        names
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| title_of_file(path))
-    };
-    match module.as_ref() {
-        AreaModule::Thing(thing) => thing.prop.map_or_else(
-            || "Spot to click".to_owned(),
-            |prop| shown(paths.path_of(prop)),
-        ),
-        AreaModule::Life(life) => {
-            let mut who: Vec<String> = Vec::new();
-            for (_, share) in life.shares() {
-                let name = shown(match share.what {
-                    LifeKind::Npc(npc) => paths.path_of(npc),
-                    LifeKind::Prop(prop) => paths.path_of(prop),
-                });
-                if !who.contains(&name) {
-                    who.push(name);
-                }
-            }
-            who.join(" · ")
-        }
-        AreaModule::Place(_) if warps::is_door(module, paths) => "Door".to_owned(),
-        AreaModule::Place(place) if place.scatter.is_some() => "Scatter".to_owned(),
-        AreaModule::Place(_) => "Place".to_owned(),
-        AreaModule::Script(script) => shown(paths.path_of(script.script)),
-        AreaModule::Group(copy) => shown(paths.path_of(copy.based_on)),
-        AreaModule::Wall(run) => shown(paths.path_of(run.wall)),
-        AreaModule::Floor(floor) => shown(paths.path_of(floor.floor)),
-        AreaModule::Way(way) => shown(paths.path_of(way.way)),
-        AreaModule::Building(building) => shown(paths.path_of(building.building)),
     }
 }

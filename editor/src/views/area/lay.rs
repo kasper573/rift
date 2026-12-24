@@ -7,7 +7,7 @@ use bevy::math::DVec2;
 use engine::core::content::{Content, ContentFile, ContentScope, Over, Said, numbered, table_of};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::{Degrees, Meters, Radians, Storey};
+use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey};
 use engine::systems::area::group::{GroupCopy, GroupDef, GroupId};
 use engine::systems::area::prop::{PropId, PropStance, Scatter};
 use engine::systems::area::scene::{self, SceneGroup, SceneNode};
@@ -273,6 +273,7 @@ fn thing(prop: Option<PropId>, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> L
         }))],
         says,
         notes,
+        name: None,
     })
 }
 
@@ -352,7 +353,7 @@ fn copy(group: GroupId, outlined: bool, kind: &Kind, gesture: &Gesture, cx: &Dra
 /// dragged, with the box as that one's outline: the copy says it as its own, by the part's name,
 /// which the part is given in the group's file where it had none.
 fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> Laid {
-    let outline = patch_of(gesture)?;
+    let outline = patch_of(gesture, cx)?;
     let bounds = gesture.bounds();
     let (at, turn) = (bounds.center(), cx.card.turn);
     let def = cx.def(set.based_on).ok_or_else(unloaded)?;
@@ -399,7 +400,7 @@ fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> L
     let called = match part.name() {
         Some(called) => called.to_owned(),
         None => {
-            let label = shapes::label(part, cx.reader);
+            let label = shapes::kind_label(part, cx.reader, cx.names);
             let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
             let called = crate::rows::free_name(&label, &taken);
             changes.push(DrawnChange::NamePart(NamedPart {
@@ -557,7 +558,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         });
     }
     if gesture.adds || gesture.take_away {
-        let piece = patch_of(gesture)?;
+        let piece = patch_of(gesture, cx)?;
         let grounds: Vec<(&str, &Life)> = cx
             .modules()
             .filter(|(_, module)| lives(module))
@@ -653,7 +654,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             name,
         ));
     }
-    let outline = patch_of(gesture)?;
+    let outline = patch_of(gesture, cx)?;
     let count = cx.amount(kind).unwrap_or(1.0) as u32;
     let bounds = gesture.bounds();
     Ok(Lays::one(
@@ -1034,7 +1035,7 @@ fn partition(
 /// outside a room a box of the size a click lays, round the pointer.
 fn box_of(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Result<Vec<Pos<Meters>>, Refused> {
     if !gesture.is_click() {
-        return patch_of(gesture);
+        return patch_of(gesture, cx);
     }
     let at = first(gesture)?;
     if cx.card.click_lays.is_none()
@@ -1044,7 +1045,14 @@ fn box_of(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Result<Vec<Pos<Meters>
     }
     let size = click_lays(kind, cx).unwrap_or(Size::new(CLICK_BOX.0, CLICK_BOX.0));
     let half = Offset::new(size.width / 2.0, size.height / 2.0);
-    Ok(box_outline(Rect::new(at - half, size)))
+    Ok(box_outline(on_ground(Rect::new(at - half, size), cx)?))
+}
+
+/// The part of `rect` that lies on the ground: a box that reaches over the ground's edge ends
+/// there.
+fn on_ground(rect: Rect<Meters>, cx: &DrawCx) -> Result<Rect<Meters>, Refused> {
+    rect.intersection(&cx.area.size.bounds())
+        .ok_or_else(|| Refused::because("None of it would lie on the ground"))
 }
 
 /// A floor: a click lays a box, or fills the room the pointer is in, and a drag lays a box. Shift
@@ -1371,7 +1379,7 @@ fn building(kind_id: BuildingId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
             .ok_or_else(|| Refused::because(format!("No {name} stands here to take away")));
     }
     if gesture.adds {
-        let piece = patch_of(gesture)?;
+        let piece = patch_of(gesture, cx)?;
         let (pointer, stands) = cx
             .modules()
             .find_map(|(pointer, module)| match module {
@@ -1513,9 +1521,9 @@ fn rooms(cx: &DrawCx, inside: &str, gesture: &Gesture, name: &str) -> Laid {
             .click_lays
             .unwrap_or(Size::new(CLICK_BOX.0, CLICK_BOX.0));
         let half = Offset::new(size.width / 2.0, size.height / 2.0);
-        box_outline(Rect::new(at - half, size))
+        box_outline(on_ground(Rect::new(at - half, size), cx)?)
     } else {
-        patch_of(gesture)?
+        patch_of(gesture, cx)?
     };
     let storey = gesture.storey.index();
     if stands.storeys.len() <= storey {
@@ -1899,9 +1907,10 @@ fn unloaded() -> Refused {
     Refused::because("The kind doesn't load")
 }
 
-/// The outline of a box gesture: the box between its two corners, at least a metre across.
-fn patch_of(gesture: &Gesture) -> Result<Vec<Pos<Meters>>, Refused> {
-    let bounds = gesture.bounds();
+/// The outline of a box gesture: the box between its two corners as far as it lies on the
+/// ground, at least a metre across.
+fn patch_of(gesture: &Gesture, cx: &DrawCx) -> Result<Vec<Pos<Meters>>, Refused> {
+    let bounds = on_ground(gesture.bounds(), cx)?;
     if gesture.points.len() < 2 || bounds.size.width < 1.0 || bounds.size.height < 1.0 {
         return Err(Refused::because("Drag a box at least a metre across"));
     }

@@ -15,9 +15,8 @@ use ui::{controls, theme};
 
 use super::draw::{self, DrawnChange};
 use super::nodes;
-use super::{AreaFrame, AreaSnapshot, shapes};
+use super::{AreaFrame, AreaSnapshot};
 use crate::app::Editor;
-use crate::tabs::file_title;
 
 /// A piece a module or the ground worked out, found on the stage, and what did.
 #[derive(Clone)]
@@ -268,7 +267,7 @@ fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
 
 fn what(frame: &AreaSnapshot, worked: &Worked) -> String {
     match (&worked.laid.prop, worked.laid.piece) {
-        (Some(placed), _) => file_shown(frame, placed.prop.path(&frame.content)),
+        (Some(placed), _) => frame.called(placed.prop.path(&frame.content)),
         (None, AutomaticPiece::Wall) => "Wall along the low side".to_owned(),
         (None, AutomaticPiece::Steps) => "Steps up the rise".to_owned(),
         (None, _) => "A piece".to_owned(),
@@ -280,7 +279,7 @@ fn cause(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     match worked.by {
         WorkedBy::Ground(terrain) => {
             let terrain = frame.area().terrains.get(terrain)?;
-            Some(file_shown(frame, terrain.path(&frame.content)))
+            Some(frame.called(terrain.path(&frame.content)))
         }
         WorkedBy::Module(_) => {
             let (_, node) = source(frame, worked)?;
@@ -289,14 +288,9 @@ fn cause(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     }
 }
 
-/// The name players read of the thing at `path`, or its file's where it has none.
-fn file_shown(frame: &AreaSnapshot, path: &str) -> String {
-    (frame.names.get(path).cloned()).unwrap_or_else(|| file_title(path).to_owned())
-}
-
 fn row_name(frame: &AreaSnapshot, node: &str) -> String {
     (frame.scene_node(node))
-        .map(|node| shapes::node_label(node, frame.reader.as_ref()))
+        .map(|node| frame.node_label(node))
         .unwrap_or_default()
 }
 
@@ -335,7 +329,7 @@ fn through_copy(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     let (module, _) = source(frame, worked)?;
     let placed = &frame.picture.placed[module];
     let (group, _) = placed.chain.first()?;
-    Some(file_title(group.path(&frame.content)).to_owned())
+    Some(frame.called(group.path(&frame.content)))
 }
 
 /// What leaves `worked` out: the ground without it, or the node that laid it with that said. None

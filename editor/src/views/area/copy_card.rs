@@ -17,9 +17,9 @@ use super::over::{fields_over, typed_over};
 use super::{AreaAction, AreaSnapshot, placement, shapes};
 use crate::app::Editor;
 use crate::forms::{Beneath, FormCx};
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
 use crate::rows;
-use crate::tabs::file_title;
 
 /// A part of a saved group which had no name until a copy changed it, by where it is in the file of
 /// the group, and the name it is given.
@@ -46,7 +46,7 @@ pub(super) fn show(
     };
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        let (_, alone) = chip::closable(ui, &format!("Based on {}", file_title(&group)));
+        let (_, alone) = chip::closable(ui, &format!("Based on {}", title_of_file(&group)));
         if alone {
             out.actions.push(AreaAction::Unpack(node.to_owned()));
         }
@@ -121,7 +121,7 @@ fn leave_out(
     let group = (reader.path_of(copy.based_on)).ok_or("The copy's group is gone")?;
     let def = (project.read::<GroupDef>(group)).map_err(|_| format!("{group} doesn't read"))?;
     let part = (nodes::node(&def.children, &picked.part)).ok_or("The group has no such part")?;
-    let label = shapes::node_label(part, reader.as_ref());
+    let label = shapes::node_label(part, reader.as_ref(), project);
     let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
     let (name, named) = match part.name() {
         Some(name) => (name.to_owned(), Vec::new()),
@@ -135,7 +135,7 @@ fn leave_out(
             (name, named)
         }
     };
-    let mut edit = ContentEdit::new(format!("Leave {label} out of {}", file_title(group)));
+    let mut edit = ContentEdit::new(format!("Leave {label} out of {}", title_of_file(group)));
     read.write(&mut edit, project, &frame.bundle, |scene| {
         if let Some(AreaModule::Group(copy)) = scene.module_mut(&picked.node) {
             copy.own.insert(name.clone(), Said::TakenOff);
@@ -167,7 +167,7 @@ fn parts(
     });
     let mut changed = false;
     for (pointer, node) in listed {
-        let label = shapes::node_label(node, reader.as_ref());
+        let label = shapes::node_label(node, reader.as_ref(), cx.project);
         let named = node.name().map(str::to_owned);
         let name = named
             .clone()
@@ -209,7 +209,7 @@ fn parts(
             let scope = reader.scope();
             let own = said.and_then(Said::differs).cloned().unwrap_or_default();
             let at = format!("{path}/own/{}", name.replace('~', "~0").replace('/', "~1"));
-            if let Some(own) = part_fields(ui, cx, scope, part, own, file_title(group), &at) {
+            if let Some(own) = part_fields(ui, cx, scope, part, own, &title_of_file(group), &at) {
                 now = PartAct::Says(own);
             }
         }

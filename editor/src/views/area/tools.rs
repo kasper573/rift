@@ -14,7 +14,7 @@ use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 
 use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
-use super::draw::{self, Gesture, Refused};
+use super::draw::{self, CardInHand, Gesture, Refused};
 use super::kinds::{Armed, GroupCard, Kind, Shelf};
 use super::liquid::Flood;
 use super::menu::{context_menu_at, show_menu};
@@ -27,8 +27,8 @@ use super::{AreaDrag, AreaFrame, Inside, lay, nodes, pins, placement, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
+use crate::names::owner_called;
 use crate::picker::Dragged;
-use crate::tabs::file_title;
 
 /// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
 const PAN_PER_SECOND: f32 = 0.6;
@@ -99,7 +99,7 @@ pub fn input(
 
 /// A card dragged from the catalogue, or a file from a list, and let go of over the stage: what
 /// a click of it lays there, and the card is put down again. A card that works by strokes is
-/// picked up instead.
+/// picked up instead, and so is one whose thing is still on its way.
 fn drop_card(
     editor: &mut Editor,
     view_key: &str,
@@ -107,17 +107,20 @@ fn drop_card(
     card: Armed,
     ground: Pos<Meters>,
 ) {
-    let Some(kind) = Kind::of(&card, &frame.reader) else {
-        editor.warn(format!(
-            "{} doesn't load, so nothing of it is laid",
-            card.name(&frame.names)
-        ));
-        return;
+    let kind = match CardInHand::of(editor, &card, frame) {
+        CardInHand::Lays(kind) if !kind.strokes() => kind,
+        CardInHand::Lays(_) | CardInHand::OnItsWay => {
+            super::catalogue::arm(editor, view_key, card);
+            return;
+        }
+        CardInHand::Gone => {
+            editor.warn(format!(
+                "{} doesn't load, so nothing of it is laid",
+                card.name(&frame.names)
+            ));
+            return;
+        }
     };
-    if kind.strokes() {
-        super::catalogue::arm(editor, view_key, card);
-        return;
-    }
     let held = editor.views.area.view(view_key).drawing.armed().cloned();
     super::catalogue::arm(editor, view_key, card.clone());
     let storey = editor.views.area.view(view_key).storey();
@@ -306,7 +309,7 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
             view.held_strokes.clear();
             editor.tell(format!(
                 "{} already names every terrain or liquid it can; lay one it has",
-                file_title(&frame.bundle)
+                frame.called(&frame.bundle)
             ));
             return;
         };
@@ -385,7 +388,7 @@ fn pick_place(
     );
     editor.foot.left.push(format!(
         "picking a place for {} · {} cancels",
-        file_title(&pick.file),
+        owner_called(frame.names.as_ref(), &pick.file),
         EditorKey::Cancel.name()
     ));
     if frame.response.clicked() {
@@ -754,7 +757,7 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
     if selected.is_empty() {
         return;
     }
-    let reader = frame.reader.clone();
+    let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let step = if more { 1.0 } else { -1.0 };
     let mut refused = None;
     nodes::change_scene(editor, &frame.bundle, |scene| {
@@ -800,7 +803,7 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
         if !changed {
             return None;
         }
-        let what = shapes::nodes_label(scene, &selected, reader.as_ref())?;
+        let what = shapes::nodes_label(scene, &selected, reader.as_ref(), names.as_ref())?;
         Some(format!("{what}: {}", if more { "more" } else { "less" }))
     });
     if let Some(why) = refused {
@@ -981,7 +984,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     if turned.is_empty() {
         return;
     }
-    let reader = frame.reader.clone();
+    let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let foggy: Vec<&String> = (turned.iter())
         .filter(|node| {
             (frame.picture.placed.iter()).any(|placed| {
@@ -1001,7 +1004,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
                 module => shapes::turn(module, clockwise),
             }
         }
-        let what = shapes::nodes_label(scene, &turned, reader.as_ref())?;
+        let what = shapes::nodes_label(scene, &turned, reader.as_ref(), names.as_ref())?;
         Some(format!("{what} turned"))
     });
 }
@@ -1025,9 +1028,8 @@ fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
 
 /// What a brush is told over ground the module at `holder` holds.
 fn held_said(frame: &AreaFrame, holder: &str) -> String {
-    let name = frame.module(holder).map_or_else(
-        || "Something".to_owned(),
-        |module| shapes::label(module, frame.reader.as_ref()),
-    );
+    let name = frame
+        .module(holder)
+        .map_or_else(|| "Something".to_owned(), |module| frame.label(module));
     format!("{name} holds this ground: move or reshape it to change the ground here")
 }

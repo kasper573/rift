@@ -528,7 +528,7 @@ fn a_saved_group_that_would_hold_itself_is_refused_with_the_chain() {
 
     assert!(placement::holds_itself(files, &rug, &rug).is_some());
     let reason = placement::holds_itself(files, &rug, &dais).expect("refused");
-    assert!(reason.contains("dais"), "{reason}");
+    assert!(reason.contains("Dais"), "{reason}");
     assert!(placement::holds_itself(files, &dais, &rug).is_none());
     assert!(placement::holds_itself(files, &area(), &dais).is_none());
 }

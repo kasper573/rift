@@ -22,14 +22,13 @@ use ui::glyph::Mark;
 use super::flags::Flag;
 use super::ground_shares::{GroundShare, KeptShares};
 use super::nodes::{self, Landing, Remap};
-use super::scene_outline::{self, GROUND, Outline, RowId, parent_id, patch_id};
+use super::scene_outline::{GROUND, Outline, RowId, parent_id, patch_id};
 use super::shown_hours::KeptHours;
 use super::{AreaSnapshot, shapes, warps};
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::icons::{self, KindIcon};
 use crate::keymap::EditorKey;
-use crate::names::title_of_file;
 use crate::picker::Dragged;
 use crate::project::{Project, RowSelection, scene_file};
 use crate::scene_graph;
@@ -365,14 +364,12 @@ impl<'a> SceneSource<'a> {
             }
             RowId::Storey { storey, .. } => format!("Storey {}", storey.index() + 1),
             RowId::Ground => "Ground".to_owned(),
-            RowId::Patch(path) => {
-                (self.snapshot.names.get(path).cloned()).unwrap_or_else(|| title_of_file(path))
-            }
+            RowId::Patch(path) => self.snapshot.called(path),
         }
     }
 
     fn node_name(&self, node: &SceneNode) -> String {
-        scene_outline::row_name(node, &self.snapshot.reader, &self.snapshot.names)
+        self.snapshot.node_label(node)
     }
 
     fn icon_of(&self, node: &SceneNode) -> Option<KindIcon> {
@@ -411,7 +408,7 @@ impl<'a> SceneSource<'a> {
             .snapshot
             .reader
             .path_of(copy.based_on)
-            .map_or_else(String::new, title_of_file);
+            .map_or_else(String::new, |group| self.snapshot.called(group));
         let mut count = 0;
         nodes::walk(self.snapshot.nodes(), &mut |_, node| {
             if let SceneNode::Module(module) = node
@@ -1109,7 +1106,8 @@ pub(crate) fn show_everything(editor: &mut Editor, bundle: &str) {
     let mut shown = false;
     editor.remember(|game| shown = game.scene_rows.remove(bundle).is_some());
     if !shown {
-        editor.warn(format!("Nothing in {} to show", title_of_file(bundle)));
+        let area = editor.name_of(bundle);
+        editor.warn(format!("Nothing in {area} to show"));
     }
 }
 
@@ -1184,12 +1182,13 @@ pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
     let Some(reader) = editor.reader() else {
         return;
     };
+    let names = editor.shown_names();
     nodes::change_scene(editor, bundle, |scene| {
         let labels: Vec<String> = pointers
             .iter()
             .filter_map(|pointer| nodes::node(scene, pointer))
             .filter(|node| nodes::is_group(node))
-            .map(|node| shapes::node_label(node, reader.as_ref()))
+            .map(|node| shapes::node_label(node, reader.as_ref(), names.as_ref()))
             .collect();
         if labels.is_empty() {
             return None;
@@ -1226,18 +1225,18 @@ pub fn move_rows(
         DropAt::Before(id) => Landing::Before(id.clone()),
         DropAt::After(id) => Landing::After(id.clone()),
     };
-    let reader = snapshot.reader.clone();
+    let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let into_label = match folder {
         "" => "the top level".to_owned(),
         folder => snapshot
             .scene_node(folder)
-            .map(|node| scene_outline::row_name(node, &reader, &snapshot.names))
+            .map(|node| snapshot.node_label(node))
             .unwrap_or_default(),
     };
     let mut remap = Remap::new();
     let mut landed = Vec::new();
     let applied = nodes::change_scene(editor, &snapshot.bundle, |scene| {
-        let what = shapes::nodes_label(scene, ids, reader.as_ref())?;
+        let what = shapes::nodes_label(scene, ids, reader.as_ref(), names.as_ref())?;
         let (moved, map) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
         landed = moved?;
         remap = map;
@@ -1336,11 +1335,11 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
     }
     let bundle = snapshot.bundle.clone();
     let pointers = topmost(ids);
-    let reader = snapshot.reader.clone();
+    let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let mut taken: HashSet<String> = snapshot.object_names();
     let mut made = Vec::new();
     let applied = nodes::change_scene(editor, &bundle, |scene| {
-        let what = shapes::nodes_label(scene, &pointers, reader.as_ref())?;
+        let what = shapes::nodes_label(scene, &pointers, reader.as_ref(), names.as_ref())?;
         made = nodes::SceneTree::new(scene).duplicate(&pointers, |node| {
             let mut node = node.clone();
             super::reuse::shift_tree(&mut node, 1.0, 1.0);
@@ -1360,7 +1359,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
             folder => nodes::bundle_of(editor, &bundle)
                 .and_then(|read| {
                     nodes::node(read.nodes(), folder)
-                        .map(|node| shapes::node_label(node, reader.as_ref()))
+                        .map(|node| shapes::node_label(node, reader.as_ref(), names.as_ref()))
                 })
                 .unwrap_or_default(),
         };
@@ -1396,7 +1395,7 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
     }
     let bundle = snapshot.bundle.clone();
     let pointers = topmost(ids);
-    let reader = snapshot.reader.clone();
+    let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let Some(edit) = nodes::scene_edit(editor, &bundle, |scene| {
         let mut modules = 0;
         let mut folders = Vec::new();
@@ -1406,7 +1405,7 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
                 modules += usize::from(matches!(inner, SceneNode::Module(_)));
             });
             if nodes::is_group(node) {
-                folders.push(shapes::node_label(node, reader.as_ref()));
+                folders.push(shapes::node_label(node, reader.as_ref(), names.as_ref()));
             }
         }
         let label = match (pointers.as_slice(), folders.as_slice()) {
@@ -1416,7 +1415,7 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
             ),
             _ => format!(
                 "{} deleted",
-                shapes::nodes_label(scene, &pointers, reader.as_ref())?
+                shapes::nodes_label(scene, &pointers, reader.as_ref(), names.as_ref())?
             ),
         };
         nodes::SceneTree::new(scene).remove(&pointers);
@@ -1442,10 +1441,10 @@ pub(crate) fn reorder_rows(
     let bundle = snapshot.bundle.clone();
     let pointers = ids.to_vec();
     let mut remap = Remap::new();
-    let reader = snapshot.reader.clone();
+    let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
     let applied = nodes::change_scene(editor, &bundle, |scene| {
         let what = match pointers.as_slice() {
-            [one] => shapes::node_label(nodes::node(scene, one)?, reader.as_ref()),
+            [one] => shapes::node_label(nodes::node(scene, one)?, reader.as_ref(), names.as_ref()),
             many => format!("{} rows", many.len()),
         };
         let ((), moved) = nodes::restructure(scene, |tree| tree.reorder(&pointers, step));
@@ -1474,8 +1473,8 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
     let Some(node) = snapshot.scene_node(id).cloned() else {
         return;
     };
-    let reader = snapshot.reader.clone();
-    let shown = scene_outline::row_name(&node, &reader, &snapshot.names);
+    let (reader, names) = (snapshot.reader.clone(), snapshot.names.clone());
+    let shown = snapshot.node_label(&node);
     if typed.is_empty() || shown == typed {
         return;
     }
@@ -1497,7 +1496,7 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
             ));
             return None;
         }
-        let was = scene_outline::row_name(siblings.get(index)?, &reader, &snapshot.names);
+        let was = shapes::node_label(siblings.get(index)?, reader.as_ref(), names.as_ref());
         scene.rename(&pointer, Some(typed.to_owned()))?;
         Some(format!("{was} renamed to {typed}"))
     });
@@ -1515,7 +1514,7 @@ pub(crate) fn folders_of(snapshot: &AreaSnapshot) -> Vec<(String, String)> {
         if nodes::is_group(node) {
             let (parent, _) = nodes::place_of(pointer).unwrap_or(("", 0));
             let above = labels.get(parent).cloned();
-            let label = scene_outline::row_name(node, &snapshot.reader, &snapshot.names);
+            let label = snapshot.node_label(node);
             let path = match above {
                 Some(above) => format!("{above} › {label}"),
                 None => label,

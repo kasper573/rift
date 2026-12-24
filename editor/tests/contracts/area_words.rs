@@ -1,4 +1,5 @@
 use editor::project::RowSelection;
+use editor::views::area::scene_tree;
 use engine::core::content::ContentFile;
 use engine::systems::area::AreaDef;
 use serde_json::json;
@@ -88,4 +89,31 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             );
         }
     }
+}
+
+/// What stands in an area goes by the name players read wherever the page names it: on its row,
+/// and in the step that takes it away.
+#[test]
+fn what_is_placed_goes_by_the_name_players_read_on_its_row_and_in_its_step() {
+    let scene = json!([
+        { "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": { "x": 4.0, "y": 4.0 } }
+    ]);
+    let game = support::game()
+        .npc("wolf", 10.0, json!([]))
+        .edit("npc", "wolf", |wolf| wolf["name"] = json!("Grey stalker"))
+        .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(drawn.rect("Grey stalker").is_some(), "its row: {drawn:?}");
+
+    let snapshot = support::shown(&mut editor, &area());
+    scene_tree::delete_rows(&mut editor, &snapshot, &["/0".to_owned()]);
+    let steps = &editor.project.as_ref().expect("a project").history;
+    assert_eq!(
+        steps.steps().last().expect("a step").words,
+        "Grey stalker deleted"
+    );
 }

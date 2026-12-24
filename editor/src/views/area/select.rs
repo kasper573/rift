@@ -95,17 +95,19 @@ pub(super) fn select_input(
             return;
         }
         let screen = frame.pointer.unwrap_or_default();
-        if let Some((node, handle)) = handles::at(editor, view_key, frame, screen) {
-            match handle {
-                handles::Handle::Point(index) => {
-                    editor.views.area.view_mut(view_key).picked_point = Some(index);
-                }
-                handles::Handle::Add(after) => {
-                    handles::add_at(editor, view_key, frame, &node, after);
-                }
-                handles::Handle::Side(_) | handles::Handle::RoomSide { .. } => {}
+        match handles::at(editor, view_key, frame, screen) {
+            Some((_, handles::Handle::Point(index))) => {
+                editor.views.area.view_mut(view_key).picked_point = Some(index);
+                return;
             }
-            return;
+            Some((node, handles::Handle::Add(after))) => {
+                handles::add_at(editor, view_key, frame, &node, after);
+                return;
+            }
+            Some((_, handles::Handle::Side(_))) => return,
+            // A door or a window set in the middle of a room's side stands under that side's
+            // handle: only a drag moves the side, so a click picks what is set there.
+            Some((_, handles::Handle::RoomSide { .. })) | None => {}
         }
         editor.views.area.view_mut(view_key).picked_point = None;
         let fitting = handles::fitting_under(editor, view_key, frame, screen);
@@ -418,12 +420,12 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
     if moved.is_empty() {
         return;
     }
-    let reader = frame.reader.clone();
+    let (reader, names) = (frame.reader.clone(), frame.names.clone());
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &moved {
             scene.module_mut(node)?.shift(dx, dy);
         }
-        let what = shapes::nodes_label(scene, &moved, reader.as_ref())?;
+        let what = shapes::nodes_label(scene, &moved, reader.as_ref(), names.as_ref())?;
         Some(format!("{what} moved"))
     });
 }

@@ -4,7 +4,7 @@ use ui::egui;
 use ui::words;
 
 use engine::core::content::over::Said;
-use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, name_of, table_of};
+use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, table_of};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::group::{self, Flattened, FlattenedOnto, GroupCopy, GroupDef, GroupId};
@@ -15,8 +15,8 @@ use ui::egui::Stroke as EStroke;
 use super::nodes::StagedGroup;
 use super::{AreaFrame, AreaSnapshot, copy_names, nodes, shapes};
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
-use crate::tabs::file_title;
 
 /// What each copy of a scene covers on the map, by its node's pointer: the modules it brings, placed.
 pub(crate) fn copy_bounds(placed: &[Flattened]) -> HashMap<String, Rect<Meters>> {
@@ -84,7 +84,7 @@ pub(crate) fn copy_count(content: &Content, path: &str) -> String {
 pub(crate) fn placed_count(project: &Project, path: &str) -> String {
     let mut scenes = BTreeSet::new();
     let mut placed = 0;
-    for usage in project.usages.of_content(path) {
+    for usage in project.places_naming(path) {
         if let Some(scene) = crate::project::scene_kept_in(&usage.file) {
             placed += 1;
             scenes.insert(scene.to_owned());
@@ -200,7 +200,7 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     else {
         return;
     };
-    let name = (copy.name.clone()).unwrap_or_else(|| name_of(&group).to_owned());
+    let name = (copy.name.clone()).unwrap_or_else(|| title_of_file(&group));
     let mut stood = match group::standing_alone(frame.reader.scope(), &def, &copy) {
         Ok(stood) => stood,
         Err(errors) => {
@@ -243,7 +243,10 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
     };
     let reader = project.reader();
     let scope = reader.scope();
-    let mut edit = ContentEdit::new(format!("Change {} for every copy", file_title(&group_path)));
+    let mut edit = ContentEdit::new(format!(
+        "Change {} for every copy",
+        title_of_file(&group_path)
+    ));
     let group = nodes::SceneBundle::Group(StagedGroup::of(def.clone()));
     let mut refused = None;
     let mut gone = copy_names::Renamed::default();
@@ -319,9 +322,9 @@ pub fn holds_itself(project: &Project, bundle: &str, group: &str) -> Option<Stri
         return None;
     }
     let chain = chain_to(project, group, bundle, &mut HashSet::new())?;
-    let names: Vec<&str> = std::iter::once(bundle)
+    let names: Vec<String> = std::iter::once(bundle)
         .chain(chain.iter().map(String::as_str))
-        .map(file_title)
+        .map(title_of_file)
         .collect();
     Some(format!("would hold itself: {}", names.join(" › ")))
 }

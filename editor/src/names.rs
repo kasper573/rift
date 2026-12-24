@@ -6,12 +6,13 @@ use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
 
 use crate::app::Editor;
+use crate::forms::name_of_thing;
 use crate::lists::list_of_kind;
 use crate::project::Project;
 use crate::project::files::content_of;
 use crate::rows::shown_name;
 use crate::rules;
-use crate::tabs::file_title;
+use crate::tabs::{file_title, shown_path};
 use ui::words;
 
 /// The names players read, by the path of the file that carries each, as the game last loaded:
@@ -52,6 +53,32 @@ impl ShownNames {
 
     pub fn forget(&mut self) {
         *self = ShownNames::default();
+    }
+}
+
+/// What calls the thing at a path by the name players read, or by its file's for a kind that
+/// carries none: the game as its files state it, or the names gathered when it last loaded.
+pub trait Naming {
+    fn called(&self, path: &str) -> String;
+}
+
+impl Naming for HashMap<String, String> {
+    fn called(&self, path: &str) -> String {
+        (self.get(path).cloned()).unwrap_or_else(|| title_of_file(path))
+    }
+}
+
+impl Naming for Project {
+    fn called(&self, path: &str) -> String {
+        name_of_thing(self, path)
+    }
+}
+
+/// What the thing that `file` is a file of is called; a file that is no thing's by its own name.
+pub(crate) fn owner_called(names: &impl Naming, file: &str) -> String {
+    match content_of(file) {
+        Some((_, path)) => names.called(path),
+        None => shown_path(file).to_owned(),
     }
 }
 

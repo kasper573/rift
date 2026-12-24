@@ -183,6 +183,7 @@ pub struct NumberField<'v, N, const K: usize> {
     range: Option<RangeInclusive<N>>,
     unit: Option<&'v str>,
     width: Option<f32>,
+    widening: bool,
 }
 
 impl<'v, N> NumberField<'v, N, 1> {
@@ -198,6 +199,7 @@ impl<'v, N, const K: usize> NumberField<'v, N, K> {
             range: None,
             unit: None,
             width: None,
+            widening: false,
         }
     }
 
@@ -215,6 +217,13 @@ impl<'v, N, const K: usize> NumberField<'v, N, K> {
         self.width = Some(width);
         self
     }
+
+    /// Stands wider than its width where its numbers are written longer, so they show whole: for
+    /// numbers of no known length.
+    pub fn widening(mut self) -> Self {
+        self.widening = true;
+        self
+    }
 }
 
 impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N, K> {
@@ -225,6 +234,7 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
             range,
             unit,
             width,
+            widening,
         } = self;
         let id = ui.next_auto_id().with("number");
         let current = values
@@ -232,6 +242,13 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
             .map(|value| value.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        let width = width.map(|width| {
+            if widening {
+                width.max(width_holding(ui, &current, unit))
+            } else {
+                width
+            }
+        });
         let typed = typed(ui, id, &current, |ui, draft| {
             let mut field = InputField::new(draft);
             if let Some(unit) = unit {
@@ -333,7 +350,7 @@ pub fn boxed(ui: &mut Ui, unit: Option<&str>, field: impl FnOnce(&mut Ui) -> Res
         ui.horizontal(|ui| match unit {
             Some(unit) => {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(theme::faint(unit).size(12.0));
+                    ui.label(unit_text(unit));
                     field(ui)
                 })
                 .inner
@@ -387,6 +404,27 @@ pub fn default_focus(ui: &Ui, response: &Response) {
     if opened || ui.memory(|memory| memory.focused().is_none()) {
         response.request_focus();
     }
+}
+
+fn unit_text(unit: &str) -> egui::RichText {
+    theme::faint(unit).size(12.0)
+}
+
+/// How wide an input box stands to show `text` whole, with `unit` after it.
+fn width_holding(ui: &Ui, text: &str, unit: Option<&str>) -> f32 {
+    let typed = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font(ui), theme::TEXT);
+    let unit = unit.map_or(0.0, |unit| {
+        let unit = egui::WidgetText::from(unit_text(unit)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        unit.size().x + ui.spacing().item_spacing.x
+    });
+    typed.size().x + unit + frame().total_margin().sum().x
 }
 
 fn within(ui: &mut Ui, width: Option<f32>, add: impl FnOnce(&mut Ui) -> Response) -> Response {

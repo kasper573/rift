@@ -31,7 +31,6 @@ use crate::keymap::EditorKey;
 use crate::naming;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
-use crate::tabs::file_title;
 
 /// How high the catalogue stands under the stage: its three rows and a card, the gaps between
 /// them, and room for the bar that scrolls a shelf of many.
@@ -594,7 +593,7 @@ fn listed(
 /// The card of a file at `path`, picked up as `armed`.
 fn file_card(snapshot: &AreaSnapshot, armed: Armed, path: &str) -> Card {
     let refused = (!loads(snapshot, path))
-        .then(|| format!("{} doesn't load; Problems says why", file_title(path)));
+        .then(|| format!("{} doesn't load; Problems says why", snapshot.called(path)));
     Card {
         name: armed.name(&snapshot.names),
         armed,
@@ -741,7 +740,7 @@ fn group_cards(snapshot: &AreaSnapshot) -> Vec<Card> {
                         name: name.clone(),
                         refused: None,
                         mark: CardMark::Group { things },
-                        folder: file_title(path).to_owned(),
+                        folder: snapshot.called(path),
                     });
                 }
             }

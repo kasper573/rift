@@ -1,6 +1,7 @@
 //! The readout, one line under the stage: what is under the pointer, and the position and the
 //! size of what is selected, which are typed there.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,14 +11,14 @@ use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{Area, AreaDef, AreaModule};
 use engine::systems::region::Whereabouts;
-use ui::egui::{Align, Layout, Ui};
+use ui::egui::{Align, Label, Layout, TextStyle, TextWrapMode, Ui, WidgetText};
 use ui::input::NumberField;
 use ui::{menu, theme, words};
 
 use super::{AreaFrame, AreaSnapshot, nodes, shapes};
 use crate::app::Editor;
 use crate::forms;
-use crate::tabs::file_title;
+use crate::names::Naming;
 
 /// How high the readout stands under the stage.
 pub const HEIGHT: f32 = 24.0;
@@ -64,7 +65,7 @@ pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             under.extend(view.ground_told.of(
                 &editor.work,
                 frame.canvas.area(),
-                &frame.content,
+                (&frame.content, &frame.names),
                 ground,
             ));
         }
@@ -73,22 +74,46 @@ pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
 }
 
 /// The readout: what is under the pointer on the left, and on the right what is selected with
-/// its position and size to type, and the corners of an outline or a line.
+/// its position and size to type, and the corners of an outline or a line. What is typed takes
+/// its room first; the name of what is selected and the line about the pointer share the rest.
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let said = editor.views.area.view(view_key).readout.said();
+    let said = theme::muted(editor.views.area.view(view_key).readout.said()).size(12.0);
     ui.horizontal_centered(|ui| {
-        ui.add_space(8.0);
-        ui.label(theme::muted(said).size(12.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(8.0);
-            selected(editor, ui, view_key, snapshot);
+            ui.add_space(EDGE);
+            let written = WidgetText::from(said.clone())
+                .into_galley(
+                    ui,
+                    Some(TextWrapMode::Extend),
+                    f32::INFINITY,
+                    TextStyle::Body,
+                )
+                .size()
+                .x;
+            let beside = written + EDGE + ui.spacing().item_spacing.x;
+            selected(editor, ui, view_key, snapshot, beside);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(EDGE);
+                ui.add(Label::new(said).truncate());
+            });
         });
     });
 }
 
+/// How far the readout's words keep from its ends.
+const EDGE: f32 = 8.0;
+
 /// What is selected, with what of it is typed: the spot of what stands at one, the size of what
-/// is a box, and the corners of an outline or a line.
-fn selected(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+/// is a box, and the corners of an outline or a line. Its name shares the room the typed boxes
+/// leave with the line about the pointer, which takes `beside`: where both don't fit the name is
+/// cut short, to no less than half of that room.
+fn selected(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+    beside: f32,
+) {
     let parts = super::selected_parts(editor, &snapshot.bundle);
     let picked = snapshot.selected_modules(&parts);
     let [pointer] = picked.as_slice() else {
@@ -149,6 +174,7 @@ fn selected(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         if NumberField::of([&mut wide, &mut deep])
             .unit("m")
             .width(56.0)
+            .widening()
             .show(ui)
         {
             let mut sized = module.clone();
@@ -162,6 +188,7 @@ fn selected(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         if NumberField::of([&mut x, &mut y])
             .unit("m")
             .width(64.0)
+            .widening()
             .show(ui)
         {
             let mut moved = module.clone();
@@ -170,9 +197,13 @@ fn selected(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         }
         ui.label(theme::muted("at").size(12.0));
     }
-    ui.label(theme::muted(shapes::label(module, snapshot.reader.as_ref())).size(12.0));
+    let room = ui.available_width().max(0.0);
+    ui.scope(|ui| {
+        ui.set_max_width((room - beside).max(room / 2.0));
+        ui.add(Label::new(theme::muted(snapshot.label(module)).size(12.0)).truncate());
+    });
     if let Some(module) = changed {
-        let label = format!("{} typed", shapes::label(&module, snapshot.reader.as_ref()));
+        let label = format!("{} typed", snapshot.label(&module));
         nodes::change_scene(editor, &snapshot.bundle, |scene| {
             *scene.module_mut(pointer)? = module;
             Some(label)
@@ -236,7 +267,7 @@ impl GroundTold {
         &self,
         work: &Work,
         area: &Arc<Area>,
-        content: &Content,
+        (content, names): (&Content, &Arc<HashMap<String, String>>),
         ground: Pos<Meters>,
     ) -> Option<String> {
         let asked = GroundAsked {
@@ -250,10 +281,10 @@ impl GroundTold {
             .clone();
         let answers = answered.as_ref().is_some_and(|(of, _)| *of == asked);
         if !answers && !self.asking.swap(true, Ordering::AcqRel) {
-            let (area, content) = (area.clone(), content.clone());
+            let (area, content, names) = (area.clone(), content.clone(), names.clone());
             let (answer, asking) = (self.answered.clone(), self.asking.clone());
             work.spawn(&TELLING, async move {
-                let told = told_of(&area, &content, ground);
+                let told = told_of(&area, &content, &names, ground);
                 *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
                 asking.store(false, Ordering::Release);
             })
@@ -268,7 +299,12 @@ static TELLING: WorkKind =
 
 /// What stands at `ground`: whether it can be walked or why not, its terrain, its height, what
 /// a step sounds of, and the liquid that lies there.
-fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
+fn told_of(
+    area: &Area,
+    content: &Content,
+    names: &HashMap<String, String>,
+    ground: Pos<Meters>,
+) -> String {
     let high = |dx: f64, dy: f64| {
         area.heights
             .height_at(Pos::new(ground.x + dx, ground.y + dy))
@@ -291,19 +327,19 @@ fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
     let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
     what.push_str(&format!(
         " · {}",
-        file_title(area.terrains[index].path(content))
+        names.called(area.terrains[index].path(content))
     ));
     let height = high(0.0, 0.0);
     if height.abs() >= 0.05 {
         what.push_str(&format!(" · {height:+.1} m"));
     }
     if let Some(surface) = area.footstep_at(ground) {
-        what.push_str(&format!(" · {}", file_title(surface.path(content))));
+        what.push_str(&format!(" · {}", names.called(surface.path(content))));
     }
     if let Some(lying) = lying {
         what.push_str(&format!(
             " · {}, {:.1} m deep",
-            file_title(lying.liquid.path(content)),
+            names.called(lying.liquid.path(content)),
             lying.depth.0
         ));
     }

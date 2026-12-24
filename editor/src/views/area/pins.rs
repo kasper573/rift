@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::Content;
-use engine::core::content::{SETTINGS_FILE, name_of};
+use engine::core::content::{SETTINGS, SETTINGS_FILE, default_file};
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
@@ -21,10 +21,10 @@ use ui::theme;
 
 use super::{AreaFrame, AreaSnapshot, nodes, warps};
 use crate::app::{Editor, PlacePick};
+use crate::names::{Naming, owner_called};
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, scene_kept_in};
 use crate::scene_graph;
-use crate::tabs::shown_path;
 
 const INITIAL_SPAWN: &str = field!(GameSettings, start);
 
@@ -87,8 +87,9 @@ fn arrivals_where(
     let Some(project) = &editor.project else {
         return Vec::new();
     };
+    let default_settings = default_file(SETTINGS);
     let mut out = Vec::new();
-    for usage in project.usages.of_content(area_key) {
+    for usage in project.places_naming(area_key) {
         let Some(parent) = usage.pointer.strip_suffix(field!(Place, area)) else {
             continue;
         };
@@ -98,13 +99,18 @@ fn arrivals_where(
         let Some(place) = project.value_at::<Place>(&usage.file, parent) else {
             continue;
         };
-        let initial_spawn = usage.file == SETTINGS_FILE && parent == INITIAL_SPAWN;
+        let settings = usage.file == SETTINGS_FILE || usage.file == default_settings;
         out.push(ArrivalPin {
             file: usage.file.clone(),
             pointer: parent.to_owned(),
             at: place.at,
-            initial_spawn,
+            initial_spawn: settings && parent == INITIAL_SPAWN,
         });
+    }
+    // The settings' default file states where a game starts only until the settings do.
+    let stated = |pin: &ArrivalPin| pin.initial_spawn && pin.file == SETTINGS_FILE;
+    if out.iter().any(stated) {
+        out.retain(|pin| !pin.initial_spawn || pin.file == SETTINGS_FILE);
     }
     out
 }
@@ -116,10 +122,7 @@ impl ArrivalPin {
         editor: &Editor,
         names: &HashMap<String, String>,
     ) -> (String, Option<String>) {
-        let owner = match content_of(&self.file) {
-            Some((_, key)) => (names.get(key).cloned()).unwrap_or_else(|| name_of(key).to_owned()),
-            None => shown_path(&self.file).to_owned(),
-        };
+        let owner = owner_called(names, &self.file);
         let spot = scene_kept_in(&self.file)
             .and_then(|bundle| nodes::bundle_of(editor, bundle))
             .and_then(|bundle| {
@@ -166,16 +169,15 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     let Some(PlacePick { file, pointer, .. }) = editor.pick.clone() else {
         return;
     };
+    let names = editor.shown_names();
+    let (here, whose) = (names.called(area_key), owner_called(names.as_ref(), &file));
     let Some(project) = editor.project.as_ref() else {
         return;
     };
     let Some(area) = project.reader().id_of::<AreaDef>(area_key) else {
         return;
     };
-    let mut edit = ContentEdit::new(format!(
-        "Pick place {area_key} {}, {} for {file}",
-        at.x, at.y
-    ));
+    let mut edit = ContentEdit::new(format!("Place for {whose}: {here} {}, {}", at.x, at.y));
     if let Err(error) = edit.update_at(project, &file, &pointer, |place: &mut Option<Place>| {
         *place = Some(Place::ground(area, at));
     }) {
@@ -185,7 +187,7 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     }
     if editor.apply(edit) {
         editor.pick = None;
-        editor.tell(format!("Picked {} {}, {}", name_of(area_key), at.x, at.y));
+        editor.tell(format!("Picked {here} {}, {}", at.x, at.y));
     }
 }
 

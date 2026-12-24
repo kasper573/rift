@@ -312,6 +312,11 @@ fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
             support::told(&editor),
             editor.form.errors
         );
+        assert!(
+            editor.form.errors.is_empty(),
+            "{line} just added is told of nothing it lacks before anyone could type it: {:?}",
+            editor.form.errors
+        );
 
         area_parts::take_part(&mut editor, &area(), part);
         show(&mut editor, Vec::new());

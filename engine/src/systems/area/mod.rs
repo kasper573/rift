@@ -3541,7 +3541,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
                 .bounds()
                 .and_then(|within| outside(within.min())),
             LaidModule::Population(lives) => match &lives.within {
-                LivesIn::Outline(outline) => outline.iter().find_map(|at| outside(*at)),
+                LivesIn::Outline(_) => lives.within.bounds().and_then(corner_outside),
                 within => within.bounds().and_then(|within| outside(within.min())),
             },
             _ => None,

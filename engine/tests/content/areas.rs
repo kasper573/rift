@@ -1879,6 +1879,29 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
     }
 }
 
+/// The box a life lives in may end at the ground's far edge, as a place's may, and not past it.
+#[test]
+fn a_lifes_box_may_end_at_the_grounds_edge_and_not_past_it() {
+    let field = |region: [f64; 4]| {
+        let lived = json!([{
+            "type": "life", "who": [{ "what": path("npc", "hermit") }], "count": 1,
+            "outline": testkit::box_border(region),
+        }]);
+        Game::new()
+            .npc("hermit", 10.0, json!([]))
+            .area("field", &Map::open(12, 8), lived)
+            .hero("field", 2.0, 4.0)
+    };
+    if let Err(report) = field([7.5, 3.5, 4.0, 4.0]).try_load() {
+        panic!("a box that ends at the edge: {report}");
+    }
+    let report = field([7.5, 3.5, 5.0, 4.0])
+        .try_load()
+        .err()
+        .expect("a box past the edge is refused");
+    assert!(rules(&report).contains(&"outside the terrain"), "{report}");
+}
+
 fn area_id(content: &Content, name: &str) -> AreaId {
     content
         .by_path::<AreaDef>(&path("area", name))
@@ -2277,6 +2300,61 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         ("one thicket too many strewn", meadow(-0.5, 256)),
     ] {
         assert_eq!(check(meadow(-0.5, 257), Some(&earlier)), alone, "{what}");
+    }
+
+    let wagon =
+        json!({ "type": "thing", "prop": path("prop", "wagon"), "at": { "x": 6.0, "y": 8.0 } });
+    let lane = json!({
+        "type": "way",
+        "way": path("way", "lane"),
+        "points": [{ "x": 6.0, "y": 2.0 }, { "x": 6.0, "y": 14.0 }],
+    });
+    let wolves = json!({
+        "type": "life", "who": [{ "what": path("npc", "hermit") }], "count": 1,
+        "outline": testkit::box_border([9.0, 9.0, 4.0, 4.0]),
+    });
+    let haven = json!({
+        "type": "place", "safe": true,
+        "outlines": [testkit::box_border([8.0, 8.0, 6.0, 6.0])],
+    });
+    let yard = |scene: Value| {
+        let lane = json!({
+            "width": 2.0,
+            "terrain": path("terrain", testkit::TURF),
+            "steepest": 8.0,
+            "shoulder": 1.0,
+        });
+        Game::new()
+            .npc("hermit", 10.0, json!([]))
+            .prop("wagon", box_footprint(4.0, 4.0))
+            .row("way", "lane", lane)
+            .area("yard", &Map::open(16, 16), scene)
+            .hero("yard", 2.0, 2.0)
+    };
+    for (what, stood, laid, rule) in [
+        (
+            "a way laid through what stands there",
+            &wagon,
+            &lane,
+            "a way something closes",
+        ),
+        (
+            "safe ground laid over all the ground wolves spawn on",
+            &wolves,
+            &haven,
+            "no ground to spawn on",
+        ),
+    ] {
+        let alone = check(yard(json!([stood, laid])), None);
+        assert!(
+            alone.iter().any(|(_, found, _)| *found == rule),
+            "{what} is refused: {alone:?}"
+        );
+        assert_eq!(
+            check(yard(json!([stood, laid])), Some(&yard(json!([stood])))),
+            alone,
+            "{what}"
+        );
     }
 }
 

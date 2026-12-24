@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{
-    ContentFile, ContentProblem, FolderReader, Unreadable, name_of, numbered, table_of,
-    with_content,
+    ContentFile, ContentProblem, FolderReader, Unreadable, numbered, table_of, with_content,
 };
 use engine::core::ground::GroundSize;
 use engine::core::math::{Offset, Pos};
@@ -16,6 +15,7 @@ use super::copy_names::Renamed;
 use crate::app::Editor;
 use crate::doc::ops::{Held, NodeMove, NodePath, follow_through};
 use crate::doc::{SceneEdit, node_at, path_of, pointer_of};
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project, RowSelection};
 
 /// An area or a saved group as the files hold it now, read as the game reads it: a scene graph on
@@ -374,6 +374,14 @@ pub(crate) fn place_of(pointer: &str) -> Option<(&str, usize)> {
     Some((folder, index))
 }
 
+/// The pointer of the node at `index` in `folder`, `""` for the top level.
+pub(crate) fn child(folder: &str, index: usize) -> String {
+    match folder {
+        "" => format!("/{index}"),
+        folder => format!("{folder}/children/{index}"),
+    }
+}
+
 /// The nodes of `folder`, `""` for the top level.
 pub(crate) fn children_in<'a>(nodes: &'a [SceneNode], folder: &str) -> Option<&'a [SceneNode]> {
     if folder.is_empty() {
@@ -419,7 +427,7 @@ pub fn group(name: String) -> SceneNode {
     })
 }
 
-/// Names each copy among `new` that has no name after its group's file, numbered past what
+/// Names each copy among `new` that has no name after its group, numbered past what
 /// `holder` of `nodes` holds.
 pub(crate) fn name_copies(
     nodes: &[SceneNode],
@@ -435,8 +443,8 @@ pub(crate) fn name_copies(
         if copy.name.is_some() {
             continue;
         }
-        let name = name_of(reader.path_of(copy.based_on).unwrap_or_default());
-        copy.name = Some(free_name(name, &siblings));
+        let name = title_of_file(reader.path_of(copy.based_on).unwrap_or_default());
+        copy.name = Some(free_name(&name, &siblings));
         siblings.push(node.clone());
     }
 }

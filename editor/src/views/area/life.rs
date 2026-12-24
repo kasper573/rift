@@ -1,5 +1,5 @@
 use engine::core::content::ContentFile;
-use engine::core::math::{Offset, Pos, Rect, Rng};
+use engine::core::math::{Offset, Pos, Rect, Rng, Size};
 use engine::core::script::{Node, ScriptDef, VarValue};
 use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use engine::field;
@@ -18,9 +18,9 @@ use ui::input::InputField;
 use ui::sheet;
 use ui::theme;
 
+use super::draw::box_outline;
 use crate::forms::{self, FormAction, FormCx};
 use crate::project::Project;
-use crate::tabs::shown_path;
 
 /// The fields of a life, at `path` of the form: who lives, where, when they are back, and what else
 /// it has. `ground` is the ground of the area it stands in, for a life that stands already: none
@@ -189,7 +189,7 @@ fn move_to(life: &mut Life, to: Where, ground: Option<Rect<Meters>>) {
         }
         Where::Outline => {
             if life.outline.is_empty() {
-                life.outline = box_round(middle);
+                life.outline = box_round(middle, ground);
             }
             if life.waves.is_none() {
                 life.per_square_km = thick;
@@ -216,12 +216,15 @@ fn move_to(life: &mut Life, to: Where, ground: Option<Rect<Meters>>) {
 /// How far to each side of its middle the outline reaches that a life is given.
 const HALF_OUTLINE: f64 = 5.0;
 
-fn box_round(middle: Pos<Meters>) -> Vec<Pos<Meters>> {
-    let half = HALF_OUTLINE;
-    [(-half, -half), (half, -half), (half, half), (-half, half)]
-        .into_iter()
-        .map(|(x, y)| middle + Offset::new(x, y))
-        .collect()
+/// The box a life is given round `middle`, as far as `ground` reaches.
+fn box_round(middle: Pos<Meters>, ground: Option<Rect<Meters>>) -> Vec<Pos<Meters>> {
+    let half = Offset::new(HALF_OUTLINE, HALF_OUTLINE);
+    let round = Rect::new(
+        middle - half,
+        Size::new(2.0 * HALF_OUTLINE, 2.0 * HALF_OUTLINE),
+    );
+    let on_ground = ground.and_then(|ground| round.intersection(&ground));
+    box_outline(on_ground.unwrap_or(round))
 }
 
 fn km2(ground: Rect<Meters>) -> f64 {
@@ -333,7 +336,10 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
         return;
     };
     let reader = cx.project.reader();
-    sheet::section(ui, &format!("From {}", shown_path(npc)));
+    sheet::section(
+        ui,
+        &format!("From {}", forms::name_of_thing(cx.project, npc)),
+    );
     let scripts: Vec<String> = row
         .modules
         .iter()
@@ -342,14 +348,15 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
             _ => None,
         })
         .map(|script| {
-            let named = shown_path(reader.path_of(script.script).unwrap_or_default());
+            let script_path = reader.path_of(script.script).unwrap_or_default();
+            let named = forms::name_of_thing(cx.project, script_path);
             let values: Vec<String> = script
                 .values
                 .iter()
                 .map(|(name, value)| format!("{name} {}", short_value(value, cx.project)))
                 .collect();
             if values.is_empty() {
-                named.to_owned()
+                named
             } else {
                 format!("{named} · {}", values.join(" · "))
             }
@@ -370,7 +377,7 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     ui.add_space(4.0);
     if chip::colored(
         ui,
-        format!("{} →", shown_path(npc)),
+        format!("{} →", forms::name_of_thing(cx.project, npc)),
         theme::INPUT,
         theme::CODE,
     )
@@ -409,7 +416,7 @@ pub(super) fn woken_by(ui: &mut Ui, cx: &mut FormCx, life: &Life) {
         }
         ui.label(theme::muted("Woken by"));
         for script in scripts {
-            let shown = format!("{} →", shown_path(&script));
+            let shown = format!("{} →", forms::name_of_thing(cx.project, &script));
             if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
                 cx.actions.push(FormAction::OpenRow {
                     table: ScriptDef::TABLE.to_owned(),

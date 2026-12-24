@@ -33,6 +33,7 @@ use ui::{chip, controls, form, menu, panel, sheet, theme};
 
 use super::area_places::Heading;
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
+use super::draw::CardInHand;
 use super::handles::Fitting;
 use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
 use super::lay::RIVER_WIDTH;
@@ -40,10 +41,11 @@ use super::life::{from_npc, woken_by};
 use super::nodes::SceneBundle;
 use super::over::{fields_over, typed_over};
 use super::warps::LeadsTo;
-use super::{AreaViewState, copy_card, nodes, placement, scene_tree, shapes};
+use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
 use crate::forms::{self, Beneath, FormAction, FormCx};
 use crate::keymap::EditorKey;
+use crate::names::{Naming, owner_called, title_of_file};
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
 use crate::tabs::file_title;
@@ -64,7 +66,7 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             ui,
             &format!(
                 "Click the ground to set the place for {}. {} keeps the old one.",
-                file_title(&pick.file),
+                owner_called(snapshot.names.as_ref(), &pick.file),
                 EditorKey::Cancel.name()
             ),
         );
@@ -118,9 +120,19 @@ fn armed_card(
         )));
     });
     ui.add_space(6.0);
-    let Some(kind) = Kind::of(armed, &snapshot.reader) else {
-        form::hint(ui, "This card's file no longer loads. Problems says why.");
-        return;
+    let kind = match CardInHand::of(editor, armed, snapshot) {
+        CardInHand::Lays(kind) => kind,
+        CardInHand::OnItsWay => {
+            form::hint(
+                ui,
+                "The game is still loading it. A click lays it once it has.",
+            );
+            return;
+        }
+        CardInHand::Gone => {
+            form::hint(ui, "This card's file no longer loads. Problems says why.");
+            return;
+        }
     };
     amount_row(editor, ui, view_key, snapshot, &kind);
     click_lays_row(editor, ui, view_key, snapshot, &kind);
@@ -344,7 +356,7 @@ fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &supe
     let places: Vec<(String, String)> = (snapshot.doc.modules())
         .filter_map(|module| match module.module {
             AreaModule::Place(place) => {
-                let name = shapes::label(module.module, snapshot.reader.as_ref());
+                let name = snapshot.label(module.module);
                 let pieces = place.outlines.len();
                 let said = format!("{name} ({pieces} piece{})", ui::words::plural(pieces));
                 Some((module.pointer.to_owned(), said))
@@ -377,11 +389,11 @@ fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &su
     nodes::walk(snapshot.nodes(), &mut |pointer, node| {
         if nodes::is_group(node) {
             let depth = pointer.matches("/children").count();
-            let name = shapes::node_label(node, snapshot.reader.as_ref());
+            let name = snapshot.node_label(node);
             groups.push((pointer.to_owned(), format!("{}{name}", "  ".repeat(depth))));
         }
     });
-    let area = file_title(&snapshot.bundle).to_owned();
+    let area = snapshot.called(&snapshot.bundle);
     let view = editor.views.area.view_mut(view_key);
     let inside = view.inside.as_ref().map(|inside| inside.building.clone());
     let into = super::draw::goes_into(snapshot, &view.drawing.set, inside.as_deref());
@@ -413,18 +425,13 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
         .map(|id| id.path(content).to_owned())
         .filter(|path| *path != here)
         .map(|path| {
-            let name = (snapshot.names.get(&path).cloned())
-                .unwrap_or_else(|| file_title(&path).to_owned());
+            let name = snapshot.called(&path);
             (path, name)
         })
         .collect();
     areas.sort_by(|a, b| a.1.cmp(&b.1));
     let mut props: Vec<(String, String)> = (snapshot.reader.paths_of::<PropDef>().iter())
-        .map(|path| {
-            let name =
-                (snapshot.names.get(path).cloned()).unwrap_or_else(|| file_title(path).to_owned());
-            (path.to_owned(), name)
-        })
+        .map(|path| (path.to_owned(), snapshot.called(path)))
         .collect();
     props.sort_by(|a, b| a.1.cmp(&b.1));
     let usual = super::warps::usual_mark(content);
@@ -465,16 +472,21 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
         popup.show(|ui| {
             ui.set_min_width(220.0);
-            let found = areas
+            let found: Vec<&(String, String)> = areas
                 .iter()
-                .filter(|(_, name)| name.to_lowercase().contains(&needle));
-            for (path, name) in found.take(12) {
+                .filter(|(_, name)| name.to_lowercase().contains(&needle))
+                .take(12)
+                .collect();
+            for (path, name) in &found {
                 if menu::entry(ui, name).clicked() {
                     door.leads_to = Some(LeadsTo::Area(path.clone()));
                     ui::draft::clear_draft(ui, id);
                 }
             }
             let new = typed.trim();
+            if new.is_empty() && found.is_empty() {
+                ui.label(theme::muted("No other area yet. Type a name to make one."));
+            }
             if !new.is_empty() && menu::entry(ui, format!("New area \"{new}\"")).clicked() {
                 door.leads_to = Some(LeadsTo::NewArea(new.to_owned()));
                 ui::draft::clear_draft(ui, id);
@@ -484,7 +496,7 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
     form::kv(ui, "Marked by", |ui| {
         let named = |path: &str| {
             (props.iter().find(|(at, _)| at == path))
-                .map_or_else(|| file_title(path).to_owned(), |(_, name)| name.clone())
+                .map_or_else(|| snapshot.called(path), |(_, name)| name.clone())
         };
         let shown = match (door.unmarked, &door.marked_by, &usual) {
             (true, _, _) | (false, None, None) => "none".to_owned(),
@@ -713,10 +725,12 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             form,
             shapes: editor_shapes,
             views,
+            names,
             ..
         } = editor;
         let project = project.as_ref().expect("a project");
         let reader = project.reader();
+        let names = names.of(project);
         let mut cx = FormCx::new(
             project,
             &shapes.scene_module,
@@ -730,7 +744,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             let view = views.area.views.get_mut(&super::view_key(&bundle));
             label = inspected
                 .module(node)
-                .map(|module| super::shapes::label(module, reader.as_ref()))
+                .map(|module| super::shapes::label(module, reader.as_ref(), names.as_ref()))
                 .unwrap_or_default();
             changed = module_inspector(
                 ui,
@@ -746,7 +760,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
         } else {
             let kinds: HashSet<String> = (selected.iter())
                 .filter_map(|node| inspected.module(node))
-                .map(|module| super::shapes::kind_label(module, reader.as_ref()))
+                .map(|module| super::shapes::kind_label(module, reader.as_ref(), names.as_ref()))
                 .collect();
             label = format!(
                 "{} things, {} kind{}",
@@ -755,7 +769,15 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                 ui::words::plural(kinds.len())
             );
             ui.label(theme::strong(&label));
-            ui.label(theme::muted(spans(read.nodes(), &selected, reader.as_ref())).size(12.5));
+            ui.label(
+                theme::muted(spans(
+                    read.nodes(),
+                    &selected,
+                    reader.as_ref(),
+                    names.as_ref(),
+                ))
+                .size(12.5),
+            );
             ui.add_space(6.0);
             changed = shared_fields(ui, &mut cx, &mut inspected, &file_pointer(&bundle, ""));
             ui.add_space(6.0);
@@ -930,7 +952,7 @@ fn module_inspector(
     cx.placed = (reader.to_json(module).ok()).map(|fields| (path.clone(), fields));
     let kind = module.kind();
     let shown_kind = schema::title(kind.tag());
-    let name = super::shapes::label(module, reader.as_ref());
+    let name = super::shapes::label(module, reader.as_ref(), cx.project);
     let room = view.as_deref().and_then(|view| {
         let (storey, room) = view.room?;
         let inside = view.inside.as_ref()?;
@@ -990,6 +1012,13 @@ fn module_inspector(
         }
         _ => false,
     };
+    if let AreaModule::Building(building) = &mut *module {
+        if let Some((storey, fitting)) = fitting {
+            changed |= fitting_fields(ui, cx, building, storey, fitting, &path);
+        } else if let Some((storey, room)) = room {
+            changed |= room_fields(ui, cx, &reader, building, storey, room);
+        }
+    }
     ui.add_space(4.0);
     if !matches!(module, AreaModule::Group(_)) {
         sheet::section(ui, "This one");
@@ -1080,11 +1109,6 @@ fn module_inspector(
             if room.is_none() && controls::button(ui, "Go inside").clicked() {
                 out.go_inside = true;
             }
-            if let Some((storey, fitting)) = fitting {
-                changed |= fitting_fields(ui, cx, building, storey, fitting, &path);
-            } else if let Some((storey, room)) = room {
-                changed |= room_fields(ui, cx, &reader, building, storey, room);
-            }
         }
         AreaModule::Place(AreaPlace {
             scatter: Some(scatter),
@@ -1158,10 +1182,10 @@ fn room_fields(
     sheet::section(ui, "Room");
     form::kv(ui, "Floor", |ui| {
         let named = |floor: Option<FloorId>| {
-            floor
-                .and_then(|floor| reader.path_of(floor))
-                .map_or("the building's", file_title)
-                .to_owned()
+            floor.and_then(|floor| reader.path_of(floor)).map_or_else(
+                || "the building's".to_owned(),
+                |floor| forms::name_of_thing(cx.project, floor),
+            )
         };
         controls::combo(("room-floor", storey, room))
             .selected_text(named(floor))
@@ -1169,7 +1193,7 @@ fn room_fields(
                 ui.selectable_value(&mut floor, None, named(None));
                 for path in reader.paths_of::<FloorDef>() {
                     let id = reader.id_of::<FloorDef>(path);
-                    ui.selectable_value(&mut floor, id, file_title(path));
+                    ui.selectable_value(&mut floor, id, forms::name_of_thing(cx.project, path));
                 }
             });
     });
@@ -1589,7 +1613,7 @@ pub(super) fn beneath(cx: &FormCx, module: &AreaModule) -> Vec<Beneath> {
     };
     let fields = (fields.into_iter()).filter_map(|(name, value)| Some((name.to_owned(), value?)));
     vec![Beneath {
-        whose: file_title(path).to_owned(),
+        whose: forms::name_of_thing(cx.project, path),
         fields: fields.collect(),
     }]
 }
@@ -1642,7 +1666,7 @@ pub(crate) fn new_object_script(
         .filter(|module| module.scripts().is_some())
         .ok_or_else(|| format!("nothing at {node} in {} runs a script", file_title(bundle)))?;
     let name = (module.name().map(str::to_owned))
-        .unwrap_or_else(|| super::shapes::label(module, project.reader().as_ref()));
+        .unwrap_or_else(|| super::shapes::label(module, project.reader().as_ref(), project));
     let file = Some(rows::name_from(&name))
         .filter(|file| !file.is_empty())
         .unwrap_or_else(|| OBJECT_RUNNER.name().to_owned());
@@ -1650,7 +1674,7 @@ pub(crate) fn new_object_script(
     let answering = rows::answering_first(project, bundle, OBJECT_RUNNER, &HashSet::new())?;
     let (path, reader, script) =
         rows::new_script(&mut edit, project, bundle, &file, OBJECT_RUNNER, answering)?;
-    edit.label = format!("New {} run by {name}", file_title(&path));
+    edit.label = format!("New {} run by {name}", title_of_file(&path));
     let read = read.read_among(&project.reader(), &reader)?;
     read.write_in(&mut edit, &reader, bundle, |nodes| {
         if let Some(scripts) = nodes.module_mut(node).and_then(AreaModule::scripts_mut) {
@@ -1841,7 +1865,7 @@ fn door_extras(
         for (area, at) in &destinations {
             let where_ = format!(
                 "{} · {}, {}",
-                file_title(area),
+                forms::name_of_thing(project, area),
                 forms::metres(at.x),
                 forms::metres(at.y)
             );
@@ -1864,14 +1888,19 @@ fn door_extras(
 }
 
 /// Which groups the modules at `pointers` sit in, said in a line.
-fn spans(scene: &[SceneNode], pointers: &[String], paths: &impl IdPaths) -> String {
+fn spans(
+    scene: &[SceneNode],
+    pointers: &[String],
+    paths: &impl IdPaths,
+    names: &impl Naming,
+) -> String {
     let mut folders: Vec<String> = Vec::new();
     for pointer in pointers {
         let folder = nodes::place_of(pointer).map_or("", |(folder, _)| folder);
         let label = match folder {
             "" => "the top level".to_owned(),
             folder => nodes::node(scene, folder)
-                .map(|node| super::shapes::node_label(node, paths))
+                .map(|node| super::shapes::node_label(node, paths, names))
                 .unwrap_or_default(),
         };
         if !folders.contains(&label) {

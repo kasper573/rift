@@ -32,6 +32,7 @@ use super::viewport::StrokeTerrain;
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
+use crate::forms::name_of_thing;
 use crate::project::{ContentEdit, FileBytes};
 
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
@@ -1124,35 +1125,30 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         return;
     };
     let mut area = (*before).clone();
+    let reader = project.reader();
+    let here = name_of_thing(project, bundle);
+    let named = |path: Option<&str>| path.map(|path| name_of_thing(project, path));
+    let terrain = |terrain: TerrainId| named(reader.path_of(terrain));
+    let liquid = |liquid: LiquidId| named(reader.path_of(liquid));
     let label = match stroke.what {
-        StrokeKind::Sculpt(mode) => format!("{} the ground of {bundle}", title(mode.as_ref())),
-        StrokeKind::Paint { terrain, .. } => format!(
-            "Paint {} on {bundle}",
-            project
-                .reader()
-                .path_of(terrain)
-                .map(crate::tabs::file_title)
-                .unwrap_or("terrain")
+        StrokeKind::Sculpt(mode) => format!("{} the ground of {here}", title(mode.as_ref())),
+        StrokeKind::Paint {
+            terrain: painted, ..
+        } => format!(
+            "Paint {} on {here}",
+            terrain(painted).unwrap_or_else(|| "terrain".to_owned())
         ),
-        StrokeKind::Unpaint { .. } => format!("Take hand paint off {bundle}"),
-        StrokeKind::Flood { liquid } => format!(
-            "Flood {bundle} with {}",
-            project
-                .reader()
-                .path_of(liquid)
-                .map(crate::tabs::file_title)
-                .unwrap_or("liquid")
+        StrokeKind::Unpaint { .. } => format!("Take hand paint off {here}"),
+        StrokeKind::Flood { liquid: poured } => format!(
+            "Flood {here} with {}",
+            liquid(poured).unwrap_or_else(|| "liquid".to_owned())
         ),
         StrokeKind::Pour(pour) => match pour.liquid() {
-            Some(liquid) => format!(
-                "Lay {} on {bundle}",
-                project
-                    .reader()
-                    .path_of(liquid)
-                    .map(crate::tabs::file_title)
-                    .unwrap_or("liquid")
+            Some(poured) => format!(
+                "Lay {} on {here}",
+                liquid(poured).unwrap_or_else(|| "liquid".to_owned())
             ),
-            None => format!("Take liquid off {bundle}"),
+            None => format!("Take liquid off {here}"),
         },
     };
     area.heights = (*stroke.heights).clone();
@@ -1166,10 +1162,9 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         lowest: relief.lowest,
         highest: relief.highest,
     };
-    let reader = project.reader();
     let scope = Arc::clone(&reader);
     let (bundle, view, revision) = (bundle.to_owned(), super::view_key(bundle), stroke.revision);
-    let shown = crate::tabs::shown_path(&bundle).to_owned();
+    let shown = here;
     if let Some(view) = editor.views.area.views.get_mut(&view) {
         view.committing = Some(stroke);
     }

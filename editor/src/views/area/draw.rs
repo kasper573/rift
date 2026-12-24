@@ -28,7 +28,7 @@ use super::warps::{DoorCard, DoorPlan};
 use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::project::ContentEdit;
+use crate::project::{ContentEdit, Project};
 use crate::views::snap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +214,9 @@ pub struct Lays {
     pub changes: Vec<DrawnChange>,
     pub says: String,
     pub notes: Vec<String>,
+    /// The name of what it lays or takes away, where that has one of its own: what the step is
+    /// told by in place of the card's.
+    pub name: Option<String>,
 }
 
 impl Lays {
@@ -222,7 +225,13 @@ impl Lays {
             changes,
             says: says.into(),
             notes: Vec::new(),
+            name: None,
         }
+    }
+
+    pub fn named(mut self, name: impl Into<String>) -> Lays {
+        self.name = Some(name.into());
+        self
     }
 
     pub fn one(change: DrawnChange, says: impl Into<String>) -> Lays {
@@ -426,6 +435,29 @@ impl Held {
     }
 }
 
+/// What a stage can do with the card in hand.
+pub enum CardInHand {
+    Lays(Kind),
+    /// Its thing is on its way: a file made a moment ago is unknown to a stage still behind its
+    /// files, and to the game until it has loaded with it.
+    OnItsWay,
+    /// Nothing is on its way, and its file doesn't read.
+    Gone,
+}
+
+impl CardInHand {
+    pub fn of(editor: &Editor, armed: &Armed, snapshot: &AreaSnapshot) -> CardInHand {
+        let on_its_way = snapshot.behind || editor.project.as_ref().is_some_and(Project::loading);
+        let kind = Kind::of(armed, &snapshot.reader)
+            .filter(|kind| !on_its_way || kind.loaded(&snapshot.content, &snapshot.reader));
+        match kind {
+            Some(kind) => CardInHand::Lays(kind),
+            None if on_its_way => CardInHand::OnItsWay,
+            None => CardInHand::Gone,
+        }
+    }
+}
+
 /// The card in hand at work: a click lays what its tool says at the pointer, a drag draws it from
 /// where the button went down to where it came up, and Enter does what a click does, at the
 /// pointer or at the cross in the middle of the stage.
@@ -433,13 +465,17 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     let Some(armed) = editor.views.area.view(view_key).drawing.armed().cloned() else {
         return;
     };
-    let Some(kind) = Kind::of(&armed, &frame.reader) else {
-        editor.views.area.view_mut(view_key).drawing.disarm();
-        editor.tell(format!(
-            "{} no longer loads, so its card is put down",
-            armed.name(&frame.names)
-        ));
-        return;
+    let kind = match CardInHand::of(editor, &armed, frame) {
+        CardInHand::Lays(kind) => kind,
+        CardInHand::OnItsWay => return,
+        CardInHand::Gone => {
+            editor.views.area.view_mut(view_key).drawing.disarm();
+            editor.tell(format!(
+                "{} no longer loads, so its card is put down",
+                armed.name(&frame.names)
+            ));
+            return;
+        }
     };
     if let Kind::Liquid(liquid) = kind {
         super::tools::flood_ghost(editor, ui, view_key, frame, liquid);
@@ -595,7 +631,7 @@ pub fn lay(
     match laid {
         Ok(lays) if lays.changes.is_empty() => false,
         Ok(lays) => {
-            let name = kind.name(&frame.reader, &frame.names);
+            let name = (lays.name).unwrap_or_else(|| kind.name(&frame.reader, &frame.names));
             let label = if gesture.take_away {
                 format!("{name} taken away")
             } else {

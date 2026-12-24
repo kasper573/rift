@@ -10,7 +10,7 @@ use ui::egui::{Align, Layout, Ui};
 use ui::glyph::Mark;
 
 use super::kinds::Armed;
-use super::scene_outline::{GROUND, Outline, RowId, parent_id, row_name};
+use super::scene_outline::{GROUND, Outline, RowId, parent_id};
 use super::scene_tree::{self, SceneAction, SceneKept, SceneSource};
 use super::{AreaSnapshot, catalogue, nodes, placement, select, shown_hours};
 use crate::app::Editor;
@@ -282,11 +282,7 @@ pub(super) fn act(
     }
     let begin_rename = |editor: &mut Editor, id: &str| {
         let label = AreaSnapshot::for_view(editor, view_key)
-            .and_then(|fresh| {
-                fresh
-                    .scene_node(id)
-                    .map(|node| row_name(node, &fresh.reader, &fresh.names))
-            })
+            .and_then(|fresh| fresh.scene_node(id).map(|node| fresh.node_label(node)))
             .unwrap_or_default();
         editor
             .views
@@ -427,7 +423,7 @@ fn move_to_dialog(editor: &mut Editor, snapshot: &AreaSnapshot, ids: Vec<String>
             "Move {} to…",
             snapshot
                 .scene_node(one)
-                .map(|node| row_name(node, &snapshot.reader, &snapshot.names))
+                .map(|node| snapshot.node_label(node))
                 .unwrap_or_default()
         ),
         many => format!("Move {} rows to…", many.len()),
@@ -589,7 +585,7 @@ fn typeahead(
                 siblings.push(pointer.to_owned());
             }
         } else {
-            let name = row_name(node, &snapshot.reader, &snapshot.names);
+            let name = snapshot.node_label(node);
             rows.push((pointer.to_owned(), name.to_lowercase()));
         }
     });

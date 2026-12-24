@@ -10,6 +10,7 @@ use editor::doc::SceneEdit;
 use editor::messages::EditorMessage;
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
+use editor::shown::{self, ShownStage};
 use editor::tabs::EditorPage;
 use editor::user::{EditorSettings, UserFolder};
 use editor::views::area::draw::{self, CardSet, Gesture};
@@ -250,6 +251,34 @@ pub fn area_frames(
         drawn = frames.run(Vec::new(), |ui| scene_and_stage(editor, ui, bundle));
     }
     drawn
+}
+
+/// Draws the view of `bundle` with `events` as a probe asks about it and has it place `spots` of
+/// the ground, and once more, since the stage tells of a gesture what the frame before worked
+/// out: what the stage told last.
+pub fn stage_told(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    bundle: &str,
+    spots: Vec<Pos<Meters>>,
+    events: Vec<egui::Event>,
+) -> ShownStage {
+    let key = view_key(bundle);
+    let mut told = None;
+    let mut draw = |frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>| {
+        frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, spots.clone());
+            scene_and_stage(editor, ui, bundle);
+            told = shown::pass(ui.ctx()).stage;
+        });
+    };
+    draw(frames, editor, events);
+    while editor.views.area.view(&key).making_doc() {
+        std::thread::yield_now();
+        draw(frames, editor, Vec::new());
+    }
+    draw(frames, editor, Vec::new());
+    told.expect("the stage tells a probe what it shows")
 }
 
 /// The view of `bundle` as the editor lays it out: its scene graph in the left panel, and the

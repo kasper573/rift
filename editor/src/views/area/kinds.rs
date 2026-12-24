@@ -514,6 +514,35 @@ impl Kind {
         }
     }
 
+    /// Whether the game has loaded the file the card stands for, as it has for a card that stands
+    /// for none.
+    pub fn loaded(&self, content: &Content, reader: &FolderReader) -> bool {
+        fn held<Row: ContentFile>(
+            content: &Content,
+            reader: &FolderReader,
+            id: ContentId<Row>,
+        ) -> bool {
+            loaded(content, reader, id).is_some()
+        }
+        match self {
+            Kind::Thing(ThingCard::Prop(id) | ThingCard::Opening(id)) => held(content, reader, *id),
+            Kind::Life(LifeKind::Npc(id)) => held(content, reader, *id),
+            Kind::Life(LifeKind::Prop(id)) => held(content, reader, *id),
+            Kind::Terrain(id) => held(content, reader, *id),
+            Kind::Liquid(id) => held(content, reader, *id),
+            Kind::Way(id) => held(content, reader, *id),
+            Kind::Wall(id) => held(content, reader, *id),
+            Kind::Floor(id) => held(content, reader, *id),
+            Kind::Building(id) => held(content, reader, *id),
+            Kind::Group(GroupCard::Saved { group, .. }) => held(content, reader, *group),
+            Kind::Thing(ThingCard::Spot)
+            | Kind::Place(_)
+            | Kind::Scatter
+            | Kind::Group(_)
+            | Kind::Shape => true,
+        }
+    }
+
     /// The name of what the card lays, as a label says it.
     pub fn name(&self, reader: &FolderReader, names: &HashMap<String, String>) -> String {
         match self {

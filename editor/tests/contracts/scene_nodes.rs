@@ -1,24 +1,29 @@
+use bevy::math::Vec3;
 use editor::app::Editor;
+use editor::import::sheet::SheetPlace;
 use editor::project::RowSelection;
 use editor::schema::SchemaShapes;
-use std::collections::BTreeMap;
+use editor::{import, row_form};
+use std::collections::{BTreeMap, BTreeSet};
 
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
-use editor::views::area::{AreaAction, nodes, run_action};
+use editor::views::area::{AreaAction, nodes, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::group::GroupDef;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{Game, Map, TURF, box_footprint, path};
+use testkit::{Game, Map, TURF, box_footprint, boxes_glb, path};
+use ui::egui;
 
-use crate::support::{self, area};
+use crate::support::{self, Frames, area};
 
 #[test]
 fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
@@ -99,6 +104,12 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
             &wolf,
             drag(patch, at(20.0, 12.0), at(24.0, 22.0)).taking_away(),
             Lays::Shrinks(Life),
+        ),
+        (
+            "a life's box dragged past the ground's edge",
+            &wolf,
+            drag(patch, at(56.0, 24.0), at(70.0, 30.0)),
+            Lays::One(Life),
         ),
         (
             "a wall clicked",
@@ -195,6 +206,12 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
             &trigger,
             drag(patch, at(20.0, 48.0), at(24.0, 52.0)).taking_away(),
             Lays::Shrinks(Place),
+        ),
+        (
+            "a place clicked at the ground's edge",
+            &trigger,
+            click(patch, at(63.5, 34.0)),
+            Lays::One(Place),
         ),
         (
             "a building clicked",
@@ -471,6 +488,12 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         scene_before + 1,
         "this end of the door"
     );
+    let steps = &editor.project.as_ref().expect("a project").history;
+    assert_eq!(
+        steps.steps().last().expect("a step").words,
+        "Door to Cellar laid",
+        "the step tells the door by its name"
+    );
     assert!(
         !support::scene(&editor, &cellar).is_empty(),
         "the other end, in the area made for it"
@@ -504,6 +527,56 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
         Vec::<std::path::PathBuf>::new(),
         "and done again it stands as it was laid, both ends and the area"
+    );
+
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    let group = vec![format!("/{scene_before}")];
+    editor.views.area.ensure_view(&area()).drawing.disarm();
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), group);
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(
+        drawn.rect("Go through").is_some(),
+        "the group a door stands in offers the way through it: {drawn:?}"
+    );
+}
+
+/// A life told in the panel to live in an outline gets a box round where it stood, as far as
+/// the ground reaches, which the game takes.
+#[test]
+fn a_life_given_an_outline_in_the_panel_lives_in_a_box_that_ends_at_the_grounds_edge() {
+    let scene = json!([
+        { "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": { "x": 2.0, "y": 6.0 } }
+    ]);
+    let game =
+        support::game()
+            .npc("wolf", 10.0, json!([]))
+            .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let outline =
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new()).at("In this outline");
+    for events in support::click(outline) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+
+    assert_eq!(
+        support::refused(&mut editor),
+        None,
+        "the game takes the box"
+    );
+    let scene = support::scene(&editor, &area());
+    let Some(AreaModule::Life(life)) = scene[0].as_module() else {
+        panic!("the life stays a life");
+    };
+    assert_eq!(
+        Rect::from_points(life.outline.iter().copied()),
+        Rect::new(Pos::new(-0.5, 1.0), Size::new(7.5, 6.5)),
+        "ten metres round where it stood, cut where the ground ends"
     );
 }
 
@@ -852,6 +925,232 @@ fn a_place_is_picked_at_its_edge_and_not_by_the_ground_inside_it() {
     );
 }
 
+/// Inside a building a click picks what is set where it lands: the door in the middle of a wall,
+/// though that wall's own handle stands on it, and the room on its floor.
+#[test]
+fn inside_a_building_a_click_picks_the_door_in_a_wall_and_the_room_on_its_floor() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(town(), &scratch);
+    let house = Armed::File(path("building", "house"));
+    let stands = Gesture::click(DrawShape::Patch, Pos::new(30.0, 30.0));
+    assert!(support::lay(&mut editor, &area(), &house, |_| {}, &stands));
+    editor.views.area.ensure_view(&area()).drawing.disarm();
+    let laid = nodes::modules(&support::scene(&editor, &area()));
+    let (row, building) = laid
+        .iter()
+        .find_map(|placed| match &placed.module {
+            AreaModule::Building(building) => Some((placed.pointer.clone(), building.clone())),
+            _ => None,
+        })
+        .expect("the house");
+    let door = (building.storeys[0].openings.first()).expect("a house is laid with its door");
+    let door = building.place(door.at.meters());
+    let inward = (building.at - door) / door.distance_to(building.at);
+    let by_the_door = door + inward * 0.2;
+
+    nodes::select(&mut editor, &area(), vec![row]);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    for events in support::click(panel.at("Go inside")) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let spots = vec![by_the_door, building.at];
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), spots, Vec::new());
+    let [door, floor] = [0, 1].map(|spot| stage.spots[spot].expect("the house shows on the stage"));
+    for (what, at, section) in [
+        ("the door in the middle of a wall", door, "Door or window"),
+        ("the floor", floor, "Room"),
+    ] {
+        for events in support::click(at) {
+            support::area_frames(&mut frames, &mut editor, &area(), events);
+        }
+        let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        assert!(
+            panel.rect(section).is_some(),
+            "a click on {what} shows {section}: {panel:?}"
+        );
+    }
+}
+
+/// A card can be in hand before the game holds its thing: a model let go of over the stage, or a
+/// prop made a moment ago and put in the world from its page, while the stage still shows the area
+/// as it stood before. The card waits for the game that holds its thing and then lays it; it is
+/// put down, with the line that says so, only once the game has loaded without its file.
+#[test]
+fn a_card_in_hand_waits_for_the_game_that_holds_its_thing() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let picked = tempfile::tempdir().expect("picked");
+    let game = support::game().default_file("prop", json!({ "shadow": true, "stands": "ground" }));
+    let mut editor = support::open(game, &scratch);
+    let area = support::area();
+    let key = view_key(&area);
+    editor.open_row(AreaDef::TABLE, &area);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area, Vec::new());
+    let props = |editor: &Editor| -> BTreeSet<String> {
+        let reader = editor.reader().expect("a game");
+        reader.paths_of::<PropDef>().iter().cloned().collect()
+    };
+    let brought_in = |editor: &mut Editor, name: &str| -> String {
+        let before = props(editor);
+        let model = picked.path().join(name);
+        let one_box = [(Vec3::ZERO, Vec3::splat(1.0))];
+        std::fs::write(&model, boxes_glb(&one_box, "glass", [1.0; 4])).expect("picked");
+        import::begin(editor, SheetPlace::Folder(String::new()), vec![model]);
+        editor.finish_busy();
+        let made = props(editor).difference(&before).next().cloned();
+        made.expect("the model came in as a prop")
+    };
+    let in_hand = |editor: &Editor| editor.views.area.view(&key).drawing.armed().cloned();
+    let things = |editor: &Editor| {
+        let placed = nodes::modules(&support::scene(editor, &area));
+        let things = placed
+            .iter()
+            .filter(|placed| placed.module.kind() == AreaModuleKind::Thing);
+        things.count()
+    };
+    let mut waits_then_lays = |editor: &mut Editor, prop: &str, at: Pos<Meters>, how: &str| {
+        support::area_frames(&mut frames, editor, &area, Vec::new());
+        let card = Some(Armed::File(prop.to_owned()));
+        assert_eq!(in_hand(editor), card, "{how}: {}", support::told(editor));
+        support::settled(editor);
+        support::area_frames(&mut frames, editor, &area, Vec::new());
+        assert_eq!(in_hand(editor), card, "{how}: {}", support::told(editor));
+        let laid = things(editor);
+        let click = Gesture::click(DrawShape::Spot, at);
+        assert!(
+            support::lay_held(editor, &area, &click),
+            "{how}: {}",
+            support::told(editor)
+        );
+        assert_eq!(support::refused(editor), None, "{how}");
+        assert_eq!(things(editor), laid + 1, "{how}: it stands in the area");
+    };
+
+    let lantern = brought_in(&mut editor, "Hand Lantern.glb");
+    waits_then_lays(
+        &mut editor,
+        &lantern,
+        Pos::new(4.0, 4.0),
+        "a model let go of over the stage",
+    );
+
+    editor.open_row(PropDef::TABLE, &lantern);
+    let garden = brought_in(&mut editor, "Garden Lantern.glb");
+    let mut pages = Frames::new(egui::vec2(1400.0, 900.0));
+    let mut page = |editor: &mut Editor, events: Vec<egui::Event>| {
+        pages.run(events, |ui| {
+            row_form::show_row(editor, ui, PropDef::TABLE, &garden)
+        })
+    };
+    let button = page(&mut editor, Vec::new()).at("Put it in the world");
+    for events in support::click(button) {
+        page(&mut editor, events);
+    }
+    waits_then_lays(
+        &mut editor,
+        &garden,
+        Pos::new(2.0, 2.0),
+        "a prop put in the world before the game has loaded with it",
+    );
+
+    let spare = brought_in(&mut editor, "Spare Lantern.glb");
+    support::settled(&mut editor);
+    support::delete(&mut editor, vec![spare]);
+    support::settled(&mut editor);
+    support::shown(&mut editor, &area);
+    support::area_frames(&mut frames, &mut editor, &area, Vec::new());
+    assert_eq!(in_hand(&editor), None, "a card whose file is gone");
+    let told = support::told(&editor);
+    assert!(
+        told.ends_with("no longer loads, so its card is put down"),
+        "{told}"
+    );
+}
+
+/// A gesture that leaves the game with a flaw is laid, as one step, and its flaw is to look at as
+/// soon as the gesture's own load ends.
+#[test]
+fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let stood = json!([
+        {
+            "type": "place",
+            "name": "haven",
+            "safe": true,
+            "outlines": [testkit::box_border([8.0, 8.0, 16.0, 16.0])],
+        },
+        { "type": "thing", "prop": path("prop", "stall"), "at": { "x": 4.0, "y": 24.0 } },
+    ]);
+    let lane = json!({
+        "width": 2.0,
+        "terrain": path("terrain", TURF),
+        "steepest": 8.0,
+        "shoulder": 1.0,
+    });
+    let game = support::game()
+        .area(support::AREA, &Map::open(32, 32), stood)
+        .npc("wolf", 20.0, json!([]))
+        .prop("stall", box_footprint(4.0, 2.0))
+        .row("way", "lane", lane);
+    let mut editor = support::open(game, &scratch);
+    let wolf = Armed::File(path("npc", "wolf"));
+    let lane = Armed::File(path("way", "lane"));
+    let boxed = Gesture::drag(DrawShape::Patch, Pos::new(12.0, 12.0), Pos::new(16.0, 16.0));
+    let through = Gesture::drag(DrawShape::Line, Pos::new(4.0, 20.0), Pos::new(4.0, 28.0));
+    let laid = |editor: &Editor| support::scene(editor, &area()).len();
+    let flaws = |editor: &mut Editor| -> Vec<&'static str> {
+        let found = &support::settled(editor).flaws;
+        found.iter().map(|flaw| flaw.problem.rule).collect()
+    };
+    let looked_at = |editor: &mut Editor| -> Vec<String> {
+        let found = editor::findings::to_look_at(editor);
+        found.into_iter().map(|found| found.thing).collect()
+    };
+    let stood = laid(&editor);
+
+    for (what, card, gesture, rule) in [
+        (
+            "wolves boxed on safe ground",
+            &wolf,
+            boxed,
+            "no ground to spawn on",
+        ),
+        (
+            "a way through a stall with no room past it",
+            &lane,
+            through,
+            "a way something closes",
+        ),
+    ] {
+        assert!(
+            support::lay(&mut editor, &area(), card, |_| {}, &gesture),
+            "{what} is laid: {}",
+            support::told(&editor)
+        );
+        assert_eq!(support::refused(&mut editor), None, "{what}");
+        assert_eq!(laid(&editor), stood + 1, "{what} stays");
+        assert!(
+            flaws(&mut editor).contains(&rule),
+            "{what}: its flaw is found by the gesture's own load"
+        );
+        assert!(
+            looked_at(&mut editor).contains(&area()),
+            "{what} is to look at"
+        );
+        editor.undo();
+        assert_eq!(laid(&editor), stood, "{what} is one step");
+        assert!(
+            !flaws(&mut editor).contains(&rule),
+            "{what} undone, its flaw is gone"
+        );
+        assert!(
+            !looked_at(&mut editor).contains(&area()),
+            "{what} undone, the area is no longer to look at"
+        );
+    }
+}
+
 /// What a card lays goes to the end of the group *Goes into* names, else to the end of the area:
 /// the order of what stands there is kept, and a new copy takes its group's name numbered past
 /// its siblings.
@@ -886,7 +1185,7 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
             name(&format!("/0/children/{held}")),
             name(&format!("/0/children/{}", held + 1))
         ),
-        (Some("pew (2)"), Some("pew (3)")),
+        (Some("Pew (2)"), Some("Pew (3)")),
         "each goes last in the group, named past its siblings"
     );
     assert!(

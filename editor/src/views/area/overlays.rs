@@ -27,7 +27,7 @@ use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlac
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::AreaCanvas;
-use super::{AreaFrame, AreaSnapshot, draw, selected_parts, shapes};
+use super::{AreaFrame, AreaSnapshot, draw, handles, selected_parts, shapes};
 use crate::app::Editor;
 use crate::doc::{DocModule, NodeId};
 use crate::forms;
@@ -707,10 +707,7 @@ pub(super) fn overlay_modules(
             );
             frame.labels.chip(
                 footing.screen_box(canvas).min + Vec2::new(0.0, -4.0),
-                format!(
-                    "{} doesn't load",
-                    shapes::label(module, frame.reader.as_ref())
-                ),
+                format!("{} doesn't load", frame.label(module)),
                 theme::DANGER,
             );
             continue;
@@ -740,9 +737,11 @@ pub(super) fn overlay_modules(
                 }
             }
         }
-        if held.hovered {
+        // What is selected bears its name over its box already.
+        let tagged = held.selected && handles::tags(selected.len());
+        if held.hovered && !tagged {
             let anchor = footing.screen_box(canvas).min + Vec2::new(0.0, -4.0);
-            let label = || shapes::label(module, frame.reader.as_ref());
+            let label = || frame.label(module);
             if pointed.as_deref() == Some(node.pointer) {
                 frame.labels.chip(anchor, label(), color);
             } else {
@@ -1021,6 +1020,10 @@ impl AreaLabels {
             let size = Vec2::new(glyph.x * label.text.chars().count() as f32, glyph.y)
                 + Vec2::new(14.0, 6.0);
             let preferred = ERect::from_min_size(label.bottom_left - Vec2::new(0.0, size.y), size);
+            // A label begun near the stage's side stands as far in as it is long, never cut off.
+            let past = (preferred.right() - clip.right()).max(0.0);
+            let room = preferred.left() - clip.left();
+            let preferred = preferred.translate(Vec2::new(-past.min(room), 0.0));
             let back = match placed.free_slot(preferred) {
                 Some(slot) => slot,
                 None if label.needed => preferred,

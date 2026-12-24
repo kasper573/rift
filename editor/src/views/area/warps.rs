@@ -8,6 +8,7 @@ use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::forms::put_at;
+use crate::names::Naming;
 use crate::project::{ContentEdit, IdPaths, Project};
 use crate::rows;
 use crate::tabs::file_title;
@@ -104,7 +105,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
     if gesture.take_away {
         return door_at(cx, at)
             .map(|(pointer, name)| {
-                Lays::one(DrawnChange::Remove(pointer), format!("takes away {name}"))
+                Lays::one(DrawnChange::Remove(pointer), format!("takes away {name}")).named(name)
             })
             .ok_or_else(|| Refused::because("No door stands here to take away"));
     }
@@ -117,11 +118,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
         LeadsTo::Area(path) if path == cx.bundle => {
             return Err(Refused::because("A door leads to another area"));
         }
-        LeadsTo::Area(path) => cx
-            .names
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| file_title(path).to_owned()),
+        LeadsTo::Area(path) => cx.names.called(path),
         LeadsTo::NewArea(name) if name.trim().is_empty() => {
             return Err(Refused::because("Say what the new area is called"));
         }
@@ -156,11 +153,11 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
             at,
             turn,
             back_to: cx.card.door.back_to,
-            here_name: (cx.names.get(cx.bundle).cloned())
-                .unwrap_or_else(|| file_title(cx.bundle).to_owned()),
+            here_name: cx.names.called(cx.bundle),
         })),
-        name,
-    );
+        name.clone(),
+    )
+    .named(name);
     if prop.is_none() {
         lays = lays.noting("no mark: players won't see it");
     }
@@ -711,8 +708,7 @@ fn door_back(
             !door.covers(at) && !here.doorways.iter().any(|warp| warp.shape.covers(at))
         })
         .ok_or("No ground to walk on outside the door to come back to")?;
-    let here_name = (frame.names.get(&frame.bundle).cloned())
-        .unwrap_or_else(|| file_title(&frame.bundle).to_owned());
+    let here_name = frame.called(&frame.bundle);
     let mut edit = ContentEdit::new(format!("Door back to {here_name}"));
     let (wanted, name): (TakenBy, &str) = if private {
         (leads_out, "way_out")
@@ -747,8 +743,7 @@ fn door_back(
     there_read.write_in(&mut edit, &after, &there_path, |scene| {
         nodes::SceneTree::new(scene).append("", vec![there]);
     })?;
-    let there_name = (frame.names.get(&there_path).cloned())
-        .unwrap_or_else(|| file_title(&there_path).to_owned());
+    let there_name = frame.called(&there_path);
     Ok((edit, format!("The door back stands in {there_name}")))
 }
 

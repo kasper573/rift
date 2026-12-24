@@ -248,7 +248,8 @@ fn written(content: &Content, objects: Vec<(u32, &ObjectDef)>) -> Vec<String> {
     written
 }
 
-/// The ground the rules of an area read `module` on: none for a module they read on no ground.
+/// The ground `module` lies on, where the rules of an area read it and what lies near it: none
+/// for a module bound to no stretch of ground.
 pub(super) fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Meters>> {
     let stood = |placed: &PropPlacement| {
         placed
@@ -278,7 +279,14 @@ pub(super) fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Met
         LaidModule::Spawner(spawner) => spawner.within.bounds(),
         LaidModule::Population(lives) => lives.within.bounds(),
         LaidModule::Light(light) => Some(at(light.at)),
-        _ => None,
+        LaidModule::Fog(bank) => Some(bank.rect),
+        LaidModule::Safe(ground) => Some(ground.bounds),
+        LaidModule::Building(building) => Some(building.bounds()),
+        LaidModule::Floor(floor) => Some(Rect::from_points(floor.outline.iter().copied())),
+        LaidModule::Wall(run) => Some(Rect::from_points(run.points.iter().copied())),
+        LaidModule::Way(way) => Some(Rect::from_points(way.points.iter().copied())),
+        LaidModule::Climb(climb) => Some(Rect::from_points([climb.foot, climb.top])),
+        LaidModule::Script(_) | LaidModule::Region(_) | LaidModule::Heard(_) => None,
     }
 }
 

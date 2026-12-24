@@ -2,8 +2,7 @@ use std::collections::HashSet;
 
 use super::camera::AreaCanvas;
 use super::draw::box_outline;
-use super::nodes;
-use engine::core::content::name_of;
+use super::{nodes, warps};
 use engine::core::geometry::boxed;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
@@ -20,6 +19,7 @@ use ui::egui::Stroke as EStroke;
 use ui::words;
 
 use crate::doc::SceneEdit;
+use crate::names::Naming;
 use crate::project::IdPaths;
 
 /// How many pixels across a shape's box must be on the screen before the shape is drawn.
@@ -129,46 +129,50 @@ pub fn turn(module: &mut AreaModule, clockwise: bool) {
     }
 }
 
-/// What a module is, said by its name or by what it names.
-pub fn label(module: &AreaModule, paths: &impl IdPaths) -> String {
-    let named = |path: Option<&str>| name_of(path.unwrap_or_default()).to_owned();
+/// What a module is, said by its name or by what it names: the name players read of each.
+pub fn label(module: &AreaModule, paths: &impl IdPaths, names: &impl Naming) -> String {
+    let named = |path: Option<&str>| names.called(path.unwrap_or_default());
     let name = module.name().map(str::to_owned);
     match module {
-        AreaModule::Life(life) => format!("{} living", life_names(life, paths)),
-        AreaModule::Script(script) => format!("script {}", named(paths.path_of(script.script))),
+        AreaModule::Life(life) => format!("{} living", life_names(life, paths, names)),
+        AreaModule::Script(script) => format!("Script {}", named(paths.path_of(script.script))),
         AreaModule::Place(_) => match name {
-            Some(name) => format!("place {name}"),
-            None => "place".to_owned(),
+            Some(name) => format!("Place {name}"),
+            None => kind_label(module, paths, names),
         },
         AreaModule::Group(copy) => {
             let group = named(paths.path_of(copy.based_on));
-            name.unwrap_or_else(|| format!("copy of {group}"))
+            name.unwrap_or_else(|| format!("Copy of {group}"))
         }
-        module => name.unwrap_or_else(|| kind_label(module, paths)),
+        module => name.unwrap_or_else(|| kind_label(module, paths, names)),
     }
 }
 
-/// What a node reads as in a scene graph: its name, or what the module is of.
-pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths) -> String {
+/// What a node reads as wherever it is listed or told of: the name given to it, else the name
+/// players read of what it is made of.
+pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths, names: &impl Naming) -> String {
     if let Some(name) = node.name() {
         return name.to_owned();
     }
     match node {
-        SceneNode::Group(_) => "group".to_owned(),
-        SceneNode::Module(module) => kind_label(module, paths),
+        SceneNode::Group(_) => "Group".to_owned(),
+        SceneNode::Module(module) => kind_label(module, paths, names),
     }
 }
 
-/// What `module` is of: a thing its prop, a copy its saved group, a life who lives there.
-pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths) -> String {
-    let named = |path: Option<&str>| name_of(path.unwrap_or_default()).to_owned();
+/// What `module` is of: a thing its prop, a copy its saved group, a life who lives there, each by
+/// the name players read; what is of nothing by what it is.
+pub(crate) fn kind_label(module: &AreaModule, paths: &impl IdPaths, names: &impl Naming) -> String {
+    let named = |path: Option<&str>| names.called(path.unwrap_or_default());
     match module {
         AreaModule::Thing(thing) => match thing.prop {
             Some(prop) => named(paths.path_of(prop)),
-            None => "spot to click".to_owned(),
+            None => "Spot to click".to_owned(),
         },
-        AreaModule::Life(life) => life_names(life, paths),
-        AreaModule::Place(_) => "place".to_owned(),
+        AreaModule::Life(life) => life_names(life, paths, names),
+        AreaModule::Place(_) if warps::is_door(module, paths) => "Door".to_owned(),
+        AreaModule::Place(place) if place.scatter.is_some() => "Scatter".to_owned(),
+        AreaModule::Place(_) => "Place".to_owned(),
         AreaModule::Script(script) => named(paths.path_of(script.script)),
         AreaModule::Group(copy) => named(paths.path_of(copy.based_on)),
         AreaModule::Wall(run) => named(paths.path_of(run.wall)),
@@ -184,17 +188,22 @@ pub(crate) fn nodes_label(
     scene: &SceneEdit,
     pointers: &[String],
     paths: &impl IdPaths,
+    names: &impl Naming,
 ) -> Option<String> {
     let nodes: Vec<&SceneNode> = pointers
         .iter()
         .map(|pointer| nodes::node(scene, pointer))
         .collect::<Option<_>>()?;
-    Some(counted_label(&nodes, paths))
+    Some(counted_label(&nodes, paths, names))
 }
 
-pub(crate) fn counted_label(nodes: &[&SceneNode], paths: &impl IdPaths) -> String {
+pub(crate) fn counted_label(
+    nodes: &[&SceneNode],
+    paths: &impl IdPaths,
+    names: &impl Naming,
+) -> String {
     if let [one] = nodes {
-        return node_label(one, paths);
+        return node_label(one, paths, names);
     }
     let kind = |node: &SceneNode| match node {
         SceneNode::Group(_) => "group".to_owned(),
@@ -206,19 +215,19 @@ pub(crate) fn counted_label(nodes: &[&SceneNode], paths: &impl IdPaths) -> Strin
 }
 
 /// Who lives by `life` and its rounds, each once.
-fn life_names(life: &Life, paths: &impl IdPaths) -> String {
-    let mut names: Vec<String> = Vec::new();
+fn life_names(life: &Life, paths: &impl IdPaths, names: &impl Naming) -> String {
+    let mut who: Vec<String> = Vec::new();
     for (_, share) in life.shares() {
         let path = match share.what {
             LifeKind::Npc(npc) => paths.path_of(npc),
             LifeKind::Prop(prop) => paths.path_of(prop),
         };
-        let name = name_of(path.unwrap_or_default()).to_owned();
-        if !names.contains(&name) {
-            names.push(name);
+        let name = names.called(path.unwrap_or_default());
+        if !who.contains(&name) {
+            who.push(name);
         }
     }
-    names.join(" · ")
+    who.join(" · ")
 }
 
 /// The one outline of `module` that a size may be given to where it is a box.

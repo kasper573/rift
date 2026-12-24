@@ -88,6 +88,7 @@ pub fn all(editor: &Editor) -> Vec<Problem> {
     refused
         .chain(project.gaps.iter())
         .chain(project.flaws.iter())
+        .chain(project.hints.iter())
         .map(Problem::of)
         .collect()
 }
@@ -276,7 +277,7 @@ pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {
     else {
         return;
     };
-    let reader = editor.reader();
+    let (reader, names) = (editor.reader(), editor.shown_names());
     nodes::change_scene(editor, bundle, |scene| {
         let module = scene.module_mut(node)?;
         let from = super::shapes::bounds(module, None)?.center();
@@ -285,7 +286,7 @@ pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {
             "Move {} to {:.2}, {:.2}",
             reader
                 .as_ref()
-                .map(|reader| super::shapes::label(module, reader.as_ref()))
+                .map(|reader| super::shapes::label(module, reader.as_ref(), names.as_ref()))
                 .unwrap_or_default(),
             to.x,
             to.y

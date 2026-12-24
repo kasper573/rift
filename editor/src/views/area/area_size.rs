@@ -16,7 +16,6 @@ use super::{AreaFrame, AreaSnapshot, area_fields, draw, heights, nodes, view_key
 use crate::app::Editor;
 use crate::doc::SceneEdit;
 use crate::keymap::EditorKey;
-use crate::tabs::file_title;
 
 /// Gives the area at `bundle` the ground of `size`: at once where nothing is cut off, else the
 /// size waits for [`confirm_cut`].
@@ -149,7 +148,7 @@ fn write(editor: &mut Editor, bundle: &str, area: &AreaDef, size: GroundSize, go
     (resized.left_out).retain(|at| at.x <= ground.max_x() && at.y <= ground.max_y());
     let label = format!(
         "Resize {} to {} × {}",
-        file_title(bundle),
+        editor.name_of(bundle),
         size.width,
         size.height
     );

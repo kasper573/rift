@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use editor::app::Editor;
-use editor::shown::{self, ShownStage};
+use editor::shown::ShownStage;
 use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::show::ShowTick;
@@ -80,6 +80,28 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         stage.handles
     );
     assert_eq!((stage.ticks.len(), stage.hour, stage.hidden), (0, None, 0));
+
+    let begins = "Where a new character begins. Drag the pin to move it.";
+    let (_, start) = (stage.pins.iter())
+        .find(|(name, _)| name == "The game's start")
+        .cloned()
+        .expect("the pin of the game's start");
+    for events in support::click(start) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(
+        panel.rect(begins).is_some(),
+        "a pin clicked has the panel: {panel:?}"
+    );
+    nodes::select(&mut editor, &area(), things.clone());
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    assert!(
+        panel.rect(begins).is_none(),
+        "what is selected in the scene takes the panel from the pin: {panel:?}"
+    );
+    nodes::select(&mut editor, &area(), Vec::new());
 
     let handles = |frames: &mut Frames, editor: &mut Editor, selected: &[String]| -> Vec<String> {
         nodes::select(editor, &area(), selected.to_vec());
@@ -182,31 +204,79 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
     );
 }
 
+/// What is said over and under a stage keeps to its room however narrow the stage is: a label
+/// begun near the stage's side stands whole inside it, and the line about the pointer ends before
+/// what is typed of the selection.
+#[test]
+fn the_words_of_a_narrow_stage_keep_to_their_room() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let name = "The barrel that stands by the eastern gate";
+    let row: Vec<Pos<Meters>> = (17..32)
+        .map(|east| Pos::new(f64::from(east), 16.0))
+        .collect();
+    let game = field().edit_scene(support::AREA, |scene| {
+        let barrels = row.iter().map(|at| {
+            json!({
+                "type": "thing",
+                "name": name,
+                "prop": path("prop", "barrel"),
+                "at": { "x": at.x, "y": at.y },
+            })
+        });
+        *scene = barrels.collect();
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1000.0, 700.0));
+    let mut asked = row.clone();
+    asked.push(Pos::new(12.0, 16.0));
+    let stage = support::stage_told(&mut frames, &mut editor, &area(), asked, Vec::new());
+    let over = stage.spots[row.len()].expect("the west of the field shows");
+    let shown = (stage.spots[..row.len()].iter())
+        .take_while(|spot| spot.is_some())
+        .count();
+    let by_the_side = shown
+        .checked_sub(2)
+        .expect("the stage shows the barrels of the row up to its side");
+    nodes::select(&mut editor, &area(), vec![format!("/{by_the_side}")]);
+    let pointed = vec![egui::Event::PointerMoved(over)];
+    support::area_frames(&mut frames, &mut editor, &area(), pointed);
+    let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+
+    let tag = (drawn.0.iter())
+        .find(|(text, rect)| text == name && stage.rect.contains(rect.left_top()))
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("what is selected bears its name on the stage: {drawn:?}"));
+    assert!(
+        tag.right() <= stage.rect.right(),
+        "the name stands whole inside the stage: {tag:?} in {:?}",
+        stage.rect
+    );
+    let below = |rect: &egui::Rect| {
+        let across = stage.rect.x_range().contains(rect.center().x);
+        across && rect.top() >= stage.rect.bottom() && rect.top() < stage.rect.bottom() + 24.0
+    };
+    let line: Vec<&(String, egui::Rect)> =
+        (drawn.0.iter()).filter(|(_, rect)| below(rect)).collect();
+    assert!(
+        line.iter().any(|(text, _)| text == name),
+        "the readout names what is selected: {line:?}"
+    );
+    for (nth, (text, rect)) in line.iter().enumerate() {
+        for (other, taken) in &line[nth + 1..] {
+            assert!(
+                !rect.intersects(*taken),
+                "{text:?} is drawn over {other:?} in the readout"
+            );
+        }
+    }
+}
+
 /// How low the ground lies in the hollow the things of the field stand in.
 const HOLLOW_FLOOR: Meters = Meters(-2.0);
 
-/// Draws the area's view with `events` as a probe asks about it, and once more, since the stage
-/// tells of a gesture what the frame before worked out: what the stage told last.
+/// What the stage of the area tells a probe once `events` are drawn.
 fn probed(frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>) -> ShownStage {
-    let key = view_key(&area());
-    let mut told = None;
-    let mut draw = |frames: &mut Frames, editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            shown::begin(ui.ctx(), true, Vec::new());
-            ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
-                editor::views::area::left(editor, ui, &area());
-            });
-            editor::views::area::show(editor, ui, &area());
-            told = shown::pass(ui.ctx()).stage;
-        });
-    };
-    draw(frames, editor, events);
-    while editor.views.area.view(&key).making_doc() {
-        std::thread::yield_now();
-        draw(frames, editor, Vec::new());
-    }
-    draw(frames, editor, Vec::new());
-    told.expect("the stage tells a probe what it shows")
+    support::stage_told(frames, editor, &area(), Vec::new(), events)
 }
 
 /// A field with a thing and a way to lay on it, a liquid to lay in the hollow its things come to

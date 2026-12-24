@@ -119,7 +119,8 @@ pub fn counts(project: &Project) -> (usize, usize) {
 }
 
 fn worth_a_look(project: &Project) -> impl Iterator<Item = &LoadError> {
-    project.flaws.iter().chain(project.unfinished.iter())
+    let found = project.flaws.iter().chain(project.hints.iter());
+    found.chain(project.unfinished.iter())
 }
 
 /// Opens where the first of what `finding` tells is.

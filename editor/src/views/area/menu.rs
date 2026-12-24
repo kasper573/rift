@@ -285,6 +285,6 @@ pub(super) fn door_of(frame: &AreaSnapshot, node: &str) -> Option<(String, (Stri
     };
     leads(node).or_else(|| {
         let group = nodes::node(frame.nodes(), node).filter(|node| nodes::is_group(node))?;
-        (0..group.children().len()).find_map(|child| leads(&format!("{node}/{child}")))
+        (0..group.children().len()).find_map(|index| leads(&nodes::child(node, index)))
     })
 }
