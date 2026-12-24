@@ -254,7 +254,6 @@ pub fn follow(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstanc
 /// the subject through the actors named, each nearest to the last. The subject deals it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("vfx"))]
 pub struct PlayVfx {
     /// The effect that plays.
     pub effect: VfxId,

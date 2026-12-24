@@ -57,7 +57,6 @@ pub fn register(app: &mut App) {
 /// left. What was submitted is its subject's offer, which conditions read with `offered`; nothing
 /// leaves the bag until `take_offer` takes it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct ItemPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -125,14 +124,12 @@ impl EffectDef for ItemPrompt {
 
 /// Takes from the bag what its subject last submitted to a prompt, all of it or nothing.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct TakeOffer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }

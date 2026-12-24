@@ -102,7 +102,7 @@ impl QueryDef for StatusSource {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
         let effect = match self.effect {
             Some(effect) => effect,
-            None => status_of(cx, "status_source with no effect")?,
+            None => status_of(cx, "giver of no status")?,
         };
         let of = cx.actor(self.of.as_deref())?;
         Ok(Box::new(move |world, cx| {

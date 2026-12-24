@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::appearance::{self, Appearance};
 use super::look::{self, LookFraming, LookRefusal};
 use super::skeleton::LookOptionKey;
+use crate::core::content::Content;
 use crate::core::content::id::nearest;
-use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances,
     ScriptFault,
@@ -36,7 +36,6 @@ pub fn register(app: &mut App) {
 /// Opens the subject's look for change in the model editor, until the window closes or a change
 /// is given.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("look"))]
 pub struct OpenLookChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

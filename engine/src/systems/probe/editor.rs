@@ -1091,7 +1091,7 @@ pub struct EditorPlace {
 pub struct EditorMarkedPlace {
     pub place: EditorPlace,
     /// Where the window shows the mark: nowhere for a place the page selects instead, such as a
-    /// step of a script or a thing in the world.
+    /// step of what a thing does or a thing in the world.
     #[schemars(with = "Option<RectSchema>")]
     pub rect: Option<Rect<WindowPx>>,
 }

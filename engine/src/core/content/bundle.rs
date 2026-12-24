@@ -416,7 +416,7 @@ impl<'a> Parts<'a> {
                 Some(value)
             }
             Err(error) => {
-                self.errors.push(shape_error(&file, &error, &index, &[]));
+                self.errors.push(shape_error(&file, &error, &index));
                 self.whole = false;
                 None
             }

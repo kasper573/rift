@@ -320,11 +320,11 @@ pub struct ProbeResident {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeSpawner {
-    /// The name the area's scripts hear it by.
+    /// The name the area's headings hear it by.
     pub name: Option<String>,
     /// What it spawns, one population at a time, numbered from 1 in this order.
     pub populations: Vec<ProbePopulation>,
-    /// Whether it spawns nothing until a script wakes it.
+    /// Whether it spawns nothing until something wakes it.
     pub dormant: bool,
     #[schemars(with = "RectSchema")]
     pub over: Rect<Meters>,

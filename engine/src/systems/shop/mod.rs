@@ -303,7 +303,6 @@ impl BoughtSort {
 
 /// Opens the shop until it closes.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("shop"))]
 pub struct OpenShop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

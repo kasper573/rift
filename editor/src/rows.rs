@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, MODULES, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file, name_of, parent_of,
-    table_of, valid_name,
+    AssetKind, NOTE_EXTENSION, PartSpec, STARTER_DIR, fields_file, name_of, parent_of, table_of,
+    valid_name,
 };
 use engine::systems::registry;
 use serde_json::Value;
@@ -823,15 +823,6 @@ pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
         && let Some(row) = project.files.json(file)
         && let Some(kind) = row
             .pointer(&crate::scene_graph::written_node(pointer))
-            .and_then(TypeTag::of_json)
-    {
-        return kind;
-    }
-    if segments.first() == Some(&MODULES)
-        && let Some(index) = segments.get(1)
-        && let Some(row) = project.files.json(file)
-        && let Some(kind) = row
-            .pointer(&format!("/{MODULES}/{index}"))
             .and_then(TypeTag::of_json)
     {
         return kind;

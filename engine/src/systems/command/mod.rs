@@ -404,7 +404,6 @@ pub fn connection(world: &World, character: Entity) -> Option<Entity> {
 /// Tells an actor, in their terminal, the commands they may send.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("terminal"))]
 pub struct ListCommands {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

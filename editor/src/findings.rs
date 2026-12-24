@@ -23,7 +23,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, RowSelection, UNFINISHED};
+use crate::project::{ContentEdit, Project, UNFINISHED};
 use crate::row_form;
 use crate::rows::shown_name;
 use crate::rules;
@@ -166,12 +166,6 @@ pub fn go_to(editor: &mut Editor, finding: &Finding) {
     match finding.first.bundle() {
         Some(_) => problems::go_to(editor, &finding.first),
         None => editor.open_at(&place, false),
-    }
-    let module = crate::scene_graph::module_pointer(&finding.first.pointer);
-    if let (Some(table), Some(module), None) =
-        (table_of(&finding.thing), module, finding.first.bundle())
-    {
-        editor.selection = RowSelection::parts(table, &finding.thing, vec![module]);
     }
 }
 

@@ -383,10 +383,7 @@ impl Asked<'_> {
             } else {
                 1 + own as u8
             };
-            // Those of the settings stand before those of a kind, and a kind's own before those
-            // of its modules.
-            let order = format!("{}{at:06}", u8::from(entry.field.module.is_some()));
-            ranked.found.push(((tier, order), entry));
+            ranked.found.push(((tier, format!("{at:06}")), entry));
         }
         ranked.group(most, |entry| {
             let table = entry.field.table;

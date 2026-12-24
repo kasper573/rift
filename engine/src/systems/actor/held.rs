@@ -12,7 +12,6 @@ use super::ActorModel;
 use super::skeleton::{Hand, LocalOffset, LocalTurn};
 use super::stance::{self, HandIndex, StanceId};
 use crate::core::content::Content;
-use crate::core::content::SchemaMark;
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances, NEXT, RunnerKind,
     ScriptFault,
@@ -65,7 +64,6 @@ pub struct WieldedFor(FlowKey);
 /// of the body's own, and what it holds is put away for as long.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct Wield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -128,7 +126,6 @@ pub struct ScriptedStance(pub StanceId);
 /// Fills the hands of the npc whose script this is with items to show, each placed in turn as
 /// equipping places it; what that puts back is left out.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc body"))]
 pub struct SetHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,

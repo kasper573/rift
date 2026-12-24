@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Mounts;
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::Content;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, REFUSED, ScriptFault};
 use crate::core::script::{EffectCall, Expr};
 use crate::systems::actor::BodyId;
@@ -18,7 +18,6 @@ use crate::systems::skill::casting::CastAim;
 /// Seats an actor on a mount of their own: where they stand, or for a mount that
 /// floats, on the liquid at the spot the skill that runs this was aimed at.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("mount"))]
 pub struct Mount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -27,7 +26,6 @@ pub struct Mount {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken when the mount cannot be called here, with the caster told why.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
@@ -82,7 +80,6 @@ impl EffectDef for Mount {
 
 /// Takes an actor off what they ride, as stepping off does: onto ground within the mount's reach.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("mount"))]
 pub struct Dismount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -90,7 +87,6 @@ pub struct Dismount {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken where no ground is within the mount's reach: left unwired, the rider is told why.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }

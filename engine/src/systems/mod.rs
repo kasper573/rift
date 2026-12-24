@@ -86,7 +86,7 @@ use crate::core::card::{CardHandling, CardStyleRow};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
     Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
-    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile, SpareDefault,
+    LoadReport, Loading, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile, SpareDefault,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -1014,7 +1014,6 @@ pub fn tables() -> ContentRegistry {
         .named::<emote::EmoteRow>()
         .file::<status::StatusEffectDef>()
         .named::<status::StatusEffectDef>()
-        .list_kind(MODULES, "unknown module type", "a module type")
         .hook(LoadStep::Files, crate::core::content::media::check_media)
         .hook(LoadStep::Files, crate::core::audio::playback::check_copies);
     messages::content(&mut registry);

@@ -15,7 +15,7 @@ use super::model::{ActorModel, WornPiece};
 use super::pieces::{PieceId, Pieces};
 use super::rigging;
 use super::skeleton::{Colours, EquipmentSlot, PieceKey};
-use crate::core::content::{Content, ContentProblem, RowCheck, SchemaMark};
+use crate::core::content::{Content, ContentProblem, RowCheck};
 use crate::core::geometry::Capsule;
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
 use crate::core::script::{EffectCall, RunnerKind};
@@ -227,7 +227,6 @@ pub fn check_colours(
 /// Dresses the npc whose script this is in another look, in which it stands at its own size where the
 /// look says none.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc body"))]
 pub struct SetAppearance {
     /// The look it takes.
     pub look: LookDef,

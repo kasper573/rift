@@ -104,22 +104,6 @@ impl ContentNames for Content {
     }
 }
 
-/// The field a file of a `ModuleSet` lists its modules in.
-pub const MODULES: &str = "modules";
-
-pub trait ModuleSet: ContentFile {
-    type Module: Serialize + DeserializeOwned;
-    fn modules(&self) -> &[Self::Module];
-    fn modules_mut(&mut self) -> &mut Vec<Self::Module>;
-    fn rule(module: &Self::Module) -> ModuleRule;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModuleRule {
-    AtMostOne,
-    AnyNumber,
-}
-
 /// The names of every file of one type, and by id the files that parsed. A file that failed to load
 /// keeps its id, so references to it still resolve while the loader collects errors.
 pub struct Table<Row> {

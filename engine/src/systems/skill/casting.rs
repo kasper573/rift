@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Cooldowns, Rank, SkillId, SkillMessages, Targeting};
 use crate::core::content::Content;
-use crate::core::content::{SchemaMark, serial};
+use crate::core::content::serial;
 use crate::core::par;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, Eval, NEXT, REFUSED, ScriptFault, Value, ValueType,
@@ -91,7 +91,6 @@ pub enum CastWay {
 
 /// A script casts a skill as a player would: aimed, checked, walked into range and performed.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("skill"))]
 pub struct UseSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -103,7 +102,6 @@ pub struct UseSkill {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken when the skill can't be cast, without telling anyone why.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
     /// Lends the skill for this one cast, so a caster who doesn't know it may cast it.

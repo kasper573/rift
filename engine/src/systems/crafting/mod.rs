@@ -552,7 +552,6 @@ pub fn mastery_fault(content: &Content, key: &RecipeKey) -> Result<(), ScriptFau
 /// Has a character master a recipe for good: one that requires mastery, which they then make
 /// wherever its book is opened.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("crafting"))]
 pub struct MasterRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -599,7 +598,6 @@ impl EffectDef for MasterRecipe {
 /// recipes of `from`, crafting what they make as often as its player likes, each craft in the time
 /// its recipe takes. Its window lists every recipe it makes.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("crafting"))]
 pub struct OpenCrafting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

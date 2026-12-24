@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::object::Entered;
 use super::transition::Crossing;
 use super::{AreaId, AreaTag, ObjectShape, Warps};
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
 use crate::core::script::{EffectCall, Expr, Fill, OwnerRow, Reach, Scripts};
@@ -79,7 +79,6 @@ pub fn doorway(scripts: &Scripts, object: OwnerRow) -> Option<Place> {
 
 /// Moves an actor to a place, setting its spawn point.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("area"))]
 pub struct Warp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -135,7 +134,6 @@ impl EffectDef for Warp {
 /// and where they come back after a fall. It is a warp like any other.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("area"))]
 pub struct ReturnToSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -184,7 +182,6 @@ impl EffectDef for ReturnToSpawn {
 /// Moves an actor to where another stands, setting its spawn point.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("area"))]
 pub struct WarpToActor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

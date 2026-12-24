@@ -132,7 +132,7 @@ fn the_page_of_several_says_only_what_their_kind_has_and_leaves_a_choice_held_ap
     assert!(sounds.field("/volume").stands.mixed().is_none());
     assert!(
         !sounds.drawn.any(|text| text == "What it does"),
-        "nothing of modules for a kind that has none"
+        "nothing of what it does for a kind that does nothing"
     );
 
     let props = paths("prop", &["lamp", "post"]);

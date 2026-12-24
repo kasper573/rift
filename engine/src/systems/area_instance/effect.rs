@@ -8,7 +8,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AreaInstanceEntry, AreaInstanceGoal, GoalTask};
-use crate::core::content::SchemaMark;
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, REFUSED, ScriptFault};
 use crate::core::script::{EffectCall, Expr, Fill};
 use crate::systems::aim::{self as effects, Reaching};
@@ -23,7 +22,6 @@ use crate::systems::worlds::WorldName;
 /// items are for a game that has messages, where what a bag has no room for is sent.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("instance"))]
 pub struct EnterInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -38,7 +36,6 @@ pub struct EnterInstance {
     /// Taken when they are not let in: they leave the entrance panel, the call they made ends
     /// without them, what the area takes is gone from their bag, or the server runs as many as
     /// it is set to. Left unwired, they are told why.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
@@ -109,7 +106,6 @@ impl EffectDef for EnterInstance {
 /// happens to one who is in none.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("instance"))]
 pub struct LeaveInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -146,7 +142,6 @@ impl EffectDef for LeaveInstance {
 /// outside an instance, to a task done already, or to one the area does not ask for.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("instance"))]
 pub struct CompleteGoal {
     pub task: GoalTask,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

@@ -17,7 +17,7 @@ use super::id::{ContentScope, nearest, with_content};
 use super::identity::{FileNames, Header, Heads, ID};
 use super::layers::LayerFile;
 use super::load::{
-    ContentFolder, ContentRegistry, FileKey, ParseError, TableLoader, layered_problem, parse_listed,
+    ContentFolder, ContentRegistry, FileKey, ParseError, TableLoader, parse_listed, shape_problem,
 };
 use super::locate::JsonIndex;
 use super::mark::SchemaMark;
@@ -213,7 +213,7 @@ fn read_row(
     };
     let shape = |error: &ParseError| {
         let at = format!("{pointer}{}", error.pointer);
-        error_at(index, &at, layered_problem(error, &registry.list_kinds))
+        error_at(index, &at, shape_problem(error))
     };
     let worded = match worded(loader, row) {
         Ok(worded) => worded,
@@ -231,7 +231,7 @@ fn read_row(
     }
     let own = Value::Object(worded.own);
     let name = registry.called(loader.name(), &worded.word, &own);
-    let parsed = parse_listed(loader, &name, &own, scope, &registry.list_kinds);
+    let parsed = parse_listed(loader, &name, &own, scope);
     errors.extend(parsed.errors.into_iter().map(|error| {
         let at = format!("{pointer}{}", error.at.pointer());
         error_at(index, &at, error.problem)
@@ -347,7 +347,7 @@ pub(super) fn arranged_rules(
             continue;
         };
         for row in list.as_array_mut().into_iter().flatten() {
-            if let Some(arranged) = arranged_row(registry, loader, row, scope) {
+            if let Some(arranged) = arranged_row(loader, row, scope) {
                 *row = arranged;
             }
         }
@@ -359,15 +359,10 @@ pub(super) fn arranged_rules(
     Some(rules)
 }
 
-fn arranged_row(
-    registry: &ContentRegistry,
-    loader: &dyn TableLoader,
-    row: &Value,
-    scope: &ContentScope,
-) -> Option<Value> {
+fn arranged_row(loader: &dyn TableLoader, row: &Value, scope: &ContentScope) -> Option<Value> {
     let Worded { word, own, id } = worded(loader, row).ok()?;
     let own = Value::Object(own);
-    let parsed = parse_listed(loader, &word, &own, scope, &registry.list_kinds);
+    let parsed = parse_listed(loader, &word, &own, scope);
     if parsed.gapped || !parsed.errors.is_empty() {
         return None;
     }

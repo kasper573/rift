@@ -1,17 +1,5 @@
 use engine::systems::area::group::CHILDREN;
 
-/// The pointer of the module a pointer into a file is within: an entry of a `modules`
-/// list, or a node of a scene graph.
-pub fn module_pointer(pointer: &str) -> Option<String> {
-    if let Some(rest) = pointer.strip_prefix("/modules/") {
-        let index = rest.split('/').next()?;
-        index.parse::<usize>().ok()?;
-        return Some(format!("/modules/{index}"));
-    }
-    let node = node_pointer(pointer);
-    (!node.is_empty()).then_some(node)
-}
-
 /// The pointer of the scene node a pointer into the file a scene is kept in is within, through its
 /// groups: an area's scene is its whole file, and a saved group's what its file has inside.
 pub(crate) fn node_pointer(pointer: &str) -> String {

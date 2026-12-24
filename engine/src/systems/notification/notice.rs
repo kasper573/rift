@@ -242,7 +242,6 @@ fn check_speaker(cx: &Compiler, by: Option<NpcId>) -> Result<(), ScriptFault> {
 
 /// Shows a notice.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("notification"))]
 pub struct Notify {
     /// Who is shown it: the characters this names, one or several. Defaults to the subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::locate::escape;
 use engine::core::content::serial::json_of;
-use engine::core::script::Fill;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
 /// The shape of the values of one type.
@@ -131,9 +129,6 @@ impl Shape {
         pointer: &str,
         conditions: &mut Conditions,
     ) -> Result<Value, Misshapen> {
-        if is_hole(value) {
-            return Ok(value.clone());
-        }
         let misshapen = |problem: String| Misshapen {
             pointer: pointer.to_owned(),
             problem,
@@ -350,7 +345,7 @@ impl Shape {
     fn fits(&self, schema: &Schema, value: &Value) -> bool {
         match schema {
             Schema::Always(fits) => *fits,
-            Schema::Rules(rules) => is_hole(value) || self.fits_rules(rules, value),
+            Schema::Rules(rules) => self.fits_rules(rules, value),
         }
     }
 
@@ -548,8 +543,6 @@ impl Types {
     }
 }
 
-/// Whether `value` stands for one a script leaves to one of its variables, which every shape takes
-/// in the place of a value of its own.
 /// What `rules` hold a field to whose name they don't declare.
 fn of_any_name<'s>(rules: &[&'s Rules]) -> Vec<&'s Schema> {
     rules
@@ -567,11 +560,6 @@ fn of_any_name<'s>(rules: &[&'s Rules]) -> Vec<&'s Schema> {
 fn states_condition(rules: &[&Rules], value: &Value) -> bool {
     let marked = |rules: &&Rules| rules.condition || rules.sky_condition;
     !value.is_null() && rules.iter().any(marked)
-}
-
-fn is_hole(value: &Value) -> bool {
-    value.as_object().is_some_and(|fields| fields.len() == 1)
-        && matches!(Fill::<IgnoredAny>::deserialize(value), Ok(Fill::Var { .. }))
 }
 
 const NO_DEFAULT: &str = "may be left out, but its type states no default";

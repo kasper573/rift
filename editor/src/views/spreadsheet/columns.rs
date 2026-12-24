@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, MODULES, SchemaMark};
+use engine::core::content::{ContentFile, SchemaMark};
 use engine::core::math::Rgb;
 use engine::field;
 use engine::systems::actor::{LookDef, LookRow, StanceRow};
@@ -37,10 +36,6 @@ pub enum ColumnSource {
     /// The path of the row's file.
     File,
     First(Vec<String>),
-    Module {
-        tag: String,
-        path: Vec<String>,
-    },
     /// What one body shows of something worn: of the looks the row has, the one for it.
     WornBy {
         /// The path of the body.
@@ -91,7 +86,6 @@ impl SpreadsheetColumn {
     pub fn get<'a>(&self, row: &'a SpreadsheetRow) -> Option<&'a Value> {
         let held = match &self.source {
             ColumnSource::First(path) => dig(&row.value, path),
-            ColumnSource::Module { tag, path } => dig(row.module(tag)?, path),
             ColumnSource::WornBy { .. } => {
                 let looks = row.value.get(ItemDef::LOOKS)?;
                 looks.get(self.look_in(looks)?)
@@ -278,7 +272,7 @@ impl SpreadsheetColumn {
     /// Where a value of the column stands in its row, by its place there.
     pub(super) fn place_in(&self, row: &SpreadsheetRow) -> String {
         let path = match &self.source {
-            ColumnSource::First(path) | ColumnSource::Module { path, .. } => path.join("/"),
+            ColumnSource::First(path) => path.join("/"),
             ColumnSource::HeldOrWorn => field!(EquipmentCategoryDef, held)[1..].to_owned(),
             ColumnSource::WornBy { .. } => {
                 let looks = row.value.get(ItemDef::LOOKS);
@@ -415,31 +409,6 @@ pub(super) fn columns_of(
         part_worn_looks(project, root, &mut columns);
     }
     add_whole_look(root, table, &mut columns);
-    for variant in shapes.module_variants(table) {
-        let mut within = vec![schema::title(&variant.tag)];
-        let tag = variant.tag.as_str();
-        fields(
-            root,
-            variant.schema,
-            &mut Vec::new(),
-            &mut within,
-            DEEPEST,
-            &mut |path, within, schema| {
-                if path.first() == Some(&variant.field) {
-                    return;
-                }
-                let column = field_column(root, table, path.to_vec(), within, schema);
-                columns.push(SpreadsheetColumn {
-                    id: format!("{tag}.{}", column.id),
-                    source: ColumnSource::Module {
-                        tag: tag.to_owned(),
-                        path: path.to_vec(),
-                    },
-                    ..column
-                });
-            },
-        );
-    }
     columns.push(read_off(USED_BY, "Used by", ColumnSource::UsedBy));
     if *sheet == SheetRows::Files {
         columns.push(read_off(FILE, "File", ColumnSource::File));
@@ -612,7 +581,7 @@ fn fields(
         let headed = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word]
             .iter()
             .any(|mark| mark.is_on(field));
-        if headed || path.is_empty() && name == MODULES {
+        if headed {
             continue;
         }
         path.push(name.clone());
@@ -667,9 +636,3 @@ pub(super) fn first_columns(
 /// The field of a kind the picture beside its name comes from.
 const PICTURE: &str = "icon";
 const FIRST: usize = 7;
-
-pub(super) fn module_of<'m>(modules: &'m [Value], tag: &str) -> Option<&'m Value> {
-    modules
-        .iter()
-        .find(|module| TypeTag::of_json(module).as_deref() == Some(tag))
-}

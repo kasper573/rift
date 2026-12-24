@@ -37,11 +37,7 @@ use super::report::{
     Weight, article,
 };
 use super::rows::{ListedNames, Worded, read_references, read_rules, rules_json, rules_shape};
-use super::serial::TypeTag;
-use super::table::{
-    Content, ContentBuilder, ContentFile, MODULES, ModuleRule, ModuleSet, NamedContent, ReadRow,
-    Table,
-};
+use super::table::{Content, ContentBuilder, ContentFile, NamedContent, ReadRow, Table};
 use super::version::ContentVersion;
 use crate::core::timeline;
 
@@ -86,9 +82,7 @@ pub struct ContentRegistry {
     hooks: Vec<(LoadStep, &'static str, Hook)>,
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
-    module_sets: Vec<ModuleSetOf>,
     named: Vec<(&'static str, &'static str, ShownNamesOf)>,
-    pub(super) list_kinds: Vec<ListKind>,
     json_parts: Vec<JsonPart>,
     // Working out every shape takes a while, and a registry is read far more often than it
     // changes.
@@ -169,45 +163,8 @@ fn based_on_its_kind(mut shape: Schema, table: &str) -> Schema {
     shape
 }
 
-/// What the entries of a JSON list field are called in shape errors: a list of `field` whose
-/// entry names an unknown variant reports `rule`, and asks for `expected` in its place.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ListKind {
-    field: &'static str,
-    rule: &'static str,
-    expected: &'static str,
-}
-
 /// Every loaded file of one type by its path and the name a player reads it by.
 type ShownNamesOf = fn(&Content) -> Vec<(String, String)>;
-
-/// A type of file holding modules, as a tool that edits its files as JSON reaches them: each
-/// function runs in the scope the JSON's references are read in.
-struct ModuleSetOf {
-    table: &'static str,
-    rule: fn(&serde_json::Value) -> Option<ModuleRule>,
-    /// A module as its type writes it.
-    written: fn(&serde_json::Value) -> Result<serde_json::Value, String>,
-}
-
-impl ModuleSetOf {
-    fn of<Row: ModuleSet>() -> ModuleSetOf {
-        ModuleSetOf {
-            table: Row::TABLE,
-            rule: |json| {
-                let (parsed, _) = with_content(ContentScope::new(), || {
-                    serde_json::from_value::<Row::Module>(json.clone())
-                });
-                parsed.ok().map(|module| Row::rule(&module))
-            },
-            written: |module| {
-                let module: Row::Module =
-                    parse_value(module).map_err(|error| error.inner.to_string())?;
-                super::serial::json_of(&module).map_err(|error| error.to_string())
-            },
-        }
-    }
-}
 
 /// A JSON part of a type's bundles that names content, read the way the bundle's type reads it, so
 /// its references are found where the editor looks for them.
@@ -280,12 +237,6 @@ impl ContentRegistry {
         self
     }
 
-    pub fn modules<Row: ModuleSet>(&mut self) -> &mut ContentRegistry {
-        self.version.take();
-        self.module_sets.push(ModuleSetOf::of::<Row>());
-        self.hook(LoadStep::Rows, module_rules::<Row>)
-    }
-
     /// Marks the files of `Row` as carrying a name, the one `NamedContent` shows.
     pub fn named<Row: NamedContent>(&mut self) -> &mut ContentRegistry {
         self.named.push((Row::TABLE, Row::NAME, |content| {
@@ -333,58 +284,6 @@ impl ContentRegistry {
     pub fn shown_names(&self, content: &Content, table: &str) -> Option<Vec<(String, String)>> {
         let (.., names) = self.named.iter().find(|(named, ..)| *named == table)?;
         Some(names(content))
-    }
-
-    pub fn module_rule(&self, table: &str, json: &serde_json::Value) -> Option<ModuleRule> {
-        self.module_set(table).and_then(|set| (set.rule)(json))
-    }
-
-    /// Whether the files of `table` hold modules.
-    pub fn holds_modules(&self, table: &str) -> bool {
-        self.module_set(table).is_some()
-    }
-
-    /// `module`, one a file of `table` holds, as its type writes it, read in the scope the caller
-    /// runs in.
-    pub(super) fn module_as_written(
-        &self,
-        table: &str,
-        module: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let set = self.module_set(table).ok_or_else(|| no_modules(table))?;
-        (set.written)(module)
-    }
-
-    fn module_set(&self, table: &str) -> Option<&ModuleSetOf> {
-        self.module_sets.iter().find(|set| set.table == table)
-    }
-
-    /// Whether a row of `table` holding `modules` may take `module` as well: not when it holds
-    /// at most one of that kind and has one already.
-    pub fn takes_module(
-        &self,
-        table: &str,
-        modules: &[serde_json::Value],
-        module: &serde_json::Value,
-    ) -> bool {
-        let tag = TypeTag::of_json(module);
-        let held = modules.iter().any(|known| TypeTag::of_json(known) == tag);
-        !held || self.module_rule(table, module) != Some(ModuleRule::AtMostOne)
-    }
-
-    pub fn list_kind(
-        &mut self,
-        field: &'static str,
-        rule: &'static str,
-        expected: &'static str,
-    ) -> &mut ContentRegistry {
-        self.version.take();
-        self.list_kinds.push(ListKind {
-            field,
-            rule,
-            expected,
-        });
-        self
     }
 
     pub fn json_part(&mut self, part: JsonPart) -> &mut ContentRegistry {
@@ -2075,7 +1974,7 @@ impl Loading {
             let Some(laying) = registry.laying(table) else {
                 continue;
             };
-            let read = check_default(registry, laying, self.folder.as_ref(), scope);
+            let read = check_default(laying, self.folder.as_ref(), scope);
             if let Some(index) = read.index {
                 self.indexes.insert(file, index);
             }
@@ -2609,13 +2508,7 @@ impl Reads<'_> {
             }
         };
         let name = self.registry.called(loader.name(), path, &layers.value);
-        let mut parsed = parse_laid(
-            &layers,
-            loader,
-            &name,
-            self.scope,
-            &self.registry.list_kinds,
-        );
+        let mut parsed = parse_laid(&layers, loader, &name, self.scope);
         if let Some(row) = parsed.row.as_mut() {
             let parts = self.listing.parts.get(path).map_or(&[][..], Vec::as_slice);
             let mut reader = Parts::new(path, parts, self.root, self.scope, thorough);
@@ -2664,11 +2557,10 @@ pub(super) fn parse_listed(
     name: &str,
     own: &serde_json::Value,
     scope: &ContentScope,
-    list_kinds: &[ListKind],
 ) -> ParsedFile {
     let own = LayerFile::of_text(RULES_FILE, &own.to_string(), Heads::default());
     let layers = Layers::of(loader, None, None, Arc::new(own));
-    parse_laid(&layers, loader, name, scope, list_kinds)
+    parse_laid(&layers, loader, name, scope)
 }
 
 /// The game's settings read, laid over the starter's and parsed by the registry's settings type.
@@ -2687,7 +2579,7 @@ pub(super) fn parse_settings(
     }
     let default = LayerFile::read(root, &default_file(SETTINGS), heads);
     let layers = Layers::of(loader, Some(Arc::new(default)), None, own);
-    parse_laid(&layers, loader, "The game", scope, &registry.list_kinds)
+    parse_laid(&layers, loader, "The game", scope)
 }
 
 /// The fields of a thing called `name`, laid as `layers`, read as their type: no row where it lacks
@@ -2697,7 +2589,6 @@ fn parse_laid(
     laying: &dyn Laying,
     name: &str,
     scope: &ContentScope,
-    list_kinds: &[ListKind],
 ) -> ParsedFile {
     let mut parsed = ParsedFile::unread(&layers.own);
     parsed.placed = layers.placed();
@@ -2724,7 +2615,7 @@ fn parse_laid(
             }
         }
         let pieces = pieces(&layers.value, laying, &lacks);
-        let read = read_incomplete(layers, &pieces, scope, list_kinds, &parse);
+        let read = read_incomplete(layers, &pieces, scope, &parse);
         parsed.media = read.media;
         parsed.names = read.names;
         parsed.errors.extend(read.errors);
@@ -2752,7 +2643,7 @@ fn parse_laid(
                 .filter_map(|(leaf, found)| layered_error(layers, leaf, found));
             parsed.errors.extend(errors);
         }
-        Err(error) => parsed.errors.push(laid_error(layers, &error, list_kinds)),
+        Err(error) => parsed.errors.push(laid_error(layers, &error)),
     }
     parsed
 }
@@ -2772,18 +2663,13 @@ fn layered_error(
 }
 
 /// What keeps the laid value from being read as its type, at the file that states it.
-fn laid_error(layers: &Layers, error: &ParseError, list_kinds: &[ListKind]) -> LoadError {
+fn laid_error(layers: &Layers, error: &ParseError) -> LoadError {
     let (file, at) = layers.place(&error.pointer);
     LoadError {
         file: file.to_owned(),
         at,
-        problem: layered_problem(error, list_kinds),
+        problem: shape_problem(error),
     }
-}
-
-/// What keeps a value from being read as its type.
-pub(super) fn layered_problem(error: &ParseError, list_kinds: &[ListKind]) -> ContentProblem {
-    classify_shape(&message_of(&error.inner), &error.pointer, list_kinds)
 }
 
 /// `value`, fields that lack what `lacks` tells, in the pieces their type can be asked to read: all
@@ -2940,7 +2826,6 @@ fn read_incomplete(
     layers: &Layers,
     pieces: &[WithoutLines],
     scope: &ContentScope,
-    list_kinds: &[ListKind],
     parse: &dyn Fn(&serde_json::Value) -> ParseResult,
 ) -> IncompleteRead {
     let mut errors = Vec::new();
@@ -2952,7 +2837,7 @@ fn read_incomplete(
     errors.extend(
         failed
             .iter()
-            .map(|error| laid_error(layers, error, list_kinds))
+            .map(|error| laid_error(layers, error))
             .filter(|error| error.problem.rule != MISSING_FIELD),
     );
     IncompleteRead {
@@ -3012,7 +2897,6 @@ fn read_pieces<'l>(
 
 /// What a default file states, held to what a default file may: each problem it has as one.
 fn check_default(
-    registry: &ContentRegistry,
     laying: &dyn Laying,
     root: &dyn ContentFolder,
     scope: &ContentScope,
@@ -3039,11 +2923,7 @@ fn check_default(
     if there && read.fields().is_none() && errors.is_empty() {
         let layers = Layers::of(laying, None, None, Arc::new(read));
         let (result, _) = with_content(scope.clone(), || laying.parse_own(&layers.value));
-        errors.extend(
-            result
-                .err()
-                .map(|error| laid_error(&layers, &error, &registry.list_kinds)),
-        );
+        errors.extend(result.err().map(|error| laid_error(&layers, &error)));
         return DefaultRead { index, errors };
     }
     if there && read.fields().is_none() {
@@ -3073,7 +2953,7 @@ fn check_default(
         let layers = Layers::of(laying, None, None, Arc::new(read));
         let pieces = pieces(&layers.value, laying, &default_lines(laying, &layers.value));
         let parse = |value: &serde_json::Value| laying.parse_own(value);
-        let incomplete = read_incomplete(&layers, &pieces, scope, &registry.list_kinds, &parse);
+        let incomplete = read_incomplete(&layers, &pieces, scope, &parse);
         errors.extend(incomplete.errors);
     }
     DefaultRead { index, errors }
@@ -3306,12 +3186,7 @@ pub fn pointer_of(path: &serde_path_to_error::Path) -> String {
     pointer
 }
 
-pub(super) fn shape_error(
-    file: &str,
-    error: &ParseError,
-    index: &JsonIndex,
-    list_kinds: &[ListKind],
-) -> LoadError {
+pub(super) fn shape_error(file: &str, error: &ParseError, index: &JsonIndex) -> LoadError {
     use serde_json::error::Category;
     let inner = &error.inner;
     let pointer = error.pointer.clone();
@@ -3345,13 +3220,13 @@ pub(super) fn shape_error(
     LoadError {
         file: file.to_owned(),
         at,
-        problem: classify_shape(&message, &pointer, list_kinds),
+        problem: classify_shape(&message),
     }
 }
 
 /// What is wrong with a value that didn't parse as its type.
 pub fn shape_problem(error: &ParseError) -> ContentProblem {
-    classify_shape(&message_of(&error.inner), &error.pointer, &[])
+    classify_shape(&message_of(&error.inner))
 }
 
 /// The rule a value breaks that lacks a field its type needs, as a type words it too.
@@ -3366,7 +3241,7 @@ fn message_of(error: &serde_json::Error) -> String {
         .to_owned()
 }
 
-fn classify_shape(message: &str, pointer: &str, list_kinds: &[ListKind]) -> ContentProblem {
+fn classify_shape(message: &str) -> ContentProblem {
     if let Some(rest) = message.strip_prefix("missing field `") {
         let field = rest.trim_end_matches('`');
         return ContentProblem::new(
@@ -3396,14 +3271,10 @@ fn classify_shape(message: &str, pointer: &str, list_kinds: &[ListKind]) -> Cont
     if let Some(rest) = message.strip_prefix("unknown variant `") {
         let (variant, options) = split_options(rest);
         let nearest = nearest(&options, variant);
-        let list = pointer
-            .rsplit('/')
-            .nth(1)
-            .and_then(|parent| list_kinds.iter().find(|kind| kind.field == parent));
         return ContentProblem::new(
-            list.map_or("unknown variant", |kind| kind.rule),
+            "unknown variant",
             format!("{variant:?}"),
-            expected_options(list.map_or("a variant", |kind| kind.expected), &options),
+            expected_options("a variant", &options),
         )
         .near(nearest.map(|v| format!("{v:?}")));
     }
@@ -3949,10 +3820,6 @@ fn own_row<Row: 'static>(row: &dyn Any) -> &Row {
         .expect("a file handled by its own loader")
 }
 
-fn no_modules(table: &str) -> String {
-    format!("{} {table} files hold no modules", article(table))
-}
-
 // Tracking the path of every value read makes each read about half as slow again, so a read is
 // tracked only when made again to find where it failed.
 pub fn parse_value<T: DeserializeOwned>(value: &serde_json::Value) -> Result<T, ParseError> {
@@ -4082,42 +3949,6 @@ impl<G: SettingsFile> SettingsLoader for SettingsOf<G> {
     fn earlier(&self, content: &Content) -> Option<serde_json::Value> {
         let settings = content.try_built::<G>()?;
         super::serial::json_of(settings).ok()
-    }
-}
-
-fn module_rules<Row: ModuleSet>(loading: &mut Loading) {
-    let content = loading.content();
-    let mut errors: Vec<(ContentId<Row>, usize, String)> = Vec::new();
-    with_content(ContentScope::of(&content), || {
-        for (id, row) in content.table::<Row>().iter() {
-            let mut seen = Vec::new();
-            for (index, module) in row.modules().iter().enumerate() {
-                if Row::rule(module) != ModuleRule::AtMostOne {
-                    continue;
-                }
-                let kind = std::mem::discriminant(module);
-                if seen.contains(&kind) {
-                    errors.push((id, index, TypeTag::of(module).unwrap_or_default()));
-                } else {
-                    seen.push(kind);
-                }
-            }
-        }
-    });
-    for (id, index, tag) in errors {
-        loading.row_error(
-            id,
-            &format!("/{MODULES}/{index}"),
-            ContentProblem::new(
-                "too many",
-                format!("a second {tag} module"),
-                format!(
-                    "at most one {tag} module on {} {} row",
-                    article(Row::TABLE),
-                    Row::TABLE
-                ),
-            ),
-        );
     }
 }
 

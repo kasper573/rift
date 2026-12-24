@@ -67,8 +67,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
-use crate::core::content::SchemaMark;
-
 /// The output an effect takes when nothing else is said.
 pub const NEXT: &str = "next";
 /// The output an effect takes when it would not do what it was asked.
@@ -84,7 +82,6 @@ pub const CLOSED: &str = "closed";
 
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(transparent)]
-#[schemars(transform = SchemaMark::Arrow.with(true))]
 pub struct Arrow(Option<String>);
 
 impl Arrow {

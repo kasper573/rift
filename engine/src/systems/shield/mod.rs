@@ -38,7 +38,7 @@ pub struct Shielded(pub f32);
 #[derive(Component, Clone, Copy, Debug)]
 struct ShieldSheen(Entity);
 
-/// Refuses a status whose scripts hold more than one shield: a status is one shield.
+/// Refuses a status that holds more than one shield: a status is one shield.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
@@ -50,9 +50,9 @@ pub fn check_all(loading: &mut Loading) {
         if held > 1 {
             let mut check = RowCheck::default();
             check.error(
-                "/modules",
+                "/while_active",
                 "two shields in one status",
-                format!("{held} shield nodes"),
+                format!("{held} shields"),
                 "one shield: a status is one shield, and two statuses are two",
             );
             loading.row_errors(id, check);

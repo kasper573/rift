@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::query::{place, placed};
 use super::{MoveTarget, Path, RenderPosition, Wayfinder, hop_beside, position};
-use crate::core::content::{Content, SchemaMark, serial};
+use crate::core::content::{Content, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::script::{
@@ -80,7 +80,6 @@ const MOVED: (&str, ValueType) = ("moved", ValueType::Actor);
 /// Takes actors somewhere without their walking there.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("movement"))]
 pub struct Displace {
     /// Who moves: the subject, unless it says otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +103,6 @@ pub struct Displace {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken when nobody could be moved at all.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub blocked: Arrow,
 }

@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Absorbed, end_spent, gain, strip};
-use crate::core::content::{Content, SchemaMark, serial};
+use crate::core::content::{Content, serial};
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, NEXT, OwnerRow, Reach, ReachDef,
     ScriptFault, Scripts, Vocabulary,
@@ -21,7 +21,6 @@ use crate::systems::status::traits::Trait;
 /// gain the subject holds as it is put on. Spent, it ends its status, unless `stays` keeps the
 /// status on for the rest of its time.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct HoldShield {
     #[schemars(extend("default" = 10.0))]
     pub by: Expr,
@@ -36,7 +35,6 @@ pub struct HoldShield {
 /// Takes a share of every shield the actors hold, or with `share` off, points of them in the
 /// order blows spend them. It is not a blow: nothing lowers it and it takes no health.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct StripShield {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -55,7 +53,6 @@ pub struct StripShield {
 /// on it: the shields it gains are larger by a share of them, or smaller by a negative one, down
 /// to none at -1. A shield it already holds keeps its size.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct ShieldGain {
     #[schemars(extend("default" = 0.25))]
     pub by: Expr,
@@ -72,8 +69,7 @@ impl EffectDef for HoldShield {
         let Some(status) = held_status(cx) else {
             return Err(ScriptFault::new(
                 "shield outside a status",
-                "a status effect's script; elsewhere, put a status that holds it on the actor \
-                 with apply_status",
+                "a status effect to hold it: elsewhere, apply one that does",
             ));
         };
         if constant(&self.by).is_some_and(|by| by <= 0.0) {

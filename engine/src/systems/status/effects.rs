@@ -42,7 +42,6 @@ pub const WARDED: &str = "warded";
 /// A ward its target holds keeps the status off: when it took on nobody for that, the flow goes
 /// on along `warded` where that is wired.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct ApplyStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -64,7 +63,6 @@ pub struct ApplyStatus {
 /// status at all; with a count, no more than that many of each actor's, those soonest to end
 /// first.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct RemoveStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -81,7 +79,6 @@ pub struct RemoveStatus {
 /// A ward held on the subject for as long as the aspect whose script this is stays active on it:
 /// no status the filter means can be put on it. What it already carries stays.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Ward {
     #[serde(flatten)]
     pub statuses: StatusFilter,
@@ -95,7 +92,6 @@ pub struct Ward {
 /// Bans held on the subject for as long as the aspect whose script this is stays active on it:
 /// each act listed is one it cannot do of its own will.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct BanActs {
     pub acts: Vec<Ban>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -105,7 +101,6 @@ pub struct BanActs {
 /// Exemptions held on the subject for as long as the aspect whose script this is stays active on
 /// it: each thing listed is one it is left out of.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Exempt {
     pub from: Vec<Exemption>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -116,7 +111,6 @@ pub struct Exempt {
 /// on it: only itself, its party and those who perceive it see it, and the world it treads does
 /// not answer it. It ends at once when the subject is harmed or uses a skill.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Conceal {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -125,7 +119,6 @@ pub struct Conceal {
 /// Perception held on the subject for as long as the aspect whose script this is stays active on
 /// it: it sees the concealed within a distance of it, or all of them when none is given.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Perceive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<Meters>,
@@ -136,7 +129,6 @@ pub struct Perceive {
 /// A stat boost held on the subject for as long as the aspect whose script this is stays active
 /// on it: a status, a worn or carried item, a passive skill.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Boost {
     pub stat: StatKind,
     #[schemars(extend("default" = 1.0))]
@@ -156,7 +148,6 @@ pub struct Boost {
 /// on it: blows of one damage type, or of every type when none is named, land for less by a
 /// share of them. A negative share is a weakness, and `immune` stops them whatever else is held.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct Resist {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,
@@ -189,7 +180,6 @@ pub enum Immunity {
 /// one damage type, those of skills of one type, or all of them when neither is named; against
 /// the whole blow, or with `to: shields` only against what shields take of it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct Empower {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage: Option<DamageTypeId>,
@@ -686,8 +676,8 @@ pub fn lasting(
 /// The aspect a trait belongs to, from the row whose script it is in. A trait lasts as long as
 /// its aspect, so a script that runs on none has nothing to hold it.
 pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
-    let expected = "a status effect's, an item's, a mount's, an npc's or a passive skill's script: \
-                    elsewhere, put a status that holds it on the actor with apply_status";
+    let expected = "a status effect, an item, a mount, an npc or a passive skill to hold it: \
+                    elsewhere, apply a status that does";
     let Some(row) = cx.owner_row() else {
         return Err(ScriptFault::new("trait without an aspect", expected));
     };
@@ -703,8 +693,8 @@ pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
             } else {
                 Err(ScriptFault::new(
                     "trait in an active skill",
-                    "a passive skill: an active one's script runs on use, with nothing to hold a \
-                     trait. Put a status that holds it on the actor with apply_status",
+                    "a passive skill: an active one does its steps on use, with nothing to hold a \
+                     trait. Apply a status that holds it",
                 ))
             }
         }

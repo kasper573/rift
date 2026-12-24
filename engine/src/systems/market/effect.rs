@@ -4,7 +4,6 @@ use crate::core::script::Vocabulary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::SchemaMark;
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
 use crate::core::script::{EffectCall, Expr};
 use crate::systems::aim as effects;
@@ -13,7 +12,6 @@ use crate::systems::aim as effects;
 /// opened by a thing in the world closes as the player walks out of its reach.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("market"))]
 pub struct OpenMarket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

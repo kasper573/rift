@@ -35,7 +35,6 @@ use crate::systems::visibility::Presence;
 /// Takes items, all or nothing, and pays what it gives: what has no room in the bag is sent as a
 /// message.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct Items {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -46,7 +45,6 @@ pub struct Items {
     pub give: Vec<ItemStackFill>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
@@ -121,7 +119,6 @@ impl Items {
 /// Shows an actor the card of an item, as inspecting it would.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct ShowItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -163,7 +160,6 @@ impl EffectDef for ShowItem {
 
 /// Puts an item on, swapping with the slot.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct Equip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -171,14 +167,12 @@ pub struct Equip {
     pub item: ItemId,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
 
 /// Takes an item off, from wherever it is worn.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct Unequip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -186,14 +180,12 @@ pub struct Unequip {
     pub item: ItemId,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
 
 /// Drops items to the ground at their feet.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct DropItems {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -203,14 +195,12 @@ pub struct DropItems {
     pub count: Expr,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
 
 /// Scatters items as loot at a place or actor.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct SpawnGroundItems {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemStack>,
@@ -220,7 +210,6 @@ pub struct SpawnGroundItems {
     pub for_whom: GroundItemsFor,
     /// Without one, as long as the game's drops last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Value.with("number"))]
     pub seconds: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -228,7 +217,6 @@ pub struct SpawnGroundItems {
 
 /// Removes ground items in range.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("item"))]
 pub struct ClearGroundItems {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Spot>,

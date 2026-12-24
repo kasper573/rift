@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use super::damage_type::DamageTypeId;
 use super::{Blow, BlowSource};
 use crate::core::content::Content;
-use crate::core::content::SchemaMark;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, EventKind, NEXT, ScriptFault, ValueType,
 };
@@ -25,7 +24,6 @@ use crate::systems::status::aspect::{Dealt, Struck};
 
 /// Restores health, or mana, up to its maximum.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("stat"))]
 pub struct Heal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -56,7 +54,6 @@ pub enum Fully {
 /// names, and is whose doing the flow says: an npc's own, the caster's whose skill ran, or
 /// whoever put on the status whose script it is.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("stat"))]
 pub struct Damage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

@@ -10,7 +10,6 @@ use super::skeleton::{GestureName, MoveName, PlayName};
 use super::stance::StanceId;
 use super::{Action, Actor, ActorModel, Appearance, Pose};
 use crate::core::audio::playback::SfxId;
-use crate::core::content::SchemaMark;
 use crate::core::content::{Content, serial};
 use crate::core::math::Rng;
 use crate::core::script::{self, EffectCall, Expr, FlowKey, RunnerKind};
@@ -135,7 +134,6 @@ pub enum Wait {
 /// when asked. An actor on its way somewhere stops where it is to play it. Played on several,
 /// each plays it, and the wait is for the first of them.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct Animate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -157,7 +155,6 @@ pub struct Animate {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken when the action can't play or is cut short.
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub interrupted: Arrow,
 }
@@ -340,7 +337,6 @@ fn play_from(
 
 /// Puts an actor in a stance with nothing in its hands, or out of the one a script put it in.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct SetStance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -384,7 +380,6 @@ impl EffectDef for SetStance {
 /// pose or out of the old one, waiting for that clip to play through when asked. A pose without such
 /// a clip is taken or left at once.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct SetPose {
     pub pose: Pose,
     #[schemars(extend("default" = false))]

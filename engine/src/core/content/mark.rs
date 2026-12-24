@@ -1,6 +1,6 @@
 //! The marks content's JSON Schema carries beside the standard keywords, telling a tool driven by
 //! the schema what a value means where its type alone doesn't say: a unit, a count, a reference to
-//! a file, a step a flow goes on to.
+//! a file.
 
 use std::sync::LazyLock;
 
@@ -22,8 +22,6 @@ static KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
 pub enum SchemaMark {
     /// A number whatever takes the field refuses, and every one under it.
     Above,
-    /// The step of a flow a field goes on to.
-    Arrow,
     /// A media file of the kind it holds.
     Asset,
     /// A folder of media files of the kind it holds.
@@ -56,8 +54,6 @@ pub enum SchemaMark {
     /// A field only the thing a file describes, or what it is based on, can state: no default file
     /// may.
     Essential,
-    /// The arrow a flow takes when its step fails.
-    Fails,
     /// The name of a gesture bodies make.
     Gesture,
     /// The key of a group of a body's clothes.
@@ -121,8 +117,6 @@ pub enum SchemaMark {
     /// A number told at every step of something, a rank of a skill or a level of a class: one for all
     /// of them, or a list with one for each.
     Steps,
-    /// The system a choice belongs to, by the name it holds.
-    System,
     /// Something listed that its page lays as the row of a table, a column for each of its fields.
     Tabled,
     /// A reference to a file of the table it holds.
@@ -137,8 +131,6 @@ pub enum SchemaMark {
     Unordered,
     /// What a list is for, in words.
     Usage,
-    /// The type of value a script's expression in the field gives, as JSON Schema names it.
-    Value,
     /// Words a player reads: the text itself, or every text a list or a map holds.
     Words,
     /// What files name a row of the game's rules by, kept beside its type's own fields.

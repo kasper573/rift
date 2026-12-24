@@ -16,10 +16,6 @@ impl TypeTag {
     pub fn of_json(json: &serde_json::Value) -> Option<String> {
         TypeTag::deserialize(json).ok().map(|tagged| tagged.tag)
     }
-
-    pub fn of<T: Serialize>(value: &T) -> Option<String> {
-        TypeTag::of_json(&serde_json::to_value(value).ok()?)
-    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

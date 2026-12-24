@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::Content;
 use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::script::RunnerKind;
@@ -70,7 +70,6 @@ pub struct Spawner {
 
 /// Wakes the lives of this world named `life` that wait: the first round of each begins at once.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("life"))]
 #[serde(deny_unknown_fields)]
 pub struct WakeLife {
     pub life: String,

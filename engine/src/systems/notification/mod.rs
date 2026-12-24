@@ -31,7 +31,6 @@ use ui::egui;
 use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
 use crate::core::content::ImageRef;
-use crate::core::content::SchemaMark;
 use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::script::EffectCall;
@@ -584,7 +583,6 @@ pub enum Audience {
 /// Plays a sound at the owner or the subject.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = SchemaMark::System.with("audio"))]
 pub struct PlaySound {
     pub sfx: Fill<SfxId>,
     #[serde(rename = "for")]

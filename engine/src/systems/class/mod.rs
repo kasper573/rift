@@ -330,7 +330,6 @@ pub fn check_all(loading: &mut Loading) {
 
 /// Grants experience as kills do.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("class"))]
 pub struct GrantXp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

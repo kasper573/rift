@@ -96,9 +96,7 @@ impl LayerFile {
                 self.header = filed.header();
                 self.own = Some(filed.own);
             }
-            Err(error) => self
-                .errors
-                .push(shape_error(&self.file, &error, &index, &[])),
+            Err(error) => self.errors.push(shape_error(&self.file, &error, &index)),
         }
         self.index = Some(index);
     }

@@ -1,8 +1,6 @@
 //! A number worked out from the others of a row: columns by their titles, numbers, `+ - * /` and
 //! brackets.
 
-use serde_json::Value;
-
 use super::columns::{ColumnSource, SpreadsheetColumn, dig};
 use super::rows::SpreadsheetRow;
 
@@ -15,10 +13,8 @@ pub struct Formula {
 #[derive(Clone, Debug)]
 enum Work {
     Number(f64),
-    Field {
-        module: Option<String>,
-        path: Vec<String>,
-    },
+    /// The number at this path of the row.
+    Field(Vec<String>),
     Of(Box<Work>, char, Box<Work>),
 }
 
@@ -47,13 +43,7 @@ impl Formula {
 fn work(works: &Work, row: &SpreadsheetRow) -> Option<f64> {
     Some(match works {
         Work::Number(number) => *number,
-        Work::Field { module, path } => {
-            let of: &Value = match module {
-                Some(tag) => row.module(tag)?,
-                None => &row.value,
-            };
-            dig(of, path)?.as_f64()?
-        }
+        Work::Field(path) => dig(&row.value, path)?.as_f64()?,
         Work::Of(left, sign, right) => {
             let (left, right) = (work(left, row)?, work(right, row)?);
             match sign {
@@ -147,14 +137,7 @@ impl Reading<'_> {
             });
         };
         let field = match &found.source {
-            ColumnSource::First(path) => Work::Field {
-                module: None,
-                path: path.clone(),
-            },
-            ColumnSource::Module { tag, path } => Work::Field {
-                module: Some(tag.clone()),
-                path: path.clone(),
-            },
+            ColumnSource::First(path) => Work::Field(path.clone()),
             _ => return Err(format!("“{}” is worked out itself", found.title)),
         };
         self.skip(found.title.len());

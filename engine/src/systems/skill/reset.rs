@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Learned, SkillMessages};
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::Content;
 use crate::core::script::{
     ACCEPTED, Answer, Arrow, Compiler, DECLINED, DONE, EffectDef, EffectStep, ScriptFault,
 };
@@ -26,14 +26,12 @@ use crate::systems::stat;
 /// nothing: the answer picks the output, so a script charges what the reset costs before it
 /// reaches `reset_skills`, and whoever no longer pays gets no reset.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("skill"))]
 pub struct AskSkillReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub accepted: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub declined: Arrow,
 }
@@ -41,7 +39,6 @@ pub struct AskSkillReset {
 /// Forgets every learned rank of the player; the points come back as their class level grants
 /// them.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("skill"))]
 pub struct ResetSkills {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

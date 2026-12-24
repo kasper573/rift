@@ -152,19 +152,16 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
         AREA_RUNNER => {
             let area = content.by_path::<AreaDef>(key)?;
             let placed = area::placed(content, area);
-            let object = scene_graph::module_pointer(pointer).and_then(|module| {
-                placed
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, laid)| match &laid.module {
-                        LaidModule::Object(object)
-                            if laid.chain.is_empty() && laid.origin == module =>
-                        {
-                            Some((index as u32, object.display_name(index as u32)))
-                        }
-                        _ => None,
-                    })
-            });
+            let node = scene_graph::node_pointer(pointer);
+            let object = placed
+                .iter()
+                .enumerate()
+                .find_map(|(index, laid)| match &laid.module {
+                    LaidModule::Object(object) if laid.chain.is_empty() && laid.origin == node => {
+                        Some((index as u32, object.display_name(index as u32)))
+                    }
+                    _ => None,
+                });
             match object {
                 Some((index, name)) => owner(
                     format!("{} › {name}", file_title(key)),

@@ -146,24 +146,6 @@ impl Expr {
         })
     }
 
-    pub fn operands_mut(&mut self) -> Option<[&mut Box<Self>; 2]> {
-        match self {
-            Expr::Equal { a, b }
-            | Expr::NotEqual { a, b }
-            | Expr::Less { a, b }
-            | Expr::AtMost { a, b }
-            | Expr::More { a, b }
-            | Expr::AtLeast { a, b }
-            | Expr::Add { a, b }
-            | Expr::Subtract { a, b }
-            | Expr::Multiply { a, b }
-            | Expr::Divide { a, b }
-            | Expr::Min { a, b }
-            | Expr::Max { a, b } => Some([a, b]),
-            _ => None,
-        }
-    }
-
     pub fn children(&self) -> Vec<&Expr> {
         match self {
             Expr::All { of } | Expr::Any { of } | Expr::Join { of } => of.iter().collect(),

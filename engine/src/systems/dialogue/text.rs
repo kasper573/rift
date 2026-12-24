@@ -116,12 +116,6 @@ impl ScriptText {
             .collect()
     }
 
-    pub fn named_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
-        self.values
-            .iter_mut()
-            .map(|(name, value)| (name.as_str(), value))
-    }
-
     /// What is said, each value as `values` has it in the order [`WordsDef::values`] lists them.
     pub fn said(&self, values: &[Value]) -> LineText {
         let mut values = values.iter();

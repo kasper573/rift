@@ -8,8 +8,8 @@ use engine::core::content::files::default_file;
 use engine::core::content::locate::unescape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, BASED_ON, ContentFile, LoadError, MODULES, ModuleRule, RULES_FILE, SETTINGS_FILE,
-    SchemaMark, fields_file, table_of,
+    AssetKind, BASED_ON, ContentFile, LoadError, RULES_FILE, SETTINGS_FILE, SchemaMark,
+    fields_file, table_of,
 };
 use engine::systems::area::AreaModule;
 use engine::systems::area::scene;
@@ -680,7 +680,6 @@ struct Cut {
 /// What a file's type says of the values it holds.
 struct Shape<'p> {
     root: &'p Value,
-    table: Option<&'p str>,
     scene: bool,
     /// Whether it is the game's rules, each row of which is a thing.
     rules: bool,
@@ -712,7 +711,6 @@ impl<'p> Shape<'p> {
         });
         Shape {
             root,
-            table,
             scene,
             rules: file == RULES_FILE,
             under,
@@ -853,23 +851,12 @@ impl<'p> Shape<'p> {
     }
 
     /// Whether the line at `pointer` says something the thing does, asks for or gives, which its
-    /// designer fills in again rather than loses: any but a part a thing has one of at most.
+    /// designer fills in again rather than loses.
     fn is_step(&self, value: &Value, pointer: &str) -> bool {
         let Some(line) = value.pointer(pointer) else {
             return false;
         };
-        if self.scene || TypeTag::of_json(line).is_none() && !self.is_row(value, pointer) {
-            return false;
-        }
-        let part = pointer
-            .strip_prefix('/')
-            .and_then(|pointer| pointer.strip_prefix(MODULES))
-            .is_some_and(|rest| rest.matches('/').count() == 1);
-        let rule = self
-            .table
-            .filter(|_| part)
-            .and_then(|table| registry().module_rule(table, line));
-        rule != Some(ModuleRule::AtMostOne)
+        !self.scene && (TypeTag::of_json(line).is_some() || self.is_row(value, pointer))
     }
 }
 

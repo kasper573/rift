@@ -7,7 +7,6 @@ use std::sync::{Arc, OnceLock};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::MODULES;
 use super::based::{Laid, Layer, Sources};
 use super::files::{
     DATA_PART, FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
@@ -361,40 +360,6 @@ impl FolderReader {
         with_content(self.listed.scope.clone(), || super::serial::json_of(value))
             .0
             .map_err(|error| error.to_string())
-    }
-
-    /// The modules of `row`, a file of `table` as JSON, each as its type writes it, or as it stands
-    /// where it lacks a value or doesn't read.
-    pub fn modules_in(&self, table: &str, row: &serde_json::Value) -> Vec<serde_json::Value> {
-        let held = row.get(MODULES).and_then(Value::as_array);
-        self.modules_as_written(table, held.map_or(&[][..], Vec::as_slice))
-    }
-
-    fn modules_as_written(&self, table: &str, modules: &[Value]) -> Vec<Value> {
-        let written = modules.iter().map(|module| {
-            self.within(|| self.registry.module_as_written(table, module))
-                .unwrap_or_else(|_| module.clone())
-        });
-        written.collect()
-    }
-
-    /// `row`, a file of `table` as JSON, holding `modules` in place of its own, each as
-    /// [`FolderReader::modules_in`] gives it.
-    pub fn with_modules_in(
-        &self,
-        table: &str,
-        row: &serde_json::Value,
-        modules: &[serde_json::Value],
-    ) -> Result<serde_json::Value, String> {
-        let modules = self.modules_as_written(table, modules);
-        let mut row = row.clone();
-        let fields = row.as_object_mut().ok_or("its file holds no object")?;
-        if modules.is_empty() {
-            fields.shift_remove(MODULES);
-        } else {
-            fields.insert(MODULES.to_owned(), modules.into());
-        }
-        Ok(row)
     }
 
     /// The game's settings, when they read whole.

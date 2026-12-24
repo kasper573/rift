@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
 use crate::core::content::ImageRef;
-use crate::core::content::SchemaMark;
 use crate::core::script::{
     self, Answer, Arrow, BoxEnding, ChoiceOffer, ChoiceState, Compiler, DialogueView, EffectCall,
     EffectDef, EffectStep, NEXT, ScriptFault,
@@ -364,7 +363,6 @@ pub fn close(world: &mut World, flow: FlowKey, subject: Entity, ending: BoxEndin
 
 /// A line said to whoever has something open with the one who says it, beside what is open.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("dialogue"))]
 pub struct Aside {
     pub line: ScriptLine,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

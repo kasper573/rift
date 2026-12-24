@@ -25,7 +25,7 @@ pub use embed::{ChatEmbed, ChatEmbedKind, ChatLocation, ChatSaid, EMBED_ASK};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, RowCheck, SchemaMark};
+use crate::core::content::{Content, RowCheck};
 use crate::core::math::Rgb;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, ValueType, WordsDef,
@@ -269,13 +269,11 @@ pub fn notice(channel: ChatChannel, text: &str) -> TerminalLine {
 
 /// A chat line and a speech bubble from the owner.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("chat"))]
 pub struct Say {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ScriptText>,
     /// Without one, as far as the speaker is seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Value.with("number"))]
     pub within: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,

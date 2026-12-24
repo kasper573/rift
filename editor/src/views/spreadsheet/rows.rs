@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use super::columns::{
     ColumnSource, SpreadsheetColumn, columns_of, first_columns, formula_column, formula_id,
-    module_of,
 };
 use super::formula::Formula;
 use crate::app::Editor;
@@ -47,7 +46,6 @@ pub struct SpreadsheetRow {
     pub pointer: String,
     pub name: String,
     pub value: Arc<Value>,
-    pub(super) modules: Arc<Vec<Value>>,
     /// What its file states itself, for one laid over others.
     own: Option<Arc<Value>>,
     /// How many files name it.
@@ -55,10 +53,6 @@ pub struct SpreadsheetRow {
 }
 
 impl SpreadsheetRow {
-    pub(super) fn module(&self, tag: &str) -> Option<&Value> {
-        module_of(&self.modules, tag)
-    }
-
     /// Whether what stands at `path` comes from something under the row's thing.
     pub(super) fn inherits(&self, path: &[String]) -> bool {
         self.own.as_ref().is_some_and(|own| {
@@ -212,7 +206,7 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
     match SheetRows::of(table) {
         SheetRows::Files => {
             let paths = project.files.paths_of(table).into_iter();
-            let rows = paths.filter_map(|path| file_row(project, table, path));
+            let rows = paths.filter_map(|path| file_row(project, path));
             let mut rows: Vec<SpreadsheetRow> = rows.collect();
             rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.key.clone()));
             rows
@@ -235,7 +229,6 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
                     file: RULES_FILE.to_owned(),
                     pointer,
                     value: Arc::new(value.clone()),
-                    modules: Arc::default(),
                     own: None,
                     used: project.places_naming(&key).len(),
                     key,
@@ -246,10 +239,9 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
     }
 }
 
-fn file_row(project: &Project, table: &str, path: String) -> Option<SpreadsheetRow> {
+fn file_row(project: &Project, path: String) -> Option<SpreadsheetRow> {
     let value = project.laid_json(&path)?;
     Some(SpreadsheetRow {
-        modules: Arc::new(project.reader().modules_in(table, &value)),
         value,
         own: project.files.json(&fields_file(&path)),
         name: forms::name_of_thing(project, &path),
@@ -301,7 +293,7 @@ fn rows_again(project: &Project, table: &str, kept: RowsBuilt) -> RowsBuilt {
     let mut rows = kept.rows;
     let held = Arc::make_mut(&mut rows);
     for index in touched {
-        match file_row(project, table, held[index].key.clone()) {
+        match file_row(project, held[index].key.clone()) {
             Some(row) => held[index] = row,
             None => return RowsBuilt::of(project, table),
         }

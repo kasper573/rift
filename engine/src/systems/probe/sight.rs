@@ -193,7 +193,7 @@ pub struct ProbeBody {
     /// rest as pips after it.
     pub plate_marks: Vec<String>,
     pub body: BodyId,
-    /// The stance its hands or a script put it in.
+    /// The stance its hands or a step put it in.
     pub stance: Option<StanceId>,
     /// The motion it was told to play, if any.
     pub motion: Option<Motion>,
@@ -471,7 +471,7 @@ pub struct ProbePrompt {
     pub title: String,
     pub text: Option<String>,
     pub slots: u32,
-    /// Whether it crafts, rather than takes what is placed for the script that asked.
+    /// Whether it crafts, rather than takes what is placed for the step that asked.
     pub crafts: bool,
 }
 

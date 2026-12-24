@@ -4,9 +4,8 @@
 use std::sync::OnceLock;
 
 use engine::core::content::locate::escape;
-use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, MODULES, RULES_FILE, SETTINGS_FILE, SchemaMark, default_file, row_pointer,
+    ContentFile, RULES_FILE, SETTINGS_FILE, SchemaMark, default_file, row_pointer,
 };
 use engine::systems::messages::Messages;
 use serde_json::Value;
@@ -26,8 +25,6 @@ use crate::views::spreadsheet;
 pub struct SearchedField {
     /// The kind whose field it is: none for the game's settings.
     pub table: Option<&'static str>,
-    /// The type of module that holds it, where one does.
-    pub module: Option<String>,
     /// The names of the fields that lead to it, its own the last.
     pub path: Vec<String>,
 }
@@ -52,7 +49,6 @@ pub(super) fn every_field(shapes: &'static SchemaShapes) -> &'static [FieldEntry
         let settings = Gathering {
             root: &shapes.settings,
             table: None,
-            module: None,
             within: vec![
                 EditorSection::Game.title().to_owned(),
                 "Settings".to_owned(),
@@ -84,26 +80,14 @@ fn of_kind(
     let kind = Gathering {
         root: shape,
         table: Some(table),
-        module: None,
         within,
     };
     kind.fields(shape, &[], found);
-    for variant in shapes.module_variants(table) {
-        let mut within = kind.within.clone();
-        within.push(schema::title(&variant.tag));
-        let module = Gathering {
-            module: Some(&variant.tag),
-            within,
-            ..kind
-        };
-        module.fields(variant.schema, &[], found);
-    }
 }
 
 struct Gathering<'a> {
     root: &'a Value,
     table: Option<&'static str>,
-    module: Option<&'a str>,
     within: Vec<String>,
 }
 
@@ -114,7 +98,7 @@ impl Gathering<'_> {
             let headed = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word]
                 .iter()
                 .any(|mark| mark.is_on(field));
-            let unshown = path.is_empty() && UNSHOWN.contains(&name.as_str());
+            let unshown = path.is_empty() && name == UNSHOWN;
             if headed || unshown || Some(name) == tag.as_ref() {
                 continue;
             }
@@ -124,7 +108,6 @@ impl Gathering<'_> {
             found.push(FieldEntry {
                 field: SearchedField {
                     table: self.table,
-                    module: self.module.map(str::to_owned),
                     path: path.clone(),
                 },
                 folded: folded(&label),
@@ -146,8 +129,8 @@ impl Gathering<'_> {
     }
 }
 
-/// What a file states that its page shows no field for.
-const UNSHOWN: &[&str] = &[MODULES, "content_version"];
+/// What the settings state that their page shows no field for.
+const UNSHOWN: &str = "content_version";
 
 impl SearchedField {
     /// Where the field is filled for every thing of its kind: the settings, the catalog of what
@@ -167,12 +150,7 @@ impl SearchedField {
         if !project.files.contains(&file) {
             return None;
         }
-        let path = self.pointer();
-        let pointer = match &self.module {
-            None => path,
-            Some(tag) => module_of(project, self.table?, &file, tag)
-                .map_or(format!("/{MODULES}"), |at| format!("/{MODULES}/{at}{path}")),
-        };
+        let pointer = self.pointer();
         Some(PagePlace { file, pointer })
     }
 
@@ -184,21 +162,8 @@ impl SearchedField {
 
     /// The column of the kind's table that shows the field.
     pub(crate) fn column(&self) -> String {
-        let path = self.path.join(".");
-        match &self.module {
-            Some(tag) => format!("{tag}.{path}"),
-            None => path,
-        }
+        self.path.join(".")
     }
-}
-
-/// Where the default file at `file` lists its module of the type `tag`, when it does.
-fn module_of(project: &Project, table: &str, file: &str, tag: &str) -> Option<usize> {
-    let fields = project.laid_json(file)?;
-    let modules = project.reader().modules_in(table, &fields);
-    modules
-        .iter()
-        .position(|module| TypeTag::of_json(module).as_deref() == Some(tag))
 }
 
 /// Opens the page at `field`: where it is filled for all of its kind, or else its column in the

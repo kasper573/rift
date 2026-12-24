@@ -3,9 +3,7 @@
 
 use std::time::SystemTime;
 
-use engine::core::content::MODULES;
 use engine::core::time::UnixMillis;
-use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Ui};
 use ui::face;
@@ -157,42 +155,11 @@ fn touched(file: &str, before: &FileBytes, after: &FileBytes) -> String {
     let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
         return "the row".to_owned();
     };
-    let modules = |value: &serde_json::Map<String, Value>| {
-        value
-            .get(MODULES)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let (old_modules, new_modules) = (modules(before), modules(after));
-    let changed_modules = (0..old_modules.len().max(new_modules.len()))
-        .filter(|i| old_modules.get(*i) != new_modules.get(*i))
-        .count();
-    let changed_fields = before
-        .iter()
-        .filter(|(k, v)| *k != MODULES && after.get(*k) != Some(v))
-        .count()
-        + after
-            .keys()
-            .filter(|k| *k != MODULES && !before.contains_key(*k))
-            .count();
-    let mut parts = Vec::new();
-    if changed_modules > 0 {
-        parts.push(format!(
-            "{changed_modules} module{}",
-            words::plural(changed_modules)
-        ));
-    }
-    if changed_fields > 0 {
-        parts.push(format!(
-            "{changed_fields} field{}",
-            words::plural(changed_fields)
-        ));
-    }
-    if parts.is_empty() {
-        "the row".to_owned()
-    } else {
-        parts.join(" · ")
+    let restated = before.iter().filter(|(k, v)| after.get(*k) != Some(v));
+    let added = after.keys().filter(|k| !before.contains_key(*k));
+    match restated.count() + added.count() {
+        0 => "the row".to_owned(),
+        changed => format!("{changed} field{}", words::plural(changed)),
     }
 }
 

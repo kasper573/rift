@@ -528,12 +528,7 @@ impl<'a> Reading<'a> {
             return;
         }
         let schema = schema::non_null(self.root, at.schema);
-        let unnamed = [
-            SchemaMark::Arrow,
-            SchemaMark::Asset,
-            SchemaMark::Color,
-            SchemaMark::Identity,
-        ];
+        let unnamed = [SchemaMark::Asset, SchemaMark::Color, SchemaMark::Identity];
         if text.is_empty() || schema::marker(schema).is_some_and(|mark| unnamed.contains(&mark)) {
             return;
         }

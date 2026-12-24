@@ -32,7 +32,6 @@ use crate::systems::visibility::Presence;
 
 /// Hostile or friendly, until set again.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc"))]
 pub struct SetAttitude {
     pub attitude: Attitude,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -41,7 +40,6 @@ pub struct SetAttitude {
 
 /// Spawns a pack of npcs, in a ring around whom or where they appear.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc"))]
 pub struct SpawnNpcs {
     pub npc: Fill<NpcId>,
     #[schemars(transform = SchemaMark::Count.with(true))]
@@ -78,14 +76,12 @@ pub enum ShownFor {
 
 /// Removes an npc that spawn_npcs made, or an object that spawn_object made.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("npc"))]
 pub struct Despawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }

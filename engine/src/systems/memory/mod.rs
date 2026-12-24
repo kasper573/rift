@@ -225,7 +225,6 @@ pub fn forget(world: &mut World, player: Entity, key: MemoryId) {
 
 /// Sets a memory, timed now.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("memory"))]
 pub struct Remember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
@@ -239,7 +238,6 @@ pub struct Remember {
 
 /// Sets memories back to zero.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("memory"))]
 pub struct Forget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]

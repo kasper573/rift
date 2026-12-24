@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, RULES_FILE, SchemaMark};
 use engine::field;
 use engine::systems::equipment::category::EquipmentCategoryDef;
@@ -216,7 +215,7 @@ pub(super) fn write(
         }
         let whole = files.get_mut(file).expect("put there above");
         if let Some(fields) = whole.pointer_mut(&cell.row.pointer) {
-            put(project, table, fields, cell)?;
+            put(project, table, fields, cell);
         }
     }
     let mut edit = ContentEdit::new(label);
@@ -230,7 +229,7 @@ pub(super) fn write(
     editor.try_apply(edit)
 }
 
-fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) -> Result<(), String> {
+fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) {
     match &cell.column.source {
         ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => {}
         ColumnSource::First(path) => set_path(fields, path, cell.value.clone()),
@@ -264,38 +263,7 @@ fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) -> 
             set_path(fields, &[clears], None);
             set_path(fields, &[states], cell.value.clone());
         }
-        ColumnSource::Module { tag, path } => {
-            let reader = project.reader();
-            let mut modules = reader.modules_in(table, fields);
-            let known = modules
-                .iter()
-                .position(|module| TypeTag::of_json(module).as_ref() == Some(tag));
-            let index = match (known, &cell.value) {
-                (Some(index), _) => index,
-                (None, None) => return Ok(()),
-                (None, Some(_)) => {
-                    let Some(fresh) = fresh_module(project, table, &cell.row.file, tag) else {
-                        return Ok(());
-                    };
-                    modules.push(fresh);
-                    modules.len() - 1
-                }
-            };
-            set_path(&mut modules[index], path, cell.value.clone());
-            *fields = reader
-                .with_modules_in(table, fields, &modules)
-                .map_err(|error| error.to_string())?;
-        }
     }
-    Ok(())
-}
-
-fn fresh_module(project: &Project, table: &str, file: &str, tag: &str) -> Option<Value> {
-    let root = project.shapes.shape_of(table);
-    let variants = project.shapes.module_variants(table);
-    let variant = variants.into_iter().find(|variant| variant.tag == tag)?;
-    let nearby = schema::Nearby::of(project, Some(file));
-    Some(schema::variant_template(root, &variant, nearby))
 }
 
 fn set_path(target: &mut Value, path: &[String], value: Option<Value>) {

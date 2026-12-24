@@ -94,12 +94,6 @@ pub fn check(content: &Content, condition: &Expr) -> Result<(), ScriptFault> {
         .map(|_| ())
 }
 
-pub fn check_value(content: &Content, value: &Expr) -> Result<(), ScriptFault> {
-    Compiler::standalone(content)
-        .expr(value, ValueType::Text)
-        .map(|_| ())
-}
-
 /// The parts a condition must all hold in: its `all`, or itself.
 pub fn parts(condition: &Expr) -> Vec<&Expr> {
     match condition {

@@ -1638,7 +1638,7 @@ pub fn check_all(loading: &mut Loading) {
                 "/does",
                 "active answers an aspect event",
                 id.path(&content),
-                "used alone: what holds while known belongs on a skill of its own",
+                "only when it is used: what holds while known belongs on a skill of its own",
             );
         }
         loading.row_errors(id, check);

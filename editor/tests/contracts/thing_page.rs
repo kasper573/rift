@@ -654,10 +654,6 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let at = format!("{at}/{name}");
-            // A script's steps are drawn by the view of the script, not on a page.
-            if at == "script/nodes" {
-                continue;
-            }
             match forms::about(self.root, field) {
                 None | Some("") => self.found.push(format!("{at}: says not what it is for")),
                 Some(about) if in_plain_words(&at) && about.contains(['`', '_']) => {

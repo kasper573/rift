@@ -776,7 +776,6 @@ impl QueryDef for Resources {
 /// Sets how many extractions each resource of `who` holds. One left with none runs out as the last
 /// extraction runs it out: its sound plays, its `ran_out` is raised, and it is gone.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("resource"))]
 pub struct SetLeft {
     pub who: Expr,
     pub left: Expr,

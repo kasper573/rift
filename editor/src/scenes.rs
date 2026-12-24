@@ -83,14 +83,6 @@ pub enum SceneStep {
         key: String,
         nodes: Vec<String>,
     },
-    Fold {
-        table: String,
-        modules: Vec<usize>,
-    },
-    Unfold {
-        table: String,
-        modules: Vec<usize>,
-    },
     /// Opens the page of a new thing of this kind, its name still to be typed.
     New(String),
     /// Types this in the place of the name on the page in front.
@@ -360,8 +352,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 keys: keys.clone(),
             });
         }
-        SceneStep::Fold { table, modules } => fold(editor, table, modules, true),
-        SceneStep::Unfold { table, modules } => fold(editor, table, modules, false),
         SceneStep::New(table) => naming::begin_new(editor, table),
         SceneStep::Name(name) => {
             if let Some(naming) = &mut editor.naming {
@@ -485,26 +475,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Undo => editor.undo(),
         SceneStep::Redo => editor.redo(),
-    }
-}
-
-fn fold(editor: &mut Editor, table: &str, modules: &[usize], folded: bool) {
-    let Some(EditorPage::Row { table: front, key }) = page_in_front(editor) else {
-        return;
-    };
-    if front != table {
-        return;
-    }
-    let key = key.clone();
-    for index in modules {
-        let path = format!("{key}/modules/{index}");
-        if folded {
-            editor.form.unfolded.remove(&path);
-            editor.form.folded.insert(path);
-        } else {
-            editor.form.folded.remove(&path);
-            editor.form.unfolded.insert(path);
-        }
     }
 }
 

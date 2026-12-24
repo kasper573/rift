@@ -59,7 +59,6 @@ pub use rows::{Worded, row_pointer, word_for};
 pub use saved::{MissingFile, SavedList, SetAside};
 pub use so_far::ReadSoFar;
 pub use table::{
-    AnyTable, Content, ContentBuilder, ContentFile, ContentNames, MODULES, ModuleRule, ModuleSet,
-    NamedContent, ReadRow, Table,
+    AnyTable, Content, ContentBuilder, ContentFile, ContentNames, NamedContent, ReadRow, Table,
 };
 pub use version::ContentVersion;

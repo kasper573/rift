@@ -84,20 +84,6 @@ impl SchemaShapes {
         static NULL: Value = Value::Null;
         self.tables.get(name).map_or(&NULL, |table| &table.shape)
     }
-
-    fn modules_of(&self, table: &str) -> Option<&Value> {
-        modules_in(&self.tables.get(table)?.shape)
-    }
-
-    pub(crate) fn module_variants(&self, table: &str) -> Vec<SchemaVariant<'_>> {
-        let Some(shape) = self.tables.get(table).map(|table| &table.shape) else {
-            return Vec::new();
-        };
-        match self.modules_of(table).map(|items| kind(shape, items)) {
-            Some(SchemaKind::Union(variants)) => variants,
-            _ => Vec::new(),
-        }
-    }
 }
 
 pub enum SchemaKind<'a> {
@@ -357,11 +343,6 @@ pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Opti
 /// What the entries of the field `schema` describes are, as its type says in a few words.
 pub fn usage(schema: &Value) -> Option<&str> {
     SchemaMark::Usage.text_on(schema)
-}
-
-/// The schema of each module of the rows `shape` describes, if they hold modules.
-pub fn modules_in(shape: &Value) -> Option<&Value> {
-    shape.get("properties")?.get("modules")?.get("items")
 }
 
 /// The schema of the field `name` of the object `schema` describes.
@@ -938,11 +919,6 @@ pub fn description(schema: &Value) -> Option<&str> {
     schema.get("description")?.as_str()
 }
 
-/// Whether the output a field holds is the one taken when what its node does fails.
-pub fn fails(schema: &Value) -> bool {
-    SchemaMark::Fails.on(schema).and_then(Value::as_bool) == Some(true)
-}
-
 pub fn marker(schema: &Value) -> Option<SchemaMark> {
     SchemaMark::first_on(schema)
 }
@@ -1098,22 +1074,12 @@ impl<'a> Nearby<'a> {
 
 /// A fresh value of `schema`: its default, else its example, where leaving it out stands for
 /// something no value of it says, or the least value of its shape, naming the content and
-/// media nearest where it is written wherever it names some. An expression field that says what
-/// its value must come to (`x-value`) starts as the least value of that type.
+/// media nearest where it is written wherever it names some.
 pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
     let example = || schema.get("examples")?.get(0);
     let start = SchemaMark::Start.on(schema);
     if let Some(start) = start.or_else(|| schema.get("default")).or_else(example) {
         return start.clone();
-    }
-    if let Some(wanted) = SchemaMark::Value.text_on(schema) {
-        let least = minimum(schema).unwrap_or(0.0);
-        return match wanted {
-            "integer" => Value::from(least as i64),
-            "number" => Value::from(least),
-            "boolean" => Value::Bool(false),
-            _ => Value::String(String::new()),
-        };
     }
     let fresh = match marker(resolve(root, schema)) {
         Some(SchemaMark::Place) => nearby.place(),

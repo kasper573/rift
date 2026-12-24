@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::object::{self, AreaObject, ObjectShape};
 use super::{AreaTag, PropId};
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, NEXT, REFUSED, Reach, ReachDef,
@@ -23,7 +23,6 @@ use crate::systems::{WorldArea, messages};
 /// time is up or nobody is anywhere near it any more. It keeps no ground, so whoever walks there
 /// walks through it, and it is not saved: a server that restarts starts without it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("area"))]
 pub struct SpawnObject {
     /// The prop that stands there.
     pub prop: PropId,
@@ -32,7 +31,6 @@ pub struct SpawnObject {
     pub at: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
-    #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
