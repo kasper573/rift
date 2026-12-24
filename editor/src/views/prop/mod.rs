@@ -68,6 +68,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ensure_view(editor, key);
         if let Some(Ok(row)) = editor.read::<PropDef>(key) {
             cards::show(editor, ui, key, &row);
+        } else if without_model(editor, key).is_some() {
+            cards::lacks_model(editor, ui, key);
         }
     });
     let Some(row) = super::read_beside::<PropDef>(editor, ui, key) else {
@@ -208,7 +210,11 @@ pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
     if let Some(geometry) = geometry(editor, key) {
         model.set_fit(geometry.fit);
     }
-    let edit = ContentEdit::new(format!("Replace {}'s model", editor.name_of(key)));
+    let named = editor.name_of(key);
+    let edit = ContentEdit::new(match without_model(editor, key) {
+        Some(_) => format!("Give {named} its model"),
+        None => format!("Replace {named}'s model"),
+    });
     write_model(editor, key, model, edit)
 }
 
@@ -257,10 +263,22 @@ pub(crate) fn model_file(key: &str) -> String {
     part_file(key, ".glb")
 }
 
+/// The prop at `key` as its file has it, where it doesn't read for want of a model.
+fn without_model(editor: &Editor, key: &str) -> Option<Arc<PropDef>> {
+    let project = editor.project.as_ref()?;
+    let lacks = project.read::<PropDef>(key).err()?;
+    if project.files.contains(&model_file(key)) || !super::only_lacks(&lacks) {
+        return None;
+    }
+    let prop = project.reader().row_from_json(&*project.laid_json(key)?);
+    prop.ok().map(Arc::new)
+}
+
 /// Writes `model` as that of the prop at `key` in `edit`. The outline follows it while it is the
 /// one fitted to the model there was, or there was no model.
 fn write_model(editor: &mut Editor, key: &str, model: Model, mut edit: ContentEdit) -> bool {
-    let Some(Ok(row)) = editor.read::<PropDef>(key) else {
+    let whole = editor.read::<PropDef>(key).and_then(Result::ok);
+    let Some(row) = whole.or_else(|| without_model(editor, key)) else {
         return false;
     };
     let path = model_file(key);

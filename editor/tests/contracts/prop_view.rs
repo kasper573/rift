@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 
 use editor::app::Editor;
+use editor::project::ContentEdit;
 use editor::shown;
 use editor::views::prop;
-use engine::core::content::gltf;
+use engine::core::content::{fields_file, gltf};
 use engine::core::math::Pos;
 use engine::systems::area::prop::{Footprint, PropDef};
 use serde_json::json;
@@ -144,4 +145,33 @@ fn an_outline_drawn_and_what_is_dragged_land_in_the_prop_and_undo() {
         point.height.0 > 0.0,
         "and so does the point of an effect: {point:?}"
     );
+}
+
+#[test]
+fn a_prop_that_lacks_its_model_is_given_one_where_its_page_says_it_is_needed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().prop(STONE, json!([]));
+    let mut editor = support::open(game, &scratch);
+    let key = path("prop", "flask");
+    let mut edit = ContentEdit::new("New prop");
+    edit.write(fields_file(&key), b"{}".to_vec().into());
+    assert!(editor.apply(edit));
+    support::files(&mut editor);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
+    let mut offers = |editor: &mut Editor| {
+        let mut show = || frames.run(Vec::new(), |ui| prop::show(editor, ui, &key));
+        show();
+        show().any(|text| text == "Choose a model…")
+    };
+    assert!(offers(&mut editor));
+
+    let model = testkit::box_glb(bevy::math::Vec3::splat(1.0), "flask", [1.0; 4]);
+    assert!(prop::replace_model(&mut editor, &key, model));
+    support::settled(&mut editor);
+    assert!(gltf::is_signed(&model_of(&mut editor, &key)));
+    assert!(
+        !footprint_of(&editor, &key).is_none(),
+        "nobody walks through it"
+    );
+    assert!(!offers(&mut editor));
 }

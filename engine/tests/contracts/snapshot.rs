@@ -36,7 +36,7 @@ use engine::systems::shop::{Sale, ShopDef, ShopLedger};
 use engine::systems::skill::{
     self, BasicAttack, Cooldowns, HotbarEntry, HotbarSlot, Rank, SkillDef,
 };
-use engine::systems::stat::{self, StatKind, Stats};
+use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status::{self, StatusEffectDef, Statuses};
 use engine::systems::{GameSettings, dialogue};
 use serde_json::json;
@@ -741,6 +741,28 @@ fn serving(content: Content, area: &str) -> Sim {
         immortal: false,
     });
     sim
+}
+
+#[test]
+fn a_new_character_has_the_mana_its_class_starts_it_with_up_to_the_most_it_holds() {
+    for (starts, has) in [(None, 20.0), (Some(5.0), 5.0), (Some(50.0), 20.0)] {
+        let content = Game::new()
+            .area("yard", &Map::open(9, 9), json!([]))
+            .hero("yard", 4.0, 4.0)
+            .edit_settings(|settings| settings["player"]["stats"]["max_mana"] = json!(20.0))
+            .edit("class", "hero", |hero| {
+                if let Some(mana) = starts {
+                    hero["starting_mana"] = json!(mana);
+                }
+            })
+            .load();
+        let mut sim = serving(content, "yard");
+        sim.plan(stat::SettleVitals::default());
+        let character = sim.sign_in(1, "Wynn", None);
+        sim.run(0.1);
+        let held = stat::current(&sim.world, character, Vital::Mana);
+        assert_eq!(held, has, "{starts:?}");
+    }
 }
 
 /// A character with every part of one filled. It names each field, so a part added to a

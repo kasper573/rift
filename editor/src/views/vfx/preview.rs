@@ -25,15 +25,25 @@ use crate::keymap::EditorKey;
 use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
 use crate::tabs::file_title;
+use crate::views::area::camera::OrbitCamera;
 use crate::views::area::viewport::PlayedOn;
 use crate::views::not_shown;
+use crate::views::stage as view_stage;
 
 const SLIDER_SURROUND: f32 = 130.0;
 const MOST_ACTORS: u32 = 100;
 const ON: f32 = 150.0;
 /// How far apart the two a path runs between stand.
-pub(crate) const APART: Meters = Meters(3.0);
+const APART: Meters = Meters(3.0);
 const FIELD_WIDTH: f32 = 72.0;
+/// How far from its middle a view of an effect alone takes in: a body, the two an effect runs
+/// between, or a patch of ground.
+const REACH: Meters = Meters(1.9);
+const REACH_OF_A_PATH: Meters = Meters(3.0);
+const REACH_OF_GROUND: Meters = Meters(3.2);
+const PITCH: Degrees = Degrees(30.0);
+/// How far over the ground the middle of such a view lies: about that of a body.
+const MIDDLE: Meters = Meters(0.9);
 
 /// The vfx previews: what the open row asked to see, and the values tried for its parameters in
 /// place of their defaults, which the rest follow as they change.
@@ -160,6 +170,27 @@ impl PlayedOnKind {
             }
         };
         (posed, played, footprint)
+    }
+
+    /// Where an effect that plays on such a thing is seen from up close. A camera looks at a point
+    /// of the ground, so one with a body's `MIDDLE` in the middle of its picture looks at the ground
+    /// its line of sight meets behind it.
+    pub(crate) fn camera(self, content: &Content) -> OrbitCamera {
+        let (reach, along, over) = match self {
+            PlayedOnKind::Path => (REACH_OF_A_PATH, Meters(APART.0 / 2.0), MIDDLE),
+            PlayedOnKind::Ground => (REACH_OF_GROUND, Meters(0.0), Meters(0.0)),
+            PlayedOnKind::Person | PlayedOnKind::Thing => (REACH, Meters(0.0), MIDDLE),
+        };
+        let framing = view_stage::framing(reach.0);
+        let pitch = PITCH.radians();
+        let behind = over.0 / f64::from(pitch.0.tan());
+        let (sin, cos) = framing.yaw.0.sin_cos();
+        let past = Offset::new(along.0 - behind * f64::from(sin), -behind * f64::from(cos));
+        OrbitCamera {
+            target: stage::center(content) + past,
+            pitch,
+            ..framing
+        }
     }
 }
 

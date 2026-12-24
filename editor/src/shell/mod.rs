@@ -32,6 +32,7 @@ use crate::tabs::{EditorPage, TabsClosed};
 use crate::try_this;
 use crate::user::PanelWidth;
 use crate::views::area::problems::select_node;
+use crate::views::vfx::PlayedBeside;
 
 /// Tells of the region `ui` is about to draw in, which walking the regions reaches: what is drawn
 /// next is what the keys go on to from there.
@@ -97,6 +98,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::WalkRegions.consume(i)) {
         walk_regions(editor, ctx);
     }
+    PlayedBeside::show(editor, ctx);
     ui::menu::walk(ctx);
     dialogs::show(editor, ctx);
     if let Some(text) = editor.copied.take() {

@@ -350,11 +350,13 @@ pub enum CardCorners {
     /// Cut off at an angle.
     Cut {
         /// How far along each edge the corner is taken off.
+        #[schemars(transform = SchemaMark::Start.with(ui::card::CORNER_ROOM))]
         size: CardPoints,
     },
     /// Stepped inward.
     Notched {
         /// How far along each edge the step goes.
+        #[schemars(transform = SchemaMark::Start.with(ui::card::CORNER_ROOM))]
         size: CardPoints,
     },
 }

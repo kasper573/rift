@@ -37,6 +37,8 @@ pub(crate) fn terms_of(project: &Project, status: &Value) -> PageTerms {
             StatusEffectDef::HARMFUL,
             format!("{harmful}, from {}", kind.name),
         );
+        let at = format!("/{}", StatusEffectDef::HARMFUL);
+        terms.begins.insert(at, kind.harmful.into());
     }
     terms
 }

@@ -522,7 +522,7 @@ fn terms_of(
         TestCharacterDef::TABLE => character::terms_of(project, value),
         ClassDef::TABLE => {
             let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
-            class::terms_of(value, own)
+            class::terms_of(project, value, own)
         }
         _ => world::terms_of(table, laid)
             .unwrap_or_else(|| crate::does::terms_of(project, (table, key), value, laid)),

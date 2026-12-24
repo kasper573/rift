@@ -58,6 +58,7 @@ use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::thumbs;
 use crate::usages::ContentUsages;
+use crate::views::vfx::PlayedBeside;
 
 pub struct FormCx<'a> {
     pub project: &'a Project,
@@ -461,6 +462,8 @@ pub struct FormState {
     /// to be drawn.
     pub staged: Vec<(StagedCard, LayerId)>,
     pub renders: thumbs::Renders,
+    /// The effect played beside the box that picks it.
+    pub(crate) played: PlayedBeside,
     /// The headings and cards of the page drawn last, in their order.
     pub headings: Vec<PageHeading>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.

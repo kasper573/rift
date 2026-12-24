@@ -16,10 +16,11 @@ use serde_json::{Map, Value, json};
 use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
+use ui::glyph::phosphor;
 
 use crate::appears::valley;
 use crate::page::{Page, Sheet, TallPage, file_of};
-use crate::support::{self, Frames, Window};
+use crate::support::{self, Frames, Window, click};
 
 const BASE: &str = "burning";
 const BASED: &str = "scorched";
@@ -30,18 +31,18 @@ fn statuses(own: Value) -> Game {
     merge(&mut based, own);
     status_types(support::game())
         .file("icons/flame.png", testkit::png(32, 32))
-        .row(
-            "status_effect",
-            BASE,
-            json!({
-                "name": "Burning",
-                "icon": "icons/flame.png",
-                "kind": "fire",
-                "description": "It burns",
-                "pop_colour": [255, 0, 0],
-            }),
-        )
+        .row("status_effect", BASE, burning())
         .row("status_effect", BASED, based)
+}
+
+fn burning() -> Value {
+    json!({
+        "name": "Burning",
+        "icon": "icons/flame.png",
+        "kind": "fire",
+        "description": "It burns",
+        "pop_colour": [255, 0, 0],
+    })
 }
 
 fn status_types(game: Game) -> Game {
@@ -174,7 +175,9 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
 #[test]
 fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_off() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
+    let game = skills(json!({ "finish": { "corners": { "type": "round" } } }));
+    let game = status_types(game)
+        .row("status_effect", BASE, burning())
         .prop("lamp", json!([]))
         .npc("wolf", 10.0, json!({}))
         .letters("low");
@@ -217,6 +220,69 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
     );
     page.type_in(&mut editor, "/voice/pitch", "1.5");
     assert_eq!(page.file(&mut editor)["voice"], json!({ "pitch": 1.5 }));
+
+    let mut page = Page::of(&mut editor, "status_effect", BASE);
+    page.click_on(&mut editor, "Add");
+    page.type_text(&mut editor, "harmful");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor)["harmful"],
+        json!(true),
+        "it says what its kind has held until now"
+    );
+
+    let mut page = Page::of(&mut editor, "skill", BASED);
+    page.click_on(&mut editor, "Cut");
+    assert_eq!(
+        page.file(&mut editor)["finish"]["corners"]["type"],
+        json!("cut"),
+        "a cut starts as one the game takes"
+    );
+}
+
+#[test]
+fn the_triangle_beside_an_effect_plays_it_until_a_press_elsewhere() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut burning = burning();
+    burning["effect"] = json!({ "effect": path("effect", "spark") });
+    let game = status_types(support::game())
+        .file("icons/flame.png", testkit::png(32, 32))
+        .vfx("spark")
+        .row("status_effect", BASE, burning);
+    let mut editor = support::open(game, &scratch);
+    editor.open_path(&path("status_effect", BASE));
+    let mut window = Window::tall();
+    let told = window.told(&mut editor);
+    let fields = told.thing.map(|thing| thing.fields).unwrap_or_default();
+    let picks = fields
+        .iter()
+        .find(|field| field.pointer == "/effect/effect");
+    let picks = picks.expect("the box that picks the effect").rect;
+    let drawn = window.frame(&mut editor, Vec::new());
+    let triangle = |(text, at): &&(String, egui::Rect)| {
+        text == phosphor::PLAY && picks.y_range().contains(at.center().y)
+    };
+    let triangle = drawn
+        .0
+        .iter()
+        .find(triangle)
+        .expect("a triangle")
+        .1
+        .center();
+    let plays = |drawn: &support::Drawn| drawn.any(|text| text == "looping");
+    assert!(!plays(&drawn));
+
+    let mut press = |at: egui::Pos2| {
+        let mut drawn = support::Drawn::default();
+        for events in click(at) {
+            drawn = window.frame(&mut editor, events);
+        }
+        drawn
+    };
+    assert!(plays(&press(triangle)));
+    assert!(!plays(&press(triangle)), "pressed again, it ends");
+    assert!(plays(&press(triangle)));
+    assert!(!plays(&press(egui::pos2(picks.left() - 4.0, picks.top()))));
 }
 
 #[test]

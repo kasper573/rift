@@ -38,6 +38,28 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     outline_card(editor, ui, key, row);
 }
 
+/// The card of the model that the prop at `key` can't be without, and lacks.
+pub(super) fn lacks_model(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    choose_model(editor, ui, key, ("needed: take one from a file", None));
+}
+
+fn choose_model(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    (from, measured): (&str, Option<&GltfInfo>),
+) {
+    card(editor, ui, "Model", |editor, ui| {
+        panel::subtitled(ui, "Model", from);
+        if let Some(info) = measured {
+            measures(ui, info);
+        }
+        if controls::button(ui, "Choose a model…").clicked() {
+            browse(editor, key);
+        }
+    });
+}
+
 fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let path = super::model_file(key);
     let whose = row.model.as_ref().map(|model| model.path().to_string());
@@ -46,21 +68,13 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         .zip(whose.as_ref())
         .and_then(|(content, whose)| content.built::<GltfInfos>().0.get(whose).cloned());
     if whose.as_ref() != Some(&path) {
-        card(editor, ui, "Model", |editor, ui| {
-            let from = whose.map_or("none: it is only what else it has".to_owned(), |whose| {
-                format!(
-                    "from {}",
-                    title_of_file(without_extension(&whose).unwrap_or(&whose))
-                )
-            });
-            panel::subtitled(ui, "Model", &from);
-            if let Some(info) = &measured {
-                measures(ui, info);
-            }
-            if controls::button(ui, "Choose a model…").clicked() {
-                browse(editor, key);
-            }
+        let from = whose.map_or("none: it is only what else it has".to_owned(), |whose| {
+            format!(
+                "from {}",
+                title_of_file(without_extension(&whose).unwrap_or(&whose))
+            )
         });
+        choose_model(editor, ui, key, (&from, measured.as_ref()));
         return;
     }
     let geometry = super::geometry(editor, key);

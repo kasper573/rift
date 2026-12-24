@@ -2,6 +2,7 @@
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile, SchemaMark};
+use engine::core::vfx::VfxDef;
 use engine::field;
 use engine::systems::actor::skeleton::MoveName;
 use engine::systems::area::sky::SkyCondition;
@@ -845,6 +846,13 @@ pub(crate) fn reference_or_input(
             if glyph::button(ui, Mark::Play, 22.0, theme::MUTED, &said).clicked() {
                 cx.actions.push(FormAction::Hear(sound));
             }
+            changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
+        });
+    } else if table == VfxDef::TABLE && !key.is_empty() && !cx.in_a_cell {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let said = format!("Play {}", name_in(cx.project, table, key));
+            let id = ui.id().with(("plays", path));
+            cx.state.played.button(ui, id, key, &said);
             changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
         });
     } else {

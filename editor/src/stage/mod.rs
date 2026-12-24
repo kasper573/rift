@@ -120,6 +120,17 @@ pub fn center(content: &Content) -> Pos<Meters> {
 
 /// Draws the stage for `key` as wide as the window allows, playing `scene` on it.
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option<DrawnStage> {
+    show_seen_from(editor, ui, key, scene, camera)
+}
+
+/// [`show`], seen from where `camera` stands.
+pub(crate) fn show_seen_from(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    scene: Scene,
+    camera: impl FnOnce(&Content) -> OrbitCamera,
+) -> Option<DrawnStage> {
     let Some((content, generation)) = editor
         .project
         .as_ref()
@@ -175,7 +186,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
     };
     let view_key = format!("stage/{key}");
     view_stage::show_picture(editor, ui, &painter, rect, &view_key);
-    let canvas = AreaCanvas::new(rect, camera(&content), picture.area.clone());
+    let camera = camera(&content);
+    let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
     for actor in &actors {
         if let Some(label) = &actor.plate {
             let height = ActorModel::get(&content, actor.look.body).hitbox().height;
@@ -193,7 +205,10 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
         vfx: effect,
     };
     ui.ctx().request_repaint();
-    let shot = shot(&content, picture, posed);
+    let shot = StageShot {
+        camera,
+        ..shot(&content, picture, posed)
+    };
     view_stage::request(editor, ui, &view_key, rect, shot);
     Some(DrawnStage { canvas, report })
 }

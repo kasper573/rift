@@ -1,9 +1,9 @@
 //! The interface page: what the game fills each of the engine's own pictures, sounds, effects and
 //! colours with, beside the effect of the slot last pressed.
 
-use engine::core::content::{AssetKind, ImageRef, locate, parent_of};
+use engine::core::content::{AssetKind, ContentFile, ImageRef, locate, parent_of};
 use engine::core::math::ColorGradient;
-use engine::core::vfx::ParamKind;
+use engine::core::vfx::{ParamKind, VfxDef};
 use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::attention::{MARK_PICTURE_SIZE, MarkPicture};
@@ -21,6 +21,7 @@ use super::own_row::OwnRow;
 use super::vfx;
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
+use crate::picker;
 use crate::project::FileBytes;
 use crate::row_form::{self, settings};
 use crate::rows::name_from;
@@ -262,7 +263,11 @@ fn slot_row(
                 if glyph::button(ui, Mark::Play, 16.0, theme::TEXT, "Play").clicked() {
                     view.plays = slot;
                 }
-                changed = forms::value(ui, cx, field.schema, value, at);
+                let mut key = value.as_str().unwrap_or_default().to_owned();
+                if picker::row_or_input(ui, cx, (VfxDef::TABLE, &[]), &mut key, at) {
+                    *value = key.into();
+                    changed = FormChange::at(at);
+                }
             });
             told_by_the_game(ui, slot.map_or(&[][..], InterfaceEffect::sets));
             changed

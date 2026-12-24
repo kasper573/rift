@@ -73,6 +73,12 @@ pub struct ClassDef {
     #[schemars(transform = SchemaMark::Ready.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub starting_items: Vec<ItemId>,
+    /// The mana a new character of the class has, up to the most it holds.
+    #[schemars(title = "Starts with mana")]
+    #[schemars(transform = SchemaMark::Blank.with("full"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_mana: Option<f32>,
     /// The total experience at which each level is reached: as many as there are levels.
     #[schemars(title = "Experience for each level")]
     pub xp: Vec<u32>,
@@ -163,6 +169,9 @@ impl ContentFile for ClassDef {
             );
         }
         self.stats.check("/stats", levels, check);
+        if let Some(mana) = self.starting_mana {
+            check.at_least("/starting_mana", mana, 0.0, "mana");
+        }
         self.tree.check(check);
         if self.backdrop.is_some() {
             self.backdrop_frame.check("/backdrop_frame", check);

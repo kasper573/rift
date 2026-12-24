@@ -356,6 +356,8 @@ pub(crate) fn cast_scene(
     let def = skill.get(content);
     let settings = content.built::<GameSettings>();
     let mut snapshot = CharacterSnapshot::of_def(content, "Caster", &settings.player);
+    // Short of mana, it would show nothing of the skill.
+    snapshot.stats = Stats::default();
     match taught_by(content, skill) {
         Some((class, node)) => {
             snapshot.class = class;

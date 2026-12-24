@@ -9,6 +9,7 @@ pub(crate) use tree::out_of_place;
 use engine::core::content::ContentFile;
 use engine::systems::class::ClassDef;
 use engine::systems::skill::SkillDef;
+use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
@@ -16,6 +17,7 @@ use ui::{controls, face, words};
 
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, PageTerms, name_of_thing};
+use crate::project::Project;
 use crate::row_form;
 use crate::schema;
 use crate::views::look;
@@ -25,7 +27,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     look::beside::<ClassDef>(editor, ui, key, |_, _, _| {});
 }
 
-pub(crate) fn terms_of(class: &Value, own_levels: bool) -> PageTerms {
+pub(crate) fn terms_of(project: &Project, class: &Value, own_levels: bool) -> PageTerms {
     let mut terms = PageTerms {
         first: field_names!(
             ClassDef,
@@ -33,6 +35,7 @@ pub(crate) fn terms_of(class: &Value, own_levels: bool) -> PageTerms {
             icon,
             flavour,
             starting_items,
+            starting_mana,
             skill_points,
             tree
         ),
@@ -45,6 +48,11 @@ pub(crate) fn terms_of(class: &Value, own_levels: bool) -> PageTerms {
     terms.hidden.extend(field_names!(ClassDef, stats, xp));
     if class.pointer(field!(ClassDef, backdrop)).is_none() {
         terms.hidden.insert(field_name!(ClassDef, backdrop_frame));
+    }
+    if let Ok(settings) = project.settings() {
+        let full = settings.player.stats.clone().filled().get(StatKind::Mana);
+        let at = field!(ClassDef, starting_mana).to_owned();
+        terms.begins.insert(at, full.into());
     }
     if !own_levels {
         let (xp, points) = levels::begun(class);

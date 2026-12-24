@@ -1,5 +1,6 @@
 //! The vfx views: a vfx row beside its preview, and a shader row beside its code and preview.
 
+mod beside;
 mod colour;
 mod keys;
 pub(crate) mod page;
@@ -7,11 +8,12 @@ mod params;
 mod preview;
 mod shader_code;
 
+pub(crate) use beside::PlayedBeside;
 pub use page::fresh_layer;
 pub use params::{ParamOwner, ParamSpec, param_fill, params_of, shader_params};
 pub(crate) use params::{let_choose, remove_value, rename_value};
+pub(crate) use preview::PlayedOnKind;
 pub use preview::VfxViews;
-pub(crate) use preview::{APART, PlayedOnKind};
 
 use std::sync::Arc;
 use ui::controls;
