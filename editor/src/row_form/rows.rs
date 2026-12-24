@@ -339,13 +339,18 @@ fn passed_over(edits: &SeveralEdits) -> Option<String> {
         1 => Some("1 follows what it is based on".to_owned()),
         count => Some(format!("{count} follow what they are based on")),
     };
-    let without = match edits.without_number {
+    let without = hold_no_number(edits.without_number);
+    let said: Vec<String> = following.into_iter().chain(without).collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
+/// That `count` things hold none where a number was worked on: nothing while none is so.
+pub(crate) fn hold_no_number(count: usize) -> Option<String> {
+    match count {
         0 => None,
         1 => Some("1 holds no number".to_owned()),
         count => Some(format!("{count} hold no number")),
-    };
-    let said: Vec<String> = following.into_iter().chain(without).collect();
-    (!said.is_empty()).then(|| said.join(" · "))
+    }
 }
 
 fn change_said(

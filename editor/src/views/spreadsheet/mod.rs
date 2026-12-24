@@ -11,6 +11,7 @@ mod paste;
 mod rows;
 mod typing;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ use crate::lists;
 use crate::naming;
 use crate::project::{Project, RowSelection};
 use crate::relative::is_relative;
+use crate::row_form::rows::hold_no_number;
 use crate::row_form::tune::SfxTuneField;
 use crate::rules;
 use crate::shown::{self, ShownCell, ShownTable};
@@ -86,9 +88,20 @@ pub struct SpreadsheetState {
 
 struct CellTyping {
     text: String,
+    /// What the box opened with, where it was the cell's own.
+    opened_with: Option<String>,
     refused: Option<String>,
     /// Whether the box has the keys yet.
     reached: bool,
+}
+
+impl CellTyping {
+    /// What is typed over the cells: nothing while the box says what it opened with and that would
+    /// read as a change, as a number below zero does.
+    fn over(&self) -> Option<&str> {
+        let untouched = self.opened_with.as_ref() == Some(&self.text) && is_relative(&self.text);
+        (!untouched).then_some(self.text.as_str())
+    }
 }
 
 struct OpenedCell {
@@ -267,10 +280,15 @@ fn pick_columns(ui: &mut Ui, sheet: &SheetShown, view: &mut TableView) {
                 if let Some(about) = &column.about {
                     ticked.on_hover_text(about);
                 }
+                let unit = column.unit_beside(&sheet.columns);
                 if changed && on {
                     view.columns.push(column.id.clone());
+                    let unit = unit.filter(|unit| !view.columns.contains(&unit.id));
+                    view.columns.extend(unit.map(|unit| unit.id.clone()));
                 } else if changed {
-                    view.columns.retain(|id| *id != column.id);
+                    let unit = unit.map(|unit| &unit.id);
+                    view.columns
+                        .retain(|id| *id != column.id && Some(id) != unit);
                     if let ColumnSource::Formula(formula) = &column.source {
                         view.formulas.retain(|text| *text != formula.text);
                     }
@@ -447,7 +465,7 @@ impl GridRows for Drawn<'_> {
         let picture = seen.then(|| names::picture_of(self, at)).flatten();
         GridCell {
             inherited,
-            barred: false,
+            barred: !of.takes(at),
             becomes: becomes.filter(|becomes| *becomes != text),
             cornered,
             text: match unsaid {
@@ -480,7 +498,8 @@ fn body(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown) {
         .filter(|(_, row)| state.names.contains(&row.key))
         .map(|(index, _)| index)
         .collect();
-    let typed = state.typing.as_ref().map(|typing| typing.text.clone());
+    let typed = state.typing.as_ref().and_then(CellTyping::over);
+    let typed = typed.map(str::to_owned);
     let sought = std::mem::take(&mut state.bring).then_some(range).flatten();
     let sorted = sheet.view.sorted_by.as_ref().map(|by| {
         let column = picked.iter().position(|column| column.id == *by);
@@ -615,7 +634,8 @@ fn tell(
         .view_or_default(table)
         .typing
         .as_ref()
-        .map(|typing| typing.text.clone());
+        .and_then(CellTyping::over)
+        .map(str::to_owned);
     let typed = change_typed(editor, (sheet, picked), range, typed);
     let mut reads = Drawn {
         editor,
@@ -763,6 +783,7 @@ fn marked_cells<'s>(
         for column in range.columns() {
             if let (Some(row), Some(column)) = (sheet.rows.get(row), picked.get(column))
                 && column.editable()
+                && column.takes(row)
             {
                 cells.push((row, column));
             }
@@ -803,7 +824,7 @@ fn fill(
                 writes.push(CellWrite {
                     row: sheet.rows[target].clone(),
                     column: column.clone(),
-                    value: column.get(&sheet.rows[source]).cloned(),
+                    value: column.get(&sheet.rows[source]).map(Cow::into_owned),
                 });
             }
         }
@@ -843,7 +864,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
         state.opened = Some(OpenedCell::fresh(at));
         return;
     }
-    if !column.editable() {
+    if !column.editable() || !column.takes(row) {
         return;
     }
     let Some(project) = editor.project.as_ref() else {
@@ -857,8 +878,8 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
         (CellHolds::YesOrNo, None) => {
             let stands = column
                 .get(row)
-                .or(crate::schema::usual(&column.schema))
-                .and_then(Value::as_bool)
+                .or(crate::schema::usual(&column.schema).map(Cow::Borrowed))
+                .and_then(|held| held.as_bool())
                 .unwrap_or_default();
             let range = GridRange { from, to };
             write_all(
@@ -875,6 +896,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
         }
         (_, typed) => {
             state.typing = Some(CellTyping {
+                opened_with: typed.is_none().then(|| text.clone()),
                 text: typed.unwrap_or(text),
                 refused: None,
                 reached: false,
@@ -933,7 +955,10 @@ fn commit(editor: &mut Editor, table: &str) -> bool {
     let Some(marked) = state.marked.clone() else {
         return true;
     };
-    match take_typed(editor, table, &marked, &typing.text) {
+    let Some(typed) = typing.over() else {
+        return true;
+    };
+    match take_typed(editor, table, &marked, typed) {
         Ok(()) => true,
         Err(reason) => {
             typing.refused = Some(reason);
@@ -963,11 +988,13 @@ fn take_typed(
     };
     let root = project.shapes.shape_of(table);
     let cells = marked_cells((&sheet, &picked), GridRange { from, to });
+    let passed = cells.iter().filter(|cell| typing::holds_no_number(cell));
+    let passed = passed.count();
     let cells = typing::reached(project, cells, text);
     let mut writes = Vec::new();
     for (row, column) in cells {
         let value = typing::read_cell(project, root, (row, column), text)?;
-        if value.as_ref() != column.get(row) {
+        if value.as_ref() != column.get(row).as_deref() {
             writes.push(CellWrite {
                 row: row.clone(),
                 column: column.clone(),
@@ -975,11 +1002,16 @@ fn take_typed(
             });
         }
     }
-    if writes.is_empty() {
-        return Ok(());
+    if !writes.is_empty() {
+        let label = label_of(&writes);
+        typing::write(editor, table, &writes, label)?;
     }
-    let label = label_of(&writes);
-    typing::write(editor, table, &writes, label)
+    if is_relative(text)
+        && let Some(passed) = hold_no_number(passed)
+    {
+        editor.tell(passed);
+    }
+    Ok(())
 }
 
 /// The box over the first marked cell while something is typed over them.
@@ -1198,9 +1230,11 @@ fn edit_opened(
             && crate::schema::row_or_word(root, held).is_none();
     if of_words {
         let words = paste::words_for(project, root, column);
-        return pick_word(ui, &words, column.get(row).and_then(Value::as_str));
+        let held = column.get(row);
+        let held = held.as_deref().and_then(Value::as_str);
+        return pick_word(ui, &words, held);
     }
-    let mut value = column.get(row).cloned().unwrap_or(Value::Null);
+    let mut value = column.get(row).map_or(Value::Null, Cow::into_owned);
     let mut actions = Vec::new();
     let state = views.spreadsheet.view_or_default(table);
     let mut cx = FormCx::new(project, root, shapes, &mut state.form, &mut actions)
@@ -1495,7 +1529,8 @@ fn foot_line(
     range: Option<GridRange>,
 ) {
     let state = editor.views.spreadsheet.view_or_default(table);
-    let typed = state.typing.as_ref().map(|typing| typing.text.clone());
+    let typed = state.typing.as_ref().and_then(CellTyping::over);
+    let typed = typed.map(str::to_owned);
     let names = state.names.len();
     let (Some(project), Some(range)) = (editor.project.as_ref(), range) else {
         if names > 1 {

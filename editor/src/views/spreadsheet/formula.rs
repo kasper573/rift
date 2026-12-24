@@ -1,7 +1,9 @@
 //! A number worked out from the others of a row: columns by their titles, numbers, `+ - * /` and
 //! brackets.
 
-use super::columns::{ColumnSource, SpreadsheetColumn, dig};
+use std::sync::Arc;
+
+use super::columns::{ColumnSource, SpreadsheetColumn};
 use super::rows::SpreadsheetRow;
 
 #[derive(Clone, Debug)]
@@ -13,8 +15,8 @@ pub struct Formula {
 #[derive(Clone, Debug)]
 enum Work {
     Number(f64),
-    /// The number at this path of the row.
-    Field(Vec<String>),
+    /// The number this column holds of the row.
+    Column(Arc<SpreadsheetColumn>),
     Of(Box<Work>, char, Box<Work>),
 }
 
@@ -43,7 +45,7 @@ impl Formula {
 fn work(works: &Work, row: &SpreadsheetRow) -> Option<f64> {
     Some(match works {
         Work::Number(number) => *number,
-        Work::Field(path) => dig(&row.value, path)?.as_f64()?,
+        Work::Column(column) => column.number(row)?,
         Work::Of(left, sign, right) => {
             let (left, right) = (work(left, row)?, work(right, row)?);
             match sign {
@@ -118,17 +120,27 @@ impl Reading<'_> {
         self.field()
     }
 
-    /// The column the text goes on with: the longest title that fits, as titles hold spaces.
+    /// The column the text goes on with: the longest title that fits, as titles hold spaces, or the
+    /// longest end of one where only one column has it, so nobody has to type what heads it.
     fn field(&mut self) -> Result<Work, String> {
-        let begins = |column: &&SpreadsheetColumn| {
-            let title = self.left.get(..column.title.len());
-            title.is_some_and(|title| title.eq_ignore_ascii_case(&column.title))
+        let begins = |title: &str| {
+            let left = self.left.get(..title.len());
+            left.is_some_and(|left| left.eq_ignore_ascii_case(title))
         };
-        let numbers = self.columns.iter().filter(|column| column.numeric);
-        let found = numbers
-            .filter(begins)
-            .max_by_key(|column| column.title.len());
-        let Some(found) = found else {
+        let numbers = || self.columns.iter().filter(|column| column.numeric);
+        let whole = numbers()
+            .map(|column| (column, column.title.as_str()))
+            .filter(|(_, title)| begins(title))
+            .max_by_key(|(_, title)| title.len());
+        let ends =
+            numbers().filter_map(|column| Some((column, column.title.rsplit_once(" · ")?.1)));
+        let alone = |end: &str| ends.clone().filter(|(_, other)| *other == end).count() == 1;
+        let by_end = ends
+            .clone()
+            .filter(|(_, end)| begins(end))
+            .max_by_key(|(_, end)| end.len())
+            .filter(|(_, end)| alone(end));
+        let Some((found, typed)) = whole.or(by_end) else {
             let named = self.left.split(['+', '*', '/', '(', ')']).next();
             let named = named.unwrap_or_default().trim();
             return Err(match named {
@@ -136,12 +148,13 @@ impl Reading<'_> {
                 named => format!("no column of numbers is called “{named}”"),
             });
         };
-        let field = match &found.source {
-            ColumnSource::First(path) => Work::Field(path.clone()),
-            _ => return Err(format!("“{}” is worked out itself", found.title)),
-        };
-        self.skip(found.title.len());
-        Ok(field)
+        if let ColumnSource::Formula(_) = &found.source {
+            return Err(format!("“{}” is worked out itself", found.title));
+        }
+        let typed = typed.len();
+        let column = Work::Column(Arc::new(found.clone()));
+        self.skip(typed);
+        Ok(column)
     }
 
     fn skip(&mut self, by: usize) {

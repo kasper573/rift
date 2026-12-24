@@ -1,6 +1,7 @@
 //! The columns a table can show: a field of the kind each, with what a cell of it says and how it is
 //! edited.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use ui::words;
 use super::formula::Formula;
 use super::rows::{SheetRows, SpreadsheetRow};
 use super::{CellKind, cells};
+use crate::does::counted::{self, CountedRow};
 use crate::forms;
 use crate::project::Project;
 use crate::rules;
@@ -43,6 +45,10 @@ pub enum ColumnSource {
         /// The shared looks that are of that body.
         shared: BTreeSet<String>,
     },
+    /// What a row of what the thing does states.
+    Amount(Arc<CountedRow>),
+    /// What that is counted in, beside it.
+    Unit(Arc<CountedRow>),
     /// How many files name the row.
     UsedBy,
     /// Whether its things are held, or where they are worn: one choice of two fields.
@@ -72,6 +78,8 @@ pub(super) enum CellHolds {
     Numbers {
         whole: bool,
     },
+    /// A number, or a formula that works one out.
+    Formula,
     Text,
     YesOrNo,
     /// One of a few words, or a thing by its name.
@@ -83,8 +91,11 @@ pub(super) enum CellHolds {
 }
 
 impl SpreadsheetColumn {
-    pub fn get<'a>(&self, row: &'a SpreadsheetRow) -> Option<&'a Value> {
+    /// What the cell of `row` holds, a share by its hundredths where its unit is a cell of its own.
+    pub fn get<'a>(&self, row: &'a SpreadsheetRow) -> Option<Cow<'a, Value>> {
         let held = match &self.source {
+            ColumnSource::Amount(counted) => return counted.amount(&row.value),
+            ColumnSource::Unit(counted) => return counted.unit(&row.value).map(Cow::Borrowed),
             ColumnSource::First(path) => dig(&row.value, path),
             ColumnSource::WornBy { .. } => {
                 let looks = row.value.get(ItemDef::LOOKS)?;
@@ -97,7 +108,12 @@ impl SpreadsheetColumn {
             }
             ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => None,
         };
-        held.filter(|held| !held.is_null())
+        held.filter(|held| !held.is_null()).map(Cow::Borrowed)
+    }
+
+    /// Whether `row` has what a cell of the column can be written into: a unit is one of an amount.
+    pub(super) fn takes(&self, row: &SpreadsheetRow) -> bool {
+        !matches!(self.source, ColumnSource::Unit(_)) || self.get(row).is_some()
     }
 
     /// Which of `looks`, those of something worn, is for the body the column is of.
@@ -117,6 +133,20 @@ impl SpreadsheetColumn {
             })
     }
 
+    /// The column of what this one counts in, among `columns`, where that is one of its own.
+    pub(super) fn unit_beside<'c>(
+        &self,
+        columns: &'c [SpreadsheetColumn],
+    ) -> Option<&'c SpreadsheetColumn> {
+        let ColumnSource::Amount(counted) = &self.source else {
+            return None;
+        };
+        columns.iter().find(|column| match &column.source {
+            ColumnSource::Unit(of) => Arc::ptr_eq(of, counted),
+            _ => false,
+        })
+    }
+
     /// Whether a cell of the column holds what somebody looks like, or what is seen of something worn.
     pub(super) fn holds_look(&self) -> bool {
         matches!(self.cell, CellKind::Look | CellKind::Worn)
@@ -127,6 +157,9 @@ impl SpreadsheetColumn {
         match &self.source {
             ColumnSource::First(path) => Some(path.clone()),
             ColumnSource::WornBy { .. } => Some(vec![ItemDef::LOOKS.to_owned()]),
+            ColumnSource::Amount(counted) | ColumnSource::Unit(counted) => {
+                Some(counted.list().to_vec())
+            }
             _ => None,
         }
     }
@@ -144,7 +177,7 @@ impl SpreadsheetColumn {
                 .map_or_else(String::new, |number| words::figure(two_places(number))),
             _ => self
                 .get(row)
-                .map_or_else(String::new, |value| self.said(project, root, value)),
+                .map_or_else(String::new, |value| self.said(project, root, &value)),
         }
     }
 
@@ -173,7 +206,7 @@ impl SpreadsheetColumn {
             return Vec::new();
         };
         if SchemaMark::Color.is_on(held) {
-            return read(value).into_iter().collect();
+            return read(&value).into_iter().collect();
         }
         let parts = schema::properties(held);
         let colors = parts.iter().map(|(name, field)| {
@@ -185,6 +218,16 @@ impl SpreadsheetColumn {
 
     /// `value` as a cell of the column says it.
     pub(super) fn said(&self, project: &Project, root: &Value, value: &Value) -> String {
+        match &self.source {
+            ColumnSource::Amount(counted) if !value.is_number() => {
+                return counted.said(project, root, &self.schema, value);
+            }
+            ColumnSource::Unit(_) => {
+                let unit = counted::UNITS.iter().find(|(word, _)| value == word);
+                return unit.map_or_else(String::new, |(_, called)| (*called).to_owned());
+            }
+            _ => {}
+        }
         match (self.cell, value) {
             (_, Value::Array(numbers)) if matches!(self.holds(root), CellHolds::Numbers { .. }) => {
                 let numbers = numbers.iter().filter_map(Value::as_f64);
@@ -230,7 +273,7 @@ impl SpreadsheetColumn {
         match &self.source {
             ColumnSource::Formula(formula) => formula.worked(row),
             ColumnSource::UsedBy => Some(row.used as f64),
-            _ => self.get(row).and_then(Value::as_f64),
+            _ => self.get(row)?.as_f64(),
         }
     }
 
@@ -243,8 +286,10 @@ impl SpreadsheetColumn {
     }
 
     pub(super) fn holds(&self, root: &Value) -> CellHolds {
-        if let ColumnSource::HeldOrWorn = self.source {
-            return CellHolds::Named;
+        match self.source {
+            ColumnSource::HeldOrWorn | ColumnSource::Unit(_) => return CellHolds::Named,
+            ColumnSource::Amount(_) => return CellHolds::Formula,
+            _ => {}
         }
         if !matches!(self.cell, CellKind::Form) {
             return CellHolds::Shaped;
@@ -279,6 +324,12 @@ impl SpreadsheetColumn {
                 let held = looks.and_then(Value::as_array).map_or(0, Vec::len);
                 let at = looks.and_then(|looks| self.look_in(looks)).unwrap_or(held);
                 format!("{}/{at}", ItemDef::LOOKS)
+            }
+            ColumnSource::Amount(counted) | ColumnSource::Unit(counted) => {
+                match counted.place(&row.value) {
+                    Some(place) => place[1..].to_owned(),
+                    None => counted.list().join("/"),
+                }
             }
             _ => String::new(),
         };
@@ -383,7 +434,7 @@ pub(super) fn two_places(number: f64) -> f64 {
 /// Every column the table of `table` can show, in the order its page has them.
 pub(super) fn columns_of(
     project: &Project,
-    sheet: &SheetRows,
+    (sheet, rows): (&SheetRows, &[SpreadsheetRow]),
     table: &str,
 ) -> Vec<SpreadsheetColumn> {
     let mut columns = Vec::new();
@@ -392,6 +443,7 @@ pub(super) fn columns_of(
         return columns;
     };
     let root = &shape.shape;
+    let things: Vec<&Value> = rows.iter().map(|row| &*row.value).collect();
     fields(
         root,
         root,
@@ -400,6 +452,10 @@ pub(super) fn columns_of(
         if rules::lists(table) { 1 } else { DEEPEST },
         &mut |path, within, schema| {
             columns.push(field_column(root, table, path.to_vec(), within, schema));
+            let counted = counted::rows_in_field(project, (root, table), (path, schema), &things);
+            for row in counted {
+                columns.extend(counted_columns(root, within, schema, row));
+            }
         },
     );
     if table == EquipmentCategoryDef::TABLE {
@@ -520,11 +576,9 @@ fn field_column(
     schema: &Value,
 ) -> SpreadsheetColumn {
     let name = path.last().map_or("", String::as_str);
-    let titles: Vec<String> = within
-        .iter()
-        .cloned()
-        .chain([schema::label(name, schema)])
-        .collect();
+    let heading = counted::heading_of_field(root, table, schema);
+    let title = heading.map_or_else(|| schema::label(name, schema), str::to_owned);
+    let titles: Vec<String> = within.iter().cloned().chain([title]).collect();
     let held = schema::non_null(root, schema);
     SpreadsheetColumn {
         id: path.join("."),
@@ -541,6 +595,35 @@ fn field_column(
         source: ColumnSource::First(path),
         schema: schema.clone(),
     }
+}
+
+/// The column of what `row` counts, in the list `field`, and that of its unit where it has one.
+fn counted_columns(
+    root: &Value,
+    within: &[String],
+    field: &Value,
+    row: CountedRow,
+) -> Vec<SpreadsheetColumn> {
+    let titles: Vec<String> = within.iter().cloned().chain([row.title()]).collect();
+    let title = titles.join(" · ");
+    let schema = row.schema(root, field).clone();
+    let row = Arc::new(row);
+    let mut columns = vec![SpreadsheetColumn {
+        numeric: true,
+        schema,
+        ..read_off(&row.id(), &title, ColumnSource::Amount(row.clone()))
+    }];
+    if row.has_unit() {
+        columns.push(SpreadsheetColumn {
+            about: Some("Whether it is counted in points or in per cent".to_owned()),
+            ..read_off(
+                &format!("{}/unit", row.id()),
+                &format!("{title} · unit"),
+                ColumnSource::Unit(row),
+            )
+        });
+    }
+    columns
 }
 
 fn kind_of(table: &str, path: &[String]) -> CellKind {
@@ -615,11 +698,20 @@ pub(super) fn first_columns(
     }
     let told =
         shown.filter(|column| column.id != USED_BY && !SchemaMark::Asset.is_on(&column.schema));
-    let told = told.filter(|column| !matches!(column.cell, CellKind::Look | CellKind::Worn));
+    let told = told.filter(|column| {
+        let counts = matches!(
+            column.source,
+            ColumnSource::Amount(_) | ColumnSource::Unit(_)
+        );
+        !counts && !matches!(column.cell, CellKind::Look | CellKind::Worn)
+    });
     // A cell says of a list of parts only how many there are: any other column tells more.
     let of_parts = |column: &SpreadsheetColumn| {
-        let mut held = rows.iter().filter_map(|row| column.get(row)?.as_array());
-        held.any(|entries| entries.iter().any(Value::is_object))
+        let mut held = rows.iter().filter_map(|row| column.get(row));
+        held.any(|held| {
+            let entries = held.as_array();
+            entries.is_some_and(|entries| entries.iter().any(Value::is_object))
+        })
     };
     let mut told: Vec<(usize, &SpreadsheetColumn)> = told.enumerate().collect();
     told.sort_by_cached_key(|(_, column)| {

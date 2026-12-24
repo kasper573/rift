@@ -1624,7 +1624,7 @@ fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Opt
     let about = said.or_else(|| about(cx.root, field.schema));
     let more = match (&cx.starts, &cx.several) {
         (Some(starts), _) => starts.used(path),
-        (None, Some(_)) if stands.mixed().is_some() && values::is_number(cx.root, field.schema) => {
+        (None, Some(_)) if stands.mixed().is_some() && holds_numbers(cx.root, field.schema) => {
             Some("+20%, *1.2 or +5 changes each by its own number".to_owned())
         }
         _ => None,
@@ -1634,6 +1634,11 @@ fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Opt
         (Some(more), None) => Some(more),
         (None, about) => about.map(str::to_owned),
     }
+}
+
+/// Whether what is typed for `field` can work on the number that stands there.
+fn holds_numbers(root: &Value, field: &Value) -> bool {
+    values::is_number(root, field) || crate::does::holds_a_formula(root, field)
 }
 
 /// Why the value at `path` can't stay as it is.

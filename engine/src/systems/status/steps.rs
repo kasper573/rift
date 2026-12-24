@@ -278,6 +278,11 @@ pub enum BoostedStat {
 }
 
 impl BoostedStat {
+    /// Whether it is only ever raised by a share, and so never by points.
+    pub fn is_always_a_share(self) -> bool {
+        self.kind().is_none()
+    }
+
     fn kind(self) -> Option<StatKind> {
         Some(match self {
             BoostedStat::MaxHealth => StatKind::MaxHealth,

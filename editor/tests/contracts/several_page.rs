@@ -334,3 +334,49 @@ fn clicks_with_ctrl_and_shift_mark_things_together_and_esc_goes_back_to_one() {
     window.click_holding(&mut editor, ends[2].0, Modifiers::SHIFT);
     assert_eq!(marked(&editor).len(), 3, "Shift marks all between");
 }
+
+#[test]
+fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_have_it() {
+    let plate = |by: f64| json!([{ "boost": { "stat": "armor", "by": by } }]);
+    let by = "/while_active/0/boost/by";
+    for (typed, left) in [
+        ("20", [20.0, 20.0, 20.0]),
+        ("+50%", [30.0, 12.0, 9.0]),
+        ("-2", [18.0, 6.0, 4.0]),
+        ("=-10", [-10.0, -10.0, -10.0]),
+        ("+0", [20.0, 8.0, 6.0]),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut game = support::game().npc("bare", 10.0, json!({}));
+        let plated = [("cuirass", 20.0), ("greaves", 8.0), ("helm", 6.0)];
+        for (name, amount) in plated {
+            game = game.npc(name, 10.0, json!({ "while_active": plate(amount) }));
+        }
+        let mut editor = support::open(game, &scratch);
+        let all = paths("npc", &["cuirass", "greaves", "helm", "bare"]);
+        let mut page = Page::at(&mut editor, "npc", all.clone());
+        let inside = |page: &Page| {
+            let mut fields = page.thing.fields.iter();
+            let field = fields.find(|field| field.label == "By");
+            field.expect("the amount").clone()
+        };
+        let amount = inside(&page);
+        assert_eq!(
+            amount.stands.mixed(),
+            Some("mixed · 6–20"),
+            "{}",
+            state(&amount)
+        );
+
+        page.type_in(&mut editor, &amount.pointer, typed);
+
+        let held = |editor: &mut Editor, path: &str| {
+            let file = file_of(editor, path);
+            file.pointer(by).and_then(Value::as_f64)
+        };
+        for (path, left) in all.iter().zip(left) {
+            assert_eq!(held(&mut editor, path), Some(left), "{typed}");
+        }
+        assert_eq!(held(&mut editor, &all[3]), None, "{typed}: one without it");
+    }
+}

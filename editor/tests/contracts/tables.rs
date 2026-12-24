@@ -4,6 +4,7 @@
 use editor::app::Editor;
 use editor::project::ContentEdit;
 use editor::shown::ShownPasteAnswer;
+use editor::user::{FilterTest, TableFilter};
 use engine::core::content::fields_file;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
@@ -574,4 +575,216 @@ fn a_cell_no_line_of_text_can_say_is_changed_on_what_opens_over_it() {
         let sheet = Sheet::of(&mut editor, table);
         assert_eq!(sheet.cell(&row, column).0, said);
     }
+}
+
+/// Two plates and a pair of boots that boost their wearer, and a cape that boosts nothing.
+fn boosting() -> Game {
+    let boost = |stat: &str, by: f64| json!({ "boost": { "stat": stat, "by": by } });
+    let slowing = json!({ "boost": { "stat": "movement_speed", "by": -0.1, "share": true } });
+    let items = [
+        ("cuirass", json!([boost("armor", 20.0)])),
+        ("greaves", json!([boost("armor", 8.0), slowing])),
+        ("boots", json!([boost("movement_speed", 0.5)])),
+        ("cape", json!([])),
+    ];
+    items
+        .into_iter()
+        .fold(support::game(), |game, (name, rows)| {
+            game.equipment(name, json!({ "while_active": rows }))
+        })
+}
+
+const ARMOR: &str = "While worn · boost armor";
+const ARMOR_UNIT: &str = "While worn · boost armor · unit";
+const SPEED: &str = "While worn · boost movement speed";
+const SPEED_UNIT: &str = "While worn · boost movement speed · unit";
+
+/// Ticks what is called `column` in the list of all there is to show.
+fn tick(sheet: &mut Sheet, editor: &mut Editor, column: &str) {
+    let open = sheet.shown.columns_button.expect("the list of columns");
+    sheet.click(editor, open.center());
+    sheet.send(editor, egui::Event::Text(column.to_owned()));
+    let line = sheet.drawn.at(column);
+    sheet.click(editor, line);
+    sheet.press(editor, Key::Escape, Modifiers::NONE);
+}
+
+/// Has the table of `table` show the one column `column`, so all that is ticked beside it is in sight.
+fn show_only(editor: &mut Editor, table: &str, column: &str) {
+    editor.remember(|game| {
+        let view = game.tables.entry(table.to_owned()).or_default();
+        view.columns = vec![column.to_owned()];
+    });
+}
+
+fn rows_shown(sheet: &Sheet) -> Vec<String> {
+    let mut names: Vec<String> = (sheet.shown.names.iter())
+        .map(|(_, name, _)| name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_away() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(boosting(), &scratch);
+    let [cuirass, greaves, boots, cape] =
+        ["cuirass", "greaves", "boots", "cape"].map(|name| path("item", name));
+    let held = |editor: &mut Editor, item: &str| file_of(editor, item)["while_active"].clone();
+
+    show_only(&mut editor, "item", "category");
+    let mut sheet = Sheet::of(&mut editor, "item");
+    tick(&mut sheet, &mut editor, ARMOR);
+    tick(&mut sheet, &mut editor, SPEED);
+    for (item, armor, unit) in [
+        (&cuirass, "20", "points"),
+        (&greaves, "8", "points"),
+        (&cape, "", ""),
+    ] {
+        assert_eq!(sheet.cell(item, ARMOR).0, armor);
+        assert_eq!(sheet.cell(item, ARMOR_UNIT).0, unit, "ticked with it");
+    }
+    assert_eq!(sheet.cell(&greaves, SPEED).0, "-10");
+    assert_eq!(sheet.cell(&greaves, SPEED_UNIT).0, "per cent");
+    assert_eq!(sheet.cell(&boots, SPEED).0, "0.5");
+
+    sheet.mark(&mut editor, &cape, ARMOR);
+    sheet.type_over(&mut editor, "6", Key::Enter);
+    let six = json!([{ "boost": { "stat": "armor", "by": 6.0 } }]);
+    assert_eq!(held(&mut editor, &cape), six);
+    support::written_as_the_game_writes_it(&mut editor, "a boost typed");
+
+    sheet.mark(&mut editor, &cape, ARMOR_UNIT);
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let share = sheet.drawn.at("per cent");
+    sheet.click(&mut editor, share);
+    let share = json!([{ "boost": { "stat": "armor", "by": 0.06, "share": true } }]);
+    assert_eq!(held(&mut editor, &cape), share);
+    assert_eq!(
+        sheet.cell(&cape, ARMOR).0,
+        "6",
+        "the number stays as it reads"
+    );
+    sheet.mark(&mut editor, &cape, ARMOR);
+    sheet.type_over(&mut editor, "level(me) * 2", Key::Enter);
+    let formula = held(&mut editor, &cape)[0]["boost"]["by"].clone();
+    assert!(formula.is_object(), "{formula}");
+    editor.undo();
+    editor.undo();
+    assert_eq!(held(&mut editor, &cape), six);
+
+    sheet.mark(&mut editor, &cape, ARMOR);
+    sheet.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(
+        held(&mut editor, &cape),
+        Value::Null,
+        "with the last row the list goes"
+    );
+
+    // A cell opened and left as it was takes nothing, though what it says reads as a change.
+    sheet.mark(&mut editor, &greaves, SPEED);
+    let slowed = held(&mut editor, &greaves);
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(held(&mut editor, &greaves), slowed);
+    sheet.type_over(&mut editor, "=-25", Key::Enter);
+    assert_eq!(held(&mut editor, &greaves)[1]["boost"]["by"], -0.25);
+}
+
+#[test]
+fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_number() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(boosting(), &scratch);
+    for (field, test, value, left) in [
+        (
+            "while_active",
+            FilterTest::Has,
+            "boost armor",
+            &["cuirass", "greaves"][..],
+        ),
+        (
+            "while_active",
+            FilterTest::HasNot,
+            "boost armor",
+            &["boots", "cape"],
+        ),
+        (
+            "while_active/boost/stat=armor",
+            FilterTest::Above,
+            "10",
+            &["cuirass"],
+        ),
+    ] {
+        editor.remember(|game| {
+            let view = game.tables.entry("item".to_owned()).or_default();
+            view.columns = vec!["while_active/boost/stat=armor".to_owned()];
+            view.filters = vec![TableFilter {
+                field: field.to_owned(),
+                test,
+                value: value.to_owned(),
+            }];
+            view.formulas = vec!["boost armor / 2".to_owned()];
+            view.columns.push("=boost armor / 2".to_owned());
+        });
+        let sheet = Sheet::of(&mut editor, "item");
+        assert_eq!(rows_shown(&sheet), left, "{field} {value}");
+        if left.contains(&"cuirass") {
+            let half = sheet.cell(&path("item", "cuirass"), "boost armor / 2").0;
+            assert_eq!(half, "10");
+        }
+    }
+
+    editor.remember(|game| {
+        game.tables.clear();
+    });
+    show_only(&mut editor, "item", "category");
+    let mut sheet = Sheet::of(&mut editor, "item");
+    tick(&mut sheet, &mut editor, "While worn");
+    let add = sheet.shown.add_filter.expect("what adds a filter");
+    sheet.click(&mut editor, add.center());
+    let armor = sheet.drawn.at("boost armor");
+    sheet.click(&mut editor, armor);
+    assert_eq!(rows_shown(&sheet), ["cuirass", "greaves"]);
+}
+
+#[test]
+fn a_step_under_a_heading_is_a_column_of_the_kinds_that_can_do_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let damage = |amount: f64| json!({ "damage": { "type": "none", "amount": amount } });
+    let skill = |steps: Value| {
+        json!({
+            "name": "Strike",
+            "icon": "icons/hero.png",
+            "points": [1],
+            "does": [{ "when_used": { "do": steps } }],
+        })
+    };
+    let game = support::game()
+        .row("skill", "strike", skill(json!([damage(5.0)])))
+        .row("skill", "twice", skill(json!([damage(4.0), damage(6.0)])));
+    let mut editor = support::open(game, &scratch);
+    let [strike, twice] = ["strike", "twice"].map(|name| path("skill", name));
+    let [first, second] = ["When cast · damage", "When cast · damage 2"];
+    show_only(&mut editor, "skill", "types");
+    let mut sheet = Sheet::of(&mut editor, "skill");
+    tick(&mut sheet, &mut editor, first);
+    tick(&mut sheet, &mut editor, second);
+    assert_eq!(sheet.cell(&twice, second).0, "6");
+    assert_eq!(sheet.cell(&strike, second).0, "");
+
+    let ends = [&strike, &twice].map(|skill| sheet.cell(skill, first).1.center());
+    sheet.drag(&mut editor, ends[0], ends[1], Modifiers::NONE);
+    sheet.type_over(&mut editor, "+50%", Key::Enter);
+    let amounts = |editor: &mut Editor, skill: &str| -> Vec<Value> {
+        let file = file_of(editor, skill);
+        let steps = file["does"][0]["when_used"]["do"].as_array().cloned();
+        let steps = steps.unwrap_or_default().into_iter();
+        steps.map(|step| step["damage"]["amount"].clone()).collect()
+    };
+    assert_eq!(amounts(&mut editor, &strike), [7.5]);
+    assert_eq!(amounts(&mut editor, &twice), [6.0, 6.0]);
+    sheet.mark(&mut editor, &twice, first);
+    sheet.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert_eq!(amounts(&mut editor, &twice), [6.0]);
 }

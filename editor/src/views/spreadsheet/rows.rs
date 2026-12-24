@@ -12,6 +12,7 @@ use super::columns::{
 };
 use super::formula::Formula;
 use crate::app::Editor;
+use crate::does::counted;
 use crate::forms;
 use crate::project::{Project, ProjectFiles};
 use crate::rules;
@@ -120,7 +121,7 @@ pub fn sheet_of(editor: &mut Editor, table: &str) -> Option<SheetShown> {
     let known = built.columns.take();
     let known = known.filter(|(files, _)| files.revision() == project.files.revision());
     let (_, plain) = built.columns.insert(known.unwrap_or_else(|| {
-        let columns = columns_of(project, &SheetRows::of(table), table);
+        let columns = columns_of(project, (&SheetRows::of(table), &all), table);
         (project.files.clone(), Arc::new(columns))
     }));
     let formulas = view.formulas.iter().filter(|text| {
@@ -375,7 +376,8 @@ impl Sheet<'_> {
     /// Whether what the cell holds holds `wanted`: one of a list by what it is called, or a part of
     /// a text.
     fn lists(&self, column: &SpreadsheetColumn, row: &SpreadsheetRow, wanted: &str) -> bool {
-        let Some(Value::Array(held)) = column.get(row) else {
+        let held = column.get(row);
+        let Some(Value::Array(held)) = held.as_deref() else {
             let text = self.text(column, row).to_lowercase();
             return text.contains(&wanted.to_lowercase());
         };
@@ -384,8 +386,11 @@ impl Sheet<'_> {
             return false;
         };
         held.iter().any(|held| {
-            let said = column_item(self.project, self.root, item, held);
-            said.to_lowercase().contains(&wanted.to_lowercase())
+            let said = counted::said_of_row(self.project, self.root, item, held);
+            let said =
+                said.unwrap_or_else(|| vec![column_item(self.project, self.root, item, held)]);
+            let mut said = said.iter().map(|said| said.to_lowercase());
+            said.any(|said| said.contains(&wanted.to_lowercase()))
         })
     }
 

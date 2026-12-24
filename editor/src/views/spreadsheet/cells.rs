@@ -53,7 +53,7 @@ pub(super) fn look(
     };
     let held = column
         .get(row)
-        .map(|value| reader.from_json::<LookDef>(value));
+        .map(|value| reader.from_json::<LookDef>(&value));
     let mut held = match held.transpose() {
         Ok(held) => held.unwrap_or_default(),
         Err(reason) => {
@@ -100,7 +100,7 @@ pub(super) fn pairs(
         return CellEdit::Cancelled;
     };
     let reader = project.reader();
-    let held = column.get(row).and_then(|value| pairs_in(&reader, value));
+    let held = column.get(row).and_then(|value| pairs_in(&reader, &value));
     let mut held = held.unwrap_or_default();
     let before = held.clone();
     let stances = Stances::of(project, &reader);

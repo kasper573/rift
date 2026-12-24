@@ -418,7 +418,7 @@ fn fresh_on(cx: &FormCx, owner: &Owner, said: &Said) -> Option<Value> {
     Some(row)
 }
 
-fn one_key(word: &str, body: Value) -> Value {
+pub(super) fn one_key(word: &str, body: Value) -> Value {
     let mut row = Map::new();
     row.insert(word.to_owned(), body);
     Value::Object(row)
@@ -767,6 +767,6 @@ pub(super) fn menu_line(
 }
 
 /// Whether what is for the kinds `owners`, every kind where it names none, is for `owner`.
-fn is_for(owners: &[RunnerKind], owner: &Owner) -> bool {
+pub(super) fn is_for(owners: &[RunnerKind], owner: &Owner) -> bool {
     owners.is_empty() || owner.kind.is_none_or(|kind| owners.contains(&kind))
 }

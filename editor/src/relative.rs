@@ -44,7 +44,7 @@ fn read(number: &str) -> Option<f64> {
 }
 
 /// `number` without the noise working on it leaves in its last digits.
-fn tidy(number: f64) -> f64 {
+pub(crate) fn tidy(number: f64) -> f64 {
     (number * 1e6).round() / 1e6
 }
 

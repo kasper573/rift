@@ -51,9 +51,25 @@ pub(super) fn read_cell(
                 .or_else(|| number_typed(text, before, whole));
             number_value(number, whole, Bounds::of(held), text).map(Some)
         }
-        CellHolds::Numbers { whole } => {
-            numbers(root, &column.schema, column.get(row), text, whole).map(Some)
-        }
+        CellHolds::Numbers { whole } => numbers(
+            root,
+            &column.schema,
+            column.get(row).as_deref(),
+            text,
+            whole,
+        )
+        .map(Some),
+        CellHolds::Formula => match &column.source {
+            ColumnSource::Amount(counted) => counted
+                .read(
+                    project,
+                    (root, &column.schema),
+                    column.get(row).as_deref(),
+                    text,
+                )
+                .map(Some),
+            _ => Ok(None),
+        },
         CellHolds::Text => Ok(Some(Value::String(text.to_owned()))),
         CellHolds::YesOrNo => match text.to_lowercase().as_str() {
             "yes" | "y" | "true" => Ok(Some(Value::Bool(true))),
@@ -180,16 +196,23 @@ pub(super) fn reached<'c>(
     cells
         .into_iter()
         .filter(|(row, column)| alone || column.get(row).is_some())
+        .filter(|cell| alone || !holds_no_number(cell))
         .filter(|(row, column)| {
-            let ColumnSource::First(path) = &column.source else {
+            let Some(path) = column.field() else {
                 return true;
             };
             let base = engine::core::content::table_of(&row.key)
                 .and_then(|table| reader.scope().files_named(table)?.base_of(&row.key));
-            !(row.inherits(path)
+            !(row.inherits(&path)
                 && base.is_some_and(|base| marked.contains(&(base.to_owned(), column.id.clone()))))
         })
         .collect()
+}
+
+/// Whether the cell of `row` holds a formula where a number is typed over it.
+pub(super) fn holds_no_number((row, column): &(&SpreadsheetRow, &SpreadsheetColumn)) -> bool {
+    let held = column.get(row).filter(|_| column.numeric);
+    held.is_some_and(|held| !held.is_number())
 }
 
 /// Writes `cells` as one step called `label`, or says why it can't be.
@@ -203,7 +226,10 @@ pub(super) fn write(
         return Ok(());
     };
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
-    for cell in cells {
+    // What a new row counts is in points until its unit says otherwise, whichever stands first.
+    let is_unit = |cell: &&CellWrite| matches!(cell.column.source, ColumnSource::Unit(_));
+    let (units, others): (Vec<&CellWrite>, Vec<&CellWrite>) = cells.iter().partition(is_unit);
+    for cell in others.into_iter().chain(units) {
         let file = &cell.row.file;
         if !files.contains_key(file) {
             let held = if file == RULES_FILE {
@@ -232,6 +258,8 @@ pub(super) fn write(
 fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) {
     match &cell.column.source {
         ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => {}
+        ColumnSource::Amount(counted) => counted.put_amount(fields, cell.value.clone()),
+        ColumnSource::Unit(counted) => counted.put_unit(fields, cell.value.as_ref()),
         ColumnSource::First(path) => set_path(fields, path, cell.value.clone()),
         ColumnSource::WornBy { .. } => {
             let looks = fields.get(ItemDef::LOOKS).cloned().unwrap_or_default();

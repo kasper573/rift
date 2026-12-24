@@ -16,6 +16,8 @@ use super::formula::{self, Names, Wrong};
 use super::going_on::{self, GoingOn, Way, Ways, caret_in};
 use super::{Held, held, inputs_of, names_here, outline, ranks, row};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
+use crate::project::Project;
+use crate::relative::{is_relative, number_typed};
 use crate::rules;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownFormula};
@@ -154,7 +156,7 @@ fn mixed(
                         None => rules::lists(table) && !beside.iter().any(is_word),
                     }
                 });
-                let read_here = if typed { inputs_of(cx) } else { Vec::new() };
+                let read_here = if typed.is_some() { inputs_of(cx) } else { Vec::new() };
                 let inputs = read_here.iter().filter(|input| input.names_one_of(table));
                 let inputs: Vec<&str> = inputs.map(|input| input.name.as_str()).collect();
                 let reads = input_read(cx, value).filter(|name| inputs.contains(&name.as_str()));
@@ -239,10 +241,16 @@ fn line_of(
     });
     let box_id = id.with("box");
     let now = worked_out_now(cx, path, &names, going_on::offered(ui, box_id));
+    let of_several = cx.several.is_some();
+    // Typed on several things at once, a number is taken as any other field of theirs takes one.
+    let number = |typed: &str| {
+        let signed = is_relative(typed) || typed.trim().starts_with('=');
+        number_typed(typed, Some(1.0), false).filter(|_| of_several && signed)
+    };
     let mut told = None;
     let typed = forms::boxed(ui, cx, id, &held, path, |ui, draft| {
         let wrong_in = |draft: &str| {
-            let typed = !draft.trim().is_empty();
+            let typed = !draft.trim().is_empty() && number(draft).is_none();
             typed.then(|| read(draft).err()).flatten()
         };
         let wrong = wrong_in(draft);
@@ -328,11 +336,32 @@ fn line_of(
         *value = Value::Null;
         return FormChange::at(path);
     }
-    let read = read(&typed).map_err(|wrong| said_wrong(&wrong));
-    let read = read.and_then(|tree| {
-        let reads = cx.project.reader().from_json::<Formula>(&tree);
-        reads.map(|_| tree).map_err(|error| error.to_string())
-    });
+    if let Some(number) = number(&typed) {
+        // What stood there and was left as it was reads as a change once it is below zero.
+        if typed.trim() == held {
+            cx.state.accept(path);
+            return FormChange::default();
+        }
+        if !is_relative(&typed) {
+            cx.state.accept(path);
+            *value = Value::from(number);
+            return FormChange::at(path);
+        }
+        return match cx.work_on_each(path, &typed, (&schema::Bounds::default(), false)) {
+            Ok(()) => {
+                cx.state.accept(path);
+                FormChange::at(path)
+            }
+            Err(reason) => {
+                cx.state.refuse(path, typed, reason);
+                FormChange::default()
+            }
+        };
+    }
+    let read = match schema::share_typed(&typed).filter(|_| share) {
+        Some(share) => Ok(formula::number_value(share)),
+        None => read_line(cx.project, &typed, &names),
+    };
     match read {
         Ok(tree) => {
             cx.state.accept(path);
@@ -344,6 +373,13 @@ fn line_of(
             FormChange::default()
         }
     }
+}
+
+/// The formula `typed` is, as a file holds it, or why the game reads none in it.
+pub(super) fn read_line(project: &Project, typed: &str, names: &Names) -> Result<Value, String> {
+    let tree = formula::read(typed, names).map_err(|wrong| said_wrong(&wrong))?;
+    let reads = project.reader().from_json::<Formula>(&tree);
+    reads.map(|_| tree).map_err(|error| error.to_string())
 }
 
 /// Offers the value at `path`, typed as `held`, to be as strong as the skill the form is of, where

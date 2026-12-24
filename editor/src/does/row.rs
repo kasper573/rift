@@ -945,6 +945,62 @@ const HELD_AS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// A kind of row that comes down to one amount, which the table of a kind holds in a cell.
+#[derive(Debug, PartialEq)]
+pub struct Counted {
+    pub word: &'static str,
+    /// The value that is the amount, and the one that has it count as a share, where it has one.
+    pub amount: &'static str,
+    pub share: Option<&'static str>,
+    /// What the row is called without its amount: rows it calls alike are told apart by no more.
+    pub reads: &'static str,
+}
+
+impl Counted {
+    pub fn of(word: &str) -> Option<&'static Counted> {
+        COUNTED.iter().find(|counted| counted.word == word)
+    }
+}
+
+pub const COUNTED: &[Counted] = &[
+    Counted {
+        word: "boost",
+        amount: "by",
+        share: Some("share"),
+        reads: "boost {stat}< when {when}>",
+    },
+    Counted {
+        word: "resist",
+        amount: "by",
+        share: None,
+        reads: "resist {damage|every damage}< when {when}>",
+    },
+    Counted {
+        word: "empower",
+        amount: "by",
+        share: None,
+        reads: "empower <{skills} ><{damage} >blows< against {against}>< when {when}>",
+    },
+    Counted {
+        word: "shield",
+        amount: "points",
+        share: None,
+        reads: "shield<?stays , staying when spent>",
+    },
+    Counted {
+        word: "damage",
+        amount: "amount",
+        share: None,
+        reads: "damage",
+    },
+    Counted {
+        word: "heal",
+        amount: "amount",
+        share: None,
+        reads: "heal",
+    },
+];
+
 /// The step a skill starts with a value typed, that value, and what is typed: a blow as strong as
 /// whoever casts it, times the skill's own power.
 pub const STARTS_ON_A_SKILL: (&str, &str, &str) = ("damage", "amount", "damage(me) * power");
@@ -1058,6 +1114,12 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
             named.push((said.word, field));
         }
     }
+    for counted in COUNTED {
+        let told = fields_of(counted.reads).into_iter();
+        let stated = [Some(counted.amount), counted.share];
+        let stated = stated.into_iter().flatten().map(str::to_owned);
+        named.extend(told.chain(stated).map(|field| (counted.word, field)));
+    }
     for (word, field, _, _) in SAID_AS {
         named.push((*word, (*field).to_owned()));
     }
@@ -1075,7 +1137,7 @@ pub fn fields_named() -> Vec<(&'static str, String)> {
     named
 }
 
-fn fields_of(reads: &str) -> Vec<String> {
+pub(super) fn fields_of(reads: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut rest = reads;
     while let Some(at) = rest.find(['{', '?', '~']) {
@@ -1176,12 +1238,8 @@ pub(crate) fn lay_in(
         _ => "me",
     };
     let mut laying = Laying {
-        project,
-        root,
-        word: said.word,
         falls_on,
-        named: Vec::new(),
-        needs: None,
+        ..Laying::of(project, root, said.word)
     };
     let (reads, beside) = said.reads.split_once(BESIDE).unwrap_or((said.reads, ""));
     let mut laid = Laid::default();
@@ -1190,6 +1248,30 @@ pub(crate) fn lay_in(
     laid.needs = laying.needs.or_else(|| lacked(root, shape, body));
     laid.named = laying.named;
     laid
+}
+
+/// The row `body` of the kind `counted`, of the shape `shape`, laid out by what it is called.
+pub(super) fn counted_said(
+    project: &Project,
+    root: &Value,
+    counted: &Counted,
+    (shape, body): (&Value, &Value),
+) -> Laid {
+    let mut laid = Laid::default();
+    Laying::of(project, root, counted.word).lay(counted.reads, shape, body, "", &mut laid.pieces);
+    laid
+}
+
+/// How `value`, of the shape `shape`, reads in the field `field` of a row written with `word`.
+pub(super) fn value_said(
+    project: &Project,
+    root: &Value,
+    (word, field): (&str, &str),
+    shape: &Value,
+    value: &Value,
+) -> String {
+    let shape = schema::non_null(root, shape);
+    Laying::of(project, root, word).said(field, shape, value).0
 }
 
 /// What the row `body`, of the shape `shape`, can't be without and hasn't,
@@ -1238,6 +1320,17 @@ struct Laying<'a> {
 }
 
 impl<'a> Laying<'a> {
+    fn of(project: &'a Project, root: &'a Value, word: &'a str) -> Laying<'a> {
+        Laying {
+            project,
+            root,
+            word,
+            falls_on: "me",
+            named: Vec::new(),
+            needs: None,
+        }
+    }
+
     /// Lays `reads` out over `body`, which stands at `under` within the row.
     fn lay(
         &mut self,

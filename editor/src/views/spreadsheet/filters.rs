@@ -5,7 +5,7 @@ use ui::glyph::Mark;
 use ui::input::InputField;
 use ui::{controls, face, ink, menu, theme};
 
-use super::columns::{CellHolds, SpreadsheetColumn};
+use super::columns::{CellHolds, ColumnSource, SpreadsheetColumn};
 use super::paste::words_for;
 use super::rows::{NAME, SheetShown};
 use crate::app::Editor;
@@ -28,7 +28,15 @@ pub(super) fn show(
     let begins = match (marked, state.names.is_empty()) {
         (Some(column), _) => column.clone(),
         (None, false) => NAME.to_owned(),
-        (None, true) => view.columns.last().map_or(NAME, String::as_str).to_owned(),
+        (None, true) => {
+            let is_unit = |id: &&String| {
+                let mut columns = sheet.columns.iter();
+                let column = columns.find(|column| column.id == **id);
+                column.is_some_and(|column| matches!(column.source, ColumnSource::Unit(_)))
+            };
+            let added = view.columns.iter().rev().find(|id| !is_unit(id));
+            added.map_or(NAME, String::as_str).to_owned()
+        }
     };
     let Some(project) = editor.project.as_ref() else {
         return;
@@ -96,7 +104,7 @@ struct FilterForm<'f> {
     table: &'f str,
     sheet: &'f SheetShown,
     /// The column a new filter is of until another is picked: the one marked, else the one that was
-    /// added last.
+    /// added last, a unit added with what it is of left out.
     begins: String,
 }
 
@@ -218,12 +226,32 @@ impl FilterForm<'_> {
         picked
     }
 
+    /// What the rows are called that things have in the list `column` shows, or under its headings.
+    fn rows_in(&self, column: &SpreadsheetColumn) -> Vec<String> {
+        let ColumnSource::First(list) = &column.source else {
+            return Vec::new();
+        };
+        let counted = self.sheet.columns.iter().filter_map(|other| {
+            let ColumnSource::Amount(counted) = &other.source else {
+                return None;
+            };
+            let held = counted.stands_alone() && counted.list() == list;
+            (held && self.sheet.rows.iter().any(|row| other.get(row).is_some()))
+                .then(|| counted.name().to_owned())
+        });
+        counted.collect()
+    }
+
     fn names(&self, column: &SpreadsheetColumn, root: &serde_json::Value) -> Vec<String> {
         let held = schema::non_null(root, &column.schema);
         let of = match schema::kind(root, held) {
             schema::SchemaKind::Array(item) => schema::resolve(root, item),
             _ => held,
         };
+        let rows = self.rows_in(column);
+        if !rows.is_empty() {
+            return rows;
+        }
         if let Some(table) = schema::table_of(of) {
             let keys = self.project.reader().scope().paths_named(table).to_vec();
             let named = |key: &String| crate::forms::name_in(self.project, table, key);

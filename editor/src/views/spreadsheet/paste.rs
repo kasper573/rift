@@ -18,6 +18,7 @@ use super::rows::{SheetShown, SpreadsheetRow};
 use super::typing::{self, CellWrite, read_cell};
 use crate::app::Editor;
 use crate::clipboard::Clipboard;
+use crate::does::counted::UNITS;
 use crate::forms::{FormCx, FormState, name_in, name_of_thing};
 use crate::modal::CANCEL;
 use crate::picker;
@@ -154,10 +155,10 @@ pub(super) fn copied(
 fn copied_of(project: &Project, row: &SpreadsheetRow, column: &SpreadsheetColumn) -> Option<Value> {
     let value = column.get(row)?;
     if !column.holds_look() {
-        return Some(value.clone());
+        return Some(value.into_owned());
     }
     let reader = project.reader();
-    let look = look_paste::whole(project, &reader.from_json(value).ok()?)?;
+    let look = look_paste::whole(project, &reader.from_json(&value).ok()?)?;
     reader.to_json(&look).ok()
 }
 
@@ -280,7 +281,11 @@ pub(super) fn paste(
         }
         let fits = |value: &Value| {
             let held = schema::non_null(root, &column.schema);
-            matches!(column.source, ColumnSource::HeldOrWorn) || schema::fits(root, held, value)
+            let of_words = matches!(
+                column.source,
+                ColumnSource::HeldOrWorn | ColumnSource::Unit(_)
+            );
+            of_words || schema::fits(root, held, value)
         };
         let holds = match kept {
             Some(None) => Pasted::Value(None),
@@ -866,8 +871,15 @@ pub(super) fn words_for(
     root: &Value,
     column: &SpreadsheetColumn,
 ) -> Vec<(String, String)> {
-    if let ColumnSource::HeldOrWorn = column.source {
-        return typing::places_worn(project, root);
+    match column.source {
+        ColumnSource::HeldOrWorn => return typing::places_worn(project, root),
+        ColumnSource::Unit(_) => {
+            let units = UNITS.iter();
+            return units
+                .map(|(word, called)| ((*word).to_owned(), (*called).to_owned()))
+                .collect();
+        }
+        _ => {}
     }
     let schema = schema::non_null(root, &column.schema);
     if let Some((table, words)) = schema::row_or_word(root, schema) {

@@ -2,6 +2,7 @@
 //! their steps, the topics a talk jumps to and the routines it shares with others. Every list is
 //! an outline read from top to bottom, each row a sentence.
 
+pub(crate) mod counted;
 pub mod field;
 pub mod formula;
 mod going_on;

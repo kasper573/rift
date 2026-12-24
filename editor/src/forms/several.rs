@@ -61,6 +61,8 @@ pub(crate) struct SeveralEdits {
     in_some: Vec<String>,
     /// The places whose value was set whole where they held different ones.
     whole: HashSet<String>,
+    /// Whether a number was worked on in each, which is all there is to write.
+    worked: bool,
 }
 
 impl SeveralThings {
@@ -115,9 +117,9 @@ impl SeveralThings {
         let mut shown = String::new();
         let mut own = String::new();
         for segment in pointer.split('/').skip(1) {
+            let segment = without_shape(segment);
             let matched = self.rows.get(&shown);
             let index = matched.and_then(|rows| rows.get(segment.parse::<usize>().ok()?));
-            let segment = without_shape(segment);
             shown = format!("{shown}/{segment}");
             own = match (matched, index) {
                 (None, _) => format!("{own}/{segment}"),
@@ -451,6 +453,9 @@ fn mixed_words(cx: &FormCx, field: FieldOf, having: &[(usize, &Value)], count: u
                     format!("mixed · {different} different lines")
                 }
                 _ if one => "mixed".to_owned(),
+                _ if crate::does::holds_a_formula(cx.root, field.schema) => {
+                    format!("mixed · {different} different formulas")
+                }
                 _ => format!("mixed · {different} {}", in_the_plural(field.name)),
             }
         }
@@ -528,7 +533,7 @@ impl FormCx<'_> {
         let Some(several) = self.several.clone() else {
             return;
         };
-        let Some(value) = several.shown.pointer(path) else {
+        let Some(value) = several.shown.pointer(&plain_pointer(path)) else {
             return;
         };
         if let Some((list, _)) = path.rsplit_once('/')
@@ -573,7 +578,7 @@ impl FormCx<'_> {
 
     /// Works `typed`, as `+20%`, on the number each of the several things holds at `path`, passing
     /// over one that takes it from another of them: why it can't be, where one would be refused.
-    pub(super) fn work_on_each(
+    pub(crate) fn work_on_each(
         &mut self,
         path: &str,
         typed: &str,
@@ -614,6 +619,7 @@ impl FormCx<'_> {
                 });
             }
         }
+        self.edits.worked = true;
         self.edits.writes.extend(edits);
         self.edits.following += following;
         self.edits.without_number += without_number;
@@ -622,7 +628,7 @@ impl FormCx<'_> {
 
     /// Tells that the several things held different values at `path`, all set to one now.
     pub(super) fn set_whole(&mut self, path: &str) {
-        self.edits.whole.insert(path.to_owned());
+        self.edits.whole.insert(plain_pointer(path));
     }
 
     /// Takes the change the form made at `path` of what it showed, `after` now, to every thing.
@@ -630,7 +636,7 @@ impl FormCx<'_> {
         let Some(several) = self.several.clone() else {
             return;
         };
-        if self.edits.writes.is_empty() {
+        if self.edits.writes.is_empty() && !self.edits.worked {
             let place = plain_pointer(path);
             let (before, after) = (several.shown.pointer(&place), after.pointer(&place));
             self.reach_with(&place, before, after);
@@ -706,7 +712,7 @@ pub(super) fn shared_rows(
         };
         let folds = cx.folds_at(&at);
         let open = !cx.state.folded.contains(&folds);
-        let sentence = sentence(cx, item, row);
+        let sentence = shared_sentence(cx, &several, item, (row, &at));
         let shown = FoldCard {
             id: egui::Id::new(("shared row", &folds)),
             title: &title,
@@ -749,6 +755,41 @@ pub(super) fn shared_rows(
         }
     }
     changed
+}
+
+/// The row `row` at `at` in a sentence: only what all that have it say of it, and that the rest is
+/// mixed, where they hold it apart.
+fn shared_sentence(
+    cx: &FormCx,
+    several: &SeveralThings,
+    item: &Value,
+    (row, at): (&Value, &str),
+) -> String {
+    let mut agreed = row.clone();
+    for thing in 0..several.len() {
+        if let Some(other) = several.held(thing, at) {
+            keep_alike(&mut agreed, other);
+        }
+    }
+    let said = sentence(cx, item, &agreed);
+    if agreed == *row {
+        said
+    } else {
+        format!("{said} · mixed")
+    }
+}
+
+/// Leaves in `value` only what `other` says too.
+fn keep_alike(value: &mut Value, other: &Value) {
+    if let (Value::Object(fields), Value::Object(others)) = (value, other) {
+        fields.retain(|name, held| match (&mut *held, others.get(name)) {
+            (Value::Object(_), Some(other)) => {
+                keep_alike(held, other);
+                true
+            }
+            (held, other) => other == Some(&*held),
+        });
+    }
 }
 
 /// The row that adds one more to the list at `path` of every one of the several things.
