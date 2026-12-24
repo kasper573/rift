@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{Meters, StoreyPos};
+use engine::core::units::{Degrees, Meters, StoreyPos};
 use engine::core::work::{WorkKind, WorkStep};
 use engine::systems::GameSettings;
 use engine::systems::area::group::Flattened;
@@ -126,17 +126,14 @@ fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
     );
     let walk = area.walk();
     let mut steep = 0usize;
-    let mut steepest: Option<(f64, Pos<Meters>)> = None;
+    let mut steepest: Option<(Degrees, Pos<Meters>)> = None;
     let mut parts: Vec<(usize, Pos<Meters>, WalkReach)> = Vec::new();
     let asked = across * down;
     for row in 0..down {
         for column in 0..across {
             let along = |nth: usize| (nth as f64 + 0.5) * step;
             let at = Pos::new(from.x + along(column), from.y + along(row));
-            let high = |dx: f64, dy: f64| area.heights.height_at(Pos::new(at.x + dx, at.y + dy)).0;
-            let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
-            let slope = fall.atan().to_degrees();
-            if slope > f64::from(area.max_slope.0) {
+            if let Some(slope) = area.too_steep_at(at) {
                 steep += 1;
                 if steepest.is_none_or(|(most, _)| slope > most) {
                     steepest = Some((slope, at));

@@ -19,14 +19,14 @@ use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Offset, Pos, Rect};
-use engine::core::units::{MeterPos, MeterSize, Meters};
+use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, Thing};
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
-use super::camera::AreaCanvas;
+use super::camera::{AreaCanvas, WorkedFloor};
 use super::{AreaFrame, AreaSnapshot, draw, handles, selected_parts, shapes};
 use crate::app::Editor;
 use crate::doc::{DocModule, NodeId};
@@ -112,15 +112,16 @@ pub(super) fn overlay_walk(
     }
     let hatch = EStroke::new(1.5, ink::wash(theme::BLOCKED, 0.6));
     let mut under_pointer = None;
-    for (square, steeper) in shown.traces.iter().flat_map(|traced| traced.steep.iter()) {
-        if !canvas.sees(*square) {
+    for (cell, slope) in shown.traces.iter().flat_map(|traced| traced.steep.iter()) {
+        let square = cell.bounds();
+        if !canvas.sees(square) {
             continue;
         }
         let low = square.origin;
         let high = low + Offset::new(square.size.width, square.size.height);
         painter.line_segment([canvas.to_screen(low), canvas.to_screen(high)], hatch);
         if frame.pointer_ground.is_some_and(|at| square.contains(at)) {
-            under_pointer = Some(*steeper);
+            under_pointer = Some(slope.0 - area.max_slope.0);
         }
     }
     if let (Some(steeper), Some(at)) = (under_pointer, frame.pointer_ground) {
@@ -128,7 +129,7 @@ pub(super) fn overlay_walk(
             canvas.to_screen(at) + egui::Vec2::new(12.0, 14.0),
             format!(
                 "{:.0}° steeper than the {:.0}° a body climbs",
-                steeper.0, area.max_slope.0
+                steeper, area.max_slope.0
             ),
             theme::BLOCKED,
         );
@@ -144,12 +145,8 @@ pub(super) fn overlay_walk(
         if !canvas.sees(climb.bounds) {
             continue;
         }
-        let ends = [climb.line.foot, climb.line.top].map(|end| {
-            canvas.lifted(
-                end.at,
-                Meters(end.height.0 - area.heights.height_at(end.at).0),
-            )
-        });
+        let ends = [climb.line.foot, climb.line.top]
+            .map(|end| canvas.point_at(DVec3::new(end.at.x, end.height.0, end.at.y)));
         painter.line_segment(ends, link);
         for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
             arrowhead(painter, from, to, link);
@@ -386,14 +383,13 @@ impl Footing {
     /// The middle of what a glance measures, on the ground `canvas` has at hand.
     fn middle(&self, canvas: &AreaCanvas) -> DVec3 {
         let at = self.glanced.center();
-        DVec3::new(at.x, canvas.ground().height_at(at).0, at.y)
+        DVec3::new(at.x, canvas.height_at(at).0, at.y)
     }
 
     /// The corners of the rectangle, on the ground `canvas` has at hand.
     fn corners(&self, canvas: &AreaCanvas) -> [DVec3; 4] {
-        let mut ground = canvas.ground().reader();
         engine::core::geometry::corners(self.bounds)
-            .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
+            .map(|at| DVec3::new(at.x, canvas.height_at(at).0, at.y))
     }
 
     /// The way round the rectangle on the ground, closed back to its start, each side bent over
@@ -493,6 +489,8 @@ impl LaidSet {
 struct PickedOutlines {
     mapped: Arc<super::Mapped>,
     area: Arc<Area>,
+    /// The floor worked on, and its building.
+    floor: Option<(WorkedFloor, Option<NodeId>)>,
     standing: HashSet<String>,
     color: Color32,
     outlined: Vec<(NodeId, Color32, bool)>,
@@ -507,8 +505,21 @@ impl PickedOutlines {
                 .iter()
                 .filter_map(|&(id, color, bold)| {
                     let footing = self.mapped.footings.get(id, || None)?.as_ref()?;
+                    let mut points = footing.bent(&self.area);
+                    if let Some((floor, building)) = &self.floor {
+                        let whole = *building == Some(id);
+                        points = (points.iter())
+                            .map(|&at| {
+                                if whole || floor.holds(Pos::new(at.x, at.z)) {
+                                    at.with_y(floor.height.0)
+                                } else {
+                                    at
+                                }
+                            })
+                            .collect();
+                    }
                     Some(GroundLine {
-                        points: footing.bent(&self.area),
+                        points,
                         color,
                         bold,
                     })
@@ -633,7 +644,8 @@ pub(super) fn overlay_modules(
         let mut asked: Vec<&String> = selected.iter().chain(&parts).collect();
         asked.sort_unstable();
         let seen: Vec<NodeId> = in_sight.iter().map(|module| module.id).collect();
-        (frame.made, hovered, asked, seen).hash(&mut hasher);
+        let floor = canvas.floor().map(|floor| floor.height.0.to_bits());
+        (frame.made, floor, hovered, asked, seen).hash(&mut hasher);
         hasher.finish()
     };
     let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
@@ -864,6 +876,10 @@ fn pick_outlines<'a>(
     PickedOutlines {
         mapped: frame.mapped.clone(),
         area: frame.picture.area.clone(),
+        floor: frame.canvas.floor().map(|floor| {
+            let building = frame.doc.module_at(&floor.building);
+            (floor.clone(), building.map(|building| building.id))
+        }),
         standing,
         color,
         outlined,

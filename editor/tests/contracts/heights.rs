@@ -28,6 +28,7 @@ fn an_import_of_heights_is_one_undo_with_each_refusal_as_a_case() {
     a_picture_that_cannot_be_heights_is_refused_by_name();
     what_is_doubted_is_said();
     a_picture_laid_on_a_shaped_area_moves_its_water_when_asked();
+    the_ground_a_way_shapes_counts_among_the_slopes_of_new_ground();
     a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled();
     an_empty_area_stands_as_wide_as_the_picture_before_it_is();
     the_person_for_scale_stands_where_a_house_does_not_hide_it();
@@ -215,6 +216,51 @@ fn a_picture_laid_on_a_shaped_area_moves_its_water_when_asked() {
     }
     editor.undo();
     assert_eq!(files(&mut editor, &scratch), before, "one undo");
+}
+
+fn the_ground_a_way_shapes_counts_among_the_slopes_of_new_ground() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let lane = json!({
+        "width": 2.0,
+        "terrain": path("terrain", testkit::TURF),
+        "steepest": 8.0,
+        "shoulder": 1.0,
+    });
+    let along = json!([{
+        "type": "way",
+        "way": path("way", "lane"),
+        "points": [{ "x": 4.0, "y": 16.0 }, { "x": 28.0, "y": 16.0 }],
+    }]);
+    let game = |scene| {
+        support::game()
+            .area(support::AREA, &Map::open(32, 32), scene)
+            .row("way", "lane", lane.clone())
+    };
+    let bank = read(ImageBuffer::from_fn(33, 33, |_, y| {
+        Luma([(y * u32::from(u16::MAX) / 32) as u16])
+    }));
+    let settings = HeightSettings {
+        white: Meters(9.0),
+        at: Pos::new(8.0, 8.0),
+        ..HeightSettings::default()
+    };
+    let too_steep = |scene, scratch: &tempfile::TempDir| {
+        let editor = support::open(game(scene), scratch);
+        let reviewed = review(&editor, &area(), &bank, &settings).expect("an area");
+        (reviewed.steepest, reviewed.too_steep)
+    };
+    let haven = json!([{
+        "type": "place",
+        "safe": true,
+        "outlines": [testkit::box_border([1.0, 1.0, 2.0, 2.0])],
+    }]);
+    let (_, open) = too_steep(haven, &scratch);
+    let scratch = tempfile::tempdir().expect("scratch");
+    let (steepest, crossed) = too_steep(along, &scratch);
+    assert!(
+        crossed > open && steepest.0 > 38.0,
+        "the banks of a lane level across the slope are too steep: {crossed} against {open}"
+    );
 }
 
 fn a_piece_stands_on_the_stage_until_it_is_imported_or_cancelled() {

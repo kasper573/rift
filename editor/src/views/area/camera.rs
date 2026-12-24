@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
+use engine::core::geometry::inside_outline;
 use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
-use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
-use engine::systems::area::Area;
+use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians, Storey};
+use engine::systems::area::{Area, AreaBuilding};
 use serde::{Deserialize, Serialize};
 use ui::egui::{self, PointerButton, Pos2, Rect as ERect, Response, Ui};
 
@@ -284,6 +285,62 @@ pub struct AreaCanvas {
     /// The area's heights read at hand: a canvas is asked many times a frame where the ground
     /// shows, and never holds the frame up to work the ground out.
     ground: Heightfield,
+    /// The floor worked on, where the stage is inside of a building.
+    floor: Option<WorkedFloor>,
+}
+
+/// A floor over the ground that is worked on inside of a building: over the ground the building
+/// stands on, what is drawn and pointed at on the ground lies on the floor instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkedFloor {
+    /// Where the building is written in the scene.
+    pub building: String,
+    pub height: Meters,
+    bounds: Rect<Meters>,
+    rooms: Vec<Vec<Pos<Meters>>>,
+}
+
+/// How far off the outlines of its rooms, which run along the middle of its walls, a building
+/// still stands.
+const WALLS_REACH: Meters = Meters(0.5);
+
+impl WorkedFloor {
+    /// The floor of `storey` of the building at `pointer`, which stands as `building`: none for
+    /// the storey that lies on the ground.
+    pub fn of(pointer: &str, building: &AreaBuilding, storey: Storey) -> Option<WorkedFloor> {
+        if storey.is_ground() {
+            return None;
+        }
+        let height = building.storeys.get(storey.index())?.low;
+        let rooms = building.storeys.iter().flat_map(|storey| &storey.rooms);
+        Some(WorkedFloor {
+            building: pointer.to_owned(),
+            height,
+            bounds: building.bounds.inflate(WALLS_REACH.0, WALLS_REACH.0),
+            rooms: rooms.cloned().collect(),
+        })
+    }
+
+    /// Whether the building stands on the ground at `at`.
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        self.bounds.contains(at)
+            && self.rooms.iter().any(|room| {
+                inside_outline(room, at)
+                    || (0..room.len()).any(|side| {
+                        let (from, to) = (room[side], room[(side + 1) % room.len()]);
+                        let run = to - from;
+                        let along = (at - from).dot(run) / run.square_length().max(f64::EPSILON);
+                        at.distance(from + run * along.clamp(0.0, 1.0)).0 <= WALLS_REACH.0
+                    })
+            })
+    }
+
+    /// Where `ray` comes down on the floor.
+    fn hit(&self, ray: WorldRay) -> Option<Pos<Meters>> {
+        let along = (self.height.0 - ray.origin.y) / ray.direction.y;
+        let at = (along.is_finite() && along > 0.0).then(|| ray.landing(along))?;
+        self.holds(at).then_some(at)
+    }
 }
 
 impl AreaCanvas {
@@ -308,7 +365,31 @@ impl AreaCanvas {
             view,
             area,
             ground,
+            floor: None,
         }
+    }
+
+    /// The canvas with `floor` worked on.
+    pub fn on_floor(self, floor: Option<WorkedFloor>) -> AreaCanvas {
+        AreaCanvas { floor, ..self }
+    }
+
+    /// The floor worked on, where the stage is inside of a building.
+    pub fn floor(&self) -> Option<&WorkedFloor> {
+        self.floor.as_ref()
+    }
+
+    /// How high what lies on the ground at `at` lies: on the floor worked on, else on the ground
+    /// read at hand.
+    pub fn height_at(&self, at: Pos<Meters>) -> Meters {
+        self.floor_at(at)
+            .unwrap_or_else(|| self.ground.height_at(at))
+    }
+
+    fn floor_at(&self, at: Pos<Meters>) -> Option<Meters> {
+        (self.floor.as_ref())
+            .filter(|floor| floor.holds(at))
+            .map(|floor| floor.height)
     }
 
     /// The area's heights read at hand, as the canvas reads them.
@@ -349,15 +430,15 @@ impl AreaCanvas {
     /// finest, as a pick there finds it after: the ground read for it waits on nothing but its
     /// own tiles, and the reads at hand after it find them.
     pub(crate) fn to_screen_read(&self, at: Pos<Meters>) -> Pos2 {
-        let ground = self.area.heights.height_at(at);
+        let ground = self.floor_at(at);
+        let ground = ground.unwrap_or_else(|| self.area.heights.height_at(at));
         self.point(self.world_point(at, ground))
     }
 
     /// Where a point `height` above the ground shows on the screen; a point behind the camera is
     /// put far off it.
     pub fn lifted(&self, at: Pos<Meters>, height: Meters) -> Pos2 {
-        let ground = self.ground.height_at(at);
-        self.point(self.world_point(at, ground + height))
+        self.point(self.world_point(at, self.height_at(at) + height))
     }
 
     /// Where a point in the world's own metres shows on the screen; a point behind the camera is
@@ -381,14 +462,19 @@ impl AreaCanvas {
         self.view.ray(Vec2::new(window.x, window.y))
     }
 
-    /// The ground under a screen point, when it points at the area.
+    /// The ground under a screen point, or what of the floor worked on lies there, when it points
+    /// at the area.
     pub(crate) fn to_ground(&self, screen: Pos2) -> Option<Pos<Meters>> {
-        ground_hit_through(
-            &self.ground,
-            self.area.size.bounds().inflate(0.5, 0.5),
-            self.origin().ray(self.ray(screen)),
-            self.view.lens(),
-        )
+        let ray = self.origin().ray(self.ray(screen));
+        let on_floor = self.floor.as_ref().and_then(|floor| floor.hit(ray));
+        on_floor.or_else(|| {
+            ground_hit_through(
+                &self.ground,
+                self.area.size.bounds().inflate(0.5, 0.5),
+                ray,
+                self.view.lens(),
+            )
+        })
     }
 
     /// Screen pixels a metre of ground takes at the camera's target.
@@ -401,7 +487,7 @@ impl AreaCanvas {
     pub fn glance(&self, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
         let middle = ground.center();
         self.glance_from(
-            DVec3::new(middle.x, self.ground.height_at(middle).0, middle.y),
+            DVec3::new(middle.x, self.height_at(middle).0, middle.y),
             ground,
         )
     }
@@ -561,7 +647,7 @@ impl AreaCanvas {
         ground: &mut GroundReader<'_, GroundHeight>,
         at: Pos<Meters>,
     ) -> ShownPoint {
-        let height = ground.height_at(at);
+        let height = (self.floor_at(at)).unwrap_or_else(|| ground.height_at(at));
         match self.view.project(self.world_point(at, height)) {
             Some(window) => ShownPoint {
                 on_screen: self.screen.min + ui::egui::Vec2::new(window.x, window.y),

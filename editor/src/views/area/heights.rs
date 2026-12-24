@@ -10,8 +10,8 @@ use engine::core::ground::{
     self, GroundHeight, GroundSize, Level, LiquidLevel, SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{Degrees, GROUND_ORIGIN, Meters};
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::core::units::{CellPos, Degrees, GROUND_ORIGIN, GridSize, GroundCell, Meters};
+use engine::systems::area::{self, Area, AreaDef, AreaModule};
 use image::{DynamicImage, ImageFormat};
 use rayon::prelude::*;
 
@@ -23,8 +23,8 @@ use crate::tabs::file_title;
 const FEW_HEIGHTS: usize = 256;
 /// The share of too steep ground past which a designer is told of it.
 const STEEP_SHARE: f64 = 0.25;
-/// The most points across and down the picture its slopes are asked at.
-const STEEP_POINTS: f64 = 1024.0;
+/// The most cells across and down the picture its slopes are asked at.
+const STEEP_CELLS: f64 = 1024.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MetresPerPixel(pub f64);
@@ -309,7 +309,8 @@ impl HeightNote {
 #[derive(Clone, Debug)]
 pub struct HeightReview {
     pub extent: HeightExtent,
-    /// How steep the steepest of the ground it lays is, and the share of it bodies can't climb.
+    /// How steep the steepest of the ground it lays is once everything that shapes ground has,
+    /// and the share of it bodies can't climb.
     pub steepest: Degrees,
     pub too_steep: f64,
     /// How many placed things stand where the ground changes.
@@ -368,12 +369,14 @@ impl HeightExtent {
 }
 
 impl HeightReview {
-    /// What laying `picture` on `area`, as `reader` reads it, would do to the game of `content`.
+    /// What laying `picture` on `area`, as `reader` reads it, would do to the game of `content`:
+    /// it would stand as `stood`, none where it can't be laid.
     pub fn of(
         area: &AreaDef,
         (content, reader): (&Content, &FolderReader),
         picture: &HeightPicture,
         settings: &HeightSettings,
+        stood: Option<&Area>,
     ) -> HeightReview {
         let extent = HeightExtent::of(area, picture, settings);
         let mut review = HeightReview {
@@ -386,7 +389,9 @@ impl HeightReview {
         };
         let laying = Laying::of(area, picture, settings);
         if let Some((ground, block)) = laying.ground() {
-            (review.steepest, review.too_steep) = laying.steepness(ground, area.steepest_walk);
+            if let Some(stood) = stood {
+                (review.steepest, review.too_steep) = steepness(stood, ground);
+            }
             if review.too_steep > STEEP_SHARE {
                 review.notes.push(HeightNote::TooSteep {
                     share: review.too_steep,
@@ -409,8 +414,12 @@ pub fn review(
     let (Some(content), Some(reader)) = (editor.loaded(), editor.reader()) else {
         return Err("The folder does not load.".to_owned());
     };
+    let stood = (content.by_path::<AreaDef>(bundle))
+        .and_then(|id| laid(id.get(&content), picture, settings))
+        .and_then(|laid| area::picture_of(&content, &laid, area::Kept::All));
+    let stood = stood.as_ref().map(|picture| picture.area.as_ref());
     let of = (&content, reader.as_ref());
-    Ok(HeightReview::of(&area, of, picture, settings))
+    Ok(HeightReview::of(&area, of, picture, settings, stood))
 }
 
 /// `area` with the ground of `picture` in it: its heights, its size where it was empty, the
@@ -576,36 +585,33 @@ impl<'a> Laying<'a> {
         };
         Some((ground, block))
     }
+}
 
-    /// How steep the steepest of `ground` is, and the share of it steeper than `steepest`, asked
-    /// over a metre each way.
-    fn steepness(&self, ground: Rect<Meters>, steepest: Degrees) -> (Degrees, f64) {
-        let points = |side: f64| {
-            let samples = (side * f64::from(SAMPLES_PER_METER)).ceil();
-            samples.clamp(1.0, STEEP_POINTS) as u32
-        };
-        let (columns, rows) = (points(ground.size.width), points(ground.size.height));
-        let step_x = ground.size.width / f64::from(columns);
-        let step_y = ground.size.height / f64::from(rows);
-        let slope = |column: u32, row: u32| {
-            let x = ground.min_x() + (f64::from(column) + 0.5) * step_x;
-            let y = ground.min_y() + (f64::from(row) + 0.5) * step_y;
-            let high = |dx: f64, dy: f64| self.height_at(Pos::new(x + dx, y + dy)).0;
-            let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
-            Degrees(fall.atan().to_degrees() as f32)
-        };
-        let (most, steep) = (0..rows)
-            .into_par_iter()
-            .map(|row| {
-                (0..columns).fold((0.0f32, 0u32), |(most, steep), column| {
-                    let slope = slope(column, row).0;
-                    (most.max(slope), steep + u32::from(slope > steepest.0))
+/// How steep the steepest of `ground` of `area` is, and the share of it bodies can't climb.
+fn steepness(area: &Area, ground: Rect<Meters>) -> (Degrees, f64) {
+    let cells = |low: f64, high: f64| {
+        let (first, last) = ((low + 0.5).floor() as i32, (high + 0.5).floor() as i32);
+        let step = ((f64::from(last - first) / STEEP_CELLS).ceil() as usize).max(1);
+        (first..last.max(first + 1)).step_by(step)
+    };
+    let columns = cells(ground.min_x(), ground.max_x());
+    let rows: Vec<i32> = cells(ground.min_y(), ground.max_y()).collect();
+    let asked = rows.len() * columns.len();
+    let (most, steep) = rows
+        .into_par_iter()
+        .map(|row| {
+            columns
+                .clone()
+                .fold((0.0f32, 0usize), |(most, steep), column| {
+                    let cell = CellPos::new(column, row);
+                    let slope = (area.heights.steepest_in(cell, GridSize::new(1, 1)))[0];
+                    let barred =
+                        slope > area.max_slope && area.too_steep_at(cell.center()).is_some();
+                    (most.max(slope.0), steep + usize::from(barred))
                 })
-            })
-            .reduce(|| (0.0, 0), |a, b| (a.0.max(b.0), a.1 + b.1));
-        let share = f64::from(steep) / (f64::from(columns) * f64::from(rows));
-        (Degrees(most), share)
-    }
+        })
+        .reduce(|| (0.0, 0), |a, b| (a.0.max(b.0), a.1 + b.1));
+    (Degrees(most), steep as f64 / asked as f64)
 }
 
 /// A block of the ground's finest samples.

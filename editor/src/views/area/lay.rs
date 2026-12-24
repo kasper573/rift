@@ -12,8 +12,8 @@ use engine::systems::area::group::{GroupCopy, GroupDef, GroupId};
 use engine::systems::area::prop::{PropId, PropStance, Scatter};
 use engine::systems::area::scene::{self, SceneGroup, SceneNode};
 use engine::systems::area::{
-    Area, AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog,
-    ShowsName, Thing,
+    AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog, ShowsName,
+    Thing,
 };
 use engine::systems::build::{
     Building, BuildingId, BuildingOpening, BuildingPartition, BuildingStairs, Floor, FloorId,
@@ -618,8 +618,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     };
     let harvested = matches!(what, LifeKind::Prop(_));
     if gesture.is_click() {
-        let slope = slope_at(cx.area, at);
-        if !harvested && slope.0 > cx.area.max_slope.0 {
+        if !harvested && let Some(slope) = cx.area.too_steep_at(at) {
             return Err(Refused::because(format!(
                 "Too steep to stand on here ({:.0}°)",
                 slope.0
@@ -679,13 +678,6 @@ fn across(size: Size<Meters>) -> String {
         crate::forms::metres(size.width),
         crate::forms::metres(size.height)
     )
-}
-
-/// How steep the ground of `area` is at `at`.
-fn slope_at(area: &Area, at: Pos<Meters>) -> Degrees {
-    let high = |dx: f64, dy: f64| area.heights.height_at(Pos::new(at.x + dx, at.y + dy)).0;
-    let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
-    Degrees(fall.atan().to_degrees() as f32)
 }
 
 /// The level a body laid in `hollow` stands at, `over` metres above the ground at its point: to

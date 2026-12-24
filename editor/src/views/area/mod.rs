@@ -79,7 +79,7 @@ use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
 use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
-use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey};
+use engine::core::units::{Degrees, MeterSize, Meters, Radians, Storey, StoreyPos};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::Pose;
 use engine::systems::actor::appearance::look;
@@ -91,8 +91,8 @@ use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
-    self, AreaDef, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture, Pictured,
-    Thing, Weather,
+    self, AreaBuilding, AreaDef, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture,
+    Pictured, Thing, Weather,
 };
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -100,7 +100,7 @@ use engine::systems::spawner::Stocked;
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
 
 use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
-use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
+use self::camera::{AreaCanvas, OrbitCamera, StandingBox, WorkedFloor};
 use self::flags::SceneFlags;
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
 use self::in_hand::AskedInHand;
@@ -556,7 +556,12 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
         );
         ui.ctx().request_repaint();
     }
-    let canvas = AreaCanvas::new(rect, camera, snapshot.picture.area.clone());
+    let view = editor.views.area.view(view_key);
+    let floor = view.inside.as_ref().and_then(|inside| {
+        let (_, building) = snapshot.stood(&inside.building)?;
+        WorkedFloor::of(&inside.building, building, inside.storey)
+    });
+    let canvas = AreaCanvas::new(rect, camera, snapshot.picture.area.clone()).on_floor(floor);
     let held = editor.views.area.view(view_key).held_ground;
     let hovered = response
         .hover_pos()
@@ -987,15 +992,9 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .or_else(|| view.written.clone());
     let camera = view.camera;
     let lifted = view.inside.as_ref().and_then(|inside| {
-        let AreaModule::Building(building) = frame.module(&inside.building)? else {
-            return None;
-        };
-        let area = frame.area();
-        let stood = (0u32..)
-            .map_while(|index| area.building(index))
-            .position(|stood| stood.at == building.at && stood.yaw == building.turn)?;
-        let indoors = building.building.get(&frame.content).indoors;
-        Some((Housed::on(stood as u32, inside.storey.0), indoors))
+        let (index, stood) = frame.stood(&inside.building)?;
+        let indoors = stood.building.get(&frame.content).indoors;
+        Some((Housed::on(index, inside.storey.0), indoors))
     });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.lit(&frame.content);
@@ -1132,7 +1131,7 @@ fn stocked_in_hand(
 
 /// The rigs standing in the view: each resident at its spot in its pose, and the previewed places
 /// of each spawner, every one in its model's idle, those in sight. A rig is made once the eye
-/// comes near enough for its figure to be told, so the cast costs what the view takes in however
+/// comes near enough for its body to show, so the cast costs what the view takes in however
 /// many the area holds, and the list handed on stays the same while the same rigs are in sight.
 fn cast(
     editor: &mut Editor,
@@ -1175,13 +1174,11 @@ fn cast(
         });
     }
     let eye = frame.canvas.origin().ground_pos(seen.eye());
-    let told_within =
-        |extent: Meters| extent.0 * f64::from(seen.pixels_per_meter(Meters(1.0)) / CAST_PIXELS);
     let previews = &mut view.preview_places;
     let cast = view.cast.as_mut().expect("the cast was just made");
     let mut near = Vec::new();
     for (index, spot) in cast.spots.iter().enumerate() {
-        let reach = told_within(spot.extent);
+        let reach = seen.lens().shown_within(spot.extent).0;
         if away(spot.ground, eye) > reach {
             continue;
         }
@@ -1445,7 +1442,7 @@ fn stand_spot(
                     }))
                 }
                 (LaidModule::Resident(resident), _) => rig(resolve(resident.npc)
-                    .map(|npc| stand(npc, resident.at, resident.facing, resident.pose))),
+                    .map(|npc| stand(npc, resident.stands(), resident.facing, resident.pose))),
                 (LaidModule::Object(_), Some((_, true, _))) => CastMade::Nothing,
                 (LaidModule::Object(object), _) => model(
                     object
@@ -1482,7 +1479,8 @@ fn stand_previewed(frame: &AreaFrame, place: &PreviewPlace) -> CastMade {
             let known = (frame.reader.path_of(npc)).and_then(|npc| content.by_path::<NpcDef>(npc));
             let facing = Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32);
             known.map_or(CastMade::Nothing, |npc| {
-                CastMade::Rig(Box::new(standing(frame, npc, at, facing, Pose::Idle)))
+                let stands = StoreyPos::new(at, Storey::GROUND);
+                CastMade::Rig(Box::new(standing(frame, npc, stands, facing, Pose::Idle)))
             })
         }
         Spawns::Resource { resource } => CastMade::Model(Ghost {
@@ -1496,14 +1494,15 @@ fn stand_previewed(frame: &AreaFrame, place: &PreviewPlace) -> CastMade {
 fn standing(
     frame: &AreaFrame,
     npc: NpcId,
-    at: Pos<Meters>,
+    stands: StoreyPos,
     facing: Degrees,
     pose: Pose,
 ) -> Standing {
+    let at = stands.pos;
     let (content, area) = (&frame.content, frame.area());
     let def = npc.get(content);
     let model = ActorModel::get(content, def.appearance(content).body);
-    let ground = area.heights.height_at(at);
+    let ground = area.height_at(at, stands.storey);
     let body = model.hitbox();
     let hands = held::listed(content, model.hands().len(), &def.held).hands;
     let stance = stance::of_hands(content, &hands);
@@ -1610,23 +1609,18 @@ fn away(ground: Rect<Meters>, at: Pos<Meters>) -> f64 {
     outside(at.x, least.x, most.x).hypot(outside(at.y, least.y, most.y))
 }
 
-/// Whether a body `extent` across with its middle at `middle` shows in `view` tall enough to make
-/// out as a figure: one smaller is left unstood, as the rigs a cast animates cost alike however
-/// few pixels they cover.
+/// Whether a body `extent` across with its middle at `middle` shows in `view`, from as far off as
+/// anything else of the scene that size is drawn.
 fn in_sight(view: &View, middle: bevy::math::Vec3, extent: Meters) -> bool {
-    let across =
-        extent.0 as f32 * view.pixels_per_meter(Meters(f64::from(middle.distance(view.eye()))));
+    let away = Meters(f64::from(middle.distance(view.eye())));
+    let reach = extent.0 as f32 * view.pixels_per_meter(away) / 2.0;
     let viewport = view.viewport();
-    let reach = across / 2.0;
-    across >= CAST_PIXELS
+    away.0 <= view.lens().shown_within(extent).0
         && view.project(middle).is_some_and(|window| {
             (-reach..=viewport.x + reach).contains(&window.x)
                 && (-reach..=viewport.y + reach).contains(&window.y)
         })
 }
-
-/// How many pixels tall the cast's figures must show to stand in the view.
-const CAST_PIXELS: f32 = 16.0;
 
 /// What a view shows of its bundle: the scene as the editor holds it, the picture it makes with
 /// what is hidden left out, and the copies being edited in place.
@@ -1951,6 +1945,16 @@ impl AreaSnapshot {
     /// What the thing at `path` is called: the name players read, or its file's.
     pub(crate) fn called(&self, path: &str) -> String {
         self.names.called(path)
+    }
+
+    /// The building at `pointer` as it stands, with its place among the area's.
+    pub(crate) fn stood(&self, pointer: &str) -> Option<(u32, &AreaBuilding)> {
+        (0u32..)
+            .map_while(|index| Some((index, self.picture.area.building(index)?)))
+            .find(|(_, stood)| {
+                let placed = self.picture.placed.get(stood.module as usize);
+                placed.is_some_and(|placed| placed.origin == pointer)
+            })
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {

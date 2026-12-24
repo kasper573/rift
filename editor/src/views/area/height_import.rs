@@ -224,13 +224,14 @@ pub(super) fn advance(editor: &mut Editor, ctx: &egui::Context, view_key: &str) 
         let LaidFor {
             picture, settings, ..
         } = &laid_for;
-        let review = HeightReview::of(&read, (&content, &reader), picture, settings);
         let laid = (content.table::<AreaDef>().get(id))
             .and_then(|area| heights::laid(area, picture, settings))
             .and_then(|area| {
                 let keep = |path: &[&str]| flags.keep(path);
                 area::picture_of(&content, &area, area::Kept::Only(&keep))
             });
+        let stood = laid.as_ref().map(|laid| laid.area.as_ref());
+        let review = HeightReview::of(&read, (&content, &reader), picture, settings, stood);
         Preview {
             review,
             ground: heights::ground_of(&read, picture, settings),

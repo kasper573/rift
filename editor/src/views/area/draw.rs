@@ -10,7 +10,7 @@ use std::sync::Arc;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::{Degrees, Meters, Storey};
+use engine::core::units::{Degrees, Meters, Storey, StoreyPos};
 use engine::systems::actor::Pose;
 use engine::systems::area::group::{self, GroupCopy};
 use engine::systems::area::life::{LifeKind, LifeShare};
@@ -1235,12 +1235,13 @@ pub(super) fn ghost_creatures(
     editor: &Editor,
     view_key: &str,
     frame: &AreaFrame,
-) -> Vec<(NpcId, Pos<Meters>, Degrees, Pose)> {
+) -> Vec<(NpcId, StoreyPos, Degrees, Pose)> {
     (ghost_modules(editor, view_key, frame).iter())
         .filter_map(|module| match module {
             AreaModule::Life(life) => {
                 let (npc, at) = shapes::standing(life)?;
-                Some((npc, at, life.facing, life.pose))
+                let stands = StoreyPos::new(at, life.storey);
+                Some((npc, stands, life.facing, life.pose))
             }
             _ => None,
         })

@@ -116,7 +116,8 @@ use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{
-    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Storey, StoreyPos,
+    CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GroundCell, MeterSize, Meters, Storey,
+    StoreyPos,
 };
 use crate::systems::GameSettings;
 use crate::systems::area::scenery::expand::SceneryChunk;
@@ -1117,6 +1118,19 @@ impl Area {
     /// Where everyone walks on the area's ground.
     pub fn walk(&self) -> AreaWalk<'_> {
         self.walk_for(false, false)
+    }
+
+    /// The metre cells reaching into `rect` whose ground is too steep for anyone to climb, each
+    /// with how steep it is.
+    pub fn too_steep(&self, rect: Rect<Meters>) -> Vec<(CellPos, Degrees)> {
+        walk::too_steep(self, rect)
+    }
+
+    /// How steep the ground round `at` is where it is too steep for anyone to climb.
+    pub fn too_steep_at(&self, at: Pos<Meters>) -> Option<Degrees> {
+        let cell = self.size.grid().cell_under(at)?;
+        let found = self.too_steep(Rect::new(cell.center(), Size::zero()));
+        found.first().map(|(_, slope)| *slope)
     }
 
     /// Where an actor goes: on the ground or, flying, through the air, each kept out of the safe

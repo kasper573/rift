@@ -2,7 +2,7 @@ use bevy::math::Vec3;
 use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::{self, Area, AreaDef, LaidModule};
 use serde_json::{Value, json};
@@ -366,6 +366,17 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     assert!(
         walk.walkable(Pos::new(14.0, 16.0)) && !walk.walkable(Pos::new(14.0, 10.0)),
         "the wall it passes through stands open where it passes"
+    );
+    let steep = yard_laid.too_steep(yard_laid.size.bounds());
+    assert!(
+        !steep.is_empty() && (steep.iter()).all(|(cell, _)| !walk.walkable(cell.center())),
+        "nobody walks the banks, told as too steep: {steep:?}"
+    );
+    assert!(
+        (6..=44).all(|x| yard_laid
+            .too_steep_at(Pos::new(f64::from(x), 16.0))
+            .is_none()),
+        "ground a deck or steps carry bodies over is not told as too steep"
     );
     let gate = yard_laid
         .placed_props()

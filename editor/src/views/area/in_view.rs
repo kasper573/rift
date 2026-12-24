@@ -45,7 +45,7 @@ impl<'a> InTheWay<'a> {
 
     /// Whether anything hides the foot or the head of what stands `tall` high at `at`.
     pub fn hides(&self, at: Pos<Meters>, tall: Meters) -> bool {
-        let foot = self.canvas.ground().height_at(at).0;
+        let foot = self.canvas.height_at(at).0;
         [CLEAR_OF_GROUND.0, tall.0].into_iter().any(|over| {
             let to = DVec3::new(at.x, foot + over, at.y);
             self.behind_a_rise(to) || self.behind_a_box(to)

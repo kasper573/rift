@@ -610,8 +610,13 @@ pub(super) fn brush_overlay(
 /// The first prop the card in hand would stand under the pointer, for the viewport to show
 /// where it would land.
 pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost> {
-    let placed = (draw::ghost_props(editor, view_key, frame).into_iter()).next()?;
+    let mut placed = (draw::ghost_props(editor, view_key, frame).into_iter()).next()?;
     let area = frame.area();
+    let storey = editor.views.area.view(view_key).storey();
+    if !storey.is_ground() {
+        let floor = area.height_at(placed.at, storey);
+        placed.rise.0 += floor.0 - area.heights.height_at(placed.at).0;
+    }
     Some(Ghost {
         prop: placed.prop,
         place: area

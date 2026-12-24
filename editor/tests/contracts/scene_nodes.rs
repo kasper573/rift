@@ -1,4 +1,4 @@
-use bevy::math::Vec3;
+use bevy::math::{DVec3, Vec3};
 use editor::app::Editor;
 use editor::import::sheet::SheetPlace;
 use editor::project::RowSelection;
@@ -6,6 +6,7 @@ use editor::schema::SchemaShapes;
 use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
 
+use editor::views::area::camera::AreaCanvas;
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
@@ -13,8 +14,8 @@ use editor::views::area::warps::LeadsTo;
 use editor::views::area::{AreaAction, nodes, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{MeterSize, Meters};
+use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::units::{MeterSize, Meters, Storey};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
@@ -1034,6 +1035,60 @@ fn inside_a_building_a_click_picks_the_door_in_a_wall_and_the_room_on_its_floor(
         assert!(
             panel.rect(section).is_some(),
             "a click on {what} shows {section}: {panel:?}"
+        );
+    }
+}
+
+/// On an upper storey the stage's ground is the floor worked on: a point of the building shows on
+/// that floor, and the pointer there is over that point and no other.
+#[test]
+fn upstairs_in_a_building_the_pointer_is_over_the_floor_worked_on() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(town(), &scratch);
+    let house = Armed::File(path("building", "house"));
+    let stands = Gesture::click(DrawShape::Patch, Pos::new(30.0, 30.0));
+    assert!(support::lay(&mut editor, &area(), &house, |_| {}, &stands));
+    editor.views.area.ensure_view(&area()).drawing.disarm();
+    let laid = nodes::modules(&support::scene(&editor, &area()));
+    let (row, building) = laid
+        .iter()
+        .find_map(|placed| match &placed.module {
+            AreaModule::Building(building) => Some((placed.pointer.clone(), building.clone())),
+            _ => None,
+        })
+        .expect("the house");
+    assert_eq!(building.storeys.len(), 2, "it is laid with an upper storey");
+
+    nodes::select(&mut editor, &area(), vec![row]);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    for events in support::click(panel.at("Go inside")) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    let point = building.at + Offset::new(0.5, 0.5);
+    let mut told = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::stage_told(&mut frames, editor, &area(), vec![point], events)
+    };
+    for storey in [Storey::GROUND, Storey(1)] {
+        let inside = &mut editor.views.area.view_mut(&view_key(&area())).inside;
+        inside.as_mut().expect("the stage is inside").storey = storey;
+        let stage = told(&mut editor, Vec::new());
+        let shows = stage.spots[0].expect("the point shows on the stage");
+        let asked = editor.views.area.viewports.asked().last().expect("asked");
+        let area = &asked.picture.area;
+        let foot = area.height_at(point, storey);
+        let canvas = AreaCanvas::new(stage.rect, asked.camera, area.clone());
+        let on_floor = canvas.point_at(DVec3::new(point.x, foot.0, point.y));
+        assert!(
+            shows.distance(on_floor) < 2.0,
+            "the point shows on the floor of {storey:?}: {shows:?} against {on_floor:?}"
+        );
+        told(&mut editor, vec![egui::Event::PointerMoved(shows)]);
+        let over = told(&mut editor, Vec::new()).pointer;
+        let over = over.expect("the pointer is over the floor");
+        assert!(
+            over.distance_to(point) < 0.1,
+            "the pointer is over the point it shows on {storey:?}: {over:?}"
         );
     }
 }

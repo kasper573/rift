@@ -8,7 +8,8 @@ use editor::views::area::show::ShowTick;
 use editor::views::area::{nodes, view_key};
 use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::math::Pos;
-use engine::core::units::{HourOfDay, Meters};
+use engine::core::render::camera::facing_rotation;
+use engine::core::units::{Degrees, HourOfDay, Meters};
 use engine::systems::area::{AreaModule, AreaModuleKind};
 use serde_json::json;
 use strum::VariantArray;
@@ -217,6 +218,66 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         (level.0 - deepest.0 - HOLLOW_FLOOR.0).abs() < 0.01,
         "the level it would stand at, and how deep over the hollow's floor: {level:?}, {deepest:?}"
     );
+}
+
+/// Who is laid in an area stands on its stage as they will stand in the game, the one at a spot
+/// facing as it is set and those of an outline within it, from near by and from as far off as
+/// the things beside them are drawn.
+#[test]
+fn creatures_laid_in_an_area_stand_on_its_stage_near_and_far() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let spot = Pos::new(8.0, 20.0);
+    let who = json!([{ "what": path("npc", "wolf") }]);
+    let game = field().edit_scene(support::AREA, |scene| {
+        *scene = json!([
+            {
+                "type": "life",
+                "who": who,
+                "at": { "x": spot.x, "y": spot.y },
+                "facing": 90.0,
+            },
+            {
+                "type": "life",
+                "who": who,
+                "count": 3,
+                "outline": testkit::box_border([18.0, 18.0, 8.0, 8.0]),
+            },
+        ]);
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    for away in [Meters(30.0), Meters(150.0)] {
+        let camera = &mut editor.views.area.ensure_view(&area()).camera;
+        camera.target = Pos::new(16.0, 16.0);
+        camera.distance = away;
+        let began = Instant::now();
+        let cast = loop {
+            probed(&mut frames, &mut editor, Vec::new());
+            let asked = editor.views.area.viewports.asked().last().expect("asked");
+            if asked.cast.len() == 4 {
+                break asked.cast.clone();
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "all four stand on the stage from {away:?} off: {}",
+                asked.cast.len()
+            );
+        };
+        let (one, many): (Vec<_>, Vec<_>) =
+            (cast.iter().map(|stands| stands.place)).partition(|place| place.at == spot);
+        assert_eq!(one.len(), 1, "one stands at its spot from {away:?} off");
+        assert_eq!(
+            one[0].rotation,
+            facing_rotation(Degrees(90.0).radians()),
+            "it faces as it is set"
+        );
+        assert!(
+            (many.iter()).all(|place| {
+                (18.0..=26.0).contains(&place.at.x) && (18.0..=26.0).contains(&place.at.y)
+            }),
+            "the others stand within their outline: {many:?}"
+        );
+    }
 }
 
 /// What is said over and under a stage keeps to its room however narrow the stage is: a label

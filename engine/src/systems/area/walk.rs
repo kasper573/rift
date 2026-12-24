@@ -18,7 +18,7 @@ use crate::core::content::Content;
 use crate::core::ground::{TILE_SIDE, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::units::{
-    Bytes, CellPos, Degrees, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
+    Bytes, CellPos, Degrees, GridDims, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
 };
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
@@ -633,6 +633,29 @@ fn unwalked_at(area: &Area, at: Pos<Meters>) -> bool {
     under_no_deck(area, origin, dims, cells).contains(&true)
 }
 
+/// How steep the ground of each metre cell reaching into `rect` is where it is too steep for
+/// anyone to climb, as [`unwalked`] tells it: ground a deck or a liquid walked on carries bodies
+/// over is not told.
+pub(super) fn too_steep(area: &Area, rect: Rect<Meters>) -> Vec<(CellPos, Degrees)> {
+    let Some((origin, dims)) = cells_within(area, rect) else {
+        return Vec::new();
+    };
+    let slopes = area.heights.steepest_in(origin, dims);
+    if slopes.iter().all(|slope| *slope <= area.max_slope) {
+        return Vec::new();
+    }
+    let liquids = liquids_in(area, origin, dims);
+    let steep = slopes.iter().enumerate().map(|(index, slope)| {
+        *slope > area.max_slope
+            && !matches!(footing_on(area, &liquids, index), Some((Footing::Solid, _)))
+    });
+    let steep = under_no_deck(area, origin, dims, steep.collect());
+    (dims.cells().zip(slopes).zip(steep))
+        .filter(|(_, steep)| *steep)
+        .map(|((cell, slope), _)| (origin + cell.to_vector(), slope))
+        .collect()
+}
+
 type LiquidsIn = Option<(Vec<Meters>, Vec<u8>)>;
 
 fn liquids_in(area: &Area, origin: CellPos, dims: GridSize) -> LiquidsIn {
@@ -644,21 +667,26 @@ fn liquids_in(area: &Area, origin: CellPos, dims: GridSize) -> LiquidsIn {
     })
 }
 
+/// How bodies go in the liquid over the cell at `index` of those `liquids` was read for, and how
+/// deep it stands there: none where the cell lies dry.
+fn footing_on(area: &Area, liquids: &LiquidsIn, index: usize) -> Option<(Footing, Meters)> {
+    let (depths, lying) = liquids.as_ref()?;
+    let depth = depths[index];
+    (depth.0 > 0.0).then(|| (area.afoot_in(lying[index]).footing, depth))
+}
+
 fn barred(area: &Area, liquids: LiquidsIn, terrains: Vec<u8>, slopes: Vec<Degrees>) -> Vec<bool> {
-    let footing = |index: usize| {
-        let (depths, lying) = liquids.as_ref()?;
-        let depth = depths[index];
-        (depth.0 > 0.0).then(|| (area.afoot_in(lying[index]).footing, depth))
-    };
     terrains
         .into_iter()
         .zip(slopes)
         .enumerate()
-        .map(|(index, (terrain, slope))| match footing(index) {
-            Some((Footing::Solid, _)) => false,
-            Some((footing, depth)) if footing.bars(depth) => true,
-            _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
-        })
+        .map(
+            |(index, (terrain, slope))| match footing_on(area, &liquids, index) {
+                Some((Footing::Solid, _)) => false,
+                Some((footing, depth)) if footing.bars(depth) => true,
+                _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
+            },
+        )
         .collect()
 }
 

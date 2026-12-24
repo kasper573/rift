@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::Content;
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{Area, AreaDef, AreaModule};
@@ -305,19 +305,13 @@ fn told_of(
     names: &HashMap<String, String>,
     ground: Pos<Meters>,
 ) -> String {
-    let high = |dx: f64, dy: f64| {
-        area.heights
-            .height_at(Pos::new(ground.x + dx, ground.y + dy))
-            .0
-    };
-    let slope = (high(0.5, 0.0) - high(-0.5, 0.0))
-        .hypot(high(0.0, 0.5) - high(0.0, -0.5))
-        .atan()
-        .to_degrees();
+    let round = area.bodies.radius.0;
+    let steep = area.too_steep(Rect::new(ground, Size::zero()).inflate(round, round));
+    let steepest = steep.iter().map(|(_, slope)| slope.0).reduce(f32::max);
     let lying = area.lying_at(ground);
     let mut what = if area.walk().walkable(ground) {
         "walkable".to_owned()
-    } else if slope > f64::from(area.max_slope.0) {
+    } else if let Some(slope) = steepest {
         format!("too steep to walk ({slope:.0}°)")
     } else if lying.is_some() {
         "not walked: under liquid".to_owned()
@@ -329,7 +323,7 @@ fn told_of(
         " · {}",
         names.called(area.terrains[index].path(content))
     ));
-    let height = high(0.0, 0.0);
+    let height = area.heights.height_at(ground).0;
     if height.abs() >= 0.05 {
         let height = ui::words::with_minus(format_args!("{height:+.1}"));
         what.push_str(&format!(" · {height} m"));

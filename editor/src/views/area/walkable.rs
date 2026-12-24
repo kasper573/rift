@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::units::{CellPos, Degrees, GroundCell, Meters};
 use engine::systems::area::{Area, WalkReach};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
@@ -23,16 +23,13 @@ const CHUNK_PIXELS: f32 = 2.0 * WalkChunkAt::POINTS as f32;
 const TRACED_PER_FRAME: usize = 4;
 
 /// What a chunk shows of where bodies walk: the line segments round the ground they walk on, and
-/// the squares of ground steeper than the area lets them climb, each with how much steeper.
+/// the cells of ground too steep for them to climb, each with how steep it is.
 pub struct WalkTrace {
     pub outline: Vec<[Pos<Meters>; 2]>,
-    pub steep: Vec<(Rect<Meters>, Degrees)>,
+    pub steep: Vec<(CellPos, Degrees)>,
 }
 
 pub type WalkOutline = Arc<WalkTrace>;
-
-/// How wide a square of ground the walk overlay tells the slope of.
-pub const STEEP_SQUARE: Meters = Meters(2.0);
 
 /// What the walk overlay draws of the ground the view shows closely: each chunk's trace, and
 /// the squares of ground a climb joins.
@@ -137,10 +134,10 @@ fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
     let outline = contours::outline(side, &|x, y| clear[(y * side + x) as usize], &|x, y| {
         first + Offset::new(x * CELL.0, y * CELL.0)
     });
-    WalkTrace {
-        outline,
-        steep: steep_squares(area, at.rect()),
-    }
+    let mut steep = area.too_steep(at.rect());
+    // A cell on the edge between two chunks is told by the one that holds its middle.
+    steep.retain(|(cell, _)| WalkChunkAt::holding(cell.center()) == at);
+    WalkTrace { outline, steep }
 }
 
 /// The squares of ground within `chunks` that a climb makes one: the stretches round both its
@@ -243,44 +240,3 @@ fn runs(columns: std::ops::Range<usize>, whole: impl Fn(usize) -> bool) -> Vec<(
 /// How many lattice squares a side of a tinted square spans at most: small enough that it lies
 /// close over the terrain where it is drawn, large enough that open ground takes few of them.
 const TINT_BLOCK: usize = 8;
-
-/// The squares of `rect` whose ground runs steeper than `area`'s bodies climb, by how much: the
-/// steepest of the square's two diagonals and its sides.
-fn steep_squares(area: &Area, rect: Rect<Meters>) -> Vec<(Rect<Meters>, Degrees)> {
-    let mut ground = area.heights.reader();
-    let square = STEEP_SQUARE.0;
-    let across = (rect.size.width / square).round() as u32;
-    let down = (rect.size.height / square).round() as u32;
-    let bounds = area.size.bounds();
-    let mut steep = Vec::new();
-    for row in 0..down {
-        for column in 0..across {
-            let corner =
-                rect.origin + Offset::new(f64::from(column) * square, f64::from(row) * square);
-            let within = Rect::new(corner, Size::new(square, square)).intersection(&bounds);
-            let Some(within) = within else {
-                continue;
-            };
-            let [low_left, low_right, high_left, high_right] = [
-                corner,
-                corner + Offset::new(square, 0.0),
-                corner + Offset::new(0.0, square),
-                corner + Offset::new(square, square),
-            ]
-            .map(|at| ground.height_at(at).0);
-            let rise = [
-                (low_right - low_left).abs() / square,
-                (high_left - low_left).abs() / square,
-                (high_right - low_left).abs() / (square * std::f64::consts::SQRT_2),
-                (low_right - high_left).abs() / (square * std::f64::consts::SQRT_2),
-            ]
-            .into_iter()
-            .fold(0.0, f64::max);
-            let slope = rise.atan().to_degrees() as f32;
-            if slope > area.max_slope.0 {
-                steep.push((within, Degrees(slope - area.max_slope.0)));
-            }
-        }
-    }
-    steep
-}
