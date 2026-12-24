@@ -13,7 +13,7 @@ use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, Map, path};
 use ui::egui::{Key, Modifiers, PointerButton};
 use ui::field::FieldState;
 
@@ -30,6 +30,113 @@ fn camp() -> Game {
                 json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 2.0, "y": 2.0 } }),
             );
         })
+}
+
+/// An area is told as one nobody can reach only while nothing in the game takes a player there: a
+/// door is one way, and so is whatever else sends them, into a copy of their party's own too,
+/// which they may always leave again.
+#[test]
+fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
+    let place = |area: &str| json!({ "area": path("area", area), "x": 4.0, "y": 4.0 });
+    let warp = |area: &str| json!({ "type": "warp", "to": place(area) });
+    let copy = json!({
+        "type": "enter_instance", "to": place("vault"), "rewards": {},
+        "return_to": place(support::AREA),
+    });
+    let private = json!({
+        "players": [1, 2], "price": [{ "item": path("item", "coin") }], "cooldown": 60.0,
+        "goals": [{ "task": { "task": "endure", "label": "Endure" } }],
+        "says": { "empty": "Shut", "wrong": "Not that", "right": "Open" },
+        "empties_after": 300.0, "closes_after": 30.0,
+    });
+    let unreached = Some("nobody can reach vault");
+    let one_way = Some("no way back from vault");
+    for (case, ferryman_in, steps, private, told) in [
+        (
+            "nothing leads there",
+            support::AREA,
+            vec![],
+            None,
+            unreached,
+        ),
+        (
+            "someone sends there",
+            support::AREA,
+            vec![warp("vault")],
+            None,
+            one_way,
+        ),
+        (
+            "someone who stands there sends there",
+            "vault",
+            vec![warp("vault")],
+            None,
+            unreached,
+        ),
+        (
+            "someone sends back who stands elsewhere",
+            support::AREA,
+            vec![warp("vault"), warp(support::AREA)],
+            None,
+            one_way,
+        ),
+        (
+            "someone lets a party into their own",
+            support::AREA,
+            vec![copy],
+            Some(private),
+            None,
+        ),
+    ] {
+        let mut nodes = serde_json::Map::new();
+        let last = steps.len();
+        for (nth, mut step) in steps.into_iter().enumerate() {
+            if nth == 0 {
+                let asked = json!({ "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "send_0" });
+                nodes.insert("asked".to_owned(), asked);
+            }
+            if nth + 1 < last {
+                step["next"] = json!(format!("send_{}", nth + 1));
+            }
+            nodes.insert(format!("send_{nth}"), step);
+        }
+        let runs = if nodes.is_empty() {
+            json!([])
+        } else {
+            json!([{ "type": "script", "script": path("script", "ferry") }])
+        };
+        let mut game = support::game()
+            .resource("coin", 20)
+            .area("vault", &Map::open(8, 8), json!([]))
+            .npc("ferryman", 10.0, runs)
+            .edit_scene(ferryman_in, |scene| {
+                scene.as_array_mut().expect("a scene").push(
+                    json!({ "type": "life", "who": [{ "what": path("npc", "ferryman") }], "at": { "x": 2.0, "y": 2.0 } }),
+                );
+            });
+        if !nodes.is_empty() {
+            game = game.script("ferry", "npc", Value::Object(nodes));
+        }
+        if let Some(private) = private {
+            game = game.edit("area", "vault", |vault| vault["private"] = private);
+        }
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(game, &scratch);
+        let project = support::settled(&mut editor);
+        let hints: Vec<String> = (project.hints.iter())
+            .map(|hint| hint.problem.found.clone())
+            .collect();
+        let said = |words: &str| hints.iter().any(|hint| hint.contains(words));
+        match told {
+            Some(words) => assert!(said(words), "{case}: {hints:?}"),
+            None => assert!(hints.is_empty(), "{case}: {hints:?}"),
+        }
+        assert_eq!(
+            said("nobody can reach"),
+            told == unreached,
+            "{case}: {hints:?}"
+        );
+    }
 }
 
 fn bytes_of(editor: &mut Editor) -> BTreeMap<String, Vec<u8>> {

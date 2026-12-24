@@ -381,6 +381,20 @@ fn neighbours_of_one_kind_fold_into_one_row() {
         east,
         [vec![4.0, 5.0, 1.5], vec![6.0, 1.0, 2.0, 3.0], vec![7.0]]
     );
+    let told = |editor: &Editor| -> String {
+        let steps = &editor.project.as_ref().expect("a project").history;
+        steps.steps().last().expect("a step").words.clone()
+    };
+    let words = told(&editor);
+    assert!(words.ends_with(" moved into Verge"), "{words}");
+    let snapshot = support::shown(&mut editor, &area());
+    let last = ["/1/children/3".to_owned()];
+    scene_tree::move_rows(&mut editor, &snapshot, &last, "/1", &DropAt::First).expect("moved");
+    let words = told(&editor);
+    assert!(
+        words.ends_with(" moved within Verge"),
+        "a row that stays in its group isn't told as one that came into it: {words}"
+    );
 }
 
 #[test]

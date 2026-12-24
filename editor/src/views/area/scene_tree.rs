@@ -696,10 +696,7 @@ impl<'a> SceneSource<'a> {
         let count = self.snapshot.count_inside(id);
         item(
             ui,
-            &format!(
-                "Delete group and its {count} module{}",
-                words::plural(count)
-            ),
+            &format!("Delete group and its {}", words::counted(count, "thing")),
             Some(EditorKey::Delete),
             SceneAction::Delete(one()),
         );
@@ -1233,6 +1230,10 @@ pub fn move_rows(
             .map(|node| snapshot.node_label(node))
             .unwrap_or_default(),
     };
+    let stays = ids
+        .iter()
+        .all(|id| nodes::place_of(id).is_some_and(|(parent, _)| parent == folder));
+    let way = if stays { "within" } else { "into" };
     let mut remap = Remap::new();
     let mut landed = Vec::new();
     let applied = nodes::change_scene(editor, &snapshot.bundle, |scene| {
@@ -1240,7 +1241,7 @@ pub fn move_rows(
         let (moved, map) = nodes::restructure(scene, |tree| tree.move_nodes(ids, folder, &landing));
         landed = moved?;
         remap = map;
-        Some(format!("{what} moved into {into_label}"))
+        Some(format!("{what} moved {way} {into_label}"))
     });
     if !applied {
         return Err("Nothing moved".to_owned());

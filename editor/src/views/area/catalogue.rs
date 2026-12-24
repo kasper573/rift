@@ -505,6 +505,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot
                 shown::catalogue(ui.ctx(), |shown| shown.search = response.rect);
                 if std::mem::take(&mut catalogue.focus_search) {
                     response.request_focus();
+                    input::select_all(ui.ctx(), response.id, &catalogue.search);
                 }
                 if response.changed() {
                     catalogue.opened = None;

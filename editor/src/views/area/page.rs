@@ -90,6 +90,15 @@ pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     panel::show(editor, ui, &view_key(bundle));
 }
 
+/// Whether the area or the saved group of the view may yet show as it stands: it is being read, or
+/// the game is still being loaded with it.
+pub(super) fn on_its_way(editor: &Editor, view_key: &str) -> bool {
+    let view = editor.views.area.view(view_key);
+    view.making_doc()
+        || (editor.project.as_ref())
+            .is_some_and(|project| project.loading() || !nodes::read_yet(project, &view.bundle))
+}
+
 fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if editor
         .project
@@ -128,11 +137,7 @@ fn show_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     shell::region(ui, EditorRegion::Stage, ui.available_rect_before_wrap());
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         let bundle = editor.views.area.view(view_key).bundle.clone();
-        let reading = editor
-            .project
-            .as_ref()
-            .is_some_and(|project| !nodes::read_yet(project, &bundle));
-        if reading || editor.views.area.view(view_key).making_doc() {
+        if on_its_way(editor, view_key) {
             ui.centered_and_justified(|ui| ui.spinner());
             return;
         }

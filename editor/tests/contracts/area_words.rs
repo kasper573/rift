@@ -1,7 +1,9 @@
+use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::views::area::scene_tree;
 use engine::core::content::ContentFile;
-use engine::systems::area::AreaDef;
+use engine::core::math::Rgb;
+use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
 use testkit::{Map, path};
 use ui::egui;
@@ -89,6 +91,66 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
             );
         }
     }
+}
+
+/// What is added to a thing whose kind has none of it is whole at once: the game takes it as it
+/// stands, and nothing on the panel says the kind has it. A condition is none until its first
+/// block is picked, so the thing stays where it is.
+#[test]
+fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_for_its_first_block() {
+    let scene =
+        json!([{ "type": "thing", "prop": path("prop", "crate"), "at": { "x": 4.0, "y": 4.0 } }]);
+    let game = support::game()
+        .prop("crate", testkit::box_footprint(1.0, 1.0))
+        .area(support::AREA, &Map::open(8, 8), scene);
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::area_frames(&mut frames, editor, &area(), events)
+    };
+    let mut add = |editor: &mut Editor, part: &str| {
+        frame(editor, Vec::new());
+        let opener = frame(editor, Vec::new()).nth("Add", 0);
+        for events in support::click(opener) {
+            frame(editor, events);
+        }
+        frame(editor, vec![egui::Event::Text(part.to_owned())]);
+        let offered = frame(editor, Vec::new()).choice(part);
+        for events in support::click(offered) {
+            frame(editor, events);
+        }
+        frame(editor, Vec::new())
+    };
+    let thing = |editor: &Editor| match support::scene(editor, &area())[0].as_module() {
+        Some(AreaModule::Thing(thing)) => thing.clone(),
+        _ => panic!("the scene holds the one thing"),
+    };
+
+    let drawn = add(&mut editor, "Only there when");
+    assert!(drawn.rect("+ condition").is_some(), "{drawn:?}");
+    assert!(
+        thing(&editor).when.is_none(),
+        "nothing is written of it yet"
+    );
+
+    for part in ["Light", "Can be used"] {
+        let drawn = add(&mut editor, part);
+        assert_eq!(support::refused(&mut editor), None, "{part}");
+        let project = support::settled(&mut editor);
+        assert!(project.gaps.is_empty(), "{part} lacks {:?}", project.gaps);
+        assert!(
+            !drawn.any(|text| text.starts_with("as its kind")),
+            "{part}: its kind has none: {drawn:?}"
+        );
+    }
+    let laid = thing(&editor);
+    assert!(laid.used.is_some());
+    let content = support::settled(&mut editor).content.clone();
+    let light = laid.light(&content.expect("the game loads"));
+    let color = light.expect("the light reads").map(|light| light.color);
+    assert_eq!(color, Some(Rgb::WHITE), "it lights what it falls on");
 }
 
 /// What stands in an area goes by the name players read wherever the page names it: on its row,

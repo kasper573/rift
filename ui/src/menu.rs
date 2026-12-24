@@ -1,6 +1,6 @@
 //! Menus: a button that opens one, an entry that opens another beside it, one at the pointer.
 
-use egui::containers::menu::menu_style;
+use egui::containers::menu::{MenuConfig, menu_style};
 use egui::{
     Align, Context, FocusDirection, Id, InnerResponse, Key, LayerId, Layout, Order,
     PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, Ui, Vec2, WidgetText,
@@ -16,10 +16,64 @@ pub fn button<R>(
     text: impl Into<RichText>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<Option<R>> {
-    let button = egui::Button::new(text.into()).right_text(Mark::CaretDown.text(11.0));
-    let (response, inner) =
-        egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
-    InnerResponse::new(inner.map(|inner| inner.inner), response)
+    MenuButton::new(text).show(ui, contents)
+}
+
+/// [`button`] for a place with little room, or for a menu that is more than a choice.
+pub struct MenuButton {
+    text: RichText,
+    width: Option<f32>,
+    stays: bool,
+}
+
+impl MenuButton {
+    pub fn new(text: impl Into<RichText>) -> Self {
+        Self {
+            text: text.into(),
+            width: None,
+            stays: false,
+        }
+    }
+
+    /// Just this wide, its words cut short where they need more.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Keeps the menu open through the clicks in it, for one that is worked in: it closes by a
+    /// click elsewhere.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
+    }
+
+    pub fn show<R>(
+        self,
+        ui: &mut Ui,
+        contents: impl FnOnce(&mut Ui) -> R,
+    ) -> InnerResponse<Option<R>> {
+        let mut button = egui::Button::new(self.text).right_text(Mark::CaretDown.text(11.0));
+        if let Some(width) = self.width {
+            button = button.truncate().min_size(Vec2::new(width, 0.0));
+        }
+        let mut menu = egui::containers::menu::MenuButton::from_button(button);
+        if self.stays {
+            menu = menu
+                .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside));
+        }
+        let (response, inner) = match self.width {
+            Some(width) => {
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    menu.ui(ui, contents)
+                })
+                .inner
+            }
+            None => menu.ui(ui, contents),
+        };
+        InnerResponse::new(inner.map(|inner| inner.inner), response)
+    }
 }
 
 /// A button in a menu that opens `content` beside it, marked with the interface's own chevron.

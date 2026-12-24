@@ -12,6 +12,7 @@ use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
 use editor::views::area::{AreaAction, nodes, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::group::GroupDef;
@@ -20,7 +21,7 @@ use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{Game, Map, TURF, box_footprint, boxes_glb, path};
+use testkit::{Game, HEIGHTS, Map, TURF, box_footprint, boxes_glb, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area};
@@ -48,7 +49,16 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
 #[test]
 fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(town(), &scratch);
+    let size = GroundSize {
+        width: 64,
+        height: 64,
+    };
+    let pond = LiquidSurface::from_fn(size, HEIGHTS, |column, row| {
+        let at = Heightfield::sample_pos(column, row);
+        let in_it = (26.0..32.0).contains(&at.x) && (20.0..26.0).contains(&at.y);
+        if in_it { Meters(0.5) } else { HEIGHTS.lowest }
+    });
+    let mut editor = support::open(town().liquid(support::AREA, &pond), &scratch);
     let at = |x: f64, y: f64| Pos::new(x, y);
     let file = |table: &str, name: &str| Armed::File(path(table, name));
     let click = Gesture::click;
@@ -270,6 +280,38 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         "the stage says why: {}",
         support::told(&editor)
     );
+
+    let stood = support::scene(&editor, &area()).len();
+    for (what, gesture, why) in [
+        (
+            "a house over a house",
+            drag(patch, at(30.0, 30.0), at(42.0, 40.0)),
+            "Can't stand on",
+        ),
+        (
+            "a wing over a floor",
+            drag(patch, at(44.0, 16.0), at(48.0, 36.0)).adding(),
+            "Can't stand on",
+        ),
+        (
+            "a house over a street",
+            drag(patch, at(16.0, 30.0), at(28.0, 40.0)),
+            "Can't stand on",
+        ),
+        (
+            "a house in a pond",
+            drag(patch, at(24.0, 19.0), at(36.0, 28.0)),
+            "Can't stand in",
+        ),
+    ] {
+        assert!(
+            !support::lay(&mut editor, &area(), &house, |_| {}, &gesture),
+            "{what} is not laid"
+        );
+        let told = support::told(&editor);
+        assert!(told.contains(why), "{what}: the ghost says why: {told}");
+    }
+    assert_eq!(support::scene(&editor, &area()).len(), stood);
 
     let openings = |editor: &Editor| -> usize {
         nodes::modules(&support::scene(editor, &area()))
@@ -522,11 +564,37 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         "a door with its other end and the area made for it is one undo"
     );
     editor.redo();
+    editor.views.area.ensure_view(&cellar);
+    let mut beyond = Frames::new(egui::vec2(1400.0, 900.0));
+    while editor.project.as_mut().expect("a project").loading() {
+        let drawn = support::area_frames(&mut beyond, &mut editor, &cellar, Vec::new());
+        assert!(
+            !drawn.any(|text| text.contains("doesn't load")),
+            "an area just made is on its way until the game has loaded with it: {drawn:?}"
+        );
+        editor.project.as_mut().expect("a project").poll();
+    }
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(
         differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
         Vec::<std::path::PathBuf>::new(),
         "and done again it stands as it was laid, both ends and the area"
+    );
+
+    let on_the_door = click(spot, at(60.0, 40.0));
+    let to_the_attic = |set: &mut draw::CardSet| {
+        set.door.leads_to = Some(LeadsTo::NewArea("Attic".to_owned()));
+    };
+    support::lay(&mut editor, &area(), &door, to_the_attic, &on_the_door);
+    let why = support::refused(&mut editor).expect("the game refuses a door laid on a door");
+    assert!(
+        why.contains("overlap"),
+        "the loader's reason is told: {why}"
+    );
+    assert_eq!(
+        differing(&on_disk(&mut editor, &scratch), &files_with_the_door),
+        Vec::<std::path::PathBuf>::new(),
+        "what the game refuses is taken back, with nothing of it written"
     );
 
     let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
@@ -1148,6 +1216,56 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
             !looked_at(&mut editor).contains(&area()),
             "{what} undone, the area is no longer to look at"
         );
+    }
+}
+
+/// A door is told of as one players can't see until something by it marks it, at both its ends,
+/// and a mark that covers the ground it is entered by is a flaw to look at as soon as it is laid.
+#[test]
+fn a_door_is_to_look_at_while_nothing_marks_it_or_its_mark_covers_its_ground() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let game = town()
+        .prop("arch", json!([]))
+        .prop("boulder", box_footprint(2.6, 1.6));
+    let mut editor = support::open(game, &scratch);
+    let door = Armed::Ready(ReadyCard::Door);
+    let cellar = path("area", "cellar");
+    let click = Gesture::click(DrawShape::Spot, Pos::new(32.0, 32.0));
+    for (mark, unseen, covered) in [
+        (None, true, false),
+        (Some("arch"), false, false),
+        (Some("boulder"), false, true),
+    ] {
+        let set = |set: &mut draw::CardSet| {
+            set.door.leads_to = Some(LeadsTo::NewArea("Cellar".to_owned()));
+            set.door.marked_by = mark.map(|mark| path("prop", mark));
+        };
+        assert!(
+            support::lay(&mut editor, &area(), &door, set, &click),
+            "{mark:?}: {}",
+            support::told(&editor)
+        );
+        assert_eq!(support::refused(&mut editor), None, "{mark:?} is laid");
+        let project = support::settled(&mut editor);
+        let ends_unseen = (project.hints.iter())
+            .filter(|hint| hint.problem.to_string().contains("can't see"))
+            .count();
+        assert_eq!(ends_unseen, if unseen { 2 } else { 0 }, "{mark:?}");
+        let found_covered =
+            (project.flaws.iter()).any(|flaw| flaw.problem.rule == "warp object has no ground");
+        assert_eq!(found_covered, covered, "{mark:?}: {:?}", project.flaws);
+        let looked_at: Vec<String> = (editor::findings::to_look_at(&mut editor).into_iter())
+            .map(|found| found.thing)
+            .collect();
+        for end in [area(), cellar.clone()] {
+            assert_eq!(
+                looked_at.contains(&end),
+                unseen || covered,
+                "{mark:?}: {end} among {looked_at:?}"
+            );
+        }
+        editor.undo();
+        support::settled(&mut editor);
     }
 }
 

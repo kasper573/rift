@@ -380,6 +380,8 @@ pub struct ShownRow {
     pub name: String,
     /// How many things a group shows.
     pub count: Option<usize>,
+    /// What the row says at its end.
+    pub detail: String,
     /// The signs the row bears, by the word each stands for, where a probe asked.
     pub marks: Vec<&'static str>,
     pub rect: Rect,

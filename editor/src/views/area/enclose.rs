@@ -8,7 +8,7 @@ use engine::systems::area::AreaModule;
 use engine::systems::area::prop::MAX_POLYGON_POINTS;
 use engine::systems::build::{Building, Lattice};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
-use geo::{Area, BooleanOps, Buffer, Coord, LineString, Polygon};
+use geo::{Area, BooleanOps, Buffer, Coord, LineString, MultiPolygon, Polygon};
 
 use super::draw::DrawCx;
 
@@ -282,15 +282,19 @@ pub fn swept(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
 /// How much more coarsely each try at a stroke's outline follows it than the try before.
 const COARSER: f64 = 1.5;
 
-/// The outline within `half` of the line through `points`, the widest of what it rings if it
-/// crosses itself.
-fn banded(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
+/// The ground within `half` of the line through `points`, squared off at its ends.
+pub(super) fn band(points: &[Pos<Meters>], half: f64) -> MultiPolygon {
     let line = LineString::from_iter(points.iter().map(|at| Coord { x: at.x, y: at.y }));
     let style = BufferStyle::new(half)
         .line_cap(LineCap::Square)
         .line_join(LineJoin::Bevel);
-    let Some(widest) = line
-        .buffer_with_style(style)
+    line.buffer_with_style(style)
+}
+
+/// The outline within `half` of the line through `points`, the widest of what it rings if it
+/// crosses itself.
+fn banded(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
+    let Some(widest) = band(points, half)
         .into_iter()
         .max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area()))
     else {
@@ -356,14 +360,14 @@ pub fn cut(outline: &[Pos<Meters>], piece: &[Pos<Meters>]) -> Cut {
 /// The least ground a cut leaves as a piece of its own, in square metres.
 const SLIVER: f64 = 0.01;
 
-fn polygon_of(outline: &[Pos<Meters>]) -> Polygon {
+pub(super) fn polygon_of(outline: &[Pos<Meters>]) -> Polygon {
     let ring = LineString::from_iter(outline.iter().map(|at| Coord { x: at.x, y: at.y }));
     Polygon::new(ring, Vec::new())
 }
 
 /// The corners of a closed ring, without the one that closes it and without those that lie on
 /// the straight line between their neighbours.
-fn corners_of(ring: &LineString) -> Vec<Pos<Meters>> {
+pub(super) fn corners_of(ring: &LineString) -> Vec<Pos<Meters>> {
     let mut corners: Vec<Pos<Meters>> = (ring.coords())
         .map(|coord| Pos::new(coord.x, coord.y))
         .collect();

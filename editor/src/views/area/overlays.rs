@@ -78,7 +78,11 @@ pub(super) fn overlay_walk(
 ) {
     let canvas = &frame.canvas;
     let area = frame.area();
-    let outline = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.43));
+    // Dark on light, for the line to be told from any ground it runs over.
+    let outline = [
+        EStroke::new(4.0, ink::wash(ink::LIGHT, 0.7)),
+        EStroke::new(2.0, theme::BLOCKED),
+    ];
     let shown = editor
         .views
         .area
@@ -96,12 +100,17 @@ pub(super) fn overlay_walk(
         joined.add_triangle(first, first + 2, first + 3);
     }
     painter.add(joined);
-    for [from, to] in shown.traces.iter().flat_map(|traced| traced.outline.iter()) {
-        if canvas.sees(Rect::from_points([*from, *to])) {
-            painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
+    let seen: Vec<[Pos2; 2]> = (shown.traces.iter())
+        .flat_map(|traced| traced.outline.iter())
+        .filter(|[from, to]| canvas.sees(Rect::from_points([*from, *to])))
+        .map(|line| line.map(|at| canvas.to_screen(at)))
+        .collect();
+    for stroke in outline {
+        for line in &seen {
+            painter.line_segment(*line, stroke);
         }
     }
-    let hatch = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.6));
+    let hatch = EStroke::new(1.5, ink::wash(theme::BLOCKED, 0.6));
     let mut under_pointer = None;
     for (square, steeper) in shown.traces.iter().flat_map(|traced| traced.steep.iter()) {
         if !canvas.sees(*square) {

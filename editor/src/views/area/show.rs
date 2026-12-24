@@ -6,15 +6,17 @@ use std::sync::Arc;
 
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Meters, StoreyPos};
 use engine::core::work::{WorkKind, WorkStep};
+use engine::systems::GameSettings;
 use engine::systems::area::group::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
 use engine::systems::area::{Area, LaidModule, WalkReach};
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::egui::Ui;
+use ui::fitted::FittedRow;
 use ui::{controls, face, theme};
 
 use super::{AreaFrame, AreaSnapshot};
@@ -57,7 +59,7 @@ impl ShowTick {
     }
 }
 
-/// How much of an area's ground is too steep to walk on, and the parts of its walkable ground
+/// How much of the ground asked is too steep to walk on, and the parts of its walkable ground
 /// that no walk joins, each by a point of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WalkSurvey {
@@ -67,6 +69,8 @@ pub struct WalkSurvey {
     pub steepest: Option<Pos<Meters>>,
     /// A point of each part of the walkable ground, the largest part first.
     pub parts: Vec<Pos<Meters>>,
+    /// The ground asked, where that isn't all of the area's.
+    pub stretch: Option<Rect<Meters>>,
 }
 
 impl WalkSurvey {
@@ -89,22 +93,37 @@ impl WalkSurvey {
     }
 }
 
-/// How many points across and down an area its ground is asked at.
+/// How many points across and down the ground is asked at.
 const SURVEY_POINTS: usize = 96;
 
 /// The most parts a survey tells apart.
 const MOST_PARTS: usize = 12;
 
-/// Asks the ground of `area` at a lattice of points: how much of it is steeper than its steepest
-/// walk, and which parts of what can be walked no walk joins.
-pub fn survey(area: &Area) -> WalkSurvey {
-    let size = area.size;
+/// The stretch of `area` surveyed for a view looking at `target`: all of it where a walk of the
+/// `longest` could cross it, else what lies about the view as far as one could lead. Whether
+/// ground farther apart joins is no matter to anyone walking, and to ask it of a vast land would
+/// not end.
+fn surveyed_about(area: &Area, target: Pos<Meters>, longest: Meters) -> Option<Rect<Meters>> {
+    let half = longest.0.max(1.0);
+    if area.size.width.max(area.size.height) <= half * 2.0 {
+        return None;
+    }
+    let nearest = |at: f64| (at / half).round() * half;
+    let middle = Pos::new(nearest(target.x), nearest(target.y));
+    let about = Rect::new(middle, Size::zero()).inflate(half, half);
+    about.intersection(&Rect::new(Pos::new(0.0, 0.0), area.size))
+}
+
+/// Asks the ground of `area`, or the `stretch` of it, at a lattice of points: how much of it is
+/// steeper than its steepest walk, and which parts of what can be walked no walk joins.
+fn survey(area: &Area, stretch: Option<Rect<Meters>>) -> WalkSurvey {
+    let whole = stretch.unwrap_or_else(|| Rect::new(Pos::new(0.0, 0.0), area.size));
+    let (from, size) = (whole.origin, whole.size);
     let step = (size.width.max(size.height) / SURVEY_POINTS as f64).max(1.0);
     let (across, down) = (
         (size.width / step).floor() as usize,
         (size.height / step).floor() as usize,
     );
-    let whole = Rect::new(Pos::new(0.0, 0.0), size);
     let walk = area.walk();
     let mut steep = 0usize;
     let mut steepest: Option<(f64, Pos<Meters>)> = None;
@@ -112,7 +131,8 @@ pub fn survey(area: &Area) -> WalkSurvey {
     let asked = across * down;
     for row in 0..down {
         for column in 0..across {
-            let at = Pos::new((column as f64 + 0.5) * step, (row as f64 + 0.5) * step);
+            let along = |nth: usize| (nth as f64 + 0.5) * step;
+            let at = Pos::new(from.x + along(column), from.y + along(row));
             let high = |dx: f64, dy: f64| area.heights.height_at(Pos::new(at.x + dx, at.y + dy)).0;
             let fall = (high(0.5, 0.0) - high(-0.5, 0.0)).hypot(high(0.0, 0.5) - high(0.0, -0.5));
             let slope = fall.atan().to_degrees();
@@ -144,13 +164,15 @@ pub fn survey(area: &Area) -> WalkSurvey {
         },
         steepest: steepest.map(|(_, at)| at),
         parts: parts.into_iter().map(|(_, at, _)| at).collect(),
+        stretch,
     }
 }
 
-/// The survey of a view's area, asked beside the frames once for each reading of it.
+/// The survey of a view's area, asked beside the frames once for each reading of it, and again
+/// when the view looks at another stretch of an area too vast to survey whole.
 #[derive(Default)]
 pub struct Surveyed {
-    made: Option<u64>,
+    asked: Option<(u64, Option<Rect<Meters>>)>,
     survey: Option<Arc<WalkSurvey>>,
     asking: Option<Task<WalkSurvey>>,
 }
@@ -158,17 +180,23 @@ pub struct Surveyed {
 static SURVEYING: WorkKind = WorkKind::new("Asking where the ground is walked", WorkStep::Refining);
 
 impl Surveyed {
-    /// The survey of the snapshot's area: the one of the reading before until this one's is
-    /// answered, none before the first.
+    /// The survey of the snapshot's area as a view looking at `target` is told it: the one before
+    /// until this one is answered, none before the first.
     pub fn of(
         &mut self,
         editor_work: &engine::core::work::Work,
         snapshot: &AreaSnapshot,
+        target: Pos<Meters>,
     ) -> Option<Arc<WalkSurvey>> {
-        if self.made != Some(snapshot.made) && self.asking.is_none() {
-            let area = snapshot.picture.area.clone();
-            self.made = Some(snapshot.made);
-            self.asking = Some(editor_work.spawn(&SURVEYING, async move { survey(&area) }));
+        let area = &snapshot.picture.area;
+        let settings = snapshot.content.try_built::<GameSettings>()?;
+        let stretch = surveyed_about(area, target, settings.walk_distance_cap);
+        let asked = Some((snapshot.made, stretch));
+        if self.asked != asked && self.asking.is_none() {
+            let area = area.clone();
+            self.asked = asked;
+            self.asking =
+                Some(editor_work.spawn(&SURVEYING, async move { survey(&area, stretch) }));
         }
         if let Some(task) = &mut self.asking
             && let Some(answer) = check_ready(task)
@@ -210,7 +238,13 @@ pub fn menu(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 
 /// What stands beside *Show* while a tick with a list is on: where the ground isn't walked, each
 /// with *Go to*, and each layer heard at the middle of the stage with its share and *Solo*.
-pub fn lists(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+pub fn lists(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: &mut FittedRow,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+) {
     let view = editor.views.area.view(view_key);
     let (walk, sounds) = (
         view.show.contains(&ShowTick::Walk),
@@ -218,14 +252,10 @@ pub fn lists(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSn
     );
     if walk && snapshot.area_id().is_some() {
         let work = editor.work.clone();
-        let surveyed = editor
-            .views
-            .area
-            .view_mut(view_key)
-            .surveyed
-            .of(&work, snapshot);
+        let view = editor.views.area.view_mut(view_key);
+        let surveyed = view.surveyed.of(&work, snapshot, view.camera.target);
         match surveyed {
-            Some(survey) => walk_list(editor, ui, view_key, &survey),
+            Some(survey) => walk_list(editor, ui, row, view_key, &survey),
             None => {
                 ui.spinner();
                 ui.ctx().request_repaint();
@@ -233,18 +263,27 @@ pub fn lists(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSn
         }
     }
     if sounds {
-        sound_list(editor, ui);
+        sound_list(editor, ui, row);
     }
 }
 
 /// *31 % too steep · 2 parts not joined*, opening into each with *Go to*.
-fn walk_list(editor: &mut Editor, ui: &mut Ui, view_key: &str, survey: &WalkSurvey) {
+fn walk_list(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: &mut FittedRow,
+    view_key: &str,
+    survey: &WalkSurvey,
+) {
     let Some(said) = survey.said() else {
         return;
     };
     let mut go_to = None;
-    ui::menu::button(ui, said, |ui| {
+    let opened = row.menu(ui, &said, false, |ui| {
         ui.set_min_width(240.0);
+        if survey.stretch.is_some() {
+            ui.label(theme::muted("Of the ground about the middle of the stage"));
+        }
         if let Some(at) = survey.steepest {
             ui.horizontal(|ui| {
                 ui.label(format!("{:.0} % too steep", survey.too_steep * 100.0));
@@ -267,13 +306,14 @@ fn walk_list(editor: &mut Editor, ui: &mut Ui, view_key: &str, survey: &WalkSurv
             }
         }
     });
+    super::strip::told(ui, &said, &opened.response, false);
     if let Some(at) = go_to {
         editor.views.area.view_mut(view_key).camera.look_at(at);
     }
 }
 
 /// Each layer heard at the middle of the stage: its sound, its share in per cent, and *Solo*.
-fn sound_list(editor: &mut Editor, ui: &mut Ui) {
+fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     let Some(listening) = &editor.views.sound.listening else {
         return;
     };
@@ -285,7 +325,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui) {
     };
     let mut solo = listening.solo;
     let mut picked = None;
-    ui::menu::button(ui, said, |ui| {
+    let opened = row.menu(ui, &said, false, |ui| {
         ui.set_min_width(320.0);
         if rows.is_empty() {
             ui.label(theme::muted(
@@ -316,6 +356,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui) {
             });
         }
     });
+    super::strip::told(ui, &said, &opened.response, false);
     if let Some(listening) = &mut editor.views.sound.listening {
         listening.solo = solo;
     }

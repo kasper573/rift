@@ -1140,7 +1140,9 @@ fn absent_part(
             .into_iter()
             .map(|(word, _)| Value::String(word))
             .collect(),
-        begins_empty: holding == Holding::Map || terms.begin_empty.contains(&field.name),
+        begins_empty: holding == Holding::Map
+            || terms.begin_empty.contains(&field.name)
+            || values::waits_for_a_first_block(cx.root, field.schema),
         with: Vec::new(),
         path,
         asks,

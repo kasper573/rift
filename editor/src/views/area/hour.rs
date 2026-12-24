@@ -1,4 +1,4 @@
-//! The hour the editor shows its areas at: none, as they are authored, or an hour of the game's
+//! The hour the editor shows its areas at: none, by daylight, or an hour of the game's
 //! day, held or played through, under which everything that follows the sky is shown as a player
 //! finds it then.
 
@@ -21,7 +21,7 @@ use strum::VariantArray;
 use ui::egui::{self, Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::NumberField;
-use ui::{controls, menu, theme};
+use ui::{chip, controls, menu, theme};
 
 use super::{draw, shapes};
 use crate::app::Editor;
@@ -64,16 +64,22 @@ impl DayPace {
 }
 
 impl DayPreview {
-    /// The hour of the game's day the areas are shown at; none in their authored light.
+    /// The hour of the game's day chosen to show the areas at.
     pub fn hour(&self) -> Option<HourOfDay> {
         self.hour
+    }
+
+    /// The hour the pictures are lit at: noon while none is chosen, in a game whose day turns.
+    pub fn lit(&self, content: &Content) -> Option<HourOfDay> {
+        self.hour
+            .or_else(|| cycle(content).map(|_| HourOfDay::NOON))
     }
 
     /// The sky an area under `weather` is shown under, answered for a game of `content` read
     /// as the project's `generation`.
     pub fn shown(&mut self, content: &Content, generation: u64, weather: Weather) -> ShownSky {
         let sky = Sky {
-            hour: self.hour,
+            hour: self.lit(content),
             weather,
             rain: 0.0,
         };
@@ -386,7 +392,7 @@ fn clock(hour: HourOfDay) -> String {
 /// and *As in play*, which drops what was chosen here.
 pub(super) fn seen_at_menu(editor: &mut Editor, ui: &mut Ui, view_key: &str, spells: &[String]) {
     let content = (editor.project.as_ref()).and_then(|project| project.content.clone());
-    ui.set_min_width(300.0);
+    ui.set_width(MENU_WIDTH);
     if let Some(cycle) = content.as_ref().and_then(cycle) {
         let day = &mut editor.views.area.day;
         hour_row(ui, day, cycle);
@@ -408,33 +414,34 @@ pub(super) fn seen_at_menu(editor: &mut Editor, ui: &mut Ui, view_key: &str, spe
             if play.clicked() {
                 day.toggle_play();
             }
-            controls::combo("day-pace")
-                .selected_text(day.pace.name())
-                .show_ui(ui, |ui| {
-                    for &pace in DayPace::VARIANTS {
-                        ui.selectable_value(&mut day.pace, pace, pace.name());
-                    }
-                });
+            ui.label("Run the day");
+        });
+        ui.horizontal_wrapped(|ui| {
+            for &pace in DayPace::VARIANTS {
+                if chip::mode(ui, pace.name(), day.pace == pace).clicked() {
+                    day.pace = pace;
+                }
+            }
         });
         ui.separator();
     }
     let view = editor.views.area.view_mut(view_key);
     if spells.len() > 1 {
         ui.label(theme::muted("Weather").size(11.5));
-        for (index, spell) in spells.iter().enumerate() {
-            if ui
-                .selectable_label(view.shown_spell == Some(index), spell)
-                .clicked()
-            {
-                view.shown_spell = Some(index);
+        ui.horizontal_wrapped(|ui| {
+            for (index, spell) in spells.iter().enumerate() {
+                if chip::mode(ui, spell, view.shown_spell == Some(index)).clicked() {
+                    view.shown_spell = Some(index);
+                }
             }
-        }
+        });
         ui.separator();
     }
     let chosen = view.shown_spell.is_some() || editor.views.area.day.hour.is_some();
     if menu::entry_if(ui, chosen, "As in play").clicked() {
         editor.views.area.view_mut(view_key).shown_spell = None;
         editor.views.area.day.as_in_play();
+        ui.close();
     }
 }
 
@@ -452,7 +459,7 @@ pub(super) fn has_cycle(editor: &Editor) -> bool {
 fn hour_row(ui: &mut Ui, day: &mut DayPreview, cycle: &DayCycle) {
     let width = ui.available_width().max(MIN_SLIDER);
     ui.spacing_mut().slider_width = width - HOUR_WIDTH - ui.spacing().item_spacing.x;
-    let mut typed = day.hour.unwrap_or(cycle.start).0;
+    let mut typed = day.hour.unwrap_or(HourOfDay::NOON).0;
     let slider = ui
         .horizontal(|ui| {
             let slider = controls::slider(ui, &mut typed, 0.0..=24.0);
@@ -470,24 +477,23 @@ fn hour_row(ui: &mut Ui, day: &mut DayPreview, cycle: &DayCycle) {
         .inner;
     let (names, _) = ui.allocate_exact_size(Vec2::new(width, 16.0), egui::Sense::hover());
     let painter = ui.painter_at(names.expand2(Vec2::new(24.0, 0.0)));
+    let mut free = f32::NEG_INFINITY;
     for (nth, time) in cycle.times.iter().enumerate() {
-        let at = egui::pos2(
-            slider.left() + slider.width() * time.from.0 / 24.0,
-            names.center().y,
-        );
+        let begins = slider.left() + slider.width() * time.from.0 / 24.0;
         let rect = painter.text(
-            at,
+            egui::pos2(begins.max(free), names.center().y),
             egui::Align2::LEFT_CENTER,
             time.name.0.as_str(),
             egui::FontId::proportional(10.5),
-            time.color.into(),
+            theme::TEXT,
         );
+        free = rect.right() + 5.0;
         painter.line_segment(
             [
-                egui::pos2(at.x, names.top() - 3.0),
-                egui::pos2(at.x, names.top() + 2.0),
+                egui::pos2(begins, names.top() - 3.0),
+                egui::pos2(begins, names.top() + 2.0),
             ],
-            egui::Stroke::new(1.0, theme::MUTED),
+            egui::Stroke::new(2.0, time.color),
         );
         let named = ui.interact(
             rect,
@@ -507,6 +513,8 @@ fn cycle(content: &Content) -> Option<&DayCycle> {
     content.try_built::<GameSettings>()?.daylight.as_ref()
 }
 
+/// How wide the list is: the picture it changes stays in sight beside it.
+const MENU_WIDTH: f32 = 300.0;
 const HOUR_WIDTH: f32 = 64.0;
 const MIN_SLIDER: f32 = 60.0;
 

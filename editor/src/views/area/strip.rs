@@ -5,8 +5,9 @@
 use engine::core::units::Storey;
 use engine::systems::area::AreaModule;
 use ui::egui::{self, Align, Layout, Ui, Vec2};
+use ui::fitted::FittedRow;
 use ui::glyph::Mark;
-use ui::{chip, controls, menu, theme};
+use ui::{chip, controls, theme};
 
 use super::kinds::Kind;
 use super::show::{self, ShowTick};
@@ -19,7 +20,7 @@ use crate::shown::{self, ShownControl};
 pub const HEIGHT: f32 = 40.0;
 
 /// Tells the probe of a control of the strip.
-fn told(ui: &Ui, name: &str, response: &egui::Response, on: bool) {
+pub(super) fn told(ui: &Ui, name: &str, response: &egui::Response, on: bool) {
     shown::stage_strip(ui.ctx(), |strip| {
         strip.controls.push(ShownControl {
             name: name.to_owned(),
@@ -35,16 +36,18 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         return;
     };
     ui.horizontal_centered(|ui| {
-        ui.add_space(8.0);
-        select(editor, ui, view_key);
-        card_chip(editor, ui, view_key, &snapshot);
-        inside(editor, ui, view_key, &snapshot);
-        ui.separator();
-        seen_at(editor, ui, view_key, &snapshot);
-        shown_over(editor, ui, view_key, &snapshot);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(8.0);
             from_above(editor, ui, view_key);
+            FittedRow::show(ui, "strip", |ui, row| {
+                ui.add_space(8.0);
+                select(editor, ui, view_key);
+                card_chip(editor, ui, view_key, &snapshot);
+                inside(editor, ui, row, view_key, &snapshot);
+                ui.separator();
+                seen_at(editor, ui, row, view_key, &snapshot);
+                shown_over(editor, ui, row, view_key, &snapshot);
+            });
         });
     });
 }
@@ -81,7 +84,13 @@ fn card_chip(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSn
 }
 
 /// *Inside: Mara's bakery · storey 2 of 2*, a storey down, a storey up, and *Leave*.
-fn inside(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+fn inside(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: &mut FittedRow,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+) {
     let Some(inside) = editor.views.area.view(view_key).inside.clone() else {
         return;
     };
@@ -94,10 +103,11 @@ fn inside(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
         (Kind::Building(building.building)).name(&snapshot.reader, &snapshot.names)
     });
     ui.separator();
-    ui.label(theme::strong(format!(
+    let said = format!(
         "Inside: {name} · storey {} of {storeys}",
         inside.storey.index() + 1
-    )));
+    );
+    row.label(ui, &said, theme::strong(&said));
     let on = |storey: usize| Inside {
         building: inside.building.clone(),
         storey: Storey(u8::try_from(storey).unwrap_or(u8::MAX)),
@@ -128,7 +138,13 @@ fn inside(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
 
 /// *Seen at*: the hour and the weather the picture is shown under, which change the picture and
 /// never the game.
-fn seen_at(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+fn seen_at(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: &mut FittedRow,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+) {
     let spells: Vec<String> = match snapshot.area_id() {
         Some(_) => (snapshot.area().weather.spells.iter())
             .map(|spell| spell.name.clone())
@@ -140,7 +156,7 @@ fn seen_at(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnap
         editor.views.area.view_mut(view_key).shown_spell = None;
     }
     let said = hour::seen_at_said(editor, view_key, &spells);
-    let opened = menu::button(ui, said, |ui| {
+    let opened = row.menu(ui, &said, true, |ui| {
         hour::seen_at_menu(editor, ui, view_key, &spells)
     });
     told(ui, "Seen at", &opened.response, false);
@@ -150,7 +166,13 @@ fn seen_at(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnap
 }
 
 /// *Show*, naming the ticks that are on, and the lists that stand beside it.
-fn shown_over(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
+fn shown_over(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: &mut FittedRow,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+) {
     let ticks: Vec<ShowTick> = {
         use strum::VariantArray;
         let view = editor.views.area.view(view_key);
@@ -158,11 +180,11 @@ fn shown_over(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaS
             .filter(|tick| view.show.contains(tick))
             .collect()
     };
-    let opened = menu::button(ui, show::said(&ticks), |ui| {
+    let opened = row.menu(ui, &show::said(&ticks), false, |ui| {
         show::menu(editor, ui, view_key)
     });
     told(ui, "Show", &opened.response, !ticks.is_empty());
-    show::lists(editor, ui, view_key, snapshot);
+    show::lists(editor, ui, row, view_key, snapshot);
 }
 
 /// The map button: looks straight down, and pressed again, back to the view before.

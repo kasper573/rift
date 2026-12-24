@@ -1,5 +1,5 @@
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
-use ui::input::{NumberField, SliderField};
+use ui::input::{NumberField, OptionalNumberField, SliderField};
 
 struct Typing {
     ctx: Context,
@@ -194,6 +194,50 @@ fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
         }
         _ => {}
     }
+}
+
+/// A number there may be none of follows what is typed with every key, and what doesn't read as a
+/// number yet, as a minus sign alone, stays to be typed on.
+#[test]
+fn an_optional_number_follows_each_key_and_keeps_what_does_not_read_yet() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let mut value: Option<f64> = None;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            ..RawInput::default()
+        };
+        let mut field = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            OptionalNumberField::new(&mut value).unit("m").show(ui);
+            field = ui.min_rect();
+        });
+        output.textures_delta.clear();
+        (value, field.center())
+    };
+    let (_, at) = frame(Vec::new());
+    let click = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(at), click(true)]);
+    frame(vec![click(false)]);
+    for (typed, expected) in [
+        ("-", None),
+        ("3", Some(-3.0)),
+        (".", Some(-3.0)),
+        ("5", Some(-3.5)),
+    ] {
+        let (value, _) = frame(vec![Event::Text(typed.to_owned())]);
+        assert_eq!(value, expected, "after {typed:?}");
+    }
+    frame(vec![key(Key::A, Modifiers::COMMAND)]);
+    let (value, _) = frame(vec![key(Key::Backspace, Modifiers::NONE)]);
+    assert_eq!(value, None, "an empty field is no number");
 }
 
 #[test]

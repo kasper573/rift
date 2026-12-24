@@ -14,6 +14,7 @@ pub mod dusk;
 pub mod ends;
 pub mod face;
 pub mod field;
+pub mod fitted;
 pub mod float;
 pub mod fold;
 mod fonts;

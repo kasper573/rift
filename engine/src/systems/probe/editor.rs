@@ -1425,6 +1425,9 @@ pub struct EditorTreeRow {
     pub open: bool,
     /// How many things a group shows, or a row that folds alike neighbours into one.
     pub count: Option<usize>,
+    /// What it says at its end, such as the times of day what it stands for is there: empty
+    /// where it says nothing.
+    pub detail: String,
     /// Whether what it stands for is hidden on the stage.
     pub hidden: bool,
 }

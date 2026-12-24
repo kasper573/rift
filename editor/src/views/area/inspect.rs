@@ -10,7 +10,7 @@ use engine::core::work::Work;
 use engine::field;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::character_select;
-use engine::systems::area::prop::{LetsThrough, PropDef, PropId};
+use engine::systems::area::prop::{LetsThrough, PropDef, PropId, PropLight};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{
@@ -20,6 +20,7 @@ use engine::systems::area::{
 use engine::systems::build::{
     Building, BuildingDef, BuildingPartition, BuildingStairs, FloorDef, FloorId, WallDef,
 };
+use engine::systems::interact::ThingUse;
 use engine::systems::way::{Way, WayDef};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -28,7 +29,7 @@ use serde_json::Value;
 use strum::VariantArray;
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
-use ui::input::{InputField, NumberField};
+use ui::input::{InputField, NumberField, OptionalNumberField};
 use ui::{chip, controls, form, menu, panel, sheet, theme};
 
 use super::area_places::Heading;
@@ -39,13 +40,14 @@ use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
 use super::lay::RIVER_WIDTH;
 use super::life::{from_npc, woken_by};
 use super::nodes::SceneBundle;
-use super::over::{fields_over, typed_over};
+use super::over::{Whole, fields_over, typed_over};
 use super::warps::LeadsTo;
 use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
 use crate::forms::{self, Beneath, FormAction, FormCx};
 use crate::keymap::EditorKey;
 use crate::names::{Naming, owner_called, title_of_file};
+use crate::picker;
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
 use crate::tabs::file_title;
@@ -327,10 +329,13 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
 
 /// A height a brush stops at: empty for none.
 fn stop_field(ui: &mut Ui, stop: &mut Option<Meters>) {
-    let mut typed = stop.map_or_else(String::new, |stop| forms::metres(stop.0));
-    let response = InputField::new(&mut typed).unit("m").width(72.0).show(ui);
-    if response.changed() {
-        *stop = typed.trim().parse::<f64>().ok().map(Meters);
+    let mut typed = stop.map(|stop| stop.0);
+    if OptionalNumberField::new(&mut typed)
+        .unit("m")
+        .width(72.0)
+        .show(ui)
+    {
+        *stop = typed.map(Meters);
     }
     if stop.is_none() {
         ui.label(theme::muted("no stop").size(12.5));
@@ -339,12 +344,14 @@ fn stop_field(ui: &mut Ui, stop: &mut Option<Meters>) {
 
 /// A slope a brush paints only above: empty for any.
 fn steepness_field(ui: &mut Ui, steeper: &mut Option<Degrees>) {
-    let mut typed = steeper.map_or_else(String::new, |slope| format!("{}", slope.0.round()));
-    let response = InputField::new(&mut typed).unit("°").width(72.0).show(ui);
-    if response.changed() {
-        *steeper = (typed.trim().parse::<f32>().ok())
-            .filter(|slope| (0.0..90.0).contains(slope))
-            .map(Degrees);
+    let mut typed = steeper.map(|slope| slope.0);
+    if OptionalNumberField::new(&mut typed)
+        .range(0.0..=89.0)
+        .unit("°")
+        .width(72.0)
+        .show(ui)
+    {
+        *steeper = typed.map(Degrees);
     }
     if steeper.is_none() {
         ui.label(theme::muted("any slope").size(12.5));
@@ -430,11 +437,6 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
         })
         .collect();
     areas.sort_by(|a, b| a.1.cmp(&b.1));
-    let mut props: Vec<(String, String)> = (snapshot.reader.paths_of::<PropDef>().iter())
-        .map(|path| (path.to_owned(), snapshot.called(path)))
-        .collect();
-    props.sort_by(|a, b| a.1.cmp(&b.1));
-    let usual = super::warps::usual_mark(content);
     let view = editor.views.area.view_mut(view_key);
     let door = &mut view.drawing.set.door;
     let private = match &door.leads_to {
@@ -493,31 +495,18 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
             }
         });
     });
-    form::kv(ui, "Marked by", |ui| {
-        let named = |path: &str| {
-            (props.iter().find(|(at, _)| at == path))
-                .map_or_else(|| snapshot.called(path), |(_, name)| name.clone())
-        };
-        let shown = match (door.unmarked, &door.marked_by, &usual) {
-            (true, _, _) | (false, None, None) => "none".to_owned(),
-            (false, Some(path), _) | (false, None, Some(path)) => named(path),
-        };
-        controls::combo("marked-by")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(door.unmarked, "none").clicked() {
-                    door.unmarked = true;
-                    door.marked_by = None;
-                }
-                for (path, name) in &props {
-                    let chosen = !door.unmarked && door.marked_by.as_deref() == Some(path.as_str());
-                    if ui.selectable_label(chosen, name).clicked() {
-                        door.unmarked = false;
-                        door.marked_by = Some(path.clone());
-                    }
-                }
-            });
-    });
+    let marked_by = match (door.unmarked, &door.marked_by) {
+        (true, _) => None,
+        (false, Some(path)) => Some(path.clone()),
+        (false, None) => super::warps::usual_mark(content),
+    };
+    if let Some(picked) = mark_row(editor, ui, &here, marked_by) {
+        let door = &mut editor.views.area.view_mut(view_key).drawing.set.door;
+        door.unmarked = picked.is_none();
+        door.marked_by = picked;
+    }
+    let view = editor.views.area.view_mut(view_key);
+    let door = &mut view.drawing.set.door;
     if private {
         form::kv(ui, "Back to", |ui| {
             match door.back_to {
@@ -538,6 +527,51 @@ fn door_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super:
         });
     }
 }
+
+/// *Marked by*, with `marked_by` in it: the prop picked in its place, or none, once one is.
+fn mark_row(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    bundle: &str,
+    marked_by: Option<String>,
+) -> Option<Option<String>> {
+    const NONE: &str = "none";
+    let table = table_of(bundle).unwrap_or(AreaDef::TABLE).to_owned();
+    let shapes = editor.shapes;
+    let mut actions = Vec::new();
+    let mut key = marked_by.unwrap_or_else(|| NONE.to_owned());
+    let mut picked = false;
+    {
+        let Editor {
+            project,
+            form,
+            shapes: editor_shapes,
+            ..
+        } = editor;
+        let mut cx = FormCx::new(
+            project.as_ref()?,
+            &shapes.scene_module,
+            editor_shapes,
+            form,
+            &mut actions,
+        )
+        .editing(&table, Some(bundle));
+        form::kv(ui, "Marked by", |ui| {
+            ui.allocate_ui(egui::vec2(MARK_WIDTH, controls::CONTROL_HEIGHT), |ui| {
+                let words = vec![(NONE.to_owned(), NONE.to_owned())];
+                let props = (PropDef::TABLE, words);
+                picked = picker::known_row_or_word(ui, &mut cx, props, &mut key, "/marked_by");
+            });
+        });
+    }
+    for action in actions {
+        row_form::act(editor, action, &table, bundle);
+    }
+    picked.then(|| (key != NONE).then_some(key))
+}
+
+/// How wide the box of a door's mark is.
+const MARK_WIDTH: f32 = 180.0;
 
 /// The fields the next one laid from the card has, set here before it is laid, with what it
 /// could have besides and what it does.
@@ -1441,22 +1475,26 @@ fn module_fields(
     drawn: Drawn,
 ) -> bool {
     let beneath = beneath(cx, module);
+    let Some(alone) = without_kinds(ui, cx, module, &beneath) else {
+        return false;
+    };
+    let under = (beneath.as_slice(), alone.as_slice());
     let hidden = panel_hidden(cx, module, drawn);
     let hidden = hidden.as_slice();
     match module {
-        AreaModule::Thing(thing) => typed_over(ui, cx, thing, &beneath, path, hidden),
+        AreaModule::Thing(thing) => typed_over(ui, cx, thing, under, path, hidden),
         // Its turn stands among what is done with a copy whole.
         AreaModule::Group(_) if matches!(drawn, Drawn::Standing { .. }) => false,
-        AreaModule::Group(copy) => typed_over(ui, cx, copy, &beneath, path, hidden),
-        AreaModule::Building(building) => typed_over(ui, cx, building, &beneath, path, hidden),
-        AreaModule::Floor(floor) => typed_over(ui, cx, floor, &beneath, path, hidden),
-        AreaModule::Wall(run) => typed_over(ui, cx, run, &beneath, path, hidden),
-        AreaModule::Way(way) => typed_over(ui, cx, way, &beneath, path, hidden),
+        AreaModule::Group(copy) => typed_over(ui, cx, copy, under, path, hidden),
+        AreaModule::Building(building) => typed_over(ui, cx, building, under, path, hidden),
+        AreaModule::Floor(floor) => typed_over(ui, cx, floor, under, path, hidden),
+        AreaModule::Wall(run) => typed_over(ui, cx, run, under, path, hidden),
+        AreaModule::Way(way) => typed_over(ui, cx, way, under, path, hidden),
         AreaModule::Life(life) => match drawn {
             Drawn::Standing { ground } => super::life::fields(ui, cx, life, path, ground, false),
             Drawn::Next { .. } => super::life::fields(ui, cx, life, path, None, true),
         },
-        AreaModule::Place(place) => typed_over(ui, cx, place, &beneath, path, hidden),
+        AreaModule::Place(place) => typed_over(ui, cx, place, under, path, hidden),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path).is_some(),
     }
 }
@@ -1626,6 +1664,33 @@ fn is_steps(cx: &FormCx, way: &Way) -> bool {
     kind.is_some_and(|kind| kind.is_ok_and(|kind| kind.is_steps()))
 }
 
+/// The fields of `module` that say what differs from its kind where its kind says nothing, each
+/// with the shape of the whole of it: none until those shapes are made.
+pub(super) fn without_kinds(
+    ui: &Ui,
+    cx: &FormCx,
+    module: &AreaModule,
+    beneath: &[Beneath],
+) -> Option<Vec<Whole>> {
+    if !matches!(module, AreaModule::Thing(_)) {
+        return Some(Vec::new());
+    }
+    let work = &cx.project.work;
+    let wholes = [
+        ("light", schema::at_hand::<PropLight>(work)),
+        ("use", schema::at_hand::<ThingUse>(work)),
+    ];
+    let lies_under = |name: &str| beneath.iter().any(|lower| lower.fields.contains_key(name));
+    let alone = (wholes.into_iter())
+        .filter(|(name, _)| !lies_under(name))
+        .map(|(name, whole)| Some((name, whole?)))
+        .collect::<Option<Vec<Whole>>>();
+    if alone.is_none() {
+        ui.ctx().request_repaint();
+    }
+    alone
+}
+
 /// What the thing or the place at the scene node `node` does, at `path` of its file: the one
 /// place every panel of this page shows it, today its fields plainly.
 pub(super) fn what_it_does(
@@ -1691,6 +1756,26 @@ pub(crate) fn new_object_script(
 /// plain, one they differ in is told as mixed, and an edit reaches every one of them. Things of
 /// different kinds share none.
 fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: &str) -> bool {
+    let mut alone_in_each = Vec::new();
+    for (_, module) in &inspected.modules {
+        let Some(alone) = without_kinds(ui, cx, module, &beneath(cx, module)) else {
+            return false;
+        };
+        alone_in_each.push(alone);
+    }
+    // What only some of their kinds have can't be said of all: alike it would be whole for some
+    // and lack what it is for the others.
+    let first = alone_in_each.first().cloned().unwrap_or_default();
+    let in_all = |name: &str| {
+        (alone_in_each.iter()).all(|each| each.iter().any(|(other, _)| *other == name))
+    };
+    let alone: Vec<Whole> = (first.into_iter())
+        .filter(|(name, _)| in_all(name))
+        .collect();
+    let apart = (alone_in_each.iter().flatten()).filter(|(name, _)| !in_all(name));
+    let hidden: Vec<&str> = (NEVER_SHARED.iter().copied())
+        .chain(apart.map(|(name, _)| *name))
+        .collect();
     macro_rules! of_kind {
         ($kind:ident) => {{
             let mut alike = Vec::new();
@@ -1700,7 +1785,7 @@ fn shared_fields(ui: &mut Ui, cx: &mut FormCx, inspected: &mut Inspected, path: 
                     _ => return false,
                 }
             }
-            shared_over(ui, cx, alike, path)
+            shared_over(ui, cx, alike, &alone, (path, &hidden))
         }};
     }
     match inspected.modules.first().map(|(_, module)| module.kind()) {
@@ -1728,7 +1813,8 @@ fn shared_over<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
     ui: &mut Ui,
     cx: &mut FormCx,
     several: Vec<&mut T>,
-    path: &str,
+    alone: &[Whole],
+    (path, hidden): (&str, &[&str]),
 ) -> bool {
     let reader = cx.project.reader();
     let held: Vec<serde_json::Map<String, Value>> = (several.iter())
@@ -1759,7 +1845,7 @@ fn shared_over<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
         whose: format!("mixed among the {}", others.len() + 1),
         fields: mixed,
     }];
-    let Some(said) = fields_over::<T>(ui, cx, &alike, &beneath, path, NEVER_SHARED) else {
+    let Some(said) = fields_over::<T>(ui, cx, &alike, (&beneath, alone), path, hidden) else {
         return false;
     };
     let mut changed = false;

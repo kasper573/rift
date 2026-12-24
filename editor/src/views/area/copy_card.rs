@@ -11,7 +11,7 @@ use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
 use ui::{chip, controls, sheet, theme};
 
-use super::inspect::{Followups, beneath, stage_fields};
+use super::inspect::{Followups, beneath, stage_fields, without_kinds};
 use super::nodes::{self, SceneBundle, StagedGroup};
 use super::over::{fields_over, typed_over};
 use super::{AreaAction, AreaSnapshot, placement, shapes};
@@ -67,7 +67,14 @@ pub(super) fn show(
             .on_hover_text("Puts what this copy has of its own into the group, for every copy")
             .on_disabled_hover_text("This copy says nothing of its own");
     });
-    let turned = typed_over(ui, cx, copy, &[], path, &["name", "at", "based_on", "own"]);
+    let turned = typed_over(
+        ui,
+        cx,
+        copy,
+        (&[], &[]),
+        path,
+        &["name", "at", "based_on", "own"],
+    );
     let Ok(def) = cx.project.read::<GroupDef>(&group) else {
         return turned;
     };
@@ -262,6 +269,7 @@ fn part_fields(
         whose: group.to_owned(),
         fields: part.fields(scope),
     });
+    let alone = without_kinds(ui, cx, part, &under)?;
     let mut hidden = vec!["name"];
     hidden.extend(
         stage_fields(part)
@@ -280,7 +288,9 @@ fn part_fields(
         AreaModule::Script(_) => return None,
     };
     let mut told = None;
-    ui.indent(at, |ui| told = of(ui, cx, &own, &under, at, &hidden));
+    ui.indent(at, |ui| {
+        told = of(ui, cx, &own, (&under, &alone), at, &hidden)
+    });
     told
 }
 

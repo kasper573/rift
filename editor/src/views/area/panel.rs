@@ -55,7 +55,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         act(editor, view_key, &snapshot, action);
     }
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
-        if editor.views.area.view(view_key).making_doc() {
+        if super::page::on_its_way(editor, view_key) {
             ui.spinner();
         } else {
             ui.label(theme::muted("This bundle doesn't load; Problems says why.").size(12.5));

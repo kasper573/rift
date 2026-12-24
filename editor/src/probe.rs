@@ -981,6 +981,7 @@ fn trees(ctx: &egui::Context) -> EditorTrees {
                         folder: row.folder,
                         open: row.open,
                         count: row.count,
+                        detail: row.detail,
                         hidden: row.hidden,
                     })
                     .collect(),

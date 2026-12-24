@@ -4,6 +4,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile, SchemaMark};
 use engine::core::script::{Assignment, Target};
 use engine::field;
+use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{AreaDef, Place};
 use engine::systems::attention::AttentionMark;
 use engine::systems::item::sounds::ItemSoundsDef;
@@ -53,6 +54,28 @@ pub(super) fn plain(
             return FormChange::at(path);
         }
         return FormChange::default();
+    }
+    if value.is_null() && waits_for_a_first_block(cx.root, field) {
+        let sky = SchemaMark::SkyCondition.is_on(schema);
+        let Some(first) = condition::first(ui, cx, sky, path) else {
+            return FormChange::default();
+        };
+        let reader = cx.project.reader();
+        let written = if sky {
+            reader.to_json(&SkyCondition::from(first))
+        } else {
+            reader.to_json(&first)
+        };
+        return match written {
+            Ok(written) => {
+                *value = written;
+                FormChange::at(path)
+            }
+            Err(why) => {
+                cx.state.errors.insert(path.to_owned(), why);
+                FormChange::default()
+            }
+        };
     }
     if value.is_null() && begins_with_a_press(cx.root, schema) {
         let words = cx.empty_words();
@@ -156,6 +179,16 @@ pub(super) fn one_control(schema: &Value) -> bool {
     let times = SchemaMark::TimeOfDay.is_on(schema) || SchemaMark::DayTimes.is_on(schema);
     let steps = SchemaMark::Steps.is_on(schema);
     sky || times || steps || geometry_of(schema).is_some() || schema::marker(schema).is_some()
+}
+
+/// Whether the value of `field` is a condition there is none of until its first block is picked:
+/// one that means something while it is absent and doesn't state what it starts as, so whatever it
+/// began as by itself could change what the thing does.
+pub(super) fn waits_for_a_first_block(root: &Value, field: &Value) -> bool {
+    let held = schema::non_null(root, field);
+    let blank = SchemaMark::Blank.is_on(field) && !SchemaMark::Start.is_on(field);
+    SchemaMark::SkyCondition.is_on(held)
+        || blank && schema::marker(held) == Some(SchemaMark::Condition)
 }
 
 /// Whether the value `schema` describes is made by a press, there being nothing to type or pick

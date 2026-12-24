@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use editor::app::Editor;
-use editor::shown::ShownStage;
+use editor::shown::{self, ShownStage};
 use editor::views::area::draw::{DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::show::ShowTick;
@@ -9,8 +9,9 @@ use editor::views::area::{nodes, view_key};
 use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::math::Pos;
 use engine::core::units::{HourOfDay, Meters};
-use engine::systems::area::AreaModuleKind;
+use engine::systems::area::{AreaModule, AreaModuleKind};
 use serde_json::json;
+use strum::VariantArray;
 use testkit::{Game, HEIGHTS, Map, POND, box_footprint, path};
 use ui::egui;
 
@@ -269,6 +270,122 @@ fn the_words_of_a_narrow_stage_keep_to_their_room() {
             );
         }
     }
+}
+
+/// The strip over a stage keeps to its room however much it says: the button that looks straight
+/// down stands whole at its end, and what is said of any length gives way.
+#[test]
+fn the_strip_over_a_stage_stands_whole_however_narrow_the_stage_is() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let bundle = area();
+    editor.views.area.ensure_view(&bundle);
+    support::shown(&mut editor, &bundle);
+    let ticks = ShowTick::VARIANTS.iter().copied();
+    let view = editor.views.area.view_mut(&view_key(&bundle));
+    view.show.extend(ticks);
+    for width in [1400.0, 900.0, 800.0, 720.0] {
+        let mut frames = Frames::new(egui::vec2(width, 700.0));
+        let mut told = Default::default();
+        for _ in 0..3 {
+            frames.run(Vec::new(), |ui| {
+                shown::begin(ui.ctx(), true, Vec::new());
+                editor::views::area::show(&mut editor, ui, &bundle);
+                told = shown::pass(ui.ctx());
+            });
+        }
+        let room = told.stage.expect("the stage is told of").rect.x_range();
+        let strip = told.stage_strip.expect("the strip is told of").controls;
+        let mut end = room.min;
+        let mut along: Vec<_> = strip.iter().collect();
+        along.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        for control in &along {
+            let across = control.rect.x_range();
+            assert!(
+                across.min >= end - 0.5 && across.max <= room.max + 0.5,
+                "{} stands in its own room at {width}: {across:?} after {end} in {room:?}",
+                control.name
+            );
+            end = across.max;
+        }
+        assert_eq!(along.last().expect("a control").name, "From above");
+    }
+}
+
+/// The key that goes to the search of the cards marks what it held, so that what is typed next is
+/// searched for alone.
+#[test]
+fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(field(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
+    let over_the_stage = vec![egui::Event::PointerMoved(stage.center())];
+    support::area_frames(&mut frames, &mut editor, &area(), over_the_stage);
+    let search = |editor: &mut Editor| {
+        let view = editor.views.area.view_mut(&view_key(&area()));
+        view.catalogue.search.clone()
+    };
+    for typed in ["barrel", "lane"] {
+        let slash = support::key(egui::Key::Slash, egui::Modifiers::NONE);
+        support::area_frames(&mut frames, &mut editor, &area(), slash);
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        let text = vec![egui::Event::Text(typed.to_owned())];
+        support::area_frames(&mut frames, &mut editor, &area(), text);
+        assert_eq!(search(&mut editor), typed);
+        let done = support::key(egui::Key::Enter, egui::Modifiers::NONE);
+        support::area_frames(&mut frames, &mut editor, &area(), done);
+    }
+}
+
+/// A pin is taken by a drag as by a click, though a handle of what is selected stands on it.
+#[test]
+fn a_pin_under_a_handle_of_what_is_selected_is_the_one_dragged() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let round_the_start = json!([{
+        "type": "place",
+        "name": "gate",
+        "safe": true,
+        "outlines": [[corner(8.0, 10.0), corner(12.0, 10.0), corner(12.0, 14.0), corner(8.0, 14.0)]],
+    }]);
+    let game = field()
+        .edit_scene(support::AREA, |scene| *scene = round_the_start)
+        .hero(support::AREA, 10.0, 10.0);
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
+    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    let to = Pos::new(4.0, 6.0);
+    let spots = vec![Pos::new(10.0, 10.0), to];
+    let stage = loop {
+        let spots = spots.clone();
+        let stage = support::stage_told(&mut frames, &mut editor, &area(), spots, Vec::new());
+        if !stage.pins.is_empty() {
+            break stage;
+        }
+    };
+    let [on_the_pin, there] = [0, 1].map(|spot| stage.spots[spot].expect("the field shows"));
+    assert!(
+        (stage.handles.iter()).any(|handle| handle.at.distance(on_the_pin) < 8.0),
+        "a handle of the place stands on the pin: {:?}",
+        stage.handles
+    );
+    let corners = |editor: &Editor| match support::scene(editor, &area())[0].as_module() {
+        Some(AreaModule::Place(place)) => place.outlines.clone(),
+        _ => panic!("the scene holds the one place"),
+    };
+    let stood = corners(&editor);
+    for events in support::drag(on_the_pin, there) {
+        support::area_frames(&mut frames, &mut editor, &area(), events);
+    }
+    assert_eq!(support::refused(&mut editor), None);
+    let settings = support::settled(&mut editor).settings().expect("settings");
+    assert!(
+        settings.start.at.distance_to(to) < 1.0,
+        "the game begins where the pin was dragged: {:?}",
+        settings.start.at
+    );
+    assert_eq!(corners(&editor), stood, "the place keeps its shape");
 }
 
 /// How low the ground lies in the hollow the things of the field stand in.

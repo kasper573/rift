@@ -2,19 +2,23 @@
 //! its stage, and with a way to go there and, when the problem knows where its module would be
 //! fine, to move it there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use engine::core::content::{
     Content, ContentFile, ContentProblem, ErrorPlace, LoadError, RULES_FILE, fields_file, table_of,
 };
 use engine::core::geometry::inside_outline;
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::script::{ScriptDef, ScriptId};
+use engine::core::math::Pos;
+use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::Meters;
 use engine::systems::GameSettings;
 use engine::systems::area::scene::{SceneNode, scene_file};
 use engine::systems::area::thing::Thing;
-use engine::systems::area::{AreaDef, AreaId, AreaModule, AreaPlace};
+use engine::systems::area::{
+    self, AREA_RUNNER, AreaDef, AreaId, AreaModule, AreaPlace, OBJECT_RUNNER, Warps,
+};
+use engine::systems::area_instance::EntersInstance;
+use engine::systems::npc::{NPC_RUNNER, NpcId};
 
 use super::{nodes, warps};
 use crate::app::Editor;
@@ -97,19 +101,13 @@ pub fn all(editor: &Editor) -> Vec<Problem> {
 pub(crate) const DOOR_HINT: &str = "door";
 
 /// What is worth a look about the doors of every area of `content` and stops nothing: a door
-/// players can't see, an arrival a door there sends straight on, an area nobody can reach, and
-/// one there is no way back from.
+/// players can't see, an arrival a door there sends straight on, an area nothing in the game leads
+/// to, and one there is no way back from.
 pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
     let settings = content.try_built::<GameSettings>();
     let start = settings.map(|settings| settings.start.area);
     let select = settings.and_then(|settings| settings.interface.character_select_area);
-    let leading_out: HashSet<ScriptId> = (content.table::<ScriptDef>().iter())
-        .filter(|(_, script)| warps::leads_out(script).is_some())
-        .map(|(id, _)| id)
-        .collect();
     let mut doors: Vec<Door> = Vec::new();
-    let mut ways: HashSet<(AreaId, AreaId)> = HashSet::new();
-    let mut ways_out: HashSet<AreaId> = HashSet::new();
     for (area, def) in content.table::<AreaDef>().iter() {
         let mut marks: Vec<Pos<Meters>> = Vec::new();
         let mut found: Vec<Door> = Vec::new();
@@ -124,17 +122,10 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
                 marks.push(*at);
             }
             let scripts = module.scripts().map_or(&[][..], Vec::as_slice);
-            if scripts
-                .iter()
-                .any(|script| leading_out.contains(&script.script))
-            {
-                ways_out.insert(area);
-            }
             let leads: Vec<(AreaId, Pos<Meters>)> = warps::warp_destinations(scripts, content)
                 .into_iter()
                 .filter_map(|(path, at)| Some((content.by_path::<AreaDef>(&path)?, at)))
                 .collect();
-            ways.extend(leads.iter().map(|(to, _)| (area, *to)));
             if let (AreaModule::Place(place), false) = (module.as_ref(), leads.is_empty()) {
                 let group = nodes::place_of(pointer)
                     .and_then(|(folder, _)| nodes::node(&def.scene, folder))
@@ -152,12 +143,8 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
             }
         });
         for door in &mut found {
-            let reach = (door.place.outlines.iter().flatten())
-                .fold(None::<Rect<Meters>>, |held, corner| {
-                    let at = Rect::new(*corner, Size::zero());
-                    Some(held.map_or(at, |held| held.union(&at)))
-                })
-                .map(|bounds| bounds.inflate(BY_THE_DOOR, BY_THE_DOOR));
+            let reach =
+                (door.place.bounds()).map(|bounds| bounds.inflate(BY_THE_DOOR, BY_THE_DOOR));
             door.marked = reach.is_some_and(|reach| marks.iter().any(|at| reach.contains(*at)));
         }
         doors.append(&mut found);
@@ -200,10 +187,11 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
             }
         }
     }
+    let ways = ways(content);
     for (area, def) in content.table::<AreaDef>().iter() {
-        let way_in = ways.iter().any(|(from, to)| *to == area && *from != area);
-        let way_out =
-            ways_out.contains(&area) || ways.iter().any(|(from, to)| *from == area && *to != area);
+        let way_in = (ways.iter()).any(|way| way.to == area && way.from != Some(area));
+        let way_out = def.private.is_some()
+            || (ways.iter()).any(|way| way.to != area && way.from.is_none_or(|from| from == area));
         if !way_in && Some(area) != start && Some(area) != select {
             hint(area, "", format!("nobody can reach {}", def.name));
         } else if way_in && !way_out {
@@ -211,6 +199,50 @@ pub(crate) fn door_hints(content: &Content) -> Vec<LoadError> {
         }
     }
     hints
+}
+
+/// Something that may take a player to an area.
+struct Way {
+    /// The area it is taken in: none for what a player may do anywhere, as a skill or an item, or
+    /// for someone no area places.
+    from: Option<AreaId>,
+    to: AreaId,
+}
+
+/// Every way the game may take a player from one area to another: each step of a script that sends
+/// them somewhere or into a copy of their party's own, whoever runs it, and each leaving of such a
+/// copy, which its player may do at any time.
+fn ways(content: &Content) -> Vec<Way> {
+    let Some(scripts) = content.try_built::<Scripts>() else {
+        return Vec::new();
+    };
+    let mut lives_in: HashMap<NpcId, HashSet<AreaId>> = HashMap::new();
+    for area in content.ids::<AreaDef>() {
+        for npc in area::npcs(area::placed(content, area)) {
+            lives_in.entry(npc).or_default().insert(area);
+        }
+    }
+    let taken = |runner: OwnerRow, to: AreaId| -> Vec<Way> {
+        let from: Vec<Option<AreaId>> = match runner.kind {
+            AREA_RUNNER | OBJECT_RUNNER => vec![Some(runner.id())],
+            NPC_RUNNER if let Some(areas) = lives_in.get(&runner.id()) => {
+                areas.iter().copied().map(Some).collect()
+            }
+            _ => vec![None],
+        };
+        from.into_iter().map(|from| Way { from, to }).collect()
+    };
+    let sent = (scripts.reaching::<Warps>().into_iter())
+        .flat_map(|warps| taken(warps.row, warps.reach.0.area));
+    let entered = (scripts.reaching::<EntersInstance>().into_iter()).flat_map(|enters| {
+        let EntersInstance { to, return_to } = enters.reach;
+        let left = Way {
+            from: Some(to.area),
+            to: return_to.area,
+        };
+        taken(enters.row, to.area).into_iter().chain([left])
+    });
+    sent.chain(entered).collect()
 }
 
 /// A place of an area that sends whoever enters it elsewhere.

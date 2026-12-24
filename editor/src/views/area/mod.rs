@@ -6,6 +6,7 @@ pub mod area_size;
 pub mod area_start;
 pub mod automatic;
 pub mod brush;
+mod building_ground;
 pub mod camera;
 pub mod catalogue;
 pub mod contours;
@@ -936,7 +937,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         Some(Housed::on(stood as u32, inside.storey.0))
     });
     let weather = view.weather(frame.area());
-    let hour = editor.views.area.day.hour();
+    let hour = editor.views.area.day.lit(&frame.content);
     let outlines = view.outlines.sets();
     let repaint = view.stroke.is_some() || ghost_moves(view);
     editor.views.area.viewports.request(Request {
@@ -1253,12 +1254,16 @@ fn cast_spots(frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
             (LaidModule::Resident(resident), _) => {
                 figure(resident.npc).map(|extent| (resident.at, extent))
             }
-            (LaidModule::Object(object), Some((_, false, _))) => object
+            (LaidModule::Object(_), Some((_, true, _))) => None,
+            (LaidModule::Object(object), _) => object
                 .look
                 .and_then(|look| frame.reader.path_of(look))
                 .and_then(|look| content.by_path::<PropDef>(look))
                 .and_then(model)
-                .map(|extent| (object.shape.center(), extent)),
+                .map(|extent| {
+                    let extent = Meters(extent.0 * f64::from(object.scale));
+                    (object.shape.center(), extent)
+                }),
             _ => None,
         };
         if let Some((at, extent)) = spot {
@@ -1336,18 +1341,9 @@ fn stand_spot(
             },
         }
     };
-    let stand_prop = |prop: PropId, at: Pos<Meters>, yaw: Degrees| Ghost {
-        prop,
-        place: area.snap_surfaces.stand(
-            (&area.heights, &area.liquid),
-            &PropPlacement {
-                prop,
-                at,
-                yaw,
-                scale: 1.0,
-                rise: Meters::default(),
-            },
-        ),
+    let stand_prop = |placed: PropPlacement| Ghost {
+        prop: placed.prop,
+        place: (area.snap_surfaces).stand((&area.heights, &area.liquid), &placed),
     };
     let rig = |standing: Option<Standing>| {
         standing.map_or(CastMade::Nothing, |standing| {
@@ -1361,17 +1357,32 @@ fn stand_spot(
             match (&frame.picture.placed[*index].module, followed) {
                 (LaidModule::Resident(resident), Some((_, true, sign))) => {
                     model(sign.map(|sign| {
-                        stand_prop(sign, resident.at, absence::sign_yaw(resident.facing))
+                        stand_prop(PropPlacement {
+                            prop: sign,
+                            at: resident.at,
+                            yaw: absence::sign_yaw(resident.facing),
+                            scale: 1.0,
+                            rise: Meters::default(),
+                        })
                     }))
                 }
                 (LaidModule::Resident(resident), _) => rig(resolve(resident.npc)
                     .map(|npc| stand(npc, resident.at, resident.facing, resident.pose))),
-                (LaidModule::Object(object), Some((_, false, _))) => model(
+                (LaidModule::Object(_), Some((_, true, _))) => CastMade::Nothing,
+                (LaidModule::Object(object), _) => model(
                     object
                         .look
                         .and_then(|look| frame.reader.path_of(look))
                         .and_then(|look| content.by_path::<PropDef>(look))
-                        .map(|look| stand_prop(look, object.shape.center(), object.yaw)),
+                        .map(|look| {
+                            stand_prop(PropPlacement {
+                                prop: look,
+                                at: object.shape.center(),
+                                yaw: object.yaw,
+                                scale: object.scale,
+                                rise: object.rise,
+                            })
+                        }),
                 ),
                 _ => CastMade::Nothing,
             }

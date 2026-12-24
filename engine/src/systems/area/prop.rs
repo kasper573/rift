@@ -159,6 +159,7 @@ pub struct PropDef {
 pub struct PropLight {
     /// The colour of the light.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(Rgb::WHITE.0))]
     pub color: Rgb,
     /// How bright it shines.
     #[schemars(transform = SchemaMark::Essential.with(true))]

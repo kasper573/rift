@@ -501,6 +501,7 @@ pub fn show<S: TreeSource>(
                 marks: read.signs(),
                 hidden: read.hidden(),
                 name: read.name,
+                detail: read.detail,
                 rect: row.rect(&said.rect),
                 folder: row.folder,
                 open: row.open,

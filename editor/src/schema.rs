@@ -1472,6 +1472,25 @@ fn entered(shape: &mut Value) -> Option<&mut Value> {
     Some(shape)
 }
 
+/// Has the field `name` of `shape`, which holds only what differs from something under it, hold
+/// all of what `whole` describes: it keeps what is said of the field itself.
+pub(crate) fn put_whole(shape: &mut Value, name: &str, whole: &Value) {
+    let field = shape
+        .get_mut("properties")
+        .and_then(|fields| fields.get_mut(name))
+        .and_then(Value::as_object_mut);
+    let (Some(field), Some(whole)) = (field, whole.as_object()) else {
+        return;
+    };
+    field.remove(SchemaMark::Over.key());
+    for (key, value) in whole {
+        let of_the_type = matches!(key.as_str(), "$schema" | "title" | "type");
+        if key == "properties" || !of_the_type && !field.contains_key(key) {
+            field.insert(key.clone(), value.clone());
+        }
+    }
+}
+
 /// The schema of `T` as the game reads it, made once per type.
 pub fn of_type<T: schemars::JsonSchema + 'static>() -> &'static Value {
     if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {

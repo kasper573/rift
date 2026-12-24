@@ -215,7 +215,7 @@ pub fn edit(ui: &mut Ui, cx: &mut FormCx, condition: &mut Expr, path: &str) -> F
 /// A condition of the sky alone, clicked together from the queries every world answers alike,
 /// over a strip of how much it holds through a day.
 pub fn edit_sky(ui: &mut Ui, cx: &mut FormCx, when: &mut SkyCondition, path: &str) -> FormChange {
-    let palette = Palette::of(|query| QueryGroup::of(query) == QueryGroup::Sky);
+    let palette = Palette::sky();
     let mut condition = when.condition().clone();
     let mut changed = FormChange::default();
     ui.vertical(|ui| {
@@ -232,6 +232,29 @@ pub fn edit_sky(ui: &mut Ui, cx: &mut FormCx, when: &mut SkyCondition, path: &st
     changed
 }
 
+/// The first block of a condition there is none of yet, once one is picked: of the sky alone where
+/// `sky`.
+pub fn first(ui: &mut Ui, cx: &mut FormCx, sky: bool, path: &str) -> Option<Expr> {
+    let palette = if sky { Palette::sky() } else { Palette::new() };
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        let add = chip::picker(ui, "+ condition", theme::INPUT, theme::TEXT);
+        if let Some(words) = cx.said_while_empty() {
+            ui.label(theme::muted(words));
+        }
+        egui::Popup::from_toggle_button_response(&add)
+            .id(ui.id().with(path).with("first"))
+            .width(300.0)
+            .show(|ui| {
+                picked = picker_body(ui, cx, &palette, Slot::YesOrNo);
+                if picked.is_some() {
+                    ui.close();
+                }
+            });
+    });
+    picked
+}
+
 /// The queries a block may be, as the schema of a condition states them.
 struct Palette {
     root: &'static Value,
@@ -241,6 +264,11 @@ struct Palette {
 impl Palette {
     fn new() -> Palette {
         Palette::of(|_| true)
+    }
+
+    /// The queries every world answers alike.
+    fn sky() -> Palette {
+        Palette::of(|query| QueryGroup::of(query) == QueryGroup::Sky)
     }
 
     /// The queries `offered` lets a block be.
@@ -544,6 +572,10 @@ fn list_block(
         changed = FormChange::at(path);
     }
     if let Some(fresh) = added {
+        // What a list begins with only so that it holds until a condition of its own is in it.
+        if matches!(items.as_slice(), [Expr::Bool(true)]) {
+            items.clear();
+        }
         items.push(fresh);
         changed = FormChange::at(path);
     }
@@ -717,9 +749,11 @@ fn picker_body(ui: &mut Ui, cx: &mut FormCx, palette: &Palette, slot: Slot) -> O
             ui.horizontal_wrapped(|ui| {
                 let joins: [(ExprKind, fn() -> Expr); 3] = [
                     (ExprKind::All, || Expr::All { of: Vec::new() }),
-                    (ExprKind::Any, || Expr::Any { of: Vec::new() }),
+                    (ExprKind::Any, || Expr::Any {
+                        of: vec![Expr::Bool(true)],
+                    }),
                     (ExprKind::Not, || Expr::Not {
-                        of: Box::new(Expr::Bool(true)),
+                        of: Box::new(Expr::Bool(false)),
                     }),
                 ];
                 for (kind, fresh) in joins {

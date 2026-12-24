@@ -234,6 +234,18 @@ pub(super) fn go_inside(
 
 fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, press: StagePress) {
     let StagePress { at, ground, hit } = press;
+    if let Some(pin) = pins::pin_at(editor, frame, at) {
+        set_drag(
+            editor,
+            view_key,
+            match pin {
+                pins::PinHit::InitialSpawn => AreaDrag::InitialSpawn,
+                pins::PinHit::Place { file, pointer } => AreaDrag::Pin { file, pointer },
+                pins::PinHit::Slot(slot) => AreaDrag::Slot(slot),
+            },
+        );
+        return;
+    }
     if let Some((node, handle)) = handles::at(editor, view_key, frame, at) {
         let view = editor.views.area.view_mut(view_key);
         view.picked_point = match handle {
@@ -245,18 +257,6 @@ fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, pre
             handle,
             from: ground,
         });
-        return;
-    }
-    if let Some(pin) = pins::pin_at(editor, frame, at) {
-        set_drag(
-            editor,
-            view_key,
-            match pin {
-                pins::PinHit::InitialSpawn => AreaDrag::InitialSpawn,
-                pins::PinHit::Place { file, pointer } => AreaDrag::Pin { file, pointer },
-                pins::PinHit::Slot(slot) => AreaDrag::Slot(slot),
-            },
-        );
         return;
     }
     let in_folder_box = frame

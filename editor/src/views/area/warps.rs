@@ -463,7 +463,7 @@ fn enters_copy(script: &ScriptDef) -> Option<Vec<String>> {
 }
 
 /// Whether `script` sends whoever enters out of the private copy they are in.
-pub(super) fn leads_out(script: &ScriptDef) -> Option<Vec<String>> {
+fn leads_out(script: &ScriptDef) -> Option<Vec<String>> {
     on_entering(script)?
         .downcast_ref::<LeaveInstance>()
         .map(|_| Vec::new())
@@ -685,12 +685,7 @@ fn door_back(
     let reader = project.reader();
     let nowhere = "It leads nowhere to come back from";
     let (place, mark) = door_end(frame, node).ok_or(nowhere)?;
-    let bounds = (place.outlines.iter().flatten().copied())
-        .fold(None::<Rect<Meters>>, |held, corner| {
-            let at = Rect::new(corner, Size::zero());
-            Some(held.map_or(at, |held| held.union(&at)))
-        })
-        .ok_or(nowhere)?;
+    let bounds = place.bounds().ok_or(nowhere)?;
     let (there_path, arrives) = warp_destinations(&place.scripts, reader.as_ref())
         .into_iter()
         .next()

@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use egui::{Id, KeyboardShortcut, Response, TextEdit, Ui};
 
-use crate::draft::{Typed, typed};
+use crate::draft::{Typed, clear_draft, draft_of, set_draft, typed};
 use crate::keys::KeyCap;
 use crate::{controls, keys, menu, theme};
 
@@ -282,6 +282,80 @@ impl<N: Copy + PartialOrd + Display + FromStr, const K: usize> NumberField<'_, N
                 changed = true;
             }
         }
+        changed
+    }
+}
+
+/// A number typed in an [`InputField`], or none while the field is empty: taken with every key it
+/// reads as a number after, for what shows it as it is typed. What doesn't read as one yet, such
+/// as a lone minus sign, stays in the field and leaves the number as it was, and one past the
+/// range is taken as the nearest it allows.
+pub struct OptionalNumberField<'v, N> {
+    value: &'v mut Option<N>,
+    range: Option<RangeInclusive<N>>,
+    unit: Option<&'v str>,
+    width: Option<f32>,
+}
+
+impl<'v, N> OptionalNumberField<'v, N> {
+    pub fn new(value: &'v mut Option<N>) -> Self {
+        Self {
+            value,
+            range: None,
+            unit: None,
+            width: None,
+        }
+    }
+
+    pub fn range(mut self, range: RangeInclusive<N>) -> Self {
+        self.range = Some(range);
+        self
+    }
+
+    pub fn unit(mut self, unit: &'v str) -> Self {
+        self.unit = Some(unit);
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+}
+
+impl<N: Copy + PartialOrd + Display + FromStr> OptionalNumberField<'_, N> {
+    /// Whether another number, or none, was taken.
+    pub fn show(self, ui: &mut Ui) -> bool {
+        let Self {
+            value,
+            range,
+            unit,
+            width,
+        } = self;
+        let id = ui.next_auto_id().with("optional number");
+        let current = value.map_or_else(String::new, |value| value.to_string());
+        let mut draft = draft_of(ui, id).unwrap_or(current);
+        let mut field = InputField::new(&mut draft);
+        field.unit = unit;
+        field.width = width;
+        let response = field.show(ui);
+        if response.has_focus() {
+            set_draft(ui, id, &draft);
+        } else {
+            clear_draft(ui, id);
+        }
+        if !response.changed() {
+            return false;
+        }
+        let typed = match draft.trim() {
+            "" => None,
+            typed => match typed.parse().ok().and_then(|n| nearest(n, &range)) {
+                Some(typed) => Some(typed),
+                None => return false,
+            },
+        };
+        let changed = *value != typed;
+        *value = typed;
         changed
     }
 }

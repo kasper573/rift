@@ -29,7 +29,7 @@ use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline
 use super::enclose::{self, Cut, Enclosure};
 use super::kinds::{self, GroupCard, Kind, PlaceCard, ThingCard};
 use super::pour::{Pour, RiverBed, runs_off};
-use super::{nodes, reuse, scene_tree, shapes, warps};
+use super::{building_ground, nodes, reuse, scene_tree, shapes, warps};
 
 /// How near the pointer a thing lies to be the one a gesture means, in metres.
 const NEAR: f64 = 1.5;
@@ -45,6 +45,12 @@ pub const RIVER_WIDTH: Meters = Meters(2.0);
 
 /// What `gesture` with the card of `kind` in hand lays.
 pub fn of(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
+    let lays = by_its_tool(kind, gesture, cx)?;
+    building_ground::refuse_held(&lays.changes, cx)?;
+    Ok(lays)
+}
+
+fn by_its_tool(kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     match kind {
         Kind::Thing(ThingCard::Prop(prop)) => thing(Some(*prop), kind, gesture, cx),
         Kind::Thing(ThingCard::Spot) => thing(None, kind, gesture, cx),

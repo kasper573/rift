@@ -185,6 +185,23 @@ pub(crate) fn row_or_word(
     changed
 }
 
+/// The same among the files there are: no new one is made from it.
+pub(crate) fn known_row_or_word(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, words): (&str, Vec<(String, String)>),
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let source = RowSource::table(table, path).or_words(words).known();
+    let mut pick = PickedKey::new(table, key.as_str());
+    let changed = field(ui, cx, &source, &mut pick, path);
+    if changed {
+        *key = pick.key;
+    }
+    changed
+}
+
 /// A field picking the file of `Row` that `id` names, among the files as they stand now.
 pub fn content<Row: ContentFile>(
     ui: &mut Ui,
