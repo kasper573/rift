@@ -88,8 +88,7 @@ fn own_look(
     key: &str,
     character: &mut TestCharacterDef,
 ) -> LookEdit {
-    let Editor { project, views, .. } = editor;
-    let Some(project) = project.as_ref() else {
+    let Some(project) = editor.project.as_ref() else {
         return LookEdit::None;
     };
     let Some(own) = &mut character.look else {
@@ -104,7 +103,7 @@ fn own_look(
         }
         return LookEdit::None;
     };
-    let edit = look::card(ui, &mut views.look, project, key, own, None);
+    let edit = look::card(editor, ui, (TestCharacterDef::TABLE, key), own, None);
     if controls::button(ui, "Look as the class does").clicked() {
         character.look = None;
         return LookEdit::Changed;

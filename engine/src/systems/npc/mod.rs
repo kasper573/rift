@@ -25,6 +25,7 @@ use bevy_replication::Replicated;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use ui::words;
 
 use crate::core::babble::Voice;
 use crate::core::content::{
@@ -119,7 +120,11 @@ fn check_held(
             check.error(
                 format!("/held/{index}"),
                 "not held",
-                format!("held lists {}, which no hand holds", item.name(content)),
+                format!(
+                    "{} is given {}, which no hand holds",
+                    def.name,
+                    item.get(content).shown_name()
+                ),
                 "items a hand holds, each naming its stance",
             );
         }
@@ -129,7 +134,6 @@ fn check_held(
         return;
     };
     let hands = model.hands().len();
-    let body = model.id();
     if hands == 0 {
         for (index, &item) in def.held.iter().enumerate() {
             loading.row_warning(
@@ -138,9 +142,9 @@ fn check_held(
                 ContentProblem::new(
                     "never shown",
                     format!(
-                        "held lists {}, but {} has no hands: listed, never shown",
-                        item.name(content),
-                        body.name(content)
+                        "{} is given {}, but has no hands to show it in",
+                        def.name,
+                        item.get(content).shown_name(),
                     ),
                     "a body with hands, for the item to show",
                 ),
@@ -150,24 +154,26 @@ fn check_held(
     }
     let left_out = held::listed(content, hands, &def.held).returned;
     if !left_out.is_empty() {
+        let mut shown = def.held.clone();
+        for gone in &left_out {
+            if let Some(at) = shown.iter().position(|item| item == gone) {
+                shown.remove(at);
+            }
+        }
         let names = |items: &[ItemId]| {
-            items
-                .iter()
-                .map(|item| item.name(content))
-                .collect::<Vec<_>>()
-                .join(", ")
+            let names = items.iter().map(|item| item.get(content).shown_name());
+            words::join_and(&names.map(str::to_owned).collect::<Vec<_>>())
         };
         check.error(
             "/held",
-            "left out",
+            "hands full",
             format!(
-                "held lists {}, but placed as equipping places them in the {hands} hands of {}, {} \
-                 is put back",
-                names(&def.held),
-                body.name(content),
+                "{} has no hand left for {} beside {}",
+                def.name,
                 names(&left_out),
+                names(&shown),
             ),
-            "items the hands show together, each where its stance puts it",
+            format!("no more than its {hands} hands hold at once"),
         );
     }
 }

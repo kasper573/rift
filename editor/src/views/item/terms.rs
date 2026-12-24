@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
+use engine::systems::actor::stance::StanceRow;
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::equipment::category::{EquipmentCategoryDef, HeldAs};
 use engine::systems::item::{ItemDef, MATERIAL};
@@ -12,7 +13,7 @@ use engine::{field, field_name};
 use serde_json::Value;
 use ui::words;
 
-use crate::forms::{FieldLead, LentValue, PageTerms, name_in, name_of_thing};
+use crate::forms::{FieldLead, LentValue, PageTerms, name_in};
 use crate::names::in_words;
 use crate::project::Project;
 
@@ -106,23 +107,28 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
         category.look.and_then(|look| reader.path_of(look)),
     );
     lend(ItemDef::SOUNDS, reader.path_of(category.sounds));
-    let mut hold = |field: &'static str, name: Option<String>| {
-        if let Some(name) = name {
+    // What the menu says holds is what the item is given of its own, to be changed from there.
+    let mut begin = |field: &'static str, table: &str, word: Option<&str>| {
+        if let Some(word) = word {
+            let name = name_in(project, table, word).to_lowercase();
             terms.holds.insert(field, format!("{name}, from {whose}"));
+            terms.begins.insert(format!("/{field}"), Value::from(word));
         }
     };
     let stance = category.stance.and_then(|stance| reader.path_of(stance));
-    hold(
-        ItemDef::STANCE,
-        stance.map(|path| name_of_thing(project, path)),
-    );
+    begin(ItemDef::STANCE, StanceRow::TABLE, stance);
     let harm = category.damage_type.and_then(|harm| reader.path_of(harm));
-    let harm = harm.map(|word| name_in(project, DamageTypeDef::TABLE, word));
-    hold(ItemDef::DAMAGE_TYPE, harm.map(|name| name.to_lowercase()));
-    hold(
-        ItemDef::SKILLS,
-        Some(taught(project, category)).filter(|taught| !taught.is_empty()),
-    );
+    begin(ItemDef::DAMAGE_TYPE, DamageTypeDef::TABLE, harm);
+    let taught = taught(project, category);
+    if !taught.is_empty() {
+        let holds = format!("{taught}, from {whose}");
+        terms.holds.insert(ItemDef::SKILLS, holds);
+        let skills = category.skills.iter();
+        let paths = skills.filter_map(|skill| reader.path_of(*skill));
+        let begins = paths.map(Value::from).collect();
+        let at = format!("/{}", ItemDef::SKILLS);
+        terms.begins.insert(at, begins);
+    }
 }
 
 /// What every item of `category` has from it, in a line.
@@ -140,7 +146,12 @@ fn brings(project: &Project, category: &EquipmentCategoryDef) -> String {
     let taught = taught(project, category);
     let parts = [
         Some(worn),
-        stance.map(|path| format!("{} stance", name_of_thing(project, path).to_lowercase())),
+        stance.map(|path| {
+            format!(
+                "{} stance",
+                name_in(project, StanceRow::TABLE, path).to_lowercase()
+            )
+        }),
         work.map(|word| {
             format!(
                 "does {}",

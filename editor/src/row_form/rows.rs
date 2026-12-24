@@ -188,6 +188,9 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
     for said in std::mem::take(&mut editor.form.status) {
         editor.tell(said);
     }
+    if let Some(refused) = editor.form.refused_out_of_sight() {
+        editor.warn(refused);
+    }
     settle(editor, table, &several, done);
 }
 
@@ -407,7 +410,7 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
         let refused = done.value.pointer(&plain_pointer(pointer));
         match (refused.and_then(in_a_box), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
-            (None, Some(adder)) => editor.form.refuse_add(&adder, reason),
+            (None, Some(adder)) => editor.form.refuse_add(title.to_owned(), &adder, reason),
             (None, None) => editor.warn(format!("{title}: refused · {reason}")),
         }
         return;

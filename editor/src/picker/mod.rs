@@ -226,6 +226,22 @@ pub(crate) fn maybe_content<Row: ContentFile>(
     true
 }
 
+/// The same among the files there are: no new one is made from it.
+pub(crate) fn known_content<Row: ContentFile>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    id: &mut Option<ContentId<Row>>,
+    path: &str,
+) {
+    let reader = cx.project.reader();
+    let held = id.and_then(|id| reader.path_of(id)).unwrap_or_default();
+    let mut pick = PickedKey::new(Row::TABLE, held);
+    let source = RowSource::table(Row::TABLE, path).known();
+    if field(ui, cx, &source, &mut pick, path) {
+        *id = reader.id_of::<Row>(&pick.key).or(*id);
+    }
+}
+
 /// A field that holds nothing itself, each pick from `table` being one more of a list: the file
 /// picked, when one just was.
 pub(crate) fn row_added(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -> Option<String> {

@@ -48,11 +48,9 @@ pub(super) fn look(
     row: &SpreadsheetRow,
     column: &SpreadsheetColumn,
 ) -> CellEdit {
-    let Editor { project, views, .. } = editor;
-    let Some(project) = project.as_ref() else {
+    let Some(reader) = editor.reader() else {
         return CellEdit::Cancelled;
     };
-    let reader = project.reader();
     let held = column
         .get(row)
         .map(|value| reader.from_json::<LookDef>(value));
@@ -63,7 +61,7 @@ pub(super) fn look(
             return CellEdit::Open;
         }
     };
-    match look::shared_card(ui, &mut views.look, project, &row.key, &mut held) {
+    match look::shared_card(editor, ui, &row.key, &mut held) {
         LookEdit::Changed => committed(&reader, &held),
         LookEdit::None | LookEdit::Share => CellEdit::Open,
     }

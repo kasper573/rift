@@ -53,6 +53,13 @@ impl RowSource {
     pub fn asking(self) -> RowSource {
         RowSource {
             adds: true,
+            ..self.known()
+        }
+    }
+
+    /// The source of a field that picks among the things there are and makes none.
+    pub fn known(self) -> RowSource {
+        RowSource {
             makes: false,
             ..self
         }

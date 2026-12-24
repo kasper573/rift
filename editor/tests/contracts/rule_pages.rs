@@ -47,6 +47,11 @@ fn a_category_picked_for_an_item_changes_nothing_else_and_leads_to_what_it_bring
         "{:?}",
         page.drawn
     );
+
+    page.add(&mut editor, "Stance");
+    let own = page.file(&mut editor)["stance"].clone();
+    assert_eq!(own, "gear", "its own begins as the one its category has");
+    support::settled(&mut editor);
 }
 
 #[test]
@@ -90,10 +95,14 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
     let mut slash = skill("Slash");
     slash["scripts"] = json!([{ "script": path("script", "slash") }]);
     slash["target"] = json!("enemy");
+    let mut whirl = slash.clone();
+    whirl["area"] = json!({ "circle": { "radius": 3.0 } });
+    whirl["area_from"] = json!("self");
     let used = json!({ "used": { "type": "on", "event": "used" } });
     let game = support::game()
         .plays("hero", json!({ "wind_up": "attack" }))
         .script("slash", "skill", used)
+        .row("skill", "whirl", whirl)
         .row("skill", "slash", slash);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", "slash");
@@ -123,6 +132,19 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
     page.mark(&mut editor, "/area");
     let file = page.file(&mut editor);
     assert!(file.get("max_targets").is_none(), "{file}");
+
+    let asks_how_far = |page: &Page| {
+        page.thing
+            .fields
+            .iter()
+            .any(|field| field.pointer == "/range")
+    };
+    assert!(asks_how_far(&page));
+    let page = Page::of(&mut editor, "skill", "whirl");
+    assert!(
+        !asks_how_far(&page),
+        "what starts from the caster has no range"
+    );
 }
 
 /// A class whose tree teaches two skills beside one another.
@@ -432,6 +454,7 @@ fn a_test_character_holds_each_memory_as_what_it_remembers() {
 
 #[test]
 fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
+    let trade = |slots: u32| json!({ "reach": 6.0, "slots": slots, "accept_waits": 3.0 });
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game().edit_default("settings", |starter| {
         starter["party"] = json!({
@@ -443,8 +466,9 @@ fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
             "experience": { "split": "even", "bonus": 0.0 },
         });
         starter["friends"] = json!({ "most": 100, "requests": 20, "request_lasts": 600.0 });
-        starter["trade"] = json!({ "reach": 6.0, "slots": 8, "accept_waits": 3.0 });
+        starter["trade"] = trade(8);
     });
+    let game = game.edit_settings(|own| own["trade"] = trade(9));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of_settings(&mut editor);
     let before = page.file(&mut editor);
@@ -463,6 +487,12 @@ fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
         page.drawn.any(|text| text.starts_with("On while Trade is")),
         "{:?}",
         page.drawn
+    );
+    let own = ["/trade/reach", "/trade/slots"].map(|at| page.field(at).stands.is_own());
+    assert_eq!(
+        own,
+        [false, true],
+        "only what differs from the starter's is the game's own"
     );
 }
 

@@ -25,14 +25,26 @@ const ASKED: f32 = 190.0;
 
 /// What the stage of a held item shows: a body, by its path, in a stance by its word, playing
 /// anything it plays.
-#[derive(Default)]
 pub struct WieldView {
     pub body: Option<String>,
     pub stance: Option<String>,
     pub shown: PlayedMotion,
+    /// Held still until a clip is asked for or played: a grip is fitted on a hand that stays.
     pub scrub: Scrub,
     /// The stage, once a body is stood on it, framing as much as that body is tall.
     pub stage: Option<StageState>,
+}
+
+impl Default for WieldView {
+    fn default() -> WieldView {
+        WieldView {
+            body: None,
+            stance: None,
+            shown: PlayedMotion::default(),
+            scrub: Scrub::still(),
+            stage: None,
+        }
+    }
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
@@ -143,12 +155,12 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         });
     }
     let view = &mut editor.views.item.view_mut(key).wield;
-    if body_path != view.body || stance != view.stance || shown != view.shown {
-        view.body = body_path.clone();
-        view.stance = stance.clone();
+    if shown != view.shown {
         view.shown = shown.clone();
         view.scrub.restart();
     }
+    view.body = body_path.clone();
+    view.stance = stance.clone();
     let resolved = model.resolve(stance_id, &shown.motion, shown.pose, 0);
     let clip = Some((
         StageClip::played(model.rig(), resolved.played),
@@ -193,6 +205,9 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
             let through = joint * render::gripping_frame(model, hand);
             let (dragged, handles) = grip::handles(ui, turntable.rect, through, &grip);
             gripped = dragged;
+            if handles.iter().any(|handle| handle.picked) {
+                editor.views.item.view_mut(key).wield.scrub.playing = false;
+            }
             shown::preview(
                 ui.ctx(),
                 ShownPreview {

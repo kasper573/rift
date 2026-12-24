@@ -222,14 +222,29 @@ fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
 #[test]
 fn a_cell_that_holds_a_thing_or_a_word_is_typed_as_either() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game().equipment("charm", json!({})), &scratch);
+    let clothing = |slot: &str| json!({ "name": "Clothing", "slot": slot, "sounds": "quiet" });
+    let game = support::game()
+        .body_of("human", &testkit::body_clips(), json!({}))
+        .slots("human", &["chest", "legs"])
+        .equipment("charm", json!({}))
+        .row("categories", "shirts", clothing("chest"))
+        .row("categories", "trousers", clothing("legs"));
+    let mut editor = support::open(game, &scratch);
     let charm = path("item", "charm");
     let mut sheet = Sheet::of(&mut editor, "item");
 
-    for (typed, held) in [("Not worn or held", "material"), (GEAR, GEAR)] {
+    for (typed, held) in [
+        ("Not worn or held", "material"),
+        (GEAR, GEAR),
+        ("Clothing · Legs", "trousers"),
+    ] {
         sheet.mark(&mut editor, &charm, "Category");
         sheet.type_over(&mut editor, typed, Key::Enter);
         assert_eq!(file_of(&mut editor, &charm)["category"], held, "{typed}");
+        assert_eq!(
+            sheet.cell(&charm, "Category").0.to_lowercase(),
+            typed.to_lowercase()
+        );
     }
 }
 

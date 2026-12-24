@@ -24,6 +24,7 @@ use engine::systems::status::StatusTypeDef;
 use serde_json::{Map, Value};
 
 use crate::app::Editor;
+use crate::forms;
 use crate::landing::PagePlace;
 use crate::names::in_words;
 use crate::project::{ContentEdit, Project};
@@ -71,6 +72,43 @@ pub(crate) fn name_of(project: &Project, table: &str, word: &str) -> String {
     named
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| in_words(word))
+}
+
+/// What the row of `table` that goes by `word` is called among the others: its name, and where
+/// another reads alike, the first of what it states that tells the two apart.
+pub(crate) fn name_among(project: &Project, table: &str, word: &str) -> String {
+    let name = name_of(project, table, word);
+    let reader = project.reader();
+    let words = reader.scope().paths_named(table).iter();
+    let alike: Vec<&String> = words
+        .filter(|other| *other != word && name_of(project, table, other) == name)
+        .collect();
+    if alike.is_empty() {
+        return name;
+    }
+    let row = |word: &str| -> Option<Value> {
+        let place = place(project, table, word)?;
+        project
+            .files
+            .json(RULES_FILE)?
+            .pointer(&place.pointer)
+            .cloned()
+    };
+    let others: Vec<Value> = alike.into_iter().filter_map(|word| row(word)).collect();
+    let root = project.shapes.shape_of(table);
+    let own = row(word);
+    let told = own.as_ref().and_then(|own| {
+        let fields = schema::properties(root).into_iter();
+        let mut telling = fields.filter_map(|(field, shape)| {
+            let value = own
+                .get(field)
+                .filter(|_| registry().name_field(table) != Some(field))?;
+            let apart = others.iter().all(|other| other.get(field) != Some(value));
+            apart.then(|| forms::worded_in(project, root, shape, value))?
+        });
+        telling.next()
+    });
+    format!("{name} · {}", told.unwrap_or_else(|| word.to_owned()))
 }
 
 /// Writes into `edit` a new row of `table` called `name`, which holds nothing more. Gives its word.

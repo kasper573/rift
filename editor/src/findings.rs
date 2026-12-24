@@ -487,24 +487,27 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         .collect();
     fields.dedup();
     let expected = &first.problem.expected;
-    let index = project.files.index();
-    let found: Vec<String> = first
-        .problem
-        .found
-        .split(' ')
-        .map(|word| match table_of(word) {
-            Some(table) if index.is_content(word) => {
-                shown_name(project, table, word).unwrap_or_else(|| title_of_file(word))
-            }
-            _ => word.to_owned(),
-        })
-        .collect();
-    let said = format!(
-        "has {}, where there must be {expected}{others}",
-        found.join(" ")
-    );
+    let found = in_names(project, &first.problem.found);
+    let said = format!("has {found}, where there must be {expected}{others}");
     let mend = problem.movable().then_some(Mend::MoveThere(problem));
     Some(told(fields, said, mend, first))
+}
+
+/// `said`, of the loader, with each thing it tells by its path called by its name.
+pub(crate) fn in_names(project: &Project, said: &str) -> String {
+    let index = project.files.index();
+    let words = said.split(' ').map(|word| {
+        let path = word.trim_end_matches([';', ',', '.', ':']);
+        let table = table_of(path).filter(|_| index.is_content(path));
+        table.map_or_else(
+            || word.to_owned(),
+            |table| {
+                let name = shown_name(project, table, path).unwrap_or_else(|| title_of_file(path));
+                format!("{name}{}", &word[path.len()..])
+            },
+        )
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// What `error` tells `thing` lacks: each field in words, beside what fills it.

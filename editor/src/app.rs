@@ -745,12 +745,15 @@ impl Editor {
     /// Keeps `refusal` at the place it names. Gives why.
     fn refused(&mut self, refusal: &EditRefusal) -> String {
         self.last_refusal = Some(refusal.clone());
-        if !refusal.pointer.is_empty() {
-            self.form
-                .errors
-                .insert(refusal.pointer.clone(), refusal.sentence());
+        let mut said = refusal.told_plainly();
+        if let Some(project) = &self.project {
+            said = crate::findings::in_names(project, &said);
         }
-        refusal.sentence()
+        if !refusal.pointer.is_empty() {
+            let errors = &mut self.form.errors;
+            errors.insert(refusal.pointer.clone(), said.clone());
+        }
+        said
     }
 
     pub fn undo(&mut self) {

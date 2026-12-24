@@ -17,13 +17,14 @@ use engine::systems::npc::NpcDef;
 use serde_json::Value;
 use ui::egui::{self, Pos2, Ui, Vec2};
 use ui::field::Beside;
-use ui::input::NumberField;
+use ui::input::{self, NumberField};
 use ui::{chip, controls, form, panel, sheet, theme};
 
 use super::{ViewMap, look_paste, spreadsheet};
 use crate::app::Editor;
 use crate::forms::{self, FormCx, Standing, name_of_thing};
 use crate::names::in_words;
+use crate::picker;
 use crate::project::files::{ProjectFiles, content_holding};
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
@@ -127,10 +128,8 @@ pub(crate) fn beside<Row: Looking>(
             look_paste::buttons(editor, ui, Row::TABLE, key)
         });
         tell::<Row>(editor, ui, key, top);
-        let Editor { project, views, .. } = &mut *editor;
-        let project = project.as_ref().expect("a project");
         let (look, size) = row.sized();
-        edit = card(ui, &mut views.look, project, key, look, size);
+        edit = card(editor, ui, (Row::TABLE, key), look, size);
     });
     spreadsheet::ask_pasted(editor, ui, Row::TABLE);
     match edit {
@@ -195,41 +194,74 @@ impl LookEdit {
     }
 }
 
-/// Edits the look a file at `key` states: whether it is its own or a shared one, its body, and all
+/// Edits the look the file at `key` of `table` states: whether it is its own or a shared one, its body, and all
 /// its body lets be changed in the model editor. `size` is where the size is stated besides the look,
 /// for what has one of its own.
 pub(crate) fn card(
+    editor: &mut Editor,
     ui: &mut Ui,
-    looks: &mut LookViews,
-    project: &Project,
-    key: &str,
+    (table, key): (&str, &str),
     look: &mut LookDef,
     size: Option<&mut Option<BodySize>>,
 ) -> LookEdit {
-    let edit = shared(ui, project, &project.reader(), key, look);
-    fitted(ui, looks, project, key, look, size).or(edit)
+    formed(editor, ui, (table, key), |ui, cx, looks| {
+        let edit = shared(ui, cx.project, &cx.project.reader(), key, look);
+        fitted(ui, cx, looks, key, look, size).or(edit)
+    })
 }
 
 /// Edits a look several share, which is based on none itself, on the card of the row at `key`.
 pub(crate) fn shared_card(
+    editor: &mut Editor,
     ui: &mut Ui,
-    looks: &mut LookViews,
-    project: &Project,
     key: &str,
     look: &mut LookDef,
 ) -> LookEdit {
-    fitted(ui, looks, project, key, look, None)
+    formed(editor, ui, (LookRow::TABLE, key), |ui, cx, looks| {
+        fitted(ui, cx, looks, key, look, None)
+    })
+}
+
+/// Has `draw` draw a look as part of the form of the thing of `table` at `key`.
+fn formed(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, key): (&str, &str),
+    draw: impl FnOnce(&mut Ui, &mut FormCx, &mut LookViews) -> LookEdit,
+) -> LookEdit {
+    let shapes = editor.shapes;
+    let Editor {
+        project,
+        form,
+        views,
+        ..
+    } = &mut *editor;
+    let Some(project) = project.as_ref() else {
+        return LookEdit::None;
+    };
+    let mut actions = Vec::new();
+    let mut cx = FormCx::new(project, shapes.shape_of(table), shapes, form, &mut actions)
+        .editing(table, Some(key));
+    if !rules::lists(table) {
+        cx = cx.page_of(key, ui.available_width());
+    }
+    let edit = draw(ui, &mut cx, &mut views.look);
+    for action in actions {
+        row_form::act(editor, action, table, key);
+    }
+    edit
 }
 
 /// The body of `look` and all it lets be changed.
 fn fitted(
     ui: &mut Ui,
+    cx: &mut FormCx,
     looks: &mut LookViews,
-    project: &Project,
     key: &str,
     look: &mut LookDef,
     size: Option<&mut Option<BodySize>>,
 ) -> LookEdit {
+    let project = cx.project;
     let reader = project.reader();
     let mut edit = LookEdit::None;
     let over = look
@@ -239,7 +271,7 @@ fn fitted(
         .as_ref()
         .and_then(|(id, row)| Some((*id, row.look.over(None)?)));
     ui.horizontal_wrapped(|ui| {
-        edit = body(ui, project, &reader, key, look, laid_over.as_ref()).or(edit);
+        edit = body(ui, cx, &reader, look, laid_over.as_ref()).or(edit);
         sized(ui, look, size, laid_over.as_ref(), &mut edit);
     });
     if laid_over.is_some() {
@@ -347,33 +379,44 @@ fn shared(
     edit
 }
 
+const BODY: f32 = 210.0;
+/// The room the size takes with its name and its ×.
+const SIZED: f32 = 150.0;
+const BODY_AT: &str = "/look/body";
+
 /// The body, chosen from every one there is. A look keeps the clothes and colours another body of
 /// the same family has too.
 fn body(
     ui: &mut Ui,
-    project: &Project,
+    cx: &mut FormCx,
     reader: &FolderReader,
-    key: &str,
     look: &mut LookDef,
     over: Option<&(LookId, LaidLook)>,
 ) -> LookEdit {
     let held = look.body.or(over.map(|(_, over)| over.body));
-    let named = |id: BodyId| {
-        let path = reader.path_of(id).unwrap_or_default();
-        name_of_thing(project, path)
-    };
     let mut picked = held;
     ui.label("Body");
-    controls::combo(("body of a look", key))
-        .named("Body")
-        .selected_text(held.map_or("Choose…".to_owned(), named))
-        .width(180.0)
-        .show_ui(ui, |ui| {
-            for path in reader.paths_of::<BodyDef>() {
-                let id = reader.id_of::<BodyDef>(path);
-                ui.selectable_value(&mut picked, id, name_of_thing(project, path));
-            }
-        });
+    let room = Vec2::new(BODY, input::ROW_HEIGHT);
+    let drawn = ui.allocate_ui(room, |ui| {
+        picker::known_content::<BodyDef>(ui, cx, &mut picked, BODY_AT);
+    });
+    let stands = match (look.body, over) {
+        (None, Some(_)) => Standing::Inherited {
+            from: "from the shared look".to_owned(),
+            off: false,
+        },
+        (Some(_), _) => Standing::Set { off: false },
+        (None, None) => Standing::Needed,
+    };
+    let path = picked.and_then(|body| reader.path_of(body));
+    let called = path.map(|path| name_of_thing(cx.project, path));
+    forms::tell_shown(
+        ui,
+        cx,
+        ("Body", &stands, BODY_AT),
+        called,
+        drawn.response.rect,
+    );
     if picked == held {
         return LookEdit::None;
     }
@@ -408,6 +451,9 @@ fn sized(
         None => &mut look.size,
     };
     let mut typed = place.or(beneath).unwrap_or_default().0;
+    if ui.available_size_before_wrap().x < SIZED {
+        ui.end_row();
+    }
     ui.label("Size");
     if NumberField::new(&mut typed)
         .range(0.1..=10.0)

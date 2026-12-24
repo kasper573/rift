@@ -25,6 +25,8 @@ const ICON: f32 = 28.0;
 const MARGIN: f32 = 60.0;
 const TALLEST: f32 = 460.0;
 const LEAST: f32 = 240.0;
+/// The room left beside the tree for the fields of a skill picked in it, and what stands between.
+const PANEL: f32 = 330.0;
 /// How many cells of a row are looked at for a free one before the next row is.
 const ACROSS: u32 = 4;
 /// Where a skill needed first that no node teaches is drawn from the node that needs it.
@@ -81,6 +83,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
         class.insert(name.to_owned(), told);
         changed = FormChange::at(at);
     };
+    let pressed = matches!(act, Some(TreeAct::Pick(Some(_))));
     match act {
         Some(TreeAct::Pick(node)) => pick(ui, id, node),
         Some(TreeAct::Move(node, cell)) => {
@@ -128,10 +131,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
             pick(ui, id, Some(tree.0.len() - 1));
         }
     }
+    let reveal = id.with("reveal");
     if !changed.is_some()
         && let Some(node) = picked
     {
-        changed = node_panel(ui, cx, class, node);
+        let (edited, rect) = node_panel(ui, cx, class, node);
+        changed = edited;
+        if ui
+            .data_mut(|data| data.remove_temp::<bool>(reveal))
+            .is_some()
+        {
+            ui.scroll_to_rect(rect, None);
+        }
+    }
+    if pressed {
+        ui.data_mut(|data| data.insert_temp(reveal, true));
     }
     changed
 }
@@ -275,19 +289,19 @@ fn node_panel(
     cx: &mut FormCx,
     class: &mut Map<String, Value>,
     node: usize,
-) -> FormChange {
+) -> (FormChange, Rect) {
     let place = field!(ClassDef, tree);
     let at = format!("{place}/{node}");
     let listed = schema::property(cx.root, &place[1..]);
     let Some(shape) = schema::item_of(cx.root, listed).cloned() else {
-        return FormChange::default();
+        return (FormChange::default(), Rect::NOTHING);
     };
     let Some(mut held) = class
         .get(&place[1..])
         .and_then(|tree| tree.get(node))
         .cloned()
     else {
-        return FormChange::default();
+        return (FormChange::default(), Rect::NOTHING);
     };
     let mut changed = FormChange::default();
     let card = panel::tile_across(ui, true, |ui| {
@@ -303,7 +317,7 @@ fn node_panel(
     {
         *kept = held;
     }
-    changed
+    (changed, card.response.rect)
 }
 
 fn canvas(
@@ -327,9 +341,18 @@ fn canvas(
     let room = Vec2::new(next.x - first.x, next.y - first.y);
     let low = all.min.to_vec2().min(Vec2::ZERO);
     let wanted = all.max.to_vec2() + room - low + Vec2::splat(MARGIN * 2.0);
-    let height = wanted.y.clamp(LEAST, TALLEST);
-    egui::ScrollArea::both()
-        .id_salt(id)
+    // What the skill picked asks for stands under the tree, in sight with it.
+    let left = ui.clip_rect().height() - PANEL;
+    let height = wanted.y.clamp(LEAST, left.clamp(LEAST, TALLEST));
+    // A backdrop may begin far from the first skill, so the tree opens at its skills.
+    let shown_before = id.with("shown before");
+    let opened =
+        ui.data_mut(|data| !std::mem::replace(data.get_temp_mut_or(shown_before, false), true));
+    let mut area = egui::ScrollArea::both();
+    if let Some(nodes) = nodes.filter(|_| opened) {
+        area = area.scroll_offset((nodes.min.to_vec2() - low).max(Vec2::ZERO));
+    }
+    area.id_salt(id)
         .max_height(height)
         .min_scrolled_height(height)
         .auto_shrink([false, true])

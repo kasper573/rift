@@ -77,6 +77,19 @@ pub(super) fn larger(root: &Value, among: &[&Value]) -> bool {
         .any(|schema| !schema::is_var_fill(schema) && Holding::of(root, schema) != Holding::Row)
 }
 
+/// What the shape `value` has, of those `schema` offers, is called.
+pub(super) fn called(cx: &FormCx, schema: &Value, value: &Value) -> Option<String> {
+    match schema::kind(cx.root, schema) {
+        SchemaKind::Union(variants) => {
+            schema::variant_of(&variants, value).map(|variant| schema::title(&variant.tag))
+        }
+        SchemaKind::Choice(among) => (among.into_iter())
+            .find(|schema| schema::fits(cx.root, schema, value))
+            .map(schema::told_as),
+        _ => None,
+    }
+}
+
 /// Which of `variants` `value` is.
 pub(super) fn variant(
     ui: &mut Ui,

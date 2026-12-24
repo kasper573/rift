@@ -272,19 +272,23 @@ fn an_npcs_held_list_puts_it_in_a_stance_and_grants_nothing() {
 
 #[test]
 fn an_npcs_held_list_its_hands_cannot_show_together_is_refused() {
-    for (case, listed, rule) in [
+    for (case, listed, told) in [
         ("a sword beside a shield", &["sword", "shield"][..], None),
         (
             "two swords, both made for the main hand",
             &["sword", "sword"],
-            Some("left out"),
+            Some("brute has no hand left for sword beside sword"),
         ),
         (
             "a greatsword and a shield",
             &["greatsword", "shield"],
-            Some("left out"),
+            Some("brute has no hand left for greatsword beside shield"),
         ),
-        ("a helm, which no hand holds", &["helm"], Some("not held")),
+        (
+            "a helm, which no hand holds",
+            &["helm"],
+            Some("brute is given helm, which no hand holds"),
+        ),
     ] {
         let game = armoury().edit("npc", "brute", |brute| {
             brute["held"] = json!(
@@ -294,16 +298,17 @@ fn an_npcs_held_list_its_hands_cannot_show_together_is_refused() {
                     .collect::<Vec<_>>()
             )
         });
-        let rules: Vec<&str> = match game.try_load() {
+        let refused: Vec<String> = match game.try_load() {
             Ok(_) => Vec::new(),
             Err(report) => report
                 .errors
-                .iter()
+                .into_iter()
                 .filter(|error| error.file == path("npc", "brute"))
-                .map(|error| error.problem.rule)
+                .map(|error| error.problem.found)
                 .collect(),
         };
-        assert_eq!(rules, rule.into_iter().collect::<Vec<_>>(), "{case}");
+        let told: Vec<&str> = told.into_iter().collect();
+        assert_eq!(refused, told, "{case}");
     }
 }
 

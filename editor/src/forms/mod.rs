@@ -385,7 +385,7 @@ pub struct FormState {
     adding: Option<(String, String)>,
     /// Why what an adder was last asked for couldn't be added, by the pointer of the object or
     /// the list it was to be added to: told beside the adder there.
-    add_refused: Option<(String, String)>,
+    add_refused: Option<AddRefused>,
     /// The step the form last made at an adder: where it is told why, should the game take the
     /// step back.
     added_last: Option<AddedLast>,
@@ -445,6 +445,16 @@ pub struct PageHeading {
     pub rect: egui::Rect,
 }
 
+/// An add that was refused, told beside its adder.
+struct AddRefused {
+    label: String,
+    /// The pointer of the object or the list it was to be added to.
+    adder: String,
+    reason: String,
+    /// Whether its adder was in sight since.
+    seen: bool,
+}
+
 impl FormState {
     /// Forgets every value that couldn't be, as a page left behind does.
     pub fn drop_refused(&mut self) {
@@ -481,8 +491,20 @@ impl FormState {
 
     /// Keeps why nothing could be added to the object or the list at `pointer`, for its adder to
     /// tell.
-    pub(crate) fn refuse_add(&mut self, pointer: &str, reason: String) {
-        self.add_refused = Some((pointer.to_owned(), reason));
+    pub(crate) fn refuse_add(&mut self, label: String, pointer: &str, reason: String) {
+        self.add_refused = Some(AddRefused {
+            label,
+            adder: pointer.to_owned(),
+            reason,
+            seen: false,
+        });
+    }
+
+    /// What the line is to say of an add that was refused while its adder stood out of sight, once
+    /// the page is drawn.
+    pub(crate) fn refused_out_of_sight(&mut self) -> Option<String> {
+        let refused = self.add_refused.take_if(|refused| !refused.seen)?;
+        Some(format!("{}: refused · {}", refused.label, refused.reason))
     }
 
     /// Keeps that the step called `label` was made at the adder of the object or the list at
@@ -504,7 +526,7 @@ impl FormState {
         if let Some(list) = &added.reach_told {
             self.lists_told.remove(list);
         }
-        self.add_refused = Some((added.adder, reason.to_owned()));
+        self.refuse_add(added.label, &added.adder, reason.to_owned());
         true
     }
 
@@ -1113,10 +1135,11 @@ pub(crate) fn add_refused(ui: &mut Ui, cx: &mut FormCx, adder: &egui::Response, 
     if adder.clicked() {
         cx.state.add_refused = None;
     }
-    if let Some((of, reason)) = &cx.state.add_refused
-        && of == path
+    if let Some(refused) = &mut cx.state.add_refused
+        && refused.adder == path
     {
-        ui.colored_label(theme::DANGER, reason);
+        refused.seen |= ui.clip_rect().contains(adder.rect.center());
+        ui.colored_label(theme::DANGER, &refused.reason);
     }
 }
 
@@ -1462,7 +1485,8 @@ pub(crate) fn shown_value(
     match (value.as_str(), schema::kind(cx.root, shape)) {
         (Some(text), SchemaKind::Text) if schema::marker(shape).is_none() => Some(text.to_owned()),
         _ => worded(cx, field.schema, value)
-            .or_else(|| Some(lists::sentence(cx, shape, value)).filter(|said| !said.is_empty())),
+            .or_else(|| Some(lists::sentence(cx, shape, value)).filter(|said| !said.is_empty()))
+            .or_else(|| choices::called(cx, shape, value)),
     }
 }
 

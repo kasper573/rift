@@ -10,8 +10,10 @@ use ui::{ink, theme};
 
 use crate::shown::ShownHandle;
 
-const ARROW: f32 = 0.22;
-const RING: f32 = 0.16;
+/// How far from where the item is held the arrows end and the rings run, in points: as far however
+/// small the hand stands in the picture.
+const ARROW: f32 = 84.0;
+const RING: f32 = 50.0;
 /// How big the part of a handle is that is pressed.
 const KNOB: f32 = 14.0;
 /// How many points a ring is drawn through.
@@ -35,23 +37,36 @@ pub(super) fn handles(
     grip: &Grip,
 ) -> (Option<Grip>, Vec<ShownHandle>) {
     let view = Seen { rect, through };
+    let origin = Vec3::from(grip.offset.array());
+    let Some((center, point)) = view.at(origin).zip(view.metres_a_point(origin)) else {
+        return (None, Vec::new());
+    };
+    let rings = [0, 1, 2].map(|axis| ring_of(grip, axis, RING * point));
+    let in_sight = |at: &Pos2| rect.shrink(KNOB / 2.0).contains(*at);
+    let knobs = Knobs::of(
+        ui,
+        |axis, sign| {
+            let reach = AXES[axis] * sign * ARROW * point;
+            view.at(origin + reach).filter(in_sight)
+        },
+        |axis, step| view.at(rings[axis](turned(step))).filter(in_sight),
+    );
     let mut changed = None;
     let mut shown = Vec::new();
-    let origin = Vec3::from(grip.offset.array());
     for axis in 0..AXES.len() {
         let names = [
             ["Move across", "Move along", "Move out"][axis],
             ["Turn over", "Turn round", "Turn aside"][axis],
         ];
-        let from = view.at(origin);
-        let tip = view.at(origin + AXES[axis] * ARROW);
-        if let (Some(from), Some(tip)) = (from, tip) {
+        let reach = ARROW * point * knobs.signs[axis];
+        if let Some(tip) = view.at(origin + AXES[axis] * reach) {
+            // From where the frame starts, since the item and its handles follow the pointer.
             let along = |pointer: Pos2| {
-                let line = tip - from;
-                (pointer - from).dot(line) / line.length_sq().max(1.0) * ARROW
+                let line = tip - center;
+                origin[axis] + (pointer - center).dot(line) / line.length_sq().max(1.0) * reach
             };
             let stroke = Stroke::new(2.0, INKS[axis]);
-            ui.painter_at(rect).line_segment([from, tip], stroke);
+            ui.painter_at(rect).line_segment([center, tip], stroke);
             let pulled = dragged(ui, (names[0], INKS[axis]), tip, grip, along);
             shown.push(told(names[0], tip, pulled.is_some()));
             if let Some((held, now)) = pulled {
@@ -64,9 +79,8 @@ pub(super) fn handles(
                 });
             }
         }
-        let ring = ring_of(grip, axis);
         let points: Vec<Option<Pos2>> = (0..=RING_POINTS)
-            .map(|step| view.at(ring(turned(step))))
+            .map(|step| view.at(rings[axis](turned(step))))
             .collect();
         for pair in points.windows(2) {
             if let [Some(one), Some(other)] = pair {
@@ -85,7 +99,7 @@ pub(super) fn handles(
                     .unwrap_or_default(),
             )
         };
-        let Some(knob) = points[RING_POINTS / 8] else {
+        let Some(knob) = points[knobs.steps[axis]] else {
             continue;
         };
         let pulled = dragged(ui, (names[1], INKS[axis]), knob, grip, nearest);
@@ -101,6 +115,71 @@ pub(super) fn handles(
         }
     }
     (changed.filter(|changed| changed != grip), shown)
+}
+
+/// Where along its arrow or its ring each handle is pressed: where it lies farthest from the
+/// others, since any of them can point at the eye.
+#[derive(Clone, Copy, Default)]
+struct Knobs {
+    /// Which end of its axis each arrow points to.
+    signs: [f32; 3],
+    /// Which point of its ring each knob stands at.
+    steps: [usize; 3],
+}
+
+impl Knobs {
+    /// Those `tip` and `ring` place on the picture; as they were for as long as the pointer is
+    /// down, so none leaves the hand that drags it.
+    fn of(
+        ui: &Ui,
+        tip: impl Fn(usize, f32) -> Option<Pos2>,
+        ring: impl Fn(usize, usize) -> Option<Pos2>,
+    ) -> Knobs {
+        let id = ui.id().with("grip knobs");
+        let held = ui.input(|input| input.pointer.any_down());
+        if let Some(known) = ui.data(|data| data.get_temp::<Knobs>(id)).filter(|_| held) {
+            return known;
+        }
+        let nearest = |at: Pos2, others: &[Pos2]| {
+            let apart = others.iter().map(|other| other.distance(at));
+            apart.fold(f32::INFINITY, f32::min)
+        };
+        let tips = |signs: [f32; 3]| -> Vec<Pos2> {
+            let each = (0..AXES.len()).filter_map(|axis| tip(axis, signs[axis]));
+            each.collect()
+        };
+        let spread = |signs: &[f32; 3]| {
+            let tips = tips(*signs);
+            if tips.len() < AXES.len() {
+                return f32::NEG_INFINITY;
+            }
+            let each = (0..tips.len()).map(|at| nearest(tips[at], &tips[at + 1..]));
+            each.fold(f32::INFINITY, f32::min)
+        };
+        let end = |bit: usize, among: usize| if among >> bit & 1 == 0 { 1.0 } else { -1.0 };
+        let mut signs = [1.0; 3];
+        for among in 0..1 << AXES.len() {
+            let other = [0, 1, 2].map(|axis| end(axis, among));
+            // Only for a clear gain, so the arrows seldom point against their axes.
+            if spread(&other) > spread(&signs) + KNOB {
+                signs = other;
+            }
+        }
+        let mut placed = tips(signs);
+        let steps = [0, 1, 2].map(|axis| {
+            let clear = |step: &usize| {
+                ring(axis, *step).map_or(f32::NEG_INFINITY, |at| nearest(at, &placed))
+            };
+            let step = (0..RING_POINTS)
+                .max_by(|one, other| clear(one).total_cmp(&clear(other)))
+                .unwrap_or_default();
+            placed.extend(ring(axis, step));
+            step
+        });
+        let knobs = Knobs { signs, steps };
+        ui.data_mut(|data| data.insert_temp(id, knobs));
+        knobs
+    }
 }
 
 fn told(name: &str, at: Pos2, picked: bool) -> ShownHandle {
@@ -125,6 +204,19 @@ impl Seen {
             self.rect.min + across * self.rect.size()
         })
     }
+
+    /// How long in the grip's frame what covers a point of the picture at `origin` is.
+    fn metres_a_point(&self, origin: Vec3) -> Option<f32> {
+        // Along three axes square to one another a length shows as twice its square in all,
+        // however they are turned to the eye.
+        const STEP: f32 = 0.01;
+        let center = self.at(origin)?;
+        let mut seen = 0.0;
+        for axis in AXES {
+            seen += self.at(origin + axis * STEP)?.distance_sq(center);
+        }
+        (seen > 0.0).then(|| STEP / (seen / 2.0).sqrt())
+    }
 }
 
 fn turned(step: usize) -> f32 {
@@ -132,7 +224,7 @@ fn turned(step: usize) -> f32 {
 }
 
 /// The ring round `axis` of the turns of `grip`, which are made one after another: by degrees.
-fn ring_of(grip: &Grip, axis: usize) -> impl Fn(f32) -> Vec3 {
+fn ring_of(grip: &Grip, axis: usize, radius: f32) -> impl Fn(f32) -> Vec3 + use<> {
     let [x, y, _] = grip.turn.array().map(f32::to_radians);
     let before = match axis {
         0 => Quat::IDENTITY,
@@ -141,7 +233,7 @@ fn ring_of(grip: &Grip, axis: usize) -> impl Fn(f32) -> Vec3 {
     };
     let origin = Vec3::from(grip.offset.array());
     let round = AXES[axis];
-    let first = AXES[(axis + 1) % AXES.len()] * RING;
+    let first = AXES[(axis + 1) % AXES.len()] * radius;
     move |degrees| {
         let turn = Quat::from_axis_angle(round, degrees.to_radians());
         origin + before * (turn * first)

@@ -31,6 +31,14 @@ impl Default for Scrub {
 }
 
 impl Scrub {
+    /// At the start of a clip, not playing.
+    pub fn still() -> Scrub {
+        Scrub {
+            playing: false,
+            ..Scrub::default()
+        }
+    }
+
     /// Back to the start of a clip, playing.
     pub fn restart(&mut self) {
         *self = Scrub::default();

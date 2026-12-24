@@ -53,6 +53,7 @@ impl LaidFields {
 
     /// What `laid` tells of the thing at `path`, which may not be there yet.
     pub fn laid(project: &Project, path: &str, laid: LaidThing) -> LaidFields {
+        let from = told_apart(path, &laid);
         let needs = laid.gaps.into_iter().filter_map(|gap| match gap.at {
             ErrorPlace::Json { pointer, .. } => Some(pointer),
             _ => None,
@@ -71,8 +72,8 @@ impl LaidFields {
         LaidFields {
             base,
             at: String::new(),
+            from,
             starts_as,
-            from: laid.from,
             under: laid.under,
             under_from: laid.under_from,
             values: laid.values,
@@ -221,6 +222,24 @@ impl LaidFields {
             .filter(|value| !value.is_null())?;
         Some((value, self.whose(self.under_from.of(pointer))))
     }
+}
+
+/// Which file states each value of the thing at `path`, where one the settings or the words of the
+/// game state no otherwise than the starter's counts as the starter's.
+fn told_apart(path: &str, laid: &LaidThing) -> Sources {
+    let mut from = laid.from.clone();
+    if ![SETTINGS_FILE, MESSAGES_FILE].contains(&path) {
+        return from;
+    }
+    for pointer in &laid.values {
+        let same = laid.under.pointer(pointer).filter(|under| {
+            from.of(pointer) == Layer::Own && laid.fields.pointer(pointer) == Some(*under)
+        });
+        if same.is_some() {
+            from.states(pointer.clone(), laid.under_from.of(pointer));
+        }
+    }
+    from
 }
 
 /// What lies under a part of a form, and whose it is.
@@ -470,10 +489,10 @@ pub(crate) fn worded_in(
 }
 
 /// What the thing of `table` that references name `key` is called, a file by its path or a row of
-/// the rules by its word.
+/// the rules by its word: one that reads like another of its table with what tells them apart.
 pub fn name_in(project: &Project, table: &str, key: &str) -> String {
     if rules::lists(table) {
-        rules::name_of(project, table, key)
+        rules::name_among(project, table, key)
     } else {
         name_of_thing(project, key)
     }

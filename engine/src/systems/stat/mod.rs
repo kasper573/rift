@@ -452,7 +452,16 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
             continue;
         };
         property.insert("description".to_owned(), kind.about().into());
-        property.insert(SchemaMark::Blank.key().to_owned(), "none".into());
+        let begins = match kind {
+            StatKind::Health => Some("Starts with health"),
+            StatKind::Mana => Some("Starts with mana"),
+            _ => None,
+        };
+        let blank = if begins.is_some() { "full" } else { "none" };
+        property.insert(SchemaMark::Blank.key().to_owned(), blank.into());
+        if let Some(title) = begins {
+            property.insert("title".to_owned(), title.into());
+        }
         if let Some(unit) = kind.unit() {
             property.insert(SchemaMark::Unit.key().to_owned(), unit.into());
         }

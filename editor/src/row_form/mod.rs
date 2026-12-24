@@ -458,6 +458,9 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         let name = editor.name_of(key);
         editor.tell(format!("{name} › {said}"));
     }
+    if let Some(refused) = editor.form.refused_out_of_sight() {
+        editor.warn(refused);
+    }
     if let Some((does, Ok(held))) = &mut held {
         for op in ops {
             match op {
@@ -563,7 +566,7 @@ fn write_changed(
         }
         Err(reason) => match (held.and_then(in_a_box), adder) {
             (Some(text), _) => editor.form.refuse(pointer, text, reason),
-            (None, Some(adder)) => editor.form.refuse_add(&adder, reason),
+            (None, Some(adder)) => editor.form.refuse_add(label, &adder, reason),
             (None, None) => editor.warn(format!("{label}: refused · {reason}")),
         },
     }
