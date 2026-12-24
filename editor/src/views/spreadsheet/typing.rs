@@ -6,6 +6,7 @@ use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, RULES_FILE, SchemaMark};
 use engine::field;
 use engine::systems::equipment::category::EquipmentCategoryDef;
+use engine::systems::item::ItemDef;
 use serde_json::{Map, Value};
 use ui::words;
 
@@ -233,6 +234,24 @@ fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) -> 
     match &cell.column.source {
         ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => {}
         ColumnSource::First(path) => set_path(fields, path, cell.value.clone()),
+        ColumnSource::WornBy { .. } => {
+            let looks = fields.get(ItemDef::LOOKS).cloned().unwrap_or_default();
+            let at = cell.column.look_in(&looks);
+            let mut looks = match looks {
+                Value::Array(looks) => looks,
+                _ => Vec::new(),
+            };
+            match (at, cell.value.clone()) {
+                (Some(at), Some(look)) => looks[at] = look,
+                (Some(at), None) => {
+                    looks.remove(at);
+                }
+                (None, Some(look)) => looks.push(look),
+                (None, None) => {}
+            }
+            let looks = (!looks.is_empty()).then_some(Value::Array(looks));
+            set_path(fields, &[ItemDef::LOOKS.to_owned()], looks);
+        }
         ColumnSource::HeldOrWorn => {
             let root = project.shapes.shape_of(table);
             let held = field!(EquipmentCategoryDef, held)[1..].to_owned();

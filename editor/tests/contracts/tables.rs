@@ -10,8 +10,171 @@ use std::sync::Arc;
 use testkit::{GEAR, Game, path};
 use ui::egui::{self, Key, Modifiers};
 
-use crate::page::{Sheet, file_of};
+use crate::page::{Page, Sheet, file_of};
 use crate::support;
+
+/// Three helms and a cape, each seen on a human, and a lizard that wears nothing of a human's.
+fn worn() -> Game {
+    let seen = |pieces: &[&str]| json!([{ "body": path("body", "human"), "wears": pieces }]);
+    let bodies = support::game()
+        .body_of("human", &testkit::body_clips(), json!({}))
+        .slots("human", &["head"])
+        .clothes("human", "head", &["cap", "crown", "plume"])
+        .body_of("lizard", &testkit::body_clips(), json!({}))
+        .slots("lizard", &["head"])
+        .clothes("lizard", "head", &["crest", "spikes"]);
+    let items = [
+        ("iron_helm", &["cap"][..]),
+        ("steel_helm", &["cap", "plume"]),
+        ("gold_helm", &["crown"]),
+    ];
+    items.into_iter().fold(bodies, |game, (name, pieces)| {
+        game.worn(name, json!({ "category": "head", "looks": seen(pieces) }))
+    })
+}
+
+/// What the item called `name` states it shows on a lizard.
+fn on_lizard(editor: &mut Editor, name: &str) -> Option<Value> {
+    let file = file_of(editor, &path("item", name));
+    let lizard = path("body", "lizard");
+    let mut looks = file["looks"].as_array().into_iter().flatten();
+    let look = looks.find(|look| look["body"] == lizard)?;
+    Some(look.get("wears").cloned().unwrap_or_default())
+}
+
+const HELMS: [&str; 3] = ["iron_helm", "steel_helm", "gold_helm"];
+
+#[test]
+fn the_looks_of_one_body_are_pasted_on_another_asking_once_for_each_piece_it_lacks() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(worn(), &scratch);
+    let columns = ["human", "lizard"].map(|body| format!("looks/{}", path("body", body)));
+    editor.remember(|game| {
+        let view = game.tables.entry("item".to_owned()).or_default();
+        view.columns = columns.to_vec();
+    });
+    let [human, lizard] = ["Worn look · Human", "Worn look · Lizard"];
+    let mut sheet = Sheet::of(&mut editor, "item");
+    let rows: Vec<String> = sheet
+        .shown
+        .names
+        .iter()
+        .map(|(row, ..)| row.clone())
+        .collect();
+    let steel = path("item", "steel_helm");
+    assert_eq!(sheet.cell(&steel, human).0, "cap, plume");
+    assert_eq!(sheet.cell(&steel, lizard).0, "");
+    let all = |sheet: &mut Sheet, editor: &mut Editor, column: &str| {
+        let [first, last] = [0, 2].map(|row| sheet.cell(&rows[row], column).1.center());
+        sheet.drag(editor, first, last, Modifiers::NONE);
+    };
+    all(&mut sheet, &mut editor, human);
+    let copied = sheet.copy(&mut editor);
+    all(&mut sheet, &mut editor, lizard);
+    sheet.send(&mut editor, egui::Event::Paste(copied.clone()));
+    let nothing =
+        |editor: &mut Editor| HELMS.map(|helm| on_lizard(editor, helm)) == [const { None }; 3];
+    assert!(nothing(&mut editor), "nothing before an answer");
+    assert_eq!(
+        sheet
+            .drawn
+            .0
+            .iter()
+            .filter(|(text, _)| text == "Choose…")
+            .count(),
+        3,
+        "each piece once, however many name it: {:?}",
+        sheet.drawn
+    );
+    let cancel = sheet.drawn.at("Cancel");
+    sheet.click(&mut editor, cancel);
+    assert!(nothing(&mut editor));
+
+    sheet.send(&mut editor, egui::Event::Paste(copied));
+    // Its pieces are asked about in the order the rows name them: the crown, the cap, the plume.
+    for piece in ["spikes", "crest"] {
+        let open = sheet.drawn.nth("Choose…", 0);
+        sheet.click(&mut editor, open);
+        let pick = sheet.drawn.at(piece);
+        sheet.click(&mut editor, pick);
+    }
+    let leave = sheet.drawn.at("Leave it out");
+    sheet.click(&mut editor, leave);
+    let apply = sheet.drawn.at("Apply");
+    sheet.click(&mut editor, apply);
+    let dressed = HELMS.map(|helm| on_lizard(&mut editor, helm));
+    let wears = |piece: &str| Some(json!([piece]));
+    assert_eq!(dressed, [wears("crest"), wears("crest"), wears("spikes")]);
+    assert_eq!(
+        sheet.cell(&steel, human).0,
+        "cap, plume",
+        "the human's stays"
+    );
+    let written = support::written_as_the_game_writes_it(&mut editor, "looks pasted");
+    assert_eq!(written, 3);
+    editor.undo();
+    assert!(nothing(&mut editor), "one step");
+}
+
+#[test]
+fn a_look_copied_off_one_goes_into_every_marked_cell_and_on_all_of_a_page_of_several() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = ["guard", "smith", "miller"]
+        .into_iter()
+        .fold(worn(), |game, name| game.npc(name, 10.0, json!([])))
+        .edit("npc", "guard", |npc| {
+            npc["look"] = json!({ "body": path("body", "human"), "wears": ["cap"] });
+        });
+    let mut editor = support::open(game, &scratch);
+    editor.remember(|game| {
+        let view = game.tables.entry("npc".to_owned()).or_default();
+        view.columns = vec!["look".to_owned()];
+    });
+    let look = json!({ "body": path("body", "human"), "wears": ["cap"] });
+    let others = ["smith", "miller"].map(|name| path("npc", name));
+    let looks = |editor: &mut Editor| {
+        others
+            .each_ref()
+            .map(|npc| file_of(editor, npc)["look"].clone())
+    };
+    let before = looks(&mut editor);
+
+    let mut sheet = Sheet::of(&mut editor, "npc");
+    sheet.mark(&mut editor, &path("npc", "guard"), "Look");
+    let copied = sheet.copy(&mut editor);
+    assert_eq!(copied, "Human · cap");
+    let ends = others
+        .each_ref()
+        .map(|npc| sheet.cell(npc, "Look").1.center());
+    sheet.drag(&mut editor, ends[1], ends[0], Modifiers::NONE);
+    sheet.send(&mut editor, egui::Event::Paste(copied));
+    assert_eq!(looks(&mut editor), [look.clone(), look.clone()]);
+    editor.undo();
+    assert_eq!(looks(&mut editor), before, "one step");
+
+    let mut page = Page::at(&mut editor, "npc", others.to_vec());
+    page.click_on(&mut editor, "Paste look");
+    page.click_on(&mut editor, "With its body");
+    assert_eq!(looks(&mut editor), [look.clone(), look]);
+
+    let helms = HELMS.map(|helm| path("item", helm)).to_vec();
+    let mut page = Page::at(&mut editor, "item", helms);
+    page.click_on(&mut editor, "Paste look");
+    page.click_on(&mut editor, "As Lizard wears it");
+    let open = page.drawn.at("Choose…");
+    page.click(&mut editor, open);
+    page.click_on(&mut editor, "spikes");
+    page.click_on(&mut editor, "Apply");
+    for helm in HELMS {
+        assert_eq!(
+            on_lizard(&mut editor, helm),
+            Some(json!(["spikes"])),
+            "{helm}"
+        );
+    }
+    let written = support::written_as_the_game_writes_it(&mut editor, "a look on several");
+    assert_eq!(written, 3);
+}
 
 /// A class beside the hero's, starting with a hero's body, and a test character of the hero's.
 fn testers() -> Game {

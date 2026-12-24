@@ -22,7 +22,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, RowSelection};
+use crate::project::{ContentEdit, Project, RowSelection, UNFINISHED};
 use crate::rows::shown_name;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
@@ -101,17 +101,25 @@ pub fn to_look_at(editor: &mut Editor) -> Vec<Finding> {
     let found = editor
         .project
         .as_ref()
-        .map(|project| project.flaws.to_vec());
+        .map(|project| worth_a_look(project).cloned().collect());
     findings(editor, found.unwrap_or_default())
 }
 
 /// How many things stop the game, and how many are worth a look.
 pub fn counts(project: &Project) -> (usize, usize) {
-    let things = |errors: &[LoadError]| {
-        let things = errors.iter().map(|error| thing_of(project, error));
+    fn things<'e>(project: &Project, errors: impl Iterator<Item = &'e LoadError>) -> usize {
+        let things = errors.map(|error| thing_of(project, error));
         things.collect::<std::collections::BTreeSet<_>>().len()
-    };
-    (things(&errors_that_stop(project)), things(&project.flaws))
+    }
+    let stops = errors_that_stop(project);
+    (
+        things(project, stops.iter()),
+        things(project, worth_a_look(project)),
+    )
+}
+
+fn worth_a_look(project: &Project) -> impl Iterator<Item = &LoadError> {
+    project.flaws.iter().chain(project.unfinished.iter())
 }
 
 /// Opens where the first of what `finding` tells is.
@@ -289,7 +297,19 @@ fn thing_of(project: &Project, error: &LoadError) -> String {
         return row;
     }
     let file = error.file.as_str();
-    content_holding(file).unwrap_or(file).to_owned()
+    let named_by = || {
+        let naming = project.usages.of_media(file).first();
+        naming.filter(|_| error.problem.rule == UNFINISHED)
+    };
+    match content_holding(file) {
+        Some(thing) => thing.to_owned(),
+        None => match named_by() {
+            Some(usage) => content_holding(&usage.file)
+                .unwrap_or(&usage.file)
+                .to_owned(),
+            None => file.to_owned(),
+        },
+    }
 }
 
 /// Where in the thing it is about `error` is.
@@ -423,6 +443,15 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
             None,
             lacking,
         ));
+    }
+    if errors.iter().all(|error| error.problem.rule == UNFINISHED) {
+        let said = match errors.len() {
+            1 => "has a model another program saved: its page asks what to make of it".to_owned(),
+            more => format!(
+                "has {more} models another program saved: its page asks what to make of them"
+            ),
+        };
+        return Some(told(vec!["the model".to_owned()], said, None, first));
     }
     if let Some((error, missing)) = errors
         .iter()

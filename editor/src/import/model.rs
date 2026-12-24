@@ -3,6 +3,7 @@
 //! import owes it. Everything it holds that nothing here changes stays as its program wrote it.
 
 mod clips;
+mod joined;
 mod skin;
 
 pub use clips::ClipChange;
@@ -594,11 +595,25 @@ impl Model {
         let meshes = self.root.meshes.iter().enumerate();
         meshes
             .map(|(index, mesh)| {
-                mesh.name
-                    .clone()
-                    .unwrap_or_else(|| format!("{}", index + 1))
+                let name = mesh.name.clone().filter(|name| !name.is_empty());
+                name.unwrap_or_else(|| format!("{}", index + 1))
             })
             .collect()
+    }
+
+    /// Calls each mesh `was` had without a name so again: other programs give every mesh one, by
+    /// which it would be told as another.
+    pub fn take_unnamed(&mut self, was: &Model) {
+        let known = was.meshes();
+        let unnamed = was.root.meshes.iter();
+        let unnamed = unnamed.filter(|mesh| mesh.name.as_ref().is_none_or(String::is_empty));
+        let here = self.meshes();
+        let fresh = (self.root.meshes.iter_mut().zip(&here))
+            .filter(|(_, name)| !known.contains(name))
+            .map(|(mesh, _)| mesh);
+        for (mesh, was) in fresh.zip(unnamed) {
+            mesh.name = was.name.clone();
+        }
     }
 
     /// Takes the shape of the mesh `name` as `other` has it, drawn in this model's materials of the

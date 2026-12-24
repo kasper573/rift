@@ -235,7 +235,7 @@ fn what_an_export_by_hand_breaks_of_a_body_is_put_back_and_what_was_edited_is_ke
     };
     let edited = back(&was, &edited);
     assert!(
-        told(&edited).contains(&"Clip: bite changed, 100 ms shorter"),
+        told(&edited).contains(&"bite is 100 ms shorter than before"),
         "{:?}",
         told(&edited)
     );

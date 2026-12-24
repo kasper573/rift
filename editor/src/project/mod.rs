@@ -4,7 +4,8 @@ mod gltfs;
 pub mod history;
 mod index;
 pub mod journal;
-mod kept;
+pub mod kept;
+pub mod lent;
 pub mod lock;
 pub mod save;
 mod scene_files;
@@ -20,6 +21,8 @@ pub use files::{
 pub use gltfs::GltfCache;
 pub use history::{EditHistory, EditStep, RowSelection};
 pub use kept::KeptModels;
+pub(crate) use kept::size_of;
+use lent::LentModels;
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
@@ -71,7 +74,7 @@ use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
 use crate::tabs::file_title;
 use crate::unused::UnusedContent;
-use crate::usages::{ContentUsage, ContentUsages};
+use crate::usages::{ContentUsage, ContentUsages, is_model};
 use crate::views::area::nodes::SceneBundle;
 use crate::views::script::nodes::NodeCatalogue;
 use ui::words;
@@ -487,6 +490,9 @@ pub struct Project {
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
     pub flaws: Arc<[LoadError]>,
+    /// The models another program saved that aren't taken in yet: the game plays with them as they
+    /// are.
+    pub unfinished: Arc<[LoadError]>,
     /// What things of the game still lack that only they can state: the game can be worked on
     /// without them, and not played.
     pub gaps: Arc<[LoadError]>,
@@ -529,6 +535,8 @@ pub struct Project {
     reading_disk: bool,
     /// The versions kept of the game's models, where this editor is the one that keeps them.
     pub kept_models: Option<KeptModels>,
+    /// The files of clips lent to another program, where this editor takes them back.
+    pub lent_models: Option<LentModels>,
     /// The models looked over for those another program saved while the editor was closed.
     looked_over: Option<ChannelInbox<Vec<String>>>,
     /// What keeps the history on disk, where this editor is the one that may.
@@ -589,6 +597,7 @@ struct Loaded {
     vouched: Option<Arc<Vouched>>,
     /// What it found wrong that the game loads with, when it held the files to every rule.
     flaws: Option<Arc<[LoadError]>>,
+    unfinished: Arc<[LoadError]>,
     gaps: Arc<[LoadError]>,
     asset_copies: Arc<AssetCopies>,
     /// What the clips of its sounds hold, when it held the files to every rule.
@@ -659,6 +668,7 @@ impl Project {
             content: None,
             report: None,
             flaws: Arc::default(),
+            unfinished: Arc::default(),
             gaps: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
@@ -684,6 +694,7 @@ impl Project {
             moved_on: BTreeSet::new(),
             reading_disk: false,
             kept_models: None,
+            lent_models: None,
             looked_over: None,
             keeper: None,
             history_kept: 0,
@@ -827,6 +838,7 @@ impl Project {
             Ok(loaded) => {
                 self.report = None;
                 self.gaps = loaded.gaps.clone();
+                self.unfinished = loaded.unfinished.clone();
                 self.install(loaded);
                 self.verifying = Some(self.files.revision());
                 self.begin_load();
@@ -856,6 +868,17 @@ impl Project {
         let now = self.files.get(file);
         now.is_none_or(|now| now[..] != loaded[..])
             .then(|| loaded.clone())
+    }
+
+    /// Whether the content was loaded from the file at `path` as it stands.
+    pub(crate) fn stands_as_loaded(&self, path: &str) -> bool {
+        let loaded = self.loaded_from.as_ref();
+        loaded.is_some_and(|loaded| loaded.stamp_of(path) == self.files.stamp_of(path))
+    }
+
+    /// Whether the file at `path` lies outside the game's folder, by its name or through a link.
+    pub(crate) fn lies_outside(&self, path: &str) -> bool {
+        save::lies_outside(&self.root, path)
     }
 
     /// Every file that differs from what the content was loaded from: what the game as loaded
@@ -1613,11 +1636,17 @@ impl Project {
     /// background.
     pub(crate) fn keep_models(&mut self, kept: KeptModels) {
         self.kept_models = Some(kept.clone());
-        let files = self.files.clone();
+        let (files, usages) = (self.files.clone(), self.usages.clone());
+        let steps = self.history.steps().iter();
+        let named = steps.flat_map(|step| {
+            let before = step.before.iter().map(|before| before.file.clone());
+            before.chain(step.after.iter().map(|after| after.file.clone()))
+        });
+        let named: BTreeSet<String> = named.collect();
         let (sender, receiver) = mpsc::channel();
         self.looked_over = Some(ChannelInbox::new(receiver));
         self.work.thread(&KEEPING_MODELS, move || {
-            let _ = sender.send(kept.look_over(&files));
+            let _ = sender.send(kept.look_over(&files, &usages, &named));
         });
     }
 
@@ -1711,7 +1740,7 @@ impl Project {
             root: self.root.clone(),
             files: self.files.clone(),
             history,
-            models: self.kept_models.clone(),
+            models: (self.kept_models.clone()).map(|models| (models, self.usages.clone())),
         };
         let (sender, receiver) = mpsc::channel();
         self.writing = Some(ChannelInbox::new(receiver));
@@ -1851,13 +1880,14 @@ impl Project {
         let mut saved = Vec::new();
         let mut rest = BTreeSet::new();
         for file in taken {
-            let kept = self.kept_models.as_ref().filter(|_| kept::is_kept(file));
+            let model = kept::is_used(&self.usages, file);
+            let kept = self.kept_models.as_ref().filter(|_| model);
             let was = match kept {
                 Some(kept) => kept.of(file).map(FileBytes::from),
                 None => self.clips.get(file),
             };
             let both = was.zip(self.files.get(file));
-            let unfinished = both.filter(|(_, now)| !kept::is_kept(file) || !gltf::is_signed(now));
+            let unfinished = both.filter(|(_, now)| !model || !gltf::is_signed(now));
             let Some((was, now)) = unfinished else {
                 rest.insert(file.clone());
                 continue;
@@ -1874,9 +1904,8 @@ impl Project {
     /// Makes what another program saved over models and clips steps of the history, which take it
     /// back: each model its own, and the clips one.
     fn saved_outside(&mut self, saved: Vec<(FileChange, FileAfter)>) {
-        let (models, clips): (Vec<_>, Vec<_>) = saved
-            .into_iter()
-            .partition(|(was, _)| kept::is_kept(&was.file));
+        let (models, clips): (Vec<_>, Vec<_>) =
+            saved.into_iter().partition(|(was, _)| is_model(&was.file));
         for model in models {
             self.saved_step(saved_label(&model.0.file), vec![model]);
         }
@@ -2072,6 +2101,7 @@ impl Loaded {
         Ok(Loaded {
             clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
+            unfinished: unfinished_models(&content),
             gaps,
             vouched,
             asset_copies,
@@ -2084,6 +2114,30 @@ impl Loaded {
             usages_took,
         })
     }
+}
+
+/// The rule a model another program saved breaks until it is taken in.
+pub(crate) const UNFINISHED: &str = "unfinished model";
+
+fn unfinished_models(content: &Content) -> Arc<[LoadError]> {
+    let models = content.built::<media::GltfInfos>().0.iter();
+    let unfinished = models.filter(|(_, info)| !info.signed);
+    let mut unfinished: Vec<LoadError> = unfinished
+        .map(|(path, _)| LoadError {
+            file: path.clone(),
+            at: WholeFile,
+            problem: ContentProblem {
+                rule: UNFINISHED,
+                found: "a model saved by another program".to_owned(),
+                expected: "one that was taken in".to_owned(),
+                nearest: None,
+                spot: None,
+                weight: Weight::Flaw,
+            },
+        })
+        .collect();
+    unfinished.sort_by(|one, other| one.file.cmp(&other.file));
+    unfinished.into()
 }
 
 /// Reads the top tiles of every area's grounds into memory, as the game does before it shows an

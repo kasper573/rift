@@ -78,7 +78,8 @@ impl SpreadsheetRow {
 #[derive(Default)]
 pub(super) struct SheetBuilt {
     rows: Option<RowsBuilt>,
-    columns: Option<Arc<Vec<SpreadsheetColumn>>>,
+    /// The columns, and the files they are of: an item has one for each body.
+    columns: Option<(ProjectFiles, Arc<Vec<SpreadsheetColumn>>)>,
     shown: Option<ShownBuilt>,
     /// The columns it opened with: they stay as its things are edited, so none comes or goes under
     /// the pointer.
@@ -122,10 +123,12 @@ pub fn sheet_of(editor: &mut Editor, table: &str) -> Option<SheetShown> {
     let mut view = view_of(editor, table);
     let project = editor.project.as_ref()?;
     let built = &mut editor.views.spreadsheet.view_or_default(table).built;
-    let plain = built.columns.get_or_insert_with(|| {
-        let sheet = SheetRows::of(table);
-        Arc::new(columns_of(project.shapes, &sheet, table))
-    });
+    let known = built.columns.take();
+    let known = known.filter(|(files, _)| files.revision() == project.files.revision());
+    let (_, plain) = built.columns.insert(known.unwrap_or_else(|| {
+        let columns = columns_of(project, &SheetRows::of(table), table);
+        (project.files.clone(), Arc::new(columns))
+    }));
     let formulas = view.formulas.iter().filter(|text| {
         let id = formula_id(text);
         !plain.iter().any(|column| column.id == id)

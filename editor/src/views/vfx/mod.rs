@@ -74,6 +74,7 @@ pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
     row_form::page_beside(editor, ui, VfxDef::TABLE, key);
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
+        crate::views::returned::cards_of_named(editor, ui, key);
         show_played(editor, ui, key);
         ui.add_space(6.0);
         crate::row_form::usages::places(editor, ui, key);

@@ -21,6 +21,7 @@ use super::{
 use crate::app::Editor;
 use crate::deletion;
 use crate::import;
+use crate::import::sheet::SheetPlace;
 use crate::keymap::EditorKey;
 use crate::moves::fixed_place;
 use crate::naming;
@@ -288,7 +289,7 @@ fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
 
 fn import_files(editor: &mut Editor, folder: &str) {
     if let Some(sources) = rows::picked_files(rfd::FileDialog::new().set_title("Import files")) {
-        import::begin(editor, folder.to_owned(), sources);
+        import::begin(editor, SheetPlace::Folder(folder.to_owned()), sources);
     }
 }
 
@@ -528,7 +529,7 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
                 .set_title("Import a folder")
                 .pick_folder()
             {
-                import::begin(editor, folder, vec![source]);
+                import::begin(editor, SheetPlace::Folder(folder), vec![source]);
             }
         }
         ListAction::Thing(id, action) if list.is_fixed() => {

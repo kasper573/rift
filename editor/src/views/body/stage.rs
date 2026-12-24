@@ -390,6 +390,9 @@ fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
     editor.views.body.views.view_mut(key).tried = tried;
 }
 
+/// How wide a number over the stage is.
+const NUMBER: f32 = 76.0;
+
 /// The hitbox by its two numbers, or the hand or seat that is picked by its six.
 fn numbers(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
     ui::sheet::note(ui, egui::Margin::symmetric(8, 3), |ui| {
@@ -401,11 +404,13 @@ fn numbers(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) {
                 NumberField::new(&mut sized.radius.0)
                     .range(HITBOX_RADII)
                     .unit("m")
+                    .width(NUMBER)
                     .show(ui);
                 ui.label(face::small_faint("height"));
                 NumberField::new(&mut sized.height.0)
                     .range(HITBOX_HEIGHTS)
                     .unit("m")
+                    .width(NUMBER)
                     .show(ui);
                 if sized != row.hitbox {
                     super::set_hitbox(editor, key, sized.into());

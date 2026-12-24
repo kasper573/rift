@@ -189,6 +189,25 @@ pub fn start(scratch: &tempfile::TempDir) -> Editor {
     editor
 }
 
+/// Waits until `done`, given ample time to be.
+pub fn until(mut done: impl FnMut() -> bool) {
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < given_up, "it never came to be");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A program at `file` that runs `script`.
+#[cfg(unix)]
+pub fn program(file: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(file, format!("#!/bin/sh\n{script}\n")).expect("a program");
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("runs");
+    file.to_path_buf()
+}
+
 /// Every file under `folder`, by its path there, with what it holds.
 pub fn bytes_under(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -358,6 +377,8 @@ pub struct Frames {
     ctx: egui::Context,
     screen: egui::Vec2,
     time: f64,
+    /// The text copied last.
+    pub copied: Option<String>,
 }
 
 impl Frames {
@@ -368,6 +389,7 @@ impl Frames {
             ctx,
             screen,
             time: 0.0,
+            copied: None,
         }
     }
 
@@ -396,6 +418,11 @@ impl Frames {
         };
         let mut output = self.ctx.run_ui(input, show);
         output.textures_delta.clear();
+        for command in std::mem::take(&mut output.platform_output.commands) {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text);
+            }
+        }
         let mut texts = Vec::new();
         let mut clips = Vec::new();
         for clipped in &output.shapes {
@@ -540,6 +567,11 @@ pub struct Window(Frames);
 impl Window {
     pub fn new(width: f32) -> Window {
         Window(Frames::new(egui::vec2(width, 900.0)))
+    }
+
+    /// One tall enough that a page shows whole.
+    pub fn tall() -> Window {
+        Window(Frames::new(egui::vec2(1600.0, 4000.0)))
     }
 
     /// Draws a frame with `events`, then as many more as things take to settle.

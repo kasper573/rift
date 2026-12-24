@@ -116,6 +116,16 @@ pub struct EditorSnapshot {
     pub preview: Option<EditorPreview>,
     /// The strip of the clip the preview plays, when it shows.
     pub strip: Option<EditorStrip>,
+    /// The button that opens a model of the thing in front in another program, when it shows.
+    pub model_files: Option<EditorModelFiles>,
+    /// What the page in front says of the models another program saved, in reading order.
+    pub model_cards: Vec<EditorModelCard>,
+    /// The sheet of what a model just brought in becomes, while it is open.
+    pub import_sheet: Option<EditorImportSheet>,
+    /// Where the look in front is copied and another pasted, when it shows.
+    pub look_paste: Option<EditorLookPaste>,
+    /// The groups of clothes a dragged piece can be let go on, while one is dragged.
+    pub drop_groups: Vec<EditorDropGroup>,
     pub scenery: EditorScenery,
     /// How many views' sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
@@ -229,6 +239,9 @@ pub struct EditorSeveral {
     pub delete: Rect<WindowPx>,
     #[schemars(with = "RectSchema")]
     pub duplicate: Rect<WindowPx>,
+    /// What pastes the look copied last on all of them, where they are of a kind that has one.
+    #[schemars(with = "Option<RectSchema>")]
+    pub paste_look: Option<Rect<WindowPx>>,
     #[schemars(with = "Option<RectSchema>")]
     pub add: Option<Rect<WindowPx>>,
     pub fields: Vec<EditorField>,
@@ -538,6 +551,10 @@ pub struct EditorDragged {
 pub enum EditorDrop {
     /// It becomes the model of the prop whose page is in front.
     ReplacesModel { prop: String },
+    /// They come in as what the body whose page is in front is made of.
+    MakesUpBody { body: String },
+    /// It becomes the body of the creature whose page is in front.
+    BecomesBodyOf { creature: String },
     /// They fill the letters the creature whose page is in front speaks with.
     FillsLetters { creature: String },
     /// They are imported into a folder of the game.
@@ -959,6 +976,111 @@ pub struct EditorHandle {
     pub picked: bool,
     #[schemars(with = "PosSchema")]
     pub at: Pos<WindowPx>,
+}
+
+/// The button that opens a model of a thing in another program, and the files its arrow lists.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorModelFiles {
+    #[schemars(with = "RectSchema")]
+    pub button: Rect<WindowPx>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub arrow: Option<Rect<WindowPx>>,
+    /// Every model file of the thing, the one the button opens first.
+    pub files: Vec<String>,
+    /// The files as the open list shows them, while it is open.
+    pub listed: Vec<EditorModelFile>,
+}
+
+/// A model file in a list, picked where it is.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorModelFile {
+    pub file: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// What a page says of a model another program saved.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorModelCard {
+    pub model: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub says: EditorModelSaid,
+    /// What answers the card as a whole, in reading order.
+    #[schemars(with = "Vec<RectSchema>")]
+    pub buttons: Vec<Rect<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorModelSaid {
+    /// It was taken in: what of it differs from the version before.
+    Changed(Vec<EditorModelChange>),
+    /// It can't be taken in, for this reason.
+    Refused(String),
+    /// No version of it is known to compare it with.
+    Unknown,
+}
+
+/// A line of what changed in a model.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorModelChange {
+    pub says: String,
+    pub detail: String,
+    pub chosen: EditorModelChoice,
+    pub choices: Vec<EditorModelChoiceShown>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorModelChoice {
+    AsItWas,
+    New,
+    NewAtItsOldLength,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorModelChoiceShown {
+    pub choice: EditorModelChoice,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// What a model just brought in becomes, line by line, each proposed from the model.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorImportSheet {
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub lines: Vec<EditorSheetLine>,
+    #[schemars(with = "RectSchema")]
+    pub create: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub cancel: Rect<WindowPx>,
+}
+
+/// The buttons that copy a look and paste one.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorLookPaste {
+    #[schemars(with = "RectSchema")]
+    pub copy: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub paste: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorDropGroup {
+    pub group: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A line of an import sheet, answered where it is.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSheetLine {
+    pub label: String,
+    pub value: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 /// A clip laid out over its time.

@@ -6,11 +6,11 @@ use engine::systems::actor::body::BodyDef;
 use ui::egui::{Rect, Ui, Vec2};
 use ui::{face, sheet};
 
-use super::{clothes, paints, plays, swap};
+use super::{clothes, files, paints, plays, swap};
 use crate::app::Editor;
 use crate::forms::{FormAction, FormCx, PageHeading, Standing, tell_shown};
 use crate::row_form;
-use crate::views::prop::{cards, model_file};
+use crate::views::sheet as import_sheet;
 
 /// The fields of `body` the parts here draw, and the views beside the page. Clothes and paints are
 /// parts to add until it has some.
@@ -35,7 +35,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     super::ensure_view(editor, key);
-    cards::saved_elsewhere(editor, ui, &model_file(key));
+    import_sheet::show(editor, ui, key);
+    files::cards(editor, ui, &body);
     swap::show(editor, ui, key, &body);
     plays::show(editor, ui, key, &body);
     ui.add_space(8.0);

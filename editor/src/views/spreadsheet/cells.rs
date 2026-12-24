@@ -13,12 +13,12 @@ use super::CellEdit;
 use super::columns::SpreadsheetColumn;
 use super::rows::SpreadsheetRow;
 use crate::app::Editor;
-use crate::forms::name_of_thing;
 use crate::keymap::EditorKey;
 use crate::project::{ContentEdit, Project};
 use crate::row_form::tune::{self, SfxTuneField};
 use crate::rules;
 use crate::views::look::{self, LookEdit};
+use crate::views::look_paste;
 
 /// Written as it moves; confirming closes it.
 pub(super) fn tune(
@@ -69,11 +69,27 @@ pub(super) fn look(
     }
 }
 
-/// The body of the look `value` holds, by its name.
+/// The look `value` holds, by its body and its clothes.
 pub(super) fn said_look(project: &Project, value: &Value) -> Option<String> {
+    look_paste::said(project, &project.reader().from_json(value).ok()?)
+}
+
+/// What is worn in the look `value` holds for one body.
+pub(super) fn said_worn(project: &Project, value: &Value) -> Option<String> {
+    look_paste::said_worn(project, &project.reader().from_json(value).ok()?)
+}
+
+/// What gives an item that shows nothing on the body at `body` a look for it.
+pub(super) fn begin_worn(editor: &mut Editor, ui: &mut Ui, body: &str) -> CellEdit {
+    let name = editor.name_of(body);
+    form::hint(ui, &format!("Nothing of it is seen on {name}."));
+    let begun = controls::button(ui, "+ Worn look").clicked();
+    let Some(project) = editor.project.as_ref().filter(|_| begun) else {
+        return CellEdit::Open;
+    };
     let reader = project.reader();
-    let body = reader.from_json::<LookDef>(value).ok()?.body?;
-    Some(name_of_thing(project, reader.path_of::<BodyDef>(body)?))
+    let look = reader.id_of::<BodyDef>(body).map(LookDef::of);
+    look.map_or(CellEdit::Open, |look| committed(&reader, &look))
 }
 
 pub(super) fn pairs(

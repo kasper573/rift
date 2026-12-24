@@ -49,6 +49,39 @@ struct FoundProgram {
     script: Option<PathBuf>,
 }
 
+/// A 3D program that models can be edited in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownProgram {
+    pub title: String,
+    pub file: PathBuf,
+}
+
+/// Every program found on this computer, the one that opens models where none is picked first; or
+/// why what says how they are started doesn't read.
+pub fn every_found(user: &UserFolder) -> Result<Vec<KnownProgram>, String> {
+    let known = known_programs(user)?.into_iter();
+    let found = known.filter_map(|(setup, _)| {
+        Some(KnownProgram {
+            file: lies_at(&setup)?,
+            title: setup.title,
+        })
+    });
+    let mut every: Vec<KnownProgram> = Vec::new();
+    for program in found {
+        if every.iter().all(|other| other.file != program.file) {
+            every.push(program);
+        }
+    }
+    Ok(every)
+}
+
+/// What the program `file` is called: by its setup where one knows it, else by its file.
+pub fn title_of(user: &UserFolder, file: &Path) -> String {
+    let known = known_programs(user).unwrap_or_default();
+    let setup = known.into_iter().find(|(setup, _)| goes_by(setup, file));
+    setup.map_or_else(|| goes_as(file).to_owned(), |(setup, _)| setup.title)
+}
+
 /// Opens `model` in the program `picked` in the settings, else in the first one found, and answers
 /// what it is called; or why nothing started.
 pub fn open(user: &UserFolder, picked: Option<&Path>, model: &Path) -> Result<String, String> {
@@ -124,7 +157,9 @@ fn known_programs(user: &UserFolder) -> Result<Vec<(ProgramSetup, PathBuf)>, Str
 
 fn lies_at(setup: &ProgramSetup) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    // One that isn't whole is looked for where the editor was started, which may be a game's folder.
+    let folders = std::env::split_paths(&path).filter(|folder| folder.is_absolute());
+    let folders: Vec<PathBuf> = folders.collect();
     let on_the_path = (setup.find.names.iter()).flat_map(|name| {
         let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         folders.iter().map(move |folder| folder.join(&file))

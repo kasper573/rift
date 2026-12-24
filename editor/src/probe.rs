@@ -16,28 +16,31 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged,
-    EditorDrawing, EditorDrop, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
-    EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
-    EditorLine, EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorMoment, EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPreview,
-    EditorProblem, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
-    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
-    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorStrip, EditorStripMark, EditorTab, EditorTable,
-    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree,
-    EditorTreeRow, EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput,
-    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorDrawing, EditorDrop, EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow,
+    EditorFieldState, EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorImportSheet,
+    EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace,
+    EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard,
+    EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
+    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorPicker, EditorPickerRow,
+    EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorStrip, EditorStripMark, EditorTab,
+    EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
+    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
+    EditorTree, EditorTreeRow, EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance,
+    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::drops::FileDrop;
 use crate::forms::Standing;
+use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::shown::{
-    ShownField, ShownPicker, ShownPickerRow, ShownSkillTree, ShownStrip, ShownTable, ShownThing,
-    ShownTimeline,
+    ShownField, ShownModelCard, ShownModelState, ShownPicker, ShownPickerRow, ShownSkillTree,
+    ShownStrip, ShownTable, ShownThing, ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -218,12 +221,14 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
     let list = lists::told(editor, ctx);
     let sounding = editor.views.sound.told();
     let dragged = drops::dragged(ctx).map(|files| EditorDragged {
-        files,
-        drop: match FileDrop::on(editor) {
+        drop: match FileDrop::on(editor, &files) {
             FileDrop::Model { prop } => EditorDrop::ReplacesModel { prop },
+            FileDrop::Body { body } => EditorDrop::MakesUpBody { body },
+            FileDrop::BodyOf { creature } => EditorDrop::BecomesBodyOf { creature },
             FileDrop::Letters { creature } => EditorDrop::FillsLetters { creature },
             FileDrop::Import { folder } => EditorDrop::ComesIn { folder },
         },
+        files,
     });
     let top_bar = shell::top_bar::told(editor);
     let game = shell::top_bar::game_name(editor);
@@ -251,6 +256,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 files: several.files,
                 delete: at(several.delete),
                 duplicate: at(several.duplicate),
+                paste_look: several.paste_look.map(at),
                 add: page.add.map(at),
                 fields: (page.fields.into_iter())
                     .map(|field| editor_field(ctx, field))
@@ -427,6 +433,42 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 .collect(),
         }),
         strip: shown.strip.map(|strip| editor_strip(ctx, strip)),
+        model_files: shown.edited_elsewhere.map(|models| EditorModelFiles {
+            button: at(models.button),
+            arrow: models.arrow.map(at),
+            files: models.files,
+            listed: (models.rows.into_iter())
+                .map(|(file, rect)| EditorModelFile {
+                    file,
+                    rect: at(rect),
+                })
+                .collect(),
+        }),
+        model_cards: (shown.model_cards.into_iter())
+            .map(|card| editor_model_card(ctx, card))
+            .collect(),
+        import_sheet: shown.import_sheet.map(|sheet| EditorImportSheet {
+            rect: at(sheet.rect),
+            lines: (sheet.lines.into_iter())
+                .map(|(label, value, rect)| EditorSheetLine {
+                    label,
+                    value,
+                    rect: at(rect),
+                })
+                .collect(),
+            create: at(sheet.create),
+            cancel: at(sheet.cancel),
+        }),
+        look_paste: shown.look_paste.map(|look| EditorLookPaste {
+            copy: at(look.copy),
+            paste: at(look.paste),
+        }),
+        drop_groups: (shown.drop_groups.into_iter())
+            .map(|(group, rect)| EditorDropGroup {
+                group,
+                rect: at(rect),
+            })
+            .collect(),
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -534,6 +576,40 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
             })
             .collect(),
         starts: thing.starts,
+    }
+}
+
+fn editor_model_card(ctx: &egui::Context, card: ShownModelCard) -> EditorModelCard {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    let told = |choice| match choice {
+        PartChoice::AsItWas => EditorModelChoice::AsItWas,
+        PartChoice::New => EditorModelChoice::New,
+        PartChoice::NewAtItsOldLength => EditorModelChoice::NewAtItsOldLength,
+    };
+    let says = match card.state {
+        ShownModelState::Changed(changes) => EditorModelSaid::Changed(
+            (changes.into_iter())
+                .map(|change| EditorModelChange {
+                    says: change.says,
+                    detail: change.detail,
+                    chosen: told(change.chosen),
+                    choices: (change.choices.into_iter())
+                        .map(|(choice, rect)| EditorModelChoiceShown {
+                            choice: told(choice),
+                            rect: at(rect),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        ),
+        ShownModelState::Refused(reason) => EditorModelSaid::Refused(reason),
+        ShownModelState::Unknown => EditorModelSaid::Unknown,
+    };
+    EditorModelCard {
+        model: card.model,
+        rect: at(card.rect),
+        says,
+        buttons: card.buttons.into_iter().map(at).collect(),
     }
 }
 

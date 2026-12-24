@@ -792,8 +792,24 @@ impl FolderReader {
         if let Some(field) = self.registry.name_field(table) {
             own.insert(field.to_owned(), Value::String(name.to_owned()));
         }
+        self.new_file(table, path, None, own)
+    }
+
+    /// The file of a new thing at `path` of the type `table` based on the one at `base`: all of it
+    /// as it is there.
+    pub fn new_based_on(&self, table: &str, path: &str, base: &str) -> Option<Vec<u8>> {
+        self.new_file(table, path, Some(base.to_owned()), Map::new())
+    }
+
+    fn new_file(
+        &self,
+        table: &str,
+        path: &str,
+        based_on: Option<String>,
+        own: Map<String, Value>,
+    ) -> Option<Vec<u8>> {
         let identity = self.listed.scope.files_named(table)?.free_identity(path);
-        json_of_filed(&Filed::of(path, &identity, None, Value::Object(own)))
+        json_of_filed(&Filed::of(path, &identity, based_on, Value::Object(own)))
     }
 
     /// The files under the settings or the thing at `path`, laid with it.

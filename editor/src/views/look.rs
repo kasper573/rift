@@ -20,7 +20,7 @@ use ui::field::Beside;
 use ui::input::NumberField;
 use ui::{chip, controls, form, panel, sheet, theme};
 
-use super::ViewMap;
+use super::{ViewMap, look_paste, spreadsheet};
 use crate::app::Editor;
 use crate::forms::{self, FormCx, Standing, name_of_thing};
 use crate::names::in_words;
@@ -80,7 +80,7 @@ pub(crate) fn edit(
 const LEAST_EDITOR: f32 = 380.0;
 
 /// A thing that stands in a look, which its page shows beside its other fields.
-pub(crate) trait Looking: ContentFile + Clone {
+pub trait Looking: ContentFile + Clone {
     fn look(&mut self) -> &mut LookDef;
 
     /// The look, and the size the thing states besides it, where it has one of its own.
@@ -123,13 +123,16 @@ pub(crate) fn beside<Row: Looking>(
         ui.add_space(12.0);
         above(editor, ui, &row);
         let top = ui.cursor().min;
-        sheet::section(ui, "Look");
+        sheet::section_with(ui, "Look", |ui| {
+            look_paste::buttons(editor, ui, Row::TABLE, key)
+        });
         tell::<Row>(editor, ui, key, top);
         let Editor { project, views, .. } = &mut *editor;
         let project = project.as_ref().expect("a project");
         let (look, size) = row.sized();
         edit = card(ui, &mut views.look, project, key, look, size);
     });
+    spreadsheet::ask_pasted(editor, ui, Row::TABLE);
     match edit {
         LookEdit::None => {}
         LookEdit::Changed => {

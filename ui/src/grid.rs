@@ -5,8 +5,8 @@
 use std::ops::RangeInclusive;
 
 use egui::{
-    Align2, Color32, CursorIcon, Id, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2, WidgetInfo, WidgetType,
+    Align2, Color32, CursorIcon, Id, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureId,
+    Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::face::TextRole;
@@ -19,6 +19,7 @@ const HEADINGS: f32 = 30.0;
 const INSET: f32 = 9.0;
 const HANDLE: f32 = 7.0;
 const SWATCH: Vec2 = Vec2::new(26.0, 16.0);
+const PICTURE: f32 = 20.0;
 /// How far a heading is dragged before it moves its column rather than sorting by it.
 const HELD: f32 = 6.0;
 
@@ -45,6 +46,8 @@ pub struct GridCell {
     pub barred: bool,
     /// The colours it holds, each shown before its text.
     pub colors: Vec<Color32>,
+    /// A square picture shown before its text: its texture, and the part of that it is.
+    pub picture: Option<(TextureId, Rect)>,
 }
 
 /// The cells between two corners, a row and a column each.
@@ -314,7 +317,13 @@ impl Grid<'_> {
             let swatch = Rect::from_center_size(Pos2::new(at, rect.center().y), SWATCH);
             painter.rect_filled(swatch, 3.0, *color);
         }
-        let x = x + cell.colors.len() as f32 * (SWATCH.x + 3.0);
+        let mut before = cell.colors.len() as f32 * (SWATCH.x + 3.0);
+        if let Some((texture, part)) = cell.picture {
+            let middle = Pos2::new(x + before + PICTURE / 2.0, rect.center().y);
+            let place = Rect::from_center_size(middle, Vec2::splat(PICTURE));
+            painter.image(texture, place, part, Color32::WHITE);
+            before += PICTURE + 6.0;
+        }
         let text = match &cell.becomes {
             Some(becomes) if cell.text.is_empty() => becomes.clone(),
             Some(becomes) => format!("{} → {becomes}", cell.text),
@@ -327,12 +336,12 @@ impl Grid<'_> {
         };
         paint::text_within(
             &painter,
-            Pos2::new(x, rect.center().y),
+            Pos2::new(x + before, rect.center().y),
             align,
             &text,
             TextRole::Body.font_id(),
             color,
-            rect.width() - 2.0 * INSET,
+            rect.width() - 2.0 * INSET - before,
         );
         if cell.cornered {
             let corner = rect.right_top();

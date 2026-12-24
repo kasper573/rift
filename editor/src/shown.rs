@@ -14,6 +14,7 @@ use ui::list_row::RowMarks;
 use ui::timeline::{TimelineHolds, TimelineRow, TimelineShown};
 
 use crate::forms::Standing;
+use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::views::area::camera::OrbitCamera;
 
@@ -47,6 +48,12 @@ pub struct ShownPass {
     pub timelines: Vec<ShownTimeline>,
     pub preview: Option<ShownPreview>,
     pub strip: Option<ShownStrip>,
+    pub edited_elsewhere: Option<ShownModels>,
+    pub model_cards: Vec<ShownModelCard>,
+    pub import_sheet: Option<ShownImportSheet>,
+    pub look_paste: Option<ShownLookPaste>,
+    /// The groups of clothes a dragged piece can be let go on, by name.
+    pub drop_groups: Vec<(String, Rect)>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
 }
@@ -163,6 +170,8 @@ pub struct ShownSeveral {
     pub files: Vec<String>,
     pub delete: Rect,
     pub duplicate: Rect,
+    /// What pastes the look copied last on all of them, where they are such as have one.
+    pub paste_look: Option<Rect>,
 }
 
 /// The list to choose from that a box of a page opened.
@@ -372,6 +381,60 @@ pub struct ShownHandle {
     pub at: Pos2,
 }
 
+/// The button that opens a model of the page's thing in another program, and the files its arrow
+/// lists.
+#[derive(Clone)]
+pub struct ShownModels {
+    pub button: Rect,
+    pub arrow: Option<Rect>,
+    pub files: Vec<String>,
+    /// The files as the open list has them, each with where it is picked.
+    pub rows: Vec<(String, Rect)>,
+}
+
+/// What a page says of a model another program saved.
+#[derive(Clone)]
+pub struct ShownModelCard {
+    pub model: String,
+    pub rect: Rect,
+    pub state: ShownModelState,
+    /// What the card as a whole is answered with, in reading order.
+    pub buttons: Vec<Rect>,
+}
+
+#[derive(Clone)]
+pub enum ShownModelState {
+    Changed(Vec<ShownChange>),
+    Refused(String),
+    Unknown,
+}
+
+/// A line of what changed.
+#[derive(Clone)]
+pub struct ShownChange {
+    pub says: String,
+    pub detail: String,
+    pub chosen: PartChoice,
+    pub choices: Vec<(PartChoice, Rect)>,
+}
+
+/// The sheet of what a model just brought in becomes.
+#[derive(Clone)]
+pub struct ShownImportSheet {
+    pub rect: Rect,
+    /// Each line by its label, with what it says and where it is answered.
+    pub lines: Vec<(String, String, Rect)>,
+    pub create: Rect,
+    pub cancel: Rect,
+}
+
+/// Where a look is copied and another pasted.
+#[derive(Clone)]
+pub struct ShownLookPaste {
+    pub copy: Rect,
+    pub paste: Rect,
+}
+
 /// The strip of the clip a preview plays.
 #[derive(Clone)]
 pub struct ShownStrip {
@@ -575,6 +638,26 @@ pub fn stage(ctx: &Context, stage: ShownStage) {
 
 pub fn preview(ctx: &Context, preview: ShownPreview) {
     with_pass(ctx, |pass| pass.preview = Some(preview));
+}
+
+pub fn edited_elsewhere(ctx: &Context, models: ShownModels) {
+    with_pass(ctx, |pass| pass.edited_elsewhere = Some(models));
+}
+
+pub fn import_sheet(ctx: &Context, sheet: ShownImportSheet) {
+    with_pass(ctx, |pass| pass.import_sheet = Some(sheet));
+}
+
+pub fn drop_group(ctx: &Context, group: &str, rect: Rect) {
+    with_pass(ctx, |pass| pass.drop_groups.push((group.to_owned(), rect)));
+}
+
+pub fn look_paste(ctx: &Context, buttons: ShownLookPaste) {
+    with_pass(ctx, |pass| pass.look_paste = Some(buttons));
+}
+
+pub fn model_card(ctx: &Context, card: ShownModelCard) {
+    with_pass(ctx, |pass| pass.model_cards.push(card));
 }
 
 pub fn strip(ctx: &Context, strip: ShownStrip) {

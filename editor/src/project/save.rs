@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use engine::core::content::{FolderReader, gltf, parent_of};
+use engine::core::content::{FolderReader, parent_of};
 use walkdir::WalkDir;
 
 use super::files::{DiskFile, FileBytes, OnDisk, ProjectFiles, Written, folder_entry, is_folder};
 use super::history::EditStep;
 use super::journal::HistoryKeeper;
-use super::kept::{KeptModels, is_kept};
+use super::kept::KeptModels;
+use crate::usages::ContentUsages;
 
 /// The files of the game folder at `root`, to be written where they differ from disk, and the
 /// steps of the history to be kept once they are.
@@ -19,7 +20,8 @@ pub(super) struct Writing {
     pub root: PathBuf,
     pub files: ProjectFiles,
     pub history: Option<HistoryKept>,
-    pub models: Option<KeptModels>,
+    /// Where the versions of the models are kept, and what tells which are used.
+    pub models: Option<(KeptModels, Arc<ContentUsages>)>,
 }
 
 /// The steps that stand as the files are written, for `keeper` to keep.
@@ -82,14 +84,9 @@ impl Writing {
             done.refused = Some(refused);
             return done;
         }
-        for path in done.written.iter().map(|written| written.path.as_str()) {
-            if let Some(models) = models.as_ref().filter(|_| is_kept(path))
-                && let Some(bytes) = files.get(path)
-                && gltf::is_signed(&bytes)
-            {
-                // What isn't kept is asked about when it changes, so nothing is lost by it.
-                let _ = models.keep(path, &bytes);
-            }
+        if let Some((models, usages)) = &models {
+            let written = done.written.iter().map(|written| written.path.as_str());
+            models.keep_used(&files, usages, &written.collect());
         }
         if let Some(history) = history {
             let mut keeper = history
@@ -206,6 +203,19 @@ pub(super) fn leads_outside(root: &Path, path: &str) -> bool {
         .find(|folder| folder.symlink_metadata().is_ok());
     let real = standing.and_then(|folder| folder.canonicalize().ok());
     real.is_none_or(|real| !real.starts_with(&root))
+}
+
+/// Whether what stands at `path` of the game folder at `root` lies outside it, through a link in
+/// its own place too: what another program saves there lands where the link leads.
+pub(super) fn lies_outside(root: &Path, path: &str) -> bool {
+    if leads_outside(root, path) {
+        return true;
+    }
+    let real = root.canonicalize().and_then(|root| {
+        let file = root.join(path).canonicalize()?;
+        Ok(file.starts_with(root))
+    });
+    !real.unwrap_or(false)
 }
 
 /// Removes the folders above `path` that the files no longer hold anything in, as the editor

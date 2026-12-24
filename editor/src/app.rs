@@ -46,6 +46,7 @@ use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
 use crate::project::files::content_of;
 use crate::project::journal::HistoryRead;
+use crate::project::lent::LentModels;
 use crate::project::lock::ProjectLock;
 use crate::project::watch::{FolderChange, FolderWatcher};
 use crate::project::{
@@ -608,6 +609,10 @@ impl Editor {
         self.save_settings();
         if lock.is_some() {
             project.keep_models(KeptModels::at(self.user.models_dir(folder)));
+            match LentModels::at(self.user.lent_dir(folder), FOLDER_QUIET) {
+                Ok(lent) => project.lent_models = Some(lent),
+                Err(error) => self.say(format!("No file of clips can be lent: {error}")),
+            }
         }
         self.lock = lock;
         self.watcher = Some(watcher);
@@ -1033,6 +1038,7 @@ impl Editor {
             return;
         };
         let reason = self.refused(&refused.refusal);
+        crate::import::sheet::refused(self, &refused.label, &reason);
         if self.form.refuse_added(&refused.label, &reason) {
             // What the line told of the step tells of nothing now.
             self.drop_answered_messages();
@@ -1058,6 +1064,10 @@ impl Editor {
             crate::import::returning::came_back(self, &looked_over);
             return;
         }
+        crate::import::elsewhere::take_lent(self);
+        let Some(project) = &mut self.project else {
+            return;
+        };
         // What the editor is writing would read as changed by another.
         if project.writing() {
             return;

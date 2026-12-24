@@ -42,6 +42,7 @@ use crate::rules;
 use crate::shown::{self, ShownCell, ShownTable};
 use crate::tabs::EditorPage;
 use crate::user::{FilterTest, TableFilter, TableView};
+use crate::views::look_paste;
 
 /// How a column's cells are shown and edited: as a form of their schema, or with an editor of their
 /// own.
@@ -50,8 +51,10 @@ pub enum CellKind {
     Form,
     /// A sound's volume or pitch, on a slider.
     Tune(&'static SfxTuneField),
-    /// What a shared look is, on the look card.
+    /// How somebody looks, on the look card.
     Look,
+    /// What one body shows of something worn.
+    Worn,
     /// The pairs of stances that make another.
     Pairs,
 }
@@ -77,7 +80,6 @@ pub struct SpreadsheetState {
     bring: bool,
     form: FormState,
     waiting: Option<paste::WaitingPaste>,
-    answers: paste::PasteAnswers,
     written: Option<names::AlsoWritten>,
     built: rows::SheetBuilt,
 }
@@ -111,6 +113,7 @@ enum CellEdit {
 }
 
 pub use self::paste::TableClip;
+pub(crate) use self::paste::{PasteAnswers, ask as ask_pasted, look as paste_look};
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str) {
     egui::Frame::new()
@@ -375,6 +378,7 @@ impl TypedOver {
 
 /// The table itself as it is drawn: what its cells say, and what they would hold.
 struct Drawn<'d> {
+    ctx: egui::Context,
     editor: &'d mut Editor,
     table: &'d str,
     sheet: &'d SheetShown,
@@ -403,7 +407,8 @@ impl GridRows for Drawn<'_> {
             return GridCell::default();
         };
         let root = project.shapes.shape_of(self.table);
-        let (at, of) = (&self.sheet.rows[row], &self.picked[column]);
+        let (sheet, picked) = (self.sheet, self.picked);
+        let (at, of) = (&sheet.rows[row], &picked[column]);
         let text = of.text(project, root, at);
         let marked = self.marked.is_some_and(|marked| marked.holds(row, column));
         let typed = self.typed.as_ref().filter(|typed| {
@@ -421,16 +426,15 @@ impl GridRows for Drawn<'_> {
                 && crate::relative::number_typed(typed, of.number(at), false)
                     .is_some_and(|number| number.fract() != 0.0)
         });
-        let path = match &of.source {
-            ColumnSource::First(path) => Some(path),
-            _ => None,
-        };
         let colors = of.colors(root, at);
         let unsaid = (text.is_empty() && rules::lists(self.table))
             .then(|| of.unsaid(project, root))
             .flatten();
+        let inherited = unsaid.is_some() || of.field().is_some_and(|field| at.inherits(&field));
+        let seen = matches!(of.cell, CellKind::Worn) && !text.is_empty();
+        let picture = seen.then(|| names::picture_of(self, at)).flatten();
         GridCell {
-            inherited: unsaid.is_some() || path.is_some_and(|path| at.inherits(path)),
+            inherited,
             barred: false,
             becomes: becomes.filter(|becomes| *becomes != text),
             cornered,
@@ -440,6 +444,7 @@ impl GridRows for Drawn<'_> {
                 None => String::new(),
             },
             colors,
+            picture: picture.map(|picture| (picture.texture, picture.uv)),
         }
     }
 
@@ -498,6 +503,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown) {
         icon_budget: icons::DECODES_PER_FRAME,
         pressed: None,
         name_rects: Vec::new(),
+        ctx: ui.ctx().clone(),
     };
     let height = (ui.available_height() - foot).max(120.0);
     let shown = ui
@@ -609,6 +615,7 @@ fn tell(
         icon_budget: 0,
         pressed: None,
         name_rects: Vec::new(),
+        ctx: ui.ctx().clone(),
         grips: false,
     };
     for ([row, column], rect) in &shown.cells {
@@ -1145,6 +1152,13 @@ fn edit_opened(
         CellKind::Tune(field) => return cells::tune(editor, ui, row, field),
         CellKind::Look => return cells::look(editor, ui, row, column),
         CellKind::Pairs => return cells::pairs(editor, ui, row, column),
+        CellKind::Worn => {
+            if let ColumnSource::WornBy { body, .. } = &column.source
+                && column.get(row).is_none()
+            {
+                return cells::begin_worn(editor, ui, body);
+            }
+        }
     }
     let Editor {
         project,
@@ -1170,7 +1184,8 @@ fn edit_opened(
     let state = views.spreadsheet.view_or_default(table);
     let mut cx = FormCx::new(project, root, shapes, &mut state.form, &mut actions)
         .editing(table, Some(&row.file));
-    cx.autofocus = fresh;
+    // A look is a form of several fields, none of which is what the cell was opened for.
+    cx.autofocus = fresh && !matches!(column.cell, CellKind::Worn);
     ui.label(face::small_faint(format!(
         "{} · {}",
         row.name, column.title
@@ -1346,8 +1361,7 @@ fn keys(
         copy(editor, ui, table, (sheet, picked), range);
     } else if let Some(text) = ui.input(ui::keys::pasted) {
         let all = every_row(editor, table);
-        let at = (*range.rows().start(), *range.columns().start());
-        if let Err(reason) = paste::paste(editor, table, sheet, &all, at, &text) {
+        if let Err(reason) = paste::paste(editor, table, (sheet, picked), &all, range, &text) {
             editor.warn(reason);
         }
     } else if let Some(text) = typed_now(ui) {
@@ -1411,8 +1425,12 @@ fn copy(
     let rows: Vec<&SpreadsheetRow> = sheet.rows[range.rows()].iter().collect();
     let columns: Vec<&SpreadsheetColumn> = picked[range.columns()].iter().collect();
     let clip = paste::copied(project, table, &rows, &columns);
-    ui.ctx().copy_text(clip.text().to_owned());
-    editor.clipboard = Some(Clipboard::Table(clip));
+    let (text, copied) = match paste::look_alone(&clip, &rows, &columns) {
+        Some(look) => (look.text.clone(), Clipboard::Look(look)),
+        None => (clip.text().to_owned(), Clipboard::Table(clip)),
+    };
+    ui.ctx().copy_text(text);
+    look_paste::take(editor, copied);
     editor.tell(format!(
         "{} copied",
         words::counted(rows.len() * columns.len(), "cell")

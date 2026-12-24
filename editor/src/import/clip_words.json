@@ -1,0 +1,8 @@
+{
+  "idle": ["idle", "stand", "standing", "breathe", "breathing", "wait"],
+  "walk": ["walk", "walking", "stroll", "wander"],
+  "run": ["run", "running", "sprint", "gallop", "trot", "jog"],
+  "attack": ["attack", "bite", "claw", "slash", "strike", "swing", "kick", "punch", "peck", "sting", "shoot"],
+  "death": ["death", "die", "dying", "dead"],
+  "talk": ["talk", "talking", "speak", "chat", "say"]
+}

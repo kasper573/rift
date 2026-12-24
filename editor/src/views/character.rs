@@ -38,6 +38,7 @@ use crate::project::{ContentEdit, Project};
 use crate::row_form;
 use crate::schema::{self, SchemaKind};
 use crate::views::look::{self, LookEdit};
+use crate::views::{look_paste, spreadsheet};
 
 /// The page of the test character at `key`, beside it as it stands in the world and its look.
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
@@ -52,10 +53,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         row_form::preview::show(editor, ui, TestCharacterDef::TABLE, key);
         ui.add_space(12.0);
         let top = ui.cursor().min;
-        sheet::section(ui, "Look");
+        sheet::section_with(ui, "Look", |ui| {
+            look_paste::buttons(editor, ui, TestCharacterDef::TABLE, key);
+        });
         look::tell::<TestCharacterDef>(editor, ui, key, top);
         edit = own_look(editor, ui, key, &mut character);
     });
+    spreadsheet::ask_pasted(editor, ui, TestCharacterDef::TABLE);
     match edit {
         LookEdit::None => {}
         LookEdit::Changed => {

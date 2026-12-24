@@ -1,8 +1,10 @@
 mod acts;
 mod area_actions;
 mod body_view;
+mod brought_in;
 mod built_kinds;
 mod busy;
+mod clothes;
 mod content_integrity;
 mod day;
 mod default_page;
@@ -20,6 +22,8 @@ mod look_views;
 mod messages;
 mod models;
 mod new_game;
+#[cfg(unix)]
+mod opened_elsewhere;
 mod opening;
 mod page;
 mod palette;
@@ -31,6 +35,7 @@ mod project_edits;
 mod project_history;
 mod prop_view;
 mod returned_bodies;
+mod returned_kinds;
 mod row_forms;
 mod rule_pages;
 mod scene_graph;

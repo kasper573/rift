@@ -315,6 +315,12 @@ impl Sheet {
         self.settle(editor);
     }
 
+    /// Copies the marked cells: the text a paste brings.
+    pub fn copy(&mut self, editor: &mut Editor) -> String {
+        self.press(editor, Key::C, Modifiers::COMMAND);
+        self.frames.copied.take().expect("cells were copied")
+    }
+
     pub fn send(&mut self, editor: &mut Editor, event: egui::Event) {
         self.run(editor, vec![event]);
         self.settle(editor);

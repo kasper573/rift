@@ -10,7 +10,7 @@ use super::rows::{SheetShown, SpreadsheetRow};
 use super::{CellEdit, Drawn, OpenedCell, page_of};
 use crate::app::Editor;
 use crate::deletion;
-use crate::icons::{self, IconTone};
+use crate::icons::{self, IconTone, PictureTexture};
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::naming;
@@ -120,30 +120,30 @@ pub(super) fn show(drawn: &mut Drawn, ui: &mut Ui, row: usize, rect: Rect) -> St
 }
 
 fn paint_picture(drawn: &mut Drawn, ui: &Ui, row: &SpreadsheetRow, rect: Rect) {
-    let Editor { project, form, .. } = &mut *drawn.editor;
-    let Some(project) = project.as_ref() else {
-        return;
-    };
-    let path = if row.pointer.is_empty() {
-        Some(row.key.as_str())
-    } else {
-        rules::picture_in(drawn.table, &row.value)
-    };
-    let picture = path.and_then(|path| {
-        icons::picture(
-            ui.ctx(),
-            &mut form.thumbnails,
-            project,
-            path,
-            &mut drawn.icon_budget,
-        )
-    });
-    match picture {
+    match picture_of(drawn, row) {
         Some(picture) => picture.paint(ui.painter(), rect),
         None => {
             icons::of_table(drawn.table).paint(ui.painter(), rect.shrink(3.0), IconTone::Normal)
         }
     }
+}
+
+/// The picture of the thing `row` is, once it is decoded.
+pub(super) fn picture_of(drawn: &mut Drawn, row: &SpreadsheetRow) -> Option<PictureTexture> {
+    let Editor { project, form, .. } = &mut *drawn.editor;
+    let project = project.as_ref()?;
+    let path = if row.pointer.is_empty() {
+        Some(row.key.as_str())
+    } else {
+        rules::picture_in(drawn.table, &row.value)
+    };
+    icons::picture(
+        &drawn.ctx,
+        &mut form.thumbnails,
+        project,
+        path?,
+        &mut drawn.icon_budget,
+    )
 }
 
 /// The box a row's name is typed in.

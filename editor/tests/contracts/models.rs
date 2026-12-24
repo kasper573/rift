@@ -10,14 +10,14 @@ use ::gltf::json::validation::Checked;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::import::model::{MEANT_MARK, Model};
-use editor::import::repair::ModelPart;
-use editor::import::{self, programs, returning};
+use editor::import::repair::{ModelPart, PartChoice};
+use editor::import::returning::ReturnedModel;
+use editor::import::{self, returning};
 use editor::project::watch::FolderChange;
-use editor::user::UserFolder;
 use editor::views::prop;
 use engine::core::content::{FileHash, gltf};
 use engine::systems::area::prop::PropDef;
-use testkit::{Game, boxes_glb, png};
+use testkit::{boxes_glb, png};
 
 use crate::support;
 
@@ -50,6 +50,13 @@ fn glowing(bytes: &[u8]) -> usize {
 fn model_in(editor: &mut Editor) -> Vec<u8> {
     let files = support::files(editor);
     files.get(LANTERN_MODEL).expect("the model").to_vec()
+}
+
+/// What came back as the lantern's model.
+fn known(editor: &Editor) -> &ReturnedModel {
+    let files = &editor.project.as_ref().expect("a project").files;
+    let returned = editor.views.returned.of(files, LANTERN_MODEL);
+    returned.expect("it came back")
 }
 
 /// An editor on a game with a lantern that glows, its model known to this computer.
@@ -91,10 +98,16 @@ fn a_model_brought_back_without_its_glow_gets_it_back_and_each_difference_is_a_c
     let repaired = model_in(&mut editor);
     assert!(gltf::is_signed(&repaired), "taken in");
     assert_eq!(glowing(&repaired), lights, "what the export lost is back");
-    let returned = &editor.views.prop.returned[LANTERN_MODEL];
+    let returned = known(&editor);
     assert_eq!(returned.repaired.kept, BTreeSet::from([ModelPart::Glow]));
 
-    returning::choose(&mut editor, LANTERN_MODEL, &ModelPart::Glow, false).expect("chosen");
+    returning::choose(
+        &mut editor,
+        LANTERN_MODEL,
+        &ModelPart::Glow,
+        PartChoice::New,
+    )
+    .expect("chosen");
     assert_eq!(glowing(&model_in(&mut editor)), 0, "as it came");
     editor.undo();
     assert_eq!(
@@ -125,7 +138,7 @@ fn an_export_the_editor_set_up_is_taken_as_it_is_meant() {
     assert!(gltf::is_signed(&taken));
     let mut model = Model::read(&taken).expect("a model");
     assert!(!model.take_mark(), "the mark is gone");
-    let returned = &editor.views.prop.returned[LANTERN_MODEL];
+    let returned = known(&editor);
     let told: Vec<&str> = (returned.repaired.changes.iter())
         .map(|change| change.says.as_str())
         .collect();
@@ -346,53 +359,4 @@ fn a_broken_or_huge_model_is_refused_with_a_reason() {
     }
     let after: Vec<String> = support::files(&mut editor).paths().cloned().collect();
     assert_eq!(after, before);
-}
-
-/// A game folder is content from somebody else, so nothing in it says what is started, and a
-/// model's name is one argument whatever it holds.
-#[cfg(unix)]
-#[test]
-fn only_the_users_own_folder_says_what_opens_a_model_and_its_name_is_one_argument() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let scratch = tempfile::tempdir().expect("scratch");
-    let told = scratch.path().join("told");
-    let program = scratch.path().join("sculptor");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.part' && mv '{0}.part' '{0}'\n",
-        told.display()
-    );
-    std::fs::write(&program, script).expect("a program");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runs");
-    let setup = serde_json::json!({
-        "title": "Sculptor",
-        "find": { "names": ["sculptor"], "places": [program] },
-        "arguments": ["--open", "{model}"],
-    });
-    let set_up = |root: &Path| {
-        let folder = root.join("programs/sculptor");
-        std::fs::create_dir_all(&folder).expect("a folder");
-        std::fs::write(folder.join("program.json"), setup.to_string()).expect("a setup");
-    };
-    let game = scratch.path().join("game \"; touch owned; '");
-    Game::new().write_to(&game);
-    set_up(&game);
-    let user = UserFolder::at(scratch.path().join("user"));
-    let model = game.join("crate.prop.glb");
-
-    let nowhere = scratch.path().join("nowhere");
-    let opened = programs::open(&user, Some(&nowhere), &model);
-    assert!(opened.is_err(), "a program that isn't there: {opened:?}");
-    assert!(!told.exists(), "the game's folder starts nothing");
-
-    set_up(&scratch.path().join("user"));
-    let opened = programs::open(&user, Some(&program), &model);
-    assert_eq!(opened, Ok("Sculptor".to_owned()));
-    while !told.exists() {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let said = std::fs::read_to_string(&told).expect("what it was given");
-    let given: Vec<&str> = said.lines().collect();
-    assert_eq!(given, ["--open", model.to_str().expect("a path")]);
-    assert!(!scratch.path().join("owned").exists());
 }

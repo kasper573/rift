@@ -23,6 +23,7 @@ use crate::rows::{duplicate_all, new_thing_into};
 use crate::schema::SchemaKind;
 use crate::shown::{self, ShownSeveral};
 use crate::tabs::EditorPage;
+use crate::views::{look_paste, spreadsheet};
 use crate::{deletion, lists, schema};
 
 /// The page of the things at `keys`, of `table`, or of different kinds where that is empty.
@@ -32,6 +33,7 @@ pub fn show_rows_tab(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[Stri
     if !edited {
         return;
     }
+    spreadsheet::ask_pasted(editor, ui, table);
     let title = EditorPage::title_of_several(table, keys.len());
     with_legend(editor, ui, (&keys.join("\n"), &title), |editor, ui| {
         fields(editor, ui, table, keys);
@@ -48,7 +50,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
         (true, count) => format!("An edit here reaches all {}.", words::number(count)),
         (false, _) => "They have no value in common to edit.".to_owned(),
     };
-    let ((), (delete, duplicate)) = ui
+    let ((), (delete, duplicate, paste_look)) = ui
         .horizontal(|ui| {
             ui.set_min_height(PICTURE);
             ends::show(
@@ -66,10 +68,11 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
                         ui.label(face::small_faint(&reaches));
                     });
                 },
-                |_, ui| {
+                |editor, ui| {
                     let delete = controls::marked(ui, Mark::Cross, "Delete");
                     let duplicate = controls::marked(ui, Mark::Duplicate, "Duplicate");
-                    (delete, duplicate)
+                    let paste_look = look_paste::paste_on_all(editor, ui, table, keys);
+                    (delete, duplicate, paste_look)
                 },
             )
         })
@@ -83,6 +86,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
             files: keys.to_vec(),
             delete: delete.rect,
             duplicate: duplicate.rect,
+            paste_look,
         },
     );
     if delete.clicked() {

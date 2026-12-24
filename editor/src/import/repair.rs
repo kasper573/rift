@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use bevy::math::{IVec3, Vec3};
 use engine::core::content::gltf;
-use ui::words::counted;
+use engine::core::units::Millis;
+use ui::words::{self, counted};
 
 use super::model::{ClipChange, Face, MaterialLook, Model, MovedRest, StoodFace};
 
@@ -24,6 +25,17 @@ pub enum ModelPart {
     Clip(String),
     /// Which of its triangles glow.
     Glow,
+    /// A joint that came or went, which nothing can put back alone.
+    Joint(String),
+}
+
+/// What is made of a part that differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PartChoice {
+    AsItWas,
+    New,
+    /// The clip as it came, its keys spread over the time it ran before.
+    NewAtItsOldLength,
 }
 
 /// A difference between two versions of a model.
@@ -31,6 +43,8 @@ pub enum ModelPart {
 pub struct ModelChange {
     pub part: ModelPart,
     pub says: String,
+    /// More of it, where there is more to say.
+    pub detail: String,
     /// Whether the export lost it, rather than anyone meaning it to change.
     pub lost: bool,
 }
@@ -43,6 +57,8 @@ pub struct RepairedModel {
     /// What is kept as it was: whatever the export lost, and nothing of a model the editor set up
     /// the export of, where every difference is meant.
     pub kept: BTreeSet<ModelPart>,
+    /// The clips taken as they came, but as long as they were.
+    stretched: BTreeSet<String>,
 }
 
 impl RepairedModel {
@@ -52,17 +68,102 @@ impl RepairedModel {
 
     /// The model as it came, with all that is kept as it was.
     pub fn model(&self) -> Model {
-        keeping(&self.was, self.came.clone(), &self.kept)
+        let mut model = keeping(&self.was, self.came.clone(), &self.kept);
+        for name in &self.stretched {
+            if let Some(length) = self.was.clip_length(name) {
+                model.stretch_clip(name, length);
+            }
+        }
+        model
+    }
+
+    /// What can be made of `part`: nothing but to take it where nothing can put it back.
+    pub fn choices(&self, part: &ModelPart) -> Vec<PartChoice> {
+        let mut choices = match part {
+            ModelPart::Joint(_) => Vec::new(),
+            _ => vec![PartChoice::AsItWas, PartChoice::New],
+        };
+        if let ModelPart::Clip(name) = part
+            && self.lengths(name).is_some_and(|(was, now)| was != now)
+        {
+            choices.push(PartChoice::NewAtItsOldLength);
+        }
+        choices
+    }
+
+    pub fn choice(&self, part: &ModelPart) -> PartChoice {
+        match part {
+            _ if self.kept.contains(part) => PartChoice::AsItWas,
+            ModelPart::Clip(name) if self.stretched.contains(name) => PartChoice::NewAtItsOldLength,
+            _ => PartChoice::New,
+        }
+    }
+
+    pub fn choose(&mut self, part: &ModelPart, choice: PartChoice) {
+        self.kept.remove(part);
+        if let ModelPart::Clip(name) = part {
+            self.stretched.remove(name);
+            if choice == PartChoice::NewAtItsOldLength {
+                self.stretched.insert(name.clone());
+            }
+        }
+        if choice == PartChoice::AsItWas {
+            self.kept.insert(part.clone());
+        }
+    }
+
+    /// How long the clip `name` ran before, and runs as it came, to the millisecond.
+    pub fn lengths(&self, name: &str) -> Option<(Millis, Millis)> {
+        let whole = |model: &Model| Some(Millis(model.clip_length(name)?.millis().0.round()));
+        Some((whole(&self.was)?, whole(&self.came)?))
+    }
+
+    /// What came back as it was, in words: nothing where the model holds no clips and joints.
+    pub fn unchanged(&self) -> Option<String> {
+        let told = |part: &dyn Fn(&ModelPart) -> bool| {
+            self.changes
+                .iter()
+                .filter(|change| part(&change.part))
+                .count()
+        };
+        let mut said = Vec::new();
+        let (clips, changed) = (
+            self.was.clips(),
+            told(
+                &|part| matches!(part, ModelPart::Clip(name) if self.was.clip_length(name).is_some()),
+            ),
+        );
+        let alike = clips.len().saturating_sub(changed);
+        if alike > 0 {
+            let other = if changed > 0 { "other " } else { "" };
+            said.push(match alike {
+                1 => format!("the {other}one clip"),
+                many => format!("the {other}{many} clips"),
+            });
+        }
+        let joints = self.was.joints().len();
+        if joints > 1 && told(&|part| matches!(part, ModelPart::Joint(_) | ModelPart::Rests)) == 0 {
+            said.push(format!("all {joints} joints"));
+        }
+        (!said.is_empty()).then(|| words::join_and(&said))
     }
 }
 
 /// Repairs the model `came` from `was`, a version of it from before another program saved it; or why
 /// it can't be read.
 pub fn repaired(was: &[u8], came: &[u8]) -> Result<RepairedModel, String> {
+    if ::gltf::binary::Glb::from_slice(came).is_err() {
+        return Err("it isn't a whole glTF binary".to_owned());
+    }
     gltf::inspect(came)?;
     let was = Model::read(was).map_err(|reason| format!("the old file: {reason}"))?;
     let mut came = Model::read(came)?;
     let meant = came.take_mark();
+    if was.shows_nothing() {
+        came.take_stand_in();
+    }
+    came.take_wrapping(&was);
+    came.take_unnamed(&was);
     let changes = changes(&was, &came);
     let lost = changes.iter().filter(|change| change.lost && !meant);
     let kept = lost.map(|change| change.part.clone()).collect();
@@ -71,6 +172,7 @@ pub fn repaired(was: &[u8], came: &[u8]) -> Result<RepairedModel, String> {
         came,
         changes,
         kept,
+        stretched: BTreeSet::new(),
     })
 }
 
@@ -82,9 +184,15 @@ const SAME_CORNER: f32 = 0.000_1;
 /// Everything `came` holds otherwise than `was`.
 pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
     let mut changes = Vec::new();
-    let mut tell = |part: ModelPart, says: String, lost: bool| {
-        changes.push(ModelChange { part, says, lost });
+    let mut tell = |part: ModelPart, says: String, detail: String, lost: bool| {
+        changes.push(ModelChange {
+            part,
+            says,
+            detail,
+            lost,
+        });
     };
+    let nothing = String::new;
     if was.fit() != came.fit() {
         let lost = came.fit().is_none();
         tell(
@@ -94,20 +202,29 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             } else {
                 "It is turned, sized or lifted otherwise".to_owned()
             },
+            nothing(),
             lost,
         );
     }
     // Set right the same way, so that what else changed isn't told of every triangle.
     let mut came = came.clone();
     came.set_fit(was.fit().unwrap_or_default());
-    if came.has_joints() {
+    if came.has_joints() || was.shows_nothing() {
         let moved = came.moved_rests(was);
         if let Some(says) = told_of_rests(&moved) {
-            tell(ModelPart::Rests, says, true);
+            tell(ModelPart::Rests, says, nothing(), true);
             came.take_rests(was);
         }
     }
     let came = &came;
+    let (was_joints, came_joints) = (was.joints(), came.joints());
+    for (joint, says) in (came_joints.difference(&was.names()))
+        .map(|joint| (joint, "is new"))
+        .chain((was_joints.difference(&came.names())).map(|joint| (joint, "is gone")))
+    {
+        let part = ModelPart::Joint(joint.clone());
+        tell(part, format!("Joint: {joint} {says}"), nothing(), false);
+    }
     let (was_meshes, came_meshes) = (was.meshes(), came.meshes());
     let (old, new) = (Triangles::of(was), Triangles::of(came));
     for name in &came_meshes {
@@ -115,6 +232,7 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             tell(
                 ModelPart::Shape(name.clone()),
                 format!("Shape: {name} is new"),
+                nothing(),
                 false,
             );
             continue;
@@ -122,26 +240,26 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
         let fresh = new.missing_in(&old, name);
         let gone = old.missing_in(&new, name);
         if fresh > 0 || gone > 0 {
-            let says = if fresh > 0 {
-                format!(
-                    "Shape: {} of {name} {} new or moved",
-                    counted(fresh, "triangle"),
-                    are(fresh)
-                )
+            let (count, of, how) = if fresh > 0 {
+                (fresh, new.count_in(name), "new or moved")
             } else {
-                format!(
-                    "Shape: {} of {name} {} gone",
-                    counted(gone, "triangle"),
-                    are(gone)
-                )
+                (gone, old.count_in(name), "gone")
             };
-            tell(ModelPart::Shape(name.clone()), says, false);
+            let says = format!(
+                "Shape: {} of its {} {} {how}",
+                words::thousands(count),
+                counted_thousands(of, "triangle"),
+                are(count)
+            );
+            let detail = format!("The mesh {name}");
+            tell(ModelPart::Shape(name.clone()), says, detail, false);
         }
     }
     for name in was_meshes.iter().filter(|name| !came_meshes.contains(name)) {
         tell(
             ModelPart::Shape(name.clone()),
             format!("Shape: {name} is gone"),
+            nothing(),
             false,
         );
     }
@@ -163,7 +281,7 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
         } else {
             format!("Material: {name} looks different")
         };
-        tell(ModelPart::Material(name.clone()), says, lost);
+        tell(ModelPart::Material(name.clone()), says, nothing(), lost);
     }
     let (was_points, came_points) = (was.points(), came.points());
     for (name, at) in &came_points {
@@ -175,6 +293,7 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             tell(
                 ModelPart::Point(name.clone()),
                 format!("{name} moved {:.0} mm", moved * 1000.0),
+                nothing(),
                 false,
             );
         }
@@ -189,6 +308,7 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
                 "Clips: {} nobody changed came back with other keys",
                 counted(written_anew, "clip")
             ),
+            "They move as they did".to_owned(),
             true,
         );
     }
@@ -199,30 +319,48 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             .filter(|name| was.clip_length(name).is_none()),
     );
     for name in clips {
-        let (before, now) = (was.clip_length(&name), came.clip_length(&name));
-        let says = match (before, now) {
-            (Some(_), None) => format!("Clip: {name} is gone"),
-            (None, _) => format!("Clip: {name} is new"),
+        let millis = |model: &Model| Some(model.clip_length(&name)?.millis().0.round());
+        let (says, detail) = match (millis(was), millis(came)) {
+            (Some(_), None) => (format!("Clip: {name} is gone"), nothing()),
+            (None, _) => (format!("Clip: {name} is new"), nothing()),
             (Some(before), Some(now)) => {
                 if came.clip_change(was, &name) != Some(ClipChange::Changed) {
                     continue;
                 }
-                match ((now.0 - before.0) * 1000.0).round() {
-                    0.0 => format!("Clip: {name} changed"),
-                    less if less < 0.0 => format!("Clip: {name} changed, {} ms shorter", -less),
-                    more => format!("Clip: {name} changed, {more} ms longer"),
-                }
+                let says = match now - before {
+                    0.0 => format!("{name} moves otherwise than before"),
+                    less if less < 0.0 => {
+                        format!("{name} is {:.0} ms shorter than before", -less)
+                    }
+                    more => format!("{name} is {more:.0} ms longer than before"),
+                };
+                let whole = |millis: f32| words::thousands(millis as usize);
+                let detail = if now == before {
+                    format!("{} ms, as it was", whole(now))
+                } else {
+                    format!("{} ms, was {}", whole(now), whole(before))
+                };
+                (says, detail)
             }
         };
-        tell(ModelPart::Clip(name), says, false);
+        tell(ModelPart::Clip(name), says, detail, false);
     }
-    let dark = carried(was, came).difference(&came.glowing()).count();
-    if dark > 0 {
-        tell(
-            ModelPart::Glow,
-            format!("Glow: {} lost it", counted(dark, "triangle")),
-            came.glowing().is_empty(),
-        );
+    let (known, glowing) = (carried(was, came), came.glowing());
+    let dark = known.difference(&glowing).count();
+    let lit = glowing.difference(&known).count();
+    if dark > 0 || lit > 0 {
+        let says = if dark > 0 {
+            format!("Glow: {} lost it", counted(dark, "triangle"))
+        } else {
+            let give = if lit == 1 { "gives" } else { "give" };
+            format!("Glow: {} {give} off light", counted(lit, "triangle"))
+        };
+        let detail = if was.glowing().is_empty() {
+            "None did before".to_owned()
+        } else {
+            nothing()
+        };
+        tell(ModelPart::Glow, says, detail, glowing.is_empty());
     }
     changes
 }
@@ -250,6 +388,7 @@ pub fn keeping(was: &Model, mut came: Model, kept: &BTreeSet<ModelPart>) -> Mode
                 let glowing = carried(was, &came);
                 came.set_glowing(&glowing);
             }
+            ModelPart::Joint(_) => {}
         }
     }
     came
@@ -280,16 +419,24 @@ fn told_of_rests(moved: &[MovedRest]) -> Option<String> {
     })
 }
 
-/// The triangles of `came` that glow in `was`: those with the same three corners that face the same
-/// way, beside those that glow already.
+/// The triangles of `came` that glow where `was` says which do: one it has with the same three
+/// corners facing the same way as it glows there, and one it lacks as it came.
 fn carried(was: &Model, came: &Model) -> BTreeSet<Face> {
     let known = Triangles::of(was);
     let mut glowing = came.glowing();
     for face in came.faces() {
         let faces = facing(&face);
-        let lit = |same: &StoodFace| same.glows && facing(same).dot(faces) > 0.0;
-        if known.same_as(&face).any(lit) {
+        let mut same = known
+            .same_as(&face)
+            .filter(|same| facing(same).dot(faces) > 0.0)
+            .peekable();
+        if same.peek().is_none() {
+            continue;
+        }
+        if same.any(|same| same.glows) {
             glowing.insert(face.face);
+        } else {
+            glowing.remove(&face.face);
         }
     }
     glowing
@@ -326,6 +473,13 @@ impl Triangles {
             .filter(|known| same_corners(&known.corners, &face.corners))
     }
 
+    fn count_in(&self, name: &str) -> usize {
+        let faces = self.near.values().flatten();
+        faces
+            .filter(|face| self.meshes[face.face.mesh] == name)
+            .count()
+    }
+
     /// How many triangles of the mesh `name` `other` has none like in its mesh of that name.
     fn missing_in(&self, other: &Triangles, name: &str) -> usize {
         let faces = self.near.values().flatten();
@@ -360,6 +514,11 @@ fn same_corners(one: &[Vec3; 3], other: &[Vec3; 3]) -> bool {
             .into_iter()
             .all(|(corner, &at)| corner.abs_diff_eq(other[at], SAME_CORNER))
     })
+}
+
+fn counted_thousands(count: usize, noun: &str) -> String {
+    let plural = words::plural(count);
+    format!("{} {noun}{plural}", words::thousands(count))
 }
 
 fn are(count: usize) -> &'static str {

@@ -5,7 +5,6 @@ pub(crate) mod cards;
 pub mod footprint;
 pub mod turntable;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,7 +25,6 @@ use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
 use crate::app::Editor;
 use crate::import::model::{Face, Fit, Model};
-use crate::import::returning::ReturnedModel;
 use crate::import::taking::{not_a_prop, taken_in};
 use crate::project::{ContentEdit, FileStamp};
 use crate::row_form;
@@ -37,8 +35,6 @@ use crate::views::ViewMap;
 pub struct PropViews {
     pub views: ViewMap<PropView>,
     pub drops: Vec<PathBuf>,
-    /// The models that came back from another program, by their path, with what changed in each.
-    pub returned: HashMap<String, ReturnedModel>,
 }
 
 pub struct PropView {

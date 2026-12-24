@@ -4,19 +4,23 @@
 //! when picked, and one the game would read as content or settings is never imported. A model of a
 //! thing that moves by no joints comes in as a prop, and one alone without being asked about.
 
+pub mod elsewhere;
 mod fbx;
 mod gather;
+mod masks;
 pub mod model;
 pub mod programs;
 pub mod repair;
 pub mod returning;
+pub mod rig;
+pub mod sheet;
 pub(crate) mod taking;
 
 use std::path::PathBuf;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::files::{GameFile, classify, part_file, without_extension};
-use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
+use engine::core::content::{AssetKind, ContentFile, fields_file, parent_of, table_of};
 use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
@@ -26,6 +30,7 @@ pub use fbx::glb_of_fbx;
 pub use gather::{Came, GatherFailure, Gathered, GatheredFile, gather};
 
 use self::model::Model;
+use self::sheet::SheetPlace;
 use self::taking::{make_prop, not_a_prop, prop_path};
 use crate::app::Editor;
 use crate::lists;
@@ -57,9 +62,10 @@ pub struct Incoming {
     prop: Option<Model>,
 }
 
-/// Reads `sources`, the editor waiting for it, then opens the list of what they hold to import into
-/// `folder`.
-pub fn begin(editor: &mut Editor, folder: String, sources: Vec<PathBuf>) {
+/// Reads `sources`, the editor waiting for it, then takes them in where they were let go of: models
+/// with joints, files of clips and masks as the body, or the part of one, they become, and anything
+/// else from a list of what they hold.
+pub fn begin(editor: &mut Editor, place: SheetPlace, sources: Vec<PathBuf>) {
     if editor.project.is_none() {
         editor.warn("Open a game folder to import files into it");
         return;
@@ -70,30 +76,96 @@ pub fn begin(editor: &mut Editor, folder: String, sources: Vec<PathBuf>) {
             progress.doing("Reading files", None);
             gather(&sources, &|_| progress.one_more())
         },
-        move |editor, gathered| {
-            let Some(project) = &editor.project else {
-                return;
-            };
-            let (files, failed) = review(&project.files, &folder, gathered);
-            let plain = |file: &Incoming| file.take && without_extension(&file.path).is_some();
-            let plain = failed.is_empty() && !files.is_empty() && files.iter().all(plain);
-            let one_or_sounds = files.len() == 1 || files.iter().all(|file| file.prop.is_none());
-            if plain && one_or_sounds {
-                match import(editor, files) {
-                    Ok(made) => came_in(editor, &made),
-                    Err(error) => editor.warn(error),
-                }
-                return;
-            }
-            editor.dialogs.push(ModalDialog::Import(ImportDialog {
-                folder,
-                files,
-                failed,
-                search: String::new(),
-                error: None,
-            }));
-        },
+        move |editor, gathered| take(editor, place, gathered),
     );
+}
+
+/// Takes in what was read of the files let go of at `place`.
+pub fn take(editor: &mut Editor, place: SheetPlace, gathered: Gathered) {
+    let gathered = match rigged(&place, gathered) {
+        Rigged::Yes { models, pictures } => {
+            if let Err(reason) = sheet::begin(editor, place, models, pictures) {
+                editor.warn(format!("It can't come in: {reason}"));
+            }
+            return;
+        }
+        Rigged::No(gathered) => gathered,
+    };
+    let folder = match &place {
+        SheetPlace::Folder(folder) => folder.clone(),
+        SheetPlace::Body { body: thing, .. } | SheetPlace::Wearer(thing) => {
+            parent_of(thing).to_owned()
+        }
+    };
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let (files, failed) = review(&project.files, &folder, gathered);
+    let plain = |file: &Incoming| file.take && without_extension(&file.path).is_some();
+    let plain = failed.is_empty() && !files.is_empty() && files.iter().all(plain);
+    let one_or_sounds = files.len() == 1 || files.iter().all(|file| file.prop.is_none());
+    if plain && one_or_sounds {
+        match import(editor, files) {
+            Ok(made) => came_in(editor, &made),
+            Err(error) => editor.warn(error),
+        }
+        return;
+    }
+    editor.dialogs.push(ModalDialog::Import(ImportDialog {
+        folder,
+        files,
+        failed,
+        search: String::new(),
+        error: None,
+    }));
+}
+
+/// What was gathered, where all of it goes into one body.
+enum Rigged {
+    Yes {
+        models: Vec<(String, Model)>,
+        pictures: Vec<(String, Vec<u8>)>,
+    },
+    No(Gathered),
+}
+
+fn rigged(place: &SheetPlace, gathered: Gathered) -> Rigged {
+    let on_a_body = matches!(place, SheetPlace::Body { .. });
+    let mut models = Vec::new();
+    let mut pictures = Vec::new();
+    for found in &gathered.files {
+        let name = file_name(&found.path);
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        match ext.to_lowercase().as_str() {
+            "glb" => match Model::read(&found.bytes) {
+                Ok(model) => models.push((stem.to_owned(), model)),
+                Err(_) => return Rigged::No(gathered),
+            },
+            "png" if on_a_body => pictures.push((stem.to_owned(), found.bytes.clone())),
+            _ => return Rigged::No(gathered),
+        }
+    }
+    let has_joints = |model: &Model| model.has_joints() || model.shows_nothing();
+    let jointed = models.iter().all(|(_, model)| has_joints(model));
+    let drawn = models.iter().filter(|(_, model)| !model.shows_nothing());
+    // Several bodies at once are each their own, told apart by nobody but whoever brings them.
+    let one_body = drawn.filter(|(_, model)| !model.clips().is_empty()).count() <= 1;
+    let first = models.iter().find(|(_, model)| !model.shows_nothing());
+    let known = first.map(|(_, model)| model.names()).unwrap_or_default();
+    let apart = models.iter().filter(|(_, model)| {
+        !model.shows_nothing()
+            && model
+                .top_joint()
+                .is_some_and(|(top, _)| known.contains(&top))
+    });
+    let one_body = one_body && apart.count() <= 1;
+    let any = !models.is_empty() || !pictures.is_empty();
+    let drawn_first = on_a_body || models.iter().any(|(_, model)| model.has_joints());
+    if gathered.failed.is_empty() && any && jointed && drawn_first && (one_body || on_a_body) {
+        Rigged::Yes { models, pictures }
+    } else {
+        Rigged::No(gathered)
+    }
 }
 
 /// What `gathered` would bring into `folder` of `files`: every file picked but those already there,

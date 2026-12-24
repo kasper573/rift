@@ -66,8 +66,23 @@ impl UserFolder {
 
     /// The folder the versions kept of the models of the game at `folder` lie in.
     pub fn models_dir(&self, folder: &Path) -> PathBuf {
-        let key = UserFolder::folder_key(folder);
-        self.root.join("models").join(key)
+        self.every_model_dir().join(UserFolder::folder_key(folder))
+    }
+
+    /// The folder the versions kept of the models of every game lie in.
+    pub fn every_model_dir(&self) -> PathBuf {
+        self.root.join("models")
+    }
+
+    /// Lets go of every version kept of a model, of every game.
+    pub fn forget_models(&self) -> std::io::Result<()> {
+        std::fs::remove_dir_all(self.every_model_dir())
+    }
+
+    /// The folder the files of clips of the game at `folder` are lent from to the program they are
+    /// edited in.
+    pub fn lent_dir(&self, folder: &Path) -> PathBuf {
+        self.root.join("lent").join(UserFolder::folder_key(folder))
     }
 
     pub(crate) fn locks_dir(&self) -> PathBuf {

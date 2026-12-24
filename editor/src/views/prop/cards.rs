@@ -2,142 +2,35 @@
 //! set right, what draws each of its materials, and the outline nobody walks inside.
 
 use engine::core::content::files::without_extension;
-use engine::core::content::gltf::{self, GltfInfo};
+use engine::core::content::gltf::GltfInfo;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{ContentFile, locate};
 use engine::field;
 use engine::systems::area::prop::{MAX_PROP_MATERIALS, MAX_PROP_TRIANGLES, PropDef};
-use ui::egui::{self, Ui};
-use ui::glyph::Mark;
+use ui::egui::Ui;
 use ui::{chip, controls, face, menu, panel, theme, words};
 
 use super::{OutlineAct, outline_act};
 use crate::app::Editor;
-use crate::forms::{self, FormChange, FormCx, PageHeading};
-use crate::import::repair::ModelPart;
-use crate::import::{programs, returning};
+use crate::forms::{self, FormChange, FormCx};
+use crate::import::elsewhere;
 use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::row_form;
-use crate::rows;
 use crate::schema;
 use crate::tabs::file_title;
+use crate::views::returned::{self, ThingModel, card, picked_model};
 
 const OWN_LOOK: &str = "the model's own look";
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let model = super::model_file(key);
-    let unsigned = row.model.is_some() && saved_elsewhere(editor, ui, &model);
+    let unsigned = row.model.is_some() && returned::cards(editor, ui, &model, None);
     model_card(editor, ui, key, row);
     if row.model.is_some() {
         materials_card(editor, ui, key, row);
     }
     outline_card(editor, ui, key, row, unsigned);
-}
-
-/// What is to be looked at of the file `model` after another program saved it: what changed, or
-/// that nobody here knows. Whether it isn't taken in yet.
-pub(crate) fn saved_elsewhere(editor: &mut Editor, ui: &mut Ui, model: &str) -> bool {
-    let bytes = (editor.project.as_ref()).and_then(|project| project.files.get(model));
-    let unsigned = bytes.is_some_and(|bytes| !gltf::is_signed(&bytes));
-    if editor.views.prop.returned.contains_key(model) {
-        what_changed(editor, ui, model);
-    } else if unsigned {
-        nobody_knows(editor, ui, model);
-    }
-    unsigned
-}
-
-fn card(editor: &mut Editor, ui: &mut Ui, title: &str, body: impl FnOnce(&mut Editor, &mut Ui)) {
-    let shown = panel::tile_across(ui, false, |ui| body(editor, ui));
-    editor.form.headings.push(PageHeading {
-        title: title.to_owned(),
-        rect: shown.response.rect,
-    });
-    ui.add_space(8.0);
-}
-
-/// The model another program saved, which no version kept on this computer can be compared with.
-fn nobody_knows(editor: &mut Editor, ui: &mut Ui, model: &str) {
-    card(
-        editor,
-        ui,
-        "Another program saved this model",
-        |editor, ui| {
-            panel::title(ui, "Another program saved this model");
-            ui.add(
-                egui::Label::new(
-                    "The game folder is new on this computer, so there is no earlier copy here to \
-                 compare it with.",
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-            let mut done = Ok(());
-            ui.horizontal_wrapped(|ui| {
-                let choose = controls::marked_primary(ui, Mark::FolderOpen, "Choose the old file…")
-                    .on_hover_text("Compares the two and lists what changed.");
-                if choose.clicked()
-                    && let Some(old) = picked_model("The model as it was")
-                {
-                    done = returning::compare_with(editor, model, &old);
-                }
-                let take = controls::marked(ui, Mark::Check, "Take it as it is")
-                    .on_hover_text("Keeps this model exactly.");
-                if take.clicked() {
-                    done = returning::take_as_it_is(editor, model);
-                }
-            });
-            if let Err(reason) = done {
-                editor.warn(reason);
-            }
-        },
-    );
-}
-
-fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str) {
-    let returned = &editor.views.prop.returned[model];
-    if returned.put_away {
-        return;
-    }
-    let lines: Vec<(ModelPart, String, bool)> = (returned.repaired.changes.iter())
-        .map(|change| {
-            let kept = returned.repaired.kept.contains(&change.part);
-            (change.part.clone(), change.says.clone(), kept)
-        })
-        .collect();
-    let mut put_away = false;
-    let mut chosen = None;
-    card(editor, ui, "What changed", |_, ui| {
-        ui.horizontal(|ui| {
-            panel::title(ui, "What changed");
-            put_away = controls::remove(ui, "Put the list away").clicked();
-        });
-        if lines.is_empty() {
-            ui.label(theme::muted("Nothing that shows"));
-        }
-        for (part, says, kept) in &lines {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(says);
-                let keep = chip::mode(ui, "Keep as it was", *kept);
-                let take = chip::mode(ui, "Take the new one", !*kept);
-                if keep.clicked() && !kept {
-                    chosen = Some((part.clone(), true));
-                }
-                if take.clicked() && *kept {
-                    chosen = Some((part.clone(), false));
-                }
-            });
-        }
-    });
-    if put_away && let Some(returned) = editor.views.prop.returned.get_mut(model) {
-        returned.put_away = true;
-    }
-    if let Some((part, as_it_was)) = chosen
-        && let Err(reason) = returning::choose(editor, model, &part, as_it_was)
-    {
-        editor.warn(reason);
-    }
 }
 
 fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
@@ -167,7 +60,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     }
     let geometry = super::geometry(editor, key);
     let glowing = editor.views.prop.views.view(key).glowing;
-    let changed = (editor.views.prop.returned.get(&path)).is_some_and(|known| known.put_away);
+    let changed = returned::is_put_away(editor, &path);
     let mut act = None;
     let mut fit = geometry.as_ref().map(|geometry| geometry.fit);
     let mut fitted = FormChange::default();
@@ -216,9 +109,11 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
             {
                 act = Some(ModelAct::Glow);
             }
-            if controls::button(ui, "Edit in your 3D program").clicked() {
-                act = Some(ModelAct::Edit);
-            }
+            let own = ThingModel {
+                path: path.clone(),
+                is: "Its model".to_owned(),
+            };
+            returned::edit_button(editor, ui, &[own]);
         });
     });
     if fitted.is_some()
@@ -228,17 +123,12 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     }
     match act {
         Some(ModelAct::Replace) => browse(editor, key),
-        Some(ModelAct::ShowFile) => show_file(editor, &path),
-        Some(ModelAct::ShowChanges) => {
-            if let Some(returned) = editor.views.prop.returned.get_mut(&path) {
-                returned.put_away = false;
-            }
-        }
+        Some(ModelAct::ShowFile) => elsewhere::show_file(editor, &path),
+        Some(ModelAct::ShowChanges) => editor.views.returned.put_away(&path, false),
         Some(ModelAct::Glow) => {
             let view = editor.views.prop.views.view_mut(key);
             view.glowing = !glowing;
         }
-        Some(ModelAct::Edit) => edit_elsewhere(editor, &path),
         None => {}
     }
 }
@@ -263,38 +153,6 @@ enum ModelAct {
     ShowFile,
     ShowChanges,
     Glow,
-    Edit,
-}
-
-/// Opens the model `path` in the 3D program of its user, or shows where it lies when none opens.
-fn edit_elsewhere(editor: &mut Editor, path: &str) {
-    let Some(project) = &mut editor.project else {
-        return;
-    };
-    if let Err(refusal) = project.write_out() {
-        editor.warn(format!("{}: {}", refusal.file, refusal.reason));
-        return;
-    }
-    let file = project.root.join(path);
-    let picked = editor.settings.programs.model.clone();
-    match programs::open(&editor.user, picked.as_deref(), &file) {
-        Ok(program) => editor.tell(format!(
-            "Opening it in {program} · export it there and it is here"
-        )),
-        Err(reason) => {
-            editor.warn(format!("{reason} · the model's folder is open instead"));
-            show_file(editor, path);
-        }
-    }
-}
-
-fn show_file(editor: &Editor, path: &str) {
-    if let Some(project) = &editor.project
-        && let Some(folder) = project.root.join(path).parent()
-    {
-        // Whatever shows folders on this computer says itself why it can't.
-        let _ = opener::open(folder);
-    }
 }
 
 fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
@@ -404,13 +262,6 @@ fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, unkn
         }
         None => {}
     }
-}
-
-fn picked_model(title: &str) -> Option<std::path::PathBuf> {
-    let dialog = rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("glTF binary", &["glb"]);
-    rows::picked_files(dialog)?.into_iter().next()
 }
 
 fn browse(editor: &mut Editor, key: &str) {

@@ -8,12 +8,15 @@ pub mod interface;
 pub mod item;
 pub mod letters;
 pub mod look;
+pub mod look_paste;
 pub mod navigation;
 pub mod npc;
 pub(crate) mod own_row;
 pub mod prop;
 pub mod recipe_book;
+pub(crate) mod returned;
 pub mod script;
+pub(crate) mod sheet;
 pub mod shop;
 pub mod skill;
 pub mod sound;
@@ -71,7 +74,12 @@ pub struct EditorViews {
     pub script: script::ScriptViews,
     pub body: body::BodyViews,
     pub prop: prop::PropViews,
+    pub returned: crate::import::returning::ReturnedModels,
+    /// What the model just brought in becomes, while that is being answered.
+    pub sheet: Option<crate::import::sheet::ImportSheet>,
     pub spreadsheet: ViewMap<spreadsheet::SpreadsheetState>,
+    /// What stands for each name in what was copied last that the place it was pasted lacks.
+    pub(crate) paste_answers: spreadsheet::PasteAnswers,
     pub sound: sound::SoundViews,
     pub letters: letters::LettersView,
     pub interface: interface::InterfaceView,

@@ -18,6 +18,7 @@ use strum::VariantNames;
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::deletion;
+use crate::import::sheet::SheetPlace;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorSection, LISTS};
 use crate::messages::MessageAction;
@@ -496,7 +497,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         SceneStep::Search(text) => editor.search.open_for(text),
         SceneStep::Menu(menu) => editor.opens = Some(*menu),
         SceneStep::Import { folder, sources } => {
-            import::begin(editor, folder.clone(), sources.clone())
+            import::begin(editor, SheetPlace::Folder(folder.clone()), sources.clone())
         }
         SceneStep::Screenshot(_) => {}
         SceneStep::Select(rows) => {

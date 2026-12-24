@@ -2,6 +2,7 @@
 //! edited.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
@@ -9,8 +10,9 @@ use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, MODULES, SchemaMark};
 use engine::core::math::Rgb;
 use engine::field;
-use engine::systems::actor::{LookRow, StanceRow};
+use engine::systems::actor::{LookDef, LookRow, StanceRow};
 use engine::systems::equipment::category::EquipmentCategoryDef;
+use engine::systems::item::ItemDef;
 use engine::systems::registry;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,7 +25,8 @@ use super::{CellKind, cells};
 use crate::forms;
 use crate::project::Project;
 use crate::rules;
-use crate::schema::{self, SchemaKind, SchemaShapes};
+use crate::schema::{self, SchemaKind};
+use crate::views::look_paste;
 
 /// The id of the column that counts what names a row, and of the one that says where it is kept.
 pub(super) const USED_BY: &str = "#used";
@@ -37,6 +40,13 @@ pub enum ColumnSource {
     Module {
         tag: String,
         path: Vec<String>,
+    },
+    /// What one body shows of something worn: of the looks the row has, the one for it.
+    WornBy {
+        /// The path of the body.
+        body: String,
+        /// The shared looks that are of that body.
+        shared: BTreeSet<String>,
     },
     /// How many files name the row.
     UsedBy,
@@ -82,6 +92,10 @@ impl SpreadsheetColumn {
         let held = match &self.source {
             ColumnSource::First(path) => dig(&row.value, path),
             ColumnSource::Module { tag, path } => dig(row.module(tag)?, path),
+            ColumnSource::WornBy { .. } => {
+                let looks = row.value.get(ItemDef::LOOKS)?;
+                looks.get(self.look_in(looks)?)
+            }
             ColumnSource::HeldOrWorn => {
                 let held = row.value.pointer(field!(EquipmentCategoryDef, held));
                 held.filter(|held| !held.is_null())
@@ -90,6 +104,37 @@ impl SpreadsheetColumn {
             ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => None,
         };
         held.filter(|held| !held.is_null())
+    }
+
+    /// Which of `looks`, those of something worn, is for the body the column is of.
+    pub(super) fn look_in(&self, looks: &Value) -> Option<usize> {
+        let ColumnSource::WornBy { body, shared } = &self.source else {
+            return None;
+        };
+        let word = |look: &Value, pointer: &str| Some(look.pointer(pointer)?.as_str()?.to_owned());
+        looks
+            .as_array()?
+            .iter()
+            .position(|look| match word(look, field!(LookDef, body)) {
+                Some(of) => of == *body,
+                None => {
+                    word(look, field!(LookDef, based_on)).is_some_and(|of| shared.contains(&of))
+                }
+            })
+    }
+
+    /// Whether a cell of the column holds what somebody looks like, or what is seen of something worn.
+    pub(super) fn holds_look(&self) -> bool {
+        matches!(self.cell, CellKind::Look | CellKind::Worn)
+    }
+
+    /// The field of the row the column's values stand in, where that is one.
+    pub(super) fn field(&self) -> Option<Vec<String>> {
+        match &self.source {
+            ColumnSource::First(path) => Some(path.clone()),
+            ColumnSource::WornBy { .. } => Some(vec![ItemDef::LOOKS.to_owned()]),
+            _ => None,
+        }
     }
 
     /// What the cell of `row` says: nothing where the row has no such thing.
@@ -163,6 +208,7 @@ impl SpreadsheetColumn {
             (_, Value::String(text)) if text.is_empty() => String::new(),
             (_, Value::Array(items)) if items.is_empty() => String::new(),
             (CellKind::Look, value) => cells::said_look(project, value).unwrap_or_default(),
+            (CellKind::Worn, value) => cells::said_worn(project, value).unwrap_or_default(),
             (CellKind::Pairs, value) => cells::said_pairs(project, value).unwrap_or_default(),
             (_, value) => {
                 let schema = match &self.source {
@@ -234,6 +280,12 @@ impl SpreadsheetColumn {
         let path = match &self.source {
             ColumnSource::First(path) | ColumnSource::Module { path, .. } => path.join("/"),
             ColumnSource::HeldOrWorn => field!(EquipmentCategoryDef, held)[1..].to_owned(),
+            ColumnSource::WornBy { .. } => {
+                let looks = row.value.get(ItemDef::LOOKS);
+                let held = looks.and_then(Value::as_array).map_or(0, Vec::len);
+                let at = looks.and_then(|looks| self.look_in(looks)).unwrap_or(held);
+                format!("{}/{at}", ItemDef::LOOKS)
+            }
             _ => String::new(),
         };
         format!("{}/{path}", row.pointer)
@@ -257,6 +309,7 @@ impl SpreadsheetColumn {
                 CellKind::Tune(_) => 90.0,
                 CellKind::Form | CellKind::Look => 132.0,
                 CellKind::Pairs => 220.0,
+                CellKind::Worn => 320.0,
             },
         };
         titled.clamp(least, 320.0)
@@ -332,11 +385,12 @@ fn two_places(number: f64) -> f64 {
 
 /// Every column the table of `table` can show, in the order its page has them.
 pub(super) fn columns_of(
-    shapes: &SchemaShapes,
+    project: &Project,
     sheet: &SheetRows,
     table: &str,
 ) -> Vec<SpreadsheetColumn> {
     let mut columns = Vec::new();
+    let shapes = project.shapes;
     let Some(shape) = shapes.table(table) else {
         return columns;
     };
@@ -354,6 +408,10 @@ pub(super) fn columns_of(
     if table == EquipmentCategoryDef::TABLE {
         merge_worn(&mut columns);
     }
+    if table == ItemDef::TABLE {
+        part_worn_looks(project, root, &mut columns);
+    }
+    add_whole_look(root, table, &mut columns);
     for variant in shapes.module_variants(table) {
         let mut within = vec![schema::title(&variant.tag)];
         let tag = variant.tag.as_str();
@@ -429,6 +487,59 @@ fn merge_worn(columns: &mut Vec<SpreadsheetColumn>) {
     }
 }
 
+/// Puts what each body that wears things shows of an item in a column of its own.
+fn part_worn_looks(project: &Project, root: &Value, columns: &mut Vec<SpreadsheetColumn>) {
+    let Some(at) = columns
+        .iter()
+        .position(|column| column.id == ItemDef::LOOKS)
+    else {
+        return;
+    };
+    let looks = columns.remove(at);
+    let SchemaKind::Array(look) = schema::kind(root, schema::non_null(root, &looks.schema)) else {
+        return;
+    };
+    let reader = project.reader();
+    let of_body = |body: &str| -> BTreeSet<String> {
+        let words = reader.paths_of::<LookRow>().iter();
+        let of = words.filter(|word| {
+            let shared = reader.id_of::<LookRow>(word);
+            let shared = shared.and_then(|id| project.read_id(id));
+            shared.and_then(|row| reader.path_of(row.look.body?)) == Some(body)
+        });
+        of.cloned().collect()
+    };
+    let worn = look_paste::wearers(project)
+        .into_iter()
+        .map(|body| SpreadsheetColumn {
+            id: format!("{}/{body}", looks.id),
+            title: format!("{} · {}", looks.title, forms::name_of_thing(project, &body)),
+            about: Some("What the body shows of it, on whoever wears it".to_owned()),
+            schema: look.clone(),
+            numeric: false,
+            cell: CellKind::Worn,
+            source: ColumnSource::WornBy {
+                shared: of_body(&body),
+                body,
+            },
+        });
+    columns.splice(at..at, worn);
+}
+
+/// Puts how the things of `table` look, where they do, in one column before those of its parts.
+fn add_whole_look(root: &Value, table: &str, columns: &mut Vec<SpreadsheetColumn>) {
+    let Some(name) = look_paste::look_field(table).map(|pointer| &pointer[1..]) else {
+        return;
+    };
+    let first = format!("{name}.");
+    let at = columns
+        .iter()
+        .position(|column| column.id.starts_with(&first));
+    let schema = schema::property(root, name);
+    let whole = field_column(root, table, vec![name.to_owned()], &[], schema);
+    columns.insert(at.unwrap_or(columns.len()), whole);
+}
+
 fn field_column(
     root: &Value,
     table: &str,
@@ -464,6 +575,9 @@ fn kind_of(table: &str, path: &[String]) -> CellKind {
     let [name] = path else {
         return CellKind::Form;
     };
+    if look_paste::look_field(table).is_some_and(|look| look[1..] == **name) {
+        return CellKind::Look;
+    }
     match table {
         SfxDef::TABLE => {
             crate::row_form::tune::sfx_tune_field(name).map_or(CellKind::Form, CellKind::Tune)
@@ -529,6 +643,7 @@ pub(super) fn first_columns(
     }
     let told =
         shown.filter(|column| column.id != USED_BY && !SchemaMark::Asset.is_on(&column.schema));
+    let told = told.filter(|column| !matches!(column.cell, CellKind::Look | CellKind::Worn));
     // A cell says of a list of parts only how many there are: any other column tells more.
     let of_parts = |column: &SpreadsheetColumn| {
         let mut held = rows.iter().filter_map(|row| column.get(row)?.as_array());

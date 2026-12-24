@@ -1,7 +1,8 @@
 //! The view of a body: the body on a stage doing what its page has marked, in its hitbox and with
 //! the points something hangs from, and under it the clip it plays with the moments marked on it.
 
-mod clothes;
+pub mod clothes;
+pub mod files;
 pub mod grips;
 pub mod hitbox;
 pub mod motion;

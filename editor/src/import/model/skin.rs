@@ -47,6 +47,31 @@ impl Model {
         moved.collect()
     }
 
+    /// The names of the joints its shapes hang on, or its clips move where it shows nothing.
+    pub fn joints(&self) -> BTreeSet<String> {
+        let hung = self.root.skins.iter().flat_map(|skin| &skin.joints);
+        let mut joints: BTreeSet<usize> = hung.map(|joint| joint.value()).collect();
+        if joints.is_empty() {
+            let channels = self.root.animations.iter().flat_map(|clip| &clip.channels);
+            joints.extend(channels.map(|channel| channel.target.node.value()));
+        }
+        let named = joints.iter();
+        named
+            .filter_map(|&joint| self.root.nodes[joint].name.clone())
+            .collect()
+    }
+
+    /// The name of every node.
+    pub(crate) fn names(&self) -> BTreeSet<String> {
+        let nodes = self.root.nodes.iter();
+        nodes.filter_map(|node| node.name.clone()).collect()
+    }
+
+    /// Whether it holds no shape at all, as a file of clips does.
+    pub fn shows_nothing(&self) -> bool {
+        self.root.meshes.is_empty()
+    }
+
     /// Rests every joint and point as in `was`, and hangs the shapes on them as they hung there,
     /// each moved to look at rest as it does on the joints as `was` rests them.
     pub fn take_rests(&mut self, was: &Model) {
@@ -224,6 +249,39 @@ impl Model {
             node.mesh = None;
             node.skin = None;
         }
+        self.drop_node(node);
+    }
+
+    /// Takes off the node another program put above all others, which does nothing: `was` hung from
+    /// none.
+    pub fn take_wrapping(&mut self, was: &Model) {
+        let [scene] = self.root.scenes.as_slice() else {
+            return;
+        };
+        let [top] = scene.nodes.as_slice() else {
+            return;
+        };
+        let top = top.value();
+        let node = &self.root.nodes[top];
+        let known = (node.name.as_ref()).is_none_or(|name| was.names().contains(name));
+        let does = node.mesh.is_some() || node.skin.is_some() || node.extensions.is_some();
+        let stands = !matrix_of(node).abs_diff_eq(Mat4::IDENTITY, 1e-5);
+        let clips = self.root.animations.iter();
+        let mut moved = clips.flat_map(|clip| &clip.channels);
+        let moves = moved.any(|channel| channel.target.node.value() == top);
+        let skins = self.root.skins.iter();
+        let holds = skins.flat_map(|skin| skin.joints.iter().chain(&skin.skeleton));
+        let holds = holds.into_iter().any(|joint| joint.value() == top);
+        if known || does || stands || moves || holds {
+            return;
+        }
+        let children = self.root.nodes[top].children.take().unwrap_or_default();
+        self.root.scenes[0].nodes.extend(children);
+        self.drop_node(top);
+    }
+
+    /// Takes the node `node` out of the file, which nothing hangs from.
+    fn drop_node(&mut self, node: usize) {
         let gone = |held: &json::Index<json::Node>| held.value() == node;
         let moved = |held: &mut json::Index<json::Node>| {
             if held.value() > node {
@@ -246,6 +304,12 @@ impl Model {
             clip.channels
                 .iter_mut()
                 .for_each(|channel| moved(&mut channel.target.node));
+        }
+        for skin in &mut self.root.skins {
+            skin.joints
+                .iter_mut()
+                .chain(&mut skin.skeleton)
+                .for_each(moved);
         }
         for node in &mut self.root.nodes {
             node.children.take_if(|children| children.is_empty());

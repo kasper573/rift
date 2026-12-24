@@ -138,6 +138,16 @@ pub fn subtitled(ui: &mut Ui, title: &str, subtitle: &str) -> Response {
     heading(ui, |ui| titled(ui, title), subtitle, |_| {})
 }
 
+/// A card's heading with a subtitle at its right and `actions` behind it.
+pub fn subtitled_with(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    actions: impl FnOnce(&mut Ui),
+) -> Response {
+    heading(ui, |ui| titled(ui, title), subtitle, actions)
+}
+
 /// A box sunk into a panel, holding a list or text that is read rather than typed into.
 pub fn well() -> egui::Frame {
     crate::input::frame().inner_margin(8.0)

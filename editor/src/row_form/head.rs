@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use engine::core::content::fields_file;
+use engine::core::content::{ContentFile, fields_file, table_of};
+use engine::systems::actor::body::BodyDef;
 use engine::systems::registry;
 use ui::egui::{self, Label, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
@@ -21,6 +22,8 @@ use crate::shown::{self, ShownBasedOn};
 use crate::tabs::{EditorPage, shown_path};
 use crate::thing_menu::{self, MenuOn, ThingMenu};
 use crate::views::area::{catalogue, kinds};
+use crate::views::body::files;
+use crate::views::returned::{self, ThingModel};
 use crate::{lists, naming, schema};
 
 const PICTURE: f32 = 58.0;
@@ -53,7 +56,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                             titled(editor, ui, &name, table, key);
                         }
                     },
-                    |editor, ui| menu_of(editor, ui, &page, key),
+                    |editor, ui| {
+                        let models = models_of(editor, key);
+                        returned::edit_button(editor, ui, &models);
+                        menu_of(editor, ui, &page, key, &models);
+                    },
                 );
             });
             if named {
@@ -166,7 +173,14 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
     }
 }
 
-fn menu_of(editor: &mut Editor, ui: &mut Ui, page: &EditorPage, key: &str) {
+/// The model files of the body at `key`, where it is one.
+fn models_of(editor: &Editor, key: &str) -> Vec<ThingModel> {
+    let body = table_of(key).filter(|table| *table == BodyDef::TABLE);
+    let body = body.and_then(|_| editor.read::<BodyDef>(key)?.ok());
+    body.map_or_default(|body| files::models_of(&body))
+}
+
+fn menu_of(editor: &mut Editor, ui: &mut Ui, page: &EditorPage, key: &str, models: &[ThingModel]) {
     let Some(project) = &editor.project else {
         return;
     };
@@ -174,7 +188,17 @@ fn menu_of(editor: &mut Editor, ui: &mut Ui, page: &EditorPage, key: &str) {
     let keyed = page.takes_keys();
     let more = controls::tool(ui, Mark::More, "What can be done to it", true);
     let mut picked = None;
-    egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
+    let mut asked = None;
+    egui::Popup::menu(&more).show(|ui| {
+        if !models.is_empty() {
+            asked = returned::entries(editor, ui, models);
+            ui.separator();
+        }
+        picked = menu.show(ui, MenuOn::Page { keyed });
+    });
+    if let Some(asked) = asked {
+        returned::act(editor, asked);
+    }
     if let Some(action) = picked {
         thing_menu::act(editor, key, action);
     }

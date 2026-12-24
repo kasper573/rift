@@ -81,6 +81,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if editor.project.is_some() {
         workspace(editor, &mut root);
         if !editor.busy.is_busy() {
+            crate::drops::show(editor, ctx);
             crate::drops::take(editor, ctx);
         }
         editor.keep_open_pages();

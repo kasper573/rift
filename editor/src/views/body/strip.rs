@@ -15,12 +15,17 @@ use ui::{controls, face, sheet, theme};
 
 use super::BodyClip;
 use crate::app::Editor;
+use crate::import::elsewhere;
 use crate::keymap::EditorKey;
 use crate::picker;
 use crate::project::ContentEdit;
 use crate::shown::{self, ShownStrip, ShownStripMark};
 use crate::tabs::{file_title, shown_path};
 use crate::views::cues::STEP;
+use crate::views::returned;
+
+/// How wide a number of the strip is.
+const NUMBER: f32 = 84.0;
 
 /// A moment marked on a clip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,12 +183,13 @@ fn buttons(
         if controls::marked(ui, Mark::Plus, "Sound").clicked() {
             view.strip.choosing = !view.strip.choosing;
         }
-        ui.add_space(12.0);
+        ui.end_row();
         ui.label(face::small_faint("Playhead"));
         let mut typed = at.0.round();
         if NumberField::new(&mut typed)
             .range(0.0..=clip.length.millis().0)
             .unit("ms")
+            .width(NUMBER)
             .show(ui)
         {
             view.scrub.playing = false;
@@ -513,6 +519,7 @@ fn table(
                 if NumberField::new(&mut pace)
                     .range(0.0..=30.0)
                     .unit("m/s")
+                    .width(NUMBER)
                     .show(ui)
                 {
                     changed = Some(ClipMarks {
@@ -548,6 +555,9 @@ fn file(editor: &mut Editor, ui: &mut Ui, row: &BodyDef, clip: &BodyClip) {
             ui::words::counted(others, "other clip")
         ));
     });
+    if controls::button(ui, returned::EDIT_ELSEWHERE).clicked() {
+        elsewhere::edit(editor, path);
+    }
 }
 
 fn x_of(time: &Range<f32>, length: Millis, at: Millis) -> f32 {

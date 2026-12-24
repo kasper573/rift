@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Sense, Stroke, Ui, Vec2};
-use ui::{controls, face, form, input, list_row, menu, theme, words};
+use ui::{controls, drag, face, form, input, list_row, menu, theme, words};
 
 use super::page::{heading, standing, told, with_page};
 use crate::app::Editor;
@@ -21,6 +21,8 @@ use crate::keymap::EditorKey;
 use crate::names::in_words;
 use crate::project::ContentEdit;
 use crate::schema;
+use crate::shown;
+use crate::views::returned;
 
 const TILE: Vec2 = Vec2::new(84.0, 84.0);
 
@@ -108,6 +110,36 @@ pub fn add_piece(editor: &mut Editor, key: &str, group: &ClothesGroup, name: &st
     added
 }
 
+/// Hangs `piece` in the group `to` of the body at `key` instead of in `from`, as whole as it was.
+pub fn move_piece(
+    editor: &mut Editor,
+    key: &str,
+    (piece, from): (&PieceKey, &ClothesGroup),
+    to: &ClothesGroup,
+) -> bool {
+    let named = editor.name_of(key);
+    let edit = ContentEdit::new(format!("Move {piece} to {to} in {named}'s wardrobe"));
+    let moved = editor.change(edit, key, |body: &mut BodyDef| {
+        if !body.wardrobe.contains_key(to) {
+            return Err("the group is gone".to_owned());
+        }
+        let of = body.wardrobe.get_mut(from).ok_or("the group is gone")?;
+        let held = of.pieces.shift_remove(piece).ok_or("the piece is gone")?;
+        body.wardrobe[to].pieces.insert(piece.clone(), held);
+        Ok(())
+    });
+    if moved && editor.views.body.views.contains(key) {
+        let view = editor.views.body.views.view_mut(key);
+        if view.wears.get(from) == Some(piece) {
+            view.wears.remove(from);
+            view.wears.insert(to.clone(), piece.clone());
+        }
+        view.group = Some(to.clone());
+        view.piece = Some(piece.clone());
+    }
+    moved
+}
+
 /// Takes `piece` out of the wardrobe of the body at `key`, and off the body where it has it on, and
 /// says who can't sign in while it is gone.
 pub fn remove_piece(
@@ -142,16 +174,9 @@ pub fn remove_piece(
 }
 
 fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &ClothesGroup) {
-    let title = |group: &ClothesGroup| {
-        let label = &body.wardrobe[group].label;
-        if label.is_empty() {
-            in_words(group.as_str())
-        } else {
-            label.clone()
-        }
-    };
+    let title = |group: &ClothesGroup| group_title(body, group);
     let mut picked = group.clone();
-    ui.horizontal_wrapped(|ui| {
+    let row = ui.horizontal_wrapped(|ui| {
         controls::combo(("clothes of", key))
             .named("Group of clothes")
             .selected_text(title(group))
@@ -186,11 +211,63 @@ fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &C
             add_group(editor, key, &name);
         }
     });
+    let dragged = drag::carried::<DraggedPiece>(ui.ctx())
+        .filter(|dragged| dragged.body == key && dragged.group == *group);
+    if let Some(dragged) = dragged
+        && let Some(to) = dropped_on(ui, row.response.rect, body, group)
+    {
+        move_piece(editor, key, (&dragged.piece, group), &to);
+    }
     if picked != *group {
         let view = editor.views.body.views.view_mut(key);
         view.group = Some(picked);
         view.piece = None;
     }
+}
+
+/// A piece of the wardrobe of `body` on its way to another of its groups.
+#[derive(Clone)]
+struct DraggedPiece {
+    body: String,
+    group: ClothesGroup,
+    piece: PieceKey,
+}
+
+fn group_title(body: &BodyDef, group: &ClothesGroup) -> String {
+    let label = &body.wardrobe[group].label;
+    if label.is_empty() {
+        in_words(group.as_str())
+    } else {
+        label.clone()
+    }
+}
+
+/// The other groups, laid over `row` while a piece of `group` is dragged, and the one it was let
+/// go of on.
+fn dropped_on(ui: &Ui, row: Rect, body: &BodyDef, group: &ClothesGroup) -> Option<ClothesGroup> {
+    let mut onto = None;
+    egui::Area::new(ui.id().with("groups to drop on"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(row.min)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(row.width());
+                ui.label(face::small_faint("Let go on the group it goes to"));
+                ui.horizontal_wrapped(|ui| {
+                    for other in body.wardrobe.keys().filter(|other| *other != group) {
+                        let target = controls::button(ui, group_title(body, other));
+                        shown::drop_group(ui.ctx(), other.as_str(), target.rect);
+                        if target.contains_pointer() {
+                            controls::focus_ring(ui.painter(), target.rect, controls::RADIUS);
+                        }
+                        if drag::dropped::<DraggedPiece>(&target).is_some() {
+                            onto = Some(other.clone());
+                        }
+                    }
+                });
+            });
+        });
+    onto
 }
 
 fn tiles(
@@ -207,7 +284,7 @@ fn tiles(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for piece in of.pieces.keys() {
-            let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
+            let (rect, response) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
             drawn.push((piece.clone(), rect));
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), piece.as_str())
@@ -215,6 +292,14 @@ fn tiles(
             let view = editor.views.body.views.view_mut(key);
             let worn = view.wears.get(group) == Some(piece);
             let open = view.piece.as_ref() == Some(piece);
+            if response.drag_started() && body.wardrobe.len() > 1 {
+                let carried = DraggedPiece {
+                    body: key.to_owned(),
+                    group: group.clone(),
+                    piece: piece.clone(),
+                };
+                drag::carry(ui.ctx(), carried);
+            }
             if response.clicked() {
                 response.request_focus();
                 if worn && open {
@@ -322,9 +407,11 @@ fn piece_fields(
     let mut on = body.wears.contains(piece);
     let mut removed = false;
     let mut left = false;
+    let mut to = group.clone();
+    let mut elsewhere = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(piece.as_str()).strong());
             if controls::check(ui, &mut on, "Has it on of itself").changed() {
                 let edit = ContentEdit::new(format!("Dress {} in {piece}", editor.name_of(key)));
@@ -336,6 +423,20 @@ fn piece_fields(
                     Ok(())
                 });
             }
+            if body.wardrobe.len() > 1 {
+                controls::combo(("group of the piece", key))
+                    .named("The group it hangs in")
+                    .selected_text(group_title(body, group))
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for known in body.wardrobe.keys() {
+                            let title = group_title(body, known);
+                            ui.selectable_value(&mut to, known.clone(), title);
+                        }
+                    });
+            }
+            elsewhere =
+                !held.files.is_empty() && controls::button(ui, returned::EDIT_ELSEWHERE).clicked();
             left = controls::faded(ui, "Its group").clicked();
             removed = controls::remove(ui, &format!("Remove {piece}")).clicked();
         });
@@ -354,6 +455,12 @@ fn piece_fields(
             });
         }
     });
+    if elsewhere && let Some(model) = held.files.first() {
+        crate::import::elsewhere::edit(editor, model.as_str());
+    }
+    if to != *group {
+        move_piece(editor, key, (piece, group), &to);
+    }
     if left {
         editor.views.body.views.view_mut(key).piece = None;
     }
