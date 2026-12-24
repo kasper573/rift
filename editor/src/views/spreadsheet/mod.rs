@@ -94,6 +94,18 @@ struct CellTyping {
 struct OpenedCell {
     at: CellAt,
     fresh: bool,
+    /// Whether all there is of it is the list that opened with it, so closing that closes the cell.
+    is_list: bool,
+}
+
+impl OpenedCell {
+    fn fresh(at: CellAt) -> OpenedCell {
+        OpenedCell {
+            at,
+            fresh: true,
+            is_list: false,
+        }
+    }
 }
 
 /// A formula being typed, in the place of the one that stood `before`.
@@ -493,7 +505,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown) {
     };
     let typed = change_typed(editor, (sheet, &picked), range, typed);
     let mut drawn = Drawn {
-        grips: rules::is_ordered(table) && sheet.view.sorted_by.is_none(),
+        grips: registry().ordered(table) && sheet.view.sorted_by.is_none(),
         editor,
         table,
         sheet,
@@ -828,7 +840,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
         return;
     }
     if column.id == USED_BY {
-        state.opened = Some(OpenedCell { at, fresh: true });
+        state.opened = Some(OpenedCell::fresh(at));
         return;
     }
     if !column.editable() {
@@ -859,7 +871,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
         }
         (CellHolds::Shaped, _) | (CellHolds::Named, None) => {
             state.form = FormState::default();
-            state.opened = Some(OpenedCell { at, fresh: true });
+            state.opened = Some(OpenedCell::fresh(at));
         }
         (_, typed) => {
             state.typing = Some(CellTyping {
@@ -1048,6 +1060,7 @@ fn opened(
         return;
     };
     let fresh = std::mem::take(&mut open.fresh);
+    let was_list = open.is_list;
     let at = open.at.clone();
     let row = sheet.rows.iter().position(|row| row.key == at.0);
     let column = sheet.columns.iter().find(|column| column.id == at.1);
@@ -1086,7 +1099,14 @@ fn opened(
                     .inner
             })
         });
-    let edit = area.inner.inner;
+    let listed = egui::Popup::is_any_open(ui.ctx());
+    if let Some(open) = &mut editor.views.spreadsheet.view_or_default(table).opened {
+        open.is_list |= fresh && listed;
+    }
+    let edit = match area.inner.inner {
+        CellEdit::Open if was_list && !listed => CellEdit::Cancelled,
+        edit => edit,
+    };
     let outside = !fresh
         && ui.input(|input| input.pointer.any_pressed())
         && ui
@@ -1116,7 +1136,7 @@ fn opened(
                 .project
                 .as_ref()
                 .map(|project| column.holds(project.shapes.shape_of(table)));
-            if holds == Some(CellHolds::Named) {
+            if was_list || holds == Some(CellHolds::Named) {
                 editor.views.spreadsheet.view_or_default(table).opened = None;
             }
         }
@@ -1144,7 +1164,8 @@ fn edit_opened(
         return names::used_by(editor, ui, row);
     }
     let popup_open = egui::Popup::is_any_open(ui.ctx());
-    if !popup_open && ui.input(|input| EditorKey::Cancel.pressed(input)) {
+    // Taken, or the table under it would answer the same key and let go of the cell.
+    if !popup_open && ui.input_mut(|input| EditorKey::Cancel.consume(input)) {
         return CellEdit::Cancelled;
     }
     match column.cell {
@@ -1329,22 +1350,20 @@ fn keys(
     let Some(range) = range else {
         return;
     };
-    let (walked, extended) = ui.input_mut(|input| {
-        let extended = input.modifiers.shift;
-        let walked = if extended {
-            shifted_arrow(input)
-        } else {
-            EditorKey::Move.take_arrow(input)
-        };
-        (walked, extended)
+    // By what was held as the arrow went down: on a slow frame it may be let go of by now.
+    let walked = ui.input_mut(|input| {
+        let extended = shifted_arrow(input).map(|arrow| (arrow, true));
+        extended.or_else(|| Some((EditorKey::Move.take_arrow(input)?, false)))
     });
-    if let Some(arrow) = walked {
+    if let Some((arrow, extended)) = walked {
         step(editor, table, arrow, extended);
         return;
     }
     let pressed = |key: EditorKey| ui.input_mut(|input| key.consume(input));
     if pressed(EditorKey::NextCell) {
         step(editor, table, [1, 0], false);
+    } else if pressed(EditorKey::SelectAll) {
+        editor.views.spreadsheet.view_or_default(table).marked = whole(sheet, picked);
     } else if pressed(EditorKey::Cancel) {
         editor.views.spreadsheet.view_or_default(table).marked = None;
     } else if pressed(EditorKey::Confirm) {
@@ -1367,6 +1386,13 @@ fn keys(
     } else if let Some(text) = typed_now(ui) {
         open_marked(editor, table, Some(text));
     }
+}
+
+/// The first cell of the table and its last.
+fn whole(sheet: &SheetShown, picked: &[SpreadsheetColumn]) -> Option<(CellAt, CellAt)> {
+    let (first, last) = (picked.first()?.id.clone(), picked.last()?.id.clone());
+    let (top, bottom) = (sheet.rows.first()?, sheet.rows.last()?);
+    Some(((top.key.clone(), first), (bottom.key.clone(), last)))
 }
 
 /// The step an arrow held with the key that marks more takes.

@@ -510,6 +510,11 @@ impl ContentRegistry {
         self.loader_named(table).is_some_and(TableLoader::saved)
     }
 
+    /// Whether the order of the type's rows means something, as `ContentFile::ORDERED` declares.
+    pub fn ordered(&self, table: &str) -> bool {
+        self.loader_named(table).is_some_and(TableLoader::ordered)
+    }
+
     /// Whether a file of the type may be based on another, as `ContentFile::BASED` declares.
     pub fn based(&self, table: &str) -> bool {
         self.loader_named(table)
@@ -3448,6 +3453,7 @@ pub(super) trait TableLoader: Laying {
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn picked_from_table(&self) -> bool;
     fn saved(&self) -> bool;
+    fn ordered(&self) -> bool;
     fn read_parts(&self, row: &mut (dyn Any + Send + Sync), parts: &mut Parts);
     fn finish(
         &self,
@@ -3758,6 +3764,10 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn saved(&self) -> bool {
         Row::SAVED
+    }
+
+    fn ordered(&self) -> bool {
+        Row::ORDERED
     }
 
     fn read_parts(&self, row: &mut (dyn Any + Send + Sync), parts: &mut Parts) {

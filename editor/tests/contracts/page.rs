@@ -4,7 +4,8 @@
 use editor::app::Editor;
 use editor::row_form;
 use editor::shown::{
-    self, ShownField, ShownPicker, ShownSeveral, ShownSkillTree, ShownTable, ShownThing,
+    self, ShownField, ShownPastedName, ShownPicker, ShownSeveral, ShownSkillTree, ShownTable,
+    ShownThing,
 };
 use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
@@ -246,6 +247,8 @@ pub struct Sheet {
     frames: Frames,
     table: &'static str,
     pub shown: ShownTable,
+    /// The names a paste asks about.
+    pub asked: Vec<ShownPastedName>,
     pub drawn: Drawn,
 }
 
@@ -255,6 +258,7 @@ impl Sheet {
             frames: Frames::new(egui::vec2(1800.0, 900.0)),
             table,
             shown: ShownTable::default(),
+            asked: Vec::new(),
             drawn: Drawn::default(),
         };
         sheet.settle(editor);
@@ -269,6 +273,7 @@ impl Sheet {
             pass = shown::pass(ui.ctx());
         });
         self.shown = pass.table.unwrap_or_default();
+        self.asked = pass.paste_asked.unwrap_or_default();
     }
 
     fn settle(&mut self, editor: &mut Editor) {

@@ -3,10 +3,12 @@
 //! import owes it. Everything it holds that nothing here changes stays as its program wrote it.
 
 mod clips;
+mod drawn;
 mod joined;
 mod skin;
 
 pub use clips::ClipChange;
+pub use drawn::{CornerSaid, DrawnFace, DrawnShape};
 pub use skin::MovedRest;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -512,6 +514,10 @@ impl Model {
 
     /// Moves the point `name` to where `other` has it.
     pub fn take_point(&mut self, other: &Model, name: &str) {
+        if self.has_joints() {
+            self.rest_as(other, |joint| joint == name);
+            return;
+        }
         let Some(&wanted) = other.points().get(name) else {
             return;
         };

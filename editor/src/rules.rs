@@ -161,12 +161,6 @@ pub(crate) fn is_row(pointer: &str) -> bool {
     pointer.matches('/').count() == 2
 }
 
-/// Whether the order of the rows of `table` means something: the rank of rarities, and the places
-/// emotes have on their wheel.
-pub(crate) fn is_ordered(table: &str) -> bool {
-    [ItemRarityDef::TABLE, EmoteRow::TABLE].contains(&table)
-}
-
 /// The field of a row its picture is stated in.
 pub(crate) const PICTURE: &str = "icon";
 

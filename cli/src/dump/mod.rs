@@ -7,11 +7,14 @@
 //! `props/crate.prop.json` for the fields of a bundle, and `yard.area/scene.json` for a part of
 //! one that is itself JSON, `rules.json/memories/met_smith.json` for a row of the rules. `built/files.json` tells the bytes of every other file of the game, such
 //! as its pictures, sounds, models and painted ground, and a shader's code apart from its fields.
+//! `models/` tells what a game reads of each of its models: its shapes and what of them glows, its
+//! materials, its clips, its joints and points.
 
 mod built;
 mod canonical;
 pub mod compare;
 mod files;
+mod models;
 mod shape;
 
 pub use built::LatticeSide;
@@ -70,6 +73,7 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
                     canonical::write(&out.join("stated").join(path), &values)
                 })
         })
+        .and_then(|()| models::write(game, &out.join("models")))
         .and_then(|()| {
             with_content(ContentScope::of(&content), || {
                 canonical::write(&out.join("dump.json"), &Dumped::of(&content))?;
@@ -94,6 +98,8 @@ struct Dumped {
     kinds: BTreeMap<&'static str, usize>,
     /// Every area in the order the server numbers their worlds, which seeds what each draws.
     areas: Vec<String>,
+    /// The words of the rows of each table of the rules whose order means something, in that order.
+    ordered: BTreeMap<&'static str, Vec<String>>,
 }
 
 impl Dumped {
@@ -113,6 +119,15 @@ impl Dumped {
             areas: Worlds::of(content)
                 .iter()
                 .map(|area| content.table::<AreaDef>().path(area).to_owned())
+                .collect(),
+            ordered: (registry.table_names().into_iter())
+                .filter(|name| registry.ordered(name))
+                .filter_map(|name| {
+                    let table = content.table_named(name)?;
+                    let mut words = table.paths().to_vec();
+                    words.sort_by_key(|word| table.raw_of(word));
+                    Some((name, words))
+                })
                 .collect(),
         }
     }

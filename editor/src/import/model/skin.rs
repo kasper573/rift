@@ -30,13 +30,17 @@ const TURNED: f32 = 0.5;
 const STAND_IN: &str = "stand-in";
 
 impl Model {
-    /// The joints and points that rest elsewhere than in `was`, under the joint they hang from.
+    /// The joints and points that rest elsewhere than in `was`, under the joint they hang from, by
+    /// how far that is as the model stands: joints may be laid out in units of their own.
     pub fn moved_rests(&self, was: &Model) -> Vec<MovedRest> {
         let known = was.resting();
+        let (worlds, parents) = (was.worlds(), was.parents());
         let moved = self.resting().into_iter().filter_map(|(joint, node)| {
             let (turn, _, at) = parts_of(&self.root.nodes[node]);
-            let (known_turn, _, known_at) = parts_of(&was.root.nodes[*known.get(&joint)?]);
-            let by = at.distance(known_at);
+            let there = *known.get(&joint)?;
+            let (known_turn, _, known_at) = parts_of(&was.root.nodes[there]);
+            let above = parents[there].map_or(Mat4::IDENTITY, |parent| worlds[parent]);
+            let by = above.transform_vector3(at - known_at).length();
             let turned = turn.angle_between(known_turn).to_degrees();
             (by > MOVED || turned > TURNED).then_some(MovedRest {
                 joint,
@@ -72,16 +76,71 @@ impl Model {
         self.root.meshes.is_empty()
     }
 
-    /// Rests every joint and point as in `was`, and hangs the shapes on them as they hung there,
-    /// each moved to look at rest as it does on the joints as `was` rests them.
-    pub fn take_rests(&mut self, was: &Model) {
+    /// The points of this model and of `was` that stand by themselves: no shape hangs on them and
+    /// no clip moves them, so one that stands elsewhere is moved by whoever edited the model,
+    /// where a joint may only stand as the frame that was open left it.
+    pub fn lone_points(&self, was: &Model) -> BTreeSet<String> {
+        let (here, there) = (self.still_points(), was.still_points());
+        here.intersection(&there).cloned().collect()
+    }
+
+    fn still_points(&self) -> BTreeSet<String> {
+        // A file of clips shows nothing, which leaves nothing to tell a point from a joint by.
+        if self.shows_nothing() || !self.has_joints() {
+            return BTreeSet::new();
+        }
+        let mut points: BTreeSet<String> = (self.resting().into_iter())
+            .filter(|(_, node)| {
+                let children = &self.root.nodes[*node].children;
+                children.as_ref().is_none_or(Vec::is_empty)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        for joint in self.holding().into_iter().chain(self.moved_by_clips()) {
+            points.remove(&joint);
+        }
+        points
+    }
+
+    /// The names of the joints some shape hangs on.
+    fn holding(&self) -> BTreeSet<String> {
+        let mut holding = BTreeSet::new();
+        for skin in 0..self.root.skins.len() {
+            let joints = self.joints_of(skin);
+            for mesh in self.meshes_on(skin) {
+                for of in &self.root.meshes[mesh].primitives {
+                    let corners = self.corners(of);
+                    let hung = corners.and_then(|corners| self.hung(of, corners));
+                    for (on, weights) in hung.into_iter().flatten() {
+                        let held = on.iter().zip(weights).filter(|(_, weight)| *weight > 0.0);
+                        holding.extend(
+                            held.map(|(joint, _)| usize::from(*joint))
+                                .filter_map(|joint| joints.get(joint).copied()),
+                        );
+                    }
+                }
+            }
+        }
+        let named = holding.into_iter();
+        named
+            .filter_map(|joint| self.root.nodes[joint].name.clone())
+            .collect()
+    }
+
+    /// Rests every joint and point as in `was` but those of `but`, and hangs the shapes on them as
+    /// they hung there, each moved to look at rest as it does on the joints as `was` rests them.
+    pub fn take_rests(&mut self, was: &Model, but: &BTreeSet<String>) {
+        self.rest_as(was, |joint| !but.contains(joint));
+    }
+
+    pub(super) fn rest_as(&mut self, was: &Model, taken: impl Fn(&str) -> bool) {
         let known = was.resting();
         let binds_there = was.binds_by_name();
         let hung_here: Vec<Vec<Mat4>> = (0..self.root.skins.len())
             .map(|skin| self.binds(skin))
             .collect();
         for (name, node) in self.resting() {
-            let Some(&there) = known.get(&name) else {
+            let Some(&there) = known.get(&name).filter(|_| taken(&name)) else {
                 continue;
             };
             let there = &was.root.nodes[there];
@@ -99,12 +158,11 @@ impl Model {
             let joints = self.joints_of(skin);
             let named: Vec<Option<Mat4>> = (joints.iter())
                 .map(|&joint| {
-                    binds_there
-                        .get(self.root.nodes[joint].name.as_ref()?)
-                        .copied()
+                    let name = self.root.nodes[joint].name.as_ref()?;
+                    binds_there.get(name).filter(|_| taken(name)).copied()
                 })
                 .collect();
-            // A joint that is new hangs as the nearest one above it that isn't.
+            // One that isn't taken hangs as the nearest one above it that is.
             let binds: Vec<Mat4> = (joints.iter().enumerate())
                 .map(|(index, &joint)| {
                     if let Some(bind) = named[index] {
@@ -491,7 +549,7 @@ impl Model {
     }
 
     /// Where every node rests, those the scene doesn't stand too.
-    fn worlds(&self) -> Vec<Mat4> {
+    pub(super) fn worlds(&self) -> Vec<Mat4> {
         let parents = self.parents();
         let mut worlds = vec![None; self.root.nodes.len()];
         for node in 0..worlds.len() {
@@ -514,7 +572,7 @@ impl Model {
         worlds.into_iter().map(Option::unwrap_or_default).collect()
     }
 
-    fn joints_of(&self, skin: usize) -> Vec<usize> {
+    pub(super) fn joints_of(&self, skin: usize) -> Vec<usize> {
         let joints = self.root.skins[skin].joints.iter();
         joints.map(|joint| joint.value()).collect()
     }
@@ -548,7 +606,7 @@ impl Model {
         on.filter_map(|node| Some(node.mesh?.value())).collect()
     }
 
-    fn skin_of(&self, mesh: usize) -> Option<usize> {
+    pub(super) fn skin_of(&self, mesh: usize) -> Option<usize> {
         let mut nodes = self.root.nodes.iter();
         nodes.find_map(|node| {
             let held = node.mesh.is_some_and(|held| held.value() == mesh);
@@ -562,7 +620,7 @@ impl Model {
     }
 
     /// The joints each of a primitive's `corners` hangs on, and by how much.
-    fn hung(
+    pub(super) fn hung(
         &self,
         of: &json::mesh::Primitive,
         corners: usize,

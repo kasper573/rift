@@ -24,6 +24,7 @@ use crate::picker;
 use crate::project::Project;
 use crate::rules;
 use crate::schema;
+use crate::shown::{self, ShownPasteAnswer, ShownPastedName};
 use crate::tabs::EditorPage;
 use crate::views::look_paste::{self, LookClip, PastedOn};
 
@@ -646,15 +647,17 @@ pub(crate) fn ask(editor: &mut Editor, ui: &Ui, table: &str) {
             cells,
             ..
         } = &mut waiting;
+        let mut told = Vec::new();
         egui::Grid::new("answers")
             .num_columns(3)
             .spacing([16.0, 10.0])
             .show(ui, |ui| {
                 for name in unknown.iter() {
-                    one(editor, ui, (table, name), &mut answers, form);
+                    told.extend(one(editor, ui, (table, name), &mut answers, form));
                     ui.end_row();
                 }
             });
+        shown::paste_asked(ui.ctx(), told);
         ui.separator();
         let left_out = |cell: &&PastedCell| match &cell.holds {
             Pasted::Value(_) | Pasted::Look { .. } => false,
@@ -736,10 +739,8 @@ fn one(
     (table, name): (&str, &UnknownName),
     answers: &mut PasteAnswers,
     form: &mut FormState,
-) {
-    let Some(project) = editor.project.as_ref() else {
-        return;
-    };
+) -> Option<ShownPastedName> {
+    let project = editor.project.as_ref()?;
     let root = project.shapes.shape_of(table);
     let at = name.at(table);
     let (of, cells) = match &name.asked {
@@ -755,13 +756,21 @@ fn one(
         ui.label(face::small_faint(format!("{of} · {cells}")));
     });
     if answers.get(&at) == Some(&PasteAnswer::LeftOut) {
-        ui.horizontal(|ui| {
-            ui.label(face::secondary(format!("left out of {cells}")));
-            if controls::remove(ui, "Answer it again").clicked() {
-                answers.remove(&at);
-            }
+        let again = ui
+            .horizontal(|ui| {
+                ui.label(face::secondary(format!("left out of {cells}")));
+                controls::remove(ui, "Answer it again")
+            })
+            .inner;
+        if again.clicked() {
+            answers.remove(&at);
+        }
+        return Some(ShownPastedName {
+            text: name.text.clone(),
+            of,
+            answer: Some(ShownPasteAnswer::LeftOut),
+            answers: vec![again.rect],
         });
-        return;
     }
     let mut held = match answers.get(&at) {
         Some(PasteAnswer::Another(value)) => value.clone(),
@@ -770,26 +779,35 @@ fn one(
     let mut actions = Vec::new();
     let mut cx =
         FormCx::new(project, root, project.shapes, form, &mut actions).editing(table, None);
-    let picked = ui
-        .allocate_ui(egui::vec2(ANSWER, controls::CONTROL_HEIGHT), |ui| {
-            ui.set_width(ANSWER);
-            match &name.asked {
-                Asked::Column(column) => pick(ui, &mut cx, column, &mut held, &name.text),
-                Asked::Piece { body, group } => {
-                    let pieces = look_paste::standing_for(project, body, group.as_ref());
-                    let pieces = pieces.iter().map(ToString::to_string);
-                    let words = pieces.map(|piece| (piece.clone(), piece)).collect();
-                    pick_among(ui, words, &mut held, &name.text)
-                }
+    let answered = ui.allocate_ui(egui::vec2(ANSWER, controls::CONTROL_HEIGHT), |ui| {
+        ui.set_width(ANSWER);
+        match &name.asked {
+            Asked::Column(column) => pick(ui, &mut cx, column, &mut held, &name.text),
+            Asked::Piece { body, group } => {
+                let pieces = look_paste::standing_for(project, body, group.as_ref());
+                let pieces = pieces.iter().map(ToString::to_string);
+                let words = pieces.map(|piece| (piece.clone(), piece)).collect();
+                pick_among(ui, words, &mut held, &name.text)
             }
-        })
-        .inner;
-    if picked {
+        }
+    });
+    let answer = (!held.is_null()).then(|| match &name.asked {
+        Asked::Column(column) => column.said(project, root, &held),
+        Asked::Piece { .. } => held.as_str().unwrap_or_default().to_owned(),
+    });
+    if answered.inner {
         answers.insert(at.clone(), PasteAnswer::Another(held));
     }
-    if controls::button(ui, "Leave it out").clicked() {
+    let leaves = controls::button(ui, "Leave it out");
+    if leaves.clicked() {
         answers.insert(at, PasteAnswer::LeftOut);
     }
+    Some(ShownPastedName {
+        text: name.text.clone(),
+        of,
+        answer: answer.map(ShownPasteAnswer::Another),
+        answers: vec![answered.response.rect, leaves.rect],
+    })
 }
 
 const ASKED: f32 = 560.0;

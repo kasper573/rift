@@ -179,12 +179,19 @@ fn standing(editor: &mut Editor, file: &str) -> Vec<u8> {
 
 /// Has another program write `bytes` over the model `file`, and the editor find it so.
 fn saved_elsewhere(editor: &mut Editor, scratch: &TempDir, file: &str, bytes: &[u8]) {
+    let taken = found_saved(editor, scratch, file, bytes);
+    returning::came_back(editor, &taken);
+}
+
+/// Has another program write `bytes` over the model `file`: what the editor finds changed, not yet
+/// compared with what it was.
+fn found_saved(editor: &mut Editor, scratch: &TempDir, file: &str, bytes: &[u8]) -> Vec<String> {
     support::written(editor);
     std::fs::write(on_disk(scratch, file), bytes).expect("saved by another program");
     let project = editor.project.as_mut().expect("a project");
     let taken = project.outside_changes(FolderChange::Unknown);
     assert_eq!(taken, [file]);
-    returning::came_back(editor, &taken);
+    taken
 }
 
 fn on_disk(scratch: &TempDir, file: &str) -> std::path::PathBuf {
@@ -238,7 +245,14 @@ fn an_export_by_hand_is_repaired_from_the_version_kept_and_is_one_step() {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = with_kept(&scratch);
         let exported = put_together_anew(&kind.exported);
-        saved_elsewhere(&mut editor, &scratch, &kind.file, &exported);
+        let taken = found_saved(&mut editor, &scratch, &kind.file, &exported);
+        let drawn = page(&mut editor, &kind);
+        assert!(
+            !drawn.any(|text| text == "Choose the old file…"),
+            "{}: nothing is asked while it is still to be compared: {drawn:?}",
+            kind.called
+        );
+        returning::came_back(&mut editor, &taken);
 
         let told = told(&editor, &kind.file);
         let anew = |says: &String| says.starts_with("Shape") || says.starts_with("Joint");

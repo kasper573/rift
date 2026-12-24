@@ -216,6 +216,26 @@ fn a_file_let_go_of_over_a_creature_becomes_its_body() {
     assert_eq!(has, Some(page.as_str()));
 }
 
+/// A display server may tell of one file more than once while it is held over the window.
+#[test]
+fn what_letting_go_of_files_does_is_said_while_they_are_held_over_each_counted_once() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game(), &scratch);
+    let mut window = Window::new(1600.0);
+    let (beast, bird) = ("/tmp/Beast.glb", "/tmp/Bird.glb");
+    editor.open_row(NpcDef::TABLE, &path("npc", "guard"));
+    for (files, said) in [
+        (vec![beast, beast], "Beast.glb becomes the body of guard"),
+        (
+            vec![beast, bird, beast, bird],
+            "2 files become the body of guard",
+        ),
+    ] {
+        let drawn = window.held_over(&mut editor, &files);
+        assert!(drawn.rect(said).is_some(), "{said}: {drawn:?}");
+    }
+}
+
 #[test]
 fn a_second_file_hangs_from_a_joint_of_the_first() {
     let scratch = tempfile::tempdir().expect("scratch");

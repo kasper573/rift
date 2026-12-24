@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use engine::core::content::RULES_FILE;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -61,9 +61,15 @@ pub struct AllowedDifference {
 
 /// Prints how the dump in the folder `after` differs from the one in `before`, a line a
 /// difference and a count per kind, with the names `map` maps taken for equal: the process's exit
-/// code, 0 only when every difference is one the file `allowed` lists.
-pub fn run(before: &Path, after: &Path, map: Option<&Path>, allowed: Option<&Path>) -> i32 {
-    match compare(before, after, map, allowed) {
+/// code, 0 only when every difference is one the file `allowed` lists. A long value is cut short
+/// unless `whole`.
+pub fn run(
+    (before, after): (&Path, &Path),
+    map: Option<&Path>,
+    allowed: Option<&Path>,
+    whole: bool,
+) -> i32 {
+    match compare((before, after), map, allowed, whole) {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(failure) => {
@@ -74,10 +80,10 @@ pub fn run(before: &Path, after: &Path, map: Option<&Path>, allowed: Option<&Pat
 }
 
 fn compare(
-    before: &Path,
-    after: &Path,
+    (before, after): (&Path, &Path),
     map: Option<&Path>,
     allowed: Option<&Path>,
+    whole: bool,
 ) -> Result<bool, String> {
     let map: NameMap = map.map(read).transpose()?.unwrap_or_default();
     let allowed: Vec<AllowedDifference> = allowed.map(read).transpose()?.unwrap_or_default();
@@ -85,10 +91,20 @@ fn compare(
     let rules = Rules::of(&map)?;
     let names = Names::of(&map, &after);
 
-    let mut report = Report::new(&allowed, &map.worked_out);
+    let mut report = Report::new(&allowed, &map.worked_out, whole);
     compare_areas(&before, &after, &map, &mut report);
-    for pair in definition_pairs(&before, &after, &names) {
+    compare_ordered(&before, &after, &names, &mut report);
+    for pair in pairs(&before.definitions, &after.definitions, &names, kind_of) {
         compare_pair(&pair, &before, &names, &rules, &mut report)?;
+    }
+    match (&before.models, &after.models) {
+        (Some(before_models), Some(after_models)) => {
+            for pair in pairs(before_models, after_models, &names, |_| "models") {
+                compare_pair(&pair, &before, &names, &Rules::default(), &mut report)?;
+            }
+        }
+        (None, None) => {}
+        _ => eprintln!("Only one of the dumps tells of models: theirs are compared by their bytes"),
     }
     for pair in built_pairs(&before, &after, &names) {
         compare_pair(&pair, &before, &names, &Rules::default(), &mut report)?;
@@ -102,12 +118,18 @@ const HEAD_FILE: &str = "dump.json";
 #[derive(Deserialize)]
 struct DumpHead {
     areas: Vec<String>,
+    ordered: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// A dump's files by the stems of the names of what they hold.
 struct DumpFolder {
     areas: Vec<String>,
+    /// The words of the rows of each table whose order means something: none in a dump of a build
+    /// that told none.
+    ordered: Option<BTreeMap<String, Vec<String>>>,
     definitions: BTreeMap<String, DumpFile>,
+    /// None where the dump holds no folder of them, as one of a game without any.
+    models: Option<BTreeMap<String, DumpFile>>,
     /// By the product and the stem of the thing it was built from, none for a product built of the
     /// whole game.
     built: BTreeMap<(String, Option<String>), DumpFile>,
@@ -123,6 +145,7 @@ impl DumpFolder {
         let head: DumpHead = read(&folder.join(HEAD_FILE))?;
         Ok(Self {
             areas: head.areas,
+            ordered: head.ordered,
             definitions: json_files(&folder.join("definitions"))?
                 .into_iter()
                 .map(|(inside, path)| {
@@ -130,6 +153,16 @@ impl DumpFolder {
                     (stem(&name).to_owned(), DumpFile { name, path })
                 })
                 .collect(),
+            models: (folder.join("models").is_dir())
+                .then(|| json_files(&folder.join("models")))
+                .transpose()?
+                .map(|files| {
+                    let named = files.into_iter().map(|(inside, path)| {
+                        let name = stem(&inside).to_owned();
+                        (name.clone(), DumpFile { name, path })
+                    });
+                    named.collect()
+                }),
             built: json_files(&folder.join("built"))?
                 .into_iter()
                 .map(|(inside, path)| match inside.split_once('/') {
@@ -239,7 +272,8 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// The new name of the definition `old`, which goes along with the folder it is a part of.
+    /// The new name of the definition or the model `old`, which goes along with the thing it is a
+    /// part of: one whose folder it lies in, or whose name it bears with an ending of its own.
     fn new_name(&self, old: &str) -> String {
         let old_stem = stem(old);
         if let Some(new) = self.stems.get(old_stem) {
@@ -247,9 +281,10 @@ impl<'a> Names<'a> {
         }
         old_stem
             .rmatch_indices('/')
+            .chain(old_stem.rmatch_indices('.').take(1))
             .find_map(|(end, _)| {
                 let new = self.stems.get(&old_stem[..end])?;
-                Some(format!("{new}{}", &old[end..]))
+                Some(format!("{}{}", stem(new), &old[end..]))
             })
             .unwrap_or_else(|| old.to_owned())
     }
@@ -520,10 +555,11 @@ struct Pair<'a> {
     after: Option<&'a Path>,
 }
 
-fn definition_pairs<'a>(
-    before: &'a DumpFolder,
-    after: &'a DumpFolder,
+fn pairs<'a>(
+    before: &'a BTreeMap<String, DumpFile>,
+    after: &'a BTreeMap<String, DumpFile>,
     names: &Names,
+    kind_of: impl Fn(&str) -> &str,
 ) -> Vec<Pair<'a>> {
     let pair = |name: &str, after: Option<&'a Path>| Pair {
         name: name.to_owned(),
@@ -533,11 +569,10 @@ fn definition_pairs<'a>(
         after,
     };
     let mut pairs: BTreeMap<String, Pair> = after
-        .definitions
         .iter()
         .map(|(stem, file)| (stem.clone(), pair(&file.name, Some(&file.path))))
         .collect();
-    for file in before.definitions.values() {
+    for file in before.values() {
         let home = names.home(&file.name);
         pairs
             .entry(stem(&home.name).to_owned())
@@ -592,18 +627,50 @@ fn compare_areas(before: &DumpFolder, after: &DumpFolder, map: &NameMap, report:
             .map(|area| map.names.get(area).unwrap_or(area).clone())
             .collect(),
     };
-    let area = |areas: &[String], index: usize| {
-        areas
-            .get(index)
-            .map(|name| Value::from(name.as_str()).to_string())
+    compare_places((HEAD_FILE, "areas"), &expected, &after.areas, report);
+}
+
+fn compare_ordered(before: &DumpFolder, after: &DumpFolder, names: &Names, report: &mut Report) {
+    let (before, after) = match (&before.ordered, &after.ordered) {
+        (Some(before), Some(after)) => (before, after),
+        (None, None) => return,
+        _ => {
+            eprintln!("Only one of the dumps tells the order of rows: it isn't compared");
+            return;
+        }
     };
-    for index in 0..expected.len().max(after.areas.len()) {
-        let (before, after) = (area(&expected, index), area(&after.areas, index));
+    let tables: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for table in tables {
+        let words = |ordered: &BTreeMap<String, Vec<String>>| {
+            ordered.get(table).cloned().unwrap_or_default()
+        };
+        let expected = words(before).into_iter().map(|word| {
+            let new = names.new_name(&format!("{RULES_FILE}#{table}/{word}"));
+            new.rsplit('/').next().map_or(word, str::to_owned)
+        });
+        let expected: Vec<String> = expected.collect();
+        compare_places((RULES_FILE, table), &expected, &words(after), report);
+    }
+}
+
+/// Reports each place of the list `list` of `file` that something else stands at.
+fn compare_places(
+    (file, list): (&str, &str),
+    before: &[String],
+    after: &[String],
+    report: &mut Report,
+) {
+    let told = |names: &[String], index: usize| {
+        let name = names.get(index)?;
+        Some(Value::from(name.as_str()).to_string())
+    };
+    for index in 0..before.len().max(after.len()) {
+        let (before, after) = (told(before, index), told(after, index));
         if before != after {
             report.difference(Difference {
-                definition: HEAD_FILE.to_owned(),
-                kind: "areas".to_owned(),
-                field: format!("/areas/{index}"),
+                definition: file.to_owned(),
+                kind: list.to_owned(),
+                field: format!("/{list}/{index}"),
                 before,
                 after,
             });
@@ -1116,11 +1183,10 @@ struct Difference {
     after: Option<String>,
 }
 
-impl fmt::Display for Difference {
-    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
-        let text = |value: &Option<String>| value.as_deref().map_or("nothing".to_owned(), short);
-        write!(
-            out,
+impl Difference {
+    fn said(&self, text: impl Fn(&str) -> String) -> String {
+        let text = |value: &Option<String>| value.as_deref().map_or("nothing".to_owned(), &text);
+        format!(
             "{}: {} → {}",
             spot(&self.definition, &self.field),
             text(&self.before),
@@ -1134,7 +1200,7 @@ fn spot(definition: &str, field: &str) -> String {
     format!("{definition} {field}").trim_end().to_owned()
 }
 
-/// The longest value a line shows whole.
+/// The longest value a line shows whole unless all are to be.
 const SHOWN: usize = 200;
 
 fn short(value: &str) -> String {
@@ -1153,6 +1219,10 @@ struct Report<'a> {
     gained: usize,
     kinds: BTreeMap<String, KindCount>,
     problems: Vec<String>,
+    /// Whether every value is printed whole, however long.
+    whole: bool,
+    /// How many differences were printed with a value cut short.
+    cut: usize,
 }
 
 struct Allowed<'a> {
@@ -1169,7 +1239,7 @@ struct KindCount {
 }
 
 impl<'a> Report<'a> {
-    fn new(allowed: &'a [AllowedDifference], rules: &'a [WorkedOutField]) -> Self {
+    fn new(allowed: &'a [AllowedDifference], rules: &'a [WorkedOutField], whole: bool) -> Self {
         Self {
             allowed: allowed
                 .iter()
@@ -1185,6 +1255,8 @@ impl<'a> Report<'a> {
             gained: 0,
             kinds: BTreeMap::new(),
             problems: Vec::new(),
+            whole,
+            cut: 0,
         }
     }
 
@@ -1201,13 +1273,21 @@ impl<'a> Report<'a> {
         });
         let count = self.kinds.entry(difference.kind.clone()).or_default();
         count.differences += 1;
+        let whole = difference.said(str::to_owned);
+        let line = if self.whole {
+            whole
+        } else {
+            let line = difference.said(short);
+            self.cut += usize::from(line != whole);
+            line
+        };
         match allowed {
             Some(allowed) => {
                 allowed.met = true;
                 count.allowed += 1;
-                println!("{difference} (allowed: {})", allowed.entry.why);
+                println!("{line} (allowed: {})", allowed.entry.why);
             }
-            None => println!("{difference}"),
+            None => println!("{line}"),
         }
     }
 
@@ -1245,6 +1325,12 @@ impl<'a> Report<'a> {
         }
         for problem in &self.problems {
             println!("{problem}");
+        }
+        if self.cut > 0 {
+            eprintln!(
+                "{} of the lines are cut short; --whole prints them whole",
+                self.cut
+            );
         }
         self.problems.is_empty()
             && self

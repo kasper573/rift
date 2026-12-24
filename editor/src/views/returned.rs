@@ -9,10 +9,9 @@ use engine::core::content::media::GltfInfos;
 use engine::core::units::Millis;
 use engine::systems::actor::body::{BodyDef, ClipMarks};
 use engine::systems::actor::skeleton::ClipName;
-use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Response, Ui};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, face, input, menu, panel, theme};
+use ui::{chip, controls, face, menu, panel, theme};
 
 use crate::app::Editor;
 use crate::forms::PageHeading;
@@ -58,20 +57,21 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
     let mut rows = Vec::new();
     if let Some(arrow) = &arrow {
         egui::Popup::menu(arrow).show(|ui| {
-            let searched = searched(ui, arrow.id, models.len());
+            let search = menu::search(ui, arrow.id, models.len());
             egui::ScrollArea::vertical()
                 .max_height(LISTED)
                 .show(ui, |ui| {
+                    let mut takes_first = search.entered;
                     for model in models {
                         let words = file_words(model);
-                        if !words.to_lowercase().contains(&searched) {
+                        if !search.finds(&words) {
                             continue;
                         }
                         let entry = menu::entry(ui, words);
                         if ui.is_rect_visible(entry.rect) {
                             rows.push((model.path.clone(), entry.rect));
                         }
-                        if entry.clicked() {
+                        if std::mem::take(&mut takes_first) || entry.clicked() {
                             picked = Some(model.path.clone());
                             ui.close();
                         }
@@ -94,27 +94,6 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
 }
 
 const LISTED: f32 = 420.0;
-/// How many files are listed before they can be searched.
-const AT_A_GLANCE: usize = 12;
-
-/// What is typed to find one of `count` files by, in the menu that `arrow` opens.
-fn searched(ui: &mut Ui, arrow: egui::Id, count: usize) -> String {
-    if count <= AT_A_GLANCE {
-        return String::new();
-    }
-    let id = arrow.with("search");
-    if menu::opened_afresh(ui, id) {
-        clear_draft(ui, id);
-    }
-    let mut typed = draft_of(ui, id).unwrap_or_default();
-    let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Filter…"));
-    if field.changed() {
-        set_draft(ui, id, &typed);
-    }
-    input::default_focus(ui, &field);
-    typed.trim().to_lowercase()
-}
-
 fn file_words(model: &ThingModel) -> String {
     let name = file_title(without_extension(&model.path).unwrap_or(&model.path));
     format!("{} · {name}", model.is)
@@ -183,6 +162,14 @@ pub(crate) fn is_unsigned(editor: &Editor, path: &str) -> bool {
     }
 }
 
+/// Whether a version of the model at `path` is kept, which what another program saved is compared
+/// with once the game has loaded with it.
+fn is_to_be_compared(editor: &Editor, path: &str) -> bool {
+    let project = editor.project.as_ref();
+    let kept = project.and_then(|project| project.kept_models.as_ref());
+    kept.is_some_and(|kept| kept.of(path).is_some())
+}
+
 /// What is to be looked at of the file `model` after another program saved it: what changed, that
 /// it can't be taken in, or that nobody here knows it. `whose` is the body it is a file of, whose
 /// marks its clips may have. Whether it isn't taken in yet.
@@ -203,6 +190,7 @@ pub(crate) fn cards(
     } else if unsigned {
         match known.refusal(&files, model).map(str::to_owned) {
             Some(reason) => refused(editor, ui, model, &reason),
+            None if is_to_be_compared(editor, model) => {}
             None => nobody_knows(editor, ui, model),
         }
     }
@@ -348,7 +336,8 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&Bo
     let lines: Vec<ChangeLine> = (repaired.changes.iter())
         .map(|change| line(&change.part, &change.says, &change.detail))
         .collect();
-    let unchanged = repaired.unchanged();
+    let seat = whose.and_then(|body| Some(body.ridden.as_ref()?.seat.joint.as_str()));
+    let unchanged = repaired.unchanged(seat);
     let mut put_away = None;
     let mut chosen = None;
     let mut told = Vec::new();
@@ -432,7 +421,7 @@ fn mark_of(part: &ModelPart) -> Mark {
         ModelPart::Shape(_) => Mark::Grid,
         ModelPart::Material(_) => Mark::Paint,
         ModelPart::Point(_) | ModelPart::Rests | ModelPart::Joint(_) => Mark::Pin,
-        ModelPart::Clip(_) | ModelPart::Clips => Mark::Play,
+        ModelPart::Clip(_) => Mark::Play,
         ModelPart::Glow => Mark::Fine,
     }
 }

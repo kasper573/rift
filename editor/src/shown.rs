@@ -53,6 +53,8 @@ pub struct ShownPass {
     pub model_cards: Vec<ShownModelCard>,
     pub import_sheet: Option<ShownImportSheet>,
     pub look_paste: Option<ShownLookPaste>,
+    /// The names a paste asks about, while it does.
+    pub paste_asked: Option<Vec<ShownPastedName>>,
     /// The groups of clothes a dragged piece can be let go on, by name.
     pub drop_groups: Vec<(String, Rect)>,
     pub tree_time: Duration,
@@ -740,6 +742,29 @@ pub fn drop_group(ctx: &Context, group: &str, rect: Rect) {
     with_pass(ctx, |pass| pass.drop_groups.push((group.to_owned(), rect)));
 }
 
+/// A name a paste asks about.
+#[derive(Clone)]
+pub struct ShownPastedName {
+    pub text: String,
+    /// What it could be of: a column, or the body that lacks it.
+    pub of: String,
+    pub answer: Option<ShownPasteAnswer>,
+    /// Where it is answered, in reading order: the box that picks another and what leaves it out,
+    /// or once it is left out what takes that back.
+    pub answers: Vec<Rect>,
+}
+
+#[derive(Clone)]
+pub enum ShownPasteAnswer {
+    /// What stands for it, as it is called.
+    Another(String),
+    LeftOut,
+}
+
+pub fn paste_asked(ctx: &Context, names: Vec<ShownPastedName>) {
+    with_pass(ctx, |pass| pass.paste_asked = Some(names));
+}
+
 pub fn look_paste(ctx: &Context, buttons: ShownLookPaste) {
     with_pass(ctx, |pass| pass.look_paste = Some(buttons));
 }
@@ -842,6 +867,7 @@ pub struct ShownTable {
     /// Each filter as its chip says it, where it is pressed to change it and to take it off.
     pub filters: Vec<(String, Rect, Rect)>,
     pub add_filter: Option<Rect>,
+    pub filter_form: Option<ShownFilterForm>,
     pub columns_button: Option<Rect>,
     pub work_out: Option<Rect>,
     /// The box a formula is typed in.
@@ -851,6 +877,20 @@ pub struct ShownTable {
     /// Each text the name a row had is still written in, whether it is ticked, and its tick.
     pub also_written: Vec<(String, bool, Rect)>,
     pub change_ticked: Option<Rect>,
+}
+
+/// A filter being made or changed.
+#[derive(Clone)]
+pub struct ShownFilterForm {
+    /// What the column it narrows by is called, and the box that picks another.
+    pub column: String,
+    pub columns: Rect,
+    /// Each test there is, and whether it is the one picked.
+    pub tests: Vec<(String, bool, Rect)>,
+    /// The box of what it is held against, where the test takes that.
+    pub value: Option<Rect>,
+    /// The button that takes it.
+    pub take: Rect,
 }
 
 #[derive(Clone)]

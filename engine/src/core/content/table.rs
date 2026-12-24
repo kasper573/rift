@@ -33,6 +33,8 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     /// Whether what players keep names files of this type. Only such a file has an identity
     /// apart from its path, and only such a file can a save name at all.
     const SAVED: bool = false;
+    /// Whether the order the rules list its rows in is part of what they say, as a rank is.
+    const ORDERED: bool = false;
     /// Whether a file may be based on another of this type, stating only what differs.
     const BASED: bool = false;
     /// Whether the type has a default file, which states what every file of it starts from.

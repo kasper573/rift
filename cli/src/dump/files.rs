@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use engine::core::content::files::with_fields;
@@ -16,23 +16,32 @@ pub fn of(
     game: &Path,
     defined: impl Fn(&str) -> bool + Sync,
 ) -> io::Result<BTreeMap<String, FileHash>> {
-    let entries = WalkDir::new(game)
-        .follow_links(true)
-        .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !hidden(entry))
-        .collect::<Result<Vec<DirEntry>, _>>()?;
-    entries
+    under(game)?
         .into_par_iter()
-        .filter(|entry| entry.file_type().is_file())
-        .map(|entry| (path_in(game, entry.path()), entry))
         .filter(|(path, _)| holds_code(path) || !defined(path))
-        .map(|(path, entry)| {
-            let bytes = fs::read(entry.path())
+        .map(|(path, file)| {
+            let bytes = fs::read(file)
                 .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?;
             let told = FileHash::of(&apart_from_fields(&path, &bytes));
             Ok((path, told))
         })
         .collect()
+}
+
+/// Every file under the game folder `game` that is a part of a game, by its path in it, and where it
+/// lies.
+pub fn under(game: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let entries = WalkDir::new(game)
+        .follow_links(true)
+        .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || !hidden(entry))
+        .collect::<Result<Vec<DirEntry>, _>>()?;
+    let files = entries
+        .into_iter()
+        .filter(|entry| entry.file_type().is_file());
+    Ok(files
+        .map(|entry| (path_in(game, entry.path()), entry.into_path()))
+        .collect())
 }
 
 fn holds_code(file: &str) -> bool {

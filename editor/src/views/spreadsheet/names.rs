@@ -344,7 +344,7 @@ pub(super) fn pressed(editor: &mut Editor, table: &str, sheet: &SheetShown, pres
         NamePress::Picture(row) => {
             let at = (sheet.rows[row].key.clone(), rules::PICTURE.to_owned());
             let state = editor.views.spreadsheet.view_or_default(table);
-            state.opened = Some(OpenedCell { at, fresh: true });
+            state.opened = Some(OpenedCell::fresh(at));
         }
     }
 }
@@ -358,7 +358,10 @@ pub(super) fn keys(editor: &mut Editor, ui: &Ui, table: &str, sheet: &SheetShown
         .names
         .clone();
     let pressed = |key: EditorKey| ui.input_mut(|input| key.consume(input));
-    if pressed(EditorKey::Cancel) {
+    if pressed(EditorKey::SelectAll) {
+        editor.views.spreadsheet.view_or_default(table).names =
+            sheet.rows.iter().map(|row| row.key.clone()).collect();
+    } else if pressed(EditorKey::Cancel) {
         editor
             .views
             .spreadsheet
@@ -424,7 +427,7 @@ pub(super) fn foot(editor: &mut Editor, ui: &mut Ui, table: &str) {
 
 /// The places that name the row, each opened by a press.
 pub(super) fn used_by(editor: &mut Editor, ui: &mut Ui, row: &SpreadsheetRow) -> CellEdit {
-    if ui.input(|input| EditorKey::Cancel.pressed(input)) {
+    if ui.input_mut(|input| EditorKey::Cancel.consume(input)) {
         return CellEdit::Cancelled;
     }
     if usages::places(editor, ui, &row.key) {

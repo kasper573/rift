@@ -1,6 +1,6 @@
 //! The clips a model carries: which of them another program changed, and which it only wrote anew.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::math::{Quat, Vec3};
 use engine::core::units::Seconds;
@@ -34,6 +34,14 @@ enum Moves {
     Shift,
     Turn,
     Size,
+}
+
+/// How a turn goes from one key to the next. The game turns by the same angle all along; a program
+/// that keeps a turn as four numbers takes each straight across, which a wide turn shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnedBy {
+    Arc,
+    Chord,
 }
 
 /// How a clip moves one thing of one joint: the times of its keys, and what each holds.
@@ -110,6 +118,50 @@ impl Model {
         }
     }
 
+    /// Gives each clip that moves everything as it does in `was` its keys there again: another
+    /// program writes every clip anew, those nobody touched too.
+    pub fn take_clips_alike(&mut self, was: &Model) {
+        for name in was.clips() {
+            if self.clip_change(was, &name) == Some(ClipChange::WrittenAnew) {
+                self.take_clip(was, &name);
+            }
+        }
+    }
+
+    /// Has no clip hold any of `points` where it rests, so that wherever one stands is where the
+    /// clips have it. A clip that would end sooner without is left alone.
+    pub fn let_go_of(&mut self, points: &BTreeSet<String>) {
+        for clip in 0..self.root.animations.len() {
+            let Some(tracks) = self.tracks(clip) else {
+                continue;
+            };
+            let (held, rest): (Tracks, Tracks) =
+                (tracks.into_iter()).partition(|((joint, _), _)| points.contains(joint));
+            if held.is_empty() || length_of(&held) > length_of(&rest) {
+                continue;
+            }
+            let nodes = &self.root.nodes;
+            self.root.animations[clip].channels.retain(|channel| {
+                let node = &nodes[channel.target.node.value()];
+                node.name.as_ref().is_none_or(|name| !points.contains(name))
+            });
+        }
+    }
+
+    /// The names of the joints some clip takes from where they rest.
+    pub(super) fn moved_by_clips(&self) -> BTreeSet<String> {
+        let mut moved = BTreeSet::new();
+        for clip in 0..self.root.animations.len() {
+            for ((joint, moves), track) in self.tracks(clip).into_iter().flatten() {
+                let rest = self.rest_of(&joint, moves);
+                if rest.is_none_or(|rest| !track.stays_at(moves, &rest)) {
+                    moved.insert(joint);
+                }
+            }
+        }
+        moved
+    }
+
     /// Has the clip `name` last `length`, its keys spread as they were.
     pub fn stretch_clip(&mut self, name: &str, length: Seconds) {
         let (Some(clip), Some(was)) = (self.clip_named(name), self.clip_length(name)) else {
@@ -151,9 +203,7 @@ impl Model {
         // repaired, so where it rested meanwhile says nothing of the clip.
         let rests = |((joint, moves), track): (&(String, Moves), &Track)| {
             let rest = was.rest_of(joint, *moves);
-            rest.is_none_or(|rest| {
-                (0..track.times.len()).all(|key| alike(*moves, track.value(key), &rest))
-            })
+            rest.is_none_or(|rest| track.stays_at(*moves, &rest))
         };
         before.iter().all(|(at, track)| match now.get(at) {
             // A clip whose keys fell between the frames of the other program comes back with none
@@ -171,18 +221,29 @@ impl Model {
 
     fn rest_of(&self, joint: &str, moves: Moves) -> Option<Vec<f32>> {
         let mut nodes = self.root.nodes.iter();
-        let node = nodes.find(|node| node.name.as_deref() == Some(joint))?;
-        let (turn, size, at) = parts_of(node);
+        let node = nodes.position(|node| node.name.as_deref() == Some(joint))?;
+        let (turn, size, at) = parts_of(&self.root.nodes[node]);
         Some(match moves {
-            Moves::Shift => at.to_array().to_vec(),
+            Moves::Shift => (at * self.units()[node]).to_array().to_vec(),
             Moves::Turn => turn.to_array().to_vec(),
             Moves::Size => size.to_array().to_vec(),
         })
     }
 
-    /// How a clip moves each joint, or nothing where its data isn't read here.
+    /// How many metres each node's place under its parent counts in: a rig is laid out in units of
+    /// its own.
+    fn units(&self) -> Vec<f32> {
+        let worlds = self.worlds();
+        let above = self.parents().into_iter();
+        above
+            .map(|parent| parent.map_or(1.0, |parent| worlds[parent].determinant().abs().cbrt()))
+            .collect()
+    }
+
+    /// How a clip moves each joint, in metres, or nothing where its data isn't read here.
     fn tracks(&self, clip: usize) -> Option<Tracks> {
         let clip = &self.root.animations[clip];
+        let units = self.units();
         let mut tracks = Tracks::new();
         for channel in &clip.channels {
             let moves = match channel.target.path {
@@ -196,14 +257,20 @@ impl Model {
             };
             let sampler = clip.samplers.get(channel.sampler.value())?;
             let times = self.floats::<1>(sampler.input)?;
+            let metres = units[channel.target.node.value()];
             let values: Vec<Vec<f32>> = match moves {
+                Moves::Shift => {
+                    let shifts = self.floats::<3>(sampler.output)?.into_iter();
+                    let shifts = shifts.map(|at| at.map(|part| part * metres));
+                    shifts.map(Vec::from).collect()
+                }
                 Moves::Turn => {
                     let turns = self.floats::<4>(sampler.output)?.into_iter();
                     turns.map(Vec::from).collect()
                 }
-                Moves::Shift | Moves::Size => {
-                    let shifts = self.floats::<3>(sampler.output)?.into_iter();
-                    shifts.map(Vec::from).collect()
+                Moves::Size => {
+                    let sizes = self.floats::<3>(sampler.output)?.into_iter();
+                    sizes.map(Vec::from).collect()
                 }
             };
             let track = Track {
@@ -243,10 +310,15 @@ impl Track {
         let mut keys = self.times.iter().enumerate();
         keys.all(|(key, time)| {
             *time > shared
-                || other
-                    .at(*time, moves)
-                    .is_some_and(|there| alike(moves, self.value(key), &there))
+                || [TurnedBy::Arc, TurnedBy::Chord].iter().any(|by| {
+                    let there = other.at(*time, moves, *by);
+                    there.is_some_and(|there| alike(moves, self.value(key), &there))
+                })
         })
+    }
+
+    fn stays_at(&self, moves: Moves, rest: &[f32]) -> bool {
+        (0..self.times.len()).all(|key| alike(moves, self.value(key), rest))
     }
 
     fn keyed_each_frame(&self) -> bool {
@@ -254,7 +326,7 @@ impl Track {
         self.times.len() > 1 && spans.all(|span| span[1] - span[0] <= FRAME * 1.01)
     }
 
-    fn at(&self, time: f32, moves: Moves) -> Option<Vec<f32>> {
+    fn at(&self, time: f32, moves: Moves, by: TurnedBy) -> Option<Vec<f32>> {
         let next = self.times.partition_point(|key| *key <= time);
         let Some(key) = next.checked_sub(1) else {
             return Some(self.value(0).to_vec());
@@ -277,7 +349,11 @@ impl Track {
             return Some(parts.collect());
         }
         if moves == Moves::Turn {
-            let between = turn_of(from)?.slerp(turn_of(to)?, share);
+            let (from, to) = (turn_of(from)?, turn_of(to)?);
+            let between = match by {
+                TurnedBy::Arc => from.slerp(to, share),
+                TurnedBy::Chord => from.lerp(to, share),
+            };
             return Some(between.to_array().to_vec());
         }
         let parts = from.iter().zip(to);

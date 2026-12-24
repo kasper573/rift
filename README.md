@@ -95,18 +95,25 @@ otherwise: what each holds stays, only its layout changes.
 
 ```sh
 rift dump <game> <out> [--ground-lattice <side>]
-rift dump --compare <before> <after> [--map <file>] [--allowed <file>]
+rift dump --compare <before> <after> [--whole] [--map <file>] [--allowed <file>]
 ```
 
 `rift dump` loads the game whole, as `rift check` does, and writes what it holds into the empty folder
-`<out>`: `dump.json` says what was dumped, `definitions/` holds every content file under its path in
+`<out>`: `dump.json` says what was dumped and how the rows stand of each table of `rules.json` whose
+order means something (the rarities and the emotes), `definitions/` holds every content file under its path in
 the game folder, `stated/` tells for each value of each whether the thing's own file, the one it is
-based on or its kind's default file states it, and `built/` holds what the engine makes of them, with
+based on or its kind's default file states it, `models/` tells what a game reads of each model file,
+and `built/` holds what the engine makes of them, with
 the size and BLAKE3 hash of every other file of the game (pictures, sounds, models, painted ground,
 notes) in `built/files.json`. Files and folders whose name starts with a dot are left out. A definition says every field its file leaves
 out, whichever file states it, and is written in one form (keys sorted, each number in its shortest
 text), so two games that hold the same have equal definitions byte for byte however their files put
 it. A default file is no definition, and a comparison leaves `stated/` out.
+
+A model is told by the names in it: of each shape how many triangles it has, the box they fill, what
+of it glows and hashes of the rest, of each material its look, of each clip how long it lasts and a
+hash of its keys, and of each joint and point where it rests. The marks on a clip are its body's, and
+stand in `built/bodies/`.
 
 What grows and where bodies walk is told of 64 metre tiles of each area: every tile something stands
 on, and up to `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles
@@ -114,7 +121,8 @@ than that is told whole. Each area's file says the side asked for (`lattice`) an
 tile (`tiles`: `every` or `sampled`), so a comparison of dumps of different sides fails. Its `ground`
 hashes all the area's painted ground, whichever tiles are told.
 
-`rift dump --compare` prints each difference between two such dumps, one a line, and fails on any that
+`rift dump --compare` prints each difference between two such dumps, one a line and a long value cut
+short unless `--whole` is given, and fails on any that
 the file `--allowed` names doesn't list. `--map` names a file that tells what each thing of the first
 is called in the second:
 

@@ -17,16 +17,17 @@ use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorAppearance, EditorAppearsGroup, EditorBasedOn, EditorCard,
     EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup,
-    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
-    EditorGhostWater, EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard,
-    EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace, EditorLookPaste,
-    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard, EditorModelChange,
-    EditorModelChoice, EditorModelChoiceShown, EditorModelFile, EditorModelFiles, EditorModelSaid,
-    EditorMoment, EditorNaming, EditorNarrowing, EditorOpenAppearance, EditorPicker,
-    EditorPickerRow, EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery,
-    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
-    EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot,
-    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
+    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFilterForm,
+    EditorFilterTest, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
+    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
+    EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
+    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
+    EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow,
+    EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
     EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
     EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing, EditorTimeline,
     EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree, EditorTreeRow,
@@ -41,8 +42,8 @@ use crate::forms::Standing;
 use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::shown::{
-    ShownAppears, ShownField, ShownModelCard, ShownModelState, ShownPicker, ShownPickerRow,
-    ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
+    ShownAppears, ShownField, ShownModelCard, ShownModelState, ShownPasteAnswer, ShownPicker,
+    ShownPickerRow, ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -457,6 +458,17 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             create: at(sheet.create),
             cancel: at(sheet.cancel),
         }),
+        paste_asked: (shown.paste_asked.into_iter().flatten())
+            .map(|name| EditorPastedName {
+                text: name.text,
+                of: name.of,
+                answer: name.answer.map(|answer| match answer {
+                    ShownPasteAnswer::Another(stands) => EditorPasteAnswer::Another(stands),
+                    ShownPasteAnswer::LeftOut => EditorPasteAnswer::LeftOut,
+                }),
+                answers: name.answers.into_iter().map(at).collect(),
+            })
+            .collect(),
         look_paste: shown.look_paste.map(|look| EditorLookPaste {
             copy: at(look.copy),
             paste: at(look.paste),
@@ -1000,6 +1012,19 @@ fn editor_table(ctx: &egui::Context, table: ShownTable) -> EditorTable {
             })
             .collect(),
         add_filter: table.add_filter.map(at),
+        filter_form: table.filter_form.map(|form| EditorFilterForm {
+            column: form.column,
+            columns: at(form.columns),
+            tests: (form.tests.into_iter())
+                .map(|(said, picked, rect)| EditorFilterTest {
+                    said,
+                    picked,
+                    rect: at(rect),
+                })
+                .collect(),
+            value: form.value.map(at),
+            take: at(form.take),
+        }),
         pick_columns: table.columns_button.map(at),
         work_out: table.work_out.map(at),
         formula: table.formula.map(at),

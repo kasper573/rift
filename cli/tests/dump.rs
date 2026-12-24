@@ -3,10 +3,13 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use bevy::math::Vec3;
+use editor::import::model::Model;
 use engine::core::content::files::with_fields;
 use engine::core::content::{FileHash, FileShape, RULES_FILE, fields_file, shape_of};
+use engine::core::units::Seconds;
 use serde_json::{Value, json};
-use testkit::{APEX, CLIP, Game, Map, body_clips, path, plain_png, strewn_over};
+use testkit::{APEX, CLIP, Game, Map, body_clips, path, plain_png, rig, skin_glb, strewn_over};
 use walkdir::WalkDir;
 
 #[test]
@@ -244,6 +247,148 @@ fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
     }
 }
 
+/// A designer proves by it that a model took its new shape and kept its old glow.
+#[test]
+fn what_changed_in_a_model_is_told_by_the_names_in_it() {
+    let model = |tall: f32, lit: bool| {
+        let boxes = [
+            (Vec3::ZERO, Vec3::ONE),
+            (Vec3::X * 2.0, Vec3::new(1.0, tall, 1.0)),
+        ];
+        let glb = testkit::boxes_glb(&boxes, "glass", [1.0; 4]);
+        let mut model = Model::read(&glb).expect("a model");
+        let first = model.faces().into_iter().take(if lit { 12 } else { 0 });
+        let first = first.map(|face| face.face).collect();
+        model.set_glowing(&first);
+        model.write()
+    };
+    let with = |lantern: Vec<u8>, attack: f32| {
+        let mut clips = body_clips();
+        for (_, lasts) in clips.iter_mut().filter(|(name, _)| *name == "attack") {
+            *lasts = Seconds(attack);
+        }
+        game()
+            .prop_of("lantern", lantern, json!({}))
+            .body_of("ogre", &clips, json!({}))
+            .asset(BLOWN_UP, blown_up_rig(0.05))
+    };
+    let lantern = format!("{}.glb", path("prop", "lantern"));
+    let ogre = format!("{}.glb", path("body", "ogre"));
+    let before = with(model(1.0, true), 1.0);
+    for (change, after, tells, hides) in [
+        (
+            "a new shape with the old glow",
+            with(model(2.0, true), 1.0),
+            vec![
+                format!("{lantern} /shapes/1/high/1: 1.0 → 2.0"),
+                format!("{lantern} /shapes/1/corners: "),
+            ],
+            vec!["/glow", "/materials", "/normals", ".body.glb"],
+        ),
+        (
+            "a lost glow",
+            with(model(1.0, false), 1.0),
+            vec![format!(
+                "{lantern} /shapes/1/glow: {{\"high\":[0.5,1.0,0.5],\"low\":[-0.5,0.0,-0.5],\"triangles\":12}} → null"
+            )],
+            vec!["/corners", ".body.glb"],
+        ),
+        (
+            "a shorter clip",
+            with(model(1.0, true), 0.75),
+            vec![format!("{ogre} /clips/attack/lasts: 1.0 → 0.75")],
+            vec!["lantern", "/points", "/clips/walk"],
+        ),
+        (
+            "a point moved by four centimetres on a rig laid out in units of its own",
+            with(model(1.0, true), 1.0).asset(BLOWN_UP, blown_up_rig(0.09)),
+            vec![format!("{BLOWN_UP} /points/finger.r/at/0: -0.05 → -0.09")],
+            vec!["lantern", ".body.glb", "/shapes", "hand.r"],
+        ),
+    ] {
+        let told = compared(&before, &after);
+        let models = told.lines().filter(|line| line.contains(".glb /"));
+        let models: Vec<&str> = models.collect();
+        for line in tells {
+            assert!(
+                models.iter().any(|told| told.starts_with(&line)),
+                "{change} says {line}: {models:#?}"
+            );
+        }
+        for hidden in hides {
+            let mut lines = models.iter().filter(|line| !line.starts_with("built/"));
+            assert!(
+                !lines.any(|line| line.contains(hidden)),
+                "{change} says nothing of {hidden}: {models:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_that_moved_is_told_where_the_order_of_its_table_means_something() {
+    let listing = |rarities: [&str; 2], kinds: [&str; 2]| {
+        let game =
+            (rarities.into_iter()).fold(game(), |game, rarity| game.rarity(rarity, json!({})));
+        kinds.into_iter().fold(game, |game, kind| {
+            game.row(
+                "skill_types",
+                kind,
+                json!({ "name": kind, "icon": "icons/hero.png" }),
+            )
+        })
+    };
+    let before = listing(["rare", "epic"], ["fire", "frost"]);
+    let after = listing(["epic", "rare"], ["frost", "fire"]);
+
+    let told = compared(&before, &after);
+
+    let of_the_rules = |line: &&str| line.starts_with("rules.json");
+    let lines: Vec<&str> = told.lines().filter(of_the_rules).collect();
+    assert_eq!(
+        lines,
+        [
+            "rules.json /rarities/1: \"rare\" → \"epic\"",
+            "rules.json /rarities/2: \"epic\" → \"rare\"",
+        ],
+        "{told}"
+    );
+}
+
+/// A rig whose units are a hundred metres long, with its right finger `out` metres off the hand.
+fn blown_up_rig(out: f32) -> Vec<u8> {
+    const UNIT: f32 = 100.0;
+    let mut rig = rig();
+    for node in &mut rig.nodes {
+        node.rest.translation /= UNIT;
+        if node.name == "finger.r" {
+            node.rest.translation.x = -out / UNIT;
+        }
+        if node.parent.is_none() {
+            node.rest.scale = Vec3::splat(UNIT);
+        }
+    }
+    skin_glb(&rig, &[])
+}
+
+/// What a comparison of the dumps of two games prints.
+fn compared(before: &Game, after: &Game) -> String {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folders = [("before", before), ("after", after)].map(|(name, game)| {
+        let folder = scratch.path().join(format!("{name}_game"));
+        game.write_to(&folder);
+        let out = scratch.path().join(name);
+        dump(&folder, &out);
+        out
+    });
+    let compared = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["dump", "--compare", "--whole"])
+        .args(folders)
+        .output()
+        .expect("rift starts");
+    String::from_utf8(compared.stdout).expect("rift prints text")
+}
+
 #[test]
 fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
     let dump = dump_of(&Yard::default().game());
@@ -457,6 +602,9 @@ fn game() -> Game {
             }),
         )
 }
+
+/// A model of the game that none of its content shows.
+const BLOWN_UP: &str = "spare/rig.glb";
 
 /// A picture of the game that none of its content shows.
 const SPARE: &str = "icons/spare.png";

@@ -1,5 +1,6 @@
 //! Files dragged over the window from another program, and what letting go of them does.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use engine::core::content::{AssetKind, ContentFile, table_of};
@@ -7,7 +8,7 @@ use engine::systems::actor::BodyDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
 use ui::egui::{self, Context};
-use ui::{face, sheet, theme};
+use ui::{face, sheet, theme, words};
 
 use crate::app::Editor;
 use crate::import::{self, sheet::SheetPlace};
@@ -61,19 +62,37 @@ impl FileDrop {
         }
     }
 
-    pub fn said(&self, editor: &Editor) -> String {
+    /// What letting go of the files called `names` does, in words.
+    pub fn said(&self, editor: &Editor, names: &[String]) -> String {
+        let files = match names {
+            [one] => one.clone(),
+            several => words::counted(several.len(), "file"),
+        };
+        let does = |one: &'static str, several: &'static str| match names {
+            [_] => one,
+            _ => several,
+        };
+        let (comes, becomes) = (does("comes", "come"), does("becomes", "become"));
         match self {
-            FileDrop::Model { .. } => "becomes the model of this thing".to_owned(),
+            FileDrop::Model { .. } => format!("{files} {becomes} the model of this thing"),
             FileDrop::Body { body } => {
-                format!("comes into {}", named(editor, BodyDef::TABLE, body))
+                format!(
+                    "{files} {comes} into {}",
+                    named(editor, BodyDef::TABLE, body)
+                )
             }
             FileDrop::BodyOf { creature } => {
                 let table = table_of(creature).unwrap_or_default();
-                format!("becomes the body of {}", named(editor, table, creature))
+                let creature = named(editor, table, creature);
+                format!("{files} {becomes} the body of {creature}")
             }
-            FileDrop::Letters { folder } => format!("fills the letters {}", file_title(folder)),
+            FileDrop::Letters { folder } => {
+                let fills = does("fills", "fill");
+                format!("{files} {fills} the letters {}", file_title(folder))
+            }
             FileDrop::Import { folder } => {
-                format!("comes into {}", lists::group_in_open_list(editor, folder))
+                let into = lists::group_in_open_list(editor, folder);
+                format!("{files} {comes} into {into}")
             }
         }
     }
@@ -82,12 +101,15 @@ impl FileDrop {
 /// The names of the files dragged over the window, while any are.
 pub fn dragged(ctx: &Context) -> Option<Vec<String>> {
     let names: Vec<String> = ctx.input(|input| {
+        // On X11 a drag that moves on before its files are known tells each of them once more.
+        let mut told = HashSet::new();
         let over = input.raw.hovered_files.iter();
-        over.map(|file| match &file.path {
-            Some(path) => name_of(path),
-            None => file.mime.clone(),
-        })
-        .collect()
+        over.filter(|file| file.path.as_ref().is_none_or(|path| told.insert(path)))
+            .map(|file| match &file.path {
+                Some(path) => name_of(path),
+                None => file.mime.clone(),
+            })
+            .collect()
     });
     (!names.is_empty()).then_some(names)
 }
@@ -127,11 +149,7 @@ pub(crate) fn show(editor: &mut Editor, ctx: &Context) {
     let Some(names) = dragged(ctx) else {
         return;
     };
-    let what = match names.as_slice() {
-        [one] => one.clone(),
-        many => format!("{} files", many.len()),
-    };
-    let said = format!("{what} {}", FileDrop::on(editor, &names).said(editor));
+    let said = FileDrop::on(editor, &names).said(editor, &names);
     egui::Area::new(egui::Id::new("dragged files"))
         .order(egui::Order::Tooltip)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, BELOW_THE_BAR))

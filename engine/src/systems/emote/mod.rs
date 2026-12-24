@@ -160,6 +160,7 @@ impl ContentFile for EmoteRow {
     const TABLE: &'static str = "emotes";
     const ONE: &'static str = "emote";
     const SHAPE: FileShape = FileShape::Row;
+    const ORDERED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 24);

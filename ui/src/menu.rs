@@ -6,8 +6,9 @@ use egui::{
     PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, Ui, Vec2, WidgetText,
 };
 
+use crate::draft::{clear_draft, draft_of, set_draft};
 use crate::glyph::Mark;
-use crate::{keys, theme};
+use crate::{input, keys, theme};
 
 /// A plain button that opens a menu, its caret on the right.
 pub fn button<R>(
@@ -130,6 +131,47 @@ pub fn opened_afresh(ui: &Ui, id: egui::Id) -> bool {
     let last = ui.ctx().data(|d| d.get_temp::<u64>(shown_id));
     ui.ctx().data_mut(|d| d.insert_temp(shown_id, pass));
     last.is_none_or(|last| last + 1 < pass)
+}
+
+/// How many entries a menu lists before they can be searched.
+const AT_A_GLANCE: usize = 12;
+
+/// What the entries of a menu are searched for.
+#[derive(Clone, Debug, Default)]
+pub struct MenuSearch {
+    typed: String,
+    /// Whether the first entry found is asked for.
+    pub entered: bool,
+}
+
+impl MenuSearch {
+    pub fn finds(&self, entry: &str) -> bool {
+        entry.to_lowercase().contains(&self.typed)
+    }
+}
+
+/// The box that one of `count` entries of the menu `id` is found by: none is drawn where all of
+/// them are seen at a glance.
+pub fn search(ui: &mut Ui, id: Id, count: usize) -> MenuSearch {
+    if count <= AT_A_GLANCE {
+        return MenuSearch::default();
+    }
+    let id = id.with("search");
+    if opened_afresh(ui, id) {
+        clear_draft(ui, id);
+    }
+    let mut typed = draft_of(ui, id).unwrap_or_default();
+    let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Filter…"));
+    if field.changed() {
+        set_draft(ui, id, &typed);
+    }
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    input::default_focus(ui, &field);
+    let typed = typed.trim().to_lowercase();
+    MenuSearch {
+        entered: entered && !typed.is_empty(),
+        typed,
+    }
 }
 
 /// The menu, or the list to choose from, that was opened last of those open.

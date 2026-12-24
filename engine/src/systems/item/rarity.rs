@@ -138,6 +138,7 @@ impl ContentFile for ItemRarityDef {
     const TABLE: &'static str = "rarities";
     const ONE: &'static str = "rarity";
     const SHAPE: FileShape = FileShape::Row;
+    const ORDERED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

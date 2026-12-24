@@ -277,6 +277,7 @@ pub fn combo(id_salt: impl egui::AsIdSalt) -> Combo {
         fits: Vec::new(),
         width: None,
         truncate: false,
+        stays: false,
     }
 }
 
@@ -287,6 +288,7 @@ pub struct Combo {
     fits: Vec<WidgetText>,
     width: Option<f32>,
     truncate: bool,
+    stays: bool,
 }
 
 impl Combo {
@@ -318,6 +320,13 @@ impl Combo {
     /// Keeps the button `width` wide, cutting its text short where it doesn't fit.
     pub fn truncate(mut self) -> Combo {
         self.truncate = true;
+        self
+    }
+
+    /// Keeps the list open as it is pressed, for one with more in it than its choices: a choice
+    /// closes it with [`Ui::close`].
+    pub fn stays_open(mut self) -> Combo {
+        self.stays = true;
         self
     }
 
@@ -391,7 +400,11 @@ impl Combo {
         let list = egui::Popup::menu(&response)
             .id(popup)
             .width(rect.width())
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .close_behavior(if self.stays {
+                egui::PopupCloseBehavior::CloseOnClickOutside
+            } else {
+                egui::PopupCloseBehavior::CloseOnClick
+            })
             .style(egui::style::StyleModifier::from(
                 crate::popup_style as fn(&mut egui::Style),
             ))

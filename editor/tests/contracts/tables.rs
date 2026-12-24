@@ -3,6 +3,7 @@
 
 use editor::app::Editor;
 use editor::project::ContentEdit;
+use editor::shown::ShownPasteAnswer;
 use engine::core::content::fields_file;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
@@ -209,6 +210,8 @@ fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
     sheet.type_over(&mut editor, "12", Key::Enter);
     assert_eq!(sheet.cell(&juno, "Xp").0, "12");
     sheet.mark(&mut editor, &juno, "Class");
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.press(&mut editor, Key::Escape, Modifiers::NONE);
     sheet.type_over(&mut editor, "Rogue", Key::Enter);
 
     let file = file_of(&mut editor, &juno);
@@ -228,6 +231,35 @@ fn a_cell_that_holds_a_thing_or_a_word_is_typed_as_either() {
         sheet.type_over(&mut editor, typed, Key::Enter);
         assert_eq!(file_of(&mut editor, &charm)["category"], held, "{typed}");
     }
+}
+
+#[test]
+fn everything_in_a_table_is_marked_at_once_and_a_new_filter_begins_on_the_column_marked_last() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(testers(), &scratch);
+    let juno = path("test_character", "juno");
+    let mut sheet = Sheet::of(&mut editor, "test_character");
+    let begins_on = |sheet: &mut Sheet, editor: &mut Editor| {
+        let add = sheet.shown.add_filter.expect("a button that adds a filter");
+        sheet.click(editor, add.center());
+        let form = sheet
+            .shown
+            .filter_form
+            .clone()
+            .expect("a filter being made");
+        sheet.click(editor, add.center());
+        form.column
+    };
+    let added = sheet.shown.columns.last().expect("a column").1.clone();
+    assert_eq!(begins_on(&mut sheet, &mut editor), added);
+
+    sheet.mark(&mut editor, &juno, "Class");
+    assert_eq!(begins_on(&mut sheet, &mut editor), "Class");
+
+    sheet.mark(&mut editor, &juno, "Class");
+    sheet.press(&mut editor, Key::A, Modifiers::COMMAND);
+    let cells = &sheet.shown.cells;
+    assert!(cells.len() > 1 && cells.iter().all(|cell| cell.marked));
 }
 
 #[test]
@@ -264,9 +296,12 @@ fn a_paste_asks_once_what_stands_for_a_name_it_cannot_find_before_it_writes_any(
         }
         if let Some(leave) = sheet.drawn.rect("Leave it out") {
             assert!(sheet.drawn.rect("sometimes").is_some());
+            assert!(sheet.asked[0].answer.is_none());
             assert_eq!(hands(&mut editor), ["Main hand", "Main hand"]);
             sheet.click(&mut editor, leave.center());
         }
+        let answer = sheet.asked[0].answer.as_ref();
+        assert!(matches!(answer, Some(ShownPasteAnswer::LeftOut)));
         let apply = sheet.drawn.at("Apply");
         sheet.click(&mut editor, apply);
 

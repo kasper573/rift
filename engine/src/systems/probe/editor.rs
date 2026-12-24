@@ -124,6 +124,8 @@ pub struct EditorSnapshot {
     pub import_sheet: Option<EditorImportSheet>,
     /// Where the look in front is copied and another pasted, when it shows.
     pub look_paste: Option<EditorLookPaste>,
+    /// The names a paste asks about before it writes anything, while it does.
+    pub paste_asked: Vec<EditorPastedName>,
     /// The groups of clothes a dragged piece can be let go on, while one is dragged.
     pub drop_groups: Vec<EditorDropGroup>,
     pub scenery: EditorScenery,
@@ -352,6 +354,8 @@ pub struct EditorTable {
     pub filters: Vec<EditorTableFilter>,
     #[schemars(with = "Option<RectSchema>")]
     pub add_filter: Option<Rect<WindowPx>>,
+    /// The filter being made or changed, while one is.
+    pub filter_form: Option<EditorFilterForm>,
     /// The list of all there is to show in columns.
     #[schemars(with = "Option<RectSchema>")]
     pub pick_columns: Option<Rect<WindowPx>>,
@@ -409,6 +413,53 @@ pub struct EditorTableFilter {
     pub rect: Rect<WindowPx>,
     #[schemars(with = "RectSchema")]
     pub cross: Rect<WindowPx>,
+}
+
+/// A filter being made or changed.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorFilterForm {
+    /// What the column it narrows by is called.
+    pub column: String,
+    /// The box that picks another column.
+    #[schemars(with = "RectSchema")]
+    pub columns: Rect<WindowPx>,
+    pub tests: Vec<EditorFilterTest>,
+    /// The box of what the cells are held against, where the test takes that.
+    #[schemars(with = "Option<RectSchema>")]
+    pub value: Option<Rect<WindowPx>>,
+    /// The button that takes the filter.
+    #[schemars(with = "RectSchema")]
+    pub take: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorFilterTest {
+    pub said: String,
+    pub picked: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A name in a paste that nothing goes by.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPastedName {
+    pub text: String,
+    /// What it could be of: a column of the table, or the body that lacks it.
+    pub of: String,
+    /// The answer given to it, none until one is.
+    pub answer: Option<EditorPasteAnswer>,
+    /// Where it is answered, in reading order: the box that picks what stands for it and the button
+    /// that leaves it out, or once it is left out the cross that takes that back.
+    #[schemars(with = "Vec<RectSchema>")]
+    pub answers: Vec<Rect<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorPasteAnswer {
+    /// What stands for it, as it is called.
+    Another(String),
+    LeftOut,
 }
 
 /// A text a renamed row's old name is still written in.

@@ -8,6 +8,7 @@ mod exact;
 mod owners;
 
 pub use areas::LatticeSide;
+pub(super) use bodies::key_bytes;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -82,6 +83,6 @@ fn sort_written<T: Serialize>(values: &mut Vec<T>) -> io::Result<()> {
     Ok(())
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     FileHash::of(bytes).hash
 }

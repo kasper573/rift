@@ -54,8 +54,13 @@ pub fn run(game: &Path, timings: Option<&Path>) {
 /// Rewrites every file of the game that doesn't read as the editor writes it, as the editor writes
 /// it: what each holds stays, only its layout changes.
 pub fn format(game: &Path) {
-    let content =
-        folder::load(game, "format", LoadPurpose::Play).unwrap_or_else(|report| panic!("{report}"));
+    let content = match folder::load(game, "format", LoadPurpose::Play) {
+        Ok(content) => content,
+        Err(report) => {
+            eprintln!("does not load:\n{report}");
+            std::process::exit(1);
+        }
+    };
     let rewritten = as_the_editor_writes(game, content);
     for file in &rewritten.differing {
         fs::write(game.join(file), rewritten.editors(file)).expect("a rewritten file of the game");

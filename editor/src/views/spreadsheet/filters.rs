@@ -1,6 +1,6 @@
 //! What narrows a table: a chip for each filter, changed where it stands.
 
-use ui::egui::{self, Ui};
+use ui::egui::{self, Rect, Ui};
 use ui::glyph::Mark;
 use ui::input::InputField;
 use ui::{controls, face, ink, menu, theme};
@@ -12,17 +12,24 @@ use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::project::Project;
 use crate::schema;
-use crate::shown;
+use crate::shown::{self, ShownFilterForm};
 use crate::user::{FilterTest, TableFilter, TableView};
 
 /// The filters of the table of `table`, and the button that adds one.
 pub(super) fn show(
-    editor: &Editor,
+    editor: &mut Editor,
     ui: &mut Ui,
     table: &str,
     sheet: &SheetShown,
     view: &mut TableView,
 ) {
+    let state = editor.views.spreadsheet.view_or_default(table);
+    let marked = state.marked.as_ref().map(|(_, (_, column))| column);
+    let begins = match (marked, state.names.is_empty()) {
+        (Some(column), _) => column.clone(),
+        (None, false) => NAME.to_owned(),
+        (None, true) => view.columns.last().map_or(NAME, String::as_str).to_owned(),
+    };
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -30,6 +37,7 @@ pub(super) fn show(
         project,
         table,
         sheet,
+        begins,
     };
     let mut removed = None;
     let mut told = Vec::new();
@@ -93,6 +101,9 @@ struct FilterForm<'f> {
     project: &'f Project,
     table: &'f str,
     sheet: &'f SheetShown,
+    /// The column a new filter is of until another is picked: the one marked, else the one that was
+    /// added last.
+    begins: String,
 }
 
 impl FilterForm<'_> {
@@ -117,13 +128,7 @@ impl FilterForm<'_> {
     fn show(&self, ui: &mut Ui, held: Option<&TableFilter>) -> Option<TableFilter> {
         let id = ui.id().with("filter");
         let begins = held.cloned().unwrap_or_else(|| TableFilter {
-            field: self
-                .sheet
-                .view
-                .columns
-                .first()
-                .cloned()
-                .unwrap_or_else(|| NAME.to_owned()),
+            field: self.begins.clone(),
             test: FilterTest::Is,
             value: String::new(),
         });
@@ -132,7 +137,7 @@ impl FilterForm<'_> {
         }
         let mut draft: TableFilter = ui.data(|data| data.get_temp(id)).unwrap_or(begins);
         let before = draft.field.clone();
-        controls::combo(id.with("column"))
+        let columns = controls::combo(id.with("column"))
             .named("What it filters by")
             .width(ui.available_width())
             .selected_text(self.title(&draft.field))
@@ -152,9 +157,19 @@ impl FilterForm<'_> {
         if before != draft.field {
             draft.value.clear();
         }
+        let mut told = ShownFilterForm {
+            column: self.title(&draft.field),
+            columns: columns.response.rect,
+            tests: Vec::new(),
+            value: None,
+            take: Rect::NOTHING,
+        };
         ui.horizontal(|ui| {
             for &test in tests {
-                if ui::chip::mode(ui, test.words(), draft.test == test).clicked() {
+                let on = draft.test == test;
+                let chip = ui::chip::mode(ui, test.words(), on);
+                told.tests.push((test.words().to_owned(), on, chip.rect));
+                if chip.clicked() {
                     draft.test = test;
                 }
             }
@@ -163,14 +178,17 @@ impl FilterForm<'_> {
         let mut done = false;
         if compares {
             let field = InputField::new(&mut draft.value).hint("What").show(ui);
+            told.value = Some(field.rect);
             done = field.lost_focus() && ui.input(|input| EditorKey::Confirm.pressed(input));
             done |= self.offered(ui, column, root, &mut draft.value);
         }
         let whole = !compares || !draft.value.trim().is_empty();
-        done |= ui
+        let take = ui
             .add_enabled_ui(whole, |ui| controls::primary(ui, "Filter"))
-            .inner
-            .clicked();
+            .inner;
+        done |= take.clicked();
+        told.take = take.rect;
+        shown::table(ui.ctx(), |shown| shown.filter_form = Some(told));
         ui.data_mut(|data| data.insert_temp(id, draft.clone()));
         (done && whole).then(|| {
             ui.data_mut(|data| data.remove::<TableFilter>(id));

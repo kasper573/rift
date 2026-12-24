@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+const OAK: &str = "models/props/oak.prop.glb.json";
 const WOLF: &str = "definitions/npc/wolf.npc.json";
 const VENOM: &str = "definitions/status/venom.damage_type.json";
 const VENOM_ROW: &str = "definitions/rules.json/damage_types/venom.json";
@@ -21,6 +22,7 @@ fn a_dump_equals_itself_and_one_changed_value_is_named_where_it_stands() {
             json!([{"prop": "oak", "x": 1.5}]),
         ),
         ("built/messages.json", json!({"hello": "Hello"})),
+        (OAK, json!({"shapes": {"oak": {"triangles": 12}}})),
     ]);
     let same = compare(&dump, &dump, Files::default());
     assert!(same.passed, "{}", same.printed);
@@ -72,6 +74,12 @@ fn a_dump_equals_itself_and_one_changed_value_is_named_where_it_stands() {
             "built/messages /hello: \"Hello\" → \"Hi\"".to_owned(),
         ),
         (
+            OAK,
+            "/shapes/oak/triangles",
+            json!(14),
+            "props/oak.prop.glb /shapes/oak/triangles: 12 → 14".to_owned(),
+        ),
+        (
             "dump.json",
             "/areas/0",
             json!("world/fen.area"),
@@ -118,6 +126,7 @@ fn what_the_name_map_renames_is_equal_under_its_new_name() {
             "built/owners/npc/wolf.npc.json",
             json!({"deals": "status/venom.damage_type.json"}),
         ),
+        (OAK, json!({"shapes": {"oak": {"triangles": 12}}})),
     ]);
     let new = files([
         (
@@ -147,6 +156,10 @@ fn what_the_name_map_renames_is_equal_under_its_new_name() {
             "built/owners/beasts/wolf.npc.json",
             json!({"deals": "venom"}),
         ),
+        (
+            "models/props/elm.prop.glb.json",
+            json!({"shapes": {"oak": {"triangles": 12}}}),
+        ),
     ]);
     let map = json!({
         "names": {
@@ -171,7 +184,7 @@ fn what_the_name_map_renames_is_equal_under_its_new_name() {
             new,
             Files {
                 map: Some(map.clone()),
-                allowed: None,
+                ..Files::default()
             },
         )
     };
@@ -221,7 +234,7 @@ fn the_maps_fields_say_nothing_of_what_is_built() {
         &new,
         Files {
             map: Some(map),
-            allowed: None,
+            ..Files::default()
         },
     );
     assert!(!found.passed);
@@ -248,7 +261,7 @@ fn a_field_whose_form_changed_by_a_rule_is_counted_apart() {
             new,
             Files {
                 map: Some(map.clone()),
-                allowed: None,
+                ..Files::default()
             },
         )
     };
@@ -299,7 +312,7 @@ fn one_definition_moves_apart_from_its_kind_and_gains_what_the_map_says() {
             new,
             Files {
                 map: Some(map.clone()),
-                allowed: None,
+                ..Files::default()
             },
         )
     };
@@ -348,7 +361,7 @@ fn a_file_written_into_all_that_named_it_is_compared_in_each() {
             &new,
             Files {
                 map: Some(map.clone()),
-                allowed: None,
+                ..Files::default()
             },
         );
         assert_eq!(found.differences(), differences, "{}", found.printed);
@@ -379,7 +392,7 @@ fn the_areas_stand_in_the_order_the_map_states() {
             &new,
             Files {
                 map: Some(map.clone()),
-                allowed: None,
+                ..Files::default()
             },
         );
         assert_eq!(found.passed, passes, "{map}: {}", found.printed);
@@ -415,8 +428,8 @@ fn an_allowed_difference_lets_its_exact_values_through_and_must_match() {
             &old,
             &files([(WOLF, new.clone())]),
             Files {
-                map: None,
                 allowed: Some(allowed),
+                ..Files::default()
             },
         );
         assert_eq!(found.passed, passes, "{new}: {}", found.printed);
@@ -457,12 +470,33 @@ fn a_definition_only_one_dump_has_fails() {
             new,
             Files {
                 map: Some(map),
-                allowed: None,
+                ..Files::default()
             },
         );
         assert!(!found.passed, "{line}");
         assert_eq!(found.differences(), [line]);
     }
+}
+
+#[test]
+fn a_long_value_is_cut_short_unless_it_is_asked_for_whole() {
+    let one = files([]);
+    let words = "Grr ".repeat(400);
+    let both = files([(WOLF, json!({ "says": words }))]);
+    let cut = compare(&one, &both, Files::default());
+    let whole = Files {
+        whole: true,
+        ..Files::default()
+    };
+    let whole = compare(&one, &both, whole);
+
+    let line = format!("npc/wolf.npc.json: nothing → {{\"says\":\"{words}\"}}");
+    assert_eq!(whole.differences(), [line.as_str()]);
+    let [short] = cut.differences()[..] else {
+        panic!("{}", cut.printed);
+    };
+    assert!(short.ends_with("… (1611 bytes)"), "{short}");
+    assert!(cut.noted.contains("--whole"), "{}", cut.noted);
 }
 
 #[test]
@@ -493,7 +527,7 @@ fn two_old_definitions_share_a_new_one_only_where_fields_keep_them_apart() {
             &files([("definitions/wolf.body.json", new)]),
             Files {
                 map: Some(json!({"names": names, "fields": fields})),
-                allowed: None,
+                ..Files::default()
             },
         );
         assert_eq!(found.passed, passes, "{}", found.printed);
@@ -525,7 +559,7 @@ fn copies_of_a_file_that_became_one_are_equal_to_it_where_they_were_all_the_same
             &one,
             Files {
                 map: Some(json!({ "names": names })),
-                allowed: None,
+                ..Files::default()
             },
         );
         assert_eq!(found.passed, passes, "{second}: {}", found.printed);
@@ -557,12 +591,15 @@ fn with(dump: &Dump, file: &str, field: &str, value: Value) -> Dump {
 /// The files the compare is told to read beside the dumps.
 #[derive(Default)]
 struct Files {
+    whole: bool,
     map: Option<Value>,
     allowed: Option<Value>,
 }
 
 struct Compared {
     passed: bool,
+    /// What is said beside the report.
+    noted: String,
     printed: String,
 }
 
@@ -596,15 +633,16 @@ fn compare(before: &Dump, after: &Dump, files: Files) -> Compared {
             command.arg(option).arg(file);
         }
     }
+    if files.whole {
+        command.arg("--whole");
+    }
     let output = command.output().expect("rift runs");
     let printed = String::from_utf8(output.stdout).expect("rift prints text");
+    let noted = String::from_utf8_lossy(&output.stderr).into_owned();
     let code = output.status.code();
-    assert!(
-        matches!(code, Some(0 | 1)),
-        "{code:?}: {printed}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(matches!(code, Some(0 | 1)), "{code:?}: {printed}{noted}");
     Compared {
+        noted,
         passed: code == Some(0),
         printed,
     }

@@ -14,7 +14,7 @@ use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
 use ui::input::InputField;
-use ui::{colour, controls, face, theme};
+use ui::{colour, controls, face, menu, theme};
 
 use super::{
     FormAction, FormChange, FormCx, as_type, choices, error_line, lists, name_in, object, several,
@@ -858,11 +858,19 @@ fn named(
         .named(cx.name_at(path))
         .width(ui.available_width().min(CHOICE))
         .truncate()
+        .stays_open()
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            for choice in &choices {
-                ui.selectable_value(&mut picked, choice.name.clone(), &choice.name)
+            let search = menu::search(ui, ui.id(), choices.len());
+            let mut takes_first = search.entered;
+            for choice in choices.iter().filter(|choice| search.finds(&choice.name)) {
+                let entry = ui
+                    .selectable_label(choice.name == current, &choice.name)
                     .on_hover_text(&choice.note);
+                if std::mem::take(&mut takes_first) || entry.clicked() {
+                    picked.clone_from(&choice.name);
+                    ui.close();
+                }
             }
         });
     if std::mem::take(&mut cx.autofocus) {

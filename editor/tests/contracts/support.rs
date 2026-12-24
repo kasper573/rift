@@ -438,6 +438,8 @@ pub struct Frames {
     ctx: egui::Context,
     screen: egui::Vec2,
     time: f64,
+    /// The files another program holds over the window.
+    pub held_over: Vec<egui::HoveredFile>,
     /// The text copied last.
     pub copied: Option<String>,
 }
@@ -450,6 +452,7 @@ impl Frames {
             ctx,
             screen,
             time: 0.0,
+            held_over: Vec::new(),
             copied: None,
         }
     }
@@ -474,6 +477,7 @@ impl Frames {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
+            hovered_files: self.held_over.clone(),
             events,
             ..Default::default()
         };
@@ -633,6 +637,16 @@ impl Window {
     /// One tall enough that a page shows whole.
     pub fn tall() -> Window {
         Window(Frames::new(egui::vec2(1600.0, 4000.0)))
+    }
+
+    /// Draws the editor while another program holds `files` over it.
+    pub fn held_over(&mut self, editor: &mut Editor, files: &[&str]) -> Drawn {
+        let files = files.iter().map(|file| egui::HoveredFile {
+            path: Some(file.into()),
+            ..Default::default()
+        });
+        self.0.held_over = files.collect();
+        self.frame(editor, Vec::new())
     }
 
     /// Draws a frame with `events`, then as many more as things take to settle.

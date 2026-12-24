@@ -1,11 +1,11 @@
 //! What a model that comes back from another program lost on the way and what of it is new, told
 //! line by line, each of which can be kept as it was.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::math::{IVec3, Vec3};
 use engine::core::content::gltf;
-use engine::core::units::Millis;
+use engine::core::units::{Degrees, Millis};
 use ui::words::{self, counted};
 
 use super::model::{ClipChange, Face, MaterialLook, Model, MovedRest, StoodFace};
@@ -20,8 +20,6 @@ pub enum ModelPart {
     Shape(String),
     Material(String),
     Point(String),
-    /// The keys of every clip that still moves as it did.
-    Clips,
     Clip(String),
     /// Which of its triangles glow.
     Glow,
@@ -118,8 +116,9 @@ impl RepairedModel {
         Some((whole(&self.was)?, whole(&self.came)?))
     }
 
-    /// What came back as it was, in words: nothing where the model holds no clips and joints.
-    pub fn unchanged(&self) -> Option<String> {
+    /// What came back as it was, in words, naming `point` where it is among it: nothing where the
+    /// model holds no clips and joints.
+    pub fn unchanged(&self, point: Option<&str>) -> Option<String> {
         let told = |part: &dyn Fn(&ModelPart) -> bool| {
             self.changes
                 .iter()
@@ -141,9 +140,23 @@ impl RepairedModel {
                 many => format!("the {other}{many} clips"),
             });
         }
-        let joints = self.was.joints().len();
-        if joints > 1 && told(&|part| matches!(part, ModelPart::Joint(_) | ModelPart::Rests)) == 0 {
-            said.push(format!("all {joints} joints"));
+        let joints = self.was.joints();
+        let moved = |name: &String| {
+            let mut parts = self.changes.iter().map(|change| &change.part);
+            parts.any(|part| matches!(part, ModelPart::Point(point) if point == name))
+        };
+        let others = joints.iter().filter(|joint| !moved(joint)).count();
+        if others > 1 && told(&|part| matches!(part, ModelPart::Joint(_) | ModelPart::Rests)) == 0 {
+            let which = if others < joints.len() {
+                "the other"
+            } else {
+                "all"
+            };
+            let among = (point.map(str::to_owned))
+                .filter(|point| joints.contains(point) && !moved(point))
+                .map(|point| format!(", {point} among them"));
+            let among = among.unwrap_or_default();
+            said.push(format!("{which} {others} joints{among}"));
         }
         (!said.is_empty()).then(|| words::join_and(&said))
     }
@@ -156,7 +169,7 @@ pub fn repaired(was: &[u8], came: &[u8]) -> Result<RepairedModel, String> {
         return Err("it isn't a whole glTF binary".to_owned());
     }
     gltf::inspect(came)?;
-    let was = Model::read(was).map_err(|reason| format!("the old file: {reason}"))?;
+    let mut was = Model::read(was).map_err(|reason| format!("the old file: {reason}"))?;
     let mut came = Model::read(came)?;
     let meant = came.take_mark();
     if was.shows_nothing() {
@@ -164,6 +177,16 @@ pub fn repaired(was: &[u8], came: &[u8]) -> Result<RepairedModel, String> {
     }
     came.take_wrapping(&was);
     came.take_unnamed(&was);
+    let (_, points, rests) = stood_as(&was, &came);
+    let moved: BTreeSet<String> = rests.into_iter().map(|rest| rest.joint).collect();
+    if came.has_joints() && moved.is_subset(&points) {
+        // Another program hands every joint back a hair off.
+        came.take_rests(&was, &moved);
+    }
+    let moved = moved.intersection(&points).cloned().collect();
+    was.let_go_of(&moved);
+    came.let_go_of(&moved);
+    came.take_clips_alike(&was);
     let changes = changes(&was, &came);
     let lost = changes.iter().filter(|change| change.lost && !meant);
     let kept = lost.map(|change| change.part.clone()).collect();
@@ -180,6 +203,23 @@ pub fn repaired(was: &[u8], came: &[u8]) -> Result<RepairedModel, String> {
 const MOVED: f32 = 0.002;
 /// How far apart the corners of two triangles may be for them to be the same one.
 const SAME_CORNER: f32 = 0.000_1;
+
+/// `came` set right and its joints resting as in `was`, so that what else changed isn't told of
+/// every triangle, with the points that stand by themselves left where they are, and all that rested
+/// elsewhere.
+fn stood_as(was: &Model, came: &Model) -> (Model, BTreeSet<String>, Vec<MovedRest>) {
+    let mut stood = came.clone();
+    stood.set_fit(was.fit().unwrap_or_default());
+    if !stood.has_joints() && !was.shows_nothing() {
+        return (stood, BTreeSet::new(), Vec::new());
+    }
+    let points = stood.lone_points(was);
+    let rests = stood.moved_rests(was);
+    if rests.iter().any(|rest| !points.contains(&rest.joint)) {
+        stood.take_rests(was, &points);
+    }
+    (stood, points, rests)
+}
 
 /// Everything `came` holds otherwise than `was`.
 pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
@@ -206,15 +246,14 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             lost,
         );
     }
-    // Set right the same way, so that what else changed isn't told of every triangle.
-    let mut came = came.clone();
-    came.set_fit(was.fit().unwrap_or_default());
-    if came.has_joints() || was.shows_nothing() {
-        let moved = came.moved_rests(was);
-        if let Some(says) = told_of_rests(&moved) {
-            tell(ModelPart::Rests, says, nothing(), true);
-            came.take_rests(was);
-        }
+    let (came, points, rests) = stood_as(was, came);
+    let turned: BTreeMap<&str, Degrees> = (rests.iter())
+        .filter(|rest| points.contains(&rest.joint))
+        .map(|rest| (rest.joint.as_str(), rest.turned))
+        .collect();
+    let joints = rests.iter().filter(|rest| !points.contains(&rest.joint));
+    if let Some(says) = told_of_rests(&joints.collect::<Vec<_>>()) {
+        tell(ModelPart::Rests, says, nothing(), true);
     }
     let came = &came;
     let (was_joints, came_joints) = (was.joints(), came.joints());
@@ -289,28 +328,13 @@ pub fn changes(was: &Model, came: &Model) -> Vec<ModelChange> {
             continue;
         };
         let moved = known.distance(*at);
-        if moved > MOVED {
-            tell(
-                ModelPart::Point(name.clone()),
-                format!("{name} moved {:.0} mm", moved * 1000.0),
-                nothing(),
-                false,
-            );
-        }
-    }
-    let written_anew = (was.clips().iter())
-        .filter(|name| came.clip_change(was, name) == Some(ClipChange::WrittenAnew))
-        .count();
-    if written_anew > 0 {
-        tell(
-            ModelPart::Clips,
-            format!(
-                "Clips: {} nobody changed came back with other keys",
-                counted(written_anew, "clip")
-            ),
-            "They move as they did".to_owned(),
-            true,
-        );
+        let turned = turned.get(name.as_str()).filter(|turned| turned.0 >= 1.0);
+        let says = match turned {
+            _ if moved > MOVED => format!("{name} moved {:.0} mm", moved * 1000.0),
+            Some(turned) => format!("{name} turned {:.0}°", turned.0),
+            None => continue,
+        };
+        tell(ModelPart::Point(name.clone()), says, nothing(), false);
     }
     let mut clips = was.clips();
     clips.extend(
@@ -372,17 +396,13 @@ pub fn keeping(was: &Model, mut came: Model, kept: &BTreeSet<ModelPart>) -> Mode
     for part in kept {
         match part {
             ModelPart::Fit => came.set_fit(was.fit().unwrap_or_default()),
-            ModelPart::Rests => came.take_rests(was),
+            ModelPart::Rests => {
+                let points = came.lone_points(was);
+                came.take_rests(was, &points);
+            }
             ModelPart::Shape(name) => came.take_shape(was, name),
             ModelPart::Material(name) => came.take_material(was, name),
             ModelPart::Point(name) => came.take_point(was, name),
-            ModelPart::Clips => {
-                for name in was.clips() {
-                    if came.clip_change(was, &name) == Some(ClipChange::WrittenAnew) {
-                        came.take_clip(was, &name);
-                    }
-                }
-            }
             ModelPart::Clip(name) => came.take_clip(was, name),
             ModelPart::Glow => {
                 let glowing = carried(was, &came);
@@ -396,7 +416,7 @@ pub fn keeping(was: &Model, mut came: Model, kept: &BTreeSet<ModelPart>) -> Mode
 
 /// The joints that rest elsewhere, as one line: an export writes them all as they stood in the frame
 /// that was open.
-fn told_of_rests(moved: &[MovedRest]) -> Option<String> {
+fn told_of_rests(moved: &[&MovedRest]) -> Option<String> {
     let far = |rest: &MovedRest| {
         if rest.by.0 >= f64::from(MOVED) {
             format!("moved {:.0} mm", rest.by.0 * 1000.0)
@@ -404,7 +424,7 @@ fn told_of_rests(moved: &[MovedRest]) -> Option<String> {
             format!("turned {:.0}°", rest.turned.0)
         }
     };
-    let most = moved.iter().max_by(|a, b| {
+    let most = moved.iter().copied().max_by(|a, b| {
         let how_far = |rest: &MovedRest| rest.by.0 + f64::from(rest.turned.0.to_radians());
         how_far(a).total_cmp(&how_far(b))
     })?;

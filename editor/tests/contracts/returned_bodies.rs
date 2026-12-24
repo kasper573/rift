@@ -3,7 +3,7 @@
 
 use bevy::math::{Mat4, Quat, Vec3};
 use editor::import::model::{ClipChange, MEANT_MARK, Model};
-use editor::import::repair::{self, ModelPart, RepairedModel};
+use editor::import::repair::{self, ModelPart, PartChoice, RepairedModel};
 use engine::core::content::gltf::{self, NodeTree};
 use engine::core::units::Seconds;
 use serde_json::{Value, json};
@@ -14,6 +14,10 @@ struct Written {
     tail: Quat,
     /// Where the seat stands on the tail.
     seat: Vec3,
+    /// Whether the seat is a joint, which each clip then holds where it stands.
+    jointed: bool,
+    /// How far from there the clips hold it.
+    lifted: f32,
     /// How far the wag goes, by how many keys it is written with, and how long it runs.
     wag: (f32, usize, f32),
     bite: f32,
@@ -22,12 +26,18 @@ struct Written {
     mark: Option<&'static str>,
 }
 
+/// How many of the units its joints are laid out in make a metre: a rig made in centimetres and
+/// blown up again lies in units a hundred metres long.
+const UNITS: f32 = 0.01;
+
 impl Written {
     fn at_first() -> Written {
         Written {
             tail: Quat::IDENTITY,
             seat: Vec3::new(0.0, 0.2, 0.0),
-            wag: (0.6, 3, 1.0),
+            jointed: false,
+            lifted: 0.0,
+            wag: (2.4, 3, 1.0),
             bite: 0.4,
             weights: 0.0,
             mark: None,
@@ -39,15 +49,19 @@ impl Written {
     fn by_hand() -> Written {
         Written {
             tail: Quat::from_rotation_z(0.6),
-            wag: (0.6, 26, 0.98),
+            wag: (2.4, 26, 0.98),
             ..Written::at_first()
         }
     }
 
+    fn seat_rests(&self) -> Vec3 {
+        self.seat * UNITS
+    }
+
     fn glb(&self) -> Vec<u8> {
         let mut file = Buffers::default();
-        let hip = Mat4::from_translation(Vec3::Y);
-        let hangs = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.5));
+        let hip = Mat4::from_translation(Vec3::Y) * Mat4::from_scale(Vec3::ONE / UNITS);
+        let hangs = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.5 * UNITS));
         let tail = hip * hangs * Mat4::from_quat(self.tail);
         let points = [
             (Vec3::new(0.0, 1.0, 0.0), 0),
@@ -78,18 +92,30 @@ impl Written {
         let weights = file.floats("VEC4", 4, &weights);
         let joints: Vec<u8> = points.iter().flat_map(|(_, on)| [*on, 0, 0, 0]).collect();
         let joints = file.push(&joints, 5121, "VEC4", points.len());
-        let binds: Vec<f32> = [hip, tail]
+        let mut hung = vec![hip, tail];
+        if self.jointed {
+            hung.push(tail * Mat4::from_translation(self.seat_rests()));
+        }
+        let joints_hung: Vec<usize> = (0..hung.len()).collect();
+        let binds: Vec<f32> = hung
             .iter()
             .flat_map(|joint| joint.inverse().to_cols_array())
             .collect();
         let binds = file.floats("MAT4", 16, &binds);
         let (turn, keys, length) = self.wag;
-        let wag = file.clip("wag", keys, length, |time| {
-            Quat::from_rotation_z(turn * (1.0 - (2.0 * time - 1.0).abs()))
+        let mut wag = file.clip("wag", keys, length, |time| {
+            // Between its keys a turn is written straight across, as another program reckons it.
+            Quat::IDENTITY.lerp(Quat::from_rotation_z(turn), 1.0 - (2.0 * time - 1.0).abs())
         });
-        let bite = file.clip("bite", 2, self.bite, |time| {
+        let mut bite = file.clip("bite", 2, self.bite, |time| {
             Quat::from_rotation_x(time / self.bite)
         });
+        if self.jointed {
+            let held = self.seat_rests() + Vec3::Y * self.lifted * UNITS;
+            for (clip, length) in [(&mut wag, length), (&mut bite, self.bite)] {
+                file.hold(clip, length, 2, held);
+            }
+        }
         let mut asset = json!({ "version": "2.0" });
         if let Some(mark) = self.mark {
             asset["copyright"] = json!(mark);
@@ -99,17 +125,22 @@ impl Written {
             "scene": 0,
             "scenes": [{ "nodes": [0, 3] }],
             "nodes": [
-                { "name": "hip", "translation": [0.0, 1.0, 0.0], "children": [1] },
+                {
+                    "name": "hip",
+                    "translation": [0.0, 1.0, 0.0],
+                    "scale": [1.0 / UNITS, 1.0 / UNITS, 1.0 / UNITS],
+                    "children": [1],
+                },
                 {
                     "name": "tail",
-                    "translation": [0.0, 0.0, -0.5],
+                    "translation": [0.0, 0.0, -0.5 * UNITS],
                     "rotation": self.tail.to_array(),
                     "children": [2],
                 },
-                { "name": "seat", "translation": self.seat.to_array() },
+                { "name": "seat", "translation": self.seat_rests().to_array() },
                 { "name": "hide", "mesh": 0, "skin": 0 },
             ],
-            "skins": [{ "joints": [0, 1], "inverseBindMatrices": binds }],
+            "skins": [{ "joints": joints_hung, "inverseBindMatrices": binds }],
             "meshes": [{
                 "name": "hide",
                 "primitives": [{
@@ -176,6 +207,23 @@ impl Buffers {
             "channels": [{ "sampler": 0, "target": { "node": 1, "path": "rotation" } }],
         })
     }
+
+    /// Has `clip`, `length` long, hold the node `node` at `at` all through.
+    fn hold(&mut self, clip: &mut Value, length: f32, node: usize, at: Vec3) {
+        let input = self.floats("SCALAR", 1, &[0.0, length]);
+        self.accessors[input]["min"] = json!([0.0]);
+        self.accessors[input]["max"] = json!([length]);
+        let output = self.floats("VEC3", 3, &[at.to_array(), at.to_array()].concat());
+        let add = |list: &mut Value, one: Value| list.as_array_mut().expect("a list").push(one);
+        add(
+            &mut clip["samplers"],
+            json!({ "input": input, "output": output }),
+        );
+        add(
+            &mut clip["channels"],
+            json!({ "sampler": 1, "target": { "node": node, "path": "translation" } }),
+        );
+    }
 }
 
 fn back(was: &Written, came: &Written) -> RepairedModel {
@@ -210,10 +258,7 @@ fn what_an_export_by_hand_breaks_of_a_body_is_put_back_and_what_was_edited_is_ke
     let untouched = back(&was, &Written::by_hand());
     assert_eq!(
         told(&untouched),
-        [
-            "tail turned 34°",
-            "Clips: 1 clip nobody changed came back with other keys"
-        ],
+        ["tail turned 34°"],
         "what looks and moves as it did is no change of shape or clip"
     );
     let first = Model::read(&was.glb()).expect("a model");
@@ -256,17 +301,71 @@ fn nothing_is_put_back_of_an_export_that_was_set_up_for_the_game() {
     let was = Written::at_first();
     let came = Written {
         seat: Vec3::new(0.0, 0.208, 0.0),
+        wag: Written::by_hand().wag,
         mark: Some(MEANT_MARK),
         ..Written::at_first()
     };
     let back = back(&was, &came);
     assert_eq!(told(&back), ["seat moved 8 mm"]);
+    assert_eq!(
+        back.unchanged(None).as_deref(),
+        Some("the 2 clips and all 2 joints"),
+        "a clip that plays as it did is no change, however its keys are written"
+    );
     assert!(back.kept.is_empty());
     let mut model = back.model();
     assert!(!model.take_mark(), "the mark is gone");
     let written = tree(&model.write());
     let seat = written.named("seat").expect("the seat");
-    assert_eq!(written.nodes[seat].rest.translation, came.seat);
+    assert_eq!(written.nodes[seat].rest.translation, came.seat_rests());
+}
+
+/// A point is a joint nothing hangs on, which every clip another program writes holds in its place.
+#[test]
+fn a_point_moved_elsewhere_is_told_by_itself_and_stands_there_in_every_clip_or_as_it_was() {
+    let was = Written {
+        jointed: true,
+        ..Written::at_first()
+    };
+    let hand = Written {
+        jointed: true,
+        ..Written::by_hand()
+    };
+    let seat = Some("seat");
+    let untouched = back(&was, &hand);
+    assert_eq!(told(&untouched), ["tail turned 34°"]);
+
+    let lifted = Written {
+        lifted: 0.03,
+        ..hand
+    };
+    let clips = [
+        "wag is 20 ms shorter than before",
+        "bite moves otherwise than before",
+    ];
+    assert_eq!(told(&back(&was, &lifted))[1..], clips);
+
+    let moved = Written {
+        seat: Vec3::new(0.0, 0.22, 0.0),
+        ..hand
+    };
+    let mut back = back(&was, &moved);
+    assert_eq!(told(&back), ["tail turned 34°", "seat moved 20 mm"]);
+    assert_eq!(back.unchanged(seat).as_deref(), Some("the 2 clips"));
+    let stands = |back: &RepairedModel| {
+        let written = back.model().write();
+        let rests = tree(&written);
+        let at = rests.named("seat").expect("the seat");
+        let clips = gltf::inspect(&written).expect("a model").clips;
+        assert!(clips.iter().all(|clip| !clip.targets.contains(&at)));
+        let tail = rests.named("tail").expect("the tail");
+        let turned = rests.nodes[tail].rest.rotation;
+        assert!(turned.angle_between(Quat::IDENTITY) < 1e-3);
+        rests.nodes[at].rest.translation
+    };
+    assert_eq!(stands(&back), moved.seat_rests());
+    back.choose(&ModelPart::Point("seat".to_owned()), PartChoice::AsItWas);
+    assert_eq!(stands(&back), was.seat_rests());
 }
 
 #[test]

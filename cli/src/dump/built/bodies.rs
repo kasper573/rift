@@ -390,7 +390,7 @@ impl ClipHashes {
 }
 
 /// Every key of a clip, joint by joint in the order of their names.
-fn key_bytes(tree: &NodeTree, keys: &ClipKeys) -> Vec<u8> {
+pub fn key_bytes(tree: &NodeTree, keys: &ClipKeys) -> Vec<u8> {
     fn put<T: Copy, const N: usize>(
         bytes: &mut Vec<u8>,
         keys: &Option<Keys<T>>,

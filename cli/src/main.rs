@@ -76,6 +76,9 @@ enum Command {
         /// Prints how the dumps BEFORE and AFTER differ, failing on a difference not allowed.
         #[arg(long)]
         compare: bool,
+        /// Prints every value whole, where a line otherwise shows the beginning of a long one.
+        #[arg(long, requires = "compare")]
+        whole: bool,
         /// A JSON file naming what each thing of BEFORE is called in AFTER.
         #[arg(long, requires = "compare")]
         map: Option<PathBuf>,
@@ -283,15 +286,16 @@ fn main() {
             out,
             ground_lattice,
             compare,
+            whole,
             map,
             allowed,
         } => {
             if compare {
                 std::process::exit(dump::compare::run(
-                    &game,
-                    &out,
+                    (&game, &out),
                     map.as_deref(),
                     allowed.as_deref(),
+                    whole,
                 ));
             }
             let side = dump::LatticeSide(ground_lattice);
