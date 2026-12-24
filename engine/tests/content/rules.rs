@@ -377,7 +377,9 @@ fn a_shop_is_refused_where_a_trade_of_its_own_is_unclear() {
 #[test]
 fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     let coins = json!([{ "item": path("item", "coin"), "count": 1 }]);
-    let stating = |place: &str, condition: Value| match place {
+    let stating =
+        |place: &str, condition: Value| {
+            match place {
         "an item" => armed().edit("item", "sword", |sword| sword["requires"] = condition),
         "a skill" => armed().edit("skill", "strike", |strike| strike["requires"] = condition),
         "a node of a tree" => armed().edit("class", "hero", |hero| {
@@ -410,6 +412,49 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
                     "when": condition,
                 }]);
             }),
+        "what a shop buys" => armed()
+            .mark("trade")
+            .resource("ore", 5)
+            .item("coin", json!({ "category": "material", "money": true }))
+            .row(
+                "shop",
+                "stall",
+                json!({ "name": "Stall", "buys": [{
+                    "item": path("item", "ore"),
+                    "pays": coins,
+                    "requires": condition,
+                }] }),
+            ),
+        "who sees a quest" => armed().quest("errand", quest("when", condition)),
+        "who may take a quest" => armed().quest("errand", quest("requires", condition)),
+        "a command" => armed().row("command", "wave", json!({
+                "requires": condition,
+                "does": [{ "when_sent": { "do": [{ "wait": { "seconds": 1 } }] } }],
+            })),
+        "a creature's skill" => armed().npc(
+            "hermit",
+            20.0,
+            json!({ "skills": [{ "skill": path("skill", "strike"), "when": condition }] }),
+        ),
+        "what a status holds" => armed().status(
+            "blessed",
+            json!({ "name": "Blessed", "icon": "icons/strike.png", "kind": "buff", "while_active": [
+                { "boost": { "stat": "max_health", "by": 1.0, "when": condition } },
+            ] }),
+        ),
+        "an if" => {
+            let asks =
+                json!({ "if": { "holds": condition, "then": [{ "wait": { "seconds": 1 } }] } });
+            armed().npc("hermit", 20.0, talks(asks))
+        }
+        "an answer" => {
+            let answers = json!({ "choose": [{ "label": "Yes.", "requires": condition }] });
+            armed().npc(
+                "hermit",
+                20.0,
+                talks(json!([testkit::said("Well?"), answers])),
+            )
+        }
         _ => armed()
             .npc("hermit", 20.0, json!({}))
             .edit_scene("start", |scene| {
@@ -420,30 +465,63 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
                     "when": condition,
                 }]);
             }),
-    };
+    }
+        };
     let seasoned = json!({ "type": ">=", "a": { "type": "level" }, "b": 2 });
     let theirs =
         json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "level" } });
     let of_another = json!({ "type": ">=", "a": theirs, "b": 2 });
-    let how_much = json!({ "type": "level" });
-    for place in [
-        "an item",
-        "a skill",
-        "a node of a tree",
-        "a ware",
-        "a thing",
-        "one who stands somewhere",
-    ] {
-        let refused = |condition: &Value| -> Vec<&'static str> {
-            let loaded = stating(place, condition.clone()).try_load();
-            let report = loaded.err();
-            let errors = report.iter().flat_map(|report| &report.errors);
-            errors.map(|error| error.problem.rule).collect()
-        };
-        assert_eq!(refused(&seasoned), [""; 0], "{place}, asked of one");
-        assert_eq!(refused(&of_another), ["nobody here"], "{place}, of another");
-        assert_eq!(refused(&how_much), ["wrong type"], "{place}, a number");
+    let of_one = [
+        ("an item", "/requires"),
+        ("a skill", "/requires"),
+        ("a node of a tree", "/tree/0/requires"),
+        ("a ware", "/sells/0/requires"),
+        ("what a shop buys", "/buys/0/requires"),
+        ("who sees a quest", "/when"),
+        ("who may take a quest", "/requires"),
+        ("a command", "/requires"),
+        ("a thing", "/0/when"),
+        ("one who stands somewhere", "/0/when"),
+    ];
+    let of_two = [
+        ("a creature's skill", "/skills/0/when"),
+        ("what a status holds", "/while_active/0/boost"),
+        ("an if", "/does/0/when_talked_to/do/0/if"),
+        ("an answer", "/does/0/when_talked_to/do/1/choose/0"),
+    ];
+    let refused = |place: &str, condition: &Value| -> Vec<(&'static str, String, String)> {
+        let loaded = stating(place, condition.clone()).try_load();
+        let report = loaded.err();
+        let errors = report.iter().flat_map(|report| &report.errors);
+        let told = errors.map(|error| {
+            let at = error.at.pointer().to_owned();
+            (error.problem.rule, at, error.problem.expected.clone())
+        });
+        told.collect()
+    };
+    for (place, _) in of_one {
+        let rules: Vec<&str> = (refused(place, &of_another).iter())
+            .map(|(rule, ..)| *rule)
+            .collect();
+        assert_eq!(rules, ["nobody here"], "{place}, of another");
     }
+    let mut told = Vec::new();
+    for (place, at) in of_one.into_iter().chain(of_two) {
+        assert_eq!(refused(place, &seasoned), [], "{place}, asked of one");
+        for (no_condition, is) in [
+            (json!({ "type": "level" }), "a whole number"),
+            (json!(5), "a whole number"),
+            (json!(0.5), "a number"),
+            (json!("night"), "a text"),
+        ] {
+            let expected = format!("a yes or no, not {is}");
+            let found = refused(place, &no_condition);
+            if found != [("wrong type", at.to_owned(), expected)] {
+                told.push(format!("{place}, {no_condition}: {found:?}"));
+            }
+        }
+    }
+    assert!(told.is_empty(), "{}", told.join("\n"));
 }
 
 #[test]
@@ -555,6 +633,27 @@ fn armed() -> Game {
         })
         .row("work", "dig", json!({ "move": "dig" }))
         .row("skill", "parry", parry)
+}
+
+fn talks(steps: Value) -> Value {
+    let steps = if steps.is_array() {
+        steps
+    } else {
+        json!([steps])
+    };
+    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
+}
+
+/// A quest whose `field` states `condition`.
+fn quest(field: &str, condition: Value) -> Value {
+    let mut quest = json!({
+        "name": "Errand",
+        "blurb": "Run it.",
+        "goals": [{ "task": { "task": "run", "label": "Run it" } }],
+        "hand_over": "Done.",
+    });
+    quest[field] = condition;
+    quest
 }
 
 /// What the file of a skill says that strikes its target when used.

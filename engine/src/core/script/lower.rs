@@ -1787,7 +1787,8 @@ impl<'a> Lowering<'a> {
         &self.scopes[self.here.scope]
     }
 
-    fn site(&self) -> ScriptSite {
+    /// Where what is lowered is written.
+    pub fn site(&self) -> ScriptSite {
         ScriptSite {
             file: self.scope().file.clone(),
             pointer: self.here.pointer.clone(),

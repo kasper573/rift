@@ -203,6 +203,8 @@ pub struct ScriptError {
     pub rule: &'static str,
     pub owner: String,
     pub node: Option<String>,
+    /// Where it is written, when that is narrower than its node.
+    pub site: Option<Box<ScriptSite>>,
     pub expected: String,
 }
 

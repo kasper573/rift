@@ -9,7 +9,7 @@ use super::{Aside, ScriptLine, Speaker};
 use crate::core::content::SchemaMark;
 use crate::core::script::{
     After, Arrow, Choice, ChoiceLabel, ChoiceReveal, DialogueCamera, DialogueLine, Formula,
-    Lowering, SpokenLine, StepDef, Steps, Vocabulary,
+    Lowering, ScriptSite, SpokenLine, StepDef, Steps, Vocabulary,
 };
 use crate::systems::actor::skeleton::GestureName;
 use crate::systems::area::script::OBJECT_RUNNER;
@@ -192,12 +192,17 @@ impl StepDef for ChooseStep {
             if answer.label.is_blank() {
                 cx.lacks("the words of an answer");
             }
+            let choose = cx.site();
             offered.push(Choice {
                 label: ChoiceLabel::new(answer.label.lowered(cx)),
                 requires: cx.formula_if(&answer.requires),
                 reveal: answer.reveal.clone(),
                 warn: None,
                 to,
+                site: Some(ScriptSite {
+                    pointer: format!("{}/{index}", choose.pointer),
+                    ..choose
+                }),
             });
         }
         offered.reverse();

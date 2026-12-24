@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
 use super::expr::Expr;
-use super::{Arrow, ChoiceLabel, DialogueLine, ScriptEffect, ScriptFault, Value};
+use super::{Arrow, ChoiceLabel, DialogueLine, ScriptEffect, ScriptFault, ScriptSite, Value};
 
 pub const MAX_LINES: usize = 16;
 pub const MAX_CHOICES: usize = 12;
@@ -34,6 +34,9 @@ pub struct Choice {
     pub warn: Option<String>,
     /// What follows when it is chosen.
     pub to: Arrow,
+    /// The answer it comes from.
+    #[serde(skip)]
+    pub site: Option<ScriptSite>,
 }
 
 /// What a choice shows of what it asks or gives, and whether it shows locked while its requirements

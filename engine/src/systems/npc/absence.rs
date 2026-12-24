@@ -13,8 +13,8 @@ use super::{NpcDef, NpcId};
 use crate::core::content::{Content, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Facts, Me, Node, ScriptEvent, ScriptSite,
-    Them, owner_label,
+    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Facts, Node, ScriptEvent, ScriptSite,
+    owner_label,
 };
 use crate::core::script::{OwnerRow, Procedure};
 use crate::core::units::{Degrees, Meters};
@@ -297,7 +297,7 @@ pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
         for (index, listed) in def.skills.iter().enumerate() {
             if let Some(when) = &listed.when {
                 let pointer = format!("/skills/{index}/when");
-                judged &= bind.check_formula(&behaving, &pointer, when, Me::Owner, Them::Subject);
+                judged &= bind.check_condition(&behaving, &pointer, when);
             }
         }
         if !judged {

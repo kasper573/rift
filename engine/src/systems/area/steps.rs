@@ -20,7 +20,7 @@ use super::vfx::{PlayVfx, VfxArg, VfxTarget};
 use super::warp::{ReturnToSpawn, Warp, WarpToActor};
 use super::weather::TimeOfDayName;
 use super::{AreaDef, AreaId, PropId};
-use crate::core::content::{ContentFile, table_of};
+use crate::core::content::{ContentFile, serial, table_of};
 use crate::core::math::Rgba;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, headings};
@@ -155,7 +155,11 @@ pub struct EffectPlay {
 #[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PlayParam {
-    Color(Rgba),
+    Color(
+        #[serde(with = "serial::color")]
+        #[schemars(schema_with = "serial::color::schema")]
+        Rgba,
+    ),
     Formula(Formula),
 }
 

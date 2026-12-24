@@ -797,7 +797,7 @@ impl EffectDef for UseSkill {
                 if !matches!(ty, ValueType::Actor | ValueType::Point) {
                     return Err(ScriptFault::new(
                         "wrong type",
-                        format!("at is {}, expected an actor or a point", ty.name()),
+                        format!("one character or a point, not {}", ty.said()),
                     ));
                 }
                 Some(eval)

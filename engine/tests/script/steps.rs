@@ -303,6 +303,14 @@ fn cases() -> Vec<Case> {
             json!({ "type": "vfx", "effect": healed, "site": { "type": "path", "from": owner }, "wait": true }),
         ),
         does(
+            json!({ "show": { "play": { "effect": healed, "params": {
+                "core": [231, 255, 243], "body": [124, 231, 188, 90], "size": 2,
+            } } } }),
+            json!({ "type": "vfx", "effect": healed, "params": {
+                "core": [231, 255, 243], "body": [124, 231, 188, 90], "size": 2,
+            } }),
+        ),
+        does(
             json!({ "sound": { "sound": waves, "heard_by": "them" } }),
             json!({ "type": "play_sound", "sfx": waves, "for": "subject" }),
         ),

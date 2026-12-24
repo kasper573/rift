@@ -93,8 +93,15 @@ impl SkyCondition {
 
     fn answering(&self, content: &Content) -> Result<Eval, ScriptFault> {
         let tree = self.lowered(content)?;
-        let as_a = |want| Compiler::standalone(content).expr(&tree, want);
-        as_a(ValueType::Boolean).or_else(|_| as_a(ValueType::Number))
+        let (_, given) = Compiler::standalone(content).typed(&tree)?;
+        let want = [ValueType::Boolean, ValueType::Number]
+            .into_iter()
+            .find(|want| want.accepts(given))
+            .ok_or_else(|| {
+                let expected = format!("a yes or no, or a share from 0 to 1, not {}", given.said());
+                ScriptFault::new("wrong type", expected)
+            })?;
+        Compiler::standalone(content).expr(&tree, want)
     }
 }
 

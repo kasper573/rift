@@ -663,6 +663,8 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             light(json!({ "type": ">=", "a": { "type": "level" }, "b": 3 })),
             Some("reads a character"),
         ),
+        (light(json!(0.5)), None),
+        (light(json!("night")), Some("wrong type")),
         (
             sound(json!({ "type": "during", "time": "Nite" })),
             Some("unknown time of day"),

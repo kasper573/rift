@@ -207,6 +207,10 @@ pub fn game() -> Game {
         .sfx("ui_close")
         .shader("damage_pop")
         .vfx("healed")
+        .edit("effect", "healed", |healed| {
+            healed["params"] =
+                json!({ "core": [255, 255, 255], "body": [255, 255, 255], "size": 1.0 });
+        })
         .shader("heal_pop")
         .vfx("defeated")
 }

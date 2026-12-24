@@ -397,7 +397,7 @@ impl EffectDef for PlayVfx {
                 if !matches!(ty, ValueType::Actor | ValueType::Point) {
                     return Err(ScriptFault::new(
                         "wrong type",
-                        format!("from is {}, not an actor or a point", ty.name()),
+                        format!("one character or a point, not {}", ty.said()),
                     ));
                 }
                 Some(Some(eval))

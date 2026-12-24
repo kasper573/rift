@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::compile::{OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes};
+use super::compile::{Compiler, OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes};
 use super::formula::Formula;
 use super::lower::{Behaving, Facts, Lowered, Me, StepFault, Them, lower_behaviour, lower_formula};
 use super::steps::Behaviour;
 use super::vocabulary::Vocabulary;
-use super::{Expr, Instances, Node, Owner, RunnerKind, ScriptError, Variable};
+use super::{Expr, Instances, Node, Owner, RunnerKind, ScriptError, ValueType, Variable};
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ContentScope, LoadStep,
     Loading, fields_file,
@@ -140,39 +140,62 @@ impl Conditions {
 }
 
 impl Bind {
-    /// Lowers the condition the thing `behaving` states in its field `field`. Tells whether it
-    /// can be.
+    /// Lowers the condition the thing `behaving` states in its field `field`, asked of whoever is
+    /// its *me*, apart from what the thing does. Tells whether it can be asked.
     pub fn judge(&mut self, behaving: &Behaving, field: &'static str, condition: &Formula) -> bool {
         let pointer = format!("/{field}");
-        match lower_formula(behaving, &pointer, condition, Me::Subject, Them::Nobody) {
-            Ok(lowered) => {
-                self.conditions.insert((behaving.row, field), lowered);
-                true
-            }
-            Err(faults) => {
-                self.fault(behaving, faults);
-                false
-            }
-        }
+        let lowered = lower_formula(behaving, &pointer, condition, Me::Subject, Them::Nobody);
+        let asked = self.asked(
+            behaving,
+            &pointer,
+            lowered,
+            Compiler::standalone(behaving.content),
+        );
+        let judged = asked.is_some();
+        self.conditions
+            .extend(asked.map(|asked| ((behaving.row, field), asked)));
+        judged
     }
 
-    /// Holds a formula at `pointer` in the file of `behaving` to what a formula can be there,
-    /// where no list reads it. Tells whether it can be.
-    pub fn check_formula(
+    /// Holds a condition at `pointer` in the file of `behaving`, whose *me* is the thing itself
+    /// and whose *them* whoever it acts on, to what a condition can be there, where no list may
+    /// read it. Tells whether it can be asked.
+    pub fn check_condition(
         &mut self,
         behaving: &Behaving,
         pointer: &str,
-        formula: &Formula,
-        me: Me,
-        them: Them,
+        condition: &Formula,
     ) -> bool {
-        match lower_formula(behaving, pointer, formula, me, them) {
-            Ok(_) => true,
-            Err(faults) => {
-                self.fault(behaving, faults);
-                false
+        let lowered = lower_formula(behaving, pointer, condition, Me::Owner, Them::Subject);
+        let compiler = Compiler::of_owner(behaving.content, behaving.row);
+        self.asked(behaving, pointer, lowered, compiler).is_some()
+    }
+
+    /// The tree a condition at `pointer` was lowered to, where it answers yes or no as `compiler`
+    /// reads it: what keeps it from that is told there.
+    fn asked(
+        &mut self,
+        behaving: &Behaving,
+        pointer: &str,
+        lowered: Result<Expr, Vec<StepFault>>,
+        compiler: Compiler,
+    ) -> Option<Expr> {
+        let judged = lowered.and_then(|tree| {
+            let mut compiler = compiler;
+            match compiler.expr(&tree, ValueType::Boolean).map(|_| ()) {
+                Ok(()) => Ok(tree),
+                Err(fault) => Err(vec![StepFault {
+                    rule: fault.rule,
+                    site: ScriptSite {
+                        file: behaving.site.file.clone(),
+                        pointer: format!("{}{pointer}", behaving.site.pointer),
+                    },
+                    expected: fault.expected,
+                    lacking: false,
+                }]),
             }
-        }
+        });
+        judged.map_err(|faults| self.fault(behaving, faults)).ok()
     }
 
     fn fault(&mut self, behaving: &Behaving, faults: Vec<StepFault>) {
@@ -333,16 +356,21 @@ pub fn fault_problem(label: &str, fault: &StepFault) -> ContentProblem {
     }
 }
 
-/// What the compiler refuses of a heading, at the step its node was lowered from.
+/// What the compiler refuses of a heading, at the step or the row it was lowered from.
 pub fn error_at_step(
     owner: &ScriptSite,
     heading: &Lowered,
     error: ScriptError,
 ) -> (ScriptSite, ContentProblem) {
-    let site = error
-        .node
-        .as_ref()
-        .and_then(|node| heading.sites.get(node))
+    let of_node = |node: &String| {
+        let row = || heading.rows.iter().find(|row| row.name == *node);
+        heading
+            .sites
+            .get(node)
+            .or_else(|| row().map(|row| &row.site))
+    };
+    let site = (error.site.as_deref())
+        .or_else(|| error.node.as_ref().and_then(of_node))
         .unwrap_or(owner)
         .clone();
     (

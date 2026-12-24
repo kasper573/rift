@@ -508,6 +508,7 @@ fn compile_written<'c>(
         rule,
         owner: label.to_owned(),
         node: node.map(str::to_owned),
+        site: None,
         expected,
     };
     if source.nodes.len() > MAX_NODES {
@@ -862,23 +863,27 @@ fn compile_written<'c>(
                 let mut requires = Vec::new();
                 let mut choices = Vec::new();
                 for choice in &dialogue.choices {
+                    let choice_fail = |rule, expected| ScriptError {
+                        site: choice.site.clone().map(Box::new),
+                        ..node_fail(rule, expected)
+                    };
                     let mut evals = Vec::new();
                     for value in choice.label.values() {
                         evals.push(
                             cx.typed(value)
-                                .map_err(|fault| node_fail(fault.rule, fault.expected))?
+                                .map_err(|fault| choice_fail(fault.rule, fault.expected))?
                                 .0,
                         );
                     }
                     labels.push(evals);
                     check_reveals_unique(&choice.reveal)
-                        .map_err(|fault| node_fail(fault.rule, fault.expected))?;
+                        .map_err(|fault| choice_fail(fault.rule, fault.expected))?;
                     if choice
                         .warn
                         .as_ref()
                         .is_some_and(|warn| warn.chars().count() > 60)
                     {
-                        return Err(node_fail(
+                        return Err(choice_fail(
                             "out of range",
                             "warn at most 60 characters".to_owned(),
                         ));
@@ -886,7 +891,7 @@ fn compile_written<'c>(
                     requires.push(match &choice.requires {
                         Some(expr) => Some(
                             cx.expr(expr, ValueType::Boolean)
-                                .map_err(|fault| node_fail(fault.rule, fault.expected))?,
+                                .map_err(|fault| choice_fail(fault.rule, fault.expected))?,
                         ),
                         None => None,
                     });
@@ -1441,6 +1446,15 @@ impl<'c> Compiler<'c> {
         }
     }
 
+    /// For what `row` states apart from any list, where whoever it is asked of may be the owner.
+    pub fn of_owner(content: &'c Content, row: OwnerRow) -> Compiler<'c> {
+        Compiler {
+            owner: row.kind,
+            row: Some(row),
+            ..Compiler::standalone(content)
+        }
+    }
+
     pub fn owner(&self) -> RunnerKind {
         self.owner
     }
@@ -1520,7 +1534,7 @@ impl<'c> Compiler<'c> {
 
     pub fn expr(&mut self, expr: &'c Expr, want: ValueType) -> Result<Eval, ScriptFault> {
         let (eval, ty) = self.typed(expr)?;
-        fitted(expr, eval, ty, want)
+        fitted(eval, ty, want)
     }
 
     pub fn opt_expr(
@@ -1575,7 +1589,7 @@ impl<'c> Compiler<'c> {
         if ty == ValueType::GlobalPlayer {
             Ok(eval)
         } else {
-            fitted(expr, eval, ty, here)
+            fitted(eval, ty, here)
         }
     }
 
@@ -1855,7 +1869,7 @@ impl<'c> Compiler<'c> {
                 if !(ta.accepts(tb) || tb.accepts(ta)) {
                     return Err(ScriptFault::new(
                         "wrong type",
-                        format!("comparing {} with {}", ta.name(), tb.name()),
+                        format!("{} beside another, not {}", ta.said(), tb.said()),
                     ));
                 }
                 (
@@ -1982,7 +1996,7 @@ impl<'c> Compiler<'c> {
             if !ValueType::Number.accepts(ty) {
                 return Err(ScriptFault::new(
                     "wrong type",
-                    format!("{} is not a number", ty.name()),
+                    format!("a number, not {}", ty.said()),
                 ));
             }
         }
@@ -2001,17 +2015,12 @@ fn nearest_note<'a>(wanted: &str, known: impl Iterator<Item = &'a str>) -> Strin
         .unwrap_or_default()
 }
 
-/// `eval` as a value of the type `want`, when what `expr` gives can stand for one.
-fn fitted(expr: &Expr, eval: Eval, ty: ValueType, want: ValueType) -> Result<Eval, ScriptFault> {
+/// `eval`, which gives a `ty`, as a value of the type `want`, when it can stand for one.
+fn fitted(eval: Eval, ty: ValueType, want: ValueType) -> Result<Eval, ScriptFault> {
     if !want.accepts(ty) {
         return Err(ScriptFault::new(
             "wrong type",
-            format!(
-                "{} is {}, expected {}",
-                expr.kind().name(),
-                ty.name(),
-                want.name()
-            ),
+            format!("{}, not {}", want.said(), ty.said()),
         ));
     }
     Ok(if ty == want {

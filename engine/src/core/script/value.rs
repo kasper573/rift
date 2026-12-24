@@ -69,6 +69,21 @@ impl ValueType {
     pub fn name(self) -> &'static str {
         self.into()
     }
+
+    /// What a designer is told such a value is.
+    pub fn said(self) -> &'static str {
+        match self {
+            ValueType::Boolean => "a yes or no",
+            ValueType::Integer => "a whole number",
+            ValueType::Number => "a number",
+            ValueType::Text => "a text",
+            ValueType::Actor => "one character",
+            ValueType::Actors => "several characters",
+            ValueType::GlobalPlayer => "a player",
+            ValueType::Point => "a point",
+            ValueType::Area => "a stretch of ground",
+        }
+    }
 }
 
 impl Value {

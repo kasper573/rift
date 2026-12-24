@@ -154,6 +154,7 @@ impl From<WrittenChoice> for Choice {
             reveal: choice.reveal,
             warn: choice.warn,
             to: choice.to,
+            site: None,
         }
     }
 }
