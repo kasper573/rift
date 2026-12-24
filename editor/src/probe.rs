@@ -770,6 +770,7 @@ fn editor_picker(ctx: &egui::Context, picker: ShownPicker) -> EditorPicker {
     let row = |row: ShownPickerRow| EditorPickerRow {
         group: row.group,
         name: row.name,
+        apart: row.apart,
         file: row.file,
         lit: row.lit,
         refused: row.refused,

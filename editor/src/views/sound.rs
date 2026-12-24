@@ -363,7 +363,7 @@ pub(crate) fn fields(
     let mut asked = None;
     let sound = project.read::<SfxDef>(key).ok();
     ui.horizontal_wrapped(|ui| {
-        let plays = ui.input(|input| EditorKey::PlayPreview.pressed(input));
+        let plays = ui.input_mut(|input| EditorKey::PlayPreview.consume(input));
         let cap = EditorKey::PlayPreview.cap();
         if views.sounds(key) {
             if controls::keyed(ui, "Stop", Some(&cap), true).clicked() || plays {

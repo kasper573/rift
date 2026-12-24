@@ -1,5 +1,7 @@
 //! The modules of a thing on its page: what it does, each on a card that folds to a sentence.
 
+use std::collections::BTreeSet;
+
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{ContentFile, FolderReader, MODULES, ModuleRule};
 use engine::core::script::{ListedScriptModule, RunnerKind, ScriptModule};
@@ -210,6 +212,7 @@ pub(super) fn show(
     let mut drawn = Vec::new();
     let probed = shown::probed(ui.ctx());
     let mut told = Vec::new();
+    let mut headed = BTreeSet::new();
     let follows = match &stands {
         Some(Standing::Inherited { from, .. }) => Some(from.clone()),
         _ => None,
@@ -230,6 +233,10 @@ pub(super) fn show(
             (false, true) => true,
             (false, false) => !is_script || selected == Some(index),
         };
+        let title = schema::title(&tag);
+        if headed.insert(title.clone()) {
+            cx.heading(&title, ui.cursor().min);
+        }
         let mut marks = RowMarks::default();
         let mut said = String::new();
         let shown = panel::in_view(ui, ui.id().with(&folds), |ui| {
@@ -299,8 +306,10 @@ pub(super) fn show(
                     if follows.is_some() {
                         ui.multiply_opacity(field::INHERITED);
                     }
-                    changed |= cx.following(follows.clone(), |cx| {
-                        card_body(ui, cx, table, &variants, module, &path)
+                    changed |= cx.within_part(|cx| {
+                        cx.following(follows.clone(), |cx| {
+                            card_body(ui, cx, table, &variants, module, &path)
+                        })
                     });
                 },
             )

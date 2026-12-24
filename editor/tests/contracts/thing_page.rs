@@ -13,6 +13,7 @@ use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
+use crate::appears::valley;
 use crate::page::Page;
 use crate::support::{self, Frames, Window};
 
@@ -272,6 +273,33 @@ fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
 
         let leash = page.file(&mut editor)["leash"].as_f64();
         assert_eq!(leash, Some(written), "{typed}");
+    }
+}
+
+/// *On this page* names each part by what adds it, not by what lies within, wherever the page is
+/// scrolled to.
+#[test]
+fn a_long_page_leads_to_each_of_its_parts() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(valley(), &scratch);
+    let wolf = vec![path("npc", "wolf")];
+    let window = egui::vec2(1000.0, 300.0);
+    let mut page = Page::in_window(&mut editor, "npc", wolf, window);
+    let parts = |page: &Page| -> Vec<String> {
+        let legend = page.thing.legend.iter();
+        legend.map(|(title, ..)| title.clone()).collect()
+    };
+    let all = parts(&page);
+    let named = |title: &str| all.iter().any(|part| part == title);
+    assert!(named("What it does") && named("Loot"), "{all:?}");
+    assert!(!named("Items"), "{all:?}");
+    for title in ["Loot", "Skills"] {
+        let mut legend = page.thing.legend.iter();
+        let part = legend.find(|(part, ..)| part == title);
+        let (.., at) = part.expect("the part");
+        page.click(&mut editor, at.center());
+        assert!(page.drawn.any(|text| text == title), "{:?}", page.drawn);
+        assert_eq!(parts(&page), all, "from {title}");
     }
 }
 

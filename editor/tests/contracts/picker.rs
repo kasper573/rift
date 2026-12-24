@@ -115,3 +115,43 @@ fn a_picker_puts_what_was_used_first_and_what_does_not_fit_last_with_why_and_off
     assert_eq!(first, Some("Last used"));
     assert_eq!(open.rows[0].file, Some(burning));
 }
+
+/// Things of one name are told apart by what their files are called, and those whose files are
+/// called alike too by the folders they lie in.
+#[test]
+fn a_picker_tells_things_of_one_name_apart() {
+    let dry = json!({
+        "name": "Dry", "icon": "icons/flame.png", "kind": "debuff", "description": "It cracks",
+    });
+    let elsewhere = "moor/dry.status_effect.json";
+    let game = support::game()
+        .file("icons/flame.png", testkit::png(32, 32))
+        .status("dry", dry.clone())
+        .status("bone_dry", dry.clone())
+        .status("wet", {
+            let mut wet = dry.clone();
+            wet["name"] = json!("Wet");
+            wet
+        })
+        .status("damp", {
+            let mut damp = dry.clone();
+            damp["name"] = json!("Damp");
+            damp
+        })
+        .file(elsewhere, dry.to_string());
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "status_effect", "wet");
+    let open = open_picker(&mut page, &mut editor, "Based on —");
+    let apart = |file: &str| {
+        let mut rows = open.rows.iter();
+        let row = rows.find(|row| row.file.as_deref() == Some(file));
+        row.expect("a row").apart.clone()
+    };
+    let own = |name: &str| apart(&path("status_effect", name));
+    assert_eq!(own("bone_dry").as_deref(), Some("bone dry"));
+    assert_eq!(apart(elsewhere).as_deref(), Some("Moor"));
+    let here = own("dry").expect("told apart from the one elsewhere");
+    assert!(here != "Moor" && page.drawn.any(|text| *text == here));
+    assert_eq!(own("damp"), None, "nothing else is called so");
+}

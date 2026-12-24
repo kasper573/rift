@@ -179,7 +179,8 @@ const PLANKS: [&str; 16] = [
 ];
 
 /// The valley with a moor beside it, which has a pond and copies of a saved group, and what is seen,
-/// heard and built of.
+/// heard and built of. A heath has the ground of the moor it is based on, and a fen that of any area that
+/// names none.
 fn moor() -> Game {
     let size = GroundSize {
         width: 24,
@@ -237,6 +238,27 @@ fn moor() -> Game {
         )
         .area("moor", &Map::open(24, 12), scene)
         .liquid("moor", &pond)
+        .area("heath", &Map::open(24, 12), json!([]))
+        .edit("area", "heath", |heath| {
+            heath["based_on"] = json!(path("area", "moor"));
+            heath.as_object_mut().expect("fields").remove("terrains");
+        })
+        .row(
+            "terrain",
+            "clay",
+            json!({ "color": [150, 90, 60, 255], "footstep": path("sound", testkit::STEP) }),
+        )
+        .edit_default("area", |area| {
+            area["terrains"] = json!({ "0": path("terrain", "clay") });
+            area["weather"] = json!(path("weather", "calm"));
+        })
+        .weather("calm", json!({}))
+        .area("fen", &Map::open(24, 12), json!([]))
+        .edit("area", "fen", |fen| {
+            let fen = fen.as_object_mut().expect("fields");
+            fen.remove("terrains");
+            fen.remove("weather");
+        })
         .row("liquid", "ice", testkit::still_liquid())
         .edit("liquid", POND, |pond| {
             pond["freezes"] = json!({ "below": 0.0, "into": path("liquid", "ice") });
@@ -359,17 +381,26 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
             vec![
                 (
                     "Painted in",
-                    vec!["character_select: ", "moor: ", "start: "],
+                    vec!["character_select: ", "heath: ", "moor: ", "start: "],
                 ),
                 ("Lives on it", vec!["bat: in moor"]),
                 ("Laid by", vec!["Lane: "]),
             ],
         ),
         (
+            "terrain",
+            "clay",
+            vec![
+                ("Painted in", vec!["fen: "]),
+                ("Lives on it", vec!["Nothing lives on it alone"]),
+                ("Laid by", vec!["No way or floor lays it"]),
+            ],
+        ),
+        (
             "liquid",
             POND,
             vec![
-                ("Lies in", vec!["moor: "]),
+                ("Lies in", vec!["heath: ", "moor: "]),
                 ("Frozen from", vec!["No liquid freezes into it"]),
                 ("Lives on it", vec!["Reeds: in moor"]),
             ],
@@ -384,6 +415,7 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
             ],
         ),
         ("weather", "moor", vec![("The weather of", vec!["moor: "])]),
+        ("weather", "calm", vec![("The weather of", vec!["fen: "])]),
         (
             "material",
             "stone",
@@ -634,6 +666,7 @@ fn a_row_put_in_another_thing_stays_open_to_be_changed_and_taken_out() {
         "{:?}",
         page.drawn
     );
+    assert_eq!(row_of(&page, &wolf).note, "1 of it · about 1 in 33");
 
     let opens = row_of(&page, &wolf).rect.center();
     page.click(&mut editor, opens);

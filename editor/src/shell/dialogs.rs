@@ -285,6 +285,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             told.push(ShownPickerRow {
                                 group: None,
                                 name: shown.clone(),
+                                apart: None,
                                 file: Some(key.clone()),
                                 lit: picked,
                                 refused: None,

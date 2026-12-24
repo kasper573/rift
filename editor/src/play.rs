@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use engine::core::content::{
     Content, ContentFile, ContentScope, FileHashes, LoadReport, with_content,
 };
+use engine::core::units::HourOfDay;
 use engine::core::work;
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
@@ -40,7 +41,7 @@ use crate::output_log::OutputLine;
 use crate::project::history::{EditHistory, StepVersion};
 use crate::project::{EditRefusal, PlayableCheck, ProjectFiles, problem_place};
 use crate::tabs::{page_in_front, shown_path};
-use crate::try_this::{self, CantTry, KnownTry, Trying};
+use crate::try_this::{self, CantTry, KnownTry};
 
 const SERVER: &str = "game-server";
 const CLIENT: &str = "game-client";
@@ -111,6 +112,7 @@ pub struct RunningPlayTest {
     phase: Phase,
     started: Instant,
     begins: PlayBegins,
+    hour: Option<HourOfDay>,
     on: PlayedGame,
     binaries: GameBinaries,
     server: Process,
@@ -146,6 +148,8 @@ pub struct PlayedGame {
 
 struct NextPlay {
     begins: PlayBegins,
+    /// The hour its day begins at, where that isn't the game's own.
+    hour: Option<HourOfDay>,
     on: PlayedGame,
     binaries: GameBinaries,
 }
@@ -500,7 +504,13 @@ fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
             .running
             .as_ref()
             .filter(|running| by == PlayedBy::Same && running.phase == Phase::Playing)
-            .and_then(|running| Some((running.ports?.http, running.on.names.clone()))),
+            .and_then(|running| {
+                Some(StandingPlay {
+                    http: running.ports?.http,
+                    names: running.on.names.clone(),
+                    hour: running.hour,
+                })
+            }),
         lost: editor.play.lost,
     };
     editor.play.last_from = from;
@@ -520,6 +530,11 @@ fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
             Err(NotReady::Otherwise(reason)) => {
                 fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
             }
+            Err(NotReady::Untried(why)) => {
+                let said = editor.project.as_ref().map(|project| why.said(project));
+                let reason = said.unwrap_or_default();
+                fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
+            }
             Err(NotReady::Game(report)) => not_playable(editor, &report),
         },
     );
@@ -533,14 +548,25 @@ struct PlayAsked {
     folder: PathBuf,
     character: Option<String>,
     from: PlayFrom,
-    /// Where the play under way answers how its character stands, and what its game calls things.
-    standing: Option<(u16, Arc<GameNames>)>,
+    standing: Option<StandingPlay>,
     lost: bool,
+}
+
+/// The play under way, which another goes on from.
+struct StandingPlay {
+    /// Where it answers how its character stands.
+    http: u16,
+    /// What its game calls things.
+    names: Arc<GameNames>,
+    /// The hour its day began at, where that wasn't the game's own.
+    hour: Option<HourOfDay>,
 }
 
 enum NotReady {
     /// What is wrong with the game.
     Game(LoadReport),
+    /// Why the thing to try can't be.
+    Untried(CantTry),
     Otherwise(String),
 }
 
@@ -552,6 +578,8 @@ impl PlayAsked {
         }
         let content = self.check.run().map_err(NotReady::Game)?;
         let fresh = picked(&content, self.character.as_deref()).map_err(NotReady::Otherwise)?;
+        let mut hour = self.standing.as_ref().and_then(|standing| standing.hour);
+        let mut later = None;
         let (fresh, start) = match self.from {
             PlayFrom::Start => (fresh, None),
             PlayFrom::Place(place) => {
@@ -566,9 +594,10 @@ impl PlayAsked {
             }
             PlayFrom::Thing(path) => {
                 let tried = try_this::tried(&content, &path, fresh);
-                let Trying { character, start } =
-                    tried.map_err(|CantTry(said)| NotReady::Otherwise(said.to_owned()))?;
-                (character, start)
+                let trying = tried.map_err(NotReady::Untried)?;
+                hour = trying.hour;
+                later = try_this::said_of_hour(&content, &trying);
+                (trying.character, trying.start)
             }
         };
         let mut begins = PlayBegins {
@@ -578,7 +607,7 @@ impl PlayAsked {
                 .lost
                 .then(|| "The last play ended with its server, so this one begins afresh".into()),
         };
-        if let Some((http, names)) = self.standing {
+        if let Some(StandingPlay { http, names, .. }) = self.standing {
             let carried = standing_character(http, &names, &content).and_then(|carried| {
                 Ok((
                     said_of(&carried),
@@ -598,8 +627,11 @@ impl PlayAsked {
                 }
             }
         }
+        let said: Vec<String> = later.into_iter().chain(begins.said).collect();
+        begins.said = (!said.is_empty()).then(|| said.join(" · "));
         Ok(NextPlay {
             begins,
+            hour,
             on: PlayedGame::of(&content, self.files, &self.history),
             binaries,
         })
@@ -689,6 +721,7 @@ fn launch(editor: &mut Editor, next: NextPlay) {
     let folder = project.root.clone();
     let NextPlay {
         begins,
+        hour,
         on,
         binaries,
     } = next;
@@ -699,7 +732,12 @@ fn launch(editor: &mut Editor, next: NextPlay) {
     );
     let started = tempfile::tempdir().and_then(|saves| {
         Ok((
-            spawn_server(&binaries.folder, &folder, saves.path(), sender.clone())?,
+            spawn_server(
+                &binaries.folder,
+                (&folder, hour),
+                saves.path(),
+                sender.clone(),
+            )?,
             saves,
         ))
     });
@@ -716,6 +754,7 @@ fn launch(editor: &mut Editor, next: NextPlay) {
         phase: Phase::Starting,
         started: Instant::now(),
         begins,
+        hour,
         on,
         binaries,
         server,
@@ -1081,11 +1120,14 @@ fn build_info(binary: &Path) -> Result<BuildInfo, String> {
 
 fn spawn_server(
     binaries: &Path,
-    folder: &Path,
+    (folder, hour): (&Path, Option<HourOfDay>),
     saves: &Path,
     sender: Sender<OutputLine>,
 ) -> io::Result<Process> {
-    let config = ServerConfig::local(folder.to_path_buf(), saves);
+    let config = ServerConfig {
+        hour,
+        ..ServerConfig::local(folder.to_path_buf(), saves)
+    };
     let mut command = Command::new(binaries.join(SERVER));
     command.envs(launch::env_of(SERVER_ENV_PREFIX, &config));
     spawn(command, SERVER, sender)

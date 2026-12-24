@@ -12,7 +12,7 @@ pub mod rows;
 pub use self::assets::AssetSource;
 pub use self::rows::RowSource;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ use crate::forms::{self, FormAction, FormCx, plain_pointer};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
 use crate::lists;
+use crate::names::in_words;
 use crate::schema;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::tabs::shown_path;
@@ -42,7 +43,7 @@ use ui::input;
 
 /// What a picker field holds: a key within a category (a row's key within its table, a file's
 /// path within its kind).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PickedKey {
     pub category: String,
     pub key: String,
@@ -610,6 +611,7 @@ pub(crate) fn choose(
     }
     let mut drawing = Drawing {
         source,
+        apart: &found.apart,
         held,
         lit,
         budget: icons::DECODES_PER_FRAME,
@@ -645,7 +647,7 @@ pub(crate) fn choose(
     let Drawing { pressed, told, .. } = drawing;
     tell(
         ui,
-        &list,
+        (&list, &found.apart),
         (path, &typed),
         search.rect,
         told,
@@ -789,6 +791,7 @@ const MISFITS: &str = "These don't fit here";
 /// What the lines of an open list are drawn with, and which was pressed.
 struct Drawing<'a> {
     source: &'a dyn PickSource,
+    apart: &'a HashMap<PickedKey, String>,
     held: &'a PickedKey,
     lit: Option<usize>,
     budget: u32,
@@ -886,6 +889,10 @@ impl Drawing<'_> {
             name
         };
         ui.add(egui::Label::new(name).truncate().selectable(false));
+        if let Some(apart) = self.apart.get(&candidate.pick) {
+            let apart = face::small_faint(apart);
+            ui.add(egui::Label::new(apart).truncate().selectable(false));
+        }
         if let Some(reason) = &candidate.blocked {
             let reason = face::small(reason);
             ui.add(egui::Label::new(reason).truncate().selectable(false));
@@ -924,7 +931,7 @@ fn categories(ui: &mut Ui, source: &dyn PickSource, id: egui::Id) -> Option<Stri
 /// Tells a probe what the open list shows.
 fn tell(
     ui: &Ui,
-    list: &Listed,
+    (list, apart): (&Listed, &HashMap<PickedKey, String>),
     (path, typed): (&str, &str),
     search: Rect,
     drawn: Vec<(usize, Rect)>,
@@ -954,6 +961,7 @@ fn tell(
         let row = |name: &str| ShownPickerRow {
             group: None,
             name: name.to_owned(),
+            apart: None,
             file: None,
             lit: lit == Some(index),
             refused: None,
@@ -966,6 +974,7 @@ fn tell(
                     Line::Heading { title, .. } => Some(title.clone()),
                     _ => None,
                 },
+                apart: apart.get(&one.pick).cloned(),
                 file: Some(one.pick.key.clone()),
                 refused: one.blocked.clone(),
                 ..row(&one.name)
@@ -1011,6 +1020,8 @@ struct Found {
     candidates: Arc<[PickerCandidate]>,
     /// The folders they lie in, each with what its group is called, in order.
     groups: Arc<[(String, String)]>,
+    /// What tells each of those that share their name from the others.
+    apart: Arc<HashMap<PickedKey, String>>,
 }
 
 fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
@@ -1025,13 +1036,46 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
         let after = !source.comes_first(&one.pick);
         (after, one.name.to_lowercase(), one.pick.key.clone())
     });
+    let groups = groups_of(cx, &candidates);
     let found = Found {
         from,
-        groups: groups_of(cx, &candidates).into(),
+        apart: told_apart(&candidates, &groups).into(),
+        groups: groups.into(),
         candidates: candidates.into(),
     };
     ui.data_mut(|data| data.insert_temp(key, found.clone()));
     found
+}
+
+/// What tells each of `candidates` that shares its name from the others: what its file is called
+/// where that isn't the name again, and the group it stands in where another's file is called so too.
+fn told_apart(
+    candidates: &[PickerCandidate],
+    groups: &[(String, String)],
+) -> HashMap<PickedKey, String> {
+    let mut named: HashMap<String, Vec<&PickerCandidate>> = HashMap::new();
+    for one in candidates {
+        named.entry(one.name.to_lowercase()).or_default().push(one);
+    }
+    let mut apart = HashMap::new();
+    for (name, alike) in named.into_iter().filter(|(_, alike)| alike.len() > 1) {
+        for one in &alike {
+            let file = name_of(&one.pick.key);
+            let same = alike
+                .iter()
+                .filter(|other| name_of(&other.pick.key) == file);
+            let told = if same.count() > 1 {
+                let group = groups.iter().find(|(folder, _)| *folder == one.folder);
+                group.map(|(_, title)| title.clone())
+            } else {
+                Some(in_words(file).to_lowercase()).filter(|told| *told != name)
+            };
+            if let Some(told) = told {
+                apart.insert(one.pick.clone(), told);
+            }
+        }
+    }
+    apart
 }
 
 /// The groups `candidates` stand in as their lists name them, what every game starts with last.

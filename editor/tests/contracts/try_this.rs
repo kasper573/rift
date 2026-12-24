@@ -9,6 +9,7 @@ use editor::try_this::{Trying, tried};
 use engine::core::content::{Content, ContentFile, default_file};
 use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
+use engine::core::units::HourOfDay;
 use engine::systems::GameSettings;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::class::ClassDef;
@@ -27,7 +28,9 @@ use crate::support;
 /// Where in the cave its moss begins, along its length.
 const MOSS_FROM: f64 = 18.0;
 
-/// The valley with a cave nobody starts in, bats all over its moss, and more that nothing leads to.
+/// The valley, whose smith is away at dawn, as its day starts, and whose ghost always is and whose toad
+/// comes out for rain, with a
+/// cave nobody starts in, bats all over its moss by night, and more that nothing leads to.
 fn game() -> Game {
     let size = GroundSize {
         width: 24,
@@ -37,10 +40,48 @@ fn game() -> Game {
         u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM)
     });
     let bats = json!({
-        "type": "life", "who": [{ "what": path("npc", "bat") }],
+        "type": "life",
+        "who": [{ "what": path("npc", "bat"), "when": { "type": "time_share", "time": "Night" } }],
         "lives_on": [path("terrain", "moss")], "per_square_km": 9000.0,
     });
+    let time = |name: &str, from: f64| {
+        json!({
+            "name": name, "from": from, "eases": 1.0,
+            "color": [9, 9, 9], "icon": "icons/hero.png",
+        })
+    };
+    let away = |times: &[&str]| {
+        let spans = times.iter().map(|time| json!({ "time": time }));
+        json!({ "type": "absence", "spans": spans.collect::<Vec<_>>() })
+    };
     valley()
+        .edit_settings(|settings| {
+            settings["daylight"] = json!({
+                "day_length": 1200.0, "start": 5.0,
+                "times": [time("Dawn", 4.0), time("Day", 7.0), time("Night", 20.0)],
+            });
+        })
+        .edit("npc", "smith", |smith| {
+            let modules = smith["modules"].as_array_mut().expect("modules");
+            modules.push(away(&["Dawn", "Night"]));
+        })
+        .npc("toad", 8.0, json!([]))
+        .npc("ghost", 8.0, json!([away(&["Dawn", "Day", "Night"])]))
+        .edit_scene(support::AREA, |scene| {
+            let ghost = json!({
+                "type": "life", "who": [{ "what": path("npc", "ghost") }], "at": { "x": 7.0, "y": 1.0 },
+            });
+            let toads = json!({
+                "type": "life",
+                "who": [{
+                    "what": path("npc", "toad"),
+                    "when": { "type": "at_least", "a": { "type": "rain" }, "b": 0.3 },
+                }],
+                "per_square_km": 9000.0,
+            });
+            let scene = scene.as_array_mut().expect("a scene");
+            scene.extend([ghost, toads]);
+        })
         .npc("bat", 8.0, json!([]))
         .terrains()
         .row(
@@ -167,15 +208,17 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
             .expect("an area")
     };
     let home = ground(support::AREA);
-    for (table, name, x) in [
-        ("npc", "wolf", 5.0),
-        ("quest", "hunt", 3.0),
-        ("shop", "furs", 3.0),
-        ("recipe_book", "furs", 3.0),
+    let day = Some(HourOfDay(7.5));
+    for (table, name, x, hour) in [
+        ("npc", "wolf", 5.0, None),
+        ("npc", "smith", 3.0, day),
+        ("quest", "hunt", 3.0, day),
+        ("shop", "furs", 3.0, day),
+        ("recipe_book", "furs", 3.0, day),
     ] {
-        let start = try_it(content, table, name)
-            .start
-            .expect("a place to stand");
+        let trying = try_it(content, table, name);
+        assert_eq!(trying.hour, hour, "while who has {name} is there");
+        let start = trying.start.expect("a place to stand");
         let away = start.at.distance_to(Pos::new(x, 3.0));
         assert_eq!(start.area, home, "{name}");
         assert!(away > 0.5 && away < 4.0, "{away} m from who has {name}");
@@ -186,9 +229,9 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
         .start
         .expect("a place to stand");
     assert_eq!(cave.area, ground("cave"));
-    let roams = try_it(content, "npc", "bat")
-        .start
-        .expect("a place to stand");
+    let roams = try_it(content, "npc", "bat");
+    assert_eq!(roams.hour, Some(HourOfDay(20.5)), "while bats are out");
+    let roams = roams.start.expect("a place to stand");
     assert_eq!(roams.area, ground("cave"));
     assert!(
         roams.at.x > MOSS_FROM - 3.0,
@@ -229,6 +272,8 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         ("shop", "furs", None),
         ("recipe_book", "furs", None),
         ("npc", "dire_wolf", Some("It stands nowhere yet")),
+        ("npc", "toad", Some("It waits for rain ≥ 0.3")),
+        ("npc", "ghost", Some("It is away at every time of day")),
         ("shop", "stall", Some("Nobody offers it yet")),
         ("skill", "forgotten", Some("Nothing teaches it yet")),
     ] {
@@ -276,23 +321,37 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
 #[test]
 fn what_stops_the_game_is_named_and_opened_in_place_of_playing_it() {
     type Asks = fn(&mut TallPage, &mut Editor);
-    let ways: [(&str, Asks); 3] = [
-        ("Play", |_, editor| play::start(editor, None)),
-        ("F6", |page, editor| {
+    let of = |table: &str, name: &str| EditorPage::for_row(table, &path(table, name));
+    let pelt = of("item", "pelt");
+    let ways: [(&str, EditorPage, Asks); 6] = [
+        ("Play", pelt.clone(), |_, editor| play::start(editor, None)),
+        ("F6", pelt.clone(), |page, editor| {
             page.press(editor, Key::F6, Modifiers::NONE)
         }),
-        ("Try this", |page, editor| {
+        (
+            "F6 with nothing to try",
+            of("prop", "vein"),
+            |page, editor| page.press(editor, Key::F6, Modifiers::NONE),
+        ),
+        (
+            "F6 on what can't be tried",
+            of("npc", "dire_wolf"),
+            |page, editor| page.press(editor, Key::F6, Modifiers::NONE),
+        ),
+        ("F8", pelt.clone(), |page, editor| {
+            page.press(editor, Key::F8, Modifiers::NONE)
+        }),
+        ("Try this", pelt, |page, editor| {
             let ShownTry { rect, .. } = page.thing.tries.clone().expect("a button");
             page.click(editor, rect.center());
         }),
     ];
-    for (way, asks) in ways {
+    for (way, on, asks) in ways {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(game(), &scratch);
         let told = support::delete(&mut editor, vec![path("npc", "wolf")]);
         assert!(!told.alarming, "{}", told.text);
-        let pelt = EditorPage::for_row("item", &path("item", "pelt"));
-        let mut page = TallPage::of(&mut editor, pelt);
+        let mut page = TallPage::of(&mut editor, on);
         asks(&mut page, &mut editor);
 
         assert!(editor.play.running.is_none(), "{way}");

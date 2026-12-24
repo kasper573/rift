@@ -1,7 +1,7 @@
 //! The areas a terrain, a liquid or a weather is used by: how many, which, and how one of several
 //! areas takes a file of its own in its place.
 
-use engine::core::content::{ContentFile, fields_file, name_of, parent_of, table_of};
+use engine::core::content::{ContentFile, fields_file, name_of, parent_of};
 use engine::systems::area::AreaDef;
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::liquid::LiquidDef;
@@ -9,39 +9,15 @@ use ui::egui::{self, Ui};
 use ui::{chip, controls, form, menu, theme, words};
 
 use crate::app::Editor;
-use crate::project::files::content_holding;
+use crate::appears;
 use crate::project::{ContentEdit, FileBytes, Project};
 use crate::rows;
 use crate::tabs::{EditorPage, shown_path};
 
-/// The areas that use the thing at `key`, in the order of their paths: every area that names it
-/// as the game reads the area, whichever file states it for it.
+/// The areas that use the thing at `key`, in the order of their paths.
 pub(crate) fn using(project: &Project, key: &str) -> Vec<String> {
-    let mut areas = project.files.paths_of(AreaDef::TABLE);
-    areas.retain(|area| !named_by(project, area, key).is_empty());
-    areas.sort();
-    areas
-}
-
-/// Where the area at `area` names the thing at `key`, as the game reads it: in its own file, or
-/// in what its file is laid over, the file it is based on and its kind's defaults.
-fn named_by(project: &Project, area: &str, key: &str) -> Vec<String> {
-    let Some(laid) = project.laid_json(area) else {
-        return Vec::new();
-    };
-    let of_an_area = |file: &str| {
-        let held = content_holding(file).unwrap_or(file);
-        table_of(held) == Some(AreaDef::TABLE)
-    };
-    let known = project.loaded_as(key);
-    let mut pointers: Vec<String> = (project.usages.of_content(&known).iter())
-        .filter(|usage| of_an_area(&usage.file))
-        .filter(|usage| usage.named_in(&laid).as_deref() == Some(key))
-        .map(|usage| usage.pointer.clone())
-        .collect();
-    pointers.sort();
-    pointers.dedup();
-    pointers
+    let areas = appears::areas_naming(project, key).into_iter();
+    areas.map(|(area, _)| area).collect()
 }
 
 /// The area the page in front was opened from, where it was opened from an area's.
@@ -115,10 +91,10 @@ pub(crate) fn make_own(
 ) -> Result<String, String> {
     let (called, area_called) = (editor.name_of(key), editor.name_of(area));
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let named = named_by(project, area, key);
-    if named.is_empty() {
-        return Err(format!("{area_called} doesn't use {called}"));
-    }
+    let mut naming = appears::areas_naming(project, key).into_iter();
+    let (_, named) = naming
+        .find(|(naming, _)| naming == area)
+        .ok_or_else(|| format!("{area_called} doesn't use {called}"))?;
     let name = rows::name_from(&format!("{} {}", name_of(area), name_of(key)));
     let own = rows::new_path(&project.files, parent_of(area), table, &name);
     let mut edit = ContentEdit::new(format!("Make {called} {area_called}'s own"));
@@ -129,8 +105,8 @@ pub(crate) fn make_own(
         .laid_json(area)
         .ok_or_else(|| format!("{area_called} doesn't read"))?;
     let mut fields = (*laid).clone();
-    for pointer in &named {
-        rows::name_at(&mut fields, pointer, &own);
+    for usage in named {
+        rows::name_at(&mut fields, &usage.pointer, &own);
     }
     edit.write_laid(project, area, &fields);
     editor.try_apply(edit)?;

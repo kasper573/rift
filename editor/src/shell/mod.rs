@@ -91,6 +91,9 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     } else if editor.start.opening.is_none() {
         start::show(editor, &mut root);
     }
+    if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::PlayPreview.consume(i)) {
+        play::is_stopped(editor);
+    }
     if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::WalkRegions.consume(i)) {
         walk_regions(editor, ctx);
     }

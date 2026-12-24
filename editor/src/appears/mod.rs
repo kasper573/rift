@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::based::Layer;
-use engine::core::content::{Content, ContentFile, ContentId, RULES_FILE, SETTINGS_FILE, table_of};
+use engine::core::content::{
+    Content, ContentFile, ContentId, RULES_FILE, SETTINGS_FILE, fields_file, table_of,
+};
 use engine::core::script::{ReachDef, ScriptDef};
 use engine::core::units::Percent;
 use engine::core::vfx::VfxDef;
@@ -48,6 +50,7 @@ use crate::project::scene_kept_in;
 use crate::reaches;
 use crate::rules;
 use crate::scene_graph;
+use crate::usages::ContentUsage;
 use crate::views::area::nodes;
 
 /// The things a thing appears in under one heading, and what puts it in one more.
@@ -159,15 +162,38 @@ pub(crate) fn of(project: &Project, path: &str) -> Option<Vec<AppearsGroup>> {
             "No copy stands anywhere yet",
             &[AreaDef::TABLE, GroupDef::TABLE],
         )],
-        WeatherDef::TABLE => vec![naming.told(
-            "The weather of",
-            "The weather of no area yet",
-            &[AreaDef::TABLE],
-        )],
+        WeatherDef::TABLE => {
+            vec![naming.laid_in("The weather of", "The weather of no area yet")]
+        }
         VfxDef::TABLE | SfxDef::TABLE => naming.by_kind(),
         _ => return None,
     };
     Some(groups)
+}
+
+/// The areas that name the thing at `path` as the game reads each, in the order of their paths,
+/// with where: in its own file, in that of one it is based on, or in what every area starts with.
+/// A scene names a ground only as where something lives, which lays none of it.
+pub(crate) fn areas_naming<'p>(
+    project: &'p Project,
+    path: &str,
+) -> Vec<(String, Vec<&'p ContentUsage>)> {
+    let mut usages = project.places_naming(path);
+    usages.retain(|usage| {
+        let thing = content_holding(&usage.file).unwrap_or(&usage.file);
+        table_of(thing) == Some(AreaDef::TABLE) && scene_kept_in(&usage.file).is_none()
+    });
+    let mut areas = project.names_of(AreaDef::TABLE);
+    areas.sort();
+    areas
+        .into_iter()
+        .filter_map(|area| {
+            let laid = project.laid_json(&area)?;
+            let names = |usage: &&ContentUsage| usage.named_in(&laid).as_deref() == Some(path);
+            let named: Vec<_> = usages.iter().copied().filter(names).collect();
+            (!named.is_empty()).then_some((area, named))
+        })
+        .collect()
 }
 
 /// The places that name a thing, by the thing each is in.
@@ -271,14 +297,17 @@ impl<'p> Naming<'p> {
         )
     }
 
-    /// The areas whose ground holds it. A scene names a ground only as where something lives, which
-    /// lays none of it.
+    /// The areas whose ground holds it.
     fn laid_in(&self, title: &'static str, none: &'static str) -> AppearsGroup {
-        let areas = (self.namers.iter()).filter(|namer| namer.table() == AreaDef::TABLE);
-        let laid = areas.filter_map(|namer| {
-            let mut places = namer.places.iter();
-            let place = places.find(|place| scene_kept_in(&place.file).is_none())?;
-            Some(self.appears(&namer.path, Some(place), String::new()))
+        let areas = areas_naming(self.project, self.path).into_iter();
+        let laid = areas.map(|(area, usages)| {
+            let own = fields_file(&area);
+            let stated = usages.into_iter().find(|usage| usage.file == own);
+            let place = stated.map(|usage| PagePlace {
+                file: usage.file.clone(),
+                pointer: usage.pointer.clone(),
+            });
+            self.appears(&area, place.as_ref(), String::new())
         });
         group(title, none, laid.collect())
     }

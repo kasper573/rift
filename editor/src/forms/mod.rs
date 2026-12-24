@@ -148,6 +148,14 @@ impl<'a> FormCx<'a> {
         made
     }
 
+    /// Draws what `add` does within a part the page's legend names, which leaves out what lies in it.
+    pub(crate) fn within_part<R>(&mut self, add: impl FnOnce(&mut Self) -> R) -> R {
+        self.within += 1;
+        let made = add(self);
+        self.within -= 1;
+        made
+    }
+
     /// Tells the page's legend of a heading a view draws itself, at `top` of the page.
     pub(crate) fn heading(&mut self, title: &str, top: egui::Pos2) {
         heading(self, title, egui::Rect::from_min_size(top, HEADING));

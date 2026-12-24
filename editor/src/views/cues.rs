@@ -61,6 +61,10 @@ pub(crate) const KEYS: &str = "F8 pauses or plays · , . step 10 ms";
 
 /// Moves the playhead on while the clip plays, and as the keys ask.
 pub fn advance(ui: &mut Ui, scrub: &mut Scrub, length: Option<Millis>) {
+    scrub.passed = None;
+    let Some(length) = length else {
+        return;
+    };
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     let typing = ui.ctx().text_edit_focused();
     let (play, back, on) = if typing {
@@ -73,10 +77,6 @@ pub fn advance(ui: &mut Ui, scrub: &mut Scrub, length: Option<Millis>) {
                 EditorKey::StepOn.consume(i),
             )
         })
-    };
-    scrub.passed = None;
-    let Some(length) = length else {
-        return;
     };
     if play {
         scrub.playing = !scrub.playing;

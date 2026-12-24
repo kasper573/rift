@@ -270,6 +270,8 @@ pub struct ShownPicker {
 pub struct ShownPickerRow {
     pub group: Option<String>,
     pub name: String,
+    /// What tells it from the others of its name.
+    pub apart: Option<String>,
     pub file: Option<String>,
     pub lit: bool,
     pub refused: Option<String>,

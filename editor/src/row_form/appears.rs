@@ -384,6 +384,7 @@ fn open_row(
             if open.clicked() {
                 *asked = Some(Asked::Open(row.other.clone(), None));
             }
+            let mut note: Vec<String> = Vec::new();
             let count = now.count.as_mut().map(|count| {
                 let rect = number(ui, |ui| {
                     NumberField::new(count)
@@ -391,7 +392,8 @@ fn open_row(
                         .width(NUMBER)
                         .show(ui)
                 });
-                ui.label(face::small_faint("of it"));
+                ui.label(face::small_faint(OF_IT));
+                note.push(format!("{count} {OF_IT}"));
                 (*count, rect)
             });
             let chance = now.chance.as_mut().map(|chance| {
@@ -404,21 +406,24 @@ fn open_row(
                     None if chance.is_whole() => "every time".to_owned(),
                     None => "of the times".to_owned(),
                 };
-                ui.label(face::small_faint(about));
+                ui.label(face::small_faint(&about));
+                note.push(about);
                 (chance.0, rect)
             });
             if let Some(rank) = &mut now.rank {
-                ui.label(face::small_faint("at rank"));
+                ui.label(face::small_faint(AT_RANK));
                 let mut at = u32::from(rank.0);
                 NumberField::new(&mut at)
                     .range(1..=99)
                     .width(NUMBER)
                     .show(ui);
                 *rank = Rank(u8::try_from(at).unwrap_or(rank.0));
+                note.push(format!("{AT_RANK} {}", rank.0));
             }
             let rest = place.and_then(|place| place.rest.as_ref());
             if let Some(rest) = rest {
                 ui.label(face::small_faint(rest));
+                note.push(rest.clone());
             }
             let remove = controls::remove(ui, &format!("Take it out of {name}"));
             if remove.clicked() {
@@ -427,7 +432,7 @@ fn open_row(
             ShownAppearance {
                 path: row.other.clone(),
                 name: name.clone(),
-                note: rest.cloned().unwrap_or_default(),
+                note: note.join(" · "),
                 rect: open.rect,
                 open: Some(ShownOpenAppearance {
                     pick: picked.rect,
@@ -450,6 +455,9 @@ fn open_row(
     }
     Some(told.inner)
 }
+
+const OF_IT: &str = "of it";
+const AT_RANK: &str = "at rank";
 
 fn number(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> bool) -> Rect {
     ui.scope(field).response.rect

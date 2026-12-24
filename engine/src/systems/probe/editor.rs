@@ -914,6 +914,8 @@ pub struct EditorPickerRow {
     /// The heading it stands under.
     pub group: Option<String>,
     pub name: String,
+    /// What tells it from the others of its name, where some share it.
+    pub apart: Option<String>,
     /// The file it stands for.
     pub file: Option<String>,
     /// Whether confirming picks it.

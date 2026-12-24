@@ -6,9 +6,10 @@ use std::sync::Arc;
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::Pos;
 use engine::core::script::OwnerRow;
-use engine::core::units::{Meters, StoreyPos};
+use engine::core::units::{HourOfDay, Meters, StoreyPos};
 use engine::systems::GameSettings;
 use engine::systems::actor::ActorModel;
+use engine::systems::area::sky::{Sky, SkyCondition};
 use engine::systems::area::{
     self, AreaDef, AreaId, LaidModule, OBJECT_RUNNER, Place, character_select,
 };
@@ -18,6 +19,7 @@ use engine::systems::equipment;
 use engine::systems::item::{ITEM_RUNNER, ItemDef, ItemId, ItemStack};
 use engine::systems::npc::{NPC_RUNNER, NpcDef, NpcId};
 use engine::systems::player::test_character::{OnBar, StartsUnder, TestCharacterDef};
+use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::quest::{Accepts, Offers, QuestDef};
 use engine::systems::shop::{OpensShop, ShopDef};
 use engine::systems::skill::{Rank, SkillDef, SkillId};
@@ -26,8 +28,10 @@ use ui::egui::Ui;
 use ui::{controls, face};
 
 use crate::app::Editor;
+use crate::condition;
 use crate::keymap::EditorKey;
 use crate::play;
+use crate::project::Project;
 use crate::reaches::{Doer, who_does};
 use crate::shown::{self, ShownTry};
 use crate::tabs::{EditorPage, page_in_front};
@@ -47,26 +51,54 @@ const KINDS: [&str; 9] = [
     AreaDef::TABLE,
 ];
 
-/// Whoever plays, ready to try a thing: where they start is their own start without a place.
+/// Whoever plays, ready to try a thing: where they start is their own start without a place, and
+/// the day begins as the game's does without an hour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trying {
     pub character: TestCharacterDef,
     pub start: Option<Place>,
+    pub hour: Option<HourOfDay>,
 }
 
 /// Why a thing can't be tried, as its page says it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CantTry(pub &'static str);
+#[derive(Clone, Debug, PartialEq)]
+pub enum CantTry {
+    Because(&'static str),
+    /// Who is to be met is away at every time of day.
+    Away {
+        who: &'static str,
+    },
+    /// Who is to be met is out only under a sky no hour of a calm day brings.
+    Awaits {
+        who: &'static str,
+        when: SkyCondition,
+    },
+}
 
-const STANDS_NOWHERE: CantTry = CantTry("It stands nowhere yet");
-const NOBODY_OFFERS: CantTry = CantTry("Nobody offers it yet");
-const OFFERED_NOWHERE: CantTry = CantTry("Whoever offers it stands nowhere yet");
-const NOTHING_TEACHES: CantTry = CantTry("Nothing teaches it yet");
-const OUT_OF_REACH: CantTry = CantTry("No level of its class can learn it");
-const GONE: CantTry = CantTry("The game doesn't have it yet");
-const OWN_COPY: CantTry = CantTry("It is only ever entered as a party's own copy");
-const NO_GROUND: CantTry = CantTry("It has no ground to stand on yet");
-const NOT_HELD: CantTry = CantTry("Whoever you play as can't have it");
+impl CantTry {
+    pub(crate) fn said(&self, project: &Project) -> String {
+        match self {
+            CantTry::Because(said) => (*said).to_owned(),
+            CantTry::Away { who } => format!("{who} is away at every time of day"),
+            CantTry::Awaits { who, when } => {
+                format!(
+                    "{who} waits for {}",
+                    condition::summary(project, when.condition())
+                )
+            }
+        }
+    }
+}
+
+const STANDS_NOWHERE: CantTry = CantTry::Because("It stands nowhere yet");
+const NOBODY_OFFERS: CantTry = CantTry::Because("Nobody offers it yet");
+const OFFERED_NOWHERE: CantTry = CantTry::Because("Whoever offers it stands nowhere yet");
+const NOTHING_TEACHES: CantTry = CantTry::Because("Nothing teaches it yet");
+const OUT_OF_REACH: CantTry = CantTry::Because("No level of its class can learn it");
+const GONE: CantTry = CantTry::Because("The game doesn't have it yet");
+const OWN_COPY: CantTry = CantTry::Because("It is only ever entered as a party's own copy");
+const NO_GROUND: CantTry = CantTry::Because("It has no ground to stand on yet");
+const NOT_HELD: CantTry = CantTry::Because("Whoever you play as can't have it");
 
 /// Whether the page of the thing at `path` was found to be one that can be tried, worked out once
 /// for the game as it loaded last.
@@ -74,11 +106,11 @@ pub(crate) struct KnownTry {
     path: String,
     usages: Arc<ContentUsages>,
     played: Option<String>,
-    refused: Option<CantTry>,
+    refused: Option<String>,
 }
 
 /// Why the thing at `path` can't be tried, by the game as it loaded last: nothing for one that can.
-fn refused(editor: &mut Editor, path: &str) -> Option<CantTry> {
+fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     let played = play::current_character(editor);
     let project = editor.project.as_ref()?;
     if let Some(known) = &editor.play.known_try
@@ -92,7 +124,8 @@ fn refused(editor: &mut Editor, path: &str) -> Option<CantTry> {
     let refused = project.content.as_ref().and_then(|content| {
         let path = project.loaded_as(path);
         let character = play::picked(content, played.as_deref()).ok()?;
-        tried(content, &path, character).err()
+        let refused = tried(content, &path, character).err()?;
+        Some(refused.said(project))
     });
     editor.play.known_try = Some(KnownTry {
         path: path.to_owned(),
@@ -112,7 +145,7 @@ pub(crate) fn why_not(editor: &mut Editor, ui: &mut Ui, path: &str) {
     if !is_tried(path) {
         return;
     }
-    if let Some(CantTry(said)) = refused(editor, path) {
+    if let Some(said) = refused(editor, path) {
         ui.label(face::small_faint(said));
     }
 }
@@ -133,7 +166,7 @@ pub(crate) fn button(editor: &mut Editor, ui: &mut Ui, path: &str) {
     shown::thing(ui.ctx(), |thing| {
         thing.tries = Some(ShownTry {
             rect: button.rect,
-            refused: refused.as_ref().map(|CantTry(said)| (*said).to_owned()),
+            refused: refused.clone(),
         });
     });
     if button.clicked() {
@@ -143,6 +176,9 @@ pub(crate) fn button(editor: &mut Editor, ui: &mut Ui, path: &str) {
 
 /// Tries what the pointer is over in an area's view, or else what the page in front is about.
 pub(crate) fn act(editor: &mut Editor) {
+    if play::is_stopped(editor) {
+        return;
+    }
     if editor.views.area.hover.is_some() {
         views::play_here(editor);
         return;
@@ -157,7 +193,7 @@ pub(crate) fn act(editor: &mut Editor) {
 }
 
 fn try_thing(editor: &mut Editor, path: &str) {
-    if let Some(CantTry(said)) = refused(editor, path) {
+    if let Some(said) = refused(editor, path) {
         let name = editor.name_of(path);
         editor.warn(format!("{name} can't be tried: {said}"));
         return;
@@ -185,10 +221,7 @@ pub fn tried(
     let standing = |character| Trying {
         character,
         start: None,
-    };
-    let beside = |character, place: Place| {
-        let start = Some(stand_beside(content, place).ok_or(NO_GROUND)?);
-        Ok(Trying { character, start })
+        hour: None,
     };
     let trying = match table {
         ItemDef::TABLE => {
@@ -209,8 +242,16 @@ pub fn tried(
         }
         NpcDef::TABLE => {
             let npc = content.by_path::<NpcDef>(path).ok_or(GONE)?;
-            let place = home_of(content, npc).ok_or(STANDS_NOWHERE)?;
-            beside(character, place)?
+            if lives_of(content, npc).is_empty() {
+                return Err(STANDS_NOWHERE);
+            }
+            let (place, hour) = met(content, |when| home_of(content, npc, when))
+                .ok_or_else(|| never_met(content, npc, "It"))?;
+            Trying {
+                character,
+                start: Some(stand_beside(content, place).ok_or(NO_GROUND)?),
+                hour,
+            }
         }
         QuestDef::TABLE => {
             let quest = content.by_path::<QuestDef>(path).ok_or(GONE)?;
@@ -245,11 +286,23 @@ pub fn tried(
             Trying {
                 character,
                 start: Some(start),
+                hour: None,
             }
         }
         _ => return Err(GONE),
     };
     Ok(trying)
+}
+
+/// What a play that tries something says of its day, where that begins at another hour than the
+/// game's own.
+pub(crate) fn said_of_hour(content: &Content, trying: &Trying) -> Option<String> {
+    let daylight = content.built::<GameSettings>().daylight.as_ref()?;
+    let away = &daylight.time_at(daylight.start)?.name.0;
+    let begins = &daylight.time_at(trying.hour?)?.name.0;
+    Some(format!(
+        "Nobody to meet at {away}, so the day begins at {begins}"
+    ))
 }
 
 /// `character` with `item` on where it can wear it, first in the bag where it can't.
@@ -424,28 +477,38 @@ fn offered(
     if offers.is_empty() {
         return Err(NOBODY_OFFERS);
     }
-    let stands = offers.iter().find_map(|(row, ..)| {
-        let place = match (row.kind, row.object) {
-            (NPC_RUNNER, _) => home_of(content, row.id())?,
-            (OBJECT_RUNNER, Some(index)) => {
-                let area: AreaId = row.id();
-                let placed = area::placed(content, area).get(index as usize)?;
-                Place::ground(area, placed.module.anchor()?)
-            }
-            _ => return None,
-        };
-        shared(content, place.area)
-            .then(|| stand_beside(content, place))
-            .flatten()
-    });
-    if let Some(start) = stands {
+    let stands = |when: When| {
+        offers.iter().find_map(|(row, ..)| {
+            let place = match (row.kind, row.object) {
+                (NPC_RUNNER, _) => home_of(content, row.id(), when)?,
+                (OBJECT_RUNNER, Some(index)) => {
+                    let area: AreaId = row.id();
+                    let placed = area::placed(content, area).get(index as usize)?;
+                    Place::ground(area, placed.module.anchor()?)
+                }
+                _ => return None,
+            };
+            shared(content, place.area)
+                .then(|| stand_beside(content, place))
+                .flatten()
+        })
+    };
+    if let Some((start, hour)) = met(content, stands) {
         return Ok(Trying {
             character,
             start: Some(start),
+            hour,
         });
     }
     let item = offers.iter().find(|(row, ..)| row.kind == ITEM_RUNNER);
-    let item = item.map(|(row, ..)| row.id()).ok_or(OFFERED_NOWHERE)?;
+    let item = item.map(|(row, ..)| row.id()).ok_or_else(|| {
+        let npcs = offers.iter().filter(|(row, ..)| row.kind == NPC_RUNNER);
+        let mut npcs = npcs.map(|(row, ..)| row.id());
+        let lives = npcs.find(|npc| !lives_of(content, *npc).is_empty());
+        lives.map_or(OFFERED_NOWHERE, |npc| {
+            never_met(content, npc, "Whoever offers it")
+        })
+    })?;
     let mut carrying = character;
     carrying.bag.retain(|stack| stack.item != item);
     carry(content, &mut carrying, item);
@@ -453,6 +516,7 @@ fn offered(
     Ok(Trying {
         character: whole(content, carrying, has)?,
         start: None,
+        hour: None,
     })
 }
 
@@ -461,24 +525,49 @@ fn shared(content: &Content, area: AreaId) -> bool {
     area.get(content).private.is_none() && !character_select::is_select(content, area)
 }
 
-/// Where the `npc` that lives nearest the game's start lives: one with a home of its own before one
-/// that roams an area.
-fn home_of(content: &Content, npc: NpcId) -> Option<Place> {
+/// A time something may be met at: an hour of the day, where the game has one, and how much of what
+/// follows the sky must be out by then.
+#[derive(Clone, Copy)]
+struct When {
+    hour: Option<HourOfDay>,
+    out: f32,
+}
+
+/// What `at` finds as the game starts, or else as the first of the day's times after that has come
+/// at which it finds any, and the hour the day begins at for that where it isn't the game's own.
+/// What is mostly out at one of them goes before what is hardly out at an earlier one.
+fn met<T>(content: &Content, at: impl Fn(When) -> Option<T>) -> Option<(T, Option<HourOfDay>)> {
+    let daylight = content.built::<GameSettings>().daylight.as_ref();
+    let start = daylight.map(|day| day.start);
+    let mut later: Vec<HourOfDay> = daylight
+        .iter()
+        .flat_map(|day| &day.times)
+        .map(|time| HourOfDay::wrapped(time.from.0 + time.eases.0 / 2.0))
+        .collect();
+    if let Some(start) = start {
+        later.sort_by(|a, b| a.since(start).0.total_cmp(&b.since(start).0));
+    }
+    [0.5, 0.0].into_iter().find_map(|out| {
+        let begins = at(When { hour: start, out }).map(|found| (found, None));
+        begins.or_else(|| {
+            later.iter().find_map(|hour| {
+                let hour = Some(*hour);
+                Some((at(When { hour, out })?, hour))
+            })
+        })
+    })
+}
+
+/// Where the `npc` that lives nearest the game's start of those out at `when` lives: one with a home
+/// of its own before one that roams an area.
+fn home_of(content: &Content, npc: NpcId, when: When) -> Option<Place> {
     let start = content.built::<GameSettings>().start;
     let away = |place: &Place| {
         let here = (place.area == start.area).then(|| place.at.distance_to(start.at));
         here.unwrap_or(f64::INFINITY)
     };
-    let areas = std::iter::once(start.area)
-        .chain(content.ids::<AreaDef>().filter(|area| *area != start.area))
-        .filter(|area| shared(content, *area));
-    let lives: Vec<(AreaId, &LaidModule)> = areas
-        .flat_map(|area| {
-            let placed = area::placed(content, area).iter();
-            placed.map(move |placed| (area, &placed.module))
-        })
-        .filter(|(_, module)| lives_in(module, npc))
-        .collect();
+    let mut lives = lives_of(content, npc);
+    lives.retain(|(_, module)| is_out(content, npc, module, when));
     let homes = lives.iter().filter_map(|(area, module)| match module {
         LaidModule::Resident(resident) => Some(Place::on(*area, resident.stands())),
         module => Some(Place::ground(*area, module.anchor()?)),
@@ -493,12 +582,81 @@ fn home_of(content: &Content, npc: NpcId) -> Option<Place> {
         })
 }
 
-fn lives_in(module: &LaidModule, npc: NpcId) -> bool {
-    match module {
-        LaidModule::Resident(resident) => resident.npc == npc,
-        LaidModule::Spawner(spawner) => spawner.npcs().any(|lives| lives == npc),
-        LaidModule::Population(lives) => lives.population.npcs().any(|lives| lives == npc),
-        _ => false,
+/// Everywhere the `npc` lives where players come, in the area the game starts in first.
+fn lives_of(content: &Content, npc: NpcId) -> Vec<(AreaId, &LaidModule)> {
+    let start = content.built::<GameSettings>().start.area;
+    let areas = std::iter::once(start)
+        .chain(content.ids::<AreaDef>().filter(|area| *area != start))
+        .filter(|area| shared(content, *area));
+    areas
+        .flat_map(|area| {
+            let placed = area::placed(content, area).iter();
+            placed.map(move |placed| (area, &placed.module))
+        })
+        .filter(|(_, module)| match module {
+            LaidModule::Resident(resident) => resident.npc == npc,
+            module => shares_of(module, npc).next().is_some(),
+        })
+        .collect()
+}
+
+/// The shares the `npc` has of what `module` keeps on its ground.
+fn shares_of(module: &LaidModule, npc: NpcId) -> impl Iterator<Item = &SpawnShare> {
+    let shares: Vec<&SpawnShare> = match module {
+        LaidModule::Spawner(spawner) => spawner.shares().collect(),
+        LaidModule::Population(lives) => lives.population.spawns.iter().collect(),
+        _ => Vec::new(),
+    };
+    shares
+        .into_iter()
+        .filter(move |share| matches!(share.what, Spawns::Npc { npc: lives } if lives == npc))
+}
+
+/// Whether the `npc` that lives in `module` is there at `when`, under a calm sky.
+fn is_out(content: &Content, npc: NpcId, module: &LaidModule, when: When) -> bool {
+    let daylight = content.built::<GameSettings>().daylight.as_ref();
+    let time = daylight
+        .zip(when.hour)
+        .and_then(|(day, hour)| day.time_at(hour));
+    let absence = npc.get(content).absence();
+    if absence
+        .zip(time)
+        .is_some_and(|(absence, time)| absence.span_during(&time.name).is_some())
+    {
+        return false;
+    }
+    matches!(module, LaidModule::Resident(_))
+        || shares_of(module, npc).any(|share| holds(content, share, when))
+}
+
+/// Whether the sky has `share` out at `when`, while it is calm.
+fn holds(content: &Content, share: &SpawnShare, when: When) -> bool {
+    let sky = Sky {
+        hour: when.hour,
+        ..Sky::default()
+    };
+    share.when.as_ref().is_none_or(|follows| {
+        let out = follows.through(content, [sky]);
+        out.is_ok_and(|out| out.iter().any(|out| *out > when.out))
+    })
+}
+
+/// Why the `npc`, which lives somewhere, is met at no hour, told of `who` it is.
+fn never_met(content: &Content, npc: NpcId, who: &'static str) -> CantTry {
+    let lives = lives_of(content, npc);
+    let shares: Vec<&SpawnShare> = lives
+        .iter()
+        .flat_map(|(_, module)| shares_of(module, npc))
+        .collect();
+    let ever = |share: &&SpawnShare| {
+        met(content, |when| holds(content, share, when).then_some(())).is_some()
+    };
+    let awaited = (!shares.iter().any(ever))
+        .then(|| shares.iter().find_map(|share| share.when.clone()))
+        .flatten();
+    match awaited {
+        Some(when) => CantTry::Awaits { who, when },
+        None => CantTry::Away { who },
     }
 }
 
