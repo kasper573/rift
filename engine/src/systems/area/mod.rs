@@ -6,6 +6,7 @@ pub mod fog;
 pub mod ground_sound;
 pub mod group;
 pub mod heavens;
+pub mod in_hand;
 pub mod laid;
 pub mod life;
 pub mod lighting;
@@ -46,6 +47,7 @@ pub use fog::{FogBank, FogShafts, LaidFog};
 pub use group::{CopyKey, Flattened, GroupCopy, GroupDef, GroupId};
 
 pub use climbs::{ClimbStep, FoundWay, Goer};
+pub use in_hand::InHand;
 pub use life::{Life, LifeGround, LifeKind, LifeRound, LifeShare, LifeWaves};
 pub use lighting::{AreaLight, PointLightDef};
 pub use made_terrain::{MadeGround, MadeTerrain};

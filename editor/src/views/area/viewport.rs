@@ -59,6 +59,7 @@ use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
+use super::in_hand::{AskedInHand, StandingInHand};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
@@ -93,6 +94,8 @@ pub struct Request {
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
     pub ghost: Option<Ghost>,
+    /// What the card in hand would build.
+    pub in_hand: AskedInHand,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
@@ -307,6 +310,7 @@ struct RenderedView {
     /// The stroke whose terrain's top tiles are being read before it is laid.
     reading_tops: Option<(StrokeTerrain, Task<()>)>,
     ghost: Option<(PropId, Entity)>,
+    in_hand: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
@@ -559,6 +563,7 @@ impl RenderedView {
             shaped: None,
             reading_tops: None,
             ghost: None,
+            in_hand: StandingInHand::default(),
             stood: None,
             cast: None,
             effect: None,
@@ -691,6 +696,7 @@ impl RenderedView {
         self.rendered = request.camera;
         self.shape(world, &request);
         self.haunt(world, request.ghost);
+        self.in_hand.stand(world, &request.in_hand, self.root);
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
@@ -828,6 +834,7 @@ impl RenderedView {
         if ghost.is_some_and(|ghost| outdated(world, &ghost)) {
             self.haunt(world, None);
         }
+        self.in_hand.clear(world);
         if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
             for model in models {
                 world.despawn(model);

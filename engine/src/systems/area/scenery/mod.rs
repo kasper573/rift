@@ -22,7 +22,7 @@ mod liquids;
 pub use instances::{CANOPY, PICKING, STANDING_LOTS};
 pub use kinds::{PropKindAsked, PropKinds};
 pub use plan::{Eyes, Sight};
-pub use props::{ShowsProp, compiled_looks, extent_of, play_effects};
+pub use props::{BuiltShown, ShowsBuilt, ShowsProp, compiled_looks, extent_of, play_effects};
 
 use covers::Covers;
 use grass::Grass;
@@ -183,7 +183,10 @@ impl Plugin for SceneryPlugin {
                     .before(WorldViewSystems)
                     .run_if(resource_exists_and_changed::<Content>),
             )
-            .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
+            .add_systems(
+                Update,
+                (props::show_props, props::show_built).run_if(resource_exists::<Content>),
+            )
             .add_systems(Update, props::lift_housed.after(stream))
             .add_systems(
                 PostUpdate,
@@ -874,6 +877,7 @@ pub fn view_standing(world: &World) -> bool {
 }
 
 pub static RAISING_GROUND: WorkKind = WorkKind::new("Raising the ground", WorkStep::Standing);
+pub static BUILDING: WorkKind = WorkKind::new("Building a shape", WorkStep::Standing);
 pub static PLACING_PROPS: WorkKind = WorkKind::new("Placing props", WorkStep::Standing);
 pub static SCATTERING: WorkKind = WorkKind::new("Scattering details", WorkStep::Standing);
 pub static FAR_FIELD: WorkKind = WorkKind::new("Standing the distance", WorkStep::Standing);

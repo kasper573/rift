@@ -20,6 +20,7 @@ pub mod handles;
 pub mod height_import;
 pub mod heights;
 pub mod hour;
+mod in_hand;
 mod in_view;
 pub mod inspect;
 pub mod kinds;
@@ -55,6 +56,7 @@ pub(crate) mod words;
 pub use page::{left, show};
 pub use reuse::SaveForReuseDialog;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
@@ -89,8 +91,8 @@ use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
-    self, AreaDef, AreaId, AreaModule, AreaModuleKind, LaidModule, Picture, Pictured, Thing,
-    Weather,
+    self, AreaDef, AreaId, AreaModule, AreaModuleKind, InHand, LaidModule, Picture, Pictured,
+    Thing, Weather,
 };
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -101,6 +103,7 @@ use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
 use self::flags::SceneFlags;
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
+use self::in_hand::AskedInHand;
 use self::life::PreviewPlace;
 use self::overlays::{
     AreaLabels, Footing, overlay_bounds, overlay_contours, overlay_footprints, overlay_modules,
@@ -586,6 +589,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
         response: &response,
         labels: AreaLabels::default(),
         keys,
+        in_hand: OnceCell::new(),
     };
     if shown::probed(ui.ctx()) {
         shown::stage(
@@ -945,7 +949,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         (rect.width() * pixels_per_point).round().max(1.0) as u32,
         (rect.height() * pixels_per_point).round().max(1.0) as u32,
     ];
-    let (mut cast, stood) = cast(editor, view_key, frame);
+    let (mut cast, mut stood) = cast(editor, view_key, frame);
     if let Some(person) = height_import::person(editor, view_key, frame) {
         cast = cast.iter().cloned().chain([person]).collect();
     }
@@ -959,6 +963,15 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
             Some(standing(frame, known(npc)?, at, facing, pose).actor)
         });
         cast = cast.iter().cloned().chain(ghosts).collect();
+    }
+    let held = in_hand::of(editor, view_key, frame);
+    let in_hand = AskedInHand::of(frame, held);
+    let (living, growing) = stocked_in_hand(editor, view_key, frame, &held.stocked);
+    if !living.is_empty() {
+        cast = cast.iter().cloned().chain(living).collect();
+    }
+    if !growing.is_empty() {
+        stood = stood.iter().cloned().chain(growing).collect();
     }
     let ghost = tools::ghost(editor, view_key, frame);
     if !frame.behind && !ground_edited(editor, &frame.bundle) {
@@ -1000,6 +1013,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         content: frame.content.clone(),
         stroke,
         ghost,
+        in_hand,
         cast,
         effect: None,
         stood,
@@ -1071,6 +1085,49 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
 /// Hears the listening point of the area again once the sky it was heard under has moved on.
 fn ghost_moves(view: &AreaViewState) -> bool {
     view.draws()
+}
+
+/// Who would live on the ground in hand, where the preview of `stocked` stands them once it is
+/// laid: the creatures, and what is harvested.
+fn stocked_in_hand(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    stocked: &[Stocked],
+) -> (Vec<StandingActor>, Vec<Ghost>) {
+    let key = |nth: usize| format!("in hand {nth}");
+    let work = editor.work.clone();
+    let (mut living, mut growing) = (Vec::new(), Vec::new());
+    if !stocked.is_empty() {
+        let generation = (editor.project.as_ref()).map_or(0, |project| project.generation);
+        let sky = shown_sky(editor, frame);
+        let previews = &mut editor.views.area.view_mut(view_key).preview_places;
+        for (nth, stocked) in stocked.iter().enumerate() {
+            let kept = preview_of(
+                &work,
+                previews,
+                frame,
+                generation,
+                &key(nth),
+                stocked,
+                None,
+                &sky,
+            );
+            for place in kept.places.iter().take(draw::MOST_GHOSTS) {
+                match stand_previewed(frame, place) {
+                    CastMade::Rig(standing) => living.push(standing.actor),
+                    CastMade::Model(ghost) => growing.push(ghost),
+                    CastMade::Nothing => {}
+                }
+            }
+        }
+    }
+    let previews = &mut editor.views.area.view_mut(view_key).preview_places;
+    let mut left = stocked.len();
+    while previews.remove(&key(left)).is_some() {
+        left += 1;
+    }
+    (living, growing)
 }
 
 /// The rigs standing in the view: each resident at its spot in its pose, and the previewed places
@@ -1412,28 +1469,26 @@ fn stand_spot(
             let stands = previews
                 .get(pointer)
                 .and_then(|kept| kept.places.get(place));
-            match stands {
-                Some(&PreviewPlace {
-                    what: Spawns::Npc { npc },
-                    at,
-                }) => rig(resolve(npc).map(|npc| {
-                    stand(
-                        npc,
-                        at,
-                        Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32),
-                        Pose::Idle,
-                    )
-                })),
-                Some(&PreviewPlace {
-                    what: Spawns::Resource { resource },
-                    at,
-                }) => CastMade::Model(Ghost {
-                    prop: resource,
-                    place: WorldPlace::at(at, area.heights.height_at(at)),
-                }),
-                None => CastMade::Nothing,
-            }
+            stands.map_or(CastMade::Nothing, |place| stand_previewed(frame, place))
         }
+    }
+}
+
+/// What stands at `place` of a preview.
+fn stand_previewed(frame: &AreaFrame, place: &PreviewPlace) -> CastMade {
+    let (content, at) = (&frame.content, place.at);
+    match place.what {
+        Spawns::Npc { npc } => {
+            let known = (frame.reader.path_of(npc)).and_then(|npc| content.by_path::<NpcDef>(npc));
+            let facing = Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32);
+            known.map_or(CastMade::Nothing, |npc| {
+                CastMade::Rig(Box::new(standing(frame, npc, at, facing, Pose::Idle)))
+            })
+        }
+        Spawns::Resource { resource } => CastMade::Model(Ghost {
+            prop: resource,
+            place: WorldPlace::at(at, frame.area().heights.height_at(at)),
+        }),
     }
 }
 
@@ -1685,6 +1740,8 @@ pub struct AreaFrame<'a> {
     /// Whether the stage has the keys: the pointer is over it or it was clicked last, and no
     /// text is being typed.
     pub keys: bool,
+    /// What the card in hand would stand, once asked for.
+    in_hand: OnceCell<InHand>,
 }
 
 impl Deref for AreaFrame<'_> {

@@ -17,7 +17,6 @@ use engine::systems::area::life::{LifeKind, LifeShare};
 use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{Area, AreaModule, AreaPlace, Life};
-use engine::systems::build::WallRun;
 use engine::systems::npc::NpcId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -872,8 +871,8 @@ pub struct GhostSaid {
     pub amount: Option<f64>,
     /// The outlines of what the gesture would lay, on the screen.
     pub outlines: Vec<Vec<egui::Pos2>>,
-    /// The upright faces of the walls it would lay, on the screen.
-    pub faces: Vec<[egui::Pos2; 4]>,
+    /// The corners of what it would build, on the screen.
+    pub built: Vec<egui::Pos2>,
     /// The level a liquid would stand at and how deep it would be at the pointer.
     pub water: Option<(Meters, Meters)>,
 }
@@ -881,8 +880,7 @@ pub struct GhostSaid {
 impl GhostSaid {
     /// The box round everything the ghost shows, in the window's points.
     pub fn bounds(&self) -> Option<egui::Rect> {
-        let corners = self.faces.iter().flatten();
-        let mut points = self.outlines.iter().flatten().chain(corners);
+        let mut points = self.outlines.iter().flatten().chain(&self.built);
         let first = *points.next()?;
         Some(
             points.fold(egui::Rect::from_min_max(first, first), |bounds, at| {
@@ -912,7 +910,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
             takes: Vec::new(),
             amount: Some(view.brush.radius.0 * 2.0),
             outlines: Vec::new(),
-            faces: Vec::new(),
+            built: Vec::new(),
             water: None,
         });
     }
@@ -945,7 +943,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
                     .collect(),
                 amount,
                 outlines: ghost_outlines(frame, &lays.changes),
-                faces: ghost_faces(frame, &lays.changes),
+                built: super::in_hand::corners(frame, super::in_hand::of(editor, view_key, frame)),
                 water,
             }
         }
@@ -957,7 +955,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
             takes: Vec::new(),
             amount,
             outlines: gesture_outline(frame, &kind, &gesture),
-            faces: Vec::new(),
+            built: Vec::new(),
             water,
         },
     })
@@ -993,13 +991,6 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         rim_mark(editor, painter, view_key, frame, ink);
     }
     let stroke = EStroke::new(1.5, ink);
-    for face in &said.faces {
-        painter.add(egui::Shape::convex_polygon(
-            face.to_vec(),
-            ink.gamma_multiply(0.45),
-            EStroke::new(1.0, ink.gamma_multiply(0.8)),
-        ));
-    }
     for outline in &said.outlines {
         if said.refused {
             ui::paint::dashed_line(painter, outline, stroke, 6.0, 4.0);
@@ -1024,7 +1015,8 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         }
     }
     let tag = said.bounds().map_or(at + Vec2::new(14.0, -10.0), |bounds| {
-        egui::pos2(bounds.left(), bounds.top() - 6.0)
+        let stage = canvas.screen.shrink2(TAG_CLEAR);
+        stage.clamp(egui::pos2(bounds.left(), bounds.top() - 6.0))
     });
     frame.labels.chip(tag, said.label, ink);
     for (line, note) in said.notes.iter().enumerate() {
@@ -1286,68 +1278,16 @@ fn ghost_modules(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<Area
     held
 }
 
-/// The faces of the walls `changes` lay, on the screen, as high and as thick as they stand.
-fn ghost_faces(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<[egui::Pos2; 4]> {
-    let mut faces = Vec::new();
-    for change in changes {
-        match change {
-            DrawnChange::Add(AreaModule::Wall(run))
-            | DrawnChange::Set(_, AreaModule::Wall(run)) => {
-                wall_faces(frame, run, &mut faces);
-            }
-            _ => {}
-        }
-    }
-    faces
-}
+/// How far off the stage a corner of what is in hand may lie and still be told: one behind the
+/// camera lies far beyond it.
+pub(super) const OFF_SCREEN: f32 = 4000.0;
 
-fn wall_faces(frame: &AreaFrame, run: &WallRun, faces: &mut Vec<[egui::Pos2; 4]>) {
-    let Some(def) = loaded(&frame.content, &frame.reader, run.wall) else {
-        return;
-    };
-    let canvas = &frame.canvas;
-    let half = def.thick.0 / 2.0;
-    let mut upright = |from: Pos<Meters>, to: Pos<Meters>| {
-        faces.push([
-            canvas.to_screen(from),
-            canvas.to_screen(to),
-            canvas.lifted(to, def.height),
-            canvas.lifted(from, def.height),
-        ]);
-    };
-    for pair in run.points.windows(2) {
-        let along = pair[1] - pair[0];
-        let length = along.x.hypot(along.y);
-        if length <= 0.0 {
-            continue;
-        }
-        let side = Offset::new(-along.y / length * half, along.x / length * half);
-        let steps = (length / FACE_LENGTH.0).ceil().clamp(1.0, MOST_FACES) as u32;
-        let at = |step: u32| pair[0] + along * (f64::from(step) / f64::from(steps));
-        for step in 0..steps {
-            upright(at(step) + side, at(step + 1) + side);
-            upright(at(step) - side, at(step + 1) - side);
-        }
-        upright(pair[0] - side, pair[0] + side);
-        upright(pair[1] - side, pair[1] + side);
-    }
-    faces.retain(|face| {
-        face.iter()
-            .all(|corner| canvas.screen.expand(OFF_SCREEN).contains(*corner))
-    });
-}
-
-/// How long the faces of a wall's ghost are at most, so they follow the ground, and how many of
-/// them stand along one line of it at most.
-const FACE_LENGTH: Meters = Meters(2.0);
-const MOST_FACES: f64 = 64.0;
-/// How far off the stage a face of a wall's ghost may reach and still be drawn: a corner behind
-/// the camera lies far beyond it.
-const OFF_SCREEN: f32 = 4000.0;
+/// How far inside the stage's edges the ghost's label is held where the ghost reaches past them.
+const TAG_CLEAR: Vec2 = Vec2::new(8.0, 28.0);
 
 /// How many things of a group stand as ghosts under the pointer: the rest show by their
 /// outlines alone.
-const MOST_GHOSTS: usize = 64;
+pub(super) const MOST_GHOSTS: usize = 64;
 
 /// A refusal's mark at the pointer: a ring hatched across, so it is never told by colour alone.
 fn hatch(painter: &egui::Painter, at: egui::Pos2) {

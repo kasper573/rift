@@ -1,7 +1,14 @@
 //! How an area's props stand and look: where a placement stands its prop, and the materials of a
 //! prop's model the game's shaders draw.
 
+use std::sync::Arc;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::tasks::Task;
+use bevy::tasks::futures::check_ready;
 use bevy::world_serialization::WorldAssetRoot;
 
 use super::SkyLit;
@@ -11,21 +18,23 @@ use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::Pos;
 use crate::core::render::video::{PropDetail, VideoPreferences};
-use crate::core::render::world::gpu::arena::Housed;
+use crate::core::render::world::gpu::arena::{Housed, ModelVertex};
 use crate::core::render::world::gpu::clearing::{self, ClearedAway, Clearing, ClearingAim};
 use crate::core::render::world::material::{
-    LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
+    LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture, plain_material,
 };
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::{Look, RenderOrigin, ShownStoreys};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
+use crate::core::work::Work;
 use crate::systems::area::PropPlacement;
-use crate::systems::area::material::MaterialDef;
+use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
+use crate::systems::build::{BuiltPart, BuiltShape};
 use crate::systems::liquid::ripples::RippleSpot;
 
 /// How big a thing drawn as a model of `info` at `scale` times its size is, for what plays on it.
@@ -82,6 +91,117 @@ pub(super) fn show_props(world: &mut World) {
             shown.insert((WorldAssetRoot(model), SceneLooks(looks)));
         }
     }
+}
+
+/// The shape the engine builds an entity shows by itself, standing in no arena, in the materials
+/// it is built in. It is built off the frame, and is [`BuiltShown`] once it shows.
+#[derive(Component, Clone, Debug)]
+#[require(Transform, Visibility)]
+pub struct ShowsBuilt(pub Arc<BuiltShape>);
+
+/// On an entity whose [`ShowsBuilt`] shows.
+#[derive(Component)]
+pub struct BuiltShown;
+
+/// A mesh of a shape for each material it is drawn in, being made or made.
+#[derive(Component)]
+pub(super) enum BuiltMeshes {
+    Making(Task<Vec<(MaterialId, Mesh)>>),
+    Made(Vec<(MaterialId, Handle<Mesh>)>),
+}
+
+/// Has every shape shown by itself built, and shows each once it is and the materials it is
+/// drawn in are ready.
+pub(super) fn show_built(world: &mut World) {
+    let waiting: Vec<Entity> = world
+        .query_filtered::<Entity, (With<ShowsBuilt>, Without<BuiltShown>)>()
+        .iter(world)
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let content = world.resource::<Content>().clone();
+    for entity in waiting {
+        let Some(parts) = built_meshes(world, &content, entity) else {
+            continue;
+        };
+        let dressed: Option<Vec<_>> = parts
+            .into_iter()
+            .map(|(material, mesh)| {
+                let look = MaterialLook {
+                    shader: None,
+                    ..compiled_look(world, &content, "", material.get(&content))?
+                };
+                Some((mesh, plain_material(world, &look)?, look.shadow))
+            })
+            .collect();
+        let Some(dressed) = dressed else {
+            continue;
+        };
+        for (mesh, material, shadow) in dressed {
+            let mut part = world.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(entity)));
+            if !shadow {
+                part.insert(NotShadowCaster);
+            }
+        }
+        world
+            .entity_mut(entity)
+            .insert(BuiltShown)
+            .remove::<BuiltMeshes>();
+    }
+}
+
+/// The meshes of the shape `entity` shows, asked for the first time and none until they are made.
+fn built_meshes(
+    world: &mut World,
+    content: &Content,
+    entity: Entity,
+) -> Option<Vec<(MaterialId, Handle<Mesh>)>> {
+    let Some(mut held) = world.get_mut::<BuiltMeshes>(entity) else {
+        let shape = world.get::<ShowsBuilt>(entity)?.0.clone();
+        let content = content.clone();
+        let making = world
+            .resource::<Work>()
+            .spawn(&super::BUILDING, async move {
+                let model = shape.model(&content);
+                let parts = model.parts.into_iter();
+                parts.map(|part| (part.material, mesh_of(part))).collect()
+            });
+        world.entity_mut(entity).insert(BuiltMeshes::Making(making));
+        return None;
+    };
+    let made = match &mut *held {
+        BuiltMeshes::Made(made) => return Some(made.clone()),
+        BuiltMeshes::Making(making) => check_ready(making)?,
+    };
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let made: Vec<_> = made
+        .into_iter()
+        .map(|(material, mesh)| (material, meshes.add(mesh)))
+        .collect();
+    world
+        .entity_mut(entity)
+        .insert(BuiltMeshes::Made(made.clone()));
+    Some(made)
+}
+
+fn mesh_of(part: BuiltPart) -> Mesh {
+    let each = |of: fn(&ModelVertex) -> [f32; 2]| part.vertices.iter().map(of).collect::<Vec<_>>();
+    let positions: Vec<[f32; 3]> = part.vertices.iter().map(|at| at.position).collect();
+    let normals: Vec<[f32; 3]> = part.vertices.iter().map(|at| at.normal).collect();
+    let (uvs, uvs_b) = (each(|at| at.uv), each(|at| at.uv_b));
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, uvs_b)
+    .with_inserted_indices(Indices::U32(part.indices));
+    // A mesh the tangents can't be worked out for is drawn without its relief.
+    let plain = mesh.clone();
+    mesh.with_generated_tangents().unwrap_or(plain)
 }
 
 /// Tells every model shown alone how far it clears where it hides the clearing camera's subject,

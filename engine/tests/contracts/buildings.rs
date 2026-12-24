@@ -9,7 +9,7 @@ use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{self, Area, AreaDef, BuiltKind, LaidModule, Pictured, ReachEnd};
-use engine::systems::build::{BuildingDef, BuildingPart, BuiltModel, part_pointed_at};
+use engine::systems::build::{BuildingDef, BuildingPart, BuiltModel, BuiltPiece, part_pointed_at};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
@@ -929,6 +929,68 @@ fn town(scene: Value) -> Game {
         .prop("crate", json!([]))
         .area("town", &Map::open(32, 32), scene)
         .hero("town", 2.0, 2.0)
+}
+
+/// What a designer is about to lay shows as what it will be: a house and a wall not laid yet
+/// would stand every piece and every prop just where they do once they are, the wall open with
+/// its gate where a way that lies there goes through it.
+#[test]
+fn what_is_in_hand_would_stand_as_it_does_once_laid() {
+    let street = |laid: &[Value]| {
+        let lane = json!({
+            "type": "way",
+            "way": path("way", "lane"),
+            "points": [{ "x": 4.0, "y": 26.0 }, { "x": 28.0, "y": 26.0 }],
+        });
+        town(Value::Array([&[lane], laid].concat()))
+            .prop("gate", json!([]))
+            .row(
+                "wall",
+                "fence",
+                json!({
+                    "made_of": path("material", "stone"), "height": 1.5, "thick": THICK,
+                    "gate": path("prop", "gate"),
+                }),
+            )
+            .row(
+                "way",
+                "lane",
+                json!({ "width": 3.0, "terrain": path("terrain", testkit::TURF) }),
+            )
+            .load()
+    };
+    let fence = json!({
+        "type": "wall",
+        "wall": path("wall", "fence"),
+        "points": [{ "x": 22.0, "y": 21.0 }, { "x": 22.0, "y": 30.0 }],
+    });
+    let once_laid = street(&[house(Pos::new(8.0, 8.0), 2), fence]);
+    let laid = standing(&once_laid);
+    let town = once_laid.by_path::<AreaDef>(&path("area", "town"));
+    let nodes = &town.expect("the town").get(&once_laid).scene[1..];
+
+    let bare = street(&[]);
+    let area = bare.by_path::<AreaDef>(&path("area", "town"));
+    let placed = area::placed(&bare, area.expect("the town"));
+    let held = standing(&bare).in_hand(&bare, placed, nodes);
+
+    let where_built = |piece: &BuiltPiece| (piece.shape.key, piece.at, piece.yaw, piece.foot);
+    assert_eq!(
+        held.pieces.iter().map(where_built).collect::<Vec<_>>(),
+        (laid.built.stood())
+            .map(|(_, piece)| where_built(piece))
+            .collect::<Vec<_>>(),
+        "its storeys, its roof and the lengths of wall either side of the way"
+    );
+    assert_eq!(
+        held.props,
+        laid.placed_props().cloned().collect::<Vec<_>>(),
+        "its door, its windows and the gate"
+    );
+    assert!(
+        (held.props.iter()).any(|placed| placed.prop.path(&bare) == path("prop", "gate")),
+        "the way goes through the wall"
+    );
 }
 
 #[test]

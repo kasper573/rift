@@ -456,6 +456,7 @@ pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: Sta
         content,
         stroke: None,
         ghost: prop,
+        in_hand: Default::default(),
         stood: Arc::new([]),
         cast: cast.into(),
         effect,
