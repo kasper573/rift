@@ -106,6 +106,7 @@ pub struct CardFinish {
     /// How far a glow in its colours spreads round it, in place of its soft shadow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("a soft shadow"))]
+    #[schemars(transform = SchemaMark::Start.with(MOST_GLOW))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub glow: Option<CardPoints>,
 }
@@ -317,13 +318,16 @@ pub enum CardBorder {
     /// A stroke in the gradient along the card's edge.
     Gradient {
         /// How wide the stroke is.
+        #[schemars(transform = SchemaMark::Start.with(BORDER_START))]
         width: CardPoints,
     },
     /// A stroke in the gradient along the card's edge, and one of ink a gap inside it.
     Double {
         /// How wide each stroke is.
+        #[schemars(transform = SchemaMark::Start.with(BORDER_START))]
         width: CardPoints,
         /// How far apart the two are.
+        #[schemars(transform = SchemaMark::Start.with(BORDER_START))]
         gap: CardPoints,
     },
     /// An image tiled along the edge and tinted by the gradient.
@@ -331,6 +335,7 @@ pub enum CardBorder {
         /// The picture tiled along the edge.
         image: ImageRef,
         /// How wide the pattern is.
+        #[schemars(transform = SchemaMark::Start.with(BORDER_START))]
         width: CardPoints,
     },
 }
@@ -384,6 +389,7 @@ pub enum CardCrest {
     /// A tab holding the icon.
     Icon {
         /// How large the icon is.
+        #[schemars(transform = SchemaMark::Start.with(CREST_ICON.1))]
         size: CardPoints,
     },
     /// A banner carrying the label.
@@ -401,6 +407,7 @@ pub enum CardNameBand {
     /// Washed in the two colours at both ends.
     Washed {
         /// How strongly the ends are washed, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         strength: f32,
     },
     /// Filled with the two colours, under a light name.
@@ -408,6 +415,7 @@ pub enum CardNameBand {
     /// A ribbon that reaches past the card's edge on both sides.
     Ribbon {
         /// How far past the edge it reaches.
+        #[schemars(transform = SchemaMark::Start.with(MOST_OVERHANG))]
         overhang: CardPoints,
     },
 }
@@ -437,16 +445,19 @@ pub enum CardMaterial {
     /// A wide, soft glow, the tighter the higher its gloss.
     Satin {
         /// How sharp its highlight is, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         gloss: f32,
     },
     /// A clear coat over the print: a small, bright highlight, the sharper the higher its gloss.
     Lacquer {
         /// How sharp its highlight is, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         gloss: f32,
     },
     /// The print itself is metal, the more mirror-like the higher its polish.
     Metal {
         /// How like a mirror it is, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         polish: f32,
     },
     /// Splits the lamp's light into colours over a part of the print, or all of it. The image
@@ -455,6 +466,7 @@ pub enum CardMaterial {
         /// The picture that shapes how the colours break up.
         pattern: ImageRef,
         /// How much of the print shimmers, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         strength: f32,
     },
     /// Raised as the image says, a normal map of which way each point of the face leans. Its
@@ -463,6 +475,7 @@ pub enum CardMaterial {
         /// The picture of which way each point of the face leans, a normal map.
         relief: ImageRef,
         /// How sharp its highlight is, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         gloss: f32,
     },
 }
@@ -478,11 +491,13 @@ pub enum CardPaper {
     /// Cream tinted with the two colours.
     Tinted {
         /// How strongly it shows, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         strength: f32,
     },
     /// Cream with the icon on it, large and faint.
     Watermarked {
         /// How strongly it shows, up to 1.
+        #[schemars(transform = SchemaMark::Start.with(1.0))]
         strength: f32,
     },
 }
@@ -600,6 +615,9 @@ impl CardHandling {
 }
 
 const MOST_LABEL: usize = 24;
+/// The width a border and the gap in one start as: one that every kind of border has room for, since
+/// a border keeps its width as its kind is changed.
+const BORDER_START: f32 = ui::card::BORDER_ROOM / 4.0;
 const CREST_ICON: (f32, f32) = (8.0, 48.0);
 const MOST_OVERHANG: f32 = 24.0;
 const MOST_ART_MARGIN: f32 = 24.0;

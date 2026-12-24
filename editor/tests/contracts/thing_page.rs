@@ -175,8 +175,8 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
 #[test]
 fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_off() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = skills(json!({ "finish": { "corners": { "type": "round" } } }));
-    let game = status_types(game)
+    let game = status_types(support::game())
+        .file("icons/flame.png", testkit::png(32, 32))
         .row("status_effect", BASE, burning())
         .prop("lamp", json!([]))
         .npc("wolf", 10.0, json!({}))
@@ -230,14 +230,94 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
         json!(true),
         "it says what its kind has held until now"
     );
+}
 
+#[test]
+fn every_look_of_a_card_starts_as_one_the_game_takes() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let finish = json!({ "icon": "icons/flame.png", "label": "Mark" });
+    let game = skills(json!({ "finish": finish }));
+    let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", BASED);
-    page.click_on(&mut editor, "Cut");
-    assert_eq!(
-        page.file(&mut editor)["finish"]["corners"]["type"],
-        json!("cut"),
-        "a cut starts as one the game takes"
-    );
+    let bare = page.file(&mut editor);
+    let shapes = SchemaShapes::load();
+    let root = shapes.shape_of("skill");
+    let card = schema::at_pointer(root, root, &bare, "/finish").expect("a skill has a card");
+    let looks = schema::properties(schema::non_null(root, card));
+    // The card has the first two, and a style is another thing the game would need.
+    let looks = looks
+        .into_iter()
+        .filter(|(name, _)| !["icon", "label", "based_on"].contains(&name.as_str()));
+
+    for (name, field) in looks {
+        let at = format!("/finish/{name}");
+        let shape = schema::non_null(root, field);
+        let words: Vec<(String, String)> = match schema::kind(root, shape) {
+            SchemaKind::Union(kinds) => (kinds.into_iter())
+                .map(|kind| (schema::title(&kind.tag), kind.tag))
+                .collect(),
+            _ => (schema::words_of(root, shape).into_iter())
+                .map(|(word, _)| (schema::called(root, shape, &word), word))
+                .collect(),
+        };
+        let stands = |page: &Page| page.thing.fields.iter().any(|field| field.pointer == at);
+        let offered = !stands(&page);
+        if offered {
+            let card = page.field("/finish").rect;
+            let mut adds = page.drawn.0.iter();
+            let add = adds.find(|(text, rect)| text == "Add" && card.contains(rect.center()));
+            let add = add.expect("the card's own adder").1.center();
+            page.click(&mut editor, add);
+            page.type_text(&mut editor, &schema::label(name, field));
+            page.press(&mut editor, Key::Enter, Modifiers::NONE);
+            assert!(
+                !page.file(&mut editor)["finish"][name].is_null(),
+                "{name} is added"
+            );
+        }
+        let holds = |file: &Value| {
+            let held = &file["finish"][name];
+            held.get("type").unwrap_or(held).clone()
+        };
+        for (title, word) in &words {
+            if holds(&page.file(&mut editor)) == *word {
+                continue;
+            }
+            let within = page.field(&at).rect;
+            let place = |page: &Page, text: &str| {
+                let mut drawn = page.drawn.0.iter();
+                let found = drawn.find(|(said, at)| said == text && within.contains(at.center()));
+                found.map(|(_, at)| at.center())
+            };
+            if place(&page, title).is_none() {
+                let opens = place(&page, phosphor::CARET_DOWN).expect("a list of its kinds");
+                page.click(&mut editor, opens);
+                let offered = format!("{title}\n");
+                if !page.drawn.any(|text| text.starts_with(&offered)) {
+                    let list = opens + egui::vec2(-50.0, 100.0);
+                    page.run(&mut editor, wheel_down(list));
+                    page.settle(&mut editor);
+                }
+            }
+            let choice = page.drawn.choice(title);
+            page.click(&mut editor, choice);
+            assert_eq!(holds(&page.file(&mut editor)), *word, "{name}");
+        }
+        while page.file(&mut editor) != bare {
+            editor.undo();
+            page.settle(&mut editor);
+        }
+    }
+}
+
+fn wheel_down(at: egui::Pos2) -> Vec<egui::Event> {
+    let down = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    vec![egui::Event::PointerMoved(at), down]
 }
 
 #[test]
@@ -631,13 +711,7 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     editor.open_path(&wolf);
     let page = window.frame(&mut editor, Vec::new()).leftmost("Strength");
     for _ in 0..20 {
-        let down = egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -400.0),
-            modifiers: Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        };
-        window.frame(&mut editor, vec![egui::Event::PointerMoved(page), down]);
+        window.frame(&mut editor, wheel_down(page));
     }
     let said = |drawn: &support::Drawn| drawn.seen(&line(11)).map(|line| line.top());
     let stood = said(&window.frame(&mut editor, Vec::new()));
