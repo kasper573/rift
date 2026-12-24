@@ -42,6 +42,7 @@ use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, ActorModel, BodyId, Pose};
 use engine::systems::area::prop::PropId;
+use engine::systems::area::rain::RainField;
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::ShapedGround;
 use engine::systems::area::scenery::{self, Eyes, ShowsProp, Sight};
@@ -50,6 +51,8 @@ use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
 use engine::systems::area::{TerrainDef, TerrainId};
 use engine::systems::item::PropHold;
+use engine::systems::liquid::ripples::RippledGround;
+use engine::systems::liquid::shown::ShownLiquids;
 use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
 
@@ -82,6 +85,8 @@ pub struct Request {
     /// it is authored in.
     pub weather: Weather,
     pub hour: Option<HourOfDay>,
+    /// How hard the rain fell that the ground lies as left by, wet from it or under its snow.
+    pub rained: f32,
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
@@ -250,6 +255,8 @@ pub struct Viewports {
     shown: HashMap<String, RenderedView>,
     requests: Vec<Request>,
     layers: Vec<usize>,
+    /// The area whose liquids the world ripples.
+    rippled: Option<Arc<Area>>,
 }
 
 impl Viewports {
@@ -287,6 +294,12 @@ impl Viewports {
     /// Asks for `request` to be drawn for the next frame.
     pub fn request(&mut self, request: Request) {
         self.requests.push(request);
+    }
+
+    /// What the views have asked to be drawn since the world last drew them, in the order they
+    /// asked.
+    pub fn asked(&self) -> &[Request] {
+        &self.requests
     }
 
     /// Whether any view shows the world this frame.
@@ -381,6 +394,16 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             viewport.scene.unsee(world);
         }
     }
+    // The rain, the snow and the ripples are the world's own, one field of each: they fall and
+    // spread over the last view drawn that shows rain or the ground it left, or the last drawn.
+    let weathered = (requests.iter().rev())
+        .find(|request| request.weather.rain > 0.0 || request.rained > 0.0)
+        .or(requests.last())
+        .map(|request| request.key.clone());
+    if weathered.is_none() {
+        world.remove_resource::<RippledGround>();
+        viewports.rippled = None;
+    }
     let mut lifting = None;
     for request in requests {
         let made = !viewports.shown.contains_key(&request.key);
@@ -413,7 +436,11 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 radius: Meters(0.0),
             });
         }
-        viewport.draw(world, request);
+        let weathered = weathered.as_deref() == Some(request.key.as_str());
+        if weathered {
+            ripple(world, &mut viewports.rippled, &request);
+        }
+        viewport.draw(world, request, weathered);
     }
     world
         .resource_mut::<Clearing>()
@@ -423,6 +450,32 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     for viewport in editor.views.area.viewports.shown.values_mut() {
         viewport.holding = viewport.holds_through(world);
     }
+}
+
+/// Tells the world the liquids of the scene `request` shows and where its view looks, for the
+/// rain to break them there as it breaks the game's; `rippled` is the area last told.
+fn ripple(world: &mut World, rippled: &mut Option<Arc<Area>>, request: &Request) {
+    let area = &request.picture.area;
+    let told = world
+        .get_resource::<RippledGround>()
+        .filter(|_| rippled.as_ref().is_some_and(|was| Arc::ptr_eq(was, area)))
+        .map(|told| told.ground.clone());
+    let ground = told.unwrap_or_else(|| {
+        world.insert_resource(ShownLiquids::of(&request.content, area));
+        *rippled = Some(area.clone());
+        Arc::new(GroundHeights {
+            heights: area.heights.clone(),
+            liquid: area.liquid.clone(),
+            stood: area.stood_on.clone(),
+            bounds: area.heights.size().bounds(),
+        })
+    });
+    let at = request.camera.target;
+    let high = area.heights.at_hand().height_at(at);
+    world.insert_resource(RippledGround {
+        ground,
+        subject: request.camera.origin().world_point(at, high),
+    });
 }
 
 impl RenderedView {
@@ -490,7 +543,8 @@ impl RenderedView {
         }
     }
 
-    fn draw(&mut self, world: &mut World, request: Request) {
+    /// Draws what `request` asks for, the rain falling over it where it is the view `weathered`.
+    fn draw(&mut self, world: &mut World, request: Request, weathered: bool) {
         self.set_active(world, true);
         origin::move_origin(world, request.camera.origin());
         let lens = request.camera.lens();
@@ -525,17 +579,30 @@ impl RenderedView {
             .light(world, &request.weather, daylight, self.camera);
         self.scene.shade(world, self.camera);
         if world.contains_resource::<Content>() {
+            let rain = if weathered {
+                world.resource::<RainField>().rain_at(request.camera.target)
+            } else {
+                0.0
+            };
             sky::turn(
                 world,
                 Sky {
                     hour: request.hour,
                     weather: request.weather,
-                    rain: 0.0,
+                    rain,
                 },
             );
             sky::answer(world);
         }
-        world.insert_resource(scenery::shown_weather(&area.weather, &request.weather, 0.0));
+        if weathered {
+            let at = request.camera.target;
+            let flash = (self.scene).rain(world, &request.weather, request.rained, at, self.camera);
+            world.insert_resource(scenery::shown_weather(
+                &area.weather,
+                &request.weather,
+                flash,
+            ));
+        }
         let ground = area.heights.at_hand().height_at(request.camera.target);
         {
             let viewport = Vec2::new(request.size[0] as f32, request.size[1] as f32);

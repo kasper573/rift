@@ -1275,6 +1275,17 @@ impl WeatherDef {
         Some(at)
     }
 
+    /// A course of `region` that begins with the spell at `spell` at `began`, for `course_at` to
+    /// walk on from: what would follow if that spell came now.
+    pub fn course_from(
+        &self,
+        spell: usize,
+        began: UnixMillis,
+        region: &ClimateRegion,
+    ) -> SpellCourse {
+        self.step(0, spell, began, region)
+    }
+
     /// The regions whose weather makes the weather at `at`.
     pub fn regions_round(&self, at: Pos<Meters>) -> RegionsRound {
         let Some(wide) = self.patches else {
@@ -1517,6 +1528,16 @@ impl SpellCourse {
     /// Which of the weather's spells is under way, by its place among them.
     pub fn spell(&self) -> usize {
         self.spell
+    }
+
+    /// When the spell under way began.
+    pub fn began(&self) -> UnixMillis {
+        self.began
+    }
+
+    /// When the spell under way gives way to the one that follows it.
+    pub fn ends(&self) -> UnixMillis {
+        self.ends
     }
 }
 

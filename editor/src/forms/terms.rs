@@ -55,6 +55,9 @@ pub(crate) struct PageTerms {
     pub lent: HashMap<&'static str, LentValue>,
     /// Fields that stand among what can be added while only the default states them.
     pub tucked: &'static [&'static str],
+    /// Fields brought onto the page as they stand, the thing stating none of its own until one is
+    /// changed: what the game takes no empty one of, or what would be written as it already is.
+    pub begin_empty: &'static [&'static str],
     /// What the line says once a row of a list is put before others.
     pub reordered: HashMap<&'static str, &'static str>,
     /// Fields offered though the thing has them from elsewhere.

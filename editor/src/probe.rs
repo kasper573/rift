@@ -24,15 +24,16 @@ use engine::systems::probe::{
     EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown, EditorModelFile,
     EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
     EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow,
-    EditorPlace, EditorPreview, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
-    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
-    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
-    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing, EditorTimeline,
-    EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree, EditorTreeRow,
-    EditorTrees, EditorTryThis, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput,
-    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorPlace, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
+    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
+    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
+    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
+    EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrittenText, FrameSamples,
+    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -416,6 +417,28 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .into_iter()
             .map(|timeline| editor_timeline(ctx, timeline))
             .collect(),
+        spells: shown.spells.map(|spells| EditorSpells {
+            pointer: spells.pointer,
+            rect: at(spells.rect),
+            spells: (spells.spells.into_iter())
+                .map(|spell| EditorSpell {
+                    name: spell.name,
+                    rect: at(spell.rect),
+                    chosen: spell.chosen,
+                    remove: spell.remove.map(at),
+                })
+                .collect(),
+            arrows: (spells.arrows.into_iter())
+                .map(|arrow| EditorSpellArrow {
+                    to: arrow.to,
+                    share: arrow.share,
+                    per_cent: arrow.per_cent,
+                    rect: at(arrow.rect),
+                })
+                .collect(),
+            add: at(spells.add),
+            focused: spells.focused,
+        }),
         sounding: sounding
             .into_iter()
             .map(|(path, since)| EditorSounding { path, since })
@@ -430,6 +453,19 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             pieces: (preview.pieces.into_iter())
                 .map(|at| window_pos(ctx, at))
                 .collect(),
+            run: preview.run.map(|run| EditorPreviewRun {
+                said: run.said,
+                running: run.running,
+                button: at(run.button),
+                ways: (run.ways.into_iter())
+                    .map(|way| EditorPreviewWay {
+                        name: way.name,
+                        picked: way.picked,
+                        refused: way.refused,
+                        rect: at(way.rect),
+                    })
+                    .collect(),
+            }),
         }),
         strip: shown.strip.map(|strip| editor_strip(ctx, strip)),
         model_files: shown.edited_elsewhere.map(|models| EditorModelFiles {
@@ -524,6 +560,14 @@ fn editor_timeline(ctx: &egui::Context, timeline: ShownTimeline) -> EditorTimeli
                     .into_iter()
                     .map(|(moment, rect)| EditorTimelineKey {
                         at: Seconds(moment),
+                        rect: at(rect),
+                    })
+                    .collect(),
+                spans: (row.spans.into_iter())
+                    .map(|(from, to, said, rect)| EditorTimelineSpan {
+                        from: Seconds(from),
+                        to: Seconds(to),
+                        said,
                         rect: at(rect),
                     })
                     .collect(),

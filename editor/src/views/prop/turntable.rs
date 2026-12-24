@@ -66,6 +66,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         plays: None,
         handles: Vec::new(),
         pieces: Vec::new(),
+        run: None,
     };
     if editor.views.prop.views.view(key).glowing {
         if shown::probed(ui.ctx()) {

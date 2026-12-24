@@ -289,6 +289,7 @@ fn touch(
                 })
                 .collect(),
             pieces: Vec::new(),
+            run: None,
         },
     );
     let view = editor.views.body.views.view_mut(key);

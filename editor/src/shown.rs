@@ -11,7 +11,7 @@ use engine::core::units::{Meters, Millis};
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 use ui::list_row::RowMarks;
-use ui::timeline::{TimelineHolds, TimelineRow, TimelineShown};
+use ui::timeline::{RunHolds, RunRow, RunShown, TimelineHolds, TimelineRow, TimelineShown};
 
 use crate::forms::Standing;
 use crate::import::repair::PartChoice;
@@ -47,6 +47,7 @@ pub struct ShownPass {
     pub catalogue: Option<ShownCatalogue>,
     pub stage_strip: Option<ShownStageStrip>,
     pub timelines: Vec<ShownTimeline>,
+    pub spells: Option<ShownSpells>,
     pub preview: Option<ShownPreview>,
     pub strip: Option<ShownStrip>,
     pub edited_elsewhere: Option<ShownModels>,
@@ -59,6 +60,37 @@ pub struct ShownPass {
     pub drop_groups: Vec<(String, Rect)>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
+}
+
+/// The row of a weather's spells, with the arrows from the chosen one.
+#[derive(Clone)]
+pub struct ShownSpells {
+    pub pointer: String,
+    pub rect: Rect,
+    pub spells: Vec<ShownSpell>,
+    pub arrows: Vec<ShownSpellArrow>,
+    /// The button that adds a spell.
+    pub add: Rect,
+    /// Whether the row has the keys.
+    pub focused: bool,
+}
+
+#[derive(Clone)]
+pub struct ShownSpell {
+    pub name: String,
+    pub rect: Rect,
+    pub chosen: bool,
+    pub remove: Option<Rect>,
+}
+
+/// An arrow from the chosen spell to one that may follow it, by that one's place, and where its
+/// share and per cent are written.
+#[derive(Clone)]
+pub struct ShownSpellArrow {
+    pub to: usize,
+    pub share: f32,
+    pub per_cent: f32,
+    pub rect: Rect,
 }
 
 /// A strip of time with its bars or keys, and what of the thing's file each is.
@@ -83,6 +115,9 @@ pub struct ShownTimelineRow {
     /// When its bar starts and ends, and where it is drawn.
     pub bar: Option<(f32, f32, Rect)>,
     pub keys: Vec<(f32, Rect)>,
+    /// The stretches of a row that holds several, each with when it starts and ends and what it
+    /// says.
+    pub spans: Vec<(f32, f32, String, Rect)>,
 }
 
 #[derive(Clone)]
@@ -462,6 +497,28 @@ pub struct ShownPreview {
     pub handles: Vec<ShownHandle>,
     /// The pieces of the model a click changes, where a probe asked.
     pub pieces: Vec<Pos2>,
+    /// What runs in it, where someone walks or wades in it or time passes over it.
+    pub run: Option<ShownRun>,
+}
+
+/// What runs in a preview: what it shows in words, whether it runs, the button that starts and
+/// stops it, and the ways of showing it that are picked beside it.
+#[derive(Clone)]
+pub struct ShownRun {
+    pub said: String,
+    pub running: bool,
+    pub button: Rect,
+    pub ways: Vec<ShownWay>,
+}
+
+/// One way a preview can be shown: whether it is the one picked, and why it can't be picked
+/// where it can't.
+#[derive(Clone, Debug)]
+pub struct ShownWay {
+    pub name: String,
+    pub picked: bool,
+    pub refused: Option<String>,
+    pub rect: Rect,
 }
 
 #[derive(Clone, Debug)]
@@ -705,10 +762,62 @@ pub fn timeline(
                     }
                     TimelineHolds::Bar { .. } => Vec::new(),
                 },
+                spans: Vec::new(),
             })
             .collect(),
     };
     with_pass(ctx, |pass| pass.timelines.push(timeline));
+}
+
+/// Tells of a strip of time that only shows what runs: one possible run of what stands at
+/// `pointer`, `lasts` seconds long.
+pub fn run(
+    ctx: &Context,
+    pointer: &str,
+    (lasts, playhead): (f32, f32),
+    (rows, drawn): (&[RunRow], &RunShown),
+) {
+    if !probed(ctx) {
+        return;
+    }
+    let rows = rows.iter().zip(&drawn.rows);
+    let timeline = ShownTimeline {
+        pointer: pointer.to_owned(),
+        lasts,
+        playhead,
+        rect: drawn.rect,
+        playhead_rect: drawn.playhead,
+        rows: rows
+            .map(|(row, drawn)| ShownTimelineRow {
+                pointer: pointer.to_owned(),
+                name: row.name.to_owned(),
+                open: false,
+                seen: true,
+                rect: drawn.name,
+                eye: None,
+                bar: None,
+                keys: match &row.holds {
+                    RunHolds::Marks(moments) => {
+                        let moments = moments.iter().copied();
+                        moments.zip(drawn.marks.iter().copied()).collect()
+                    }
+                    RunHolds::Spans(_) => Vec::new(),
+                },
+                spans: match &row.holds {
+                    RunHolds::Spans(spans) => (spans.iter().zip(&drawn.marks))
+                        .map(|(span, rect)| (span.from, span.to, span.said.clone(), *rect))
+                        .collect(),
+                    RunHolds::Marks(_) => Vec::new(),
+                },
+            })
+            .collect(),
+    };
+    with_pass(ctx, |pass| pass.timelines.push(timeline));
+}
+
+/// Tells of the row of a weather's spells.
+pub fn spells(ctx: &Context, spells: ShownSpells) {
+    with_pass(ctx, |pass| pass.spells = Some(spells));
 }
 
 pub fn cover(ctx: &Context, rect: Rect) {

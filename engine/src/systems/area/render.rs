@@ -380,11 +380,22 @@ fn light_area(
     {
         standing.shone = Some(daylight);
     }
+    let Some(subject) = world
+        .get_resource::<CameraRig>()
+        .map(|rig| world.resource::<RenderOrigin>().ground_pos(rig.target()))
+    else {
+        return 0.0;
+    };
+    let round = super::rain::RainedRound {
+        subject,
+        shown: Some(area_id),
+        left_by: None,
+    };
     let shells = super::rain::FallShells {
         rain: stood.rain,
         snow: stood.snow,
     };
-    super::rain::fall(world, area_id, area, weather, shells, camera)
+    super::rain::fall(world, area, weather, round, shells, camera)
 }
 
 /// Tells the cards the light of `area`'s sky at `daylight` as a clear sky sheds it on the ground,

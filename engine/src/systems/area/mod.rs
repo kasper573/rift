@@ -1508,8 +1508,9 @@ pub fn shared(content: &Content, area: AreaId) -> &Arc<Area> {
 
 /// What the editor pictures: an area, a saved group on ground of its own, a prop standing in the
 /// middle of a stage, the bare stage for a rig the editor stands on it, a liquid over each bed it
-/// lies on, a patch of a terrain, dry or under a metre of a liquid, or a sample of what a kind of
-/// wall, floor, way or building builds.
+/// lies on, a stretch of a terrain with what grows on it, or a sample of what a kind of wall,
+/// floor, way or building builds. A liquid and a terrain lie under the whole weather of the area
+/// they are lit as, whatever its spells bring, for a view to show them under a weather it picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pictured {
     Area(AreaId),
@@ -1517,8 +1518,17 @@ pub enum Pictured {
     Prop(prop::PropId),
     Stage,
     Liquid(LiquidId),
-    Terrain(TerrainId, Option<LiquidId>),
+    Terrain(TerrainId, PicturedAir),
     Built(BuiltKind),
+}
+
+/// The air over a pictured stretch of terrain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PicturedAir {
+    /// Warm enough for nothing to freeze and for all that falls there to fall as rain.
+    Mild,
+    /// Cold enough for all that falls there to fall as snow, where its weather has snow.
+    Freezing,
 }
 
 /// A kind of what is built.
@@ -1535,9 +1545,6 @@ pub enum BuiltKind {
 pub const PICTURED_SHORE: Meters = Meters(4.0);
 pub const PICTURED_REACH: Meters = Meters(28.0);
 pub const PICTURED_BED: Meters = Meters(4.0);
-/// How deep a terrain pictured under a liquid lies.
-pub const PICTURED_UNDER: Meters = Meters(1.0);
-
 /// How many times its clarity deep a pictured liquid stands where its bed ends: deep enough to
 /// show the colour of its depths.
 pub const PICTURED_CLARITIES: f64 = 2.0;
@@ -1554,6 +1561,16 @@ fn pictured_depth(clarity: Meters, out: Meters) -> Meters {
 pub fn pictured_out(clarity: Meters, depth: Meters) -> Meters {
     let share = depth.0 / (PICTURED_CLARITIES * clarity.0);
     Meters(PICTURED_REACH.0 * share.clamp(0.0, 1.0).sqrt())
+}
+
+/// The areas that paint `terrain`.
+pub fn painting(content: &Content, terrain: TerrainId) -> impl Iterator<Item = AreaId> + '_ {
+    content.ids::<AreaDef>().filter(move |&area| {
+        content
+            .table::<AreaDef>()
+            .get(area)
+            .is_some_and(|def| def.terrains.number_of(terrain).is_some())
+    })
 }
 
 /// The areas that lay `liquid`.
@@ -1591,6 +1608,13 @@ pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
 pub const PROP_STAGE: GroundSize = GroundSize {
     width: 8,
     height: 8,
+};
+
+/// The flat ground a terrain is pictured on with what grows on it: wide enough for its clumps and
+/// glades to show.
+pub const TERRAIN_STAGE: GroundSize = GroundSize {
+    width: 40,
+    height: 40,
 };
 
 /// The ground a sample of what is built stands on, which rises through its middle for a floor to
@@ -1725,7 +1749,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 light: lit_as.map_or_else(AreaLight::day, |area| area.light.clone()),
                 weather: lit_as.map_or_else(
                     || WeatherDef::always(Weather::breezy()),
-                    |area| area.weather.get(content).that_comes(),
+                    |area| area.weather.get(content).clone(),
                 ),
                 air: lit_as.and_then(|area| area.air),
                 left_out: Vec::new(),
@@ -1735,42 +1759,42 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 group::flatten_kept(content, &[], stage(size), keep, &mut errors),
             )
         }
-        Pictured::Terrain(terrain, under) => {
-            let relief = Relief {
-                lowest: Meters(-2.0 * PICTURED_UNDER.0),
-                highest: Meters(2.0 * PICTURED_UNDER.0),
-                detail: 0,
-                roughness: 0,
+        Pictured::Terrain(terrain, air) => {
+            let lit_as = painting(content, terrain)
+                .chain([content.built::<GameSettings>().start.area])
+                .find_map(|area| content.table::<AreaDef>().get(area));
+            let weather = lit_as.map_or_else(
+                || WeatherDef::always(Weather::breezy()),
+                |area| area.weather.get(content).clone(),
+            );
+            let air = match air {
+                PicturedAir::Mild => None,
+                PicturedAir::Freezing => weather.snow.as_ref().map(|snow| Air {
+                    warmth: Celsius(snow.below.0 - 1.0),
+                    lapse: Celsius(0.0),
+                }),
             };
-            let bed = Meters(if under.is_some() {
-                -PICTURED_UNDER.0
-            } else {
-                0.0
-            });
             let ground = Ground {
-                size: PROP_STAGE,
+                size: TERRAIN_STAGE,
                 steepest_walk: UPRIGHT,
                 terrains: vec![terrain],
-                liquids: under.into_iter().collect(),
+                liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
-                heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
-                paint: PaintMap::plain(PROP_STAGE),
-                liquid: match under {
-                    Some(_) => LiquidSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
-                    None => LiquidSurface::dry(PROP_STAGE, relief),
-                },
-                liquid_map: LiquidMap::plain(PROP_STAGE),
+                heights: Heightfield::flat(TERRAIN_STAGE, Relief::default()),
+                paint: PaintMap::plain(TERRAIN_STAGE),
+                liquid: LiquidSurface::dry(TERRAIN_STAGE, Relief::default()),
+                liquid_map: LiquidMap::plain(TERRAIN_STAGE),
                 floored: None,
-                rain: RainMap::everywhere(PROP_STAGE),
-                warmth: WarmthMap::climates(PROP_STAGE),
-                light: AreaLight::day(),
-                weather: WeatherDef::always(Weather::breezy()),
-                air: None,
+                rain: RainMap::everywhere(TERRAIN_STAGE),
+                warmth: WarmthMap::climates(TERRAIN_STAGE),
+                light: lit_as.map_or_else(AreaLight::day, |area| area.light.clone()),
+                weather,
+                air,
                 left_out: Vec::new(),
             };
             (
                 ground,
-                group::flatten_kept(content, &[], stage(PROP_STAGE), keep, &mut errors),
+                group::flatten_kept(content, &[], stage(TERRAIN_STAGE), keep, &mut errors),
             )
         }
         Pictured::Built(kind) => {

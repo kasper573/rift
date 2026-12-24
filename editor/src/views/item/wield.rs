@@ -200,6 +200,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                     plays: Some(plays),
                     handles,
                     pieces: Vec::new(),
+                    run: None,
                 },
             );
         }

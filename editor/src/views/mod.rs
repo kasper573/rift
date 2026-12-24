@@ -27,6 +27,7 @@ pub mod text;
 mod view_map;
 pub use view_map::ViewMap;
 pub mod vfx;
+pub(crate) mod world;
 
 use std::sync::Arc;
 use std::time::Duration;

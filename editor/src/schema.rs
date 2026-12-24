@@ -53,8 +53,9 @@ impl SchemaShapes {
 
     fn of_build() -> SchemaShapes {
         let mut shapes = registry().shapes().clone();
-        for shape in shapes.tables.iter_mut().map(|table| &mut table.shape) {
-            unwrap_lines(shape);
+        for table in &mut shapes.tables {
+            unwrap_lines(&mut table.shape);
+            crate::views::world::words::put(&table.table, &mut table.shape);
         }
         SchemaShapes {
             order: shapes
@@ -424,8 +425,9 @@ fn cell(root: &Value, field: &Value, value: &Value) -> String {
     }
 }
 
-/// A few words of the fields of `value`, the object `shape` describes within `root`: each text
-/// as it is, each number in its unit, each list by its length, and each object `object` can say.
+/// A few words of the fields of `value` that `shape`, which describes it within `root`, tells
+/// of: each text as it is, each number in its unit, each list by its length, and each object
+/// `object` can say.
 pub(crate) fn summary_of(
     root: &Value,
     shape: &Value,
@@ -433,8 +435,12 @@ pub(crate) fn summary_of(
     object: impl Fn(&Value) -> Option<String>,
 ) -> String {
     let mut parts = Vec::new();
+    let fields = shape.get("properties");
     for (name, field) in value.as_object().into_iter().flatten() {
         if tag_of(shape).is_some_and(|(tag, _)| tag == *name) {
+            continue;
+        }
+        if fields.is_some_and(|fields| fields.get(name).is_none()) {
             continue;
         }
         let of = property(shape, name);
@@ -1401,6 +1407,35 @@ pub(crate) fn call_word(shape: &mut Value, of: &str, word: &str, title: &str) ->
     listed
         .map(|listed| listed.insert("title".to_owned(), title.into()))
         .is_some()
+}
+
+/// Has no form show the field `name` of what lies at the path `of` within `shape`: whether there
+/// was such a field.
+pub(crate) fn leave_out(shape: &mut Value, of: &str, name: &str) -> bool {
+    let Some(of) = held_at(shape, of) else {
+        return false;
+    };
+    if let Some(required) = of.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|known| known.as_str() != Some(name));
+    }
+    let properties = of.get_mut("properties").and_then(Value::as_object_mut);
+    properties.is_some_and(|properties| properties.shift_remove(name).is_some())
+}
+
+/// Marks the field `name` of what lies at the path `of` within `shape` with `mark`, holding
+/// `with`: whether there is such a field.
+pub(crate) fn mark_field(
+    shape: &mut Value,
+    of: &str,
+    name: &str,
+    mark: SchemaMark,
+    with: Value,
+) -> bool {
+    let field = held_at(shape, of).and_then(|of| of.get_mut("properties")?.get_mut(name));
+    field.is_some_and(|field| {
+        mark.put(field, with);
+        true
+    })
 }
 
 /// What holds the fields or the words at the path of field names `of` within `shape`.

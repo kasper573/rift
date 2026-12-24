@@ -13,6 +13,7 @@ mod day;
 mod default_page;
 mod effects;
 mod fit;
+mod ground_and_sky;
 mod heights;
 
 mod icons;

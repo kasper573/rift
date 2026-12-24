@@ -383,6 +383,7 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
                 ("Lives on it", vec!["Nothing lives on it alone"]),
             ],
         ),
+        ("weather", "moor", vec![("The weather of", vec!["moor: "])]),
         (
             "material",
             "stone",

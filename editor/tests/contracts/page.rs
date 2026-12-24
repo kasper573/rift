@@ -4,8 +4,8 @@
 use editor::app::Editor;
 use editor::row_form;
 use editor::shown::{
-    self, ShownField, ShownPastedName, ShownPicker, ShownSeveral, ShownSkillTree, ShownTable,
-    ShownThing,
+    self, ShownField, ShownPastedName, ShownPicker, ShownPreview, ShownSeveral, ShownSkillTree,
+    ShownTable, ShownThing,
 };
 use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
@@ -358,6 +358,7 @@ pub struct TallPage {
     frames: Frames,
     pub thing: ShownThing,
     pub picker: Option<ShownPicker>,
+    pub preview: Option<ShownPreview>,
     pub drawn: Drawn,
 }
 
@@ -368,6 +369,7 @@ impl TallPage {
             frames: Frames::new(egui::vec2(1500.0, 9000.0)),
             thing: ShownThing::default(),
             picker: None,
+            preview: None,
             drawn: Drawn::default(),
         };
         page.settle(editor);
@@ -383,6 +385,7 @@ impl TallPage {
         });
         self.thing = pass.thing.unwrap_or_default();
         self.picker = pass.picker;
+        self.preview = pass.preview;
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {

@@ -2,7 +2,7 @@ use engine::core::content::{Content, ContentFile, MODULES};
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::material::MaterialDef;
-use engine::systems::area::{Pictured, TerrainDef};
+use engine::systems::area::{Pictured, TerrainDef, WeatherDef};
 use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::way::WayDef;
 use std::collections::{BTreeMap, HashMap};
@@ -33,7 +33,7 @@ use ui::glyph::{self, Mark};
 use ui::theme;
 
 use super::built;
-use super::grounds::{self, PreviewLight};
+use super::grounds::{self, GroundPreview, PreviewLight};
 use super::reads;
 use super::styles;
 use crate::app::Editor;
@@ -45,6 +45,7 @@ use crate::views::area::viewport::StageClip;
 use crate::views::character;
 use crate::views::script::panel;
 use crate::views::stage::{self as view_stage, StageState};
+use crate::views::world;
 
 pub struct RowPreviewState {
     pub action: Action,
@@ -58,8 +59,8 @@ pub struct RowPreviewState {
     pub stages: HashMap<String, StageState>,
     /// The light a liquid's and a terrain's previews are drawn under.
     pub light: PreviewLight,
-    /// The liquid file a terrain is previewed under, once one is picked.
-    pub under: Option<String>,
+    /// How the previews of terrains and liquids stand.
+    pub ground: GroundPreview,
     /// Which of the things made of a material its page shows.
     pub made_of: Option<String>,
     /// Whether a test character is shown in what it wears and holds.
@@ -76,7 +77,7 @@ impl Default for RowPreviewState {
             status_off: false,
             stages: HashMap::new(),
             light: PreviewLight::default(),
-            under: None,
+            ground: GroundPreview::default(),
             made_of: None,
             show_equipment: true,
         }
@@ -106,6 +107,7 @@ pub(crate) fn is_shown(table: &str) -> bool {
             | WayDef::TABLE
             | BuildingDef::TABLE
             | TerrainDef::TABLE
+            | WeatherDef::TABLE
     )
 }
 
@@ -119,8 +121,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, &loaded),
         SkillDef::TABLE => return show_skill(editor, ui, &loaded),
-        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, &loaded),
-        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, &loaded),
+        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key, &loaded),
+        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key, &loaded),
+        WeatherDef::TABLE => return world::run::preview(editor, ui, key, &loaded),
         MaterialDef::TABLE
         | WallDef::TABLE
         | FloorDef::TABLE

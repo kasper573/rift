@@ -17,7 +17,7 @@ use engine::core::vfx::VfxDef;
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::{
-    AreaDef, AreaModule, GroupDef, Life, LifeGround, LifeKind, PropDef, TerrainDef,
+    AreaDef, AreaModule, GroupDef, Life, LifeGround, LifeKind, PropDef, TerrainDef, WeatherDef,
 };
 use engine::systems::build::building::BuildingDef;
 use engine::systems::build::{FloorDef, WallDef};
@@ -158,6 +158,11 @@ pub(crate) fn of(project: &Project, path: &str) -> Option<Vec<AppearsGroup>> {
             "Copies of it",
             "No copy stands anywhere yet",
             &[AreaDef::TABLE, GroupDef::TABLE],
+        )],
+        WeatherDef::TABLE => vec![naming.told(
+            "The weather of",
+            "The weather of no area yet",
+            &[AreaDef::TABLE],
         )],
         VfxDef::TABLE | SfxDef::TABLE => naming.by_kind(),
         _ => return None,

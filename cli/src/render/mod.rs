@@ -929,11 +929,16 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         stood.scenery,
         stood.camera,
     );
+    let subject = world.resource::<CameraRig>().target();
     rain::fall(
         world,
-        stood.id,
         &stood.area,
         &stood.weather,
+        rain::RainedRound {
+            subject: world.resource::<RenderOrigin>().ground_pos(subject),
+            shown: Some(stood.id),
+            left_by: None,
+        },
         rain::FallShells {
             rain: stood.scenery.rain,
             snow: stood.scenery.snow,

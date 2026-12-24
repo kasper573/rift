@@ -438,6 +438,208 @@ impl Timeline<'_> {
     }
 }
 
+/// One possible run of things over a length of time, a kind on a row: stretches that follow one
+/// another, or marks at moments, under one playhead. Nothing on it is edited: a click anywhere on
+/// it moves the playhead, and while it has the keys the arrows step.
+pub struct TimelineRun<'a> {
+    pub id: Id,
+    /// How long it is, in seconds. Its ruler counts minutes.
+    pub lasts: f32,
+    pub playhead: f32,
+    pub rows: &'a [RunRow<'a>],
+    /// What a screen reader calls it.
+    pub said: &'a str,
+}
+
+pub struct RunRow<'a> {
+    pub name: &'a str,
+    pub holds: RunHolds<'a>,
+}
+
+pub enum RunHolds<'a> {
+    Spans(&'a [RunSpan]),
+    /// The moments something happens at.
+    Marks(&'a [f32]),
+}
+
+/// A stretch of a run, saying what holds over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunSpan {
+    pub from: f32,
+    pub to: f32,
+    pub said: String,
+    /// Whether it is told apart from the others, as the stretch of what is chosen is.
+    pub lit: bool,
+}
+
+pub struct RunShown {
+    pub rect: Rect,
+    pub playhead: Rect,
+    pub rows: Vec<RunRowShown>,
+    /// The moment the playhead was put at.
+    pub seek: Option<f32>,
+    /// How many steps the arrows took while it had the keys, back or on.
+    pub stepped: i32,
+    pub focused: bool,
+}
+
+pub struct RunRowShown {
+    pub name: Rect,
+    /// Where each of its stretches or marks is drawn, in their order.
+    pub marks: Vec<Rect>,
+}
+
+impl TimelineRun<'_> {
+    pub fn show(self, ui: &mut Ui) -> RunShown {
+        let size = Vec2::new(
+            ui.available_width(),
+            RULER + ROW * self.rows.len().max(1) as f32,
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, self.said));
+        let track = Rect::from_min_max(
+            Pos2::new(rect.left() + RUN_NAMES, rect.top()),
+            Pos2::new(rect.right() - PAD, rect.bottom()),
+        );
+        let lasts = self.lasts.max(1.0);
+        let x_of = |at: f32| track.left() + at / lasts * track.width();
+        let painter = ui.painter_at(rect.expand(2.0));
+        painter.rect_stroke(
+            rect,
+            controls::RADIUS,
+            Stroke::new(1.0, theme::BORDER),
+            StrokeKind::Inside,
+        );
+        let step = minutes_tick(lasts, track.width());
+        let mut at = 0.0;
+        while at <= lasts + 1e-3 {
+            let x = x_of(at);
+            painter.vline(
+                x,
+                (rect.top() + RULER)..=rect.bottom(),
+                Stroke::new(1.0, ink::ink_wash(0.06)),
+            );
+            painter.text(
+                Pos2::new(x, rect.top() + RULER / 2.0),
+                Align2::CENTER_CENTER,
+                format!("{}min", rounded(at / 60.0, 10.0)),
+                TextRole::Small.font_id(),
+                ink::INK3,
+            );
+            at += step;
+        }
+        let mut shown = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let top = rect.top() + RULER + ROW * index as f32;
+            let line = Rect::from_min_max(
+                Pos2::new(rect.left(), top),
+                Pos2::new(rect.right(), top + ROW),
+            );
+            painter.hline(line.x_range(), top, Stroke::new(1.0, theme::BORDER));
+            let name = Rect::from_min_max(line.min, Pos2::new(track.left() - 8.0, line.bottom()));
+            painter.with_clip_rect(name).text(
+                Pos2::new(name.left() + 10.0, name.center().y),
+                Align2::LEFT_CENTER,
+                row.name,
+                TextRole::Body.font_id(),
+                ink::INK,
+            );
+            let marks = match &row.holds {
+                RunHolds::Spans(spans) => (spans.iter())
+                    .map(|span| {
+                        let bar = Rect::from_x_y_ranges(
+                            x_of(span.from.max(0.0))..=x_of(span.to.min(lasts)),
+                            (line.top() + 5.0)..=(line.bottom() - 5.0),
+                        );
+                        let edge = if span.lit { ink::RUBRIC } else { ink::INK2 };
+                        painter.with_clip_rect(track.expand(1.0)).rect(
+                            bar,
+                            3.0,
+                            ink::wash(ink::HONEY2, 0.55),
+                            Stroke::new(if span.lit { 2.0 } else { 1.0 }, edge),
+                            StrokeKind::Inside,
+                        );
+                        painter.with_clip_rect(bar.intersect(track)).text(
+                            Pos2::new(bar.left() + 7.0, bar.center().y),
+                            Align2::LEFT_CENTER,
+                            &span.said,
+                            TextRole::Small.font_id(),
+                            ink::INK,
+                        );
+                        bar
+                    })
+                    .collect(),
+                RunHolds::Marks(moments) => (moments.iter())
+                    .map(|at| {
+                        let center = Pos2::new(x_of(*at), line.center().y);
+                        painter.add(Shape::convex_polygon(
+                            diamond(center, 5.0),
+                            ink::RUBRIC,
+                            Stroke::NONE,
+                        ));
+                        Rect::from_center_size(center, Vec2::splat(12.0))
+                    })
+                    .collect(),
+            };
+            shown.push(RunRowShown { name, marks });
+        }
+        let x = x_of(self.playhead.clamp(0.0, lasts));
+        painter.vline(
+            x,
+            (rect.top() + RULER / 2.0)..=rect.bottom(),
+            Stroke::new(1.5, ink::INK),
+        );
+        painter.add(Shape::convex_polygon(
+            vec![
+                Pos2::new(x - 5.0, rect.top() + 1.0),
+                Pos2::new(x + 5.0, rect.top() + 1.0),
+                Pos2::new(x, rect.top() + 9.0),
+            ],
+            ink::RUBRIC,
+            Stroke::NONE,
+        ));
+        if response.clicked() {
+            response.request_focus();
+        }
+        let seek = (response.interact_pointer_pos())
+            .filter(|at| track.x_range().contains(at.x))
+            .map(|at| ((at.x - track.left()) / track.width() * lasts).clamp(0.0, lasts));
+        let mut stepped = 0;
+        if response.has_focus() {
+            let filter = EventFilter {
+                horizontal_arrows: true,
+                ..EventFilter::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
+            stepped = ui.input_mut(|input| {
+                i32::from(input.consume_key(egui::Modifiers::NONE, Key::ArrowRight))
+                    - i32::from(input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft))
+            });
+            controls::focus_ring(&painter, rect, controls::RADIUS);
+        }
+        RunShown {
+            rect,
+            playhead: Rect::from_x_y_ranges((x - 5.0)..=(x + 5.0), rect.y_range()),
+            rows: shown,
+            seek,
+            stepped,
+            focused: response.has_focus(),
+        }
+    }
+}
+
+/// How far apart, in seconds, the marks of a ruler that counts minutes are, over `lasts` drawn
+/// `width` wide.
+fn minutes_tick(lasts: f32, width: f32) -> f32 {
+    const MINUTES: [f32; 10] = [0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 360.0];
+    let fits = |minutes: &&f32| **minutes * 60.0 / lasts * width >= APART;
+    MINUTES
+        .iter()
+        .find(fits)
+        .map_or(lasts, |minutes| minutes * 60.0)
+}
+
+const RUN_NAMES: f32 = 96.0;
 const RULER: f32 = 24.0;
 const ROW: f32 = 32.0;
 const NAMES: f32 = 130.0;

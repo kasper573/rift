@@ -8,9 +8,12 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use engine::core::content::Content;
+use engine::core::math::Pos;
 use engine::core::render::RenderOrigin;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
+use engine::core::units::Meters;
+use engine::systems::area::rain::{self, FallShells, RainedRound};
 use engine::systems::area::scenery::{self, Restood, Scenery, ShapedGround, Sight};
 use engine::systems::area::{Area, Weather};
 
@@ -150,6 +153,32 @@ impl StandingScene {
                 camera,
             );
         }
+    }
+
+    /// Lets the rain and the snow of what stands fall round `subject`, where the view looks, under
+    /// `weather`, as the game lets its own fall every frame, over ground that lies as a rain
+    /// `left_by` hard left it: how brightly lightning lights the world this moment.
+    pub fn rain(
+        &self,
+        world: &mut World,
+        weather: &Weather,
+        left_by: f32,
+        subject: Pos<Meters>,
+        camera: Entity,
+    ) -> f32 {
+        let Some(stood) = &self.stood else {
+            return 0.0;
+        };
+        let round = RainedRound {
+            subject,
+            shown: None,
+            left_by: Some(left_by),
+        };
+        let shells = FallShells {
+            rain: stood.scenery.rain,
+            snow: stood.scenery.snow,
+        };
+        rain::fall(world, &stood.area, weather, round, shells, camera)
     }
 
     /// Reaches the sun's shadows as far as `camera` sees the ground.

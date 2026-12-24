@@ -24,6 +24,7 @@ use crate::thing_menu::{self, MenuOn, ThingMenu};
 use crate::views::area::{catalogue, kinds};
 use crate::views::body::files;
 use crate::views::returned::{self, ThingModel};
+use crate::views::world;
 use crate::{lists, naming, schema, try_this};
 
 const PICTURE: f32 = 58.0;
@@ -70,6 +71,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             ui.horizontal_wrapped(|ui| {
                 based_on(editor, ui, table, key);
                 used_by(editor, ui, key);
+                world::areas::head(editor, ui, table, key);
                 based_on_this(editor, ui, table, key);
                 try_this::why_not(editor, ui, key);
                 put_in_the_world(editor, ui, table, key);

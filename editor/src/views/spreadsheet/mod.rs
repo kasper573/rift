@@ -456,7 +456,7 @@ impl GridRows for Drawn<'_> {
                 None => String::new(),
             },
             colors,
-            picture: picture.map(|picture| (picture.texture, picture.uv)),
+            picture: picture.and_then(icons::PictureTexture::image),
         }
     }
 

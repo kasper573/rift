@@ -63,7 +63,7 @@ use crate::views::body::page;
 use crate::views::sound;
 use crate::views::vfx::page::EFFECT_FIELDS;
 use crate::views::{
-    character, class, item, letters, recipe_book, shop, skill, spreadsheet, status, vfx,
+    character, class, item, letters, recipe_book, shop, skill, spreadsheet, status, vfx, world,
 };
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
@@ -525,7 +525,7 @@ fn terms_of(
             let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
             class::terms_of(value, own)
         }
-        _ => PageTerms::default(),
+        _ => world::terms_of(table, laid).unwrap_or_default(),
     }
 }
 

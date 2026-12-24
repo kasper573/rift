@@ -157,10 +157,14 @@ impl MouseGlyph {
 
 const GLYPH_SCALE: f32 = 1.25;
 
-/// What has the keys, as last drawn. Reading its `Response` instead would take the keys from it on
-/// every click beside it.
+/// What has the keys, as last drawn.
 pub fn focused(gui: &egui::Context) -> Option<egui::WidgetRect> {
-    let id = gui.memory(|memory| memory.focused())?;
+    drawn(gui, gui.memory(|memory| memory.focused())?)
+}
+
+/// The widget `id` as last drawn. Reading its `Response` instead would take the keys from it on
+/// every click beside it.
+pub fn drawn(gui: &egui::Context, id: egui::Id) -> Option<egui::WidgetRect> {
     gui.viewport(|viewport| {
         let drawn = viewport.this_pass.widgets.get(id);
         drawn

@@ -27,6 +27,7 @@ use crate::tabs::file_title;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
 use crate::thumbs::{self, Renders, Thumbnails};
 use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
+use crate::views::world;
 use crate::widgets;
 
 #[derive(Clone, Debug)]
@@ -128,7 +129,11 @@ impl<'a> ListRows<'a> {
             copied: panel.copied.len(),
             look: TreeLook::List {
                 columns: None,
-                told: list.holds == ListedThings::Rules,
+                told: match list.holds {
+                    ListedThings::Rules => true,
+                    ListedThings::Kind(table) => world::tells_in_lists(table),
+                    _ => false,
+                },
             },
             pictures: None,
         };
@@ -324,7 +329,7 @@ impl<'a> ListRows<'a> {
             budget,
         } = &mut *pictures;
         if table_of(id).is_some_and(Renders::picture) {
-            return renders.of(ctx, id).map(|texture| PictureTexture {
+            return renders.of(ctx, id).map(|texture| PictureTexture::Image {
                 texture,
                 uv: thumbs::FULL_UV,
                 size: Vec2::splat(1.0),
@@ -596,6 +601,9 @@ impl TreeSource for ListRows<'_> {
             row.detail = words::thousands(rows);
             row.count = Some(rows);
             row.tip = None;
+        }
+        if let ListedThings::Kind(table) = self.list.holds {
+            row.under = world::told_in_lists(self.project, table, id);
         }
         if let Some(list) = self.defaulted(id) {
             let things = list.count(&self.index);

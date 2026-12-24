@@ -28,9 +28,9 @@ use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
+use crate::core::render::Look;
 use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
-use crate::core::render::{CameraRig, Look, RenderOrigin};
 use crate::core::time::{TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{MeterSize, Meters};
 use crate::core::work::{Work, WorkKind, WorkStep};
@@ -327,34 +327,29 @@ fn fall_zone(
     })
 }
 
-/// Lets the rain and the snow fall over the shown `area` under `weather`, the weather at the
-/// camera's subject: the field of rain and snow and the shelter round the camera's subject laid
-/// for the shaders, the rain's shells and the snow's, `shells`, shown while each falls near,
+/// Lets the rain and the snow fall over the shown `area` under `weather`, the weather where the
+/// view looks, as `round` says: the field of rain and snow and the shelter round there laid for
+/// the shaders, the rain's shells and the snow's, `shells`, shown while each falls near,
 /// lightning struck and its thunder played, and the fall the listener hears told. Returns how
 /// brightly lightning lights the world this moment, 0 none to 1 a strike close by, and lights
 /// `camera`'s ambient light with it.
 pub fn fall(
     world: &mut World,
-    area_id: AreaId,
     area: &Arc<Area>,
     weather: &Weather,
+    round: RainedRound,
     shells: FallShells,
     camera: Entity,
 ) -> f32 {
-    let Some(subject) = world
-        .get_resource::<CameraRig>()
-        .map(|rig| world.resource::<RenderOrigin>().ground_pos(rig.target()))
-    else {
-        return 0.0;
-    };
+    let subject = round.subject;
     let now = world.resource::<Time>().elapsed_secs();
     let mut falling = world
         .remove_resource::<FallingRain>()
-        .filter(|falling| falling.area == area_id)
-        .unwrap_or_else(|| FallingRain::new(world, area_id, area));
+        .filter(|falling| Arc::ptr_eq(&falling.over, area))
+        .unwrap_or_else(|| FallingRain::new(world, area));
     let flash = match &area.weather.rain {
         Some(rainfall) => {
-            falling.lay_field(world, area, weather, rainfall, subject, now);
+            falling.lay_field(world, weather, rainfall, round, now);
             falling.lay_shelter(world, subject);
             let lean = rainfall.lean(weather.wind.blowing());
             let mut shelter = world.resource_mut::<Shelter>();
@@ -409,6 +404,21 @@ pub fn fall(
     flash
 }
 
+/// Where the rain is laid and how the ground takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct RainedRound {
+    /// Where the view looks, which the field of rain and the shelter are laid round.
+    pub subject: Pos<Meters>,
+    /// The area a client is shown, whose regions each run a weather of their own on the courses
+    /// the client walks: none for ground no client is shown, which lies under the one weather.
+    pub shown: Option<AreaId>,
+    /// How hard the rain fell that the ground lies as left by, 0 none to 1 a cloudburst: wet from
+    /// it at once, or under its snow where the air turns it to snow, whatever falls now, as a
+    /// view shows a ground it holds still. None where the ground soaks and dries with what falls
+    /// on it.
+    pub left_by: Option<f32>,
+}
+
 /// The shells the rain is drawn falling on round the eye, and the shells the snow is, each none
 /// where the area has none.
 #[derive(Clone, Copy, Debug, Default)]
@@ -436,7 +446,7 @@ const STORM_RAIN: f32 = 0.05;
 /// strokes of lightning still flashing and the thunder still to come.
 #[derive(Resource)]
 struct FallingRain {
-    area: AreaId,
+    over: Arc<Area>,
     field: Arc<HashMap<IVec2, RainCell>>,
     corner: IVec2,
     laid: Option<f32>,
@@ -456,7 +466,7 @@ struct FallingRain {
 
 /// What laying a field of rain reads: the area, the weather at the camera's subject, or the
 /// courses of the area's regions to tell each cell's own, the clouds as they drifted, the field's
-/// north-west cell, and the field laid before it, `since` seconds earlier.
+/// north-west cell, and how the ground lay `since` seconds earlier.
 struct RainJob {
     area: Arc<Area>,
     weather: Weather,
@@ -465,8 +475,15 @@ struct RainJob {
     clouds: CloudReading,
     drift: Vec2,
     corner: IVec2,
-    was: Arc<HashMap<IVec2, RainCell>>,
+    before: LainBefore,
     since: f32,
+}
+
+/// How the ground of a field being laid lay before: as the field laid before it has it, or as a
+/// rain this hard left it.
+enum LainBefore {
+    Field(Arc<HashMap<IVec2, RainCell>>),
+    LeftBy(f32),
 }
 
 /// The courses of an area's regions as the client last walked them, the course they run on and
@@ -516,20 +533,28 @@ impl RainJob {
                 );
                 let snowy = snow_share(&area, center);
                 let (rain, snow) = (falls * (1.0 - snowy), falls * snowy);
-                let (wetness, cover) = match self.was.get(&at) {
-                    Some(was) => (
-                        soaked(was.wetness, rain, self.since, &self.rainfall),
-                        snowfall.map_or(0.0, |snowfall| {
-                            covered(was.cover, snow, self.since, snowfall)
-                        }),
-                    ),
-                    None => (
-                        (rain / STORM_RAIN).min(1.0),
-                        snowfall.map_or(0.0, |_| (snow / STORM_RAIN).min(1.0)),
-                    ),
+                let share = area.rain_share(center);
+                let lain = |falls: f32| (falls / STORM_RAIN).min(1.0);
+                let (wetness, cover) = match &self.before {
+                    LainBefore::Field(was) => match was.get(&at) {
+                        Some(was) => (
+                            soaked(was.wetness, rain, self.since, &self.rainfall),
+                            snowfall.map_or(0.0, |snowfall| {
+                                covered(was.cover, snow, self.since, snowfall)
+                            }),
+                        ),
+                        None => (lain(rain), snowfall.map_or(0.0, |_| lain(snow))),
+                    },
+                    LainBefore::LeftBy(fell) => {
+                        let fallen = fell * share;
+                        (
+                            lain(fallen * (1.0 - snowy)),
+                            snowfall.map_or(0.0, |_| lain(fallen * snowy)),
+                        )
+                    }
                 };
                 let cell = RainCell {
-                    share: area.rain_share(center),
+                    share,
                     wetness,
                     rain,
                     snow,
@@ -720,14 +745,14 @@ struct Rolling {
 }
 
 impl FallingRain {
-    fn new(world: &mut World, area_id: AreaId, area: &Arc<Area>) -> FallingRain {
+    fn new(world: &mut World, area: &Arc<Area>) -> FallingRain {
         let (content, area) = (world.resource::<Content>().clone(), area.clone());
         let work = world.resource::<Work>().clone();
         world
             .resource_mut::<Shelter>()
             .set_if_neq(Shelter::default());
         FallingRain {
-            area: area_id,
+            over: area.clone(),
             field: Arc::default(),
             corner: IVec2::ZERO,
             laid: None,
@@ -746,17 +771,18 @@ impl FallingRain {
         }
     }
 
-    /// Lays the field of rain round `subject` anew, every [`FIELD_EVERY`] seconds, off the main
-    /// thread, and takes in the one laid the frame before: each cell's share of the downpour and
-    /// its rain under the clouds as they have drifted, its ground wetter for the rain since it was
-    /// last laid, or drier without it. A cell newly taken in lies as wet as its rain makes it.
+    /// Lays the field of rain anew round where `round` says, every [`FIELD_EVERY`] seconds, off
+    /// the main thread, and takes in the one laid the frame before: each cell's share of the
+    /// downpour and its rain under the clouds as they have drifted, its ground wetter for the rain
+    /// since it was last laid, or drier without it. A cell newly taken in lies as wet as its rain
+    /// makes it, and every cell of a ground told what rain it lies as left by, as that rain left
+    /// it.
     fn lay_field(
         &mut self,
         world: &mut World,
-        area: &Arc<Area>,
         weather: &Weather,
         rainfall: &Rainfall,
-        subject: Pos<Meters>,
+        round: RainedRound,
         now: f32,
     ) {
         if let Some(laying) = self.laying.take() {
@@ -774,13 +800,17 @@ impl FallingRain {
         }
         let since = self.laid.map_or(0.0, |laid| now - laid);
         self.laid = Some(now);
+        let area = &self.over;
         let regions = area.weather.patches.and_then(|_| {
             Some(RegionalSky {
-                courses: super::weather::shown_courses(world, self.area)?,
+                courses: super::weather::shown_courses(world, round.shown?)?,
                 course: world.resource::<WeatherClock>().0?,
                 now: crate::core::time::server_now(world)?,
             })
         });
+        let before = round
+            .left_by
+            .map_or_else(|| LainBefore::Field(self.field.clone()), LainBefore::LeftBy);
         let job = RainJob {
             area: area.clone(),
             weather: *weather,
@@ -788,8 +818,8 @@ impl FallingRain {
             rainfall: rainfall.clone(),
             clouds: world.resource::<CloudSheet>().reading(),
             drift: world.resource::<CloudDrift>().drift(),
-            corner: cell_of(subject, RAIN_CELL) - IVec2::splat(RAIN_SIDE as i32 / 2),
-            was: self.field.clone(),
+            corner: cell_of(round.subject, RAIN_CELL) - IVec2::splat(RAIN_SIDE as i32 / 2),
+            before,
             since,
         };
         self.laying = Some(

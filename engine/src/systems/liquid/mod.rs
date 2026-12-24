@@ -247,6 +247,8 @@ pub const CLEAREST: Meters = Meters(200.0);
 pub const MAX_LIQUIDS: usize = 255;
 /// The brightest a liquid may glow, in times a white surface in full daylight.
 pub const BRIGHTEST_GLOW: f32 = 64.0;
+/// What a drop's hiss is played on: the effect a liquid hisses with is one such a site carries.
+pub const HISSES_ON: SiteKind = SiteKind::Object;
 
 impl Footing {
     /// The share of their pace a body on foot keeps in a liquid of `viscosity` standing `depth`
@@ -416,7 +418,7 @@ fn check_all(loading: &mut Loading) {
             .drawn_by
             .check(&content, LIQUID, "/drawn_by", &mut check);
         if let RainOn::Hisses { effect, .. } = liquid.rain {
-            check_played(loading, effect, &[SiteKind::Object], id.path(&content));
+            check_played(loading, effect, &[HISSES_ON], id.path(&content));
         }
         if let Some(freezes) = &liquid.freezes {
             let into = name_of(freezes.into.path(&content));

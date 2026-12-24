@@ -12,6 +12,7 @@
 //! churned and settles. A liquid's shader reads both and draws them as it likes.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -658,6 +659,14 @@ fn flesh_at(limb: &TreadingLimb, point: Vec2, level: f32) -> f32 {
     (0.5 - away / EDGE).clamp(0.0, 1.0)
 }
 
+/// The ground the liquids ripple on and where on it the view looks, told by a host that shows the
+/// world through no camera rig: what a client's shown area and its rig tell.
+#[derive(Resource, Clone)]
+pub struct RippledGround {
+    pub ground: Arc<GroundHeights>,
+    pub subject: Vec3,
+}
+
 /// What the ripples are stirred by: the moment, how the liquids on view ripple, who treads the
 /// liquid, what keeps it broken, the rain and the wind, and where the camera looks.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -672,6 +681,7 @@ pub(crate) struct Stirring<'w, 's> {
     origin: Res<'w, RenderOrigin>,
     rig: Option<Res<'w, CameraRig>>,
     ground: Option<Res<'w, GroundHeights>>,
+    told: Option<Res<'w, RippledGround>>,
 }
 
 /// Every frame, breaks the liquid where the bodies treading it moved through its surface, where
@@ -696,8 +706,14 @@ pub(crate) fn stir(
         origin,
         rig,
         ground,
+        told,
     } = sources;
-    let (Some(liquids), Some(ground), Some(rig)) = (liquids, ground, rig) else {
+    let viewed = match (ground.as_deref(), rig.as_deref(), told.as_deref()) {
+        (Some(ground), Some(rig), _) => Some((ground, rig.target())),
+        (_, _, Some(told)) => Some((&*told.ground, told.subject)),
+        _ => None,
+    };
+    let (Some(liquids), Some((ground, subject))) = (liquids, viewed) else {
         return;
     };
     if !liquids.any_ripples() {
@@ -706,7 +722,7 @@ pub(crate) fn stir(
     let field = &mut *field;
     let rng = rng.get_or_insert_with(Rng::from_entropy);
     let passed = time.delta_secs();
-    field.follow(rig.target().xz());
+    field.follow(subject.xz());
     let ground_at = |point: Vec2| origin.ground_pos(Vec3::new(point.x, 0.0, point.y));
     let lies = (field.corner, origin.at());
     if liquids.is_changed() || *surveyed != Some(lies) {

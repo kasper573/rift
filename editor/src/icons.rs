@@ -224,8 +224,8 @@ pub fn of_table(table: &str) -> KindIcon {
         FloorDef::TABLE => KindIcon::plain(phosphor::CHECKERBOARD),
         WayDef::TABLE => KindIcon::plain(phosphor::ROAD_HORIZON),
         BuildingDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
-        TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
-        LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
+        TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR),
+        LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
@@ -333,29 +333,71 @@ pub(crate) fn picture_of(project: &Project, path: &str) -> Option<FilePicture> {
     }
 }
 
-/// A picture ready to draw: which part of which texture, and its own size in pixels.
+/// A picture ready to draw: part of a texture with its own size in pixels, or the one colour a
+/// thing known by its colour is all over.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PictureTexture {
-    pub texture: TextureId,
-    pub uv: Rect,
-    pub size: Vec2,
+pub enum PictureTexture {
+    Image {
+        texture: TextureId,
+        uv: Rect,
+        size: Vec2,
+    },
+    Colour(Color32),
 }
 
 impl PictureTexture {
     /// Draws the picture as large as fits in `rect`, centred, its pixels kept square.
     pub fn paint(self, painter: &Painter, rect: Rect) {
-        painter.image(self.texture, self.fit(rect), self.uv, Color32::WHITE);
+        let fit = self.fit(rect);
+        match self {
+            PictureTexture::Image { texture, uv, .. } => {
+                painter.image(texture, fit, uv, Color32::WHITE);
+            }
+            PictureTexture::Colour(colour) => {
+                let edge = egui::Stroke::new(1.0, theme::BORDER);
+                painter.rect(fit, 3.0, colour, edge, egui::StrokeKind::Inside);
+            }
+        }
+    }
+
+    /// The texture the picture is part of and which part, where it is one of an image.
+    pub fn image(self) -> Option<(TextureId, Rect)> {
+        match self {
+            PictureTexture::Image { texture, uv, .. } => Some((texture, uv)),
+            PictureTexture::Colour(_) => None,
+        }
     }
 
     /// The rect the picture is drawn in to fit in `rect`.
     pub fn fit(self, rect: Rect) -> Rect {
-        let scale = (rect.width() / self.size.x).min(rect.height() / self.size.y);
-        Rect::from_center_size(rect.center(), self.size * scale)
+        let size = self.size();
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        Rect::from_center_size(rect.center(), size * scale)
+    }
+
+    /// The picture's own size in pixels; a colour is square at any size.
+    pub fn size(self) -> Vec2 {
+        match self {
+            PictureTexture::Image { size, .. } => size,
+            PictureTexture::Colour(_) => Vec2::splat(1.0),
+        }
     }
 
     fn small(self) -> bool {
-        self.size.x <= PREVIEW_MAX && self.size.y <= PREVIEW_MAX
+        let size = self.size();
+        size.x <= PREVIEW_MAX && size.y <= PREVIEW_MAX
     }
+}
+
+/// The colour a thing nobody draws a picture of is known by: a terrain's ground, a liquid's.
+fn colour_of(project: &Project, path: &str) -> Option<PictureTexture> {
+    let colour = match table_of(path)? {
+        TerrainDef::TABLE => project.read::<TerrainDef>(path).ok()?.color,
+        LiquidDef::TABLE => project.read::<LiquidDef>(path).ok()?.color.solid(),
+        _ => return None,
+    };
+    let [red, green, blue, _] = colour.0.to_be_bytes();
+    Some(PictureTexture::Colour(Color32::from_rgb(red, green, blue)))
 }
 
 /// The picture of the file at `path` at any size, decoded within `budget`.
@@ -366,6 +408,9 @@ pub fn picture(
     path: &str,
     budget: &mut u32,
 ) -> Option<PictureTexture> {
+    if let Some(colour) = colour_of(project, path) {
+        return Some(colour);
+    }
     let picture = picture_of(project, path)?;
     shown(ctx, thumbnails, &project.files, &picture, budget)
 }
@@ -378,6 +423,9 @@ pub fn preview(
     path: &str,
     budget: &mut u32,
 ) -> Option<PictureTexture> {
+    if let Some(colour) = colour_of(project, path) {
+        return Some(colour);
+    }
     let files = &project.files;
     let picture = picture_of(project, path)?;
     let small = thumbnails
@@ -399,6 +447,9 @@ pub(crate) fn listed(
     large: bool,
     budget: &mut u32,
 ) -> Option<PictureTexture> {
+    if let Some(colour) = colour_of(project, path) {
+        return Some(colour);
+    }
     let files = &project.files;
     let picture = picture_of(project, path)?;
     let most = if large { CARD_PICTURE_MAX } else { PREVIEW_MAX };
@@ -409,7 +460,7 @@ pub(crate) fn listed(
         return shown(ctx, thumbnails, files, &picture, budget);
     }
     let icon = thumbnails.icon(ctx, files, &picture.path, budget)?;
-    Some(PictureTexture {
+    Some(PictureTexture::Image {
         texture: icon.texture.id(),
         uv: thumbs::FULL_UV,
         size: icon.texture.size_vec2(),
@@ -441,7 +492,7 @@ fn shown(
     picture: &FilePicture,
     budget: &mut u32,
 ) -> Option<PictureTexture> {
-    let ready = |thumb: thumbs::Thumbnail, uv: Rect, size: Vec2| PictureTexture {
+    let ready = |thumb: thumbs::Thumbnail, uv: Rect, size: Vec2| PictureTexture::Image {
         texture: thumb.texture.id(),
         uv,
         size,

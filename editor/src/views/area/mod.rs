@@ -937,6 +937,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         picture: frame.picture.clone(),
         weather,
         hour,
+        rained: weather.rain,
         content: frame.content.clone(),
         stroke,
         ghost,

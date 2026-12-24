@@ -37,6 +37,7 @@ pub mod raster;
 pub mod sheet;
 pub mod slip;
 pub mod suggest;
+pub mod tab_stop;
 pub mod tab_strip;
 pub mod theme;
 pub mod timeline;

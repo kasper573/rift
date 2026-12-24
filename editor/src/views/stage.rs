@@ -38,8 +38,9 @@ use crate::app::Editor;
 const TURN: Degrees = Degrees(24.0);
 const YAW: Degrees = Degrees(30.0);
 
-/// A picture of the stage, made again when the project's content moves, and kept as it was while
-/// the files its scenery is made from stay as they were, so the stage stands again only then.
+/// A picture of the stage, made again when the project's content moves or the stage shows
+/// something else, and kept as it was while it shows the same thing and the files its scenery is
+/// made from stay as they were, so the stage stands again only then.
 #[derive(Default)]
 pub(crate) struct StagePicture {
     made: Option<Made>,
@@ -47,6 +48,7 @@ pub(crate) struct StagePicture {
 
 struct Made {
     generation: u64,
+    pictured: Pictured,
     sources: Sources,
     picture: Arc<Picture>,
 }
@@ -61,17 +63,19 @@ impl StagePicture {
     ) -> Option<Arc<Picture>> {
         if let Some(made) = &self.made
             && made.generation == generation
+            && made.pictured == pictured
         {
             return Some(made.picture.clone());
         }
         let made = Arc::new(area::picture(content, pictured, Kept::All)?);
         let sources = Sources::of(content, &made.area);
         let picture = match self.made.take() {
-            Some(kept) if kept.sources == sources => kept.picture,
+            Some(kept) if kept.pictured == pictured && kept.sources == sources => kept.picture,
             _ => made,
         };
         self.made = Some(Made {
             generation,
+            pictured,
             sources,
             picture: picture.clone(),
         });
@@ -293,11 +297,13 @@ pub struct StageShot {
 }
 
 /// The light a stage is drawn in: at an hour of the game's day, under a weather, each as its
-/// picture's area is authored when none is given.
+/// picture's area is authored when none is given, its ground lying as a rain `rained` hard left
+/// it, 0 none to 1 a cloudburst, or as the weather's own rain leaves it when none is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StageLight {
     pub hour: Option<HourOfDay>,
     pub weather: Option<Weather>,
+    pub rained: Option<f32>,
 }
 
 /// A rig standing in the middle of the stage, in `clip` held at `held`, sounding the cues it
@@ -422,13 +428,15 @@ pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: Sta
     let Some(content) = project.content.clone() else {
         return;
     };
+    let weather = lit.weather.unwrap_or(picture.area.weather.first());
     editor.views.area.viewports.request(Request {
         key: view_key.to_owned(),
         size,
         camera,
         transform: camera.transform(&picture.area.heights),
-        weather: lit.weather.unwrap_or(picture.area.weather.first()),
+        weather,
         hour: lit.hour,
+        rained: lit.rained.unwrap_or(weather.rain),
         picture,
         content,
         stroke: None,

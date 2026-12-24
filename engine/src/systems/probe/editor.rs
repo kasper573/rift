@@ -108,6 +108,8 @@ pub struct EditorSnapshot {
     pub catalogue: Option<EditorCatalogue>,
     /// The strips of time in sight, in reading order.
     pub timelines: Vec<EditorTimeline>,
+    /// The row of spells the page in front draws, when it is a weather's.
+    pub spells: Option<EditorSpells>,
     /// The sounds the editor plays, the first begun first.
     pub sounding: Vec<EditorSounding>,
     /// The files dragged over the window from another program, while any are.
@@ -624,6 +626,61 @@ pub struct EditorTimelineRow {
     pub eye: Option<Rect<WindowPx>>,
     pub bar: Option<EditorTimelineBar>,
     pub keys: Vec<EditorTimelineKey>,
+    /// The stretches of a row that holds several one after another, each saying what it is.
+    pub spans: Vec<EditorTimelineSpan>,
+}
+
+/// One stretch of a row of a strip of time, with what it says: the spell that holds over it, or
+/// how hard it rains.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTimelineSpan {
+    pub from: Seconds,
+    pub to: Seconds,
+    pub said: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// The row of a weather's spells as its page draws it: each spell a numbered chip in the
+/// weather's order, and the arrows from the chosen one to those that may follow it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSpells {
+    /// Where the spells stand in the weather's file, as a JSON pointer.
+    pub pointer: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub spells: Vec<EditorSpell>,
+    pub arrows: Vec<EditorSpellArrow>,
+    /// The button that adds a spell.
+    #[schemars(with = "RectSchema")]
+    pub add: Rect<WindowPx>,
+    /// Whether the row has the keyboard, so its keys choose, move, rename and remove.
+    pub focused: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSpell {
+    pub name: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// Whether it is the one whose arrows and values show.
+    pub chosen: bool,
+    /// The cross that removes it, on the chosen one of several.
+    #[schemars(with = "Option<RectSchema>")]
+    pub remove: Option<Rect<WindowPx>>,
+}
+
+/// An arrow from the chosen spell to one that may follow it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSpellArrow {
+    /// The spell it points at, by its place among the spells, counted from 0.
+    pub to: usize,
+    pub share: f32,
+    /// How likely the share makes it to follow, of a hundred.
+    pub per_cent: f32,
+    /// Where its share and per cent are written.
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -1150,6 +1207,30 @@ pub struct EditorPreview {
     /// it glows.
     #[schemars(with = "Vec<PosSchema>")]
     pub pieces: Vec<Pos<WindowPx>>,
+    /// What runs in it, where someone walks or wades in it or time passes over it.
+    pub run: Option<EditorPreviewRun>,
+}
+
+/// What runs in a preview: what it shows in words, whether it runs, the button that starts and
+/// stops it, and the ways of showing it that are picked beside it, such as how a terrain lies.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPreviewRun {
+    pub said: String,
+    pub running: bool,
+    #[schemars(with = "RectSchema")]
+    pub button: Rect<WindowPx>,
+    pub ways: Vec<EditorPreviewWay>,
+}
+
+/// One way a preview can be shown.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPreviewWay {
+    pub name: String,
+    pub picked: bool,
+    /// Why it can't be picked, when it can't.
+    pub refused: Option<String>,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 /// A handle over a preview or a stage that can be picked and dragged.

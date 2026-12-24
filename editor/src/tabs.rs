@@ -412,6 +412,12 @@ impl PageTabs {
         self.tabs.get(self.front).map(PageTab::page)
     }
 
+    /// The page the tab in front showed before the one it shows, which that one was opened from.
+    pub(crate) fn came_from(&self) -> Option<&EditorPage> {
+        let tab = self.tabs.get(self.front)?;
+        Some(&tab.trail[tab.at.checked_sub(1)?].page)
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.tabs.get(self.front).is_some_and(|tab| tab.at > 0)
     }

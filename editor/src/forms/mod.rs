@@ -298,6 +298,22 @@ impl<'a> FormCx<'a> {
         }
     }
 
+    /// Forgets what was typed at `path` and why it couldn't be, as a box that closes on it does.
+    pub(crate) fn forget(&mut self, path: &str) {
+        self.state.accept(path);
+    }
+
+    /// Whether the card of the entry at `path` is open: one stays folded until it is opened.
+    pub(crate) fn entry_open(&self, path: &str) -> bool {
+        self.state.unfolded.contains(&self.folds_at(path))
+    }
+
+    /// Folds the card at `path`, which is `open`, or opens it where it isn't.
+    pub(crate) fn turn_card(&mut self, path: &str, open: bool) {
+        let folds = self.folds_at(path);
+        self.state.turn(&folds, open);
+    }
+
     /// What is wrong with the value at `path`.
     pub(crate) fn wrong_at(&self, path: &str) -> Option<&str> {
         let wrong = self.state.errors.get(path);
@@ -715,19 +731,32 @@ pub(crate) fn object_without(
 ) -> FormChange {
     let mut changed = FormChange::default();
     let absent = fields(ui, cx, schema, value, path, hidden, &mut changed);
-    if !absent.is_empty() {
-        let mut picked = None;
-        let button = ui::list_row::adder(ui, true, "Add");
-        add_refused(ui, cx, &button, path);
-        egui::Popup::from_toggle_button_response(&button)
-            .id(ui.id().with(path).with("add"))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(ADDS_WIDTH)
-            .show(|ui| picked = adds(ui, &absent, &[]));
-        let part = picked.and_then(Added::part);
-        changed |= add_part(ui, cx, &button, &absent, part, value);
-    }
+    changed |= offer_parts(ui, cx, &absent, value, path);
     changed
+}
+
+/// What adds one of the parts `absent` to `value`, which stands at `path`, by its name: nothing
+/// where it lacks none.
+pub(crate) fn offer_parts(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    absent: &[AbsentPart],
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    if absent.is_empty() {
+        return FormChange::default();
+    }
+    let mut picked = None;
+    let button = ui::list_row::adder(ui, true, "Add");
+    add_refused(ui, cx, &button, path);
+    egui::Popup::from_toggle_button_response(&button)
+        .id(ui.id().with(path).with("add"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(ADDS_WIDTH)
+        .show(|ui| picked = adds(ui, absent, &[]));
+    let part = picked.and_then(Added::part);
+    add_part(ui, cx, &button, absent, part, value)
 }
 
 /// A part a thing hasn't, which it could have.
@@ -1033,7 +1062,7 @@ fn absent_part(
             .into_iter()
             .map(|(word, _)| Value::String(word))
             .collect(),
-        begins_empty: holding == Holding::Map,
+        begins_empty: holding == Holding::Map || terms.begin_empty.contains(&field.name),
         with: Vec::new(),
         path,
         asks,
@@ -1595,6 +1624,56 @@ fn card(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
+    let held_schema = schema::non_null(cx.root, field.schema);
+    let listed = matches!(holding, Holding::List | Holding::Map | Holding::Given);
+    card_with(
+        ui,
+        cx,
+        (field, listed),
+        stands,
+        object,
+        path,
+        |ui, cx, object, held| match holding {
+            Holding::Given => lists::given(ui, cx, around, field.schema, object, held, path),
+            Holding::Part => object_without(ui, cx, held_schema, held, path, &[]),
+            _ => value(ui, cx, field.schema, held, path),
+        },
+    )
+}
+
+/// The card of a part or a list of the thing whose body a view draws itself, in the place of the
+/// form of its type.
+pub(crate) fn own_card(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (field, listed): (FieldOf, bool),
+    object: &mut Map<String, Value>,
+    path: &str,
+    body: impl FnOnce(&mut Ui, &mut FormCx, &mut Value) -> FormChange,
+) -> FormChange {
+    let stands = standing(cx, field, object.get(field.name), path);
+    card_with(
+        ui,
+        cx,
+        (field, listed),
+        &stands,
+        object,
+        path,
+        |ui, cx, _, held| body(ui, cx, held),
+    )
+}
+
+/// A card of the field `field` of `object`, `listed` where it holds a list: its title, how it
+/// stands and what it folds to, round the `body` that edits what it holds.
+fn card_with(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (field, listed): (FieldOf, bool),
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+    body: impl FnOnce(&mut Ui, &mut FormCx, &mut Map<String, Value>, &mut Value) -> FormChange,
+) -> FormChange {
     let title = field.label();
     let held_schema = schema::non_null(cx.root, field.schema);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
@@ -1612,7 +1691,6 @@ fn card(
     } else {
         !cx.state.folded.contains(&folds)
     };
-    let listed = matches!(holding, Holding::List | Holding::Map | Holding::Given);
     let used = cx.starts.as_ref().and_then(|starts| starts.used(path));
     let said = match (stands, &used) {
         (_, Some(used)) => Some(used.as_str()),
@@ -1665,13 +1743,7 @@ fn card(
                 ui.multiply_opacity(field::INHERITED);
             }
             cx.within += 1;
-            changed = cx.following(inherited, |cx| match holding {
-                Holding::Given => {
-                    lists::given(ui, cx, around, field.schema, object, &mut held, path)
-                }
-                Holding::Part => object_without(ui, cx, held_schema, &mut held, path, &[]),
-                _ => value(ui, cx, field.schema, &mut held, path),
-            });
+            changed = cx.following(inherited, |cx| body(ui, cx, object, &mut held));
             cx.within -= 1;
         },
     );

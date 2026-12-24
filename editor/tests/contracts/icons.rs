@@ -36,12 +36,12 @@ fn a_small_image_or_a_content_file_naming_a_picture_stands_in_for_its_icon() {
     let mut preview = |file: &str| icons::preview(&ctx, &mut thumbs, &project, file, &mut budget);
 
     assert_eq!(
-        preview("cap.png").map(|cap| cap.size),
+        preview("cap.png").map(|cap| cap.size()),
         Some(egui::vec2(16.0, 16.0))
     );
     assert!(preview("map.png").is_none(), "a big image keeps its icon");
     assert_eq!(
-        preview(&testkit::path("item", "cap")).map(|cap| cap.size),
+        preview(&testkit::path("item", "cap")).map(|cap| cap.size()),
         Some(egui::vec2(32.0, 32.0)),
         "an item stands in by the picture it names"
     );
