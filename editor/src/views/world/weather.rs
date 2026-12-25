@@ -445,7 +445,7 @@ fn only_where(
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
             for bound in &unset {
-                if forms::add_line(ui, bound.title(), bound.about(), false, false) {
+                if ui::menu::line(ui, bound.title(), bound.about(), None, false).clicked() {
                     picked = Some(*bound);
                     ui.close();
                 }

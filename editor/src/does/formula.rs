@@ -154,7 +154,7 @@ pub fn offers(line: &str, caret: usize, names: &Names) -> (Range<usize>, Vec<Off
         Asked::Anything => anything(words, names),
         Asked::Around => vec![Offer {
             text: format!("from {THERE})"),
-            means: "Around where the last one fell".to_owned(),
+            means: "Around the middle of the ground they live on".to_owned(),
         }],
         Asked::Time => {
             let offer = |time: &String| Offer {
@@ -310,7 +310,7 @@ const SHAPES: &[Shape] = &[
     bare("my_target", "Whom it is fighting"),
     bare("aim", "The spot the skill is aimed at"),
     bare("area", "The skill's area as it is laid"),
-    bare(THERE, "Where the last one fell"),
+    bare(THERE, "The middle of the ground they live on"),
     bare("unseen", "Whether the skill was used from concealment"),
     bare("harm", "The health a blow took, with the part shields took"),
     bare("absorbed", "The part of a blow shields took"),

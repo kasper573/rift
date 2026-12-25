@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine::core::content::files::default_file;
+use engine::core::content::files::{FileShape, default_file};
 use engine::core::content::needed::DEFAULT;
 use engine::core::content::report::{BASED, INVALID_JSON, SAME_IDENTITY};
 use engine::core::content::{
@@ -23,7 +23,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, UNFINISHED};
+use crate::project::{ContentEdit, Project, UNFINISHED, clip_of};
 use crate::row_form;
 use crate::rows::shown_name;
 use crate::rules;
@@ -772,7 +772,11 @@ const NAMED: usize = 3;
 fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, String)> {
     let pointer = place_in_thing(project, error);
     if pointer.is_empty() || ![NEEDED, MISSING_FILE].contains(&error.problem.rule) {
-        return parts_lacking(project, thing);
+        let parts = parts_lacking(project, thing);
+        if parts.is_empty() {
+            return vec![(in_words(pointer), error.problem.wanted().to_owned())];
+        }
+        return parts;
     }
     if error.problem.weight == Weight::Short {
         return vec![(in_words(pointer), error.problem.wanted().to_owned())];
@@ -891,10 +895,14 @@ fn parts_lacking(project: &Project, thing: &str) -> Vec<(String, String)> {
         return Vec::new();
     };
     let kinds = registry().file_types();
-    let parts = kinds
-        .iter()
-        .find(|kind| kind.table == table)
-        .map_or(&[][..], |kind| kind.parts);
+    let Some(kind) = kinds.iter().find(|kind| kind.table == table) else {
+        return Vec::new();
+    };
+    if kind.shape == FileShape::Media(AssetKind::Audio) && clip_of(&project.files, thing).is_none()
+    {
+        return vec![("clip".to_owned(), "a clip".to_owned())];
+    }
+    let parts = kind.parts;
     let held = project.files.files_of(thing);
     let inside = format!("{thing}/");
     let lacking = parts.iter().filter(|part| {

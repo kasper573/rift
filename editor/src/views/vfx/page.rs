@@ -538,7 +538,7 @@ fn add_layer(
     egui::Popup::menu(&add).width(ADDS).show(|ui| {
         for kind in schema::tagged_variants(cx.root, item) {
             let about = schema::description(kind.schema).unwrap_or_default();
-            if forms::add_line(ui, &schema::title(&kind.tag), about, false, false) {
+            if ui::menu::line(ui, &schema::title(&kind.tag), about, None, false).clicked() {
                 picked = Some(fresh_layer(cx.files, cx.root, &kind, cx.nearby()));
             }
         }

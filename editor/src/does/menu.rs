@@ -7,7 +7,7 @@ use engine::systems::skill::SkillDef;
 use serde_json::{Map, Value};
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Response, Ui};
-use ui::{face, form, ink, input, sheet, words};
+use ui::{face, form, input, sheet, words};
 
 use super::row::{self, Group, Known, Piece, Said};
 use super::{Held, Owner, formula, held, keyed, names_here, shape_of};
@@ -795,7 +795,7 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
                     let line = &lines[*at];
                     let lit = first == Some(*at) && !typed.is_empty();
                     let pressed =
-                        menu_line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
+                        ui::menu::line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
                     if pressed.clicked() {
                         picked = Some(*at);
                     }
@@ -831,36 +831,6 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
         ui.close();
     }
     picked
-}
-
-/// A line of a menu: what it is, and under that what it does in small.
-/// An entry of a menu with what it is `about` under its title, or why it is `refused`.
-pub(super) fn menu_line(
-    ui: &mut Ui,
-    title: &str,
-    about: &str,
-    refused: Option<&str>,
-    lit: bool,
-) -> Response {
-    let about = refused.unwrap_or(about);
-    let mut said = egui::text::LayoutJob::default();
-    said.append(title, 0.0, face::TextRole::Body.format(ink::INK));
-    if !about.is_empty() {
-        let small = face::TextRole::Small.format(ink::INK3);
-        said.append(&format!("\n{about}"), 0.0, small);
-    }
-    said.wrap.max_width = ui.available_width() - 16.0;
-    let line = egui::Button::selectable(lit, said)
-        .wrap()
-        .min_size(egui::vec2(ui.available_width(), 0.0));
-    let response = ui.add_enabled(refused.is_none(), line);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, refused.is_none(), title)
-    });
-    if let Some(reason) = refused {
-        ui::menu::tell_refused(&response, reason);
-    }
-    response
 }
 
 /// Whether what is for the kinds `owners`, every kind where it names none, is for `owner`.

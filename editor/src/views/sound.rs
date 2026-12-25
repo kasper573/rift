@@ -14,14 +14,14 @@ use engine::core::audio::playback::{Hush, Listener};
 use engine::core::audio::soundscape::{Soundscape, SoundscapeZone};
 use engine::core::babble::{BabbleRank, Babbling, Voice};
 use engine::core::content::files::without_extension;
-use engine::core::content::{AssetKind, AudioRef, Content, sound};
+use engine::core::content::{AssetKind, AudioRef, Content, fields_file, sound};
 use engine::core::text::{StyledLine, Typewriter};
 use engine::core::units::{Meters, PlaybackRate, Seconds, StoreyPos};
 use engine::core::work::{WorkKind, WorkStep};
-use engine::systems::GameSettings;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::soundscape::{self, HeardAround, SoundOver, ZoneSource};
 use engine::systems::area::{self, AreaId};
+use engine::systems::{GameSettings, registry};
 use ui::egui::Ui;
 
 use crate::app::Editor;
@@ -35,9 +35,9 @@ use crate::tabs::EditorPage;
 use crate::tabs::{file_title, shown_path};
 use crate::views::area::hour::ShownSky;
 use crate::views::own_row::OwnRow;
-use serde_json::Value;
-use ui::controls;
+use serde_json::{Map, Value};
 use ui::glyph::{self, Mark};
+use ui::{controls, face};
 
 const SPOKEN_SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
 
@@ -354,12 +354,72 @@ pub(crate) fn fields(
     let clip = clip_of(&project.files, key);
     let since = views.playing.iter().find(|sound| sound.path == key);
     let since = since.map(|sound| views.now - sound.since);
-    if let Some(clip) = &clip {
-        views.waves.show(ui, project, clip, since);
-        if since.is_some() {
-            ui.ctx().request_repaint();
+    let mut asked = None;
+    match &clip {
+        Some(clip) => {
+            views.waves.show(ui, project, clip, since);
+            if since.is_some() {
+                ui.ctx().request_repaint();
+            }
+            asked = plays(ui, project, key, views);
+        }
+        None => {
+            if controls::marked(ui, Mark::Folder, "Choose a clip…").clicked() {
+                asked = Some(SoundAct::Replace);
+            }
+            ui.label(face::small_faint("or drop a WAV or a FLAC on the page"));
         }
     }
+    ui.add_space(6.0);
+    let mut changed = FormChange::default();
+    if let Value::Object(object) = value {
+        for tuned in &SFX_TUNE_FIELDS {
+            let path = format!("/{}", tuned.name);
+            let schema = schema::property(cx.root, tuned.name);
+            let row = OwnRow {
+                label: &schema::title(tuned.name),
+                about: forms::about(cx.root, schema),
+                field: FieldOf {
+                    name: tuned.name,
+                    schema,
+                    required: true,
+                },
+                path: &path,
+                width: None,
+                back: None,
+            };
+            changed |= row.show(ui, cx, object, |ui, cx, held| {
+                forms::as_type::<SfxScalar>(ui, cx, held, &path, |ui, _, scalar| {
+                    if tune::scalar(ui, tuned.name, scalar, &tuned.range) {
+                        FormChange::at(&path)
+                    } else {
+                        FormChange::default()
+                    }
+                })
+            });
+        }
+    }
+    if clip.is_none() {
+        return (changed, asked);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if controls::marked(ui, Mark::Edit, "Edit in your audio program").clicked() {
+            asked = Some(SoundAct::Edit);
+        }
+        let more = glyph::button(ui, Mark::More, 14.0, theme::TEXT, "Which program");
+        egui::Popup::menu(&more).show(|ui| {
+            if ui.button("Another program…").clicked() {
+                asked = Some(SoundAct::EditWithAnother);
+            }
+        });
+    });
+    (changed, asked)
+}
+
+/// What plays the sound at `key`, once or at an end of what it is drawn between, and what puts
+/// another clip in place of its own.
+fn plays(ui: &mut Ui, project: &Project, key: &str, views: &mut SoundViews) -> Option<SoundAct> {
     let mut asked = None;
     let sound = project.read::<SfxDef>(key).ok();
     ui.horizontal_wrapped(|ui| {
@@ -391,48 +451,20 @@ pub(crate) fn fields(
             asked = Some(SoundAct::Replace);
         }
     });
-    ui.add_space(6.0);
-    let mut changed = FormChange::default();
-    if let Value::Object(object) = value {
-        for tuned in &SFX_TUNE_FIELDS {
-            let path = format!("/{}", tuned.name);
-            let schema = schema::property(cx.root, tuned.name);
-            let row = OwnRow {
-                label: &schema::title(tuned.name),
-                about: forms::about(cx.root, schema),
-                field: FieldOf {
-                    name: tuned.name,
-                    schema,
-                    required: true,
-                },
-                path: &path,
-                width: None,
-                back: None,
-            };
-            changed |= row.show(ui, cx, object, |ui, cx, held| {
-                forms::as_type::<SfxScalar>(ui, cx, held, &path, |ui, _, scalar| {
-                    if tune::scalar(ui, tuned.name, scalar, &tuned.range) {
-                        FormChange::at(&path)
-                    } else {
-                        FormChange::default()
-                    }
-                })
-            });
-        }
-    }
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if controls::marked(ui, Mark::Edit, "Edit in your audio program").clicked() {
-            asked = Some(SoundAct::Edit);
-        }
-        let more = glyph::button(ui, Mark::More, 14.0, theme::TEXT, "Which program");
-        egui::Popup::menu(&more).show(|ui| {
-            if ui.button("Another program…").clicked() {
-                asked = Some(SoundAct::EditWithAnother);
-            }
-        });
-    });
-    (changed, asked)
+    asked
+}
+
+/// Whether the sound at `key` has no clip, which what every sound starts from never has.
+pub(crate) fn lacks_clip(project: &Project, key: &str) -> bool {
+    registry().default_of(key).is_none() && clip_of(&project.files, key).is_none()
+}
+
+/// Whether all that keeps the sound at `key` from reading is that it has no clip.
+pub(crate) fn lacks_only_its_clip(project: &Project, key: &str) -> bool {
+    lacks_clip(project, key)
+        && (project.read::<SfxDef>(key)).is_err_and(|errors| super::only_lacks(&errors))
+        && (project.laid_json(key))
+            .is_some_and(|laid| project.reader().row_from_json::<SfxDef>(&laid).is_ok())
 }
 
 /// What the page of a sound was asked to do with its clip.
@@ -487,7 +519,7 @@ fn open_clip(editor: &Editor, key: &str) -> Result<(), String> {
 }
 
 /// Puts the clip in the file `source` in place of the one of the sound at `key`, whichever kind of
-/// file either is.
+/// file either is, or gives it that one where it has none.
 pub fn replace_clip(editor: &mut Editor, key: &str, source: &Path) -> Result<(), String> {
     let name = source.file_name().unwrap_or_default().to_string_lossy();
     let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase());
@@ -498,7 +530,10 @@ pub fn replace_clip(editor: &mut Editor, key: &str, source: &Path) -> Result<(),
     let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
     let called = editor.name_of(key);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut edit = ContentEdit::new(format!("Replace the clip of {called} with {name}"));
+    let mut edit = ContentEdit::new(match clip_of(&project.files, key) {
+        Some(_) => format!("Replace the clip of {called} with {name}"),
+        None => format!("Give {called} the clip {name}"),
+    });
     put_clip(
         &mut edit,
         &project.files,
@@ -508,11 +543,19 @@ pub fn replace_clip(editor: &mut Editor, key: &str, source: &Path) -> Result<(),
     editor.try_apply(edit)
 }
 
-/// Writes `bytes` as the clip at `file`, in place of whichever its sound has now.
+/// Writes `bytes` as the clip at `file`, in place of whichever its sound has now. A sound that was
+/// there by a file that states nothing is there by its clip alone.
 pub(crate) fn put_clip(edit: &mut ContentEdit, files: &ProjectFiles, file: &str, bytes: FileBytes) {
-    let held = without_extension(file).and_then(|sound| clip_of(files, sound));
-    if let Some(held) = held.filter(|held| held != file) {
-        edit.remove(held);
+    if let Some(sound) = without_extension(file) {
+        if let Some(held) = clip_of(files, sound).filter(|held| held != file) {
+            edit.remove(held);
+        }
+        let fields = fields_file(sound);
+        let stated = files.json(&fields);
+        let states_nothing = stated.is_some_and(|stated| *stated == Value::Object(Map::new()));
+        if states_nothing && files.contains(&fields) {
+            edit.remove(fields);
+        }
     }
     edit.write(file, bytes);
 }

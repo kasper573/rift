@@ -520,6 +520,8 @@ pub struct Frames {
     time: f64,
     /// The files another program holds over the window.
     pub held_over: Vec<egui::HoveredFile>,
+    /// The files another program lets go of over the window in the next frame.
+    let_go: Vec<egui::DroppedFileHandle>,
     /// The text copied last.
     pub copied: Option<String>,
 }
@@ -533,6 +535,7 @@ impl Frames {
             screen,
             time: 0.0,
             held_over: Vec::new(),
+            let_go: Vec::new(),
             copied: None,
         }
     }
@@ -564,6 +567,7 @@ impl Frames {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             time: Some(self.time),
             hovered_files: self.held_over.clone(),
+            dropped_files: std::mem::take(&mut self.let_go),
             events,
             ..Default::default()
         };
@@ -713,6 +717,19 @@ fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
     }
 }
 
+#[derive(Debug)]
+struct LetGo(PathBuf);
+
+impl egui::DroppedFile for LetGo {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
+    }
+}
+
 /// The editor's whole window drawn frame after frame, worked by what it shows.
 pub struct Window(Frames);
 
@@ -738,6 +755,13 @@ impl Window {
             ..Default::default()
         });
         self.0.held_over = files.collect();
+        self.frame(editor, Vec::new())
+    }
+
+    /// Draws the editor as another program lets go of `file` over it.
+    pub fn let_go(&mut self, editor: &mut Editor, file: &Path) -> Drawn {
+        self.0.held_over.clear();
+        self.0.let_go = vec![Arc::new(LetGo(file.to_owned()))];
         self.frame(editor, Vec::new())
     }
 

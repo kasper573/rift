@@ -758,6 +758,8 @@ pub enum EditorDrop {
     /// They fill the set of letters in a folder: the one in front, or the one the creature in front
     /// speaks with.
     FillsLetters { folder: String },
+    /// It becomes the clip of the sound whose page is in front, which has none.
+    BecomesClipOf { sound: String },
     /// The models among them are still being read, so what they become isn't known yet.
     Read,
     /// They become a new body.

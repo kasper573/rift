@@ -374,17 +374,22 @@ pub(super) fn sides(root: &Value, field: &Value) -> bool {
 }
 
 /// The room beside a field: three numbers side by side take all of its row, and in a narrow column
-/// so does what is chosen by its name.
+/// so does what is chosen by its name, one or several.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
     let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
     if spreads && cx.room == FieldRoom::Page {
         FieldRoom::Spread
-    } else if cx.room == FieldRoom::Narrow && width_of(cx.root, field) == Some(REFERENCE) {
+    } else if cx.room == FieldRoom::Narrow && names_things(cx.root, field) {
         FieldRoom::Named
     } else {
         cx.room
     }
+}
+
+/// Whether the box of `field` shows the names of things.
+fn names_things(root: &Value, field: &Value) -> bool {
+    schema::names_several(root, field).is_some() || width_of(root, field) == Some(REFERENCE)
 }
 
 const NUMBER: f32 = 104.0;

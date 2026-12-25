@@ -661,7 +661,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
         ),
         SfxDef::TABLE => (
             field_names!(SfxDef, volume, pitch),
-            project.read::<SfxDef>(key).is_ok(),
+            project.read::<SfxDef>(key).is_ok() || sound::lacks_only_its_clip(project, key),
         ),
         NpcDef::TABLE => (
             field_names!(NpcDef, look),

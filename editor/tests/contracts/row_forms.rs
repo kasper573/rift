@@ -363,14 +363,17 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
         .collect();
     assert_eq!(known, [started, path("area", "cave")]);
 
+    let reed = "reed_mace_of_the_low_marsh";
     let strewn = json!([{
         "type": "place",
         "outlines": [[{ "x": 1.0, "y": 1.0 }, { "x": 5.0, "y": 1.0 }, { "x": 5.0, "y": 5.0 }]],
-        "scatter": { "props": [path("prop", "fern")], "per_square_meter": 1.0 },
+        "scatter": {
+            "props": [path("prop", "fern")], "per_square_meter": 1.0, "size": [0.5, 1.0],
+        },
     }]);
     let game = support::game()
         .prop("fern", json!([]))
-        .prop("reed", json!([]))
+        .prop(reed, json!([]))
         .area("bank", &Map::open(8, 8), strewn);
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game, &scratch);
@@ -405,7 +408,25 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     let reader = project.reader();
     let props = place.scatter.as_ref().expect("strewn").props.iter();
     let props: Vec<&str> = props.filter_map(|prop| reader.path_of(*prop)).collect();
-    assert_eq!(props, [path("prop", "fern"), path("prop", "reed")]);
+    assert_eq!(props, [path("prop", "fern"), path("prop", reed)]);
+
+    let mut narrow = Frames::new(egui::vec2(320.0, 2400.0));
+    let mut within = None;
+    let drawn = support::settle(&mut editor, |editor| {
+        narrow.run(Vec::new(), |ui| {
+            within = Some(ui.max_rect().right());
+            inspect::sidebar(editor, ui, &view_key(&bank));
+        })
+    });
+    let within = within.expect("drawn");
+    let past: Vec<_> = (drawn.0.iter())
+        .filter(|(_, rect)| rect.right() > within)
+        .collect();
+    assert!(
+        past.is_empty(),
+        "a long name pushes nothing out of a narrow panel: {past:?}"
+    );
+    assert!(drawn.any(|text| text == "0.5"), "{drawn:?}");
 }
 
 /// The form of one row drawn frame after frame, as the editor draws it.

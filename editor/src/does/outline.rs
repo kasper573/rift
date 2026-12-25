@@ -1825,7 +1825,7 @@ fn fails_menu(ui: &mut Ui, id: Id, fails: &Fails) -> Option<Failing> {
         .width(forms::ADDS_WIDTH)
         .show(|ui| {
             for (failing, title, about) in FAILINGS {
-                if forms::add_line(ui, title, about, false, failing == fails.now) {
+                if ui::menu::line(ui, title, about, None, failing == fails.now).clicked() {
                     picked = Some(failing).filter(|picked| *picked != fails.now);
                     ui.close();
                 }

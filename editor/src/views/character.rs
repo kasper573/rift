@@ -447,7 +447,7 @@ fn moments(ui: &mut Ui, cx: &FormCx, character: &Map<String, Value>) -> Option<(
                 for moment in Moment::all(cx, &sheet, quest) {
                     let party = moment.party(&sheet, parties.as_ref(), quest);
                     let hint = moment.hint(cx, &sheet, quest, party);
-                    if forms::add_line(ui, &moment.label(), &hint, false, false) {
+                    if ui::menu::line(ui, &moment.label(), &hint, None, false).clicked() {
                         picked = Some((quest, moment));
                     }
                 }

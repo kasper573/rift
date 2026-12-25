@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
+use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile, table_of};
 use engine::core::work::{WorkKind, WorkStep};
 use engine::systems::actor::BodyDef;
@@ -14,11 +15,12 @@ use ui::{face, sheet, theme, words};
 
 use crate::app::Editor;
 use crate::busy;
+use crate::forms;
 use crate::import::{self, Arrival, ComesAs, sheet::SheetPlace};
 use crate::lists;
 use crate::rows::shown_name;
 use crate::tabs::{EditorPage, file_title, page_in_front};
-use crate::views::{letters, prop};
+use crate::views::{letters, prop, sound};
 
 /// What files dropped now are taken as.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub enum FileDrop {
     BodyOf { creature: String },
     /// The clips of the set of letters in front, or of the one the creature in front speaks with.
     Letters { folder: String },
+    /// The clip of the sound whose page is in front, which has none.
+    Clip { sound: String },
     /// A new body.
     NewBody,
     /// A new prop each.
@@ -99,6 +103,15 @@ impl FileDrop {
             {
                 FileDrop::Letters { folder }
             }
+            Some(EditorPage::Row { table, key })
+                if clips
+                    && names.len() == 1
+                    && table == SfxDef::TABLE
+                    && (editor.project.as_ref())
+                        .is_some_and(|project| sound::lacks_clip(project, &key)) =>
+            {
+                FileDrop::Clip { sound: key }
+            }
             _ => FileDrop::into_game(editor, names),
         }
     }
@@ -137,6 +150,11 @@ impl FileDrop {
             FileDrop::Letters { folder } => {
                 let fills = does("fills", "fill");
                 format!("{files} {fills} the letters {}", file_title(folder))
+            }
+            FileDrop::Clip { sound } => {
+                let sound = (editor.project.as_ref())
+                    .map_or_default(|project| forms::name_of_thing(project, sound));
+                format!("{files} {becomes} the clip of {sound}")
             }
             FileDrop::NewBody => format!("{files} {comes} in as a body"),
             FileDrop::NewProps => match names {
@@ -284,6 +302,11 @@ pub(crate) fn take(editor: &mut Editor, ctx: &Context) {
         FileDrop::Body { body } => {
             let place = on_body(editor, body);
             import::begin(editor, place, dropped);
+        }
+        FileDrop::Clip { sound } => {
+            if let Err(why) = sound::replace_clip(editor, &sound, &dropped[0]) {
+                editor.warn(why);
+            }
         }
         _ => bring_in(editor, dropped),
     }

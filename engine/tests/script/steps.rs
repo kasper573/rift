@@ -1342,7 +1342,7 @@ fn a_step_of_a_round_lacks_whom_it_is_for_until_it_says() {
             "{step}: {theirs:?}"
         );
         if field == "at" {
-            assert_eq!(naming("there"), [], "{step} where the last one fell");
+            assert_eq!(naming("there"), [], "{step} takes there");
         }
     });
 }

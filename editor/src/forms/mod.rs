@@ -1597,7 +1597,7 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
                         first = Some(added);
                     }
                     let lit = lit && !typed.is_empty();
-                    if add_line(ui, title, blocked.unwrap_or(about), blocked.is_some(), lit) {
+                    if menu::line(ui, title, about, blocked, lit).clicked() {
                         picked = Some(added);
                     }
                 }
@@ -1617,23 +1617,6 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
 }
 
 const ADDS_HEIGHT: f32 = 380.0;
-
-/// A line of what can be picked: its `title`, and `about` it under that.
-pub(crate) fn add_line(ui: &mut Ui, title: &str, about: &str, blocked: bool, lit: bool) -> bool {
-    let mut words = egui::text::LayoutJob::default();
-    words.append(title, 0.0, face::TextRole::Body.format(ui::ink::INK));
-    if !about.is_empty() {
-        let small = face::TextRole::Small.format(ui::ink::INK3);
-        words.append(&format!("\n{about}"), 0.0, small);
-    }
-    words.wrap.max_width = ui.available_width() - 16.0;
-    let line = egui::Button::selectable(lit, words)
-        .wrap()
-        .min_size(egui::vec2(ui.available_width(), 0.0));
-    let response = ui.add_enabled(!blocked, line);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, title));
-    response.clicked()
-}
 
 /// How wide the box of a number is on a page of several things, which says between what they lie.
 const MIXED_NUMBERS: f32 = 190.0;

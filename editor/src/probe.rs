@@ -233,6 +233,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             FileDrop::Body { body } => EditorDrop::MakesUpBody { body },
             FileDrop::BodyOf { creature } => EditorDrop::BecomesBodyOf { creature },
             FileDrop::Letters { folder } => EditorDrop::FillsLetters { folder },
+            FileDrop::Clip { sound } => EditorDrop::BecomesClipOf { sound },
             FileDrop::Reading => EditorDrop::Read,
             FileDrop::NewBody => EditorDrop::BecomesBody,
             FileDrop::NewProps => EditorDrop::BecomesProps,

@@ -414,7 +414,8 @@ pub(crate) struct NamedThing {
     pub off: egui::Response,
 }
 
-/// The thing of `table` that goes by `key` with its picture, which a press opens.
+/// The thing of `table` that goes by `key` with its picture, which a press opens, its name cut short
+/// where the row has no room for it.
 pub(crate) fn named(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &str) -> NamedThing {
     let source = RowSource::table(table, "");
     let pick = PickedKey::new(table, key);
@@ -430,8 +431,13 @@ pub(crate) fn named(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &str) -> Nam
             let words = egui::Label::new(face::body(&name))
                 .selectable(false)
                 .sense(Sense::click());
+            let room = (ui.available_width() - TAKEN_OFF).max(0.0);
             let opened = ui
-                .add(words)
+                .scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(words.truncate())
+                })
+                .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("Open {name}"))
                 .clicked();
@@ -462,6 +468,8 @@ fn wrap_for(ui: &mut Ui, words: &str, beside: f32) {
 
 /// The room a named thing's picture, its cross and its frame take beside its name.
 const NAMED: f32 = 66.0;
+/// The room the cross of a named thing takes after its name.
+const TAKEN_OFF: f32 = 24.0;
 /// The room the plus before what adds one takes.
 const ADDED: f32 = 24.0;
 

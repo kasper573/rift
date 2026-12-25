@@ -9,7 +9,7 @@ use egui::{
 
 use crate::draft::{clear_draft, draft_of, set_draft};
 use crate::glyph::Mark;
-use crate::{input, keys, theme};
+use crate::{face, ink, input, keys, theme};
 
 /// A plain button that opens a menu, its caret on the right.
 pub fn button<R>(
@@ -162,8 +162,30 @@ pub fn refused(response: Response, reason: Option<&str>) -> Response {
     response.on_disabled_hover_text(reason)
 }
 
+/// An entry of an open menu with what it is `about` in small under its `title`, or why it is
+/// `refused`.
+pub fn line(ui: &mut Ui, title: &str, about: &str, refused: Option<&str>, lit: bool) -> Response {
+    let about = refused.unwrap_or(about);
+    let mut said = egui::text::LayoutJob::default();
+    said.append(title, 0.0, face::TextRole::Body.format(ink::INK));
+    if !about.is_empty() {
+        let small = face::TextRole::Small.format(ink::INK3);
+        said.append(&format!("\n{about}"), 0.0, small);
+    }
+    said.wrap.max_width = ui.available_width() - 16.0;
+    let line = egui::Button::selectable(lit, said)
+        .wrap()
+        .min_size(Vec2::new(ui.available_width(), 0.0));
+    let response = ui.add_enabled(refused.is_none(), line);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, refused.is_none(), title));
+    if let Some(reason) = refused {
+        tell_refused(&response, reason);
+    }
+    response
+}
+
 /// Tells assistive tech why the entry `response`, which shows its `reason` itself, can't be picked.
-pub fn tell_refused(response: &Response, reason: &str) {
+fn tell_refused(response: &Response, reason: &str) {
     response
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_description(reason));

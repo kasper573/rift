@@ -1603,7 +1603,7 @@ plain_steps! {
 }
 
 plain_words! {
-    ThereWord {} => |_word, cx| cx.told("at", "nobody fell last here");
+    ThereWord {} => |_word, cx| cx.told("at", "nothing was cleared here");
 }
 
 /// What the area does as a round of a life begins, or as the last of it falls.
