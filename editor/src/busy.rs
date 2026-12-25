@@ -83,7 +83,7 @@ impl Busy {
 }
 
 impl Editor {
-    /// Runs `work` off the frame on the background pool, then `then` with what it made, the
+    /// Runs `work` off the frame on the pool for what is awaited, then `then` with what it made, the
     /// editor waiting for both, after every step it already waits on. `work` starts only once
     /// those are done, so it starts from what they leave: at once when the editor waits on none.
     pub fn run_busy<T: Send + 'static>(
@@ -116,7 +116,7 @@ impl Editor {
     ) -> JoinHandle<T> {
         let progress = progress.clone();
         self.work.thread(&STEP, move || {
-            crate::project::background().install(|| work(&progress))
+            crate::project::awaited().install(|| work(&progress))
         })
     }
 

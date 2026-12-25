@@ -71,18 +71,13 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let mut open = None;
     // The rows have one height, told to the list, so it is as tall as they are from the frame
     // it opens in: no row is measured before it is drawn.
-    egui::ScrollArea::vertical().max_height(TALLEST).show_rows(
-        ui,
-        ROW,
-        groups.len(),
-        |ui, shown| {
-            for group in &groups[shown] {
-                if place(editor, ui, group).clicked() {
-                    open = Some(group.thing.clone());
-                }
+    ui::menu::list(TALLEST).show_rows(ui, ROW, groups.len(), |ui, shown| {
+        for group in &groups[shown] {
+            if place(editor, ui, group).clicked() {
+                open = Some(group.thing.clone());
             }
-        },
-    );
+        }
+    });
     let Some(thing) = open else {
         return false;
     };

@@ -147,6 +147,14 @@ pub fn of_area<R>(ui: &Ui, id: Id, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -
     at_pointer(&area, asked, add)
 }
 
+/// The list of an open menu or card, which scrolls once its rows come to more than `most`. A menu
+/// is laid out at the height it had last, which a list that keeps to its room never grows past.
+pub fn list(most: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .max_height(most)
+        .min_scrolled_height(most)
+}
+
 /// An entry of an open menu, which picking closes.
 pub fn entry(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.button(text)

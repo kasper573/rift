@@ -39,33 +39,31 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         ui.label(theme::muted("Nothing yet"));
         return;
     }
-    egui::ScrollArea::vertical()
-        .max_height(TALLEST)
-        .show(ui, |ui| {
-            let steps = project.history.steps().iter().enumerate();
-            for (index, step) in steps.rev() {
-                let number = index + 1;
-                let line = StepLine {
-                    words: &step.words,
-                    at: Some(step.at),
-                    done: number <= applied,
-                    next: number == applied,
-                };
-                let response = line.show(ui);
-                if response.on_hover_ui(|ui| step_card(ui, step)).clicked() {
-                    jump = Some(number);
-                }
-            }
-            let before = StepLine {
-                words: "Before all of these",
-                at: None,
-                done: true,
-                next: false,
+    ui::menu::list(TALLEST).show(ui, |ui| {
+        let steps = project.history.steps().iter().enumerate();
+        for (index, step) in steps.rev() {
+            let number = index + 1;
+            let line = StepLine {
+                words: &step.words,
+                at: Some(step.at),
+                done: number <= applied,
+                next: number == applied,
             };
-            if before.show(ui).clicked() {
-                jump = Some(0);
+            let response = line.show(ui);
+            if response.on_hover_ui(|ui| step_card(ui, step)).clicked() {
+                jump = Some(number);
             }
-        });
+        }
+        let before = StepLine {
+            words: "Before all of these",
+            at: None,
+            done: true,
+            next: false,
+        };
+        if before.show(ui).clicked() {
+            jump = Some(0);
+        }
+    });
     let went = jump.and_then(|step| {
         let project = editor.project.as_mut()?;
         project.jump(step)

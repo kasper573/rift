@@ -27,7 +27,7 @@ pub struct RowSource {
     /// What may be picked besides things, each with what it is called.
     words: Vec<(String, String)>,
     /// What those are listed under.
-    words_under: &'static str,
+    words_under: String,
 }
 
 impl RowSource {
@@ -42,7 +42,7 @@ impl RowSource {
             adds: false,
             makes: true,
             words: Vec::new(),
-            words_under: "",
+            words_under: String::new(),
         }
     }
 
@@ -72,6 +72,16 @@ impl RowSource {
         RowSource { words, ..self }
     }
 
+    /// The source of a list whose next entry may be of one of a few `words` rather than of a thing,
+    /// listed together under what those are.
+    pub(crate) fn or_words_under(self, under: String, words: Vec<(String, String)>) -> RowSource {
+        RowSource {
+            words,
+            words_under: under,
+            ..self
+        }
+    }
+
     /// The source of a field an input may stand in: `inputs` are the names of those that fit.
     pub(super) fn or_inputs(self, inputs: &[&str]) -> RowSource {
         let named = inputs
@@ -79,7 +89,7 @@ impl RowSource {
             .map(|name| ((*name).to_owned(), (*name).to_owned()));
         RowSource {
             words: named.collect(),
-            words_under: "Inputs",
+            words_under: "Inputs".to_owned(),
             ..self
         }
     }
@@ -131,7 +141,7 @@ impl PickSource for RowSource {
         let words = self.words.iter().map(|(word, called)| PickerCandidate {
             pick: PickedKey::new(self.kind(), word.as_str()),
             name: called.clone(),
-            folder: self.words_under.to_owned(),
+            folder: self.words_under.clone(),
             note: None,
             blocked: crate::does::barred(cx, &self.path, word),
         });

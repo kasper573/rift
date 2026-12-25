@@ -1,6 +1,6 @@
 //! A shop's page.
 
-use engine::systems::shop::ShopDef;
+use engine::systems::shop::{ShopBuys, ShopDef};
 use engine::{field_name, field_names};
 
 use crate::forms::PageTerms;
@@ -16,5 +16,9 @@ pub(crate) fn terms_of() -> PageTerms {
     terms
         .reordered
         .insert(field_name!(ShopDef, sells), by_place);
+    terms.either.insert(
+        field_name!(ShopDef, buys),
+        (field_name!(ShopBuys, item), field_name!(ShopBuys, sort)),
+    );
     terms
 }

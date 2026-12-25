@@ -1,7 +1,7 @@
 //! The menus that add to what a thing does: a step, found in its group or by typing; a heading,
 //! with who *them* is under it; a row that lasts.
 
-use engine::core::content::{ContentFile, locate};
+use engine::core::content::{ContentFile, SchemaMark, locate};
 use engine::core::script::{RunnerKind, Vocabulary};
 use engine::systems::skill::SkillDef;
 use serde_json::{Map, Value};
@@ -215,8 +215,8 @@ pub(super) fn heading_lines(
 ) -> Vec<Line<'static>> {
     let lines = row::HEADINGS.iter().filter_map(|said| {
         let shape = shape_of(cx.root, rows, said.word)?;
-        let fresh = fresh_heading_of(cx, shape, said.word);
-        let answers = owner.answers(cx.project, &fresh);
+        let whole = heading_of(cx, shape, said.word);
+        let answers = owner.answers(cx.project, &whole);
         if matches!(answers, Some((false, _))) {
             return None;
         }
@@ -239,7 +239,7 @@ pub(super) fn heading_lines(
             grey: there
                 .then(|| "It has this heading already".to_owned())
                 .or_else(|| owner.barred(said.word).map(str::to_owned)),
-            fresh,
+            fresh: landing_heading(cx, shape, said.word, whole),
             makes: None,
             on: None,
         })
@@ -513,7 +513,7 @@ pub(super) fn one_key(word: &str, body: Value) -> Value {
 }
 
 /// A heading of the shape `shape` with what it can't be without, and its lists empty.
-fn fresh_heading_of(cx: &FormCx, shape: &Value, word: &str) -> Value {
+fn heading_of(cx: &FormCx, shape: &Value, word: &str) -> Value {
     let fields = schema::non_null(cx.root, shape);
     let mut body = schema::template(cx.root, fields, cx.nearby());
     if !body.is_object() {
@@ -529,6 +529,19 @@ fn fresh_heading_of(cx: &FormCx, shape: &Value, word: &str) -> Value {
         }
     }
     one_key(word, body)
+}
+
+/// The heading `whole` of the shape `shape` as it lands: what it waits for, such as words to listen
+/// for, only its maker knows, and a guess at it would be one that never happens.
+fn landing_heading(cx: &FormCx, shape: &Value, word: &str, mut whole: Value) -> Value {
+    if let Some(body) = whole.get_mut(word).and_then(Value::as_object_mut) {
+        for (name, field) in schema::properties(schema::non_null(cx.root, shape)) {
+            if SchemaMark::Lacked.is_on(field) {
+                body.shift_remove(name);
+            }
+        }
+    }
+    whole
 }
 
 /// The steps that act on a thing whose name holds `typed`, each with that thing in place and
@@ -783,38 +796,36 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
     let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
     let mut picked = None;
     let mut groups: Vec<ShownMenuGroup> = Vec::new();
-    egui::ScrollArea::vertical()
-        .max_height(HEIGHT)
-        .show(ui, |ui| {
-            for (title, within) in &parts {
-                if !title.is_empty() {
-                    sheet::section(ui, title);
+    ui::menu::list(HEIGHT).show(ui, |ui| {
+        for (title, within) in &parts {
+            if !title.is_empty() {
+                sheet::section(ui, title);
+            }
+            let mut told_rows = Vec::new();
+            for at in within {
+                let line = &lines[*at];
+                let lit = first == Some(*at) && !typed.is_empty();
+                let pressed =
+                    ui::menu::line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
+                if pressed.clicked() {
+                    picked = Some(*at);
                 }
-                let mut told_rows = Vec::new();
-                for at in within {
-                    let line = &lines[*at];
-                    let lit = first == Some(*at) && !typed.is_empty();
-                    let pressed =
-                        ui::menu::line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
-                    if pressed.clicked() {
-                        picked = Some(*at);
-                    }
-                    told_rows.push(ShownMenuRow {
-                        title: line.title.clone(),
-                        about: line.about.clone(),
-                        rect: pressed.rect.intersect(ui.clip_rect()),
-                        grey: line.grey.clone(),
-                    });
-                }
-                groups.push(ShownMenuGroup {
-                    title: (*title).to_owned(),
-                    rows: told_rows,
+                told_rows.push(ShownMenuRow {
+                    title: line.title.clone(),
+                    about: line.about.clone(),
+                    rect: pressed.rect.intersect(ui.clip_rect()),
+                    grey: line.grey.clone(),
                 });
             }
-            if parts.is_empty() {
-                form::hint(ui, "Nothing of that name can be added here");
-            }
-        });
+            groups.push(ShownMenuGroup {
+                title: (*title).to_owned(),
+                rows: told_rows,
+            });
+        }
+        if parts.is_empty() {
+            form::hint(ui, "Nothing of that name can be added here");
+        }
+    });
     if shown::probed(ui.ctx()) {
         shown::menu(
             ui.ctx(),

@@ -436,8 +436,7 @@ impl Combo {
             ))
             .show(|ui| {
                 ui.set_min_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .max_height(ui.spacing().combo_height)
+                crate::menu::list(ui.spacing().combo_height)
                     .show(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         list(ui)
@@ -1687,8 +1686,7 @@ fn shown_combo(
             ))
             .show(|ui| {
                 ui.set_min_width(list_width);
-                egui::ScrollArea::vertical()
-                    .max_height(ui.spacing().combo_height)
+                crate::menu::list(ui.spacing().combo_height)
                     .show(ui, |ui| {
                         list_rows(
                             ui, choices, &listed, selected, &mut state, keyed, row_width, search,

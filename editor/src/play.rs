@@ -888,7 +888,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
             "Used last"
         };
         sheet::section(ui, title);
-        let rows = egui::ScrollArea::vertical().max_height(MENU_TALLEST);
+        let rows = menu::list(MENU_TALLEST);
         rows.show(ui, |ui| {
             for character in last {
                 let row = egui::Button::selectable(

@@ -744,7 +744,7 @@ pub const HEADINGS: &[Said] = &[
         "when_near",
         phosphor::EYE,
         ("When someone comes near", "who comes near"),
-        "When someone comes near< · within {within:m}>< · {who}>< · {npc}>",
+        "When someone comes near · within {within:m}< · {who}>< · {npc}>",
     ),
     heading(
         "when_attacked",
@@ -762,7 +762,7 @@ pub const HEADINGS: &[Said] = &[
         "when_told",
         phosphor::EAR,
         ("When told", "who says it"),
-        "When told {words}< · within {within:m}>",
+        "When told {words} · within {within:m}",
     ),
     heading(
         "when_entered",
@@ -1339,6 +1339,23 @@ pub fn lacked(root: &Value, shape: &Value, body: &Value) -> Option<String> {
             _ => Some(needed_words(root, field, schema::property(shape, field))),
         }
     })
+}
+
+/// What a heading of the shape `shape` that holds `body` waits for and doesn't say, in words: its
+/// values it can't be without, a list of them with nothing in it saying as little as none.
+pub fn waited_for(root: &Value, shape: &Value, body: &Value) -> Option<String> {
+    let shape = schema::non_null(root, shape);
+    let lacks = |field: &&str| {
+        let listed = body.get(*field).and_then(Value::as_array);
+        body.get(*field).is_none_or(names_nothing) || listed.is_some_and(Vec::is_empty)
+    };
+    let needs: Vec<String> = (schema::required(shape).into_iter())
+        .map(|field| (field, schema::property(shape, field)))
+        .filter(|(_, held_shape)| !matches!(held(root, held_shape), Held::Steps(_) | Held::Else(_)))
+        .filter(|(field, _)| lacks(field))
+        .map(|(field, held_shape)| needed_words(root, field, held_shape))
+        .collect();
+    (!needs.is_empty()).then(|| ui::words::join_and(&needs))
 }
 
 fn names_nothing(value: &Value) -> bool {

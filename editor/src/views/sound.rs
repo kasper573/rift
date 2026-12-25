@@ -157,7 +157,8 @@ struct PlayingSound {
 
 pub struct SoundViews {
     pub listening: Option<ListeningPoint>,
-    /// Sfx rows asked to play this frame, and to stop.
+    /// Sfx rows asked to play, each until the game is loaded with the clip it has now, and to
+    /// stop this frame.
     pub play: Vec<String>,
     pub stop: Vec<String>,
     ends: Vec<AskedEnd>,
@@ -190,8 +191,11 @@ impl SoundViews {
         self.clips.push(clip);
     }
 
+    /// Whether the sound at `path` plays, or will once the game is loaded with its clip.
     fn sounds(&self, path: &str) -> bool {
         self.playing.iter().any(|sound| sound.path == path)
+            || self.play.iter().any(|asked| asked == path)
+            || self.ends.iter().any(|asked| asked.key == path)
     }
 
     /// Every sound the editor plays, a line being spoken by whose voice it is, and how long ago
@@ -245,7 +249,16 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     };
     views.now = Seconds(world.resource::<Time>().elapsed_secs());
     let now = views.now;
-    for key in std::mem::take(&mut views.play) {
+    let mut unloaded = Vec::new();
+    for key in std::mem::take(&mut views.stop) {
+        if let Some(id) = content.by_path::<SfxDef>(&key) {
+            playback::stop(world, id);
+        }
+        views.playing.retain(|sound| sound.path != key);
+        views.play.retain(|asked| *asked != key);
+        views.ends.retain(|asked| asked.key != key);
+    }
+    for key in (views.play).extract_if(.., |key| !waits_for_its_clip(project, key)) {
         if let Some(id) = content.by_path::<SfxDef>(&key) {
             let place = SfxPlace::Interface;
             playback::play(world, PlaySfx { id, place });
@@ -254,10 +267,16 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 since: now,
                 until: None,
             });
+        } else {
+            unloaded.push(key);
         }
     }
-    for AskedEnd { key, end } in std::mem::take(&mut views.ends) {
+    let ends = &mut views.ends;
+    for AskedEnd { key, end } in
+        ends.extract_if(.., |asked| !waits_for_its_clip(project, &asked.key))
+    {
         let Some(sound) = content.by_path::<SfxDef>(&key).map(|id| id.get(content)) else {
+            unloaded.push(key);
             continue;
         };
         let tune = SfxTune {
@@ -293,12 +312,6 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             since: now,
             until: Some(now + lasts.unwrap_or_default()),
         });
-    }
-    for key in std::mem::take(&mut views.stop) {
-        if let Some(id) = content.by_path::<SfxDef>(&key) {
-            playback::stop(world, id);
-        }
-        views.playing.retain(|sound| sound.path != key);
     }
     views.playing.retain(|sound| match sound.until {
         Some(until) => now < until,
@@ -340,6 +353,19 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         world.despawn(speaker);
         views.babbler = None;
     }
+    for key in unloaded {
+        let name = editor.name_of(&key);
+        editor.warn(format!("{name} plays once the game loads with it"));
+    }
+}
+
+/// Whether the game is still loading with the clip or the values the sound at `key` has now: it
+/// plays from the game as loaded, which until then has another clip for it or none.
+fn waits_for_its_clip(project: &Project, key: &str) -> bool {
+    let clip = clip_of(&project.files, key);
+    let stands = project.stands_as_loaded(&fields_file(key))
+        && clip.is_none_or(|clip| project.stands_as_loaded(&clip));
+    project.loading() && !stands
 }
 
 /// The page of a sound: its clip, how it plays, and what puts another in its place.

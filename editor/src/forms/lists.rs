@@ -18,12 +18,13 @@ use crate::body_names::{self, NameChoice, NameKind};
 use crate::does::row::BOOSTS;
 use crate::does::{BoostAmount, holds_a_formula};
 use crate::keymap::EditorKey;
+use crate::lists;
 use crate::names::title_of_file;
+use crate::picker::{self, PickedKey, RowSource};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
 use crate::views::vfx;
-use crate::{lists, picker};
 
 /// What the keys or the marks of a row do to its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +286,7 @@ pub(super) fn items_as(
     super::add_refused(ui, cx, &adder, path);
     // Where the one asked for lands, while it is asked for.
     let landing = id.with("lands");
-    let asks = asked_first(cx, item_of).is_some();
+    let asks = asked_first(cx, item_of, path).is_some();
     let below = match edit {
         Some(ListEdit::Below(index)) if asks => {
             edit = None;
@@ -1250,24 +1251,50 @@ pub(super) struct AskedFirst {
     /// name itself.
     within: Vec<String>,
     tables: Vec<String>,
+    /// What it may be of instead of a thing.
+    or: Option<AskedWords>,
+}
+
+/// The words an entry may hold in the place of the name of a thing.
+struct AskedWords {
+    field: String,
+    title: String,
+    /// Each with what it is called.
+    words: Vec<(String, String)>,
 }
 
 impl AskedFirst {
-    /// The kinds of thing it may be.
-    pub fn tables(&self) -> Vec<&str> {
-        self.tables.iter().map(String::as_str).collect()
+    /// Asks at `opener` which it is, for the entry being added at `path`, once `wanted`.
+    pub fn ask(
+        &self,
+        ui: &mut Ui,
+        cx: &mut FormCx,
+        opener: &egui::Response,
+        path: &str,
+        wanted: bool,
+    ) -> Option<PickedKey> {
+        let tables: Vec<&str> = self.tables.iter().map(String::as_str).collect();
+        let source = RowSource::tables(&tables, path).asking();
+        let source = match &self.or {
+            Some(or) => source.or_words_under(or.title.clone(), or.words.clone()),
+            None => source,
+        };
+        picker::asked_of(ui, cx, opener, &source, path, wanted)
     }
 
-    /// The entry `fresh` as one of the thing at `key`.
-    pub fn answered(&self, mut fresh: Value, key: String) -> Value {
+    /// The entry `fresh` as one of what was `picked`.
+    pub fn answered(&self, mut fresh: Value, picked: &PickedKey) -> Value {
+        let word = (self.or.iter())
+            .find(|or| or.words.iter().any(|(word, _)| *word == picked.key))
+            .map(|or| std::slice::from_ref(&or.field));
         let mut named = &mut fresh;
-        for field in &self.within {
+        for field in word.unwrap_or(&self.within) {
             if !named.is_object() {
                 *named = Value::Object(Map::new());
             }
             named = &mut named[field.as_str()];
         }
-        *named = Value::String(key);
+        *named = Value::String(picked.key.clone());
         fresh
     }
 }
@@ -1277,18 +1304,45 @@ impl AskedFirst {
 /// that names a thing among its fields lands and waits for it there, but for the page of what every
 /// thing of a kind starts from, where no row can. One that names it only within a part it can't be
 /// without has no place of its own to wait in, and one that names a thing of either of two kinds
-/// can't say which it waits for, so they ask. Nothing where an entry names no thing.
-pub(super) fn asked_first(cx: &FormCx, item_of: &Value) -> Option<AskedFirst> {
+/// can't say which it waits for, so they ask, as does one that may hold a word in the place of a
+/// thing. Nothing where an entry names no thing.
+pub(super) fn asked_first(cx: &FormCx, item_of: &Value, path: &str) -> Option<AskedFirst> {
     let item = schema::resolve(cx.root, item_of);
+    let list = several::without_shape(path.trim_start_matches('/'));
+    if let Some((thing, word)) = cx.terms.either.get(list) {
+        return Some(either_of(cx.root, item, thing, word));
+    }
     if let Some(table) = schema::table_of(item) {
         return Some(AskedFirst {
             within: Vec::new(),
             tables: vec![table.to_owned()],
+            or: None,
         });
     }
     let asked = named_within(cx.root, item)?;
     let asks = cx.starts.is_some() || asked.within.len() > 1 || asked.tables.len() > 1;
     asks.then_some(asked)
+}
+
+/// What an entry of `item` is asked for that names a thing in its field `thing` or holds a word in
+/// its field `word`.
+fn either_of(root: &Value, item: &Value, thing: &str, word: &str) -> AskedFirst {
+    let things = schema::non_null(root, schema::property(item, thing));
+    let says = schema::property(item, word);
+    let holds = schema::non_null(root, says);
+    let words = schema::words_of(root, holds).into_iter().map(|(word, _)| {
+        let called = schema::called(root, holds, &word);
+        (word, called)
+    });
+    AskedFirst {
+        within: vec![thing.to_owned()],
+        tables: tables_of(root, things),
+        or: Some(AskedWords {
+            field: word.to_owned(),
+            title: schema::label(word, says),
+            words: words.collect(),
+        }),
+    }
 }
 
 /// The box of `entry`, an entry of `item_of` just added at `row`, that waits for the thing the
@@ -1325,6 +1379,7 @@ fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
         (!tables.is_empty()).then(|| AskedFirst {
             within: vec![(*name).clone()],
             tables,
+            or: None,
         })
     });
     own.or_else(|| {
@@ -1361,12 +1416,12 @@ pub(super) fn fresh_once_asked(
     path: &str,
     wanted: bool,
 ) -> Option<Value> {
-    let Some(asked) = asked_first(cx, item_of) else {
+    let Some(asked) = asked_first(cx, item_of, path) else {
         return wanted.then(|| fresh_item(cx, item_of, held, path));
     };
     let added = format!("{path}/{}", held.len());
-    let picked = picker::asked_at(ui, cx, adder, &asked.tables(), &added, wanted)?;
-    Some(asked.answered(fresh_item(cx, item_of, held, path), picked))
+    let picked = asked.ask(ui, cx, adder, &added, wanted)?;
+    Some(asked.answered(fresh_item(cx, item_of, held, path), &picked))
 }
 
 /// A new entry of the list at `path`, valid as it lands and told from the others.
@@ -1626,17 +1681,15 @@ fn unlisted_name(
     egui::Popup::menu(&button)
         .id(ui.id().with(path).with("new-name"))
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for name in left {
-                        let entry = ui::menu::entry(ui, &name.name).on_hover_text(&name.note);
-                        if entry.clicked() {
-                            picked = Some(name.name.clone());
-                            ui.close();
-                        }
+            ui::menu::list(320.0).show(ui, |ui| {
+                for name in left {
+                    let entry = ui::menu::entry(ui, &name.name).on_hover_text(&name.note);
+                    if entry.clicked() {
+                        picked = Some(name.name.clone());
+                        ui.close();
                     }
-                });
+                }
+            });
         });
     picked
 }

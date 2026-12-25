@@ -73,10 +73,15 @@ impl ComesInSight {
         self.pass.is_some()
     }
 
+    /// Whether the page has come to it.
+    pub fn arrived(&self) -> bool {
+        self.still >= STILL
+    }
+
     /// Tells that it was drawn in `rect`: of several in one pass, the first is where it is.
     pub fn drawn(&mut self, ui: &Ui, rect: Rect) {
         let pass = ui.ctx().cumulative_pass_nr();
-        if self.still >= STILL || self.pass == Some(pass) {
+        if self.arrived() || self.pass == Some(pass) {
             return;
         }
         let stood = self.pass.is_some() && self.at.distance(rect.min) < 1.0;

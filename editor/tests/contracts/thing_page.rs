@@ -1516,6 +1516,139 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     assert!(shown.is_some(), "and in sight");
 }
 
+/// What a shop buys is one item or everything of a sort: a new row is asked which, and stands
+/// whole once it is picked, whether it is the list's first or one more.
+#[test]
+fn what_a_shop_buys_is_asked_for_as_an_item_or_a_sort_and_lands_whole() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game =
+        support::game()
+            .resource("ore", 100)
+            .row("shop", "stall", json!({ "name": "Stall" }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "shop", "stall");
+
+    page.add(&mut editor, "buys");
+    assert!(page.picker.is_some(), "it asks which: {:?}", page.drawn);
+    assert_eq!(page.file(&mut editor).get("buys"), None, "none until then");
+    page.pick(&mut editor, "material");
+    page.add_to(&mut editor, "/buys");
+    page.pick(&mut editor, "ore");
+
+    assert_eq!(support::refused(&mut editor), None);
+    let buys = page.file(&mut editor)["buys"].clone();
+    assert_eq!(buys[0]["sort"], json!("material"), "{buys}");
+    assert_eq!(buys[0].get("item"), None, "{buys}");
+    assert_eq!(buys[1]["item"], json!(path("item", "ore")), "{buys}");
+    assert_eq!(buys[1].get("sort"), None, "{buys}");
+}
+
+/// A heading that listens or watches never lands as one that can't happen: the page asks for what
+/// only its maker knows, and the thing is told to lack it once a step under it has it written.
+#[test]
+fn a_heading_lands_asking_for_what_it_waits_for() {
+    for (title, word, lacks) in [
+        (
+            "When told",
+            "when_told",
+            "Needs words to listen for and a distance",
+        ),
+        ("When someone comes near", "when_near", "Needs a distance"),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = support::game().npc("wolf", 10.0, json!({}));
+        let mut editor = support::open(game, &scratch);
+        let mut page = Page::of(&mut editor, "npc", "wolf");
+
+        page.click_on(&mut editor, "When…");
+        page.pick(&mut editor, title);
+        assert!(
+            page.drawn.rect(lacks).is_some(),
+            "{title}: {:?}",
+            page.drawn
+        );
+        page.click_on(&mut editor, "Add step");
+        page.pick(&mut editor, "wait");
+
+        let does = page.file(&mut editor)["does"].clone();
+        let heading = does[0][word].as_object().expect("the heading is written");
+        let states: Vec<&String> = heading.keys().collect();
+        assert_eq!(states, ["do"], "{title}: {does}");
+        assert!(
+            page.drawn.rect(lacks).is_some(),
+            "{title}: {:?}",
+            page.drawn
+        );
+        let needs = editor::findings::needs(&mut editor, &path("npc", "wolf"));
+        assert!(
+            needs.is_some_and(|needs| needs.contains("a distance")),
+            "{title}"
+        );
+    }
+}
+
+/// A menu is as tall as its rows however few it last had, so each can be pressed all over.
+#[test]
+fn a_menu_narrowed_by_what_is_typed_grows_back_with_its_rows() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().npc("wolf", 10.0, json!({}));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    page.click_on(&mut editor, "Add");
+    let in_view = |page: &Page| {
+        page.drawn
+            .0
+            .iter()
+            .filter(|(text, _)| text.contains('\n'))
+            .filter(|(text, _)| page.drawn.seen(text).is_some())
+            .count()
+    };
+    let opened = in_view(&page);
+    assert!(opened > 1, "{:?}", page.drawn);
+
+    page.type_text(&mut editor, "nothing is called this");
+    assert_eq!(in_view(&page), 0);
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+
+    assert_eq!(in_view(&page), opened, "{:?}", page.drawn);
+}
+
+/// A step added at the foot of a page comes in sight with the boxes it holds.
+#[test]
+fn a_step_added_under_the_edge_of_the_window_comes_in_sight_with_what_it_holds() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let greets = json!([{ "when_sent": { "do": [{ "wait": { "seconds": 1 } }] } }]);
+    let game = support::game().row("command", "hello", json!({ "does": greets }));
+    let mut editor = support::open(game, &scratch);
+    let window = egui::vec2(1000.0, 420.0);
+    let command = vec![path("command", "hello")];
+    let mut page = Page::in_window(&mut editor, "command", command, window);
+    for _ in 0..40 {
+        page.run(
+            &mut editor,
+            vec![egui::Event::PointerMoved(egui::pos2(300.0, 300.0))],
+        );
+        page.run(
+            &mut editor,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+    page.settle(&mut editor);
+
+    page.click_on(&mut editor, "Add step");
+    page.pick(&mut editor, "Give an item");
+
+    let item = page.field("/does/0/when_sent/do/1/give/item").rect;
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
+    assert!(window.contains_rect(item), "{item:?}: {:?}", page.drawn);
+}
+
 /// The list a thing's *Used by* opens is as tall as its rows, while the window has room for them.
 #[test]
 fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {

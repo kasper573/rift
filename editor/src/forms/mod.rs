@@ -1099,8 +1099,13 @@ pub(crate) fn fields(
                 && matches!(stands, Standing::Inherited { .. })
                 && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
                 && !cx.state.brought.contains(&cx.folds_at(&at));
-            let stands_empty =
-                cx.state.brought.contains(&cx.folds_at(&at)) || terms.stand.contains(&field.name);
+            let waited_for = cx.in_outline
+                && field.required
+                && *holding == Holding::List
+                && SchemaMark::Lacked.is_on(field.schema);
+            let stands_empty = waited_for
+                || cx.state.brought.contains(&cx.folds_at(&at))
+                || terms.stand.contains(&field.name);
             if tucked || !whole && !stands_empty && holding.waits(cx.root, *field, held, &stands) {
                 absent.push(absent_part(cx, *field, *holding, at, &terms));
                 continue;
@@ -1285,7 +1290,7 @@ fn absent_part(
         _ if let Some(begins) = cx.terms.begins.get(&path) => begins.clone(),
         _ if let Some(start) = start => start.clone(),
         SchemaKind::Array(items) if holding == Holding::List => {
-            asks = lists::asked_first(cx, items);
+            asks = lists::asked_first(cx, items, &path);
             let first = lists::fresh_item(cx, items, &[], &path);
             waits = lists::waiting_box(cx.root, items, &first, &format!("{path}/0"));
             Value::Array(vec![first])
@@ -1361,10 +1366,10 @@ pub(crate) fn add_part(
             continue;
         };
         let first = part.first_entry();
-        let answer = picker::asked_at(ui, cx, opener, &asks.tables(), &first, picked);
-        if let Some((key, entries)) = answer.zip(part.fresh.as_array()) {
+        let answer = asks.ask(ui, cx, opener, &first, picked);
+        if let Some((answer, entries)) = answer.zip(part.fresh.as_array()) {
             let entries = entries.iter().cloned();
-            let whole = entries.map(|entry| asks.answered(entry, key.clone()));
+            let whole = entries.map(|entry| asks.answered(entry, &answer));
             changed |= put_part(cx, part, Value::Array(whole.collect()), value);
         }
     }
@@ -1545,67 +1550,65 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
     let mut first = None;
     let mut picked = None;
-    egui::ScrollArea::vertical()
-        .max_height(ADDS_HEIGHT)
-        .show(ui, |ui| {
-            let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
-                let about = part.about.as_deref().unwrap_or_default();
-                let barred = part.barred.as_deref();
-                let names = [part.label.as_str(), part.title.as_str()];
-                let nearness = FoundBy::Listed.nearness(&names, about, &typed)?;
-                Some((Added::Part(index), &part.title, about, barred, nearness))
-            });
-            let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
-                let about = kind.about.as_str();
-                let nearness = kind.found.nearness(&[&kind.title], about, &typed)?;
-                Some((
-                    Added::Kind(index),
-                    &kind.title,
-                    about,
-                    kind.blocked,
-                    nearness,
-                ))
-            });
-            let mut told: [(&str, Vec<_>); 2] = [
-                ("What it has", part_lines.collect()),
-                ("What it does", kind_lines.collect()),
-            ];
-            if !typed.is_empty() {
-                for (_, lines) in &mut told {
-                    lines.sort_by_key(|(.., nearness)| *nearness);
-                }
-                told.sort_by_key(|(_, lines)| {
-                    let nearest = lines.first().map(|(.., nearness)| *nearness);
-                    nearest.unwrap_or(usize::MAX)
-                });
-            }
-            let lines = told.iter().flat_map(|(_, lines)| lines);
-            let free = lines.filter(|(_, _, _, blocked, _)| blocked.is_none());
-            let nearest = free.map(|(.., nearness)| *nearness).min();
-            let mut any = false;
-            for (heading, lines) in told {
-                if lines.is_empty() {
-                    continue;
-                }
-                any = true;
-                if !kinds.is_empty() {
-                    sheet::section(ui, heading);
-                }
-                for (added, title, about, blocked, nearness) in lines {
-                    let lit = blocked.is_none() && first.is_none() && Some(nearness) == nearest;
-                    if lit {
-                        first = Some(added);
-                    }
-                    let lit = lit && !typed.is_empty();
-                    if menu::line(ui, title, about, blocked, lit).clicked() {
-                        picked = Some(added);
-                    }
-                }
-            }
-            if !any {
-                form::hint(ui, "Nothing of that name can be added");
-            }
+    menu::list(ADDS_HEIGHT).show(ui, |ui| {
+        let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
+            let about = part.about.as_deref().unwrap_or_default();
+            let barred = part.barred.as_deref();
+            let names = [part.label.as_str(), part.title.as_str()];
+            let nearness = FoundBy::Listed.nearness(&names, about, &typed)?;
+            Some((Added::Part(index), &part.title, about, barred, nearness))
         });
+        let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
+            let about = kind.about.as_str();
+            let nearness = kind.found.nearness(&[&kind.title], about, &typed)?;
+            Some((
+                Added::Kind(index),
+                &kind.title,
+                about,
+                kind.blocked,
+                nearness,
+            ))
+        });
+        let mut told: [(&str, Vec<_>); 2] = [
+            ("What it has", part_lines.collect()),
+            ("What it does", kind_lines.collect()),
+        ];
+        if !typed.is_empty() {
+            for (_, lines) in &mut told {
+                lines.sort_by_key(|(.., nearness)| *nearness);
+            }
+            told.sort_by_key(|(_, lines)| {
+                let nearest = lines.first().map(|(.., nearness)| *nearness);
+                nearest.unwrap_or(usize::MAX)
+            });
+        }
+        let lines = told.iter().flat_map(|(_, lines)| lines);
+        let free = lines.filter(|(_, _, _, blocked, _)| blocked.is_none());
+        let nearest = free.map(|(.., nearness)| *nearness).min();
+        let mut any = false;
+        for (heading, lines) in told {
+            if lines.is_empty() {
+                continue;
+            }
+            any = true;
+            if !kinds.is_empty() {
+                sheet::section(ui, heading);
+            }
+            for (added, title, about, blocked, nearness) in lines {
+                let lit = blocked.is_none() && first.is_none() && Some(nearness) == nearest;
+                if lit {
+                    first = Some(added);
+                }
+                let lit = lit && !typed.is_empty();
+                if menu::line(ui, title, about, blocked, lit).clicked() {
+                    picked = Some(added);
+                }
+            }
+        }
+        if !any {
+            form::hint(ui, "Nothing of that name can be added");
+        }
+    });
     if picked.is_none() && confirmed {
         picked = first;
     }

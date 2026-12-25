@@ -70,6 +70,9 @@ pub(crate) struct PageTerms {
     pub stand: Vec<&'static str>,
     /// What the line says once a row of a list is put before others.
     pub reordered: HashMap<&'static str, &'static str>,
+    /// The lists whose rows each name a thing in the first of two fields or hold a word in the
+    /// second, and never neither: a row is asked which before it lands.
+    pub either: HashMap<&'static str, (&'static str, &'static str)>,
     /// Fields offered though the thing has them from elsewhere.
     pub offered: Vec<OfferedField>,
     /// A press under a field that leads on from it.

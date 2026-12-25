@@ -2667,18 +2667,15 @@ static WRITING: WorkKind = WorkKind::new("Writing files", WorkStep::Refining);
 const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(2);
 static READYING_FORMS: WorkKind = WorkKind::new("Readying the forms", WorkStep::Loading);
 
-/// The pool the editor works off the frame with, such as loading the folder, holding an area's
-/// ground or what the editor waits on, and what that work runs in parallel: at the lowest
-/// priority, and with as few workers as any pool beside a view has. A priority alone doesn't
+/// The pool the editor works off the frame with while it is worked in, such as loading the folder
+/// or holding an area's ground, and what that work runs in parallel: at the lowest priority, and with as few workers as any pool beside a view has. A priority alone doesn't
 /// keep the frames first: a thread at work slows whatever shares its core and its cache,
 /// whatever their priorities, and with one on every core the frame's threads took two to three
 /// times as long while the pool worked.
 pub(crate) fn background() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(engine::core::par::workers_beside_view())
-            .thread_name(|index| format!("background-{index}"))
+        pool("background")
             .start_handler(|_| {
                 // A thread left at the priority it had still works, only competing with frames.
                 let _ = thread_priority::set_current_thread_priority(
@@ -2688,6 +2685,20 @@ pub(crate) fn background() -> &'static rayon::ThreadPool {
             .build()
             .expect("a background pool")
     })
+}
+
+/// The pool for what the editor waits on before it takes input again: at the priority of the
+/// frames, which only draw the wait meanwhile. At the lowest, those frames and whatever else keeps
+/// the computer busy would hold the work up for as long as they go on.
+pub(crate) fn awaited() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| pool("awaited").build().expect("a pool for what is awaited"))
+}
+
+fn pool(name: &'static str) -> rayon::ThreadPoolBuilder {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(engine::core::par::workers_beside_view())
+        .thread_name(move |index| format!("{name}-{index}"))
 }
 
 /// Lets go of `value` on the background pool: content let go of holds so much that freeing it

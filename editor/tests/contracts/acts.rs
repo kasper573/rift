@@ -4,13 +4,14 @@ use editor::app::Editor;
 use editor::deletion::{self, PlaceLeft};
 use editor::lists;
 use editor::messages::MessageAction;
-use editor::project::FileBytes;
 use editor::project::watch::FolderChange;
+use editor::project::{ContentEdit, FileBytes};
 use editor::rows;
 use editor::tabs::page_in_front;
 use editor::templates;
-use engine::core::content::default_file;
+use engine::core::content::{default_file, fields_file};
 use engine::systems::npc::NpcDef;
+use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
@@ -230,6 +231,29 @@ fn deleting_takes_a_thing_out_of_all_that_named_it_and_one_undo_brings_every_byt
         "its line in the area's list is taken out"
     );
     assert_eq!(chief(&mut editor), was, "what followed it stands alone");
+    editor.undo();
+    assert_eq!(bytes_of(&mut editor), before);
+
+    let boar = fields_file(&path("npc", "wilds/boar"));
+    let mut edit = ContentEdit::new("Rename the boar");
+    edit.update_json(support::files(&mut editor), &boar, |fields| {
+        fields["name"] = json!("Old Boar");
+        Some(())
+    })
+    .expect("the boar is there");
+    editor.try_apply(edit).expect("it takes another name");
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
+    project.poll();
+    assert_eq!(project.saved(), EditorSaved::Saving);
+    let told = support::delete(&mut editor, vec![orc.clone()]);
+    assert_eq!(
+        told.text, "Orc was deleted. It was in 2 places",
+        "one asked for while an edit is saved is answered as any other"
+    );
+    let on_disk = support::written(&mut editor).root.join(&orc);
+    assert!(!on_disk.exists(), "{}", on_disk.display());
+    editor.undo();
     editor.undo();
     assert_eq!(bytes_of(&mut editor), before);
 

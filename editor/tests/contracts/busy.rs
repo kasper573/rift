@@ -36,7 +36,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     let at_once = frame(&mut editor, Vec::new());
     let undoing = frame(&mut editor, support::key(Key::Z, Modifiers::COMMAND));
     std::thread::sleep(SHOWN_AFTER);
-    // The work starts on the background pool whenever a thread there is free.
+    // The work starts whenever a thread of its pool is free.
     telling.recv().expect("the work says what it does");
     // A dialog takes its first frame to size itself, unseen.
     frame(&mut editor, Vec::new());
@@ -66,6 +66,31 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
         1,
         "the keys pressed meanwhile never reached the editor"
     );
+}
+
+/// What holds the editor's input is worked on as the frames are, however busy they and the rest of
+/// the computer are: at the lowest priority it would wait on all of them.
+#[test]
+fn work_the_editor_waits_on_never_gives_way_to_the_frames_that_draw_the_wait() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let of_thread = || {
+        // Told where the system tells it of a thread, as Linux does.
+        let here = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+        let (_, fields) = here.rsplit_once(')')?;
+        fields.split_whitespace().nth(16).map(str::to_owned)
+    };
+    let (told, telling) = mpsc::channel();
+    editor.run_busy(
+        "Pondering",
+        move |_| {
+            let _ = told.send(of_thread());
+        },
+        |_, ()| {},
+    );
+    editor.finish_busy();
+
+    assert_eq!(telling.recv().expect("it ran"), of_thread());
 }
 
 #[test]

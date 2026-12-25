@@ -330,21 +330,8 @@ pub(crate) fn row_added(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -
     picked.then_some(pick.key)
 }
 
-/// Asks at `opener` which thing of `tables` the entry being added at `path` is of, from the frame
-/// after `ask` says to: the file picked, when one just was.
-pub(crate) fn asked_at(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    opener: &egui::Response,
-    tables: &[&str],
-    path: &str,
-    ask: bool,
-) -> Option<String> {
-    let source = RowSource::tables(tables, path).asking();
-    asked_of(ui, cx, opener, &source, path, ask).map(|picked| picked.key)
-}
-
-/// Asks the same of what `source` offers.
+/// Asks at `opener` which of what `source` offers the entry being added at `path` is of, from the
+/// frame after `ask` says to: what was picked, when it just was.
 pub(crate) fn asked_of(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -705,8 +692,7 @@ pub(crate) fn choose(
         told: Vec::new(),
     };
     ui.add_space(2.0);
-    let area = egui::ScrollArea::vertical()
-        .max_height(LIST_HEIGHT)
+    let area = menu::list(LIST_HEIGHT)
         .auto_shrink([false, true])
         .id_salt(id.with("list"));
     // What makes a new thing stands over the list, in sight wherever the list is scrolled to.

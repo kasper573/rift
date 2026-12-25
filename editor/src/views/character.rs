@@ -436,23 +436,21 @@ fn moments(ui: &mut Ui, cx: &FormCx, character: &Map<String, Value>) -> Option<(
     }
     let parties = parties_of(cx);
     let mut picked = None;
-    egui::ScrollArea::vertical()
-        .max_height(SETUPS.y)
-        .show(ui, |ui| {
-            for (path, name) in &quests {
-                let Some(quest) = sheet.reader.id_of::<QuestDef>(path) else {
-                    continue;
-                };
-                sheet::section(ui, name);
-                for moment in Moment::all(cx, &sheet, quest) {
-                    let party = moment.party(&sheet, parties.as_ref(), quest);
-                    let hint = moment.hint(cx, &sheet, quest, party);
-                    if ui::menu::line(ui, &moment.label(), &hint, None, false).clicked() {
-                        picked = Some((quest, moment));
-                    }
+    ui::menu::list(SETUPS.y).show(ui, |ui| {
+        for (path, name) in &quests {
+            let Some(quest) = sheet.reader.id_of::<QuestDef>(path) else {
+                continue;
+            };
+            sheet::section(ui, name);
+            for moment in Moment::all(cx, &sheet, quest) {
+                let party = moment.party(&sheet, parties.as_ref(), quest);
+                let hint = moment.hint(cx, &sheet, quest, party);
+                if ui::menu::line(ui, &moment.label(), &hint, None, false).clicked() {
+                    picked = Some((quest, moment));
                 }
             }
-        });
+        }
+    });
     if picked.is_some() {
         ui.close();
     }

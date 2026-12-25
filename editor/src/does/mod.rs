@@ -540,9 +540,14 @@ impl Owner {
         [ItemDef::TABLE, SkillDef::TABLE, StatusEffectDef::TABLE].contains(&self.table.as_str())
     }
 
-    /// What a heading written as `heading` can't be without on this owner and hasn't, as the
-    /// game says it.
-    fn needs(&self, cx: &FormCx, heading: &Value) -> Option<String> {
+    /// What a heading written as `heading`, of the shape `shape`, can't be without on this owner
+    /// and hasn't, as the game says it.
+    fn needs(&self, cx: &FormCx, heading: &Value, shape: &Value) -> Option<String> {
+        let (_, body) = keyed(heading)?;
+        let waits_for = row::waited_for(cx.root, shape, body);
+        if waits_for.is_some() {
+            return waits_for;
+        }
         let kind = self.kind?;
         let read = read_by_itself(cx.project, heading)?;
         let facts = Facts::default();
@@ -1234,7 +1239,7 @@ fn heading_shown(
     let them = owner
         .answers(cx.project, heading)
         .is_none_or(|(_, about_someone)| about_someone);
-    shown.needs = owner.needs(cx, heading);
+    shown.needs = owner.needs(cx, heading, shape);
     let at = format!("{list_at}/{index}/{}", locate::escape(&word));
     let Some(body) = heading.get_mut(word.as_str()) else {
         return shown;

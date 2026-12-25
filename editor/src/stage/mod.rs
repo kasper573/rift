@@ -146,7 +146,7 @@ pub(crate) fn show_seen_from(
         Scene::Live(_) => None,
     };
     let (actors, unshown, effect, report) = match &scene {
-        Scene::Posed(posed) => (posed.actors.clone(), false, posed.vfx.clone(), None),
+        Scene::Posed(posed) => (posed.actors.clone(), None, posed.vfx.clone(), None),
         Scene::Live(scenario) => {
             let live = match stages.live.get_mut(key) {
                 Some(live) if live.generation == generation && !live.stale => live,
@@ -166,7 +166,7 @@ pub(crate) fn show_seen_from(
             live.step(Duration::from_secs_f32(ui.input(|i| i.stable_dt)));
             (
                 live.actors(),
-                !live.vfx().is_empty(),
+                Some(!live.vfx().is_empty()),
                 None,
                 Some(live.report.clone()),
             )
@@ -194,10 +194,20 @@ pub(crate) fn show_seen_from(
             plate::draw_label(ui, canvas.lifted(actor.at, height), label);
         }
     }
-    if unshown {
-        ui.label(theme::warn(
-            "What it plays shows on the page of each effect, not here",
-        ));
+    if let Some(unshown) = unshown {
+        let line = theme::warn("What it plays shows on the page of each effect, not here");
+        if unshown {
+            ui.label(line);
+        } else {
+            // Effects come and go from one cast to the next, and nothing under the line may jump.
+            let kept = egui::WidgetText::from(line).into_galley(
+                ui,
+                None,
+                ui.available_width(),
+                egui::TextStyle::Body,
+            );
+            ui.allocate_exact_size(kept.size(), egui::Sense::hover());
+        }
     }
     let posed = PosedScene {
         actors,

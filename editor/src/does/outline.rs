@@ -20,7 +20,7 @@ use super::row::{self, Known, Look, Piece};
 use super::{Held, Owner, goes_on, held, keyed, menu, ranks, shape_of, talk};
 use crate::forms::{self, FormChange, FormCx};
 use crate::keymap::EditorKey;
-use crate::landing::PagePlace;
+use crate::landing::{ComesInSight, PagePlace};
 use crate::picker;
 use crate::project::Project;
 use crate::reaches::{ItemVerb, QuestVerb, item_reach, quest_reach};
@@ -318,8 +318,16 @@ fn asked_id(key: &str) -> Id {
     Id::new(("does asked", key))
 }
 
-/// That a row was just added on the page of the thing at `key`: what it holds comes in sight as
-/// it opens, there being something in it to fill in.
+/// A row just added at a place of a list, which comes in sight with what it holds as it opens,
+/// there being something in it to fill in.
+#[derive(Clone)]
+struct AddedRow {
+    list: String,
+    at: usize,
+    sight: ComesInSight,
+}
+
+/// The [`AddedRow`] of the page of the thing at `key`.
 fn added_id(key: &str) -> Id {
     Id::new(("does added", key))
 }
@@ -582,27 +590,36 @@ impl<'a> Outline<'a> {
         if let Some((after, row)) = picked {
             let after = after.min(count);
             set_insert_at(ui, self.list_id(list), None);
-            if self.typing.is_none() {
-                ui.data_mut(|data| data.insert_temp(added_id(self.key), true));
-            }
             self.lacking |= lacks(cx, rows, &row, look);
             let mut draft = Draft::new(list, row);
             draft.at = Some(after);
             let sent = (!self.awaits_topic(&draft.row))
                 .then(|| draft.send(cx.project, count))
                 .flatten();
-            match sent {
-                Some(row) => self.acts.push(Act::Insert {
-                    list: list.to_owned(),
-                    at: after,
-                    row,
-                }),
+            let lands = match sent {
+                Some(row) => {
+                    self.acts.push(Act::Insert {
+                        list: list.to_owned(),
+                        at: after,
+                        row,
+                    });
+                    after
+                }
                 None => {
                     let waiting = self.drafts.iter();
                     let waiting = waiting.filter(|draft| draft.list == list && draft.waits());
                     let at = count + waiting.count();
                     self.hand_to(ui, list, at);
+                    at
                 }
+            };
+            if self.typing.is_none() {
+                let added = AddedRow {
+                    list: list.to_owned(),
+                    at: lands,
+                    sight: ComesInSight::default(),
+                };
+                ui.data_mut(|data| data.insert_temp(added_id(self.key), added));
             }
             self.drafts.push(draft);
         }
@@ -885,6 +902,7 @@ impl<'a> Outline<'a> {
             cx.known = around;
             let fields = Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().top()));
             list_row::hold_within(ui, id, index, fields);
+            self.bring_added(ui, (list, index), shown.rect.union(fields));
         }
         if folded {
             return changed;
@@ -932,6 +950,24 @@ impl<'a> Outline<'a> {
         changed
     }
 
+    /// Has the page come to the open row at `index` of `list`, drawn in `rect` with what it holds,
+    /// where it was just added.
+    fn bring_added(&self, ui: &Ui, (list, index): (&str, usize), rect: Rect) {
+        let id = added_id(self.key);
+        let added: Option<AddedRow> = ui.data(|data| data.get_temp(id));
+        let Some(mut added) = added.filter(|added| added.list == list && added.at == index) else {
+            return;
+        };
+        added.sight.drawn(ui, rect);
+        ui.data_mut(|data| {
+            if added.sight.arrived() {
+                data.remove::<AddedRow>(id);
+            } else {
+                data.insert_temp(id, added);
+            }
+        });
+    }
+
     /// What the row `body`, written with `word` at `path` of the page, comes to, as is said beside
     /// it: the amount of a blow, and what a boost makes of whoever the game is played as.
     fn result_of(&self, cx: &mut FormCx, word: &str, body: &Value, path: &str) -> Option<String> {
@@ -964,7 +1000,7 @@ impl<'a> Outline<'a> {
             .stroke(Stroke::new(1.0, ink::RUBRIC))
             .corner_radius(controls::RADIUS)
             .inner_margin(Margin::symmetric(12, 8));
-        let shown = frame.show(ui, |ui| {
+        frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !body.is_object() {
                 return;
@@ -1009,10 +1045,6 @@ impl<'a> Outline<'a> {
                 });
             }
         });
-        let added = ui.data_mut(|data| data.remove_temp::<bool>(added_id(self.key)));
-        if added.is_some() {
-            ui.scroll_to_rect(shown.response.rect, None);
-        }
         ui.add_space(2.0);
         changed
     }
