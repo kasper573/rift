@@ -41,6 +41,7 @@ pub struct Driver {
     inputs: InputMap,
     seen: ProbeInputSeen,
     cursor: Option<Pos<WindowPx>>,
+    last_click: Option<Pos<WindowPx>>,
     frame: u32,
     screen: Option<Size<WindowPx>>,
     measuring: Option<Measuring>,
@@ -82,6 +83,7 @@ impl Driver {
             inputs: InputMap::new(content),
             seen: ProbeInputSeen::default(),
             cursor: None,
+            last_click: None,
             frame: 0,
             screen: None,
             measuring: None,
@@ -1087,6 +1089,10 @@ impl Driven for Driver {
 
     fn note(&mut self, step: &str) {
         let _ = writeln!(self.steps, "frame {}: {step}", self.frame);
+    }
+
+    fn last_click(&mut self) -> &mut Option<Pos<WindowPx>> {
+        &mut self.last_click
     }
 }
 

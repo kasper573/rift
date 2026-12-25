@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use editor::views::area::camera::LENS;
+use editor::views::area::camera::{LENS, OrbitCamera};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
@@ -198,7 +198,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         setup: Box::new(move |driver| {
             select(driver)?;
             *found.borrow_mut() = draw_in_to(driver, MOVES, |driver, rows| match rows {
-                [.., row] => drag_there_and_back(driver, row),
+                [.., row] => Ok(steady(driver, row)? && drag_there_and_back(driver, row)?),
                 [] => Ok(false),
             })?;
             Ok(())
@@ -227,11 +227,13 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         EditorScenario {
             setup: Box::new(move |driver| {
                 select(driver)?;
-                *found.borrow_mut() = draw_in_to(driver, COPIES, copy_paste)?;
+                *found.borrow_mut() = draw_in_to(driver, COPIES, |driver, rows| {
+                    copy_paste(driver, rows, steady)
+                })?;
                 Ok(())
             }),
             ..scenario("editor-clipboard", Class::Busy, move |driver| {
-                if !copy_paste(driver, &copied.borrow())? {
+                if !copy_paste(driver, &copied.borrow(), told)? {
                     return Err(refused(
                         driver,
                         "what copied, pasted and deleted no longer does",
@@ -267,7 +269,10 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_in(driver, BUILT_ACROSS)?;
-                *found.borrow_mut() = land.boxes(&driver.stage_at_rest()?);
+                *found.borrow_mut() = drawing_back(driver, "dry ground to strew over", |driver| {
+                    let boxes = land.boxes(&driver.stage_at_rest()?);
+                    Ok((boxes.len() == BOXES as usize).then_some(boxes))
+                })?;
                 arm(driver, &Card::scatter())?;
                 name_strewn(driver, &prop)
             }),
@@ -283,7 +288,9 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 arm(driver, &liquid)?;
-                *found.borrow_mut() = find_floods(driver, &land)?;
+                *found.borrow_mut() = drawing_back(driver, "hollows to flood", |driver| {
+                    find_floods(driver, &land)
+                })?;
                 Ok(())
             }),
             ..scenario("editor-liquid", Class::Busy, move |driver| {
@@ -306,7 +313,9 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_in(driver, BUILT_ACROSS)?;
-                *found.borrow_mut() = find_drags(driver, &land, &drawn)?;
+                *found.borrow_mut() = drawing_back(driver, "ground to draw on", |driver| {
+                    find_drags(driver, &land, &drawn)
+                })?;
                 Ok(())
             }),
             ..scenario("editor-draw", Class::Busy, move |driver| {
@@ -324,12 +333,14 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                     card: building.clone(),
                     span: HOUSE_BOX,
                 };
-                let laid = draw_on_dry_land(driver, &land, &house, |driver, laid| {
-                    select(driver)?;
-                    hands::move_pointer(driver, laid.middle())?;
-                    hands::click(driver, Button::Left, 1)?;
-                    Ok(driver.settled()?.selected.iter().any(|row| is_row(row))
-                        && drag_house(driver, laid.middle())?)
+                let laid = drawing_back(driver, "ground for a house", |driver| {
+                    draw_on_dry_land(driver, &land, &house, |driver, laid| {
+                        select(driver)?;
+                        hands::move_pointer(driver, laid.middle())?;
+                        hands::click(driver, Button::Left, 1)?;
+                        Ok(driver.settled()?.selected.iter().any(|row| is_row(row))
+                            && drag_house(driver, laid.middle())?)
+                    })
                 })?;
                 found.set(Some(laid.middle()));
                 Ok(())
@@ -386,7 +397,7 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     turn(driver, middle, -ORBIT_DRAG)?;
     let far = driver.stage_at_rest()?.distance;
     hands::move_pointer(driver, middle)?;
-    let near = all_the_way(driver, -FLICK)?.distance;
+    let near = draw_to(driver, nearest())?.distance;
     if near.0 >= far.0 {
         return Err(harness("the wheel flicked the camera no nearer"));
     }
@@ -409,7 +420,7 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
 fn zoom_out(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
     hands::move_pointer(driver, middle)?;
-    let mut height = all_the_way(driver, -FLICK)?.distance;
+    let mut height = draw_to(driver, nearest())?.distance;
     loop {
         turn_round(driver, middle)?;
         hands::move_pointer(driver, middle)?;
@@ -439,29 +450,45 @@ fn turn_round(driver: &mut EditorDriver, middle: Pos<WindowPx>) -> Result<(), Fa
 /// as a designer flies low over an area looking for a spot, then all the way back.
 fn fly_low(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
-    let before = close_in(driver)?;
+    let before = driver.stage_at_rest()?.distance;
+    draw_to(driver, Meters(nearest().0 * LOW))?;
     for direction in [1.0, -1.0] {
         for _ in 0..FLY_DRAGS {
             pan(driver, middle, FLY_DRAG * direction)?;
         }
     }
     hands::move_pointer(driver, middle)?;
-    let after = driver.leap(FLICK)?;
-    if after.distance.0 < before.distance.0 {
-        driver.leap(FLICK)?;
-    }
-    Ok(())
+    draw_to(driver, before).map(drop)
 }
 
-/// The stage drawn in as near as it comes over its middle, and back a little: as close as a
-/// designer works on a spot of ground. Gives the stage as it was before.
-fn close_in(driver: &mut EditorDriver) -> Result<EditorStage, Failure> {
-    let middle = driver.stage_at_rest()?.viewport.center();
-    hands::move_pointer(driver, middle)?;
-    let before = driver.stage_at_rest()?;
-    all_the_way(driver, -FLICK)?;
-    draw_back_by(driver, LOW_LINES)?;
-    Ok(before)
+/// The stage's camera wheeled in or out over the stage's middle to `distance` off the ground it
+/// looks at, a [`FLICK`] at a time, as near to it as whole lines of the wheel come without going
+/// past it. It never presses against how near or far the camera goes: held there it stands still
+/// while the wheel still runs on, and what is left of that turn would eat into the next.
+fn draw_to(driver: &mut EditorDriver, distance: Meters) -> Result<EditorStage, Failure> {
+    let from = driver.stage_at_rest()?;
+    hands::move_pointer(driver, from.viewport.center())?;
+    let line = if distance.0 < from.distance.0 { -1 } else { 1 };
+    let first = driver.leap(line)?;
+    let turned = (first.distance.0 / from.distance.0).ln();
+    if turned == 0.0 {
+        return Ok(first);
+    }
+    let mut left = ((distance.0 / first.distance.0).ln() / turned) as i32;
+    let mut stage = first;
+    while left > 0 {
+        let lines = left.min(FLICK);
+        stage = driver.leap(lines * line)?;
+        left -= lines;
+    }
+    Ok(stage)
+}
+
+/// How near the ground the stage's camera comes.
+fn nearest() -> Meters {
+    let mut camera = OrbitCamera::default();
+    camera.zoom(0.0, camera.distance);
+    camera.distance
 }
 
 /// The stage wheeled `lines` at a time, out when positive, until the camera draws back no farther
@@ -485,8 +512,7 @@ fn jump_about(driver: &mut EditorDriver) -> Result<(), Failure> {
         hands::move_pointer(driver, middle)?;
         all_the_way(driver, FLICK)?;
         pan(driver, middle, drag)?;
-        hands::move_pointer(driver, middle)?;
-        all_the_way(driver, -FLICK)?;
+        draw_to(driver, nearest())?;
     }
     hands::move_pointer(driver, middle)?;
     all_the_way(driver, FLICK).map(drop)
@@ -565,8 +591,11 @@ fn fresh_strokes(driver: &mut EditorDriver, pass: u32) -> Result<(), Failure> {
 /// Where a click of the armed liquid floods a hollow on dry land round the stage's middle, as many
 /// spots as [`FLOODS`], each beside the floods before it: found by flooding them, all of it taken
 /// back again. A flood the game refuses, as where it would drown ground someone must stand on, is
-/// passed over for the next hollow.
-fn find_floods(driver: &mut EditorDriver, land: &DryLand) -> Result<Vec<Pos<WindowPx>>, Failure> {
+/// passed over for the next hollow. None where the stage shows too few.
+fn find_floods(
+    driver: &mut EditorDriver,
+    land: &DryLand,
+) -> Result<Option<Vec<Pos<WindowPx>>>, Failure> {
     let stage = driver.stage_at_rest()?;
     let first = driver.snapshot()?.undoable;
     let mut found = Vec::new();
@@ -576,11 +605,11 @@ fn find_floods(driver: &mut EditorDriver, land: &DryLand) -> Result<Vec<Pos<Wind
             found.push(at);
             if found.len() == FLOODS {
                 take_back(driver, first)?;
-                return Ok(found);
+                return Ok(Some(found));
             }
         }
     }
-    Err(harness("too few hollows on dry land flooded"))
+    Ok(None)
 }
 
 /// The hollows at `spots` flooded, each with a click of the armed liquid, and all of them taken
@@ -644,10 +673,11 @@ struct DrySite {
 }
 
 impl DryLand {
-    /// Where the stage shows dry land round its middle, as many as [`SITE_TRIES`]: points spread
-    /// evenly over the ground round what the camera looks at, nearest first, each kept where the
-    /// game says no liquid lies and it shows well inside the stage.
-    fn sites(&self, stage: &EditorStage) -> Vec<DrySite> {
+    /// Where the stage shows boxes of `span` on dry land round its middle, by their first corners:
+    /// points spread evenly over the ground round what the camera looks at, nearest first, each
+    /// kept where the game says no liquid lies at the box's corners and middle, and where it and
+    /// the corner across from it show well inside the stage.
+    fn sites(&self, stage: &EditorStage, span: Offset<Meters>) -> Vec<DrySite> {
         let mut answers = GameAnswers::default();
         let reach = stage.distance.0 * SITES_REACH;
         (1..=SITES_LOOKED_AT)
@@ -659,32 +689,34 @@ impl DryLand {
                     stage.target.y + off * turn.sin(),
                 );
                 let site = self.dry(&mut answers, at)?;
-                well_inside(stage, stage.window_point(at, site.ground)).then_some(site)
+                let across = stage.window_point(at + span, site.ground);
+                let shows = well_inside(stage, stage.window_point(at, site.ground))
+                    && well_inside(stage, across);
+                let dry = [
+                    span,
+                    Offset::new(span.x, 0.0),
+                    Offset::new(0.0, span.y),
+                    span * 0.5,
+                ];
+                (shows
+                    && dry
+                        .into_iter()
+                        .all(|by| self.dry(&mut answers, at + by).is_some()))
+                .then_some(site)
             })
-            .take(SITE_TRIES as usize)
             .collect()
     }
 
-    /// Where the stage shows ground round its middle that lies dry over the whole of a box of
-    /// [`STREW_BOX`], from corner to corner, as many as [`BOXES`]: what is strewn grows on dry
-    /// ground alone.
+    /// The boxes of [`STREW_BOX`] the stage shows on dry land round its middle, as many as
+    /// [`BOXES`]: what is strewn grows on dry ground alone.
     fn boxes(&self, stage: &EditorStage) -> Vec<(Pos<WindowPx>, Pos<WindowPx>)> {
-        let mut answers = GameAnswers::default();
-        self.sites(stage)
+        self.sites(stage, STREW_BOX)
             .into_iter()
-            .filter_map(|site| {
-                let (x, y) = (STREW_BOX.x, STREW_BOX.y);
-                let dry = [
-                    Offset::new(x, 0.0),
-                    Offset::new(0.0, y),
-                    Offset::new(x / 2.0, y / 2.0),
-                ]
-                .into_iter()
-                .all(|by| self.dry(&mut answers, site.at + by).is_some());
-                let across = self.dry(&mut answers, site.at + STREW_BOX)?;
-                let to = stage.window_point(across.at, across.ground);
-                (dry && well_inside(stage, to))
-                    .then(|| (stage.window_point(site.at, site.ground), to))
+            .map(|site| {
+                (
+                    stage.window_point(site.at, site.ground),
+                    stage.window_point(site.at + STREW_BOX, site.ground),
+                )
             })
             .take(BOXES as usize)
             .collect()
@@ -693,19 +725,16 @@ impl DryLand {
     /// Hollows the stage shows round its middle, where liquid gathers rather than runs off:
     /// from each spot of dry land [`DryLand::sites`] finds, the ground it comes to rest on going
     /// downhill, each hollow once, kept where it lies dry and shows well inside the stage.
-    fn hollows(&self, stage: &EditorStage) -> Vec<DrySite> {
+    fn hollows<'a>(&'a self, stage: &'a EditorStage) -> impl Iterator<Item = DrySite> + 'a {
         let mut answers = GameAnswers::default();
-        let mut found: Vec<DrySite> = Vec::new();
-        for site in self.sites(stage) {
-            let Some(hollow) = self.downhill(&mut answers, site) else {
-                continue;
-            };
-            let again = (found.iter()).any(|known| known.at.distance_to(hollow.at) < HOLLOW_STEP);
-            if !again && well_inside(stage, stage.window_point(hollow.at, hollow.ground)) {
-                found.push(hollow);
-            }
-        }
-        found
+        let mut known: Vec<Pos<Meters>> = Vec::new();
+        (self.sites(stage, Offset::new(0.0, 0.0)).into_iter()).filter_map(move |site| {
+            let hollow = self.downhill(&mut answers, site)?;
+            let again = (known.iter()).any(|known| known.distance_to(hollow.at) < HOLLOW_STEP);
+            known.push(hollow.at);
+            let shows = well_inside(stage, stage.window_point(hollow.at, hollow.ground));
+            (!again && shows).then_some(hollow)
+        })
     }
 
     /// Where going ever downhill from `site` over dry land, a step at a time, comes to rest:
@@ -776,17 +805,19 @@ impl Drag {
 }
 
 /// The drags that lay each of `drawn` on dry land round the stage's middle, each beside those
-/// before it: found by drawing them, all of it taken back again.
+/// before it: found by drawing them, all of it taken back again. None where the stage shows no
+/// site for one.
 fn find_drags(
     driver: &mut EditorDriver,
     land: &DryLand,
     drawn: &[Drawn],
-) -> Result<Vec<Drag>, Failure> {
+) -> Result<Option<Vec<Drag>>, Failure> {
     let first = driver.snapshot()?.undoable;
     let drags = drawn
         .iter()
-        .map(|drawn| draw_on_dry_land(driver, land, drawn, |_, _| Ok(true)))
-        .collect::<Result<_, _>>()?;
+        .map(|drawn| draw_on_dry_land(driver, land, drawn, |_, _| Ok(true)).transpose())
+        .collect::<Option<Result<_, _>>>()
+        .transpose()?;
     take_back(driver, first)?;
     Ok(drags)
 }
@@ -811,20 +842,20 @@ fn draw_kinds(driver: &mut EditorDriver, drags: &[Drag]) -> Result<(), Failure> 
 
 /// Arms the card of `drawn` and drags it out on dry land round the stage's middle: at the first
 /// site where the drag is an edit and what it laid `serves`, the game refusing it at those before.
-/// Gives that drag.
+/// Gives that drag, none where every site the stage shows is refused.
 fn draw_on_dry_land(
     driver: &mut EditorDriver,
     land: &DryLand,
     drawn: &Drawn,
     serves: impl Fn(&mut EditorDriver, &Drag) -> Result<bool, Failure>,
-) -> Result<Drag, Failure> {
+) -> Result<Option<Drag>, Failure> {
     let first = driver.snapshot()?.undoable;
     arm(driver, &drawn.card)?;
     let stage = driver.stage_at_rest()?;
-    for site in land.sites(&stage) {
+    for site in land.sites(&stage, drawn.span) {
         let from = stage.window_point(site.at, site.ground);
         let to = stage.window_point(site.at + drawn.span, site.ground);
-        if !well_inside(&stage, to) {
+        if (to - from).length() < APART {
             continue;
         }
         let before = driver.snapshot()?.undoable;
@@ -838,15 +869,35 @@ fn draw_on_dry_land(
             to,
         };
         if serves(driver, &drag)? {
-            return Ok(drag);
+            return Ok(Some(drag));
         }
         take_back(driver, first)?;
         arm(driver, &drawn.card)?;
     }
-    Err(harness(&format!(
-        "no drag of {} on dry land laid anything",
-        drawn.card.name
-    )))
+    Ok(None)
+}
+
+/// What `find` finds on the stage, drawn back [`WIDER`] at a time over more ground until it finds
+/// `what` it looks for, each search's edits taken back before the next.
+fn drawing_back<T>(
+    driver: &mut EditorDriver,
+    what: &str,
+    find: impl Fn(&mut EditorDriver) -> Result<Option<T>, Failure>,
+) -> Result<T, Failure> {
+    loop {
+        let first = driver.snapshot()?.undoable;
+        if let Some(found) = find(driver)? {
+            return Ok(found);
+        }
+        take_back(driver, first)?;
+        let stage = driver.stage_at_rest()?;
+        draw_back_by(driver, WIDER)?;
+        if driver.stage_at_rest()?.distance == stage.distance {
+            return Err(harness(&format!(
+                "the area shows no {what} however far the stage draws back"
+            )));
+        }
+    }
 }
 
 /// Whether the house that shows at `at`, selected, dragged a little way over the ground and back,
@@ -904,9 +955,6 @@ fn strew(
     driver: &mut EditorDriver,
     boxes: &[(Pos<WindowPx>, Pos<WindowPx>)],
 ) -> Result<(), Failure> {
-    if boxes.is_empty() {
-        return Err(harness("the stage shows no dry ground to strew over"));
-    }
     for &(from, to) in boxes {
         let before = driver.snapshot()?.undoable;
         hands::drag(driver, Button::Left, &KeyModifiers::default(), from, to)?;
@@ -956,10 +1004,12 @@ fn name_strewn(driver: &mut EditorDriver, prop: &Card) -> Result<(), Failure> {
     })
 }
 
-/// The stage drawn in close, then back a line of the wheel at a time until its height takes in
-/// `across` of ground, whatever the area's ground looks like up close.
+/// The stage drawn in or back until its height takes in `across` of ground, and at most a line of
+/// the wheel more, whatever the area's ground looks like up close.
 fn take_in(driver: &mut EditorDriver, across: Meters) -> Result<(), Failure> {
-    close_in(driver)?;
+    let stage = driver.stage_at_rest()?;
+    let shown = f64::from(stage.viewport.height()) * metres_per_pixel(&stage);
+    draw_to(driver, Meters(stage.distance.0 * across.0 / shown))?;
     loop {
         let stage = driver.stage_at_rest()?;
         let shown = f64::from(stage.viewport.height()) * metres_per_pixel(&stage);
@@ -1071,10 +1121,11 @@ fn drag_there_and_back(driver: &mut EditorDriver, row: &str) -> Result<bool, Fai
 }
 
 /// What stands at `rows` of the scene picked at once, copied, pasted beside, and the pasted copies
-/// picked and deleted again: whether every one of them was, each step an edit.
-fn copy_paste(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
+/// picked and deleted again: whether every one of them was, each step an edit. `points` points at
+/// each before it is clicked.
+fn copy_paste(driver: &mut EditorDriver, rows: &[String], points: Points) -> Result<bool, Failure> {
     let held: HashSet<String> = marked(driver)?.into_iter().collect();
-    if !paste_beside(driver, rows)? {
+    if !paste_beside(driver, rows, points)? {
         let_go(driver)?;
         return Ok(false);
     }
@@ -1083,7 +1134,7 @@ fn copy_paste(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failur
         .into_iter()
         .filter(|row| !held.contains(row))
         .collect();
-    let deleted = copies.len() == rows.len() && pick(driver, &copies)? && {
+    let deleted = copies.len() == rows.len() && pick(driver, &copies, points)? && {
         let before = driver.snapshot()?.undoable;
         hands::key(driver, "Delete")?;
         driver.edited_since(before)?
@@ -1100,8 +1151,12 @@ fn marked(driver: &mut EditorDriver) -> Result<Vec<String>, Failure> {
 
 /// Picks what stands at `rows` of the scene, copies it, and clicks a copy of it down beside the
 /// stage's middle: whether all of it was picked and that is an edit.
-fn paste_beside(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
-    if !pick(driver, rows)? {
+fn paste_beside(
+    driver: &mut EditorDriver,
+    rows: &[String],
+    points: Points,
+) -> Result<bool, Failure> {
+    if !pick(driver, rows, points)? {
         return Ok(false);
     }
     driver.shortcut(CTRL, "c")?;
@@ -1117,15 +1172,11 @@ fn paste_beside(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Fail
 /// Selects what stands at `rows` of the scene: a click on the first, and each other added with the
 /// key held. Whether each click picked what the stage marks there: something nearer the camera may
 /// stand before it.
-fn pick(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
-    let stage = driver.stage_at_rest()?;
+fn pick(driver: &mut EditorDriver, rows: &[String], points: Points) -> Result<bool, Failure> {
     for (index, row) in rows.iter().enumerate() {
-        let mark = stage
-            .marks
-            .iter()
-            .find(|mark| &mark.row == row)
-            .ok_or_else(|| harness("the stage no longer shows what is to be picked"))?;
-        hands::move_pointer(driver, mark.at)?;
+        if !points(driver, row)? {
+            return Ok(false);
+        }
         let held = if index == 0 { KeyModifiers::NONE } else { CTRL };
         hands::hold(driver, &held, |driver| {
             hands::click(driver, Button::Left, 1).map(drop)
@@ -1135,6 +1186,49 @@ fn pick(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
         }
     }
     Ok(true)
+}
+
+/// A way to point at what stands at a row of the scene: whether a click there would pick it.
+type Points = fn(&mut EditorDriver, &str) -> Result<bool, Failure>;
+
+/// Points at what stands at `row` of the scene, and waits for the stage to tell that a click picks
+/// it: what the picture shows under the pointer is told a little after the pointer comes there.
+fn told(driver: &mut EditorDriver, row: &str) -> Result<bool, Failure> {
+    point_at(driver, row)?;
+    hands::wait_for(
+        driver,
+        "the stage to tell what is pointed at",
+        BUDGET,
+        |snapshot| (snapshot.stage.as_ref()?.picked.as_deref() == Some(row)).then_some(true),
+    )
+}
+
+/// Points at what stands at `row` of the scene: whether a click picks it on any frame. The
+/// picture's camera wavers a little from frame to frame to smooth its edges, so at the edge of a
+/// thing a click picks now it, now what stands beside it.
+fn steady(driver: &mut EditorDriver, row: &str) -> Result<bool, Failure> {
+    point_at(driver, row)?;
+    let mut told = 0;
+    for _ in 0..3 * WAVERS_ROUND {
+        let picked = driver.stage_glance()?.stage.and_then(|stage| stage.picked);
+        told = if picked.as_deref() == Some(row) {
+            told + 1
+        } else {
+            0
+        };
+        if told == WAVERS_ROUND {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn point_at(driver: &mut EditorDriver, row: &str) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
+    let mark = (stage.marks.iter())
+        .find(|mark| mark.row == row)
+        .ok_or_else(|| harness("the stage no longer shows what is to be picked"))?;
+    hands::move_pointer(driver, mark.at).map(drop)
 }
 
 /// Puts down the card in hand, then lets go of what is selected.
@@ -1481,10 +1575,8 @@ const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
 /// [`PASS_SHIFTS_WITHIN`]: no multiple of it comes back to a row of [`STROKE_ROWS`] in a band.
 const PASS_SHIFT: f32 = 23.0;
 const PASS_SHIFTS_WITHIN: f32 = 240.0;
-/// How many floods the liquid scenario lays, of how many spots it tries.
+/// How many floods the liquid scenario lays.
 const FLOODS: usize = 3;
-/// How many spots of dry land a scenario tries a gesture the game may refuse at.
-const SITE_TRIES: u32 = 12;
 /// What the ghost of a liquid's flood ends on while the flood still spreads.
 const FLOOD_SPREADING: &str = "spreading";
 /// How far round what the camera looks at dry land is looked for, as a share of how far the
@@ -1499,9 +1591,13 @@ const HOLLOW_STEPS: u32 = 600;
 const SITE_MARGIN: f32 = 48.0;
 /// The turn between points laid on a sunflower's spiral, spreading them evenly over a disc.
 const GOLDEN_TURN: f64 = 2.399_963_229_728_653;
-/// Lines of the wheel the stage is drawn back from as near as it comes to fly low, and drawn back
-/// from where it opens for the wide brush; the steps that grow the brush to its largest.
-const LOW_LINES: i32 = 6;
+/// How many times as far off as the stage comes nearest it flies low.
+const LOW: f64 = 4.0;
+/// Lines of the wheel the stage is drawn back each time it shows no site for what a scenario
+/// does.
+const WIDER: i32 = 3;
+/// Lines of the wheel the stage is drawn back from where it opens for the wide brush; the steps
+/// that grow the brush to its largest.
 const WIDE_LINES: i32 = 8;
 const BRUSH_STEPS: i32 = 16;
 /// How far a drag flying low carries the stage, and how many drags each way.
@@ -1537,6 +1633,9 @@ const APART: f32 = 12.0;
 /// How many of the marks nearest the stage's middle are tried for things a drag moves.
 const MARK_TRIES: usize = 12;
 const COPIES: usize = 3;
+/// How many glances in a row must tell the same pick for it to be steady: twice the frames the
+/// picture's camera wavers over before it begins again.
+const WAVERS_ROUND: u32 = 16;
 /// Close enough to what was copied that the copies stay among what the probe marks.
 const PASTE_OFFSET: Offset<WindowPx> = Offset::new(36.0, 24.0);
 const TREE_SCROLL: i32 = 10;

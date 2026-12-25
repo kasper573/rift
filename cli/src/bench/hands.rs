@@ -9,6 +9,7 @@ use engine::core::math::Pos;
 use engine::core::units::WindowPx;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::probe::{ProbeGlance, ProbeInputSeen};
+use ui::egui::InputOptions;
 
 use super::scenario::Button;
 
@@ -40,6 +41,8 @@ pub trait Driven {
     fn display(&self) -> &str;
     /// Notes a step the app was put through in the steps log.
     fn note(&mut self, step: &str);
+    /// Where the pointer last clicked.
+    fn last_click(&mut self) -> &mut Option<Pos<WindowPx>>;
 }
 
 /// Asks for snapshots until one is `found`, giving up once `budget` has passed and the app has
@@ -129,7 +132,23 @@ pub fn sweep<D: Driven>(driven: &mut D, through: &[Pos<WindowPx>]) -> Result<Pro
     Ok(seen)
 }
 
+/// Clicks `button` `times` in a row, which the app counts as one run of as many: a click where the
+/// last one landed waits until that one no longer counts on, as a designer's second click on a
+/// thing does who doesn't mean to double click it.
 pub fn click<D: Driven>(driven: &mut D, button: Button, times: u8) -> Result<ProbeGlance, Failure> {
+    let at = driven.cursor();
+    let again = (*driven.last_click())
+        .zip(at)
+        .is_some_and(|(last, at)| last.distance_to(at) <= InputOptions::default().max_click_dist);
+    if again {
+        glance_for(
+            driven,
+            "the last click to count no further",
+            BUDGET,
+            |glance| (!glance.input.click_run_open).then_some(()),
+        )?;
+    }
+    *driven.last_click() = at;
     let before = driven.seen();
     xdotool(
         driven,

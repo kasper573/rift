@@ -286,6 +286,7 @@ pub struct EditorDriver {
     folder: TempDir,
     seen: ProbeInputSeen,
     cursor: Option<Pos<WindowPx>>,
+    last_click: Option<Pos<WindowPx>>,
     frame: u32,
     measuring: Option<Measuring>,
     steps: File,
@@ -370,6 +371,7 @@ impl EditorDriver {
             folder,
             seen: ProbeInputSeen::default(),
             cursor: None,
+            last_click: None,
             frame: 0,
             measuring: Some(Measuring::since(0)),
             steps,
@@ -570,6 +572,7 @@ impl EditorDriver {
         let since = self.stage_glance()?.frame;
         hands::wheel(self, lines)?;
         let stage = self.stage_at_rest()?;
+        self.note(&format!("the stage rests {:.1} m off", stage.distance.0));
         let stood = self.stage_for("the scenery to stand after the leap", LONG, |glance| {
             (glance.scenery == EditorScenery::Stood).then_some(glance.frame)
         })?;
@@ -782,6 +785,10 @@ impl Driven for EditorDriver {
 
     fn note(&mut self, step: &str) {
         let _ = writeln!(self.steps, "editor frame {}: {step}", self.frame);
+    }
+
+    fn last_click(&mut self) -> &mut Option<Pos<WindowPx>> {
+        &mut self.last_click
     }
 }
 
