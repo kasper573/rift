@@ -9,8 +9,9 @@
 //! (a prop, a creature, a terrain, a liquid, a floor, a way, a building, another area) from the
 //! game's own content, so a scenario names nothing of any game.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use editor::views::area::camera::LENS;
 use editor::views::area::kinds::{Armed, ReadyCard};
@@ -24,8 +25,8 @@ use engine::systems::input::map::KeyModifiers;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::{
-    EditorSnapshot, EditorStage, EditorTab, EditorTreeRow, GameAnswers, ProbeGameQuestion,
-    ProbeLiquid,
+    EditorSnapshot, EditorStage, EditorStageMark, EditorTab, EditorTreeRow, GameAnswers,
+    ProbeGameQuestion, ProbeLiquid, ProbeUiElement,
 };
 use engine::systems::way::WayDef;
 use engine::systems::{GameSettings, registry};
@@ -119,6 +120,8 @@ impl Picks {
 struct Card {
     kind: String,
     name: String,
+    /// The file it stands for: none for a card of the editor's own.
+    file: Option<String>,
 }
 
 impl Card {
@@ -126,6 +129,10 @@ impl Card {
         Card {
             kind: armed.key(),
             name: armed.name(names),
+            file: match armed {
+                Armed::File(path) => Some(path),
+                _ => None,
+            },
         }
     }
 
@@ -176,18 +183,34 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             })
         },
     ];
-    if let Some(prop) = picks.prop {
+    if let Some(prop) = picks.prop.clone() {
         scenarios.push(EditorScenario {
-            setup: Box::new(move |driver| arm(driver, &prop)),
+            setup: Box::new({
+                let prop = prop.clone();
+                move |driver| arm(driver, &prop)
+            }),
             ..scenario("editor-place", Class::Busy, place_props)
         });
     }
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let movable = found.clone();
     scenarios.push(EditorScenario {
-        setup: Box::new(|driver| {
+        setup: Box::new(move |driver| {
             select(driver)?;
-            draw_in_to_marks(driver)
+            *found.borrow_mut() = draw_in_to(driver, MOVES, |driver, rows| match rows {
+                [.., row] => drag_there_and_back(driver, row),
+                [] => Ok(false),
+            })?;
+            Ok(())
         }),
-        ..scenario("editor-move", Class::Busy, move_marks)
+        ..scenario("editor-move", Class::Busy, move |driver| {
+            for row in movable.borrow().iter() {
+                if !drag_there_and_back(driver, row)? {
+                    return Err(refused(driver, "a thing that moved no longer does"));
+                }
+            }
+            Ok(())
+        })
     });
     if let Some(creature) = picks.creature {
         scenarios.push(EditorScenario {
@@ -198,20 +221,24 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             ..scenario("editor-pack", Class::Busy, lay_boxes)
         });
     }
-    if !content.table::<PropDef>().is_empty() {
-        scenarios.push(EditorScenario {
-            setup: Box::new(|driver| {
-                take_in(driver, BOXED_ACROSS)?;
-                arm(driver, &Card::scatter())?;
-                name_strewn(driver)
-            }),
-            ..scenario("editor-strew", Class::Busy, lay_boxes)
-        });
-    }
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let copied = found.clone();
     scenarios.extend([
         EditorScenario {
-            setup: Box::new(select),
-            ..scenario("editor-clipboard", Class::Busy, copy_paste)
+            setup: Box::new(move |driver| {
+                select(driver)?;
+                *found.borrow_mut() = draw_in_to(driver, COPIES, copy_paste)?;
+                Ok(())
+            }),
+            ..scenario("editor-clipboard", Class::Busy, move |driver| {
+                if !copy_paste(driver, &copied.borrow())? {
+                    return Err(refused(
+                        driver,
+                        "what copied, pasted and deleted no longer does",
+                    ));
+                }
+                Ok(())
+            })
         },
         EditorScenario {
             setup: Box::new(|driver| arm(driver, &Card::shape())),
@@ -233,12 +260,35 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         content: content.clone(),
         area: picks.start,
     };
+    if let Some(prop) = picks.prop {
+        let land = land.clone();
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let strewn = found.clone();
+        scenarios.push(EditorScenario {
+            setup: Box::new(move |driver| {
+                take_in(driver, BUILT_ACROSS)?;
+                *found.borrow_mut() = land.boxes(&driver.stage_at_rest()?);
+                arm(driver, &Card::scatter())?;
+                name_strewn(driver, &prop)
+            }),
+            ..scenario("editor-strew", Class::Busy, move |driver| {
+                strew(driver, &strewn.borrow())
+            })
+        });
+    }
     if let Some(liquid) = picks.liquid {
         let land = land.clone();
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let flooded = found.clone();
         scenarios.push(EditorScenario {
-            setup: Box::new(move |driver| arm(driver, &liquid)),
-            script: Box::new(move |driver| floods(driver, &land)),
-            ..scenario("editor-liquid", Class::Busy, |_| Ok(()))
+            setup: Box::new(move |driver| {
+                arm(driver, &liquid)?;
+                *found.borrow_mut() = find_floods(driver, &land)?;
+                Ok(())
+            }),
+            ..scenario("editor-liquid", Class::Busy, move |driver| {
+                floods(driver, &flooded.borrow())
+            })
         });
     }
     let drawn: Vec<Drawn> = [
@@ -251,13 +301,22 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     .collect();
     if !drawn.is_empty() {
         let land = land.clone();
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let drags = found.clone();
         scenarios.push(EditorScenario {
-            setup: Box::new(|driver| take_in(driver, BUILT_ACROSS)),
-            script: Box::new(move |driver| draw_kinds(driver, &land, &drawn)),
-            ..scenario("editor-draw", Class::Busy, |_| Ok(()))
+            setup: Box::new(move |driver| {
+                take_in(driver, BUILT_ACROSS)?;
+                *found.borrow_mut() = find_drags(driver, &land, &drawn)?;
+                Ok(())
+            }),
+            ..scenario("editor-draw", Class::Busy, move |driver| {
+                draw_kinds(driver, &drags.borrow())
+            })
         });
     }
     if let Some(building) = picks.building {
+        let found = Rc::new(Cell::new(None));
+        let on_house = found.clone();
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_in(driver, BUILT_ACROSS)?;
@@ -265,15 +324,25 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                     card: building.clone(),
                     span: HOUSE_BOX,
                 };
-                let on_house = draw_on_dry_land(driver, &land, &house)?;
-                select(driver)?;
-                hands::move_pointer(driver, on_house)?;
-                hands::click(driver, Button::Left, 1)?;
-                hands::wait_for(driver, "the house to be selected", BUDGET, |snapshot| {
-                    (!snapshot.selected.is_empty()).then_some(())
-                })
+                let laid = draw_on_dry_land(driver, &land, &house, |driver, laid| {
+                    select(driver)?;
+                    hands::move_pointer(driver, laid.middle())?;
+                    hands::click(driver, Button::Left, 1)?;
+                    Ok(driver.settled()?.selected.iter().any(|row| is_row(row))
+                        && drag_house(driver, laid.middle())?)
+                })?;
+                found.set(Some(laid.middle()));
+                Ok(())
             }),
-            ..scenario("editor-drag-built", Class::Busy, drag_built)
+            ..scenario("editor-drag-built", Class::Busy, move |driver| {
+                let at = on_house
+                    .get()
+                    .ok_or_else(|| harness("no house was laid to drag"))?;
+                if !drag_house(driver, at)? {
+                    return Err(refused(driver, "a drag of the house moved nothing"));
+                }
+                Ok(())
+            })
         });
     }
     if let Some(area) = picks.other_area {
@@ -493,45 +562,62 @@ fn fresh_strokes(driver: &mut EditorDriver, pass: u32) -> Result<(), Failure> {
     strokes_at(driver, middle, STROKE)
 }
 
-/// Hollows flooded on dry land round the stage's middle, as many as [`FLOODS`], each with a click
-/// of the armed liquid once its ghost shows the flood whole, and all of them taken back again. A
-/// flood the game refuses, as where it would drown ground someone must stand on, is passed over
-/// for the next site.
-fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
+/// Where a click of the armed liquid floods a hollow on dry land round the stage's middle, as many
+/// spots as [`FLOODS`], each beside the floods before it: found by flooding them, all of it taken
+/// back again. A flood the game refuses, as where it would drown ground someone must stand on, is
+/// passed over for the next hollow.
+fn find_floods(driver: &mut EditorDriver, land: &DryLand) -> Result<Vec<Pos<WindowPx>>, Failure> {
     let stage = driver.stage_at_rest()?;
     let first = driver.snapshot()?.undoable;
-    let mut laid = 0;
+    let mut found = Vec::new();
     for site in land.hollows(&stage) {
-        let before = driver.snapshot()?.undoable;
-        hands::move_pointer(driver, stage.window_point(site.at, site.ground))?;
-        let would = hands::wait_for(
-            driver,
-            "the liquid's ghost to show the flood whole",
-            BUDGET,
-            |snapshot| {
-                let drawing = &snapshot.stage.as_ref()?.drawing;
-                if drawing.refused.is_some() {
-                    return Some(false);
-                }
-                let tip = drawing.tip.as_deref()?;
-                (drawing.water.is_some() && !tip.ends_with(FLOOD_SPREADING)).then_some(true)
-            },
-        )?;
-        if !would {
-            continue;
-        }
-        hands::click(driver, Button::Left, 1)?;
-        if driver.edited_since(before)? {
-            laid += 1;
-            if laid == FLOODS {
-                break;
+        let at = stage.window_point(site.at, site.ground);
+        if flood(driver, at)? {
+            found.push(at);
+            if found.len() == FLOODS {
+                take_back(driver, first)?;
+                return Ok(found);
             }
         }
     }
-    if laid < FLOODS {
-        return Err(harness("too few hollows on dry land flooded"));
+    Err(harness("too few hollows on dry land flooded"))
+}
+
+/// The hollows at `spots` flooded, each with a click of the armed liquid, and all of them taken
+/// back again.
+fn floods(driver: &mut EditorDriver, spots: &[Pos<WindowPx>]) -> Result<(), Failure> {
+    let first = driver.snapshot()?.undoable;
+    for &spot in spots {
+        if !flood(driver, spot)? {
+            return Err(refused(driver, "a hollow that flooded no longer does"));
+        }
     }
     take_back(driver, first)
+}
+
+/// Whether a click of the armed liquid at `at`, once its ghost shows the flood whole, floods the
+/// ground there.
+fn flood(driver: &mut EditorDriver, at: Pos<WindowPx>) -> Result<bool, Failure> {
+    let before = driver.snapshot()?.undoable;
+    hands::move_pointer(driver, at)?;
+    let would = hands::wait_for(
+        driver,
+        "the liquid's ghost to show the flood whole",
+        BUDGET,
+        |snapshot| {
+            let drawing = &snapshot.stage.as_ref()?.drawing;
+            if drawing.refused.is_some() {
+                return Some(false);
+            }
+            let tip = drawing.tip.as_deref()?;
+            (drawing.water.is_some() && !tip.ends_with(FLOOD_SPREADING)).then_some(true)
+        },
+    )?;
+    if !would {
+        return Ok(false);
+    }
+    hands::click(driver, Button::Left, 1)?;
+    driver.edited_since(before)
 }
 
 /// Undoes every edit made since `first` edits stood undoable, and waits for the editor to load
@@ -576,6 +662,31 @@ impl DryLand {
                 well_inside(stage, stage.window_point(at, site.ground)).then_some(site)
             })
             .take(SITE_TRIES as usize)
+            .collect()
+    }
+
+    /// Where the stage shows ground round its middle that lies dry over the whole of a box of
+    /// [`STREW_BOX`], from corner to corner, as many as [`BOXES`]: what is strewn grows on dry
+    /// ground alone.
+    fn boxes(&self, stage: &EditorStage) -> Vec<(Pos<WindowPx>, Pos<WindowPx>)> {
+        let mut answers = GameAnswers::default();
+        self.sites(stage)
+            .into_iter()
+            .filter_map(|site| {
+                let (x, y) = (STREW_BOX.x, STREW_BOX.y);
+                let dry = [
+                    Offset::new(x, 0.0),
+                    Offset::new(0.0, y),
+                    Offset::new(x / 2.0, y / 2.0),
+                ]
+                .into_iter()
+                .all(|by| self.dry(&mut answers, site.at + by).is_some());
+                let across = self.dry(&mut answers, site.at + STREW_BOX)?;
+                let to = stage.window_point(across.at, across.ground);
+                (dry && well_inside(stage, to))
+                    .then(|| (stage.window_point(site.at, site.ground), to))
+            })
+            .take(BOXES as usize)
             .collect()
     }
 
@@ -651,24 +762,63 @@ struct Drawn {
     span: Offset<Meters>,
 }
 
-/// A floor, a way and a house drawn on dry land round the stage's middle, whichever of them the
-/// game has a kind of, each an edit, and all of them taken back again.
-fn draw_kinds(driver: &mut EditorDriver, land: &DryLand, drawn: &[Drawn]) -> Result<(), Failure> {
+/// A drag that lays what `card` is of, from where to where in the window.
+struct Drag {
+    card: Card,
+    from: Pos<WindowPx>,
+    to: Pos<WindowPx>,
+}
+
+impl Drag {
+    fn middle(&self) -> Pos<WindowPx> {
+        self.from + (self.to - self.from) * 0.5
+    }
+}
+
+/// The drags that lay each of `drawn` on dry land round the stage's middle, each beside those
+/// before it: found by drawing them, all of it taken back again.
+fn find_drags(
+    driver: &mut EditorDriver,
+    land: &DryLand,
+    drawn: &[Drawn],
+) -> Result<Vec<Drag>, Failure> {
     let first = driver.snapshot()?.undoable;
-    for drawn in drawn {
-        draw_on_dry_land(driver, land, drawn)?;
+    let drags = drawn
+        .iter()
+        .map(|drawn| draw_on_dry_land(driver, land, drawn, |_, _| Ok(true)))
+        .collect::<Result<_, _>>()?;
+    take_back(driver, first)?;
+    Ok(drags)
+}
+
+/// A floor, a way and a house drawn, whichever of them the game has a kind of, each an edit, and
+/// all of them taken back again.
+fn draw_kinds(driver: &mut EditorDriver, drags: &[Drag]) -> Result<(), Failure> {
+    let first = driver.snapshot()?.undoable;
+    for Drag { card, from, to } in drags {
+        arm(driver, card)?;
+        let before = driver.snapshot()?.undoable;
+        hands::drag(driver, Button::Left, &KeyModifiers::default(), *from, *to)?;
+        if !driver.edited_since(before)? {
+            return Err(refused(
+                driver,
+                &format!("a drag of {} laid nothing", card.name),
+            ));
+        }
     }
     take_back(driver, first)
 }
 
 /// Arms the card of `drawn` and drags it out on dry land round the stage's middle: at the first
-/// site where the drag is an edit, the game refusing it at those before. Gives where the middle of
-/// what was drawn shows.
+/// site where the drag is an edit and what it laid `serves`, the game refusing it at those before.
+/// Gives that drag.
 fn draw_on_dry_land(
     driver: &mut EditorDriver,
     land: &DryLand,
     drawn: &Drawn,
-) -> Result<Pos<WindowPx>, Failure> {
+    serves: impl Fn(&mut EditorDriver, &Drag) -> Result<bool, Failure>,
+) -> Result<Drag, Failure> {
+    let first = driver.snapshot()?.undoable;
     arm(driver, &drawn.card)?;
     let stage = driver.stage_at_rest()?;
     for site in land.sites(&stage) {
@@ -679,9 +829,19 @@ fn draw_on_dry_land(
         }
         let before = driver.snapshot()?.undoable;
         hands::drag(driver, Button::Left, &KeyModifiers::default(), from, to)?;
-        if driver.edited_since(before)? {
-            return Ok(from + (to - from) * 0.5);
+        if !driver.edited_since(before)? {
+            continue;
         }
+        let drag = Drag {
+            card: drawn.card.clone(),
+            from,
+            to,
+        };
+        if serves(driver, &drag)? {
+            return Ok(drag);
+        }
+        take_back(driver, first)?;
+        arm(driver, &drawn.card)?;
     }
     Err(harness(&format!(
         "no drag of {} on dry land laid anything",
@@ -689,35 +849,17 @@ fn draw_on_dry_land(
     )))
 }
 
-/// The house the setup laid and selected, dragged a little way over the ground and back, each
-/// drag an edit: the ground follows it where it comes to stand.
-fn drag_built(driver: &mut EditorDriver) -> Result<(), Failure> {
-    for by in [MOVE, -MOVE] {
-        driver.stage_at_rest()?;
-        let snapshot = driver.snapshot()?;
-        let house = snapshot
-            .selected
-            .first()
-            .ok_or_else(|| harness("the house laid is no longer selected"))?;
-        let from = snapshot
-            .stage
-            .iter()
-            .flat_map(|stage| &stage.marks)
-            .find(|mark| &mark.row == house)
-            .map(|mark| mark.at)
-            .ok_or_else(|| harness("the stage shows no mark of the house laid"))?;
-        hands::drag(
-            driver,
-            Button::Left,
-            &KeyModifiers::default(),
-            from,
-            from + by,
-        )?;
-        if !driver.edited_since(snapshot.undoable)? {
-            return Err(refused(driver, "a drag of the house moved nothing"));
+/// Whether the house that shows at `at`, selected, dragged a little way over the ground and back,
+/// moves both times, each drag an edit: the ground follows it where it comes to stand.
+fn drag_house(driver: &mut EditorDriver, at: Pos<WindowPx>) -> Result<bool, Failure> {
+    for (from, to) in [(at, at + MOVE), (at + MOVE, at)] {
+        let before = driver.snapshot()?.undoable;
+        hands::drag(driver, Button::Left, &KeyModifiers::default(), from, to)?;
+        if !driver.edited_since(before)? {
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Props of the armed kind put down with a click each, in a ring round the stage's middle.
@@ -734,8 +876,8 @@ fn place_props(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Boxes drawn with the card in hand, one after another round the stage's middle, each an edit: a
-/// pack of the creature to live in each, or the scatter strewn over it.
+/// Boxes drawn with the creature in hand, one after another round the stage's middle, each an
+/// edit: a pack of it to live in each.
 fn lay_boxes(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
     for from in ring(middle, BOX_RING, BOXES) {
@@ -750,49 +892,63 @@ fn lay_boxes(driver: &mut EditorDriver) -> Result<(), Failure> {
         if !driver.edited_since(before)? {
             return Err(refused(
                 driver,
-                "a box drawn with the card in hand laid nothing",
+                "a box drawn with the creature in hand laid nothing",
             ));
         }
     }
     Ok(())
 }
 
-/// Says what the scatter in hand strews, as a designer does on its card: the props added from what
-/// the scatter could have, which names one.
-fn name_strewn(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// The scatter in hand strewn over each of `boxes`, each an edit.
+fn strew(
+    driver: &mut EditorDriver,
+    boxes: &[(Pos<WindowPx>, Pos<WindowPx>)],
+) -> Result<(), Failure> {
+    if boxes.is_empty() {
+        return Err(harness("the stage shows no dry ground to strew over"));
+    }
+    for &(from, to) in boxes {
+        let before = driver.snapshot()?.undoable;
+        hands::drag(driver, Button::Left, &KeyModifiers::default(), from, to)?;
+        if !driver.edited_since(before)? {
+            return Err(refused(driver, "a box of the scatter strewed nothing"));
+        }
+    }
+    Ok(())
+}
+
+/// Says what the scatter in hand strews, as a designer does on its card: `prop`, picked among all
+/// that the button under the scatter's props offers.
+fn name_strewn(driver: &mut EditorDriver, prop: &Card) -> Result<(), Failure> {
     let stage = driver.stage()?.viewport;
-    let adder = hands::wait_for(driver, "the scatter's Add", BUDGET, |snapshot| {
-        snapshot
-            .ui
-            .iter()
+    let adder = hands::wait_for(driver, "the scatter's + Prop", BUDGET, |snapshot| {
+        let reads = |element: &ProbeUiElement, word: &str| {
+            element.rect.min_x() >= stage.max_x()
+                && (element.text.as_deref()).is_some_and(|text| text.ends_with(word))
+        };
+        let heading = (snapshot.ui.iter()).find(|element| reads(element, SCATTER_PROPS))?;
+        (snapshot.ui.iter())
             .filter(|element| {
                 element.button
-                    && element.rect.min_x() >= stage.max_x()
-                    && element
-                        .text
-                        .as_deref()
-                        .is_some_and(|text| text.ends_with(ADD))
+                    && reads(element, ADD_PROP)
+                    && element.rect.min_y() >= heading.rect.min_y()
             })
             .map(|element| element.rect)
-            // The place's own Add stands below the card of its scatter.
             .min_by(|one, other| one.min_y().total_cmp(&other.min_y()))
     })?;
     hands::move_pointer(driver, adder.center())?;
     hands::click(driver, Button::Left, 1)?;
-    let props = hands::wait_for(
-        driver,
-        "the scatter's props to be offered",
-        BUDGET,
-        |snapshot| {
-            let offered = |text: &str| text.lines().next() == Some(SCATTER_PROPS);
-            snapshot
-                .ui
-                .iter()
-                .find(|element| element.text.as_deref().is_some_and(offered))
-                .map(|element| element.rect)
-        },
-    )?;
-    hands::move_pointer(driver, props.center())?;
+    hands::wait_for(driver, "the props to be offered", BUDGET, |snapshot| {
+        snapshot.picker.as_ref().map(drop)
+    })?;
+    hands::type_text(driver, &prop.name)?;
+    let row = hands::wait_for(driver, "the prop to be offered", BUDGET, |snapshot| {
+        let picker = snapshot.picker.as_ref()?;
+        (picker.rows.iter())
+            .find(|row| row.file == prop.file && picker.typed == prop.name)
+            .map(|row| row.rect)
+    })?;
+    hands::move_pointer(driver, row.center())?;
     hands::click(driver, Button::Left, 1)?;
     hands::move_pointer(driver, stage.center())?;
     hands::wait_for(driver, "the scatter's ghost to strew", BUDGET, |snapshot| {
@@ -826,153 +982,173 @@ fn metres_per_pixel(stage: &EditorStage) -> f64 {
     2.0 * stage.distance.0 * (lens / 2.0).tan() / f64::from(stage.viewport.height().max(1.0))
 }
 
-/// The stage wheeled in a line at a time until it shows [`MOVES`] things to move clear of the
-/// pins, as a designer draws in to what they move: drawn back over a neighbourhood, a town's
-/// things stand under the pins of the places in it.
-fn draw_in_to_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// The stage wheeled in a line at a time until it shows `count` things clear of the pins that
+/// `serve`, as a designer draws in to what they work on: drawn back over a neighbourhood, a town's
+/// things stand under the pins of the places in it. Gives their rows of the scene, found by
+/// playing `serves` on those found so far with the next last, all of it taken back again: what
+/// doesn't serve, as where the area's rules keep it as it stands, is passed over.
+fn draw_in_to(
+    driver: &mut EditorDriver,
+    count: usize,
+    serves: fn(&mut EditorDriver, &[String]) -> Result<bool, Failure>,
+) -> Result<Vec<String>, Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
-    hands::move_pointer(driver, middle)?;
     loop {
+        hands::move_pointer(driver, middle)?;
         let stage = driver.stage_at_rest()?;
-        if movable(&stage).len() >= MOVES {
-            return Ok(());
+        let marks = apart(&stage);
+        if marks.len() >= count {
+            let mut found = Vec::new();
+            for mark in marks.into_iter().take(MARK_TRIES) {
+                let first = driver.snapshot()?.undoable;
+                found.push(mark.row);
+                if !serves(driver, &found)? {
+                    found.pop();
+                }
+                take_back(driver, first)?;
+                if found.len() == count {
+                    let_go(driver)?;
+                    return Ok(found);
+                }
+            }
+            let_go(driver)?;
         }
         if driver.leap(-1)?.distance == stage.distance {
             return Err(harness(&format!(
-                "the stage shows fewer than {MOVES} things to move however near it draws"
+                "the stage shows fewer than {count} things that serve however near it draws"
             )));
         }
     }
 }
 
-/// What the stage holds nearest its middle, as many as [`MOVES`], each far enough inside the
-/// stage to be dragged [`MOVE`] and stay on it, and [`APART`] from every other mark: where two
-/// show as one, a press picks only one of them.
-fn movable(stage: &EditorStage) -> Vec<Pos<WindowPx>> {
-    let marks: Vec<Pos<WindowPx>> = stage.marks.iter().map(|mark| mark.at).collect();
+/// What the stage holds nearest its middle first, each far enough inside the stage to be dragged
+/// [`MOVE`] and stay on it, and [`APART`] from every other mark: where two show as one, a press
+/// picks only one of them.
+fn apart(stage: &EditorStage) -> Vec<EditorStageMark> {
     let alone = |at: Pos<WindowPx>| {
-        marks
+        stage
+            .marks
             .iter()
-            .filter(|&&other| (other - at).length() < APART)
+            .filter(|other| (other.at - at).length() < APART)
             .count()
             == 1
     };
-    marks
+    stage
+        .marks
         .iter()
-        .copied()
-        .filter(|&at| {
+        .filter(|mark| {
             stage
                 .viewport
                 .inflate(-MOVE.x.abs(), -MOVE.y.abs())
-                .contains(at)
-                && alone(at)
+                .contains(mark.at)
+                && alone(mark.at)
         })
-        .take(MOVES)
+        .cloned()
         .collect()
 }
 
-/// What the stage holds nearest its middle dragged a little way, one after another, each drag
-/// an edit the editor makes and checks, kept or refused as the area's rules say: a drag that
-/// changes nothing and draws no word from the editor is a drag that never landed.
-fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let stage = driver.stage_at_rest()?;
-    let middle = stage.viewport.center();
-    let marks = movable(&stage);
-    if marks.is_empty() {
-        return Err(harness("the stage shows nothing to move near its middle"));
-    }
-    for from in marks {
-        let before = driver.snapshot()?;
+/// Whether what stands at `row` of the scene, dragged a little way over the ground and back, moves
+/// both times, each drag an edit.
+fn drag_there_and_back(driver: &mut EditorDriver, row: &str) -> Result<bool, Failure> {
+    for by in [MOVE, -MOVE] {
+        let stage = driver.stage_at_rest()?;
+        let Some(from) = stage.marks.iter().find(|mark| mark.row == row) else {
+            return Ok(false);
+        };
+        let before = driver.snapshot()?.undoable;
         hands::drag(
             driver,
             Button::Left,
             &KeyModifiers::default(),
-            from,
-            from + MOVE,
+            from.at,
+            from.at + by,
         )?;
-        let edited = driver.edited_since(before.undoable)?;
-        let said = driver.snapshot()?;
-        if !edited && (said.line.is_none() || message(&said) == message(&before)) {
-            return Err(refused(driver, "a drag of a mark moved nothing"));
+        if !driver.edited_since(before)? {
+            return Ok(false);
         }
-        hands::move_pointer(driver, middle)?;
     }
-    Ok(())
+    Ok(true)
 }
 
-/// What the stage holds near its middle picked a few at once, copied, pasted beside, and the
-/// pasted copies picked and deleted again.
-fn copy_paste(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let stage = driver.stage_at_rest()?;
-    let middle = stage.viewport.center();
-    let originals: Vec<Pos<WindowPx>> = stage
-        .marks
-        .iter()
-        .map(|mark| mark.at)
-        .take(COPIES)
-        .collect();
-    pick(driver, &originals)?;
-    driver.shortcut(CTRL, "c")?;
-    let marked: HashSet<String> = driver
-        .stage()?
-        .marks
+/// What stands at `rows` of the scene picked at once, copied, pasted beside, and the pasted copies
+/// picked and deleted again: whether every one of them was, each step an edit.
+fn copy_paste(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
+    let held: HashSet<String> = marked(driver)?.into_iter().collect();
+    if !paste_beside(driver, rows)? {
+        let_go(driver)?;
+        return Ok(false);
+    }
+    let_go(driver)?;
+    let copies: Vec<String> = marked(driver)?
         .into_iter()
-        .map(|mark| mark.row)
+        .filter(|row| !held.contains(row))
         .collect();
+    let deleted = copies.len() == rows.len() && pick(driver, &copies)? && {
+        let before = driver.snapshot()?.undoable;
+        hands::key(driver, "Delete")?;
+        driver.edited_since(before)?
+    };
+    let_go(driver)?;
+    Ok(deleted)
+}
+
+/// The rows of what the stage marks.
+fn marked(driver: &mut EditorDriver) -> Result<Vec<String>, Failure> {
+    let marks = driver.stage_at_rest()?.marks;
+    Ok(marks.into_iter().map(|mark| mark.row).collect())
+}
+
+/// Picks what stands at `rows` of the scene, copies it, and clicks a copy of it down beside the
+/// stage's middle: whether all of it was picked and that is an edit.
+fn paste_beside(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
+    if !pick(driver, rows)? {
+        return Ok(false);
+    }
+    driver.shortcut(CTRL, "c")?;
     let before = driver.snapshot()?.undoable;
     driver.shortcut(CTRL, "v")?;
+    let middle = driver.stage()?.viewport.center();
     hands::move_pointer(driver, middle + PASTE_OFFSET)?;
     driver.settled()?;
     hands::click(driver, Button::Left, 1)?;
-    if !driver.edited_since(before)? {
-        return Err(refused(driver, "pasting placed nothing"));
-    }
-    // Once to put the card of what was copied down, once more to let the originals go.
-    select(driver)?;
-    select(driver)?;
-    let copies = hands::wait_for(
-        driver,
-        "the pasted copies to be marked",
-        BUDGET,
-        |snapshot| {
-            let new: Vec<Pos<WindowPx>> = snapshot
-                .stage
-                .as_ref()?
-                .marks
-                .iter()
-                .filter(|mark| !marked.contains(&mark.row))
-                .map(|mark| mark.at)
-                .take(COPIES)
-                .collect();
-            (!new.is_empty()).then_some(new)
-        },
-    )?;
-    pick(driver, &copies)?;
-    let before = driver.snapshot()?.undoable;
-    hands::key(driver, "Delete")?;
-    if !driver.edited_since(before)? {
-        return Err(harness("Delete deleted nothing"));
-    }
-    select(driver)
+    driver.edited_since(before)
 }
 
-/// Selects what stands at `marks`: a click on the first, and each other added with the key held.
-fn pick(driver: &mut EditorDriver, marks: &[Pos<WindowPx>]) -> Result<(), Failure> {
-    let Some((&first, rest)) = marks.split_first() else {
-        return Err(harness("the stage shows nothing to copy near its middle"));
-    };
-    hands::move_pointer(driver, first)?;
-    hands::click(driver, Button::Left, 1)?;
-    for &mark in rest {
-        hands::move_pointer(driver, mark)?;
-        hands::hold(driver, &CTRL, |driver| {
+/// Selects what stands at `rows` of the scene: a click on the first, and each other added with the
+/// key held. Whether each click picked what the stage marks there: something nearer the camera may
+/// stand before it.
+fn pick(driver: &mut EditorDriver, rows: &[String]) -> Result<bool, Failure> {
+    let stage = driver.stage_at_rest()?;
+    for (index, row) in rows.iter().enumerate() {
+        let mark = stage
+            .marks
+            .iter()
+            .find(|mark| &mark.row == row)
+            .ok_or_else(|| harness("the stage no longer shows what is to be picked"))?;
+        hands::move_pointer(driver, mark.at)?;
+        let held = if index == 0 { KeyModifiers::NONE } else { CTRL };
+        hands::hold(driver, &held, |driver| {
             hands::click(driver, Button::Left, 1).map(drop)
         })?;
+        if !driver.settled()?.selected.contains(row) {
+            return Ok(false);
+        }
     }
-    if driver.settled()?.selected.is_empty() {
-        return Err(harness("clicking the stage's marks picked nothing"));
+    Ok(true)
+}
+
+/// Puts down the card in hand, then lets go of what is selected.
+fn let_go(driver: &mut EditorDriver) -> Result<(), Failure> {
+    select(driver)?;
+    if driver.settled()?.selected.iter().any(|row| is_row(row)) {
+        select(driver)?;
     }
     Ok(())
+}
+
+/// Whether `selected` names a row of the scene rather than the file the page is about.
+fn is_row(selected: &str) -> bool {
+    selected.starts_with('/')
 }
 
 /// Strokes of the brush, every one of them undone, then done again, then undone.
@@ -1127,7 +1303,7 @@ fn stand_on(driver: &mut EditorDriver, path: &str) -> Result<EditorTab, Failure>
 
 /// Arms `card`: searched for by its name, and armed by a click on it.
 fn arm(driver: &mut EditorDriver, card: &Card) -> Result<(), Failure> {
-    let Card { kind, name } = card;
+    let Card { kind, name, .. } = card;
     let middle = driver.stage()?.viewport.center();
     hands::move_pointer(driver, middle)?;
     hands::key(driver, SEARCH)?;
@@ -1306,7 +1482,7 @@ const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
 const PASS_SHIFT: f32 = 23.0;
 const PASS_SHIFTS_WITHIN: f32 = 240.0;
 /// How many floods the liquid scenario lays, of how many spots it tries.
-const FLOODS: u32 = 3;
+const FLOODS: usize = 3;
 /// How many spots of dry land a scenario tries a gesture the game may refuse at.
 const SITE_TRIES: u32 = 12;
 /// What the ghost of a liquid's flood ends on while the flood still spreads.
@@ -1342,23 +1518,24 @@ const PLACE_RING: f32 = 140.0;
 const BOXES: u32 = 4;
 const BOX_RING: f32 = 120.0;
 const BOX_SPAN: Offset<WindowPx> = Offset::new(90.0, 60.0);
-/// How much ground the stage takes in for the boxes of packs and scatters: each then covers a few
-/// metres.
+/// How much ground the stage takes in for the boxes of packs: each then covers a few metres.
 const BOXED_ACROSS: Meters = Meters(24.0);
-/// How the panel words the button that adds what a thing could have, and the entry of the props a
-/// scatter strews.
-const ADD: &str = "Add";
+/// How the panel heads the props a scatter strews, and words the button that adds one.
 const SCATTER_PROPS: &str = "Props";
-/// How much ground the stage takes in for what is built, and how far the drags of a floor, a way
-/// and a house go over it: a house roomy enough for any kind's flight of stairs.
+const ADD_PROP: &str = "Prop";
+/// How much ground the stage takes in for what is built or strewn, and how far the drags of a
+/// floor, a way, a scatter and a house go over it: a house roomy enough for any kind's flight of stairs.
 const BUILT_ACROSS: Meters = Meters(90.0);
 const FLOOR_BOX: Offset<Meters> = Offset::new(8.0, 6.0);
 const WAY_RUN: Offset<Meters> = Offset::new(16.0, 6.0);
+const STREW_BOX: Offset<Meters> = Offset::new(7.0, 5.0);
 const HOUSE_BOX: Offset<Meters> = Offset::new(12.0, 9.0);
 const MOVES: usize = 4;
 const MOVE: Offset<WindowPx> = Offset::new(60.0, 40.0);
 /// Pixels apart two marks must show for a press to tell them apart.
 const APART: f32 = 12.0;
+/// How many of the marks nearest the stage's middle are tried for things a drag moves.
+const MARK_TRIES: usize = 12;
 const COPIES: usize = 3;
 /// Close enough to what was copied that the copies stay among what the probe marks.
 const PASTE_OFFSET: Offset<WindowPx> = Offset::new(36.0, 24.0);

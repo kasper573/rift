@@ -184,8 +184,7 @@ const SAVE: &str = "editor-save";
 const SAVED_EDIT: &str = "editor-place";
 
 /// Gates how long an edit takes to be on disk once it is made: the edits of [`SAVED_EDIT`] made in
-/// an editor on a copy of `game`, opened on `area` and stood as `worked` has it, the last of them
-/// timed.
+/// an editor opened on `area` of `game` and stood as `worked` has it, the last of them timed.
 fn save(
     game: &Path,
     content: &Content,
@@ -195,15 +194,12 @@ fn save(
     args: &BenchArgs,
     report: &mut Option<BenchReport>,
 ) -> Result<(), String> {
-    let copy = tempfile::tempdir().map_err(|error| format!("a folder to save in: {error}"))?;
-    super::load::copy_folder(game, copy.path())?;
     let edit = super::scenarios::editor::catalogue(content)
         .into_iter()
         .find(|scenario| scenario.name == SAVED_EDIT)
         .ok_or_else(|| format!("no {SAVED_EDIT} scenario to save the edit of"))?;
-    let mut driver =
-        EditorDriver::start(copy.path(), area, worked, VideoPreset::Lowest, steps, false)
-            .map_err(|failure| failure_text(&failure))?;
+    let mut driver = EditorDriver::start(game, area, worked, VideoPreset::Lowest, steps, false)
+        .map_err(|failure| failure_text(&failure))?;
     let saved = (|| {
         driver.opened()?;
         (edit.setup)(&mut driver)?;
@@ -228,8 +224,6 @@ fn save(
     Ok(())
 }
 
-/// Every one of `scenarios` measured on `driver` at `video`, as often as `args` repeats them, the
-/// driver started anew by `start` when it dies.
 /// Plays each of `scenarios` as many times as `args` asks, every run on an editor of its own as
 /// `start` opens it, so no run starts where another left the editor: `driver`, freshly opened,
 /// takes the first. What every editor held at its most is kept in `peak`.
@@ -284,7 +278,7 @@ fn play(
     Ok(())
 }
 
-/// An editor on the game, played through its window.
+/// An editor on a copy of the game, played through its window.
 pub struct EditorDriver {
     editor: Child,
     probe: ProbeDriver,
@@ -301,8 +295,10 @@ pub struct EditorDriver {
 }
 
 impl EditorDriver {
-    /// The editor opened on `game` with `area` in view and `then` played after, shown as `video`
-    /// asks, on a desktop of its own, every step it is put through noted in the log at `steps`.
+    /// The editor opened on a copy of `game` of its own, as it writes every edit to the folder it
+    /// is on: the game stays as it was, and no editor finds what another did to it. It shows `area`
+    /// with `then` played after, as `video` asks, on a desktop of its own, every step it is put
+    /// through noted in the log at `steps`.
     /// Its frames count from its first, for [`EditorDriver::opened`]. It times every run of its
     /// systems through what is measured where `systems` asks, which costs the frames measured.
     pub fn start(
@@ -313,7 +309,9 @@ impl EditorDriver {
         steps: &Path,
         systems: bool,
     ) -> Result<EditorDriver, Failure> {
-        let folder = tempfile::tempdir().expect("a folder for the editor's settings and log");
+        let folder = tempfile::tempdir().expect("a folder for the editor's game, settings and log");
+        let copy = folder.path().join(GAME_COPY);
+        super::load::copy_folder(game, &copy).map_err(Failure::Harness)?;
         let user = folder.path().join("user");
         UserFolder::at(user.clone()).save_settings(&EditorSettings {
             video: video.preferences(),
@@ -324,7 +322,7 @@ impl EditorDriver {
         let log = File::create(folder.path().join(EDITOR_LOG)).expect("an editor log");
         let launched = Instant::now();
         let mut editor = Command::new(binaries::beside(EDITOR))
-            .arg(game)
+            .arg(&copy)
             .arg("--scene")
             .arg(
                 serde_json::to_string(
@@ -647,7 +645,12 @@ impl EditorDriver {
     /// Whether an edit came of the input just sent and held, once the editor has made and checked
     /// it: `before` edits stood undoable before the input.
     pub fn edited_since(&mut self, before: usize) -> Result<bool, Failure> {
-        Ok(self.undoable_once_checked()? > before)
+        let edited = self.undoable_once_checked()? > before;
+        let snapshot = self.snapshot()?;
+        let said = snapshot.line.map_or_else(String::new, |line| line.text);
+        let made = if edited { "an edit" } else { "no edit" };
+        self.note(&format!("{made}; the editor's line reads: {said:?}"));
+        Ok(edited)
     }
 
     /// How many edits stand undoable once the editor has drawn a few frames after the input just
@@ -811,6 +814,8 @@ impl Measuring {
     }
 }
 
+/// The copy of the game an editor works on, in the folder of what is kept for it.
+const GAME_COPY: &str = "game";
 const EDITOR_LOG: &str = "editor.log";
 const FRAME_LOG: &str = "frames.jsonl";
 const LOG_TAIL: usize = 40;
