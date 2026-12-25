@@ -520,10 +520,9 @@ impl Bundle for PropDef {
             return;
         };
         self.model = Some(ModelRef::new(kept.path(glb)));
-        let info = kept.gltf_info(glb);
-        let weight = kept.weight(glb);
+        let read = kept.gltf_info(glb);
         if let Some(opening) = &mut self.opening
-            && let Some(info) = &info
+            && let Some((info, _)) = &read
             && let Some(bytes) = kept.bytes(glb)
             && let Ok(triangles) = gltf::triangles(&bytes)
         {
@@ -543,7 +542,7 @@ impl Bundle for PropDef {
                 parts.config_errors(cx);
             }
         }
-        let Some(info) = info else {
+        let Some((info, weight)) = read else {
             return;
         };
         let mut cx = RowCheck::default();
@@ -1317,10 +1316,8 @@ pub fn check_pictured(loading: &mut Loading) {
 /// The rule an opening breaks whose model leaves no hole in the wall that takes it.
 const CUTS_NOTHING: &str = "an opening that cuts nothing";
 
-fn check_mesh(info: &GltfInfo, weight: Option<FileSize>, cx: &mut RowCheck) {
-    if let Some(weight) = weight
-        && weight > MAX_PROP_BYTES
-    {
+fn check_mesh(info: &GltfInfo, weight: FileSize, cx: &mut RowCheck) {
+    if weight > MAX_PROP_BYTES {
         cx.error(
             "",
             "model too heavy",

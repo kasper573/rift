@@ -2109,10 +2109,7 @@ fn stand_on_storeys(
         let (Some(stands), Some(at)) = (placed.stands, placed.module.anchor()) else {
             continue;
         };
-        let under = stood.deck_at(at).map_or_else(
-            || ground.heights.height_at(at),
-            |(_, deck)| deck.height_at(at),
-        );
+        let deck = stood.deck_at(at).map(|(_, deck)| deck.height_at(at));
         let over = if stands.storey.is_ground() {
             stands.lift
         } else {
@@ -2143,14 +2140,15 @@ fn stand_on_storeys(
                 ));
                 continue;
             };
+            let under = deck.unwrap_or_else(|| ground.heights.height_at(at));
             Meters(floor.height.0 + stands.lift.0 - under.0)
         };
         match &mut placed.module {
             LaidModule::Prop(prop) => prop.rise = over,
             LaidModule::Object(object) => object.rise = over,
             LaidModule::Light(light) => {
-                let deck = under.0 - ground.heights.height_at(at).0;
-                light.height = Meters(light.height.0 + over.0 - stands.lift.0 + deck);
+                let raised = deck.map_or(0.0, |deck| deck.0 - ground.heights.height_at(at).0);
+                light.height = Meters(light.height.0 + over.0 - stands.lift.0 + raised);
             }
             _ => {}
         }
@@ -3732,13 +3730,18 @@ fn check_used(
 ) {
     let near = walk_reach(area);
     let spacing = area.bodies.spacing().0.max(CELL.0);
-    let standing: Vec<&PropPlacement> = modules
+    let (standing, grounds): (Vec<&PropPlacement>, Vec<Rect<Meters>>) = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            LaidModule::Prop(prop) => Some(prop),
+            LaidModule::Prop(prop) => {
+                let footprint = &prop.prop.get(content).footprint;
+                Some((prop, footprint.bounds(prop.at, prop.yaw, prop.scale)?))
+            }
             _ => None,
         })
-        .collect();
+        .unzip();
+    let mut standing_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
+    standing_index.refile(grounds);
     let walk = area.walk();
     for placed in modules {
         match &placed.module {
@@ -3786,13 +3789,17 @@ fn check_used(
                     let sides = (half / spacing).floor() as i32;
                     (0..(stretch / spacing).ceil() as u32).find_map(|step| {
                         let at = ends[0] + along * (f64::from(step) * spacing);
-                        let by = standing.iter().find(|prop| {
-                            let footprint = &prop.prop.get(content).footprint;
-                            footprint.covers(prop.at, prop.yaw, prop.scale, at)
-                        })?;
+                        let near = standing_index.near(at, Meters(spacing));
+                        let by = near
+                            .filter(|&index| {
+                                let prop = standing[index];
+                                let footprint = &prop.prop.get(content).footprint;
+                                footprint.covers(prop.at, prop.yaw, prop.scale, at)
+                            })
+                            .min()?;
                         let passed = (-sides..=sides)
                             .any(|side| walk.walkable(at + across * (f64::from(side) * spacing)));
-                        (!passed).then_some((at, *by))
+                        (!passed).then_some((at, standing[by]))
                     })
                 });
                 if let Some((at, by)) = closed {

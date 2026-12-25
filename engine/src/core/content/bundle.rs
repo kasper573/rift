@@ -10,8 +10,8 @@ use super::files::{CONFIG_FILE, DATA_PART, FileShape, fields_file, part_file, va
 use super::gltf::GltfInfo;
 use super::id::{ContentScope, with_content};
 use super::load::{
-    ContentFolder, FileKey, FileVersion, FileWriter, named_files, named_media, names_missing_files,
-    parse_json, reference_errors, shape_error,
+    ContentFolder, FileHash, FileKey, FileVersion, FileWriter, named_files, named_media,
+    names_missing_files, parse_json, reference_errors, shape_error,
 };
 use super::locate::JsonIndex;
 use super::report::{ContentProblem, ErrorPlace, LoadError};
@@ -152,6 +152,7 @@ pub struct Parts<'a> {
     indexes: Vec<(String, Arc<JsonIndex>)>,
     media: Vec<String>,
     names: Vec<FileKey>,
+    hashes: Vec<(String, FileHash)>,
     whole: bool,
 }
 
@@ -174,6 +175,7 @@ impl<'a> Parts<'a> {
             indexes: Vec::new(),
             media: Vec::new(),
             names: Vec::new(),
+            hashes: Vec::new(),
             whole: true,
         }
     }
@@ -241,34 +243,30 @@ impl<'a> Parts<'a> {
         )
     }
 
-    /// What the model at `part` holds, when it reads.
-    pub fn gltf_info(&self, part: &str) -> Option<GltfInfo> {
+    /// What the model at `part` holds and how much its file weighs, when it reads.
+    pub fn gltf_info(&mut self, part: &str) -> Option<(GltfInfo, FileSize)> {
         let path = self.path(part);
-        let bytes = self.folder.read(&path).ok()?;
-        let checked = self.folder.checked(&path);
-        super::media::gltf_info(
-            &path,
-            checked.as_ref().map(|file| file.hash.as_str()),
-            &bytes,
-        )
+        let (bytes, hash) = self.hashed(&path)?;
+        let info = super::media::gltf_info(&path, Some(&hash.hash), &bytes)?;
+        Some((info, FileSize(bytes.len())))
     }
 
     /// How long the sound at `part` plays, when it reads.
-    pub fn sound_length(&self, part: &str) -> Option<Seconds> {
+    pub fn sound_length(&mut self, part: &str) -> Option<Seconds> {
         let path = self.path(part);
-        let bytes = self.folder.read(&path).ok()?;
-        let checked = self.folder.checked(&path);
-        super::media::sound_length(
-            &path,
-            checked.as_ref().map(|file| file.hash.as_str()),
-            &bytes,
-        )
+        let (bytes, hash) = self.hashed(&path)?;
+        super::media::sound_length(&path, Some(&hash.hash), &bytes)
     }
 
-    /// How much the file at `part` weighs.
-    pub fn weight(&self, part: &str) -> Option<FileSize> {
-        let bytes = self.folder.read(&self.path(part)).ok()?;
-        Some(FileSize(bytes.len()))
+    /// The file at `path` and its hash, which the load then needs not read it again for.
+    fn hashed(&mut self, path: &str) -> Option<(Vec<u8>, FileHash)> {
+        let bytes = self.folder.read(path).ok()?;
+        let hash = self.folder.checked(path).unwrap_or_else(|| {
+            let hash = FileHash::of(&bytes);
+            self.hashes.push((path.to_owned(), hash.clone()));
+            hash
+        });
+        Some((bytes, hash))
     }
 
     /// The problems `check` found in the bundle's config, each at its place there.
@@ -465,17 +463,20 @@ impl<'a> Parts<'a> {
             indexes: self.indexes,
             media: self.media,
             names: self.names,
+            hashes: self.hashes,
             whole: self.whole,
         }
     }
 }
 
 /// What reading a bundle's parts found: its problems, the index of each JSON part, the media and
-/// content files the parts name, and whether every JSON part parsed naming only files there are.
+/// content files the parts name, the hash of each part read whole that nothing vouched for, and
+/// whether every JSON part parsed naming only files there are.
 pub(super) struct PartsRead {
     pub errors: Vec<LoadError>,
     pub indexes: Vec<(String, Arc<JsonIndex>)>,
     pub media: Vec<String>,
     pub names: Vec<FileKey>,
+    pub hashes: Vec<(String, FileHash)>,
     pub whole: bool,
 }

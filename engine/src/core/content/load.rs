@@ -1038,12 +1038,27 @@ pub(super) struct KeptFrom {
 pub(super) fn load_folder(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
+    told: Told,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+    stance: Stance,
+) -> Result<Content, Box<KeptFrom>> {
+    std::thread::scope(|beside| {
+        // Hashing every shape takes a while and needs nothing of the folder, whose rows are held
+        // to the version only once they are read.
+        beside.spawn(|| registry.version());
+        load_rows(registry, folder, told, purpose, earlier, stance)
+    })
+}
+
+fn load_rows(
+    registry: &ContentRegistry,
+    folder: Arc<dyn ContentFolder>,
     Told { build, outcome }: Told,
     purpose: LoadPurpose,
     earlier: Option<Content>,
     stance: Stance,
 ) -> Result<Content, Box<KeptFrom>> {
-    let version = registry.version();
     let paths = folder.paths_version();
     let (listing, errors) = timeline::time("load: list files", || {
         match earlier
@@ -1064,8 +1079,9 @@ pub(super) fn load_folder(
         LoadPurpose::Play => Unvouched::all(&listing),
     });
     let kept_from = |loading: Loading, errors: Vec<LoadError>| {
+        let version = registry.version().0;
         Box::new(KeptFrom {
-            report: LoadReport::new(folder.name(), build, version.0.clone(), outcome, errors),
+            report: LoadReport::new(folder.name(), build, version, outcome, errors),
             gaps: distinct(loading.gaps),
             gapped: loading.gapped,
             names: loading.names,
@@ -1092,6 +1108,7 @@ pub(super) fn load_folder(
         settings_broken: false,
         media: Vec::new(),
         hashed: Vec::new(),
+        hashed_early: HashMap::new(),
         kept: HashMap::new(),
         purpose,
         stance,
@@ -1110,6 +1127,7 @@ pub(super) fn load_folder(
         return Err(kept_from(loading, distinct(errors)));
     }
     timeline::time("load: check rows", || loading.check_rows(registry));
+    let version = registry.version();
     loading.check_version(registry, &version);
     loading.run_step(registry, LoadStep::Rows);
     if !loading.gapped.is_empty() {
@@ -1294,6 +1312,7 @@ pub(super) fn check_files(
         settings_broken: false,
         media: Vec::new(),
         hashed: Vec::new(),
+        hashed_early: HashMap::new(),
         kept: HashMap::new(),
         purpose: LoadPurpose::Check,
         stance: Stance::Held,
@@ -1404,6 +1423,8 @@ pub struct Loading {
     media: Vec<String>,
     /// The files the folder didn't vouch for, hashed by this load.
     hashed: Vec<(String, FileHash)>,
+    /// The hash of each file hashed as the rows were read, until every file is.
+    hashed_early: HashMap<String, FileHash>,
     /// The paths of the rows taken in as the earlier load read them, by their type's name.
     kept: HashMap<&'static str, HashSet<String>>,
     purpose: LoadPurpose,
@@ -1801,6 +1822,7 @@ impl Loading {
                         self.indexes.insert(fields_file(&path), index);
                     }
                     self.indexes.extend(parsed.parts);
+                    self.hashed_early.extend(parsed.hashes);
                     if parsed.errors.iter().any(|error| self.fails(&error.problem)) {
                         self.failed.insert(file.clone());
                     }
@@ -1952,21 +1974,30 @@ impl Loading {
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
     ) -> BTreeSet<String> {
+        let listing = &self.listing;
+        let defaults: Vec<(String, &dyn Laying)> = registry
+            .defaulted()
+            .into_iter()
+            .filter_map(|table| {
+                let file = default_file(table);
+                let there = listing.defaults.contains(table);
+                let used = match table {
+                    SETTINGS => listing.settings,
+                    _ => (listing.content.get(table)).is_some_and(|paths| !paths.is_empty()),
+                };
+                let asked = (there || used) && only.is_none_or(|only| only.contains(&file));
+                if !asked {
+                    return None;
+                }
+                Some((file, registry.laying(table)?))
+            })
+            .collect();
+        let folder = self.folder.clone();
+        let read = self.each(defaults, |(file, laying)| {
+            (file, check_default(laying, folder.as_ref(), scope))
+        });
         let mut media = BTreeSet::new();
-        for table in registry.defaulted() {
-            let file = default_file(table);
-            let there = self.listing.defaults.contains(table);
-            let used = match table {
-                SETTINGS => self.listing.settings,
-                _ => !self.listing.paths_of(table).is_empty(),
-            };
-            if !(there || used) || only.is_some_and(|only| !only.contains(&file)) {
-                continue;
-            }
-            let Some(laying) = registry.laying(table) else {
-                continue;
-            };
-            let read = check_default(laying, self.folder.as_ref(), scope);
+        for (file, read) in read {
             media.extend(read.media);
             if let Some(index) = read.index {
                 self.indexes.insert(file, index);
@@ -2045,53 +2076,67 @@ impl Loading {
             .map(|file| (file, false))
             .collect();
         files.extend(self.media.iter().map(|file| (file.clone(), thorough)));
-        let mut hashes = self.hashes_of(files);
-        let pictures: BTreeSet<String> = self.pictures_of_models(&hashes);
+        let (mut hashes, named) = self.hashes_of(files);
+        // What a model misses, the check of it tells.
+        let pictures: Vec<String> = named
+            .into_iter()
+            .filter(|file| !hashes.contains_key(file) && self.folder.version(file).is_some())
+            .collect();
         self.media.extend(pictures.iter().cloned());
-        hashes.extend(self.hashes_of(pictures.into_iter().map(|file| (file, thorough)).collect()));
+        let pictures = pictures.into_iter().map(|file| (file, thorough)).collect();
+        hashes.extend(self.hashes_of(pictures).0);
         self.built(FileHashes(hashes));
         self.built(BundlePartLists::of(&self.listing));
     }
 
-    /// The pictures the models among `hashes` draw with that nothing else of the game names, those
-    /// that are there: what a model misses, the check of it tells.
-    fn pictures_of_models(&self, hashes: &BTreeMap<String, FileHash>) -> BTreeSet<String> {
-        let folder = self.folder.clone();
-        let models: Vec<(String, String)> = (hashes.iter())
-            .filter(|(file, _)| AssetKind::of(file) == Some(AssetKind::Model))
-            .map(|(file, hash)| (file.clone(), hash.hash.clone()))
-            .collect();
-        let named = self.each(models, |(model, hash)| {
-            super::media::pictures_of(&model, &hash, || folder.read(&model))
-        });
-        let named: BTreeSet<String> = named.into_iter().flatten().collect();
-        let apart = named.into_iter().filter(|file| !hashes.contains_key(file));
-        apart
-            .filter(|file| folder.version(file).is_some())
-            .collect()
-    }
-
     /// The hash of each of `files`, asking the folder whether it is known to be whole of those
-    /// marked.
-    fn hashes_of(&mut self, files: Vec<(String, bool)>) -> BTreeMap<String, FileHash> {
+    /// marked, and every picture the models among them draw with.
+    fn hashes_of(
+        &mut self,
+        files: Vec<(String, bool)>,
+    ) -> (BTreeMap<String, FileHash>, BTreeSet<String>) {
         let root = self.folder.clone();
+        let early = std::mem::take(&mut self.hashed_early);
         let vouched = &self.unvouched.vouched;
-        let hashed: Vec<(String, io::Result<(FileHash, bool)>)> =
-            self.each(files, |(file, ask)| {
-                // The folder was asked of the content files as the load began; media is known only
-                // once the rows that name it are read.
-                let checked = vouched
-                    .get(&file)
-                    .cloned()
-                    .or_else(|| ask.then(|| root.checked(&file)).flatten());
-                let hashed = match checked {
-                    Some(checked) => Ok((checked, true)),
-                    None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
-                };
-                (file, hashed)
-            });
+        let hashed: Vec<HashedFile> = self.each(files, |(file, ask)| {
+            // The folder was asked of the content files as the load began; media is known only
+            // once the rows that name it are read.
+            let checked = vouched
+                .get(&file)
+                .cloned()
+                .or_else(|| ask.then(|| root.checked(&file)).flatten());
+            let mut read = None;
+            let hashed = match (checked, early.get(&file)) {
+                (Some(checked), _) => Ok((checked, true)),
+                (None, Some(early)) => Ok((early.clone(), false)),
+                (None, None) => root.read(&file).map(|bytes| {
+                    let hash = FileHash::of(&bytes);
+                    read = Some(bytes);
+                    (hash, false)
+                }),
+            };
+            let pictures = match &hashed {
+                Ok((hash, _)) if AssetKind::of(&file) == Some(AssetKind::Model) => {
+                    let bytes = || read.map_or_else(|| root.read(&file), Ok);
+                    super::media::pictures_of(&file, &hash.hash, bytes)
+                }
+                _ => Vec::new(),
+            };
+            HashedFile {
+                file,
+                hashed,
+                pictures,
+            }
+        });
         let mut hashes = BTreeMap::new();
-        for (file, hashed) in hashed {
+        let mut named = BTreeSet::new();
+        for HashedFile {
+            file,
+            hashed,
+            pictures,
+        } in hashed
+        {
+            named.extend(pictures);
             match hashed {
                 Ok((hashed, vouched)) => {
                     if !vouched {
@@ -2106,7 +2151,7 @@ impl Loading {
                 ),
             }
         }
-        hashes
+        (hashes, named)
     }
 
     fn has_settings(&mut self, registry: &ContentRegistry) -> bool {
@@ -2322,6 +2367,7 @@ pub(super) struct ParsedFile {
     pub(super) row: Option<Box<dyn Any + Send + Sync>>,
     index: Option<Arc<JsonIndex>>,
     parts: Vec<(String, Arc<JsonIndex>)>,
+    hashes: Vec<(String, FileHash)>,
     pub(super) errors: Vec<LoadError>,
     /// Every media file the file names, as far as it names files there are.
     pub(super) media: Vec<String>,
@@ -2346,6 +2392,15 @@ pub(super) enum LoadedRow {
 enum FileRead {
     Parsed(ParsedFile),
     Kept(Arc<dyn Any + Send + Sync>, RowNamed),
+}
+
+/// A file as a load hashes it.
+struct HashedFile {
+    file: String,
+    /// Its hash, and whether the folder vouched for it.
+    hashed: io::Result<(FileHash, bool)>,
+    /// Every picture it draws with, where it is a model.
+    pictures: Vec<String>,
 }
 
 /// The files a content file's row names, as far as there are such files.
@@ -2519,6 +2574,7 @@ impl Reads<'_> {
             }
             parsed.errors.extend(read.errors);
             parsed.parts.extend(read.indexes);
+            parsed.hashes.extend(read.hashes);
             parsed.media.extend(read.media);
             parsed.names.extend(read.names);
             parsed.whole &= read.whole;
@@ -2534,6 +2590,7 @@ impl ParsedFile {
             row: None,
             index: file.index.clone(),
             parts: Vec::new(),
+            hashes: Vec::new(),
             errors: file.errors.clone(),
             media: Vec::new(),
             names: Vec::new(),
@@ -3618,7 +3675,7 @@ impl<Row: ContentFile> Laying for RowLoader<Row> {
 
     fn lays(&self) -> &Lays {
         self.lays
-            .get_or_init(|| Lays::of(&settings_schema::<Row>(&SchemaSettings::draft2020_12())))
+            .get_or_init(|| Lays::of(settings_schema::<Row>(&SchemaSettings::draft2020_12())))
     }
 
     fn lent(
@@ -3894,7 +3951,7 @@ impl<G: SettingsFile> Laying for SettingsOf<G> {
 
     fn lays(&self) -> &Lays {
         self.lays
-            .get_or_init(|| Lays::of(&settings_schema::<G>(&SchemaSettings::draft2020_12())))
+            .get_or_init(|| Lays::of(settings_schema::<G>(&SchemaSettings::draft2020_12())))
     }
 
     fn parse_own(&self, value: &serde_json::Value) -> ParseResult {

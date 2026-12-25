@@ -127,7 +127,7 @@ fn shown_lays<T: JsonSchema + 'static>(shape: &Value, alone: &[Whole]) -> Option
     }
     let mut shape = shape.clone();
     forget_over(&mut shape);
-    let lays = Arc::new(Lays::of(&Schema::try_from(shape).ok()?));
+    let lays = Arc::new(Lays::of(Schema::try_from(shape).ok()?));
     known.insert(key, lays.clone());
     Some(lays)
 }

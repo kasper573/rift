@@ -285,12 +285,16 @@ pub fn classify(
 
 /// The type whose default file is at `path`.
 pub fn default_of(path: &str, types: &[FileType]) -> Option<&'static str> {
+    let named = path
+        .strip_prefix(STARTER_DIR)?
+        .strip_prefix("/default.")?
+        .strip_suffix(".json")?;
     types
         .iter()
         .filter(|ty| ty.defaulted)
         .map(|ty| ty.table)
         .chain([SETTINGS])
-        .find(|table| default_file(table) == path)
+        .find(|&table| table == named)
 }
 
 fn content_named(

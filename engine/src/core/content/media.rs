@@ -80,7 +80,7 @@ pub fn check_media(loading: &mut Loading) {
             Err(error) => Err(unreadable_file(error)),
         };
         let check = match hashes.get(&path) {
-            Some(hashed) if trusted => measured(&hashed.hash, read),
+            Some(hashed) if trusted => measured(&path, &hashed.hash, read),
             Some(hashed) => remembered(&hashed.hash, read),
             None => read(),
         };
@@ -222,7 +222,7 @@ pub(super) fn pictures_of(
     hash: &str,
     read: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> Vec<String> {
-    let model = measured(hash, || match read() {
+    let model = measured(path, hash, || match read() {
         Ok(bytes) => measure(path, &bytes),
         Err(error) => Err(unreadable_file(error)),
     });
@@ -266,10 +266,14 @@ fn remembered(hash: &str, decode: impl FnOnce() -> MediaCheck) -> MediaCheck {
 }
 
 /// Measuring the same bytes again finds the same, so a file a load trusts is read once per
-/// process, by the load that first comes to it, and never again while it holds the same.
-fn measured(hash: &str, measure: impl FnOnce() -> MediaCheck) -> MediaCheck {
+/// process, by the load that first comes to it, and never again while it holds the same. A model's
+/// measure is all a check decodes of it, so the one is the other.
+fn measured(path: &str, hash: &str, measure: impl FnOnce() -> MediaCheck) -> MediaCheck {
     static MEASURED: Remembered = LazyLock::new(Mutex::default);
-    known_or(&MEASURED, hash, measure)
+    match AssetKind::of(path) {
+        Some(AssetKind::Model) => remembered(hash, measure),
+        _ => known_or(&MEASURED, hash, measure),
+    }
 }
 
 type Remembered = LazyLock<Mutex<HashMap<String, MediaCheck>>>;

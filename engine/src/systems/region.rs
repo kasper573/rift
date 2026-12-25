@@ -10,6 +10,7 @@ use geo::{
     Area as _, BooleanOps, Contains, Coord, Intersects, LineString, MultiLineString, MultiPolygon,
     Polygon, Validation,
 };
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -369,10 +370,12 @@ impl Regions {
             })
         };
         let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut sound: Vec<bool> = vec![true; defs.len()];
+        // The place that draws it is told what is wrong with an outline.
+        let mut sound: Vec<bool> = defs
+            .par_iter()
+            .map(|def| def.borders.iter().all(|border| encloses(border)))
+            .collect();
         for (index, def) in defs.iter().enumerate() {
-            // The place that draws it is told what is wrong with an outline.
-            sound[index] = def.borders.iter().all(|border| encloses(border));
             if by_name.insert(&def.name, index).is_some() {
                 fault(
                     index,

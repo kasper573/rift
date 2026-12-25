@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -353,7 +354,11 @@ pub fn flatten_kept(
             found.push((pointer.to_owned(), module));
         }
     });
-    for (pointer, module) in found {
+    let checks: Vec<RowCheck> = found
+        .par_iter()
+        .map(|(pointer, module)| laid_alone(module, pointer, onto.terrains))
+        .collect();
+    for ((pointer, module), check) in found.into_iter().zip(checks) {
         let at = FlattenAt::Scene(pointer.clone());
         match &**module {
             AreaModule::Group(copy) => laid.expand(
@@ -367,7 +372,10 @@ pub fn flatten_kept(
                     keep,
                 },
             ),
-            module => laid.lay(module.clone(), Flattened::blank(pointer, Vec::new()), at),
+            module => {
+                let brought = Flattened::blank(pointer, Vec::new());
+                laid.lay(module.clone(), brought, at, check);
+            }
         }
     }
     laid.flattening
@@ -573,21 +581,17 @@ impl<'a> Laid<'a> {
         });
     }
 
-    /// Lays `module`, written at `at` and brought as `brought` says, holding it to the rules it
-    /// keeps alone.
+    /// Lays `module`, written at `at` and brought as `brought` says, with what `check` found of the
+    /// rules it keeps alone.
     fn lay(
         &mut self,
         module: AreaModule,
         brought: impl Fn(LaidModule) -> Flattened,
         at: FlattenAt,
+        mut check: RowCheck,
     ) {
         let content = self.content;
         let pointer = at.pointer();
-        let mut check = RowCheck::default();
-        match &module {
-            AreaModule::Life(life) => life.check(pointer, self.onto.terrains, &mut check),
-            module => module.check(pointer, &mut check),
-        }
         let mut one = |laid: LaidModule| self.flattening.modules.push(brought(laid));
         match module {
             AreaModule::Thing(thing) => {
@@ -767,7 +771,8 @@ impl<'a> Laid<'a> {
                 said_at: said_at.clone(),
                 ..Flattened::new(module, origin.clone(), chain.clone())
             };
-            self.lay(module, brought, told_at);
+            let check = laid_alone(&module, told_at.pointer(), self.onto.terrains);
+            self.lay(module, brought, told_at, check);
         }
     }
 
@@ -930,3 +935,13 @@ impl OwnOfCopy {
 struct Stands(
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")] Pos<Meters>,
 );
+
+/// `module`, written at `pointer`, held to the rules it keeps alone on ground of `terrains`.
+fn laid_alone(module: &AreaModule, pointer: &str, terrains: Option<&[TerrainId]>) -> RowCheck {
+    let mut check = RowCheck::default();
+    match module {
+        AreaModule::Life(life) => life.check(pointer, terrains, &mut check),
+        module => module.check(pointer, &mut check),
+    }
+    check
+}

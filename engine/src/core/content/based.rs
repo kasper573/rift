@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use schemars::Schema;
+use schemars::transform::{RecursiveTransform, Transform};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr};
@@ -88,8 +89,8 @@ pub struct Lays {
     pub(super) either: Vec<String>,
     /// Every object the schema says neither way of, by its pointer and its type's name.
     pub(super) unsaid: Vec<(String, String)>,
-    /// The schema of the whole type, which tells what a line of its lists must state. Groups leave
-    /// it to the type they are in.
+    /// The schema of the whole type but for its words, which tells what a line of its lists must
+    /// state. Groups leave it to the type they are in.
     pub(super) schema: Schema,
 }
 
@@ -169,11 +170,11 @@ impl Field {
 
 impl Lays {
     /// How the type whose schema is `schema` is laid: the type itself is a group.
-    pub fn of(schema: &Schema) -> Lays {
-        Lays {
-            schema: schema.clone(),
-            ..Lays::group(schema, schema, "")
-        }
+    pub fn of(mut schema: Schema) -> Lays {
+        let group = Lays::group(&schema, &schema, "");
+        // Kept for as long as the program runs, and no laying asks for a type's words.
+        RecursiveTransform(without_words).transform(&mut schema);
+        Lays { schema, ..group }
     }
 
     pub(super) fn field(&self, name: &str) -> Option<&Field> {
@@ -875,4 +876,9 @@ fn alike(a: &Value, b: &Value) -> bool {
         }
         _ => a == b,
     }
+}
+
+fn without_words(schema: &mut Schema) {
+    schema.remove("title");
+    schema.remove("description");
 }

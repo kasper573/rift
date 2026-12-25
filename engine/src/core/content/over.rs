@@ -196,7 +196,7 @@ pub fn lays_of<T: JsonSchema + 'static>() -> Arc<Lays> {
         return lays;
     }
     drop(held);
-    let lays = Arc::new(Lays::of(&type_schema::<T>()));
+    let lays = Arc::new(Lays::of(type_schema::<T>()));
     let mut held = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     held.entry(TypeId::of::<T>()).or_insert(lays).clone()
 }
