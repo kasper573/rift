@@ -55,8 +55,8 @@ pub struct ContentUsages {
     /// The version of each file its references were read from, among the paths of
     /// `paths_revision`.
     read_from: HashMap<String, FileStamp>,
-    /// What each file held as its references were read from it, which the disk may not hold for
-    /// long.
+    /// What each file of JSON held as its references were read from it, which the disk may not hold
+    /// for long.
     held: HashMap<String, FileBytes>,
     paths_revision: u64,
     /// What names what, as these usages read it: the same between two built from files that
@@ -69,7 +69,9 @@ static NAMINGS: AtomicU64 = AtomicU64::new(0);
 struct ReadFile {
     file: String,
     stamp: FileStamp,
-    held: FileBytes,
+    /// What a file of JSON held; none for a model, as only JSON is put back from here, and all the
+    /// models of a game together are large.
+    held: Option<FileBytes>,
     references: Arc<[Reference]>,
     /// Whether it names what it named when it was last read.
     alike: bool,
@@ -85,7 +87,7 @@ impl ContentUsages {
         last: Option<&ContentUsages>,
     ) -> ContentUsages {
         let registry = registry();
-        let last = last.filter(|last| last.paths_revision == files.paths_revision());
+        let among_same_paths = last.filter(|last| last.paths_revision == files.paths_revision());
         let naming: Vec<&String> = files
             .paths()
             .filter(|path| registry.names_content(path) || is_model(path))
@@ -94,19 +96,19 @@ impl ContentUsages {
             .par_iter()
             .filter_map(|path| {
                 let stamp = files.stamp_of(path)?;
-                let before = last.and_then(|last| last.by_file.get(*path));
-                let kept = before
-                    .filter(|_| last.is_some_and(|last| last.read_from.get(*path) == Some(&stamp)));
-                let held = last.and_then(|last| last.held.get(*path));
-                let (references, held, alike) = match kept.zip(held) {
-                    Some((references, held)) => (references.clone(), held.clone(), true),
+                let before = among_same_paths.and_then(|last| last.by_file.get(*path));
+                let unchanged = last.filter(|last| last.read_from.get(*path) == Some(&stamp));
+                let held = unchanged.and_then(|last| last.held.get(*path)).cloned();
+                let (references, held, alike) = match before.filter(|_| unchanged.is_some()) {
+                    Some(references) => (references.clone(), held, true),
                     None => {
-                        let held = files.get(path)?;
-                        let read: Arc<[Reference]> = if is_model(path) {
-                            pictures_of(path, &held, files).into()
+                        let bytes = held.or_else(|| files.get(path))?;
+                        let (read, held): (Arc<[Reference]>, _) = if is_model(path) {
+                            (pictures_of(path, &bytes, files).into(), None)
                         } else {
-                            let text = std::str::from_utf8(&held).ok()?;
-                            registry.references(reader, path, text).into()
+                            let text = std::str::from_utf8(&bytes).ok()?;
+                            let read = registry.references(reader, path, text).into();
+                            (read, Some(bytes))
                         };
                         let alike = before.is_some_and(|before| named(before) == named(&read));
                         (read, held, alike)
@@ -121,7 +123,7 @@ impl ContentUsages {
                 })
             })
             .collect();
-        let naming = match last {
+        let naming = match among_same_paths {
             Some(last) if parsed.iter().all(|read| read.alike) => last.naming,
             _ => NAMINGS.fetch_add(1, Ordering::Relaxed) + 1,
         };
@@ -138,7 +140,9 @@ impl ContentUsages {
             ..
         } in parsed
         {
-            usages.held.insert(file.clone(), held);
+            if let Some(held) = held {
+                usages.held.insert(file.clone(), held);
+            }
             for reference in references.iter() {
                 let row_of = match reference.kind {
                     LeafKind::Row(table) if rules::lists(table) => Some(table),
@@ -168,7 +172,7 @@ impl ContentUsages {
         usages
     }
 
-    /// What `file` held when these usages were read.
+    /// What `file`, one of JSON, held when these usages were read.
     pub(crate) fn held_in(&self, file: &str) -> Option<&FileBytes> {
         self.held.get(file)
     }

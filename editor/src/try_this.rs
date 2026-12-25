@@ -1,7 +1,7 @@
 //! *Try this*: a thing played with at once, as whoever *Play* plays as, made ready for it in
 //! memory alone. No file is written: the character is handed to the game as any test character is.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::Pos;
@@ -106,7 +106,7 @@ const NOT_HELD: CantTry = CantTry::Because("Whoever you play as can't have it");
 /// for the game as it loaded last.
 pub(crate) struct KnownTry {
     path: String,
-    usages: Arc<ContentUsages>,
+    usages: Weak<ContentUsages>,
     played: Option<String>,
     refused: Option<String>,
 }
@@ -118,7 +118,7 @@ fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     if let Some(known) = &editor.play.known_try
         && known.path == path
         && known.played == played
-        && Arc::ptr_eq(&known.usages, &project.usages)
+        && Weak::ptr_eq(&known.usages, &Arc::downgrade(&project.usages))
     {
         return known.refused.clone();
     }
@@ -131,7 +131,7 @@ fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     });
     editor.play.known_try = Some(KnownTry {
         path: path.to_owned(),
-        usages: project.usages.clone(),
+        usages: Arc::downgrade(&project.usages),
         played,
         refused: refused.clone(),
     });

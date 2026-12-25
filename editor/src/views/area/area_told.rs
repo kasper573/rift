@@ -1,7 +1,7 @@
 //! What the area's panel finds by reading a whole scene, kept while what it was found in stays: a
 //! panel that is drawn every frame walks the scene once an edit.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use engine::systems::area::AreaPlace;
 
@@ -37,13 +37,13 @@ pub(super) struct KeptTold {
 struct WaysFrom {
     files: (u64, u64),
     snapshot: Option<u64>,
-    usages: Arc<ContentUsages>,
+    usages: Weak<ContentUsages>,
 }
 
 impl WaysFrom {
     fn same(&self, other: &WaysFrom) -> bool {
         (self.files, self.snapshot) == (other.files, other.snapshot)
-            && Arc::ptr_eq(&self.usages, &other.usages)
+            && Weak::ptr_eq(&self.usages, &other.usages)
     }
 }
 
@@ -77,7 +77,7 @@ pub(super) fn ways(editor: &mut Editor, bundle: &str) -> Option<Arc<AreaWays>> {
     let from = WaysFrom {
         files: as_of(project),
         snapshot: snapshot.as_ref().map(|snapshot| snapshot.made),
-        usages: project.usages.clone(),
+        usages: Arc::downgrade(&project.usages),
     };
     editor.views.area.ensure_view(bundle);
     let key = view_key(bundle);

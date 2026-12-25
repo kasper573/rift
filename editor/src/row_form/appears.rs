@@ -3,7 +3,7 @@
 //! there stays open on the page, its numbers changed where they are.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use engine::core::content::{ContentFile, parent_of};
 use engine::core::units::Seconds;
@@ -60,7 +60,7 @@ struct PutRow {
 struct KnownAppears {
     path: String,
     revision: u64,
-    usages: Arc<ContentUsages>,
+    usages: Weak<ContentUsages>,
     played: Option<String>,
     groups: Option<Arc<Vec<AppearsGroup>>>,
     worn: Option<String>,
@@ -113,7 +113,7 @@ fn known(editor: &mut Editor, key: &str) -> (Option<Arc<Vec<AppearsGroup>>>, Opt
         && known.path == key
         && known.revision == revision
         && known.played == played
-        && Arc::ptr_eq(&known.usages, &project.usages)
+        && Weak::ptr_eq(&known.usages, &Arc::downgrade(&project.usages))
     {
         return (known.groups.clone(), known.worn.clone());
     }
@@ -125,7 +125,7 @@ fn known(editor: &mut Editor, key: &str) -> (Option<Arc<Vec<AppearsGroup>>>, Opt
     form.appears.known = Some(KnownAppears {
         path: key.to_owned(),
         revision,
-        usages: project.usages.clone(),
+        usages: Arc::downgrade(&project.usages),
         played,
         groups: groups.clone(),
         worn: worn.clone(),
