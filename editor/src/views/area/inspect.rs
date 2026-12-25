@@ -200,10 +200,11 @@ fn amount_row(
     snapshot: &super::AreaSnapshot,
     kind: &Kind,
 ) {
-    let Some(amount) = kind.amount(&snapshot.content, &snapshot.reader) else {
+    let view = editor.views.area.view_mut(view_key);
+    let amount = (view.drawing.set).amount_of(kind, &snapshot.content, &snapshot.reader);
+    let Some(amount) = amount else {
         return;
     };
-    let view = editor.views.area.view_mut(view_key);
     form::kv(ui, amount.word, |ui| {
         if kind.strokes() {
             let mut across = (view.brush.radius.0 * 2.0) as f32;
@@ -635,6 +636,15 @@ fn next_fields(
     };
     let bundle = snapshot.bundle.clone();
     let table = table_of(&bundle).unwrap_or(AreaDef::TABLE).to_owned();
+    // As many as the card lays come in the first round, once it is given rounds.
+    let count = (editor.views.area.view(view_key).drawing.set)
+        .amount_of(kind, &snapshot.content, &snapshot.reader)
+        .map(|amount| amount.at(editor.views.area.view(view_key).drawing.set.notches) as u32);
+    if let AreaModule::Life(life) = &mut next
+        && life.waves.is_none()
+    {
+        life.count = count;
+    }
     let path = file_pointer(&bundle, "/next");
     let shapes = editor.shapes;
     let mut actions = Vec::new();
@@ -864,7 +874,16 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
         }
     }
     if changed && let Some(project) = editor.project.as_ref() {
-        let mut edit = ContentEdit::new(format!("Edit {label}"));
+        let step = match selected.as_slice() {
+            [node] => nodes::module(read.nodes(), node)
+                .zip(inspected.module(node))
+                .and_then(|(was, now)| super::life::rounds_step(project, was, now)),
+            _ => None,
+        };
+        let mut edit = ContentEdit::new(match step {
+            Some(step) => format!("{label} · {step}"),
+            None => format!("Edit {label}"),
+        });
         let named = std::mem::take(&mut out.named);
         let wrote = inspected
             .write(&read, &mut edit, project, &bundle)

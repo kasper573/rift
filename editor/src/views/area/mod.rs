@@ -45,6 +45,7 @@ pub mod select;
 pub mod shapes;
 pub mod show;
 mod shown_hours;
+mod since_loaded;
 pub mod status;
 pub mod strip;
 mod taken_out;
@@ -111,6 +112,7 @@ use self::overlays::{
 };
 use self::render_sync::StagePick;
 use self::show::ShowTick;
+use self::since_loaded::SinceLoaded;
 use self::viewport::{
     AlwaysShows, Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports,
 };
@@ -984,9 +986,26 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         });
         cast = cast.iter().cloned().chain(ghosts).collect();
     }
+    let residents: Vec<StandingActor> = (frame.since.laid())
+        .filter_map(|module| match module {
+            AreaModule::Life(life) => {
+                let (npc, at) = shapes::standing(life)?;
+                let stands = StoreyPos::new(at, life.storey);
+                Some(standing(frame, npc, stands, life.facing, life.pose).actor)
+            }
+            _ => None,
+        })
+        .collect();
+    if !residents.is_empty() {
+        cast = cast.iter().cloned().chain(residents).collect();
+    }
     let held = in_hand::of(editor, view_key, frame);
     let in_hand = AskedInHand::of(frame, held);
-    let (living, growing) = stocked_in_hand(editor, view_key, frame, &held.stocked);
+    let since = frame.since.stands(&frame.content, &frame.picture);
+    let stocked: Vec<Stocked> = (held.stocked.iter().chain(&since.stocked))
+        .cloned()
+        .collect();
+    let (living, growing) = stocked_in_hand(editor, view_key, frame, &stocked);
     if !living.is_empty() {
         cast = cast.iter().cloned().chain(living).collect();
     }
@@ -1028,6 +1047,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         stroke,
         ghost,
         in_hand,
+        since_loaded: AskedInHand::of(frame, since),
         cast,
         effect: None,
         stood,
@@ -1101,8 +1121,8 @@ fn ghost_moves(view: &AreaViewState) -> bool {
     view.draws()
 }
 
-/// Who would live on the ground in hand, where the preview of `stocked` stands them once it is
-/// laid: the creatures, and what is harvested.
+/// Who would live on the ground in hand, or lives on ground the game has yet to load with, where
+/// the preview of `stocked` stands them once it is loaded: the creatures, and what is harvested.
 fn stocked_in_hand(
     editor: &mut Editor,
     view_key: &str,
@@ -1680,6 +1700,8 @@ pub struct SnapshotParts {
     /// The names players read, by the path of the file that carries each.
     pub names: Arc<HashMap<String, String>>,
     pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
+    /// What the scene holds that the game has yet to load with, and the picture to show.
+    since: Arc<SinceLoaded>,
     mapped: Arc<Mapped>,
 }
 
@@ -1928,6 +1950,12 @@ impl AreaSnapshot {
         .reduce(|one, other| one.union(&other));
         held.unwrap_or(Rect::new(area::GROUP_FOOT, Size::zero()))
             .inflate(ROUND_A_GROUP.0, ROUND_A_GROUP.0)
+    }
+
+    /// Whether the saved group at `path` can be laid: the game loaded it, or has yet to load with
+    /// its file, which reads.
+    fn has_group(&self, path: &str) -> bool {
+        self.content.by_path::<GroupDef>(path).is_some() || self.since.holds_group(path)
     }
 
     pub(crate) fn in_map(&self, ground: Pos<Meters>) -> bool {
@@ -2386,6 +2414,12 @@ impl SnapshotParts {
                 (picture, copy_bounds)
             }
         };
+        let project = editor.project.as_ref()?;
+        let since = SinceLoaded::of(project, content, pictured, (&reader, doc.nodes()));
+        let mut copy_bounds = copy_bounds;
+        if !since.copies().is_empty() {
+            Arc::make_mut(&mut copy_bounds).extend(since.copies().iter().cloned());
+        }
         let mapped = match drawn_alike
             .filter(|drawn| Arc::ptr_eq(&drawn.doc, &doc) && Arc::ptr_eq(&drawn.picture, &picture))
         {
@@ -2402,6 +2436,7 @@ impl SnapshotParts {
             flags,
             names,
             copy_bounds,
+            since: Arc::new(since),
             mapped,
         })
     }

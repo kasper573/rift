@@ -95,6 +95,8 @@ pub struct Request {
     pub ghost: Option<Ghost>,
     /// What the card in hand would build.
     pub in_hand: AskedInHand,
+    /// What was laid since the game loaded, which the picture doesn't show yet.
+    pub since_loaded: AskedInHand,
     pub cast: Arc<[StandingActor]>,
     /// The effect played on the cast or the ground, of a view that shows one.
     pub effect: Option<PlayedEffect>,
@@ -310,6 +312,7 @@ struct RenderedView {
     reading_tops: Option<(StrokeTerrain, WorkTask<()>)>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
+    since_loaded: StandingInHand,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     effect: Option<PlayingEffect>,
@@ -562,7 +565,8 @@ impl RenderedView {
             shaped: None,
             reading_tops: None,
             ghost: None,
-            in_hand: StandingInHand::default(),
+            in_hand: StandingInHand::held(),
+            since_loaded: StandingInHand::laid(),
             stood: None,
             cast: None,
             effect: None,
@@ -616,7 +620,8 @@ impl RenderedView {
             .scene
             .area()
             .is_none_or(|stood| !Arc::ptr_eq(stood, &area));
-        if self.scene.stand(world, &area, &request.content) && anew {
+        let stands = self.scene.stand(world, &area, &request.content);
+        if stands && anew {
             self.shaped = None;
             world.entity_mut(self.root).insert(ground_of(&area));
         }
@@ -696,6 +701,10 @@ impl RenderedView {
         self.shape(world, &request);
         self.haunt(world, request.ghost);
         self.in_hand.stand(world, &request.in_hand, self.root);
+        // What was laid goes on standing by itself until the picture that shows it does.
+        if stands {
+            (self.since_loaded).stand(world, &request.since_loaded, self.root);
+        }
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
@@ -834,6 +843,7 @@ impl RenderedView {
             self.haunt(world, None);
         }
         self.in_hand.clear(world);
+        self.since_loaded.clear(world);
         if let Some((_, models)) = self.stood.take_if(|(_, models)| outdated(world, models)) {
             for model in models {
                 world.despawn(model);

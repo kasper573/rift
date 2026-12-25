@@ -710,23 +710,40 @@ fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
         "the river never rises on its way down: {surface:?}"
     );
 
-    let along = vec![Pos::new(22.0, 12.0), Pos::new(42.0, 12.0)];
-    let gesture = Gesture::through(DrawShape::Line, along).taking_away();
-    pour(&mut editor, &Armed::File(path("liquid", POND)), &gesture, 0);
-    let dried = terrain(&editor);
     let wet = |area: &AreaDef, x: f64| {
         (0..=48).any(|step| {
             let at = Pos::new(x, f64::from(step) * 0.5);
             area.liquid.surface_over(&area.heights, at).is_some()
         })
     };
-    assert!(
-        (24..=40).all(|x| wet(&run, f64::from(x)) && !wet(&dried, f64::from(x))),
-        "a stretch dried has no liquid left, over its banks either"
-    );
-    assert!(wet(&dried, 12.0) && wet(&dried, 52.0), "the rest runs on");
-    editor.undo();
-    support::settled(&mut editor);
+    for (strip, along) in [
+        (
+            "down its middle",
+            vec![Pos::new(22.0, 12.0), Pos::new(42.0, 12.0)],
+        ),
+        (
+            "off its middle, bowed as a hand draws",
+            vec![
+                Pos::new(22.0, 10.3),
+                Pos::new(32.0, 9.4),
+                Pos::new(42.0, 10.3),
+            ],
+        ),
+    ] {
+        let gesture = Gesture::through(DrawShape::Line, along).taking_away();
+        pour(&mut editor, &Armed::File(path("liquid", POND)), &gesture, 0);
+        let dried = terrain(&editor);
+        assert!(
+            (24..=40).all(|x| wet(&run, f64::from(x)) && !wet(&dried, f64::from(x))),
+            "{strip}: a stretch dried has no liquid left, over its banks either"
+        );
+        assert!(
+            wet(&dried, 12.0) && wet(&dried, 52.0),
+            "{strip}: the rest runs on"
+        );
+        editor.undo();
+        support::settled(&mut editor);
+    }
 
     editor.undo();
     support::settled(&mut editor);

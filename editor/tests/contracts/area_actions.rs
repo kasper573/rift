@@ -762,11 +762,21 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
         window.frame(&mut editor, events);
     }
     assert_eq!(counts(&mut editor), [3, 4, 2]);
+    let step = |editor: &Editor| {
+        let steps = editor.project.as_ref().expect("a project").history.steps();
+        steps.last().expect("a step").words.clone()
+    };
+    assert_eq!(step(&editor), "wolf living · Round 1 moved to 3");
 
     let rows = list_shown(&mut window, &mut editor, list).rows;
     let cross = rows[1].marks.remove.expect("a round has its cross");
     window.click_at(&mut editor, cross.center(), egui::PointerButton::Primary);
     assert_eq!(counts(&mut editor), [3, 2]);
+    assert_eq!(step(&editor), "wolf living · Round 2 removed");
+    window.click(&mut editor, "At random");
+    assert_eq!(step(&editor), "wolf living · Order → At random");
+    window.click(&mut editor, "again and again");
+    assert_eq!(step(&editor), "wolf living · Again and again on");
 
     let standing = support::scene(&editor, &area());
     let Some(SceneNode::Module(life)) = standing.first() else {

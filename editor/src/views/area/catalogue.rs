@@ -851,7 +851,7 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
     let loaded = |table: &str| -> bool {
         match table {
             PropDef::TABLE => content.by_path::<PropDef>(path).is_some(),
-            GroupDef::TABLE => content.by_path::<GroupDef>(path).is_some(),
+            GroupDef::TABLE => snapshot.has_group(path),
             TerrainDef::TABLE => content.by_path::<TerrainDef>(path).is_some(),
             LiquidDef::TABLE => content.by_path::<LiquidDef>(path).is_some(),
             WayDef::TABLE => content.by_path::<WayDef>(path).is_some(),

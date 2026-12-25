@@ -2,13 +2,16 @@
 //! wall nearest it, and the lines and outlines a stroke makes.
 
 use engine::core::geometry::inside_outline;
-use engine::core::math::Pos;
+use engine::core::ground::SAMPLES_PER_METER;
+use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::AreaModule;
 use engine::systems::area::prop::MAX_POLYGON_POINTS;
 use engine::systems::build::{Building, Lattice};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
-use geo::{Area, BooleanOps, Buffer, Coord, LineString, MultiPolygon, Polygon};
+use geo::{
+    Area, BooleanOps, Buffer, ConvexHull, Coord, LineString, MultiPolygon, Polygon, unary_union,
+};
 
 use super::draw::DrawCx;
 
@@ -277,6 +280,81 @@ pub fn swept(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
         }
         step *= COARSER;
     }
+}
+
+/// The outline of the ground [`swept`] within `half` of a stroke, reaching on to either side over
+/// what is `wet` where that ends within `half` more: a river no wider than the strip goes whole
+/// wherever the strip covers its middle, and a lake stays beside it.
+pub fn swept_to_shore(
+    points: &[Pos<Meters>],
+    half: f64,
+    wet: &dyn Fn(Pos<Meters>) -> bool,
+) -> Vec<Pos<Meters>> {
+    let strip = swept(points, half);
+    if strip.len() < 3 {
+        return strip;
+    }
+    let mut pieces = vec![polygon_of(&strip)];
+    for side in [1.0, -1.0] {
+        let ribs = ribs(&thinned(points, half), half, side);
+        let shores: Vec<Option<[Pos<Meters>; 2]>> = (ribs.iter())
+            .map(|&(at, out)| {
+                let steps = (half / SHORE_STEP).ceil() as usize;
+                let reached = |step: usize| at + out * (half + step as f64 * SHORE_STEP);
+                let wet_for = (0..=steps).position(|step| !wet(reached(step)))?;
+                // The bank is read between the ground's samples, and the last wet one may lie on.
+                (wet_for > 0).then(|| [at + out * (half - SHORE_STEP), reached(wet_for + 1)])
+            })
+            .collect();
+        for beside in shores.windows(2) {
+            if let [Some([near, far]), Some([next, next_far])] = *beside {
+                pieces.push(polygon_of(&[near, far, next_far, next]).convex_hull());
+            }
+        }
+    }
+    let widest = (unary_union(&pieces).into_iter())
+        .max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area()));
+    widest.map_or(strip, |widest| corners_of(widest.exterior()))
+}
+
+/// How far apart a strip feels for the shore, along it and out from it: half of what lies between
+/// two of the ground's samples.
+const SHORE_STEP: f64 = 0.5 / SAMPLES_PER_METER as f64;
+
+/// Spots along the line through `points`, run on by `half` at both its ends, each with the way out
+/// of the line to its `side`: at a bend, all the ways between those of the two it joins.
+fn ribs(points: &[Pos<Meters>], half: f64, side: f64) -> Vec<(Pos<Meters>, Offset<Meters>)> {
+    let mut ribs: Vec<(Pos<Meters>, Offset<Meters>)> = Vec::new();
+    let last = points.len().saturating_sub(2);
+    for (index, ends) in points.windows(2).enumerate() {
+        let long = ends[0].distance_to(ends[1]);
+        if long <= 0.0 {
+            continue;
+        }
+        let along = (ends[1] - ends[0]) * (1.0 / long);
+        let out = Offset::new(-along.y, along.x) * side;
+        if let Some(&(_, before)) = ribs.last() {
+            let turned =
+                (before.x * out.y - before.y * out.x).atan2(before.x * out.x + before.y * out.y);
+            let fan = (turned.abs() * half / SHORE_STEP).ceil() as usize;
+            ribs.extend((1..fan).map(|part| {
+                let (sin, cos) = (turned * part as f64 / fan as f64).sin_cos();
+                let way = Offset::new(
+                    before.x * cos - before.y * sin,
+                    before.x * sin + before.y * cos,
+                );
+                (ends[0], way)
+            }));
+        }
+        let from = if index == 0 { -half } else { 0.0 };
+        let to = if index == last { long + half } else { long };
+        let steps = ((to - from) / SHORE_STEP).ceil();
+        ribs.extend((0..=steps as usize).map(|step| {
+            let at = from + (to - from) * step as f64 / steps;
+            (ends[0] + along * at, out)
+        }));
+    }
+    ribs
 }
 
 /// How much more coarsely each try at a stroke's outline follows it than the try before.

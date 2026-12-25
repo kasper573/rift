@@ -50,8 +50,8 @@ pub(super) fn refuse_held(changes: &[DrawnChange], cx: &DrawCx) -> Result<(), Re
 }
 
 fn copied(copy: &GroupCopy, cx: &DrawCx) -> Vec<SceneNode> {
-    cx.def(copy.based_on)
-        .and_then(|group| standing_alone(cx.reader.scope(), group, copy).ok())
+    cx.group(copy.based_on)
+        .and_then(|group| standing_alone(cx.reader.scope(), &group, copy).ok())
         .map(|group| group.children)
         .unwrap_or_default()
 }

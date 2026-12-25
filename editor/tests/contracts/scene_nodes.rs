@@ -1,14 +1,14 @@
 use bevy::math::{DVec3, Vec3};
 use editor::app::Editor;
 use editor::import::sheet::SheetPlace;
-use editor::project::RowSelection;
+use editor::project::{Project, RowSelection};
 use editor::schema::SchemaShapes;
 use editor::tabs::EditorPage;
 use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
 
 use editor::views::area::camera::AreaCanvas;
-use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::draw::{self, CardInHand, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, ReadyCard};
 use editor::views::area::reuse::save_for_reuse;
 use editor::views::area::warps::LeadsTo;
@@ -273,6 +273,34 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
     for (says, card, gesture, lays) in cases {
         row(&mut editor, says, card, &|_| {}, &gesture, lays);
     }
+
+    let pack = json!({ "type": "life", "waves": { "rounds": [
+        { "who": [{ "what": path("npc", "wolf") }], "count": 3 },
+    ] } });
+    let reader = editor.reader().expect("a reader");
+    let pack: AreaModule = reader.from_json(&pack).expect("a life in rounds");
+    let in_rounds = |set: &mut draw::CardSet| {
+        set.notches = 4;
+        set.next = Some(pack.clone());
+    };
+    let box_of_theirs = drag(patch, at(46.0, 28.0), at(54.0, 34.0));
+    let says = "a life in rounds dragged";
+    row(
+        &mut editor,
+        says,
+        &wolf,
+        &in_rounds,
+        &box_of_theirs,
+        Lays::One(Life),
+    );
+    let laid = support::scene(&editor, &area());
+    let Some(AreaModule::Life(laid)) = laid.last().and_then(SceneNode::as_module) else {
+        panic!("{says}: a life is laid last");
+    };
+    assert!(
+        laid.count.is_none() && laid.waves.is_some() && laid.outline.len() == 4,
+        "each round says how many it brings"
+    );
 
     let again = click(spot, at(8.0, 14.0));
     assert!(
@@ -1472,6 +1500,50 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
         3,
         "a group that is gone leaves what is laid to the area"
     );
+}
+
+/// The stage follows the files, not the load that checks them: a group just saved is laid while the
+/// game still loads, and its copy is found on the stage by all it brings.
+#[test]
+fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = open(chapel(), &scratch);
+    nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
+    let snapshot = support::shown(&mut editor, &area());
+    save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
+    let loading = |editor: &Editor| editor.project.as_ref().is_some_and(Project::loading);
+
+    let snapshot = support::shown(&mut editor, &area());
+    let card = Armed::File(path("group", "pews"));
+    let CardInHand::Lays(kind) = CardInHand::of(&editor, &card, &snapshot) else {
+        panic!("its card is taken in hand at once");
+    };
+    let click = Gesture::click(DrawShape::Spot, Pos::new(6.0, 5.0));
+    let key = view_key(&area());
+    editor
+        .views
+        .area
+        .ensure_view(&area())
+        .drawing
+        .arm(card.clone());
+    assert!(
+        draw::lay(&mut editor, &key, &snapshot, &card, &kind, &click),
+        "{}",
+        support::told(&editor)
+    );
+    let snapshot = support::shown(&mut editor, &area());
+    assert!(loading(&editor), "the game has yet to load with either");
+    let copy = format!("/{}", support::scene(&editor, &area()).len() - 1);
+    let covers = snapshot
+        .module_bounds(&copy)
+        .expect("the copy lies on the map");
+    assert!(
+        covers.size.width > 1.5 && covers.size.height > 1.5,
+        "it covers what it brings: {covers:?}"
+    );
+    let corner = covers.min() + Offset::new(0.25, 0.25);
+    assert_eq!(snapshot.hit(corner), Some(copy), "and is picked by it");
+    assert_eq!(support::refused(&mut editor), None);
 }
 
 #[test]

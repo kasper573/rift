@@ -53,15 +53,20 @@ fn standing_nodes(frame: &AreaFrame, changes: &[DrawnChange]) -> Vec<SceneNode> 
     }
     let to = ContentScope::of(&frame.content);
     held.iter()
-        .filter(|module| match module {
-            AreaModule::Building(_) | AreaModule::Wall(_) | AreaModule::Group(_) => true,
-            AreaModule::Life(life) => !life.outline.is_empty(),
-            _ => false,
-        })
+        .filter(|module| is_built_or_stocked(module))
         .take(MOST_GHOSTS)
         .filter_map(|module| rescoped(module, frame.reader.scope(), &to).ok())
         .map(SceneNode::module)
         .collect()
+}
+
+/// Whether `module` stands something built or keeps something stocked, or may as a copy does.
+pub(super) fn is_built_or_stocked(module: &AreaModule) -> bool {
+    match module {
+        AreaModule::Building(_) | AreaModule::Wall(_) | AreaModule::Group(_) => true,
+        AreaModule::Life(life) => !life.outline.is_empty(),
+        _ => false,
+    }
 }
 
 /// The corners of the boxes `held` fills, on the screen.
@@ -132,10 +137,11 @@ impl AskedInHand {
     }
 }
 
-/// The models of what is in hand standing in a viewport. What takes another shape shows once all
-/// of it is built, what it was standing until then.
-#[derive(Default)]
+/// The models of what is in hand, or was just laid, standing in a viewport. What takes another
+/// shape shows once all of it is built, what it was standing until then.
 pub(super) struct StandingInHand {
+    /// How much of it shows.
+    opacity: Opacity,
     shown: Option<HandModels>,
     coming: Option<HandModels>,
 }
@@ -146,6 +152,24 @@ struct HandModels {
 }
 
 impl StandingInHand {
+    /// What is in hand, which shows less than whole so it is told from what stands.
+    pub fn held() -> StandingInHand {
+        StandingInHand::seen(Opacity(0.7))
+    }
+
+    /// What was laid, which shows as all that stands does.
+    pub fn laid() -> StandingInHand {
+        StandingInHand::seen(Opacity(1.0))
+    }
+
+    fn seen(opacity: Opacity) -> StandingInHand {
+        StandingInHand {
+            opacity,
+            shown: None,
+            coming: None,
+        }
+    }
+
     /// Stands what is `asked` for under `parent`, in place of what stood.
     pub fn stand(&mut self, world: &mut World, asked: &AskedInHand, parent: Entity) {
         if asked.0.is_empty() {
@@ -157,7 +181,12 @@ impl StandingInHand {
             despawn(world, self.coming.take());
         } else if !self.coming.as_ref().is_some_and(|coming| coming.is(&keys)) {
             despawn(world, self.coming.take());
-            self.coming = Some(HandModels::spawn(world, asked, &keys, parent));
+            self.coming = Some(HandModels::spawn(
+                world,
+                asked,
+                &keys,
+                (parent, self.opacity),
+            ));
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.built(world)) {
             world.entity_mut(coming.root).insert(Visibility::Inherited);
@@ -187,13 +216,13 @@ impl HandModels {
         world: &mut World,
         asked: &AskedInHand,
         keys: &[HandKey],
-        parent: Entity,
+        (parent, opacity): (Entity, Opacity),
     ) -> HandModels {
         let root = world
             .spawn((
                 Transform::default(),
                 Visibility::Hidden,
-                Opacity(SHOWS),
+                opacity,
                 ChildOf(parent),
             ))
             .id();
@@ -228,6 +257,3 @@ fn despawn(world: &mut World, models: Option<HandModels>) {
         world.despawn(models.root);
     }
 }
-
-/// How much of what is in hand shows, so it is told from what stands.
-const SHOWS: f32 = 0.7;

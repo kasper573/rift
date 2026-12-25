@@ -12,7 +12,7 @@ use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters, Storey, StoreyPos};
 use engine::systems::actor::Pose;
-use engine::systems::area::group::{self, GroupCopy};
+use engine::systems::area::group::{self, GroupCopy, GroupDef, GroupId};
 use engine::systems::area::life::{LifeKind, LifeShare};
 use engine::systems::area::prop::PropPlacement;
 use engine::systems::area::scene::SceneNode;
@@ -274,6 +274,22 @@ pub struct CardSet {
     pub door: DoorCard,
 }
 
+impl CardSet {
+    /// What the less and more keys set while the card of `kind` is held as it is set: none for a
+    /// life in rounds, each of which says how many it brings.
+    pub fn amount_of(
+        &self,
+        kind: &Kind,
+        content: &Content,
+        reader: &FolderReader,
+    ) -> Option<Amount> {
+        match &self.next {
+            Some(AreaModule::Life(life)) if life.waves.is_some() => None,
+            _ => kind.amount(content, reader),
+        }
+    }
+}
+
 /// What a card lays a gesture on: the game, the area as it stands, the modules of the scene
 /// with where each is written, what is set on the card, and the building the stage is inside of.
 pub struct DrawCx<'a> {
@@ -303,6 +319,12 @@ impl<'a> DrawCx<'a> {
         loaded(self.content, self.reader, id)
     }
 
+    /// The saved group `id` names, as its file reads: a copy of it is laid before the game has
+    /// loaded with one just saved.
+    pub fn group(&self, id: GroupId) -> Option<GroupDef> {
+        self.reader.read(self.reader.path_of(id)?).ok()
+    }
+
     /// Every module of the scene with the pointer it is written at.
     pub fn modules(&self) -> impl Iterator<Item = (&str, &AreaModule)> {
         self.scene
@@ -324,7 +346,8 @@ impl<'a> DrawCx<'a> {
 
     /// The amount the card of `kind` lays at.
     pub fn amount(&self, kind: &Kind) -> Option<f64> {
-        kind.amount(self.content, self.reader)
+        (self.card)
+            .amount_of(kind, self.content, self.reader)
             .map(|amount| amount.at(self.card.notches))
     }
 }
@@ -456,8 +479,8 @@ pub enum CardInHand {
 impl CardInHand {
     pub fn of(editor: &Editor, armed: &Armed, snapshot: &AreaSnapshot) -> CardInHand {
         let on_its_way = snapshot.behind || editor.project.as_ref().is_some_and(Project::loading);
-        let kind = Kind::of(armed, &snapshot.reader)
-            .filter(|kind| !on_its_way || kind.loaded(&snapshot.content, &snapshot.reader));
+        let kind =
+            Kind::of(armed, &snapshot.reader).filter(|kind| !on_its_way || kind.is_known(snapshot));
         match kind {
             Some(kind) => CardInHand::Lays(kind),
             None if on_its_way => CardInHand::OnItsWay,
@@ -942,8 +965,8 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
     frame.at()?;
     let view = editor.views.area.view(view_key);
     let held = frame.response.ctx.input(Held::of);
-    let amount = kind
-        .amount(&frame.content, &frame.reader)
+    let amount = (view.drawing.set)
+        .amount_of(&kind, &frame.content, &frame.reader)
         .map(|amount| amount.at(view.drawing.set.notches));
     if kind.strokes() {
         let (_, label) = super::tools::ring_said(editor, view_key, frame, &kind, held.take_away)?;
@@ -1119,7 +1142,8 @@ fn copy_parts(
     copy: &GroupCopy,
     changes: &[DrawnChange],
 ) -> Option<Vec<SceneModule>> {
-    let mut def = loaded(&frame.content, &frame.reader, copy.based_on)?.clone();
+    let group = frame.reader.path_of(copy.based_on)?;
+    let mut def = frame.reader.read::<GroupDef>(group).ok()?;
     for change in changes {
         if let DrawnChange::NamePart(named) = change
             && let Some(name) =

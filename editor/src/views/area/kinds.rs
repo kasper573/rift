@@ -26,6 +26,7 @@ use strum::{AsRefStr, IntoStaticStr, VariantArray};
 use ui::egui::Color32;
 use ui::glyph::{Icon, phosphor};
 
+use super::AreaSnapshot;
 use super::draw::{Amount, AmountStep, DrawShape, loaded};
 use crate::icons::{KindFamily, KindIcon};
 use crate::moves::file_name;
@@ -533,6 +534,17 @@ impl Kind {
             | Kind::Scatter
             | Kind::Group(_)
             | Kind::Shape => None,
+        }
+    }
+
+    /// Whether the card can be laid on the stage `snapshot` shows, whose game may still be
+    /// loading: a saved group as soon as its file reads.
+    pub fn is_known(&self, snapshot: &AreaSnapshot) -> bool {
+        match self {
+            Kind::Group(GroupCard::Saved { group, .. }) => {
+                (snapshot.reader.path_of(*group)).is_some_and(|path| snapshot.has_group(path))
+            }
+            _ => self.loaded(&snapshot.content, &snapshot.reader),
         }
     }
 

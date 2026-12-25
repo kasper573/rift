@@ -771,7 +771,9 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
             } else {
                 view.brush.shrink();
             }
-        } else if let Some(amount) = kind.amount(&frame.content, &frame.reader) {
+        } else if let Some(amount) =
+            (view.drawing.set).amount_of(&kind, &frame.content, &frame.reader)
+        {
             let step = if more { 1 } else { -1 };
             view.drawing.set.notches = amount.kept(view.drawing.set.notches + step);
         }

@@ -12,10 +12,10 @@ use engine::systems::area::life::{
     ComesBack, EndlessRound, Life, LifeKind, LifeRound, LifeShare, LifeWaves, RoundCount,
 };
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
-use engine::systems::spawner::{Stocked, WakeLife};
+use engine::systems::spawner::{Schedule, Stocked, WakeLife};
 use engine::systems::stat::StatKind;
 use ui::egui::{self, Ui};
 use ui::form;
@@ -584,6 +584,143 @@ fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
         }
         _ => {}
     }
+}
+
+/// What an edit of a life did to its rounds, as the list of steps says it: none where it left them
+/// as they were, or did more than one thing to them.
+pub(super) fn rounds_step(project: &Project, was: &AreaModule, now: &AreaModule) -> Option<String> {
+    let (AreaModule::Life(was), AreaModule::Life(now)) = (was, now) else {
+        return None;
+    };
+    let (was, now) = match (&was.waves, &now.waves) {
+        (Some(was), Some(now)) => (was, now),
+        (None, Some(_)) => return Some("Rounds added".to_owned()),
+        (Some(_), None) => return Some("Rounds removed".to_owned()),
+        (None, None) => return None,
+    };
+    let reader = project.reader();
+    let alike =
+        |one: &LifeRound, other: &LifeRound| reader.to_json(one).ok() == reader.to_json(other).ok();
+    let (before, after) = (&was.rounds, &now.rounds);
+    let first = (before.iter().zip(after)).position(|(was, now)| !alike(was, now));
+    let at = first.unwrap_or(before.len().min(after.len()));
+    let mut told = Vec::new();
+    if after.len() > before.len() {
+        told.push("+ Round".to_owned());
+    } else if after.len() < before.len() {
+        told.push(format!("Round {} removed", at + 1));
+    } else if first.is_some() {
+        let apart = (before.iter().zip(after)).filter(|(was, now)| !alike(was, now));
+        if apart.count() > 1 {
+            told.push(moved(before, at, after, &alike));
+        } else {
+            let said = round_step(project, &before[at], &after[at])?;
+            told.push(format!("Round {} · {said}", at + 1));
+        }
+    }
+    let ticked = |on: bool, says: &str| format!("{says} {}", if on { "on" } else { "off" });
+    if was.waits != now.waits {
+        told.push(ticked(now.waits, "Waits to be woken"));
+    }
+    if was.pause != now.pause {
+        let seconds = |pause: Seconds| forms::metres(f64::from(pause.0));
+        let (was, now) = (seconds(was.pause), seconds(now.pause));
+        told.push(format!("Pause between {was} → {now} s"));
+    }
+    if was.order != now.order {
+        told.push(match now.order {
+            Schedule::Listed => "Order → In order".to_owned(),
+            Schedule::Random => "Order → At random".to_owned(),
+        });
+    }
+    if was.again != now.again {
+        told.push(ticked(now.again, "Again and again"));
+    }
+    match <[String; 1]>::try_from(told) {
+        Ok([one]) => Some(one),
+        Err(many) => (!many.is_empty()).then(|| "Rounds changed".to_owned()),
+    }
+}
+
+/// How the round that went elsewhere is told, `first` being where the rounds first differ: it was
+/// taken from there, or put there.
+fn moved(
+    before: &[LifeRound],
+    first: usize,
+    after: &[LifeRound],
+    alike: &dyn Fn(&LifeRound, &LifeRound) -> bool,
+) -> String {
+    let last = (before.iter().zip(after))
+        .rposition(|(was, now)| !alike(was, now))
+        .unwrap_or(first);
+    let (from, to) = if alike(&before[first], &after[last]) {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    format!("Round {} moved to {}", from + 1, to + 1)
+}
+
+/// What an edit did to one round: none where it left it as it was.
+fn round_step(project: &Project, was: &LifeRound, now: &LifeRound) -> Option<String> {
+    let mut told = Vec::new();
+    let reader = project.reader();
+    let named = |share: &LifeShare| {
+        let path = match share.what {
+            LifeKind::Npc(npc) => reader.path_of(npc),
+            LifeKind::Prop(prop) => reader.path_of(prop),
+        };
+        path.map_or_else(String::new, |path| forms::name_of_thing(project, path))
+    };
+    if reader.to_json(&was.who).ok() != reader.to_json(&now.who).ok() {
+        let without = |held: &[LifeShare], others: &[LifeShare]| -> Vec<String> {
+            let new = held
+                .iter()
+                .filter(|share| !others.iter().any(|other| other.what == share.what));
+            new.map(&named).collect()
+        };
+        let (gone, came) = (without(&was.who, &now.who), without(&now.who, &was.who));
+        told.push(match (&gone[..], &came[..]) {
+            ([], [came]) => format!("+ {came}"),
+            ([gone], []) => format!("{gone} removed"),
+            ([gone], [came]) => format!("{gone} → {came}"),
+            _ if now.who.len() > was.who.len() => "+ Creature".to_owned(),
+            _ => "Who".to_owned(),
+        });
+    }
+    if was.count != now.count {
+        let many = |count: RoundCount| match count {
+            RoundCount::Of(count) => count.to_string(),
+            RoundCount::Without(EndlessRound::Endless) => "endless".to_owned(),
+        };
+        told.push(format!(
+            "How many {} → {}",
+            many(was.count),
+            many(now.count)
+        ));
+    }
+    if was.at_once != now.at_once {
+        let many = |count: Option<u32>| count.map_or("all".to_owned(), |count| count.to_string());
+        told.push(format!(
+            "At once {} → {}",
+            many(was.at_once),
+            many(now.at_once)
+        ));
+    }
+    let steps = [
+        ("When it begins", &was.when_started, &now.when_started),
+        ("When cleared", &was.when_cleared, &now.when_cleared),
+    ];
+    for (heading, was, now) in steps {
+        if reader.to_json(was).ok() != reader.to_json(now).ok() {
+            told.push(match (was, now) {
+                (None, Some(_)) => format!("{heading} added"),
+                (Some(_), None) => format!("{heading} removed"),
+                _ => heading.to_owned(),
+            });
+        }
+    }
+    (!told.is_empty()).then(|| ui::words::join_and(&told))
 }
 
 /// How wide the box of the time a life is back after stands.

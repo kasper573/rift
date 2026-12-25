@@ -357,7 +357,7 @@ fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> L
     let outline = patch_of(gesture, cx)?;
     let bounds = gesture.bounds();
     let (at, turn) = (bounds.center(), cx.card.turn);
-    let def = cx.def(set.based_on).ok_or_else(unloaded)?;
+    let def = cx.group(set.based_on).ok_or_else(unloaded)?;
     let (pointer, part) = kinds::outlined_part(&def.children).ok_or_else(unloaded)?;
     let back = Degrees((360.0 - turn.0).rem_euclid(360.0));
     let own: Vec<Pos<Meters>> = (outline.iter())
@@ -656,17 +656,24 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         ));
     }
     let outline = patch_of(gesture, cx)?;
-    let count = cx.amount(kind).unwrap_or(1.0) as u32;
+    let count = cx.amount(kind).map(|count| count as u32);
     let bounds = gesture.bounds();
+    let brings = match (&set.waves, count) {
+        (Some(waves), _) => format!(
+            "{name}, {}",
+            ui::words::counted(waves.rounds.len(), "round")
+        ),
+        (None, count) => format!("{name} × {}", count.unwrap_or(1)),
+    };
     Ok(Lays::one(
         DrawnChange::Add(AreaModule::Life(Life {
             at: None,
             outline,
-            count: set.per_square_km.is_none().then_some(count),
+            count: count.filter(|_| set.per_square_km.is_none()),
             on_water: set.on_water || harvested && cx.area.lying_at(bounds.center()).is_some(),
             ..set
         })),
-        format!("{name} × {count} in {}", across(bounds.size)),
+        format!("{brings} in {}", across(bounds.size)),
     ))
 }
 
@@ -714,7 +721,9 @@ fn liquid(liquid: LiquidId, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid
                 None => Err(Refused::because("No liquid lies here to take away")),
             };
         }
-        let strip = enclose::swept(&gesture.points, width / 2.0 + RIVER_BANK.0);
+        let strip = enclose::swept_to_shore(&gesture.points, width / 2.0 + RIVER_BANK.0, &|at| {
+            cx.area.lying_at(at).is_some()
+        });
         if strip.len() < 3 {
             return Err(Refused::because("Drag farther to dry a strip"));
         }

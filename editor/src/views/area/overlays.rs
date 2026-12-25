@@ -20,7 +20,6 @@ use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{GroundCell, MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep, WorkTask};
-use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, Thing};
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
@@ -842,8 +841,7 @@ fn loads(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         AreaModule::Group(placement) => snapshot
             .reader
             .path_of(placement.based_on)
-            .and_then(|path| snapshot.content.by_path::<GroupDef>(path))
-            .is_some(),
+            .is_some_and(|path| snapshot.has_group(path)),
         _ => true,
     }
 }
