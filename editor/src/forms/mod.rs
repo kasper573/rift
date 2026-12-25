@@ -1541,7 +1541,7 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
         clear_draft(ui, id);
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
-    let search = input::search(ui, &mut typed, "Find what to add", None);
+    let search = menu::search_box(ui, &mut typed, "Find what to add");
     if search.changed() {
         set_draft(ui, id, &typed);
     }

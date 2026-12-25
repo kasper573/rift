@@ -14,7 +14,7 @@ use engine::core::script::{Behaviour, Formula, Takes, Vocabulary};
 use engine::core::text::{TextFx, TextInk};
 use serde_json::{Value, json};
 use testkit::{Game, path};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{self, Key, Modifiers};
 
 use crate::appears::{adds, group, pick};
 use crate::page::{Page, TallPage, file_of};
@@ -43,7 +43,7 @@ pub fn add_step(page: &mut Page, editor: &mut editor::app::Editor, list: &str, t
         .add
         .expect("the list ends in what adds a step");
     page.click(editor, add.center());
-    page.run(editor, vec![ui::egui::Event::Text(typed.to_owned())]);
+    page.run(editor, vec![egui::Event::Text(typed.to_owned())]);
     page.settle(editor);
     page.press(editor, Key::Enter, Modifiers::NONE);
 }
@@ -369,6 +369,56 @@ fn a_talk_is_typed_line_by_line_with_a_sign_for_an_answer_a_topic_and_a_step() {
         let file = page.file(&mut editor);
         for (at, value) in held {
             assert_eq!(file.pointer(&at), Some(&value), "{typed:?}: {at} of {file}");
+        }
+    }
+}
+
+/// The box the next line is typed in keeps the keyboard and stays in sight, however far down the
+/// page the talk grows, and no line typed opens in its place.
+#[test]
+fn the_box_of_the_next_line_stays_in_sight_with_the_keyboard_as_a_talk_grows() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let hello = json!([{ "say": { "text": "Hello." } }]);
+    let talks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": hello } }] });
+    let game = support::game().npc("bram", 8.0, talks);
+    let mut editor = support::open(game, &scratch);
+    let window = egui::vec2(1000.0, 500.0);
+    let bram = vec![path("npc", "bram")];
+    let mut page = Page::in_window(&mut editor, "npc", bram, window);
+    let list = "/when_talked_to/do";
+    let turn = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -100.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..60 {
+        if shown_list(&page, list).add.is_some() {
+            break;
+        }
+        let at = egui::Event::PointerMoved(egui::pos2(300.0, 300.0));
+        page.run(&mut editor, vec![at, turn.clone()]);
+        page.settle(&mut editor);
+    }
+    let add = shown_list(&page, list).add.expect("the box of a line");
+    page.click(&mut editor, add.center());
+
+    for line in 1..=8 {
+        for typed in [format!("Line {line}"), format!("> Answer {line}")] {
+            page.type_text(&mut editor, &typed);
+            page.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+            let add = shown_list(&page, list).add;
+            let add = add.unwrap_or_else(|| panic!("out of sight after {typed}"));
+            assert!(
+                (0.0..window.y).contains(&add.center().y),
+                "{add:?} after {typed}"
+            );
+            let keys = page.focused().expect("the keyboard");
+            assert_eq!(keys, add, "the next line has the keyboard after {typed}");
+            let lists = page.thing.lists.iter();
+            let open = lists.flat_map(|list| &list.rows).find(|row| row.marked);
+            assert_eq!(open.map(|row| &row.said), None, "after {typed}");
         }
     }
 }

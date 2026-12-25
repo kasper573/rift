@@ -155,6 +155,17 @@ pub fn list(most: f32) -> egui::ScrollArea {
         .min_scrolled_height(most)
 }
 
+/// Draws with `add` what is typed in on an open menu or card. Egui has the nearest scroll area
+/// around a box follow its caret, which is the page the menu floats over unless one stands between.
+pub fn typed_in<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::neither().show(ui, add).inner
+}
+
+/// The box that what an open menu lists is searched by.
+pub fn search_box(ui: &mut Ui, typed: &mut String, hint: &str) -> Response {
+    typed_in(ui, |ui| input::search(ui, typed, hint, None))
+}
+
 /// An entry of an open menu, which picking closes.
 pub fn entry(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.button(text)
@@ -286,7 +297,7 @@ impl Card<'_> {
                 .style(menu_style)
                 .gap(0.0);
         }
-        let shown = popup.show(add)?;
+        let shown = popup.show(|ui| typed_in(ui, add))?;
         let escape = gui.input(|input| input.key_pressed(Key::Escape));
         let outside = was_open && !listed && shown.response.clicked_elsewhere();
         let asked = !escape && shown.response.should_close();
@@ -374,7 +385,9 @@ pub fn search(ui: &mut Ui, id: Id, count: usize) -> MenuSearch {
         clear_draft(ui, id);
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
-    let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Filter…"));
+    let field = typed_in(ui, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Filter…"))
+    });
     if field.changed() {
         set_draft(ui, id, &typed);
     }

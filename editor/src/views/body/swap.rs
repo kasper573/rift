@@ -113,7 +113,7 @@ fn adder(ui: &mut Ui, body: &BodyDef) -> Option<(String, String)> {
 fn word(ui: &mut Ui, id: Id, hint: &str, first: bool) -> String {
     let mut typed = draft_of(ui, id).unwrap_or_default();
     let field = egui::TextEdit::singleline(&mut typed).hint_text(hint);
-    let field = ui.add(field.desired_width(WORD));
+    let field = menu::typed_in(ui, |ui| ui.add(field.desired_width(WORD)));
     if field.changed() {
         set_draft(ui, id, &typed);
     }

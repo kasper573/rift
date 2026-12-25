@@ -6,9 +6,9 @@ use editor::tabs::EditorPage;
 use engine::core::content::RULES_FILE;
 use serde_json::{Value, json};
 use testkit::{Game, path};
-use ui::egui::{Key, Modifiers, PointerButton};
+use ui::egui::{self, Key, Modifiers, PointerButton};
 
-use crate::page::{Page, file_of};
+use crate::page::{Page, TallPage, file_of};
 use crate::support::{self, Window, of_table};
 
 fn smithy() -> Game {
@@ -93,6 +93,49 @@ fn what_makes_a_new_thing_is_in_sight_wherever_the_list_opens() {
         held.rect,
         open.rect
     );
+}
+
+/// A row added to a list of a page comes in sight and stays there while what it holds is picked: a
+/// list that opens over the page's edge doesn't turn the page as it is typed in.
+#[test]
+fn typing_in_an_open_list_leaves_the_row_it_picks_for_in_sight() {
+    let time = |name: &str, from: f64| json!({ "name": name, "from": from, "color": [255, 255, 255], "icon": "icons/time_01.png" });
+    let game = (1..=30)
+        .fold(support::game(), |game, at| {
+            game.asset(&format!("icons/time_{at:02}.png"), testkit::png(1, 1))
+        })
+        .edit_settings(|settings| {
+            settings["daylight"] = json!({
+                "day_length": 1200.0,
+                "start": 12.0,
+                "times": [time("Day", 6.0), time("Dusk", 18.0), time("Night", 21.0)],
+            });
+        });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    let window = egui::vec2(1500.0, 800.0);
+    let mut page = TallPage::in_window(&mut editor, EditorPage::Game, window);
+    page.click_on(&mut editor, "Day and night");
+    page.click_on(&mut editor, "Time");
+    let added = page
+        .drawn
+        .seen("Time 1")
+        .expect("the time added is in sight");
+
+    let look = egui::pos2(added.left() - 24.0, added.center().y);
+    page.click(&mut editor, look);
+    let picture = page.drawn.following("Picture", "Time 01");
+    page.click(&mut editor, picture);
+    let list = page.picker.clone().expect("the list of pictures is open");
+    let edge = page
+        .drawn
+        .rect("On this page")
+        .expect("the page's top")
+        .top();
+    assert!(list.rect.top() < edge, "it opens over the page's edge");
+    page.type_text(&mut editor, "time 2");
+
+    assert_eq!(page.drawn.seen("Time 1"), Some(added), "{:?}", page.drawn);
 }
 
 #[test]

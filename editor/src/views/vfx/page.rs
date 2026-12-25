@@ -1289,7 +1289,7 @@ fn asked_value(ui: &mut Ui) -> Option<(String, ParamKind)> {
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
     let field = InputField::new(&mut typed).hint("What it is called");
-    let named = field.width(NAME).show(ui);
+    let named = menu::typed_in(ui, |ui| field.width(NAME).show(ui));
     if named.changed() {
         set_draft(ui, id, &typed);
     }

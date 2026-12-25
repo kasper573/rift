@@ -7,7 +7,7 @@ use engine::systems::skill::SkillDef;
 use serde_json::{Map, Value};
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Response, Ui};
-use ui::{face, form, input, sheet, words};
+use ui::{face, form, input, menu, sheet, words};
 
 use super::row::{self, Group, Known, Piece, Said};
 use super::{Held, Owner, formula, held, keyed, names_here, shape_of};
@@ -751,7 +751,7 @@ fn typed_in(ui: &mut Ui, id: Id, hint: &str) -> String {
         clear_draft(ui, draft);
     }
     let mut typed = draft_of(ui, draft).unwrap_or_default();
-    let search = input::search(ui, &mut typed, hint, None);
+    let search = menu::search_box(ui, &mut typed, hint);
     if search.changed() {
         set_draft(ui, draft, &typed);
     }

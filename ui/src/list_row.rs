@@ -222,9 +222,15 @@ fn keep(ui: &Ui, held: Option<HeldRow>) {
     ui.data_mut(|data| data.insert_temp(held_id(), held));
 }
 
-/// Whether a box within `rect` has the keyboard.
+/// Whether a box drawn within `rect` has the keyboard. A box this pass has yet to draw is none of
+/// it: a row that lands where the box stood pushes it on.
 fn typed_within(ui: &Ui, rect: Rect) -> bool {
-    crate::keys::focused(ui.ctx()).is_some_and(|focused| {
+    let focused = ui.memory(|memory| memory.focused());
+    let drawn = focused.and_then(|id| {
+        ui.ctx()
+            .viewport(|viewport| viewport.this_pass.widgets.get(id).copied())
+    });
+    drawn.is_some_and(|focused| {
         focused.layer_id == ui.layer_id()
             && rect.expand(1.0).contains_rect(focused.rect)
             && focused.rect.width() > 0.0

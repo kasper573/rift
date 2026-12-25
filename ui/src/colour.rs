@@ -9,7 +9,7 @@ use egui::{
 use crate::controls::{CONTROL_HEIGHT, RADIUS};
 use crate::draft::drafted;
 use crate::input::{InputField, NumberField};
-use crate::{face, ink, theme};
+use crate::{face, ink, menu, theme};
 
 /// A patch of `rgb`, picked anew on the plate it opens. Says whether it changed. Its name tells it
 /// from every other patch of the page: its plate stays open as widgets come and go before it.
@@ -72,7 +72,7 @@ fn patch(ui: &mut Ui, name: impl AsId, rgba: &mut [u8; 4], clears: bool) -> bool
     let before = *rgba;
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| plate(ui, id.with("plate"), rgba, clears));
+        .show(|ui| menu::typed_in(ui, |ui| plate(ui, id.with("plate"), rgba, clears)));
     *rgba != before
 }
 

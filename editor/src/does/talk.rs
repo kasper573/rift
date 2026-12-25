@@ -23,6 +23,7 @@ use super::menu::{self, Opens};
 use super::outline::{self, Act, Outline};
 use super::row::{self, Said};
 use crate::forms::{self, FormChange, FormCx};
+use crate::landing::ComesInSight;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownTalkLine};
 
@@ -464,9 +465,33 @@ fn typing_id(list: Id) -> Id {
     list.with("typed line")
 }
 
-/// Gives the box that ends the list `list` the keyboard.
+/// Gives the box that ends the list `list` the keyboard, and has the page come to it: the line
+/// typed before pushes it on.
 pub(super) fn begin_typing(ui: &Ui, list: Id) {
-    ui.memory_mut(|memory| memory.request_focus(typing_id(list)));
+    let id = typing_id(list);
+    ui.memory_mut(|memory| memory.request_focus(id));
+    ui.data_mut(|data| data.insert_temp(sight_id(id), ComesInSight::default()));
+}
+
+/// Where the [`ComesInSight`] of the box `id` is kept while the page comes to it.
+fn sight_id(id: Id) -> Id {
+    id.with("comes in sight")
+}
+
+/// Has the page come to the box `id`, drawn in `rect` with its hints, where it was just begun.
+fn bring_begun(ui: &Ui, id: Id, rect: Rect) {
+    let id = sight_id(id);
+    let Some(mut sight) = ui.data(|data| data.get_temp::<ComesInSight>(id)) else {
+        return;
+    };
+    sight.drawn(ui, rect);
+    ui.data_mut(|data| {
+        if sight.arrived() {
+            data.remove::<ComesInSight>(id);
+        } else {
+            data.insert_temp(id, sight);
+        }
+    });
 }
 
 /// The first field of `shape` that holds words to say.
@@ -509,6 +534,7 @@ pub(super) fn adder(
     let draft_id = id.with("draft");
     let mut typed = ui::draft::draft_of(ui, draft_id).unwrap_or_default();
     let mut added = None;
+    let top = ui.cursor().min;
     let shown = ui
         .horizontal(|ui| {
             ui.label(ui::glyph::Mark::Plus.text(13.0).color(ui::ink::INK3));
@@ -558,6 +584,8 @@ pub(super) fn adder(
             .map(|(keys, does)| KeyHint { keys, does })
             .collect();
         controls::hint_line(ui, &hints, None);
+        let end = egui::pos2(rect.right(), ui.cursor().top());
+        bring_begun(ui, id, Rect::from_min_max(top, end));
     }
     ui::draft::set_draft(ui, draft_id, &typed);
     (rect, added)

@@ -258,7 +258,7 @@ fn pick_columns(ui: &mut Ui, sheet: &SheetShown, view: &mut TableView) {
         clear_draft(ui, id);
     }
     let mut typed = draft_of(ui, id).unwrap_or_default();
-    let search = input::search(ui, &mut typed, "Find a column", None);
+    let search = menu::search_box(ui, &mut typed, "Find a column");
     let entered = search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     input::default_focus(ui, &search);
     if search.changed() {

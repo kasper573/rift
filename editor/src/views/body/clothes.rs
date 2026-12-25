@@ -535,7 +535,9 @@ pub(super) fn named(
                 clear_draft(ui, id);
             }
             let mut typed = draft_of(ui, id).unwrap_or_default();
-            let field = ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Its name"));
+            let field = menu::typed_in(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut typed).hint_text("Its name"))
+            });
             if field.changed() {
                 set_draft(ui, id, &typed);
             }

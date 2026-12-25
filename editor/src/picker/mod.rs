@@ -643,7 +643,7 @@ pub(crate) fn choose(
     let search_id = id.with("search");
     let mut typed = draft_of(ui, search_id).unwrap_or_default();
     let hint = format!("Filter {}", words::several(&source.one()));
-    let search = input::search(ui, &mut typed, &hint, None);
+    let search = menu::search_box(ui, &mut typed, &hint);
     input::default_focus(ui, &search);
     if search.changed() {
         set_draft(ui, search_id, &typed);

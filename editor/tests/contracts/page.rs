@@ -370,7 +370,8 @@ impl Sheet {
     }
 }
 
-/// A page of the editor's window drawn tall enough to show all of itself.
+/// A page in the editor's window, which is drawn tall enough to show all of it but where a test
+/// says how large the window is.
 pub struct TallPage {
     frames: Frames,
     pub thing: ShownThing,
@@ -381,9 +382,13 @@ pub struct TallPage {
 
 impl TallPage {
     pub fn of(editor: &mut Editor, page: EditorPage) -> TallPage {
+        TallPage::in_window(editor, page, egui::vec2(1500.0, 9000.0))
+    }
+
+    pub fn in_window(editor: &mut Editor, page: EditorPage, size: egui::Vec2) -> TallPage {
         editor.open_page(page);
         let mut page = TallPage {
-            frames: Frames::new(egui::vec2(1500.0, 9000.0)),
+            frames: Frames::new(size),
             thing: ShownThing::default(),
             picker: None,
             preview: None,
@@ -415,6 +420,11 @@ impl TallPage {
         for events in click(at) {
             self.run(editor, events);
         }
+        self.settle(editor);
+    }
+
+    pub fn type_text(&mut self, editor: &mut Editor, text: &str) {
+        self.run(editor, vec![egui::Event::Text(text.to_owned())]);
         self.settle(editor);
     }
 

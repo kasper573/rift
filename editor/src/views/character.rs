@@ -415,7 +415,7 @@ fn moments(ui: &mut Ui, cx: &FormCx, character: &Map<String, Value>) -> Option<(
         draft::clear_draft(ui, id);
     }
     let mut typed = draft::draft_of(ui, id).unwrap_or_default();
-    let search = input::search(ui, &mut typed, "Find a quest", None);
+    let search = menu::search_box(ui, &mut typed, "Find a quest");
     if search.changed() {
         draft::set_draft(ui, id, &typed);
     }
