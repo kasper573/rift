@@ -482,8 +482,9 @@ fn plain_group(card: &GroupCard, kind: &Kind, gesture: &Gesture, cx: &DrawCx) ->
         .collect();
     let count = nodes::modules(&laid).len();
     if let Some(name) = grouped {
-        let siblings = nodes::children_in(cx.nodes, cx.card.goes_into.as_deref().unwrap_or(""))
-            .unwrap_or_default();
+        let siblings =
+            nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
+                .unwrap_or_default();
         laid = vec![SceneNode::Group(SceneGroup {
             name: Some(nodes::free_name(&name, siblings)),
             children: laid,
@@ -511,7 +512,7 @@ fn named_group<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a SceneNode> 
 fn group_at(cx: &DrawCx, at: Pos<Meters>, name: &str) -> Option<String> {
     let laid_as = |called: &str| numbered(called).map_or(called, |(base, _)| base) == name;
     let mut found = None;
-    nodes::walk(cx.nodes, &mut |pointer, node| {
+    nodes::walk(cx.scene.nodes(), &mut |pointer, node| {
         if found.is_some() || !nodes::is_group(node) || !node.name().is_some_and(laid_as) {
             return;
         }

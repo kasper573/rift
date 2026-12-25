@@ -722,20 +722,16 @@ pub fn begin(ctx: &Context, probed: bool, asked_spots: Vec<Pos<Meters>>) {
 
 /// The spots of the ground a probe asked the stage of the pass to place in the window.
 pub fn asked_spots(ctx: &Context) -> Vec<Pos<Meters>> {
-    ctx.data(|data| data.get_temp::<ShownPass>(id()))
-        .map(|pass| pass.asked_spots)
-        .unwrap_or_default()
+    with_pass(ctx, |pass| pass.asked_spots.clone())
 }
 
 /// What the pass begun last drew.
 pub fn pass(ctx: &Context) -> ShownPass {
-    ctx.data(|data| data.get_temp::<ShownPass>(id()))
-        .unwrap_or_default()
+    with_pass(ctx, |pass| pass.clone())
 }
 
 pub fn probed(ctx: &Context) -> bool {
-    ctx.data(|data| data.get_temp::<ShownPass>(id()))
-        .is_some_and(|pass| pass.probed)
+    with_pass(ctx, |pass| pass.probed)
 }
 
 pub fn region(ctx: &Context, region: EditorRegion, rect: Rect) {
@@ -1058,8 +1054,8 @@ pub fn overlays(ctx: &Context, took: Duration) {
     with_pass(ctx, |pass| pass.overlay_time += took);
 }
 
-fn with_pass(ctx: &Context, change: impl FnOnce(&mut ShownPass)) {
-    ctx.data_mut(|data| change(data.get_temp_mut_or_default::<ShownPass>(id())));
+fn with_pass<R>(ctx: &Context, act: impl FnOnce(&mut ShownPass) -> R) -> R {
+    ctx.data_mut(|data| act(data.get_temp_mut_or_default::<ShownPass>(id())))
 }
 
 fn id() -> Id {

@@ -61,7 +61,7 @@ use super::{
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
-use crate::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap};
+use crate::core::ground::{Heightfield, HeldTiles, LiquidMap, LiquidSurface, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
 use crate::core::render::camera::{ShownStoreys, WorldPicture};
@@ -2297,6 +2297,48 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
             lay_liquids(world, streaming, &content, &liquids);
         }
     });
+}
+
+/// A ground a scenery has and another to be laid on it, some of what tells the two apart not in
+/// memory: for whoever lays it to read off the frame first.
+pub struct UnreadGround {
+    heights: [Heightfield; 2],
+    paint: [PaintMap; 2],
+    liquid: [LiquidSurface; 2],
+    liquid_map: [LiquidMap; 2],
+}
+
+impl UnreadGround {
+    /// What tells the two apart: while it is held, [`lay_ground`] reads nothing.
+    pub fn read(&self) -> [HeldTiles; 4] {
+        let ([was, now], [was_paint, paint]) = (&self.heights, &self.paint);
+        let ([was_liquid, liquid], [was_map, map]) = (&self.liquid, &self.liquid_map);
+        [
+            now.read_differing(was),
+            paint.read_differing(was_paint),
+            liquid.read_differing(was_liquid),
+            map.read_differing(was_map),
+        ]
+    }
+}
+
+/// What must be read before `ground` is laid on `scenery`: none where all of it is in memory.
+pub fn unread_ground(
+    world: &World,
+    scenery: Scenery,
+    ground: ShapedGround,
+) -> Option<UnreadGround> {
+    let was = world.resource::<Streams>().0.get(&scenery.root)?;
+    let at_hand = ground.heights.differing_at_hand(&was.heights)
+        && ground.paint.differing_at_hand(&was.paint)
+        && ground.liquid.differing_at_hand(&was.liquid)
+        && ground.liquid_map.differing_at_hand(&was.liquid_map);
+    (!at_hand).then(|| UnreadGround {
+        heights: [was.heights.clone(), ground.heights.clone()],
+        paint: [was.paint.clone(), ground.paint.clone()],
+        liquid: [was.liquid.clone(), ground.liquid.clone()],
+        liquid_map: [was.liquid_map.clone(), ground.liquid_map.clone()],
+    })
 }
 
 /// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it.

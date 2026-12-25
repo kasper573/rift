@@ -16,7 +16,7 @@ use ui::glyph::Mark;
 use ui::{controls, form, menu};
 
 use super::area_parts::{self, Part};
-use super::{AreaSnapshot, inspect, nodes, pins, view_key, warps};
+use super::{AreaSnapshot, area_told, inspect, nodes, pins, view_key, warps};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
 use crate::project::{ContentEdit, file_pointer, scene_file, scene_kept_in};
@@ -147,11 +147,6 @@ pub fn add_when(editor: &mut Editor, bundle: &str, heading: &Heading) -> Result<
     editor.try_apply(edit)
 }
 
-/// How many sounds the area's own place holds: none where the area has no such place.
-pub(super) fn sound_count(editor: &Editor, bundle: &str) -> Option<usize> {
-    whole_place(editor, bundle).map(|(_, place)| place.sounds.len())
-}
-
 /// Takes the sounds off the area's own place, and the place with them where nothing else is in it.
 pub(super) fn take_sounds(editor: &mut Editor, bundle: &str) {
     let Some((node, mut place)) = whole_place(editor, bundle) else {
@@ -180,7 +175,7 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if !area_parts::parts(editor, bundle).contains(&Part::Sound) {
         return;
     }
-    let held = whole_place(editor, bundle);
+    let held = area_told::told(editor, bundle).and_then(|told| told.whole.clone());
     // The area's own place is made with the first sound, where the scene will write it: a place
     // of nothing is none the game takes.
     let node = match &held {
@@ -245,7 +240,8 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 
 /// What the area's own place does, or, where the area has no such place, the headings that make one.
 pub(super) fn whens(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    if let Some((node, place)) = whole_place(editor, bundle) {
+    let held = area_told::told(editor, bundle).and_then(|told| told.whole.clone());
+    if let Some((node, place)) = held {
         let path = file_pointer(bundle, &node);
         let mut module = AreaModule::Place(place);
         let changed = module_form(editor, bundle, &node, |cx| {
@@ -409,12 +405,11 @@ pub fn ways_out(snapshot: &AreaSnapshot) -> Vec<Way> {
 }
 
 pub(super) fn ways(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
-    let inward = ways_in(editor, bundle);
-    let outward = AreaSnapshot::for_bundle(editor, bundle)
-        .map(|snapshot| ways_out(&snapshot))
-        .unwrap_or_default();
-    let came = rows_of(editor, ui, "Ways in", &inward);
-    let left = rows_of(editor, ui, "Ways out", &outward);
+    let Some(ways) = area_told::ways(editor, bundle) else {
+        return;
+    };
+    let came = rows_of(editor, ui, "Ways in", &ways.inward);
+    let left = rows_of(editor, ui, "Ways out", &ways.outward);
     if let Some(way) = came {
         editor.open_row(AreaDef::TABLE, &way.area);
         nodes::select(editor, &way.area, vec![way.node]);

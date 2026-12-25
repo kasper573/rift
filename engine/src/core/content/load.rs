@@ -20,7 +20,7 @@ use super::bundle::{Bundle, PartSpec, Parts};
 use super::check::RowCheck;
 use super::files::{
     FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of, default_file,
-    default_of, fields_file, fields_text, keeps, name_of, part_file, table_of, with_fields,
+    default_named, fields_file, fields_text, keeps, name_of, part_file, table_of, with_fields,
     without_extension,
 };
 use super::id::{
@@ -434,7 +434,10 @@ impl ContentRegistry {
 
     /// The type whose default file is at `path`.
     pub fn default_of(&self, path: &str) -> Option<&'static str> {
-        default_of(path, &self.file_types())
+        let named = default_named(path)?;
+        let defaulted = self.rows.iter().filter(|row| row.defaulted());
+        let tables = defaulted.map(|row| row.name()).chain([SETTINGS]);
+        tables.into_iter().find(|table| *table == named)
     }
 
     /// How the fields of a type's files are laid over one another, those of the game's settings

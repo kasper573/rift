@@ -497,11 +497,15 @@ impl ProjectFiles {
         if self.entries.contains_key(path) {
             return vec![path.to_owned()];
         }
-        let parts = match files::shape_of(path) {
-            Some(shape) if shape.leaves_extension_out() => format!("{path}."),
-            _ => folder_entry(path),
-        };
-        self.paths_under(&parts).cloned().collect()
+        self.paths_under(&parts_under(path)).cloned().collect()
+    }
+
+    /// Whether `file` is one of [`ProjectFiles::files_of`] what is at `path`.
+    pub fn is_file_of(&self, path: &str, file: &str) -> bool {
+        if self.entries.contains_key(path) {
+            return file == path;
+        }
+        file.starts_with(&parts_under(path)) && self.entries.contains_key(file)
     }
 
     pub(crate) fn paths_under(&self, prefix: &str) -> impl Iterator<Item = &String> {
@@ -867,6 +871,14 @@ pub fn content_of(file: &str) -> Option<(&str, &str)> {
 /// Whether `path`, an entry of the files, is a folder kept as one: a path ending in a slash.
 pub fn is_folder(path: &str) -> bool {
     path.ends_with('/')
+}
+
+/// What the path of every file begins with that makes up the thing at `path`, which is no file.
+fn parts_under(path: &str) -> String {
+    match files::shape_of(path) {
+        Some(shape) if shape.leaves_extension_out() => format!("{path}."),
+        _ => folder_entry(path),
+    }
 }
 
 /// The entry that keeps `folder` while nothing is in it.

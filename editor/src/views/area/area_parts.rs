@@ -27,7 +27,7 @@ use ui::fold::FoldCard;
 use ui::theme;
 
 use super::nodes::SceneBundle;
-use super::{area_fields, area_places, area_select};
+use super::{area_fields, area_places, area_select, area_told};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
 use crate::forms::{self, FormChange};
@@ -149,8 +149,11 @@ pub fn parts(editor: &mut Editor, bundle: &str) -> Vec<Part> {
     let Some(area) = area_fields::read(editor, bundle) else {
         return Vec::new();
     };
-    let sounds = area_places::sound_count(editor, bundle);
-    let private = private_so_far(editor, bundle).is_some();
+    let Some(told) = area_told::told(editor, bundle) else {
+        return Vec::new();
+    };
+    let sounding = (told.whole.as_ref()).is_some_and(|(_, place)| !place.sounds.is_empty());
+    let private = told.private.is_some();
     let Editor {
         project,
         form,
@@ -177,7 +180,7 @@ pub fn parts(editor: &mut Editor, bundle: &str) -> Vec<Part> {
                 Part::LiesIn => said && area.inside.is_some() || waiting.holds(part),
                 Part::ColderWithHeight => said && area.air.is_some() || waiting.holds(part),
                 Part::CharacterSelect => area.overlook.is_some(),
-                Part::Sound => sounds.is_some_and(|count| count > 0) || added,
+                Part::Sound => sounding || added,
                 _ => said,
             }
         })
@@ -264,8 +267,9 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         return;
     };
     let view_key = super::view_key(bundle);
-    let private = private_so_far(editor, bundle);
-    let lacks = private.as_ref().map_or_default(RulesSoFar::lacks);
+    let told = area_told::told(editor, bundle);
+    let private = told.as_ref().and_then(|told| told.private.as_ref());
+    let lacks = private.map_or_default(RulesSoFar::lacks);
     if !lacks.is_empty() {
         let needs = ui::words::join_and(&lacks);
         ui.colored_label(
@@ -275,7 +279,7 @@ pub(super) fn extras(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
     let mut extras = Extras::of(
         &area,
-        private.as_ref(),
+        private,
         &had,
         &editor.views.area.view(&view_key).panel.waiting,
     );
@@ -335,7 +339,7 @@ fn state(editor: &mut Editor, bundle: &str, part: Part, extras: &Extras, label: 
 }
 
 /// What the area at `bundle` says of being private, whole or not.
-fn private_so_far(editor: &Editor, bundle: &str) -> Option<RulesSoFar> {
+pub(super) fn private_so_far(editor: &Editor, bundle: &str) -> Option<RulesSoFar> {
     let project = editor.project.as_ref()?;
     let laid = project.laid_json(bundle)?;
     let area: AreaSoFar = project.reader().from_json(&laid).ok()?;
@@ -407,7 +411,7 @@ struct AreaSoFar {
 /// [`AreaInstanceRules`] as an area's file states them, whole or not.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct RulesSoFar {
+pub(super) struct RulesSoFar {
     #[serde(skip_serializing_if = "Option::is_none")]
     players: Option<PlayerCount>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

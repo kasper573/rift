@@ -14,10 +14,12 @@ use super::entries::{FileEntries, searched_files};
 use super::matching::{Found, find, folded};
 use crate::app::Editor;
 use crate::landing::PagePlace;
+use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
+use crate::project::files::FolderIndex;
 use crate::project::{self, Project, ProjectFiles};
 use crate::rules;
-use crate::schema::SchemaShapes;
+use crate::schema::{self, SchemaShapes};
 
 static READING: WorkKind = WorkKind::new("Reading what a search finds", WorkStep::Loading);
 
@@ -32,6 +34,35 @@ pub(super) struct GameIndex {
     took: Duration,
 }
 
+/// What the things of a kind are called: one of them, and the words they narrow by.
+#[derive(Clone)]
+pub(super) struct ThingKind {
+    pub one: String,
+    pub words: String,
+}
+
+impl ThingKind {
+    pub fn of(folder: &FolderIndex, path: &str) -> Option<ThingKind> {
+        if let Some((table, _)) = rules::row_of(path) {
+            return Some(ThingKind::listed(table));
+        }
+        let EditorList { one, title, .. } = lists::list_of(folder, path)?;
+        Some(ThingKind::new((*one).to_owned(), title))
+    }
+
+    /// The kind of the rows of `table` in the rules.
+    fn listed(table: &str) -> ThingKind {
+        ThingKind::new(rules::one(table), &schema::title(table))
+    }
+
+    fn new(one: String, title: &str) -> ThingKind {
+        ThingKind {
+            words: folded(&format!("{one} {title}")),
+            one,
+        }
+    }
+}
+
 /// What a thing is called on screen, and as it is searched.
 #[derive(Clone)]
 pub(super) struct ShownName {
@@ -40,14 +71,16 @@ pub(super) struct ShownName {
     /// The name of its file, and its whole path, as they are searched.
     pub file: String,
     pub path: String,
+    pub kind: Option<ThingKind>,
 }
 
 impl ShownName {
-    pub fn of(path: &str, name: String) -> ShownName {
+    pub fn of(folder: &FolderIndex, path: &str, name: String) -> ShownName {
         ShownName {
             folded: folded(&name),
             file: folded(&title_of_file(path)),
             path: folded(path),
+            kind: ThingKind::of(folder, path),
             name,
         }
     }
@@ -220,7 +253,7 @@ fn names_of(
         .chain(&index.media)
         .chain(&index.notes)
         .chain(entries.keys().filter(|path| rules::row_of(path).is_some()))
-        .map(|path| (path.clone(), ShownName::of(path, name_of(path))))
+        .map(|path| (path.clone(), ShownName::of(&index, path, name_of(path))))
         .collect()
 }
 

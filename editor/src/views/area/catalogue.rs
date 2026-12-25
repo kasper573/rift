@@ -900,6 +900,9 @@ fn show_card(
             &card.name,
         )
     });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::RAISED);
     let stroke = if lit {

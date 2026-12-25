@@ -17,6 +17,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
+use engine::core::ground::HeldTiles;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -44,8 +45,7 @@ use engine::systems::actor::{Action, ActorModel, BodyId, Pose};
 use engine::systems::area::prop::{PropDef, PropEffect, PropId};
 use engine::systems::area::rain::RainField;
 use engine::systems::area::render::view_reach;
-use engine::systems::area::scenery::ShapedGround;
-use engine::systems::area::scenery::{self, Eyes, ShowsProp, Sight};
+use engine::systems::area::scenery::{self, Eyes, ShapedGround, ShowsProp, Sight, UnreadGround};
 use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
@@ -73,6 +73,7 @@ const FIRST_LAYER: usize = 400;
 const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
 
 static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
+static READING_CHANGES: WorkKind = WorkKind::new("Reading the changed ground", WorkStep::Loading);
 
 /// What a view asks its viewport to show this frame.
 pub struct Request {
@@ -297,6 +298,13 @@ impl Viewports {
     }
 }
 
+/// A ground whose changes are being read before it is laid.
+struct ReadingChanges {
+    /// The stroke whose ground it is: none where it is the scene's own.
+    stroke: Option<StrokeTerrain>,
+    reading: WorkTask<Vec<[HeldTiles; 4]>>,
+}
+
 struct RenderedView {
     layer: usize,
     root: Entity,
@@ -310,6 +318,7 @@ struct RenderedView {
     shaped: Option<u64>,
     /// The stroke whose terrain's top tiles are being read before it is laid.
     reading_tops: Option<(StrokeTerrain, WorkTask<()>)>,
+    reading_changes: Option<ReadingChanges>,
     ghost: Option<(PropId, Entity)>,
     in_hand: StandingInHand,
     since_loaded: StandingInHand,
@@ -564,6 +573,7 @@ impl RenderedView {
             scene: StandingScene::new(root, layer, camera),
             shaped: None,
             reading_tops: None,
+            reading_changes: None,
             ghost: None,
             in_hand: StandingInHand::held(),
             since_loaded: StandingInHand::laid(),
@@ -721,20 +731,38 @@ impl RenderedView {
         let Some(area) = self.scene.area().cloned() else {
             return;
         };
-        if request.stroke.is_none() {
-            // What a read under way reads is of a stroke no longer shown, which another stroke
-            // must never be shown as.
+        let stroking = request.stroke.is_some();
+        // What a read under way reads is of a stroke no longer shown, which another stroke must
+        // never be shown as.
+        if !stroking {
             self.reading_tops = None;
         }
+        (self.reading_changes).take_if(|under_way| under_way.stroke.is_some() != stroking);
         let asked = request.stroke.as_ref().map(|stroke| stroke.revision);
-        if self.shaped == asked {
+        // Until the scene stands the picture asked for, it goes on showing the ground last laid on
+        // it: the one it stands may be older than the stroke's that the picture holds.
+        if self.shaped == asked || (!stroking && !Arc::ptr_eq(&area, &request.picture.area)) {
             return;
         }
-        let stroked = match &request.stroke {
-            Some(latest) => {
-                let Some(stroke) = self.read_stroke(world.resource::<Work>(), latest) else {
-                    return;
-                };
+        // The read is held until the ground is laid, for it holds the tiles laying compares.
+        let (stroke, read) = match self.reading_changes.take() {
+            Some(ReadingChanges { stroke, reading }) if reading.is_finished() => {
+                (stroke, Some(reading))
+            }
+            Some(under_way) => {
+                self.reading_changes = Some(under_way);
+                return;
+            }
+            None => match &request.stroke {
+                Some(latest) => match self.read_stroke(world.resource::<Work>(), latest) {
+                    Some(stroke) => (Some(stroke), None),
+                    None => return,
+                },
+                None => (None, None),
+            },
+        };
+        let named = match &stroke {
+            Some(stroke) => {
                 let terrains: Option<Vec<TerrainId>> = stroke
                     .terrains
                     .iter()
@@ -750,22 +778,26 @@ impl RenderedView {
                 let (Some(terrains), Some(liquids)) = (terrains, liquids) else {
                     return;
                 };
-                Some((stroke, (terrains, liquids)))
+                (terrains, liquids)
             }
-            // Until the scene stands the picture asked for, it goes on showing the ground last
-            // laid on it: the one it stands may be older than the stroke's that the picture
-            // holds.
-            None if !Arc::ptr_eq(&area, &request.picture.area) => return,
-            None => None,
+            None => default(),
         };
-        self.shaped = stroked.as_ref().map(|(stroke, _)| stroke.revision);
-        let ground = match &stroked {
-            Some((stroke, (terrains, liquids))) => {
-                ShapedGround::played(&stroke.ground, (terrains, liquids))
-            }
+        let ground = match &stroke {
+            Some(stroke) => ShapedGround::played(&stroke.ground, (&named.0, &named.1)),
             None => ShapedGround::of(&area),
         };
+        if read.is_none() {
+            let unread = self.scene.unread_ground(world, ground);
+            if !unread.is_empty() {
+                let reading = (world.resource::<Work>()).spawn(&READING_CHANGES, async move {
+                    unread.iter().map(UnreadGround::read).collect()
+                });
+                self.reading_changes = Some(ReadingChanges { stroke, reading });
+                return;
+            }
+        }
         self.scene.lay_ground(world, ground);
+        self.shaped = stroke.map(|stroke| stroke.revision);
     }
 
     /// The latest of the stroke's grounds whose top tiles are in memory, so a read of them on a

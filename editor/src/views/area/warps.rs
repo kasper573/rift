@@ -158,7 +158,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
         None => None,
     };
     let size = (cx.card.click_lays).unwrap_or(Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0));
-    let siblings = nodes::children_in(cx.nodes, cx.card.goes_into.as_deref().unwrap_or(""))
+    let siblings = nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
         .unwrap_or_default();
     let name = nodes::free_name(&format!("Door to {there}"), siblings);
     let here = end_group(cx.content, name.clone(), at, turn, size, prop, Vec::new());
@@ -405,7 +405,7 @@ fn door_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
     let group = nodes::place_of(pointer)
         .map(|(folder, _)| folder)
         .filter(|folder| {
-            nodes::node(cx.nodes, folder).is_some_and(|node| {
+            nodes::node(cx.scene.nodes(), folder).is_some_and(|node| {
                 nodes::is_group(node)
                     && nodes::modules(node.children()).iter().all(|held| {
                         matches!(held.module, AreaModule::Place(_) | AreaModule::Thing(_))
@@ -416,7 +416,7 @@ fn door_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, String)> {
     Some(match group {
         Some(folder) => (
             folder.to_owned(),
-            nodes::node(cx.nodes, folder)
+            nodes::node(cx.scene.nodes(), folder)
                 .and_then(SceneNode::name)
                 .unwrap_or("the door")
                 .to_owned(),

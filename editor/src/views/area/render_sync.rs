@@ -14,7 +14,9 @@ use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::core::units::Meters;
 use engine::systems::area::rain::{self, FallShells, RainedRound};
-use engine::systems::area::scenery::{self, IndoorLight, Restood, Scenery, ShapedGround, Sight};
+use engine::systems::area::scenery::{
+    self, IndoorLight, Restood, Scenery, ShapedGround, Sight, UnreadGround,
+};
 use engine::systems::area::{Area, Weather};
 
 use super::overlays::OutlineSet;
@@ -264,6 +266,13 @@ impl StandingScene {
             at: picked.at,
             origin,
         })
+    }
+
+    /// What must be read before `ground` is laid without a read on the frame.
+    pub fn unread_ground(&self, world: &World, ground: ShapedGround) -> Vec<UnreadGround> {
+        self.standing()
+            .filter_map(|stood| scenery::unread_ground(world, stood.scenery, ground))
+            .collect()
     }
 
     /// Lays the ground anew as `ground` shapes it, standing anew only what stands where it

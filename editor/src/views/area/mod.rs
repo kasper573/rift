@@ -4,6 +4,7 @@ pub mod area_places;
 pub mod area_select;
 pub mod area_size;
 pub mod area_start;
+mod area_told;
 pub mod automatic;
 pub mod brush;
 mod building_ground;
@@ -64,7 +65,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use rayon::prelude::*;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 use ui::egui;
 
@@ -105,6 +106,7 @@ use self::camera::{AreaCanvas, OrbitCamera, StandingBox, WorkedFloor};
 use self::flags::SceneFlags;
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
 use self::in_hand::AskedInHand;
+use self::kinds::{Armed, Kind};
 use self::life::PreviewPlace;
 use self::overlays::{
     AreaLabels, Footing, overlay_bounds, overlay_contours, overlay_footprints, overlay_modules,
@@ -917,7 +919,7 @@ fn shown_drawing(editor: &Editor, view_key: &str, frame: &AreaFrame) -> shown::S
         None => (None, None),
     };
     shown::ShownDrawing {
-        armed: view.drawing.armed().map(kinds::Armed::key),
+        armed: view.drawing.armed().map(Armed::key),
         tip,
         refused,
         notes: said
@@ -1703,6 +1705,8 @@ pub struct SnapshotParts {
     /// What the scene holds that the game has yet to load with, and the picture to show.
     since: Arc<SinceLoaded>,
     mapped: Arc<Mapped>,
+    /// What each card asked about lays, by `reader`: finding it reads the card's file.
+    kinds: Arc<Mutex<HashMap<Armed, Option<Kind>>>>,
 }
 
 /// What the map works out of the bundle's modules as it first asks: where each lies on the
@@ -1965,6 +1969,17 @@ impl AreaSnapshot {
     /// The bundle's own scene, as its files read now.
     pub fn nodes(&self) -> &[SceneNode] {
         self.doc.nodes()
+    }
+
+    /// What the card `armed` lays, as its file reads: none where it doesn't.
+    pub(crate) fn kind_of(&self, armed: &Armed) -> Option<Kind> {
+        let mut kinds = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kind) = kinds.get(armed) {
+            return kind.clone();
+        }
+        let kind = Kind::of(armed, &self.reader);
+        kinds.insert(armed.clone(), kind.clone());
+        kind
     }
 
     /// The node of the scene a tree row stands for.
@@ -2438,6 +2453,7 @@ impl SnapshotParts {
             copy_bounds,
             since: Arc::new(since),
             mapped,
+            kinds: Arc::default(),
         })
     }
 }

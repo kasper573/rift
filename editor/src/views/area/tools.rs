@@ -762,7 +762,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
 fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
     let view = editor.views.area.view_mut(view_key);
     if let Some(armed) = view.drawing.armed() {
-        let Some(kind) = Kind::of(armed, &frame.reader) else {
+        let Some(kind) = frame.kind_of(armed) else {
             return;
         };
         if kind.strokes() {
@@ -902,7 +902,7 @@ fn storey(editor: &mut Editor, view_key: &str, frame: &AreaFrame, up: bool) {
         return;
     }
     let steps = (view.drawing.armed())
-        .and_then(|armed| Kind::of(armed, &frame.reader))
+        .and_then(|armed| frame.kind_of(armed))
         .is_some_and(|kind| draw::is_steps(frame, &kind));
     if steps {
         view.drawing.storey = moved(view.drawing.storey, top.0);
@@ -944,9 +944,8 @@ pub(super) fn top_storey(frame: &super::AreaSnapshot) -> Storey {
 
 /// The highest storey anything of `snapshot`'s scene stands on.
 pub(super) fn top_storey_of(snapshot: &super::AreaSnapshot) -> Storey {
-    let top = nodes::modules(snapshot.doc.bundle().nodes())
-        .iter()
-        .map(|module| match &module.module {
+    let top = (snapshot.doc.modules())
+        .map(|module| match module.module {
             AreaModule::Building(building) => building.storeys.len().saturating_sub(1),
             AreaModule::Floor(floor) => floor.storey.index(),
             AreaModule::Way(way) => way.storeys[0].max(way.storeys[1]).index(),
@@ -976,7 +975,7 @@ pub(super) fn pick_up_at(
     let hit = frame.hit(ground);
     let module = hit.as_ref().and_then(|node| frame.module(node).cloned());
     let view = editor.views.area.view_mut(view_key);
-    let held = (view.drawing.armed()).and_then(|armed| Kind::of(armed, &frame.reader));
+    let held = (view.drawing.armed()).and_then(|armed| frame.kind_of(armed));
     if let (Some(node), Some(AreaModule::Place(_)), Some(Kind::Place(_) | Kind::Scatter)) =
         (&hit, &module, held)
     {
@@ -1019,7 +1018,7 @@ pub(super) fn pick_up_at(
         scale,
         drawing
             .armed()
-            .and_then(|armed| Kind::of(armed, &frame.reader))
+            .and_then(|armed| frame.kind_of(armed))
             .and_then(|kind| kind.amount(&frame.content, &frame.reader)),
     ) {
         drawing.set.notches = amount.kept(amount.notches_for(f64::from(scale)));
@@ -1039,7 +1038,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     let view = editor.views.area.view_mut(view_key);
     if view.draws() {
         let foggy = (view.drawing.armed())
-            .and_then(|armed| Kind::of(armed, &frame.reader))
+            .and_then(|armed| frame.kind_of(armed))
             .is_some_and(|kind| match kind {
                 Kind::Group(GroupCard::Saved { group, .. }) => {
                     placement::brings_fog(&frame.content, &frame.reader, group)

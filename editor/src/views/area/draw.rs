@@ -30,6 +30,7 @@ use super::pour::Pour;
 use super::warps::{DoorCard, DoorPlan};
 use super::{AreaFrame, AreaSnapshot, enclose, lay, shapes};
 use crate::app::Editor;
+use crate::doc::SceneDoc;
 use crate::keymap::EditorKey;
 use crate::project::{ContentEdit, Project};
 use crate::views::snap;
@@ -298,9 +299,7 @@ pub struct DrawCx<'a> {
     pub bundle: &'a str,
     pub content: &'a Content,
     pub area: &'a Area,
-    pub scene: &'a [SceneModule],
-    /// The nodes of the scene, its groups among them.
-    pub nodes: &'a [SceneNode],
+    pub scene: &'a SceneDoc,
     /// The names players read, by the path of the file that carries each.
     pub names: &'a HashMap<String, String>,
     pub card: &'a CardSet,
@@ -328,15 +327,13 @@ impl<'a> DrawCx<'a> {
     /// Every module of the scene with the pointer it is written at.
     pub fn modules(&self) -> impl Iterator<Item = (&str, &AreaModule)> {
         self.scene
-            .iter()
-            .map(|module| (module.pointer.as_str(), &module.module))
+            .modules()
+            .map(|module| (module.pointer, module.module))
     }
 
     /// The module written at `pointer`.
     pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
-        self.modules()
-            .find(|(at, _)| *at == pointer)
-            .map(|(_, module)| module)
+        Some(self.scene.module_at(pointer)?.module)
     }
 
     /// What `kind` is called on a label.
@@ -479,8 +476,9 @@ pub enum CardInHand {
 impl CardInHand {
     pub fn of(editor: &Editor, armed: &Armed, snapshot: &AreaSnapshot) -> CardInHand {
         let on_its_way = snapshot.behind || editor.project.as_ref().is_some_and(Project::loading);
-        let kind =
-            Kind::of(armed, &snapshot.reader).filter(|kind| !on_its_way || kind.is_known(snapshot));
+        let kind = snapshot
+            .kind_of(armed)
+            .filter(|kind| !on_its_way || kind.is_known(snapshot));
         match kind {
             Some(kind) => CardInHand::Lays(kind),
             None if on_its_way => CardInHand::OnItsWay,
@@ -652,7 +650,6 @@ pub fn lay(
     kind: &Kind,
     gesture: &Gesture,
 ) -> bool {
-    let scene = nodes::modules(frame.doc.bundle().nodes());
     let mut view = editor.views.area.views.get_mut(view_key);
     let (card, inside, copied) = view.as_ref().map_or_else(Default::default, |view| {
         (
@@ -674,8 +671,7 @@ pub fn lay(
             bundle: &frame.bundle,
             content: &frame.content,
             area: frame.area(),
-            scene: &scene,
-            nodes: frame.nodes(),
+            scene: &frame.doc,
             names: &frame.names,
             card: &card,
             inside: inside.as_deref(),
@@ -719,7 +715,6 @@ pub(super) fn click_lays(
     kind: &Kind,
 ) -> Option<Size<Meters>> {
     let view = editor.views.area.view(view_key);
-    let scene = nodes::modules(frame.doc.bundle().nodes());
     lay::click_lays(
         kind,
         &DrawCx {
@@ -727,8 +722,7 @@ pub(super) fn click_lays(
             bundle: &frame.bundle,
             content: &frame.content,
             area: frame.area(),
-            scene: &scene,
-            nodes: frame.nodes(),
+            scene: &frame.doc,
             names: &frame.names,
             card: &view.drawing.set,
             inside: view.inside.as_ref().map(|inside| inside.building.as_str()),
@@ -863,7 +857,7 @@ pub fn apply(
 fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, Option<Gesture>)> {
     let view = editor.views.area.view(view_key);
     let drawing = &view.drawing;
-    let kind = Kind::of(drawing.armed()?, &frame.reader)?;
+    let kind = frame.kind_of(drawing.armed()?)?;
     if kind.strokes() {
         return Some((kind, None));
     }
@@ -892,7 +886,6 @@ pub fn would_lay(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<L
     let (kind, gesture) = pending(editor, view_key, frame)?;
     let gesture = gesture?;
     let view = editor.views.area.view(view_key);
-    let scene = nodes::modules(frame.doc.bundle().nodes());
     let hollow = fills(&kind, &gesture).and_then(|at| {
         view.liquid
             .hollow_found(frame.made, &frame.area().heights, at)
@@ -905,8 +898,7 @@ pub fn would_lay(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<L
             bundle: &frame.bundle,
             content: &frame.content,
             area: frame.area(),
-            scene: &scene,
-            nodes: frame.nodes(),
+            scene: &frame.doc,
             names: &frame.names,
             card: &view.drawing.set,
             inside: view.inside.as_ref().map(|inside| inside.building.as_str()),

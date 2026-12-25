@@ -438,14 +438,13 @@ fn adds_to_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &supe
 
 /// *Goes into*: the group what is laid joins, the area itself with none.
 fn goes_into_row(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let mut groups: Vec<(String, String)> = Vec::new();
-    nodes::walk(snapshot.nodes(), &mut |pointer, node| {
-        if nodes::is_group(node) {
+    let groups: Vec<(String, String)> = (snapshot.doc.groups())
+        .map(|(pointer, node)| {
             let depth = pointer.matches("/children").count();
             let name = snapshot.node_label(node);
-            groups.push((pointer.to_owned(), format!("{}{name}", "  ".repeat(depth))));
-        }
-    });
+            (pointer.to_owned(), format!("{}{name}", "  ".repeat(depth)))
+        })
+        .collect();
     let area = snapshot.called(&snapshot.bundle);
     let view = editor.views.area.view_mut(view_key);
     let inside = view.inside.as_ref().map(|inside| inside.building.clone());

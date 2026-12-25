@@ -37,6 +37,7 @@ struct DocIndex {
     top: Vec<NodeId>,
     by_pointer: HashMap<Arc<str>, NodeId>,
     modules: Vec<NodeId>,
+    groups: Vec<NodeId>,
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
 }
 
@@ -57,6 +58,7 @@ impl SceneDoc {
             top: Vec::new(),
             by_pointer: HashMap::new(),
             modules: Vec::new(),
+            groups: Vec::new(),
             kinds: HashMap::new(),
         };
         index.top = index.ingest(bundle.nodes(), None, "", &mut Vec::new());
@@ -148,6 +150,12 @@ impl SceneDoc {
             .filter_map(|&id| self.doc_module(id))
     }
 
+    /// Every group of the scene in tree order, with where the scene file holds it.
+    pub fn groups(&self) -> impl Iterator<Item = (&str, &SceneNode)> + '_ {
+        let groups = self.index.groups.iter();
+        groups.filter_map(|&id| Some((self.pointer(id)?, self.node(id)?)))
+    }
+
     /// Every module of the scene of `kind`, in tree order.
     pub fn of_kind(&self, kind: AreaModuleKind) -> impl Iterator<Item = DocModule<'_>> + '_ {
         self.index
@@ -232,6 +240,7 @@ impl DocIndex {
                     self.kinds.entry(module.kind()).or_default().push(id);
                 }
                 SceneNode::Group(group) => {
+                    self.groups.push(id);
                     let modules_before = self.modules.len();
                     let children = self.ingest(
                         &group.children,

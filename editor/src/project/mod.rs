@@ -28,6 +28,7 @@ pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
@@ -1728,13 +1729,23 @@ impl Project {
     /// as using it, wherever that is told.
     pub(crate) fn places_naming(&self, path: &str) -> Vec<&ContentUsage> {
         let known = self.loaded_as(path);
-        let own = self.files.files_of(path);
-        let own: HashSet<String> = own.iter().map(|file| self.loaded_as(file)).collect();
         let named = self.usages.of_content(&known).iter();
         named
             .chain(self.usages.of_media(&known))
-            .filter(|usage| !own.contains(&usage.file))
+            .filter(|usage| !self.files.is_file_of(path, &self.stands_at(&usage.file)))
             .collect()
+    }
+
+    /// The path now of what the content and the usages in hand know by `known`, as
+    /// [`Project::loaded_as`] tells the other way.
+    fn stands_at<'p>(&self, known: &'p str) -> Cow<'p, str> {
+        let mut now = Cow::Borrowed(known);
+        for (_, step) in &self.moved_since_load {
+            if let Some(after) = step.moved(&now) {
+                now = Cow::Owned(after);
+            }
+        }
+        now
     }
 
     fn begin_load(&mut self) {

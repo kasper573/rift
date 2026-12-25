@@ -17,7 +17,7 @@ use ui::input::NumberField;
 use ui::{controls, form, menu, sheet, theme, words};
 
 use super::area_start::{self, StartAs};
-use super::{area_parts, area_places, area_select, area_size, height_import, inspect};
+use super::{area_parts, area_places, area_select, area_size, area_told, height_import, inspect};
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::landing::PagePlace;
@@ -35,6 +35,7 @@ pub struct PanelState {
     pub(super) cut: Option<GroundSize>,
     pub(super) light_open: bool,
     pub(super) select_folded: bool,
+    pub(super) kept: area_told::KeptTold,
 }
 
 impl PanelState {
@@ -65,7 +66,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     size(editor, ui, &bundle, &area);
     weather(editor, ui, &bundle, &area);
     place_and_light(editor, ui, view_key, &bundle);
-    if area_start::untouched(&area) {
+    if area_told::told(editor, &bundle).is_some_and(|told| told.untouched) {
         start_as(editor, ui, &bundle);
     }
     ui.add_space(8.0);

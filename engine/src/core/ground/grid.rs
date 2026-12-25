@@ -919,6 +919,33 @@ impl<T: Value> GroundGrid<T> {
     /// and edits say: within a tile, only under the values that differ, so an edit reaches as far
     /// as it changed the ground rather than as far as the tiles it lies on do.
     pub fn differing(&self, before: &GroundGrid<T>) -> Vec<Rect<Meters>> {
+        self.changed_from(before)
+            .into_iter()
+            .filter_map(|key| self.differs_under(before, key))
+            .collect()
+    }
+
+    /// Whether [`GroundGrid::differing`] finds all it compares in memory, decoding nothing and
+    /// working no tile out.
+    pub fn differing_at_hand(&self, before: &GroundGrid<T>) -> bool {
+        (self.changed_from(before).into_iter())
+            .all(|key| self.base_at_hand(key) && before.base_at_hand(key))
+    }
+
+    /// The tiles [`GroundGrid::differing`] compares, in memory for as long as they are held.
+    pub fn read_differing(&self, before: &GroundGrid<T>) -> HeldTiles {
+        let changed = self.changed_from(before);
+        let tiles = changed.into_iter().flat_map(|key| {
+            let read = [self.base(key), before.base(key)];
+            read.into_iter().filter_map(|tile| tile.ok().flatten())
+        });
+        tiles
+            .map(|tile| tile as Arc<dyn Any + Send + Sync>)
+            .collect()
+    }
+
+    /// The tiles whose files or edits differ from `before`'s.
+    fn changed_from(&self, before: &GroundGrid<T>) -> Vec<TileKey> {
         if Arc::ptr_eq(&self.edits, &before.edits) && Arc::ptr_eq(&self.stored, &before.stored) {
             return Vec::new();
         }
@@ -931,7 +958,6 @@ impl<T: Value> GroundGrid<T> {
             .collect::<BTreeSet<TileKey>>()
             .into_iter()
             .filter(|&key| self.changed(before, key))
-            .filter_map(|key| self.differs_under(before, key))
             .collect()
     }
 
@@ -1481,6 +1507,15 @@ impl<T: Value> GroundGrid<T> {
             return Ok(None);
         };
         decoded(part).map(Some)
+    }
+
+    fn base_at_hand(&self, key: TileKey) -> bool {
+        self.edits.contains_key(&key)
+            || (self.stored.get(&key)).is_none_or(|part| {
+                decoded_key::<T>(part)
+                    .and_then(|key| held_as::<T>(&key))
+                    .is_some()
+            })
     }
 
     /// What the tile at `key` says, and what the tiles said under it say there, finer winning: the
@@ -2653,21 +2688,14 @@ fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> 
         })?;
         Tile::<T>::decode(&bytes).map(Arc::new)
     };
-    let Some(version) = part.version() else {
+    let Some(key) = decoded_key::<T>(part) else {
         return decode();
     };
-    let key = (TypeId::of::<T>(), part.path().to_owned(), version);
-    let shared = || DECODED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(tile) = shared().get(&key).and_then(Weak::upgrade) {
-        return Ok(tile
-            .downcast::<Tile<T>>()
-            .expect("a tile decoded as the type it is filed under"));
-    }
-    let tile = match written_as::<T>(&key.2) {
+    let tile = match held_as::<T>(&key) {
         Some(tile) => tile,
         None => decode()?,
     };
-    let mut decoded = shared();
+    let mut decoded = shared_tiles();
     if decoded.len() >= 2 * DECODED_SWEPT.load(Ordering::Relaxed).max(1024) {
         decoded.retain(|_, tile| tile.strong_count() > 0);
         DECODED_SWEPT.store(decoded.len(), Ordering::Relaxed);
@@ -2678,6 +2706,31 @@ fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> 
 }
 
 type DecodedKey = (TypeId, String, FileVersion);
+
+/// What the tile `part` holds is filed by once decoded: none for one decoded at every read.
+fn decoded_key<T: Value>(part: &StoredPart) -> Option<DecodedKey> {
+    Some((TypeId::of::<T>(), part.path().to_owned(), part.version()?))
+}
+
+/// The tile filed by `key`, while a ground of the process holds it decoded or as the edit its
+/// file was written from.
+fn held_as<T: Value>(key: &DecodedKey) -> Option<Arc<Tile<T>>> {
+    let decoded = shared_tiles().get(key).and_then(Weak::upgrade);
+    match decoded {
+        Some(tile) => Some(
+            tile.downcast::<Tile<T>>()
+                .expect("a tile decoded as the type it is filed under"),
+        ),
+        None => written_as::<T>(&key.2),
+    }
+}
+
+fn shared_tiles() -> MutexGuard<'static, HashMap<DecodedKey, Weak<dyn Any + Send + Sync>>> {
+    DECODED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tiles of a ground kept in memory, so what reads them while they are held decodes nothing.
+pub type HeldTiles = Vec<Arc<dyn Any + Send + Sync>>;
 
 /// Values a tile comes to say, each at its `(column, row)` within the tile.
 type SaidInTile<T> = Vec<(u32, u32, T)>;

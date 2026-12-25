@@ -10,17 +10,16 @@ use ui::glyph::phosphor;
 use super::commands::SearchCommand;
 use super::entries::{FileEntries, Held, HeldRow};
 use super::fields::{SearchedField, every_field};
-use super::index::{GameIndex, ShownName};
+use super::index::{GameIndex, ShownName, ThingKind};
 use super::matching::{Found, Typed, find, folded, narrows};
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::landing::PagePlace;
-use crate::lists::{self, EditorList};
+use crate::lists;
 use crate::names::title_of_file;
 use crate::project::Project;
 use crate::project::files::FolderIndex;
 use crate::rules;
-use crate::schema;
 use crate::tabs::{EditorPage, shown_path};
 
 /// The groups answers stand in, in their order.
@@ -214,10 +213,10 @@ impl Names<'_> {
         }
     }
 
-    fn shown(&self, path: &str) -> Option<Cow<'_, ShownName>> {
+    fn shown(&self, folder: &FolderIndex, path: &str) -> Option<Cow<'_, ShownName>> {
         match self {
             Names::Read(index) => index.names().get(path).map(Cow::Borrowed),
-            Names::Loaded(_) => Some(Cow::Owned(ShownName::of(path, self.of(path)))),
+            Names::Loaded(_) => Some(Cow::Owned(ShownName::of(folder, path, self.of(path)))),
         }
     }
 
@@ -243,39 +242,9 @@ struct Asked<'a> {
 }
 
 /// What a thing whose words or rows answer is told by.
-struct Told {
-    name: String,
-    folded: String,
-    kind: Option<ThingKind>,
+struct Told<'a> {
+    named: Cow<'a, ShownName>,
     icon: KindIcon,
-}
-
-/// What the things of a kind are called: one of them, and the words they narrow by.
-struct ThingKind {
-    one: String,
-    words: String,
-}
-
-impl ThingKind {
-    fn of(folder: &FolderIndex, path: &str) -> Option<ThingKind> {
-        if let Some((table, _)) = rules::row_of(path) {
-            return Some(ThingKind::listed(table));
-        }
-        let EditorList { one, title, .. } = lists::list_of(folder, path)?;
-        Some(ThingKind::new((*one).to_owned(), title))
-    }
-
-    /// The kind of the rows of `table` in the rules.
-    fn listed(table: &str) -> ThingKind {
-        ThingKind::new(rules::one(table), &schema::title(table))
-    }
-
-    fn new(one: String, title: &str) -> ThingKind {
-        ThingKind {
-            words: folded(&format!("{one} {title}")),
-            one,
-        }
-    }
 }
 
 fn icon_of(folder: &FolderIndex, path: &str) -> KindIcon {
@@ -295,11 +264,11 @@ impl Asked<'_> {
             .chain(self.names.listed().map(|path| (path, false)))
             .chain(media.map(|path| (path.as_str(), true)));
         for (path, media) in every {
-            let named = self.names.shown(path);
+            let named = self.names.shown(self.folder, path);
             let Some(named) = named.filter(|_| !self.outrun.contains(path)) else {
                 continue;
             };
-            if let Some(tier) = self.thing_tier(path, &named) {
+            if let Some(tier) = self.thing_tier(&named) {
                 let after = if media && tier > 0 { FILES_AFTER } else { 0 };
                 let order = named.folded.clone();
                 ranked.found.push(((tier + after, order), path));
@@ -308,19 +277,15 @@ impl Asked<'_> {
         ranked.group(most, |path| self.thing(path))
     }
 
-    /// How well the thing at `path`, called `name`, answers: by its whole path, by its name, by
+    /// How well the thing `named` tells of answers: by its whole path, by its name, by
     /// its file's, or by its kind.
-    fn thing_tier(&self, path: &str, named: &ShownName) -> Option<u8> {
+    fn thing_tier(&self, named: &ShownName) -> Option<u8> {
         let Typed { words, whole } = self.typed;
         if named.path == *whole || shown_path(&named.path) == whole {
             return Some(0);
         }
         let name = &named.folded;
-        let kind = || {
-            let kind = ThingKind::of(self.folder, path);
-            kind.map_or_else(String::new, |kind| kind.words)
-        };
-        let mut kind_of = None;
+        let kind = named.kind.as_ref().map_or("", |kind| &kind.words);
         let mut worst = 0;
         for word in words {
             let tier = match (find(name, word), find(&named.file, word)) {
@@ -328,14 +293,14 @@ impl Asked<'_> {
                 (Some(Found::Inside), _) => 1,
                 (None, Some(_)) => 2,
                 (None, None) if word.contains('/') && named.path.contains(word.as_str()) => 2,
-                (None, None) if narrows(kind_of.get_or_insert_with(kind), word) => continue,
+                (None, None) if narrows(kind, word) => continue,
                 (None, None) => return None,
             };
             worst = worst.max(tier);
         }
         let called = words.iter().any(|word| named.holds(word).is_some());
         Some(match worst {
-            _ if name == whole || folded(name_of(path)) == *whole => 1,
+            _ if name == whole || name_of(&named.path) == whole => 1,
             _ if name.starts_with(whole.as_str()) => 2,
             _ if !called => 6,
             tier => 3 + tier,
@@ -400,14 +365,18 @@ impl Asked<'_> {
         })
     }
 
-    fn told(&self, index: &GameIndex, entries: &FileEntries) -> Told {
+    fn told<'i>(&self, index: &'i GameIndex, entries: &FileEntries) -> Told<'i> {
         let thing = entries.thing.as_str();
-        let name = page_name(thing).map_or_else(|| index.name_of(thing), str::to_owned);
+        let named = match page_name(thing) {
+            Some(name) => Cow::Owned(ShownName::of(self.folder, thing, name.to_owned())),
+            None => index.names().get(thing).map_or_else(
+                || Cow::Owned(ShownName::of(self.folder, thing, index.name_of(thing))),
+                Cow::Borrowed,
+            ),
+        };
         Told {
-            folded: folded(&name),
-            kind: ThingKind::of(self.folder, thing),
             icon: icon_of(self.folder, thing),
-            name,
+            named,
         }
     }
 
@@ -430,7 +399,7 @@ impl Asked<'_> {
                 let Some(worst) = self.worst(&own, told, &labels) else {
                     continue;
                 };
-                let rank = (worst, told.folded.clone());
+                let rank = (worst, told.named.folded.clone());
                 ranked.found.push((rank, (file, entries, text)));
             }
         }
@@ -487,7 +456,7 @@ impl Asked<'_> {
                 } else {
                     tier
                 };
-                let rank = (tier, told.folded.clone());
+                let rank = (tier, told.named.folded.clone());
                 ranked.found.push((rank, (file, entries, row)));
             }
         }
@@ -535,7 +504,12 @@ impl Asked<'_> {
 
     /// How the worst found of the typed words stands, each in what answers or, where it isn't
     /// `own`ed there, in what tells where it stands: none where a word is found in neither.
-    fn worst(&self, own: &[Option<Found>], told: &Told, labels: &[Option<&String>]) -> Option<u8> {
+    fn worst(
+        &self,
+        own: &[Option<Found>],
+        told: &Told<'_>,
+        labels: &[Option<&String>],
+    ) -> Option<u8> {
         let mut worst = 0;
         for (word, own) in self.typed.words.iter().zip(own) {
             let tier = match own {
@@ -546,10 +520,10 @@ impl Asked<'_> {
                         .iter()
                         .flatten()
                         .any(|label| narrows(&folded(label), word));
-                    let of_kind = told.kind.as_ref();
+                    let of_kind = told.named.kind.as_ref();
                     let stands = labelled
                         || of_kind.is_some_and(|kind| narrows(&kind.words, word))
-                        || find(&told.folded, word).is_some();
+                        || find(&told.named.folded, word).is_some();
                     if !stands {
                         return None;
                     }
@@ -564,19 +538,19 @@ impl Asked<'_> {
     fn stands(
         &self,
         entries: &FileEntries,
-        told: Told,
+        told: Told<'_>,
         said: Option<String>,
         under: Option<&String>,
         place: PagePlace,
     ) -> SearchAnswer {
         let thing = entries.thing.clone();
-        let kind = told.kind.map(|kind| kind.one);
+        let kind = told.named.kind.as_ref().map(|kind| kind.one.clone());
         let of = match thing.as_str() {
             SETTINGS_FILE => "Game".to_owned(),
             _ => capital(kind.as_deref().unwrap_or("file")),
         };
         SearchAnswer {
-            name: told.name,
+            name: told.named.into_owned().name,
             said,
             detail: match under {
                 Some(under) => format!("{of} · {under}"),
