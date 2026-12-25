@@ -80,20 +80,25 @@ pub enum SearchLead {
 }
 
 /// How well something answers: the less, the better.
-type Rank = (u8, String);
+type Rank<'r> = (u8, Cow<'r, str>);
 
 /// The answers of a sort as they are ranked, each made only once it is asked for.
-struct Ranked<T> {
+struct Ranked<'r, T> {
     sort: AnswerSort,
-    found: Vec<(Rank, T)>,
+    /// Each with how many were found before it, which orders those that answer as well.
+    found: Vec<(Rank<'r>, usize, T)>,
 }
 
-impl<T> Ranked<T> {
-    fn new(sort: AnswerSort) -> Ranked<T> {
+impl<'r, T> Ranked<'r, T> {
+    fn new(sort: AnswerSort) -> Ranked<'r, T> {
         Ranked {
             sort,
             found: Vec::new(),
         }
+    }
+
+    fn push(&mut self, rank: Rank<'r>, found: T) {
+        self.found.push((rank, self.found.len(), found));
     }
 
     fn group(
@@ -101,13 +106,19 @@ impl<T> Ranked<T> {
         most: usize,
         answer: impl Fn(T) -> Option<SearchAnswer>,
     ) -> Option<SearchGroup> {
-        self.found.sort_by(|(a, _), (b, _)| a.cmp(b));
         let count = self.found.len();
+        let best_first = |(a, a_at, _): &(Rank, usize, T), (b, b_at, _): &(Rank, usize, T)| {
+            (a, a_at).cmp(&(b, b_at))
+        };
+        if most < count {
+            self.found.select_nth_unstable_by(most, best_first);
+            self.found.truncate(most);
+        }
+        self.found.sort_unstable_by(best_first);
         let answers: Vec<SearchAnswer> = self
             .found
             .into_iter()
-            .take(most)
-            .filter_map(|(_, found)| answer(found))
+            .filter_map(|(_, _, found)| answer(found))
             .collect();
         (count > 0).then_some(SearchGroup {
             sort: self.sort,
@@ -174,7 +185,7 @@ fn commands(editor: &Editor, typed: &Typed, most: usize) -> Option<SearchGroup> 
         let starts = |word: &String| find(&plain, word) == Some(Found::Start);
         if typed.words.iter().all(starts) {
             let tier = u8::from(!plain.starts_with(&typed.whole)) + u8::from(plain != typed.whole);
-            ranked.found.push(((tier, String::new()), (name, command)));
+            ranked.push((tier, Cow::default()), (name, command));
         }
     }
     ranked.group(most, |(name, command)| {
@@ -241,10 +252,12 @@ struct Asked<'a> {
     outrun: HashSet<&'a str>,
 }
 
-/// What a thing whose words or rows answer is told by.
-struct Told<'a> {
-    named: Cow<'a, ShownName>,
-    icon: KindIcon,
+/// What things that answer as well as each other are put in order by.
+fn order_of<'n>(named: &Cow<'n, ShownName>) -> Cow<'n, str> {
+    match named {
+        Cow::Borrowed(named) => Cow::Borrowed(&named.folded),
+        Cow::Owned(named) => Cow::Owned(named.folded.clone()),
+    }
 }
 
 fn icon_of(folder: &FolderIndex, path: &str) -> KindIcon {
@@ -270,8 +283,7 @@ impl Asked<'_> {
             };
             if let Some(tier) = self.thing_tier(&named) {
                 let after = if media && tier > 0 { FILES_AFTER } else { 0 };
-                let order = named.folded.clone();
-                ranked.found.push(((tier + after, order), path));
+                ranked.push((tier + after, order_of(&named)), path);
             }
         }
         ranked.group(most, |path| self.thing(path))
@@ -288,13 +300,13 @@ impl Asked<'_> {
         let kind = named.kind.as_ref().map_or("", |kind| &kind.words);
         let mut worst = 0;
         for word in words {
-            let tier = match (find(name, word), find(&named.file, word)) {
-                (Some(Found::Start), _) => 0,
-                (Some(Found::Inside), _) => 1,
-                (None, Some(_)) => 2,
-                (None, None) if word.contains('/') && named.path.contains(word.as_str()) => 2,
-                (None, None) if narrows(kind, word) => continue,
-                (None, None) => return None,
+            let tier = match find(name, word) {
+                Some(Found::Start) => 0,
+                Some(Found::Inside) => 1,
+                None if find(&named.file, word).is_some() => 2,
+                None if word.contains('/') && named.path.contains(word.as_str()) => 2,
+                None if narrows(kind, word) => continue,
+                None => return None,
             };
             worst = worst.max(tier);
         }
@@ -348,7 +360,7 @@ impl Asked<'_> {
             } else {
                 1 + own as u8
             };
-            ranked.found.push(((tier, format!("{at:06}")), entry));
+            ranked.push((tier, Cow::Owned(format!("{at:06}"))), entry);
         }
         ranked.group(most, |entry| {
             let table = entry.field.table;
@@ -365,25 +377,21 @@ impl Asked<'_> {
         })
     }
 
-    fn told<'i>(&self, index: &'i GameIndex, entries: &FileEntries) -> Told<'i> {
+    /// What the thing whose words or rows `entries` holds is called.
+    fn named<'i>(&self, index: &'i GameIndex, entries: &FileEntries) -> Cow<'i, ShownName> {
         let thing = entries.thing.as_str();
-        let named = match page_name(thing) {
-            Some(name) => Cow::Owned(ShownName::of(self.folder, thing, name.to_owned())),
-            None => index.names().get(thing).map_or_else(
-                || Cow::Owned(ShownName::of(self.folder, thing, index.name_of(thing))),
-                Cow::Borrowed,
-            ),
-        };
-        Told {
-            icon: icon_of(self.folder, thing),
-            named,
+        let shown = |name| Cow::Owned(ShownName::of(self.folder, thing, name));
+        match (page_name(thing), index.names().get(thing)) {
+            (Some(name), _) => shown(name.to_owned()),
+            (None, Some(named)) => Cow::Borrowed(named),
+            (None, None) => shown(index.name_of(thing)),
         }
     }
 
     fn words(&self, index: &GameIndex, most: usize) -> Option<SearchGroup> {
         let mut ranked = Ranked::new(AnswerSort::Words);
         for (file, entries) in self.standing(index) {
-            let mut told = None;
+            let mut named = None;
             for text in &entries.texts {
                 let own: Vec<Option<Found>> = self
                     .typed
@@ -394,25 +402,24 @@ impl Asked<'_> {
                 if own.iter().all(Option::is_none) {
                     continue;
                 }
-                let told = told.get_or_insert_with(|| self.told(index, entries));
+                let named = named.get_or_insert_with(|| self.named(index, entries));
                 let labels = [Some(&text.field), text.under.as_ref()];
-                let Some(worst) = self.worst(&own, told, &labels) else {
+                let Some(worst) = self.worst(&own, named, &labels) else {
                     continue;
                 };
-                let rank = (worst, told.named.folded.clone());
-                ranked.found.push((rank, (file, entries, text)));
+                let rank = (worst, order_of(named));
+                ranked.push(rank, (file, entries, text));
             }
         }
         ranked.group(most, |(file, entries, text)| {
-            let mut told = self.told(index, entries);
-            told.icon = QUOTE;
+            let named = self.named(index, entries);
             let place = PagePlace {
                 file: file.to_owned(),
                 pointer: text.pointer.clone(),
             };
             let under = text.under.as_ref().unwrap_or(&text.field);
             let said = Some(text.text.clone());
-            Some(self.stands(entries, told, said, Some(under), place))
+            Some(self.stands(entries, (&named, QUOTE), said, Some(under), place))
         })
     }
 
@@ -424,22 +431,19 @@ impl Asked<'_> {
             .map(|word| self.called(index, word))
             .collect();
         let mut ranked = Ranked::new(AnswerSort::Rows);
+        let mut own: Vec<Option<Found>> = Vec::new();
         for (file, entries) in self.standing(index) {
-            let mut told = None;
+            let mut named = None;
             for row in entries.rows.iter().filter(|row| self.stands_by_name(row)) {
-                let own: Vec<Option<Found>> = self
-                    .typed
-                    .words
-                    .iter()
-                    .zip(&called)
-                    .map(|(word, called)| best_of(row, word, called))
-                    .collect();
+                own.clear();
+                let words = self.typed.words.iter().zip(&called);
+                own.extend(words.map(|(word, called)| best_of(row, word, called)));
                 if own.iter().all(Option::is_none) {
                     continue;
                 }
-                let told = told.get_or_insert_with(|| self.told(index, entries));
+                let named = named.get_or_insert_with(|| self.named(index, entries));
                 let labels = [Some(&row.verb), row.under.as_ref()];
-                let Some(worst) = self.worst(&own, told, &labels) else {
+                let Some(worst) = self.worst(&own, named, &labels) else {
                     continue;
                 };
                 let exact = row.holds.iter().any(|held| match held {
@@ -456,18 +460,19 @@ impl Asked<'_> {
                 } else {
                     tier
                 };
-                let rank = (tier, told.named.folded.clone());
-                ranked.found.push((rank, (file, entries, row)));
+                let rank = (tier, order_of(named));
+                ranked.push(rank, (file, entries, row));
             }
         }
         ranked.group(most, |(file, entries, row)| {
-            let told = self.told(index, entries);
+            let named = self.named(index, entries);
+            let icon = icon_of(self.folder, &entries.thing);
             let place = PagePlace {
                 file: file.to_owned(),
                 pointer: row.pointer.clone(),
             };
             let said = Some(in_words(index, row));
-            Some(self.stands(entries, told, said, row.under.as_ref(), place))
+            Some(self.stands(entries, (&named, icon), said, row.under.as_ref(), place))
         })
     }
 
@@ -507,7 +512,7 @@ impl Asked<'_> {
     fn worst(
         &self,
         own: &[Option<Found>],
-        told: &Told<'_>,
+        named: &ShownName,
         labels: &[Option<&String>],
     ) -> Option<u8> {
         let mut worst = 0;
@@ -520,10 +525,10 @@ impl Asked<'_> {
                         .iter()
                         .flatten()
                         .any(|label| narrows(&folded(label), word));
-                    let of_kind = told.named.kind.as_ref();
+                    let of_kind = named.kind.as_ref();
                     let stands = labelled
                         || of_kind.is_some_and(|kind| narrows(&kind.words, word))
-                        || find(&told.named.folded, word).is_some();
+                        || find(&named.folded, word).is_some();
                     if !stands {
                         return None;
                     }
@@ -538,26 +543,26 @@ impl Asked<'_> {
     fn stands(
         &self,
         entries: &FileEntries,
-        told: Told<'_>,
+        (named, icon): (&ShownName, KindIcon),
         said: Option<String>,
         under: Option<&String>,
         place: PagePlace,
     ) -> SearchAnswer {
         let thing = entries.thing.clone();
-        let kind = told.named.kind.as_ref().map(|kind| kind.one.clone());
+        let kind = named.kind.as_ref().map(|kind| kind.one.clone());
         let of = match thing.as_str() {
             SETTINGS_FILE => "Game".to_owned(),
             _ => capital(kind.as_deref().unwrap_or("file")),
         };
         SearchAnswer {
-            name: told.named.into_owned().name,
+            name: named.name.clone(),
             said,
             detail: match under {
                 Some(under) => format!("{of} · {under}"),
                 None => of,
             },
             kind,
-            icon: told.icon,
+            icon,
             pictured: Some(thing),
             leads: SearchLead::At(place),
         }
@@ -584,7 +589,7 @@ impl Asked<'_> {
         }
         for ((far, name), path) in near {
             if names.insert(name.clone()) && names.len() <= NEAREST {
-                ranked.found.push(((far as u8, name), path));
+                ranked.push((far as u8, Cow::Owned(name)), path);
             }
         }
         ranked.group(NEAREST, |path| self.thing(path))

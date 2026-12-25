@@ -2,6 +2,7 @@
 //! keys for the rig's joints by whatever made the rig play them, and each joint's keys as curves
 //! the body's player plays on the joint of that name, at its path of names down the rig.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::io::Reader;
@@ -20,6 +21,7 @@ use bevy::tasks::futures::check_ready;
 
 use crate::core::content::gltf::{self, ClipKeys, Keys, NodeTree};
 use crate::core::content::retarget;
+use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep, WorkTask};
 
 /// Animation clips made for a rig from the keys a file holds.
@@ -91,7 +93,9 @@ pub fn maker(rig: Arc<NodeTree>, pairs: Option<Vec<(String, String)>>) -> ClipMa
 #[derive(Resource, Default)]
 pub struct PendingClips {
     waiting: Vec<Pending>,
-    making: Vec<(Handle<AnimationClip>, WorkTask<AnimationClip>)>,
+    making: Vec<(Handle<AnimationClip>, WorkTask<MadeClip>)>,
+    /// How far each clip made and still in use moves a joint of its rig at the most.
+    travels: HashMap<AssetId<AnimationClip>, Meters>,
 }
 
 impl PendingClips {
@@ -101,6 +105,17 @@ impl PendingClips {
             .chain(self.making.iter().map(|(made, _)| made));
         awaited.any(|awaited| awaited == clip)
     }
+
+    /// How far `clip` moves any joint of its rig from where it begins: none until it is made.
+    pub fn travel(&self, clip: &Handle<AnimationClip>) -> Option<Meters> {
+        self.travels.get(&clip.id()).copied()
+    }
+}
+
+/// A clip made for a rig, and how far it moves any of the rig's joints from where it begins.
+struct MadeClip {
+    clip: AnimationClip,
+    travel: Meters,
 }
 
 struct Pending {
@@ -174,15 +189,24 @@ pub fn make_pending(
         };
         let tree = file.tree.clone();
         let making = work.spawn(&PREPARING_CLIPS, async move {
-            animation_clip(&read.rig, &(read.make)(&tree, &keys))
+            let made = (read.make)(&tree, &keys);
+            MadeClip {
+                clip: animation_clip(&read.rig, &made),
+                travel: made.travel(&read.rig),
+            }
         });
         pending.making.push((read.clip, making));
     }
-    pending.making.retain_mut(|(clip, task)| {
+    let PendingClips {
+        making, travels, ..
+    } = pending;
+    travels.retain(|clip, _| clips.contains(*clip));
+    making.retain_mut(|(clip, task)| {
         let Some(made) = check_ready(task) else {
             return true;
         };
-        let _ = clips.insert(clip.id(), made);
+        travels.insert(clip.id(), made.travel);
+        let _ = clips.insert(clip.id(), made.clip);
         // The animations hear of a change to an asset the frame after it, unless told: until they
         // do, the clip moves no joint.
         changed.write(AssetEvent::Modified { id: clip.id() });

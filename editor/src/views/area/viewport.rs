@@ -27,11 +27,11 @@ use engine::core::render::world::layers::Layered;
 use engine::core::render::world::mannequin::Mannequin;
 use engine::core::render::world::mannequin::mannequin;
 use engine::core::render::world::plumb::Plumb;
-use engine::core::render::world::rig_clip;
+use engine::core::render::world::rig_clip::{self, PendingClips};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, GroundHeights, Look, RenderOrigin, WorldPlace, camera};
 use engine::core::time::{ServerClock, UnixMillis, server_now};
-use engine::core::units::{HourOfDay, Meters, Seconds, Storey, StoreyPos};
+use engine::core::units::{Degrees, HourOfDay, Meters, Seconds, Storey, StoreyPos};
 use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
 use engine::core::vfx::standing::StandingVfx;
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
@@ -718,6 +718,11 @@ impl RenderedView {
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
+        self.rest_unseen(
+            world,
+            (request.transform, request.size),
+            request.camera.lens(),
+        );
         self.effect(world, &area, request.effect);
         for (set, outlines) in request.outlines.iter().enumerate() {
             self.scene.outline(world, set, outlines);
@@ -1035,6 +1040,35 @@ impl RenderedView {
             .flat_map(|playing| playing.instances)
         {
             world.despawn(entity);
+        }
+    }
+
+    /// Lets those of the cast rest whose clips move them too little to be told from where the camera
+    /// stands: by less than half a pixel, so one resting never lies a pixel off one playing.
+    fn rest_unseen(&self, world: &mut World, (eye, size): (Transform, [u32; 2]), lens: Degrees) {
+        let viewport = Vec2::new(size[0] as f32, size[1] as f32);
+        let view = view_from(eye, viewport, lens);
+        let Some((_, entities)) = &self.cast else {
+            return;
+        };
+        for &entity in entities {
+            let Some(mannequin) = world.get::<Mannequin>(entity) else {
+                continue;
+            };
+            let travel = (world.get_resource::<PendingClips>())
+                .and_then(|clips| clips.travel(mannequin.clip()));
+            let layered = world.get::<Layered>(entity).is_some();
+            let placed = world.get::<Transform>(entity).filter(|_| !layered);
+            let rests = travel.zip(placed).is_some_and(|(travel, placed)| {
+                let away = Meters(f64::from(placed.translation.distance(view.eye())));
+                let moved = travel.0 as f32 * placed.scale.max_element();
+                moved * view.pixels_per_meter(away) < camera::FEWEST_PIXELS / 2.0
+            });
+            if mannequin.rests() != rests
+                && let Some(mut mannequin) = world.get_mut::<Mannequin>(entity)
+            {
+                mannequin.rest(rests);
+            }
         }
     }
 

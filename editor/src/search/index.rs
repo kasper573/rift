@@ -148,15 +148,19 @@ impl GameIndex {
         &'a self,
         files: &'a ProjectFiles,
     ) -> impl Iterator<Item = (&'a str, &'a FileEntries)> {
+        let as_read = self.is_of(files);
         self.entries
             .values()
-            .filter(|entries| entries.stand(files))
+            .filter(move |entries| as_read || entries.stand(files))
             .map(|entries| (entries.file.as_str(), &**entries))
     }
 
     /// The things whose files changed since they were read, and those based on them, whose names may
     /// be others now.
     pub fn outrun(&self, files: &ProjectFiles) -> HashSet<&str> {
+        if self.is_of(files) {
+            return HashSet::new();
+        }
         let changed: HashSet<&str> = self
             .entries
             .values()

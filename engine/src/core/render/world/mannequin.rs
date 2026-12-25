@@ -16,9 +16,25 @@ pub struct Mannequin {
     graph: Handle<AnimationGraph>,
     node: AnimationNodeIndex,
     hold: Option<Seconds>,
+    clip: Handle<AnimationClip>,
+    rests: bool,
 }
 
 impl Mannequin {
+    pub fn clip(&self) -> &Handle<AnimationClip> {
+        &self.clip
+    }
+
+    /// Lets the body stand as it is, its clip posing it no more, or play on: for a body seen from
+    /// too far off to tell.
+    pub fn rest(&mut self, rests: bool) {
+        self.rests = rests;
+    }
+
+    pub fn rests(&self) -> bool {
+        self.rests
+    }
+
     /// Holds the body at `at` into its clip, or lets it loop again with `None`.
     pub fn hold(&mut self, at: Option<Seconds>) {
         self.hold = at;
@@ -28,7 +44,7 @@ impl Mannequin {
 /// A mannequin playing `clip` on a loop, to spawn on a body.
 pub fn mannequin(world: &mut World, clip: Handle<AnimationClip>) -> Mannequin {
     let mut graph = AnimationGraph::new();
-    let node = graph.add_clip(clip, 1.0, graph.root);
+    let node = graph.add_clip(clip.clone(), 1.0, graph.root);
     let graph = world.resource_mut::<Assets<AnimationGraph>>().add(graph);
     // Heard of by the animations at once, not the frame after, so the body stands in its clip as
     // soon as it plays it.
@@ -37,6 +53,8 @@ pub fn mannequin(world: &mut World, clip: Handle<AnimationClip>) -> Mannequin {
         graph,
         node,
         hold: None,
+        clip,
+        rests: false,
     }
 }
 
@@ -64,21 +82,38 @@ pub(super) fn start(
     ));
 }
 
-/// Every held mannequin stands at its moment; one let go loops on.
+/// Every held mannequin stands at its moment; one let go loops on. One at rest is paused, and once
+/// it was posed so it plays no graph, for a paused clip is worked out every frame like any other.
 pub(super) fn hold(
     mannequins: Query<(&Mannequin, &Body)>,
-    mut players: Query<&mut AnimationPlayer>,
+    mut players: Query<(&mut AnimationPlayer, Has<AnimationGraphHandle>)>,
+    mut commands: Commands,
 ) {
     for (mannequin, body) in &mannequins {
         let Some(player) = body.player() else {
             continue;
         };
-        let Ok(mut player) = players.get_mut(player) else {
+        let Ok((mut animation, plays)) = players.get_mut(player) else {
             continue;
         };
-        let Some(active) = player.animation_mut(mannequin.node) else {
+        // A held one is paused before it was posed at its moment, so its pause doesn't tell that.
+        let rests = mannequin.rests && mannequin.hold.is_none();
+        if rests && !plays {
+            continue;
+        }
+        if !plays {
+            (commands.entity(player)).insert(AnimationGraphHandle(mannequin.graph.clone()));
+        }
+        let Some(active) = animation.animation_mut(mannequin.node) else {
             continue;
         };
+        if rests {
+            if active.is_paused() {
+                commands.entity(player).remove::<AnimationGraphHandle>();
+            }
+            active.pause();
+            continue;
+        }
         match mannequin.hold {
             Some(at) => {
                 active.seek_to(at.0).pause();

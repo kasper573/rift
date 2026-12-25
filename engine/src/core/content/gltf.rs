@@ -907,6 +907,25 @@ impl ClipKeys {
         moments
     }
 
+    /// The farthest the clip takes any node of `tree` from where it has it as it begins.
+    pub fn travel(&self, tree: &NodeTree) -> Meters {
+        let mut posed = tree.clone();
+        let mut stands = |time: f32| {
+            for (node, rest) in posed.nodes.iter_mut().zip(self.pose(tree, time)) {
+                node.rest = rest;
+            }
+            posed.worlds()
+        };
+        let begun = stands(0.0);
+        let mut farthest = 0.0_f32;
+        for moment in self.moments() {
+            for (now, was) in stands(moment).iter().zip(&begun) {
+                farthest = farthest.max(now.w_axis.distance(was.w_axis));
+            }
+        }
+        Meters(f64::from(farthest))
+    }
+
     /// Where the clip holds every node of `tree` at `time`, relative to its parent: as keyed, or at
     /// rest where it keys nothing.
     pub fn pose(&self, tree: &NodeTree, time: f32) -> Vec<Rest> {

@@ -44,7 +44,16 @@ pub(super) enum Found {
 
 /// Where `word` stands in `text`, both folded: at the start of one of its words if anywhere.
 pub(super) fn find(text: &str, word: &str) -> Option<Found> {
-    let mut at = text.match_indices(word).peekable();
+    let mut letters = word.chars();
+    match (letters.next(), letters.next()) {
+        // Looked for as a letter, for which nothing of the word is worked out at every text.
+        (Some(letter), None) => stands(text, text.match_indices(letter)),
+        _ => stands(text, text.match_indices(word)),
+    }
+}
+
+fn stands<'t>(text: &str, found: impl Iterator<Item = (usize, &'t str)>) -> Option<Found> {
+    let mut at = found.peekable();
     at.peek()?;
     let starts = at.any(|(at, _)| starts_word(text, at));
     Some(if starts { Found::Start } else { Found::Inside })
