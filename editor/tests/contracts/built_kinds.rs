@@ -11,6 +11,7 @@ use editor::project::{ContentEdit, RowSelection};
 use editor::row_form;
 use editor::rows;
 use editor::tabs::EditorPage;
+use editor::views::area::kinds::{Armed, ReadyCard};
 use engine::core::content::{ContentFile, FieldsFile, default_file, fields_file};
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::scene_file;
@@ -387,6 +388,16 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
         assert!(support::files(&mut editor).index().is_content(&fresh));
         editor.undo();
         assert_eq!(bytes_of(&mut editor), before, "{table}: one undo");
+
+        // The next one to be laid is in no file yet that could name what is made.
+        editor.selection = RowSelection::default();
+        let drawing = &mut editor.views.area.ensure_view(&area()).drawing;
+        drawing.arm(Armed::Ready(ReadyCard::Scatter));
+        window.frame(&mut editor, Vec::new());
+        window.click(&mut editor, "Prop");
+        let drawn = window.type_text(&mut editor, "Fresh one");
+        assert!(drawn.any(|text| text == "Fresh one"), "{drawn:?}");
+        assert!(!drawn.any(|text| text.starts_with("New ")), "{drawn:?}");
     }
 }
 

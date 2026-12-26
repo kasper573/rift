@@ -452,6 +452,34 @@ fn a_long_page_leads_to_each_of_its_parts() {
     }
 }
 
+/// A row of a recipe takes more room than a page with a legend leaves in a narrow window.
+#[test]
+fn on_this_page_never_stands_on_a_field_however_narrow_the_window() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(valley(), &scratch);
+    let mut beside = 0;
+    for (table, name) in [("recipe_book", "furs"), ("shop", "stall"), ("npc", "wolf")] {
+        for width in [1200.0, 1000.0, 900.0, 800.0, 700.0] {
+            let window = egui::vec2(width, 600.0);
+            let page = Page::in_window(&mut editor, table, vec![path(table, name)], window);
+            let legend = page.thing.legend.iter().map(|(.., at)| at.left());
+            let Some(legend) = legend.reduce(f32::min) else {
+                continue;
+            };
+            beside += 1;
+            for field in &page.thing.fields {
+                let ends = field.rect.right();
+                let at = &field.pointer;
+                assert!(
+                    ends <= legend,
+                    "{name}{at} of {width}: {ends} over {legend}"
+                );
+            }
+        }
+    }
+    assert!(beside > 5, "most windows have room for both: {beside}");
+}
+
 #[test]
 fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");

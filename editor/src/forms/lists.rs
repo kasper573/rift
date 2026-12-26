@@ -201,6 +201,13 @@ pub(super) fn items_as(
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut told: Vec<ShownListRow> = Vec::new();
     let probed = cx.is_told(ui);
+    let in_a_table = look == ItemLook::Cells && own_look.is_none() && count > 0;
+    let as_table = in_a_table.then(|| {
+        let cells = cells::cells_of(cx.root, item, &[]);
+        let room = cells::room_in_table(ui, ordered && count > 1);
+        let room = CellRoom::shared(ui, cx, &cells, (room, &held[..]));
+        (cells, room)
+    });
     let mut entries = |ui: &mut Ui, cx: &mut FormCx, mut table: Option<TableOf>| {
         for (index, entry) in held.iter_mut().enumerate() {
             let entry_path = format!("{path}/{index}");
@@ -270,16 +277,13 @@ pub(super) fn items_as(
             }
         }
     };
-    if look == ItemLook::Cells && own_look.is_none() && count > 0 {
-        let cells = cells::cells_of(cx.root, item, &[]);
-        let ordered = ordered && count > 1;
-        let room = cells::room_in_table(ui, ordered);
-        let room = CellRoom::shared(cx.root, &cells, room);
+    if let Some((cells, room)) = &as_table {
+        let (cells, room) = (cells.as_slice(), *room);
         list_row::table(ui, id, |ui, rows| {
-            cells::titles(ui, cx, &cells, ordered);
+            cells::titles(ui, cx, cells, ordered && count > 1);
             let table = TableOf {
                 item,
-                cells: &cells,
+                cells,
                 room,
                 rows,
             };
@@ -639,7 +643,7 @@ fn table_row(
             *changed |= cells::show(ui, cx, (item, cells, room), entry, entry_path);
         }
         TablePart::Under => {
-            cells::wrong(ui, cx, (item, cells), entry, entry_path);
+            cells::wrong(ui, cx, cells, entry, entry_path);
             error_line(ui, cx, entry_path);
         }
     });
@@ -719,7 +723,7 @@ fn keyed_line(
     let held_at = format!("{entry_path}/{}", locate::escape(word));
     let shown = place.row().show(ui, |ui| {
         ui.horizontal_top(|ui| {
-            let width = field::kinds_width(titles.iter().map(String::as_str));
+            let width = field::kinds_width(ui, titles.iter().map(String::as_str));
             let kind = ui.scope(|ui| values::one_of(ui, cx, &choices, picked, entry_path, width));
             let told = ("Kind", &Standing::Set { off: false }, entry_path);
             let kind_shown = field::FieldShown {
@@ -736,13 +740,16 @@ fn keyed_line(
                 *changed |= FormChange::at(entry_path);
             } else if let Some(held) = entry.get_mut(word.as_str()) {
                 let cells = cells::cells_of(root, body, &[]);
-                let room = CellRoom::shared(root, &cells, ui.available_width() - PRESSED);
+                let room = {
+                    let room = ui.available_width() - PRESSED;
+                    CellRoom::shared(ui, cx, &cells, (room, std::slice::from_ref(held)))
+                };
                 *changed |= cells::labelled(ui, cx, (body, &cells, room), held, &held_at);
             }
         });
         if let Some(held) = entry.get(word.as_str()) {
             let cells = cells::cells_of(root, body, &[]);
-            cells::wrong(ui, cx, (body, &cells), held, &held_at);
+            cells::wrong(ui, cx, &cells, held, &held_at);
         }
         error_line(ui, cx, entry_path);
     });

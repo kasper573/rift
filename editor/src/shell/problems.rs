@@ -48,14 +48,10 @@ fn parts(editor: &mut Editor, ui: &mut Ui) -> Option<ProblemStep> {
     let mut done = None;
     for part in [
         ProblemPart {
-            title: "Problems",
-            color: ink::RUBRIC,
             warning: false,
             found: problems,
         },
         ProblemPart {
-            title: "Warnings",
-            color: ink::OCHRE,
             warning: true,
             found: warnings,
         },
@@ -73,23 +69,24 @@ enum ProblemStep {
     Mend(Mend),
 }
 
-/// One of the page's two parts.
+/// One of the page's two parts. The tab says what the problems are; only the warnings under them are
+/// headed, to be told from them.
 struct ProblemPart {
-    title: &'static str,
-    color: egui::Color32,
     warning: bool,
     found: Vec<Finding>,
 }
 
 impl ProblemPart {
     fn show(&self, editor: &mut Editor, ui: &mut Ui, done: &mut Option<ProblemStep>) {
-        ui.horizontal(|ui| {
-            glyph::show(ui, Mark::Warning, 18.0, self.color);
-            ui.label(face::bold(self.title).size(17.0));
-            ui.label(face::secondary(words::thousands(self.found.len())));
-        });
-        form::rule(ui);
-        ui.add_space(6.0);
+        if self.warning {
+            ui.horizontal(|ui| {
+                glyph::show(ui, Mark::Warning, 18.0, ink::OCHRE);
+                ui.label(face::bold("Warnings").size(17.0));
+                ui.label(face::secondary(words::thousands(self.found.len())));
+            });
+            form::rule(ui);
+            ui.add_space(6.0);
+        }
         for finding in &self.found {
             if let Some(step) = self.line(editor, ui, finding) {
                 *done = Some(step);

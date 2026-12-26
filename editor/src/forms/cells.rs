@@ -5,10 +5,12 @@ use engine::core::content::{SchemaMark, locate};
 use serde_json::{Map, Value};
 use ui::counted::BESIDE_THING;
 use ui::egui::{self, Ui};
+use ui::fitted::widest_within;
 use ui::{controls, face, field};
 
 use super::standing::{FieldOf, standing};
-use super::{FormChange, FormCx, counted, error_line, values};
+use super::{FormChange, FormCx, counted, error_line, name_in, values};
+use crate::picker;
 use crate::schema::{self, SchemaKind};
 
 /// A field of an object, by its name.
@@ -91,21 +93,25 @@ pub(super) struct CellRoom {
 }
 
 impl CellRoom {
-    /// The room `cells` share of `room`.
-    pub fn shared(root: &Value, cells: &[Cell], room: f32) -> CellRoom {
-        let gaps = CELL_GAP * cells.len() as f32;
-        let widths: Vec<CellWidth> = cells.iter().map(|cell| width_of(root, cell)).collect();
-        let fixed = |width: &CellWidth| match width {
-            CellWidth::Fixed(width) => *width,
-            CellWidth::Names { beside } => *beside,
-            CellWidth::Text => 0.0,
-        };
-        let left = room - gaps - widths.iter().map(fixed).sum::<f32>();
-        let count = |of: fn(&CellWidth) -> bool| widths.iter().filter(|width| of(width)).count();
-        let names = count(|width| matches!(width, CellWidth::Names { .. })) as f32;
-        let texts = count(|width| matches!(width, CellWidth::Text)) as f32;
-        let text = ((left - names * LEAST_NAME) / texts.max(1.0)).clamp(LEAST_TEXT, MOST_TEXT);
-        let name = ((left - texts * text) / names.max(1.0)).clamp(LEAST_NAME, MOST_NAME);
+    /// The room `cells` share of `room` in every one of `rows`: the names take what they need first,
+    /// and one is cut short only once there is no room for them all.
+    pub fn shared(ui: &Ui, cx: &FormCx, cells: &[Cell], (room, rows): (f32, &[Value])) -> CellRoom {
+        let mut left = room - CELL_GAP * cells.len() as f32;
+        let mut names = Vec::new();
+        let mut texts = 0.0;
+        for cell in cells {
+            match width_of(ui, cx.root, cell) {
+                CellWidth::Fixed(width) => left -= width,
+                CellWidth::Names { beside } => {
+                    left -= beside;
+                    names.push(longest_name(ui, cx, cell, rows));
+                }
+                CellWidth::Text => texts += 1.0,
+            }
+        }
+        let name = widest_within(&names, left - texts * LEAST_TEXT).clamp(LEAST_NAME, MOST_NAME);
+        let taken: f32 = names.iter().map(|whole| whole.min(name)).sum();
+        let text = ((left - taken) / f32::max(texts, 1.0)).clamp(LEAST_TEXT, MOST_TEXT);
         CellRoom { name, text }
     }
 }
@@ -120,7 +126,38 @@ enum CellWidth {
     Text,
 }
 
-fn width_of(root: &Value, cell: &Cell) -> CellWidth {
+/// How wide the longest name `cell` holds in any of `rows` stands whole, or what it says while it
+/// holds none.
+fn longest_name(ui: &Ui, cx: &FormCx, cell: &Cell, rows: &[Value]) -> f32 {
+    let (name, field) = cell.led_by();
+    let stacks = schema::stacks_of(cx.root, field);
+    let counted = stacks.is_some() || matches!(cell, Cell::Counted { .. });
+    let table = match &stacks {
+        Some(shape) => Some(shape.table),
+        None => schema::table_of(schema::non_null(cx.root, field)),
+    };
+    let held = rows.iter().filter_map(|row| row.get(name));
+    let keys = held.flat_map(|held| match &stacks {
+        Some(shape) => (held.as_array().into_iter().flatten())
+            .filter_map(|entry| entry.get(shape.thing)?.as_str())
+            .collect(),
+        None => Vec::from_iter(held.as_str()),
+    });
+    let blank = schema::blank_words(cx.root, field).unwrap_or(field::CHOOSE);
+    keys.map(|key| name_in(cx.project, table.unwrap_or_default(), key))
+        .map(|name| picker::thing_width(ui, &name, !counted))
+        .fold(picker::blank_width(ui, blank), f32::max)
+}
+
+/// How wide the title of a column stands.
+fn title_width(ui: &Ui, title: &str) -> f32 {
+    let whole = Some(egui::TextWrapMode::Extend);
+    let title = egui::WidgetText::from(face::small_faint(title));
+    let galley = title.into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body);
+    galley.size().x
+}
+
+fn width_of(ui: &Ui, root: &Value, cell: &Cell) -> CellWidth {
     let (name, field) = match cell {
         Cell::Field(field) => *field,
         Cell::Counted { .. } => {
@@ -136,18 +173,18 @@ fn width_of(root: &Value, cell: &Cell) -> CellWidth {
         };
     }
     if schema::table_of(schema).is_some() {
-        return CellWidth::Names { beside: ARROW };
+        return CellWidth::Names { beside: 0.0 };
     }
     if is_count(field) {
         return CellWidth::Fixed(ui::counted::COUNT);
     }
     match schema::kind(root, schema) {
-        SchemaKind::Boolean => CellWidth::Fixed(TICKED),
+        SchemaKind::Boolean => CellWidth::Fixed(title_width(ui, &schema::label(name, field))),
         SchemaKind::Enum(words) => {
             let called = words.iter().map(|word| schema::called(root, schema, word));
             let called: Vec<String> = called.collect();
             let titles = called.iter().map(String::as_str);
-            CellWidth::Fixed(field::kinds_width(titles))
+            CellWidth::Fixed(field::kinds_width(ui, titles))
         }
         SchemaKind::Integer | SchemaKind::Number => {
             let blank = schema::blank_words(root, field).map_or(0, |words| words.chars().count());
@@ -162,9 +199,6 @@ fn width_of(root: &Value, cell: &Cell) -> CellWidth {
 
 const CELL_GAP: f32 = 6.0;
 const NUMBERED: f32 = 62.0;
-const TICKED: f32 = 56.0;
-/// The arrow after the name of a thing, and the room before it.
-const ARROW: f32 = 28.0;
 const LEAST_NAME: f32 = 96.0;
 const MOST_NAME: f32 = 280.0;
 const LEAST_TEXT: f32 = 70.0;
@@ -204,7 +238,7 @@ pub(super) fn show(
     let around = std::mem::replace(&mut cx.in_a_cell, true);
     let needed = schema::required(item);
     for cell in cells {
-        let width = width_of(cx.root, cell);
+        let width = width_of(ui, cx.root, cell);
         let shown = ui.vertical(|ui| {
             match width {
                 CellWidth::Fixed(width) => ui.set_width(width),
@@ -285,7 +319,7 @@ fn one(
     changed
 }
 
-/// Tells of the field `name` of the row `held`, drawn in `rect`.
+/// Tells of the field `name` of the row `held`, drawn in `rect`: ringed while the row waits for it.
 pub(super) fn tell(
     ui: &Ui,
     cx: &mut FormCx,
@@ -301,7 +335,13 @@ pub(super) fn tell(
     };
     let stands = standing(cx, of, held.get(name), at);
     let label = schema::label(name, schema);
-    let said = (held.get(name)).and_then(|value| super::worded(cx, schema, value));
+    let value = held.get(name);
+    let waited =
+        (cx.laid.as_ref()).is_some_and(|laid| laid.needs.iter().any(|needed| needed == at));
+    if (waited || required) && value.is_none_or(Value::is_null) {
+        field::refuse(ui, rect);
+    }
+    let said = value.and_then(|value| super::worded(cx, schema, value));
     super::tell_shown(ui, cx, (&label, &stands, at), said, rect);
 }
 
@@ -325,15 +365,8 @@ fn in_a_cell(
     super::value(ui, cx, field, value, path)
 }
 
-/// What is wrong with the `cells` of `entry`, and what they still wait for, under all of them.
-pub(super) fn wrong(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    (item, cells): (&Value, &[Cell]),
-    entry: &Value,
-    path: &str,
-) {
-    let needed = schema::required(item);
+/// What is wrong with the `cells` of `entry`, under all of them.
+pub(super) fn wrong(ui: &mut Ui, cx: &mut FormCx, cells: &[Cell], entry: &Value, path: &str) {
     let fields = cells.iter().flat_map(|cell| match cell {
         Cell::Field(field) => vec![*field],
         Cell::Counted { thing, count } => vec![*count, *thing],
@@ -341,18 +374,8 @@ pub(super) fn wrong(
     for (name, field) in fields {
         let at = format!("{path}/{}", locate::escape(name));
         error_line(ui, cx, &at);
-        let held = entry.get(name);
         if let Some(shape) = schema::stacks_of(cx.root, field) {
-            counted::wrong(ui, cx, &shape, held, &at);
-        }
-        let empty = held.is_none_or(Value::is_null);
-        let waited = cx
-            .laid
-            .as_ref()
-            .is_some_and(|laid| laid.needs.contains(&at));
-        if empty && (waited || needed.contains(&name)) {
-            let said = format!("{}: needed", schema::label(name, field));
-            field::refusal(ui, &said);
+            counted::wrong(ui, cx, &shape, entry.get(name), &at);
         }
     }
 }

@@ -2,7 +2,10 @@ use editor::app::Editor;
 use editor::lists;
 use editor::project::{ContentEdit, RowSelection, json_bytes};
 use editor::tabs::{EditorPage, TabsClosed, page_in_front};
-use engine::core::content::SETTINGS_FILE;
+use engine::core::content::{ContentFile, SETTINGS_FILE};
+use engine::systems::combat::damage_type::DamageTypeDef;
+use engine::systems::messages::Messages;
+use engine::systems::probe::EditorRegion;
 use serde_json::{Value, json};
 use testkit::{Game, chain, path};
 use ui::egui::{self, Key, Modifiers, PointerButton};
@@ -268,4 +271,57 @@ fn a_game_opens_again_on_the_pages_it_was_left_on() {
 
     assert_eq!(tabs(&editor), [path("npc", "orc"), path("npc", "troll")]);
     assert_eq!(front(&editor), Some(path("npc", "orc")));
+}
+
+#[test]
+fn a_page_never_says_again_what_its_tab_says() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let orc = path("npc", "orc");
+    let mut edit = ContentEdit::new("Take all but its name");
+    edit.write(orc.clone(), json_bytes(&json!({ "name": "Orc" })));
+    assert!(editor.apply(edit));
+    support::settled(&mut editor);
+    let messages = support::files(&mut editor).paths_of(Messages::TABLE);
+    let table = |table: &str| EditorPage::Spreadsheet {
+        table: table.to_owned(),
+    };
+    let mut window = Window::new(1600.0);
+    for page in [
+        EditorPage::Problems,
+        EditorPage::Game,
+        EditorPage::Interface,
+        EditorPage::Controls,
+        EditorPage::for_row(Messages::TABLE, &messages[0]),
+        EditorPage::PlayLog,
+        EditorPage::EditorSettings,
+        EditorPage::Help,
+        table("npc"),
+        table(DamageTypeDef::TABLE),
+        EditorPage::Rows {
+            table: "npc".to_owned(),
+            keys: vec![orc, path("npc", "troll")],
+        },
+    ] {
+        let tab = page.title().to_lowercase();
+        let title = tab.trim_end_matches(" · table");
+        editor.open_page(page.clone());
+        let regions = window.told(&mut editor).regions;
+        let mut regions = regions.into_iter();
+        let (_, within) = regions
+            .find(|(region, _)| *region == EditorRegion::Page)
+            .expect("the page");
+        let drawn = window.frame(&mut editor, Vec::new());
+        let on_page = drawn
+            .0
+            .iter()
+            .filter(|(_, rect)| within.contains_rect(*rect));
+        let again = on_page.filter(|(said, _)| said.to_lowercase() == title);
+        let in_legend = matches!(page, EditorPage::Rows { .. });
+        assert_eq!(
+            again.count(),
+            usize::from(in_legend),
+            "{title}: only a legend says it, for the part above the first heading"
+        );
+    }
 }

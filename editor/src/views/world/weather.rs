@@ -253,7 +253,7 @@ fn lasts_row(ui: &mut Ui, cx: &mut FormCx, lasts: &mut Option<SpellLength>, path
                 }
             }
             None => {
-                if control::blank(ui, "for good", "Say how long it lasts").clicked() {
+                if control::unset(ui, "How long it lasts", "for good", "for a while") {
                     *lasts = Some(LASTS);
                     changed = true;
                 }

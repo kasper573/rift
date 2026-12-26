@@ -59,8 +59,9 @@ fn wet(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> FormCha
             forms::object_without(ui, cx, shape, held, at, &[])
         });
     }
+    let label = field.label();
     let row = OwnRow {
-        label: &field.label(),
+        label: &label,
         about: forms::explanation(root, field.schema),
         field,
         path: at,
@@ -68,7 +69,7 @@ fn wet(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> FormCha
         back: None,
     };
     row.show(ui, cx, object, |ui, cx, held| {
-        if !field::blank(ui, "Looks the same when wet", "Give it a look when wet").clicked() {
+        if !field::unset(ui, &label, "the same as dry", "a look of its own") {
             return FormChange::default();
         }
         *held = schema::template(root, field.schema, cx.nearby());

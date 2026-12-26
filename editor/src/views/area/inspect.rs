@@ -662,7 +662,8 @@ fn next_fields(
             form,
             &mut actions,
         )
-        .editing(&table, Some(&bundle));
+        .editing(&table, Some(&bundle))
+        .unwritten();
         let drawn = Drawn::Next {
             turns: kind.turns(),
             sized: kind.amount(&snapshot.content, &snapshot.reader).is_some(),

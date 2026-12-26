@@ -65,6 +65,8 @@ const FIELDS: f32 = 680.0;
 const ROWS: f32 = 960.0;
 /// The room the legend stands in beside the fields, and the least gap between them.
 const LEGEND: f32 = legend::WIDTH + 20.0;
+/// Between the fields and the legend.
+const LEGEND_GAP: f32 = 16.0;
 const LEAST_FIELDS: f32 = 480.0;
 
 /// The page of the thing at `key`, beside what shows it, where its kind has such a view.
@@ -223,7 +225,8 @@ pub(crate) fn show_unmade(
 }
 
 /// The fields of the page of the thing at `key`, which scroll, with the legend of them beside them
-/// wherever the room is wide enough for both, those above the first heading under its `name`.
+/// wherever the room is wide enough for both, those above the first heading under its `name`. The
+/// legend never stands on a field: it gives way to fields that take its room.
 fn with_legend(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -232,7 +235,9 @@ fn with_legend(
 ) {
     let id = ui.id().with(("page", key));
     let room = ui.available_rect_before_wrap();
-    let beside = room.width() >= LEAST_FIELDS + LEGEND;
+    let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
+    let least = known.map_or(LEAST_FIELDS, |known| known.least);
+    let beside = room.width() >= least + LEGEND;
     let widest = table_of(key).map_or(FIELDS, widest_of);
     let width = if beside {
         (room.width() - LEGEND).min(widest)
@@ -240,7 +245,7 @@ fn with_legend(
         room.width()
     };
     let goal: Option<f32> = ui.data_mut(|data| data.remove_temp(id.with("goal")));
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::new([room.width() < least, true])
         .id_salt(("page", key))
         .max_width(width + BAR)
         .auto_shrink([false, false]);
@@ -264,7 +269,14 @@ fn with_legend(
     if headings.first().is_some_and(|(_, first)| *first > REACHED) {
         headings.insert(0, (name.to_owned(), 0.0));
     }
+    let wide = scrolled.content_size.x + BAR;
+    let covered = beside && wide > width + BAR + LEGEND_GAP;
+    if covered {
+        ui.ctx()
+            .request_discard("the legend gives its room to what stood under it");
+    }
     let length = PageLength {
+        least: if covered { wide } else { least },
         content: scrolled.content_size.y,
         offset: scrolled.state.offset.y,
         window: scrolled.inner_rect.height(),
@@ -272,7 +284,7 @@ fn with_legend(
     };
     ui.data_mut(|data| data.insert_temp(id, length));
     if beside {
-        let at = egui::pos2(scrolled.inner_rect.right() + 16.0, room.top());
+        let at = egui::pos2(room.left() + width + BAR + LEGEND_GAP, room.top());
         let place = Rect::from_min_size(at, egui::vec2(legend::WIDTH, room.height()));
         let mut aside = ui.new_child(egui::UiBuilder::new().max_rect(place));
         legend_of(&mut aside, id, &room);
@@ -312,6 +324,8 @@ const BAR: f32 = 12.0;
 /// How long a page was as it was drawn last, how far it was scrolled and where its headings stand.
 #[derive(Clone)]
 struct PageLength {
+    /// The least room its fields take, once they are found to take more than any page does.
+    least: f32,
     content: f32,
     offset: f32,
     window: f32,

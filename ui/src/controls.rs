@@ -327,6 +327,28 @@ pub fn combo(id_salt: impl egui::AsIdSalt) -> Combo {
     }
 }
 
+/// How wide the button of a [`combo`] is that has the longest of `texts` whole.
+pub fn combo_width<T: Into<WidgetText>>(ui: &Ui, texts: impl IntoIterator<Item = T>) -> f32 {
+    let beside = beside_shown(ui);
+    texts
+        .into_iter()
+        .map(|text| {
+            let whole = Some(egui::TextWrapMode::Extend);
+            let text = (text.into()).into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Button);
+            text.size().x + beside
+        })
+        .fold(0.0, f32::max)
+}
+
+/// The room a combo's button takes beside what it shows.
+fn beside_shown(ui: &Ui) -> f32 {
+    2.0 * ui.spacing().button_padding.x + caret_room(ui)
+}
+
+fn caret_room(ui: &Ui) -> f32 {
+    ui.spacing().icon_spacing + ui.spacing().icon_width
+}
+
 pub struct Combo {
     id: egui::Id,
     text: WidgetText,
@@ -386,24 +408,8 @@ impl Combo {
         let popup = id.with("popup");
         let open = egui::Popup::is_id_open(ui.ctx(), popup);
         let padding = ui.spacing().button_padding;
-        let caret = ui.spacing().icon_spacing + ui.spacing().icon_width;
-        let fitted = self
-            .fits
-            .iter()
-            .map(|text| {
-                text.clone()
-                    .into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Extend),
-                        f32::INFINITY,
-                        egui::TextStyle::Button,
-                    )
-                    .size()
-                    .x
-                    + 2.0 * padding.x
-                    + caret
-            })
-            .fold(0.0, f32::max);
+        let caret = caret_room(ui);
+        let fitted = combo_width(ui, self.fits);
         let least = self.width.unwrap_or(ui.spacing().combo_width).max(fitted);
         let wrap = if self.truncate {
             egui::TextWrapMode::Truncate
@@ -554,7 +560,7 @@ pub fn drawn_combo(
     choices: &dyn DrawnChoices,
     selected: usize,
 ) -> DrawnCombo {
-    let width = combo_width(ui, choices);
+    let width = choices.widest(ui, ComboPart::Button) + beside_shown(ui);
     shown_combo(ui, id_salt, choices, Some(selected), None, width)
 }
 
@@ -570,7 +576,7 @@ pub fn search_combo(
     words: SearchWords,
     width: Option<f32>,
 ) -> DrawnCombo {
-    let width = width.unwrap_or_else(|| combo_width(ui, choices));
+    let width = width.unwrap_or_else(|| choices.widest(ui, ComboPart::Button) + beside_shown(ui));
     shown_combo(ui, id_salt, choices, selected, Some(words), width)
 }
 
@@ -1552,12 +1558,6 @@ fn face_job(face: &CapFace, color: Color32) -> egui::text::LayoutJob {
         job.append(&run.text, 0.0, format);
     }
     job
-}
-
-fn combo_width(ui: &Ui, choices: &dyn DrawnChoices) -> f32 {
-    let padding = ui.spacing().button_padding;
-    let caret = ui.spacing().icon_spacing + ui.spacing().icon_width;
-    choices.widest(ui, ComboPart::Button) + 2.0 * padding.x + caret
 }
 
 /// Paints a combo's button frame and caret at `rect`, and answers the room left for what it shows.

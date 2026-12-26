@@ -21,7 +21,7 @@ use ui::egui::Ui;
 
 use crate::app::Editor;
 use crate::day;
-use crate::forms::{self, FormChange, FormCx, LaidFields, PageTerms, name_in};
+use crate::forms::{self, FormChange, FormCx, PageTerms, name_in};
 use crate::project::{ContentEdit, Project};
 use crate::schema;
 
@@ -159,21 +159,6 @@ pub fn show_game(editor: &mut Editor, ui: &mut Ui) {
         }
         changed
     });
-}
-
-/// What of the settings has pages of its own, or is the engine's to write.
-const APART: [&str; 3] = [
-    field!(GameSettings, content_version),
-    field!(GameSettings, interface),
-    field!(GameSettings, controls),
-];
-
-/// How much of the settings the game states for itself, unlike the game it starts from.
-pub(crate) fn differs(project: &Project) -> Option<String> {
-    let laid = LaidFields::of(project, SETTINGS_FILE)?;
-    let value = project.laid_json(SETTINGS_FILE)?;
-    let (own, of) = laid.count_unlike(&value, &APART);
-    Some(format!("{own} of {of} values differ from the starter"))
 }
 
 /// Draws a page about the game's settings, or a part of them, with `draw` and writes what it

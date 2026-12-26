@@ -333,8 +333,7 @@ pub(super) fn line(
     let id = ui.id().with(path).with("formula");
     let focus = cx.takes_wait(path);
     let kinds = kinds_taken(names.takes.as_ref());
-    let hint = cx.said_while_empty();
-    let hint = hint.unwrap_or_else(|| hint_of(names.takes.as_ref()).to_owned());
+    let hint = cx.said_while_empty().unwrap_or_default();
     let language = FieldLanguage {
         names: &names,
         unit,
@@ -515,14 +514,6 @@ pub(super) fn kinds_taken(takes: Option<&ComesTo>) -> Vec<ValueKind> {
 
 fn takes_a(takes: Option<&ComesTo>, ty: ValueType) -> bool {
     takes.is_none_or(|takes| takes.types.iter().any(|taken| taken.accepts(ty)))
-}
-
-fn hint_of(takes: Option<&ComesTo>) -> &'static str {
-    if takes_a(takes, ValueType::Integer) {
-        "A number, or an expression"
-    } else {
-        "An expression"
-    }
 }
 
 /// What an expression is, to whoever meets one for the first time in a field that `takes` this.

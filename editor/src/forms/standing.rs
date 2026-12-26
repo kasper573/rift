@@ -137,22 +137,6 @@ impl LaidFields {
         )
     }
 
-    /// How many of the values of the thing, laid as `value`, it states itself, unlike what lies under it, and how many it
-    /// has, those at `besides` left out.
-    pub fn count_unlike(&self, value: &Value, besides: &[&str]) -> (usize, usize) {
-        let within = |pointer: &str, whole: &str| {
-            let rest = pointer.strip_prefix(whole);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
-        let counted = |pointer: &&String| !besides.iter().any(|whole| within(pointer, whole));
-        let values = || self.values.iter().filter(counted);
-        let unlike = values().filter(|pointer| {
-            let under = self.beneath(pointer).map(|(value, _)| value);
-            self.is_own(pointer) && under.is_none_or(|under| value.pointer(pointer) != Some(under))
-        });
-        (unlike.count(), values().count())
-    }
-
     /// Which of the thing's files states the value at `pointer`.
     pub(super) fn layer_of(&self, pointer: &str) -> Layer {
         self.from.of(pointer)

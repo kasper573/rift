@@ -41,7 +41,6 @@ const PICTURE: f32 = 44.0;
 const PICTURES: usize = 8;
 
 fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: bool) {
-    let title = EditorPage::title_of_several(table, keys.len());
     let ((), (delete, duplicate, paste_look)) = ui
         .horizontal(|ui| {
             ui.set_min_height(PICTURE);
@@ -54,15 +53,11 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
                         picture(editor, ui, key);
                     }
                     ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(theme::strong(&title).size(20.0));
-                        ui.label(face::small_faint(if edited {
-                            "+20%, *1.2 or +5 changes each number by its own"
-                        } else {
-                            "They have no value in common to edit."
-                        }));
-                    });
+                    ui.label(face::small_faint(if edited {
+                        "+20%, *1.2 or +5 changes each number by its own"
+                    } else {
+                        "They have no value in common to edit."
+                    }));
                 },
                 |editor, ui| {
                     let delete = controls::marked(ui, Mark::Cross, "Delete");
@@ -78,7 +73,6 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
         ui.ctx(),
         ShownSeveral {
             kind: edited.then(|| table.to_owned()),
-            title: title.clone(),
             files: keys.to_vec(),
             delete: delete.rect,
             duplicate: duplicate.rect,

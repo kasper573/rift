@@ -113,9 +113,9 @@ fn of_shape(
             }
             return changed;
         }
-        let words = cx.said_while_empty().unwrap_or_else(|| "Set".to_owned());
-        let said = format!("Set {}", cx.name_at(path));
-        if control::blank(ui, &words, &said).clicked() {
+        let words = cx.said_while_empty().filter(|words| !words.is_empty());
+        let words = words.unwrap_or_else(|| "none".to_owned());
+        if control::unset(ui, &cx.name_at(path), &words, set_words(cx.root, schema)) {
             *value = schema::template(cx.root, field, cx.nearby());
             if value.is_null() {
                 *value = schema::template(cx.root, schema, cx.nearby());
@@ -219,6 +219,18 @@ fn begins_with_a_press(root: &Value, schema: &Value) -> bool {
     one_control(schema) && !plain_value(root, schema)
         || schema::cells(root, schema).is_some()
         || matches!(schema::kind(root, schema), SchemaKind::Const(_))
+}
+
+/// What a value that begins with a press is called among the choices to set it.
+fn set_words(root: &Value, schema: &Value) -> &'static str {
+    match schema::marker(schema) {
+        Some(SchemaMark::Color) => "a colour",
+        Some(SchemaMark::TimeOfDay) => "a time",
+        Some(SchemaMark::DayTimes) => "at times",
+        Some(SchemaMark::Place) => "a place",
+        _ if schema::cells(root, schema).is_some() => "set",
+        _ => "yes",
+    }
 }
 
 fn plain_value(root: &Value, schema: &Value) -> bool {
@@ -383,8 +395,11 @@ pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
     let is_expression = crate::does::field::typed_here(cx.root, schema);
     let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
+    // What picks the kind of thing stands on the line of the thing.
+    let picks_a_thing = matches!(schema::kind(cx.root, schema), SchemaKind::Choice(among)
+        if among.iter().any(|kind| width_of(cx.root, kind) == Some(REFERENCE)));
     match cx.room {
-        FieldRoom::Page if spreads || is_expression => FieldRoom::Spread,
+        FieldRoom::Page if spreads || is_expression || picks_a_thing => FieldRoom::Spread,
         FieldRoom::Narrow if names_things(cx.root, field) || is_expression => FieldRoom::Named,
         room => room,
     }

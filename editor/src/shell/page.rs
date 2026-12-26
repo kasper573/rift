@@ -1,5 +1,5 @@
-//! The page in front: its header, what it shows, and at the foot what it says of itself while it
-//! is worked on.
+//! The page in front: its header where it has one, what it shows, and at the foot what it says of
+//! itself while it is worked on.
 
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         editor.form.drop_refused();
         editor.shown_page = Some(page.clone());
     }
-    if !heads_itself(&page) {
+    if has_header(&page) {
         header(editor, ui, &page);
     }
     if speaks_at_foot(&page) {
@@ -120,14 +120,6 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                         if let Some(file) = &file {
                             kind_of(editor, ui, file);
                         }
-                        has_problems(editor, ui, page);
-                        let project = editor.project.as_ref();
-                        if let Some(said) = project
-                            .filter(|_| *page == EditorPage::Game)
-                            .and_then(row_form::settings::differs)
-                        {
-                            ui.label(face::small_faint(said));
-                        }
                     },
                     |editor, ui| {
                         if let Some(file) = &file {
@@ -138,14 +130,6 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             });
         });
     panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
-}
-
-/// That the page's thing has problems, beside its name, so nothing of the page moves as that comes
-/// and goes.
-fn has_problems(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
-    if let Some((_, path)) = page.row() {
-        row_form::head::says_problems(editor, ui, &path);
-    }
 }
 
 /// The header while the thing's name is typed in it.
@@ -264,18 +248,13 @@ fn working_on(editor: &Editor) -> Option<String> {
     })
 }
 
-/// Whether the page is a thing's own, which has its head on it.
-fn heads_itself(page: &EditorPage) -> bool {
-    match page {
-        EditorPage::Area { .. }
-        | EditorPage::Group { .. }
-        | EditorPage::Body { .. }
-        | EditorPage::Prop { .. }
-        | EditorPage::Rows { .. }
-        | EditorPage::Spreadsheet { .. } => true,
-        EditorPage::Row { table, .. } => table != Messages::TABLE,
-        _ => false,
-    }
+/// Whether the page has a header over it. A thing's own page has its head on it, and the tab alone
+/// says what any other is.
+fn has_header(page: &EditorPage) -> bool {
+    matches!(
+        page,
+        EditorPage::New { .. } | EditorPage::Asset { .. } | EditorPage::Letters { .. }
+    )
 }
 
 /// Whether the page fills the room it is given and scrolls what it wants to within it.

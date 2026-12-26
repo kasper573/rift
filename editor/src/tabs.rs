@@ -85,7 +85,7 @@ impl EditorPage {
     pub(crate) fn takes_keys(&self) -> bool {
         match self {
             EditorPage::Area { .. } | EditorPage::Group { .. } | EditorPage::New { .. } => false,
-            EditorPage::Row { table, .. } => table != ClassDef::TABLE && !self.is_default(),
+            EditorPage::Row { table, .. } => table != ClassDef::TABLE && self.names_a_thing(),
             page => page.file().is_some(),
         }
     }

@@ -93,7 +93,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 
 /// Says that the thing at `key` has problems, where it has: each stands where it is, and all of them
 /// under the pointer.
-pub(crate) fn says_problems(editor: &mut Editor, ui: &mut Ui, key: &str) {
+fn says_problems(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(found) = findings::of_thing(editor, key) else {
         return;
     };

@@ -26,7 +26,7 @@ use ui::going_on::Way;
 use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridShown};
 use ui::input::{self, InputField};
 use ui::link::LinkPress;
-use ui::{controls, ends, face, field, form, menu, theme, words};
+use ui::{controls, ends, face, field, form, menu, words};
 
 use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
 use self::formula::{Formula, TableColumns};
@@ -195,19 +195,16 @@ fn sheet(editor: &mut Editor, ui: &mut Ui, table: &str) {
 }
 
 fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view: &mut TableView) {
-    let title = title_of(table);
-    let counted = match sheet.rows.len() {
-        shown if shown == sheet.total => shown.to_string(),
-        shown => format!("{shown} of {}", sheet.total),
-    };
+    let shown = sheet.rows.len();
     ui.horizontal(|ui| {
         ui.set_min_height(controls::CONTROL_HEIGHT);
         ends::show(
             ui,
             editor,
             |_, ui| {
-                ui.label(theme::strong(title).size(20.0));
-                ui.label(face::small_faint(counted));
+                if shown < sheet.total {
+                    ui.label(face::small_faint(format!("{shown} of {}", sheet.total)));
+                }
             },
             |editor, ui| {
                 let plain = !rules::lists(table);
@@ -244,8 +241,8 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view:
 
 const COLUMNS_WIDTH: f32 = 300.0;
 
-/// What the table of `table` is headed.
-pub(crate) fn title_of(table: &str) -> String {
+/// What the things of `table` are called.
+fn title_of(table: &str) -> String {
     if rules::lists(table) {
         return rules::title(table);
     }
@@ -700,7 +697,6 @@ fn tell(
     }
     shown::table(ui.ctx(), |told: &mut ShownTable| {
         told.kind = table.to_owned();
-        told.title = title_of(table);
         told.total = sheet.total;
         told.rows = sheet.rows.len();
         told.columns = shown

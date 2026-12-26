@@ -263,7 +263,6 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             let page = shown.thing.unwrap_or_default();
             let told = EditorSeveral {
                 kind: several.kind,
-                title: several.title,
                 files: several.files,
                 delete: at(several.delete),
                 duplicate: at(several.duplicate),
@@ -1054,7 +1053,6 @@ fn editor_table(ctx: &egui::Context, table: ShownTable) -> EditorTable {
     let at = |rect| gui::zoomed_window_rect(ctx, rect);
     EditorTable {
         kind: table.kind,
-        title: table.title,
         shown: table.rows,
         total: table.total,
         columns: (table.columns.into_iter())

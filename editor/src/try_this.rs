@@ -128,7 +128,10 @@ fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     let refused = project.content.as_ref().and_then(|content| {
         let path = project.loaded_as(path);
         let character = play::picked(content, played.as_deref()).ok()?;
-        let refused = tried(content, &path, character).err()?;
+        // A thing the last load came without is no reason: to play waits for a load that has it.
+        let refused = tried(content, &path, character)
+            .err()
+            .filter(|why| *why != GONE)?;
         Some(refused.said(project))
     });
     editor.play.known_try = Some(KnownTry {

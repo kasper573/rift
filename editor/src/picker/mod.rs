@@ -36,6 +36,7 @@ use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::names::{self, title_of_file};
+use crate::rules;
 use crate::schema;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use ui::draft::{clear_draft, draft_of, set_draft};
@@ -652,7 +653,7 @@ fn chip(
                 let words = if pick.is_empty() {
                     theme::muted(&name)
                 } else {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(PICTURE), Sense::hover());
                     let mut unlimited = u32::MAX;
                     face(ui, cx, source, pick, rect, &mut unlimited);
                     face::body(&name)
@@ -691,6 +692,27 @@ fn chip(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// How wide the chip of a thing is that has its `name` whole, with the arrow that `opens` it where
+/// it has one.
+pub(crate) fn thing_width(ui: &Ui, name: &str, opens: bool) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let arrow = if opens { gap + ARROW } else { 0.0 };
+    blank_width(ui, name) + PICTURE + gap + arrow
+}
+
+/// How wide the chip is that holds nothing and has the `words` for that whole.
+pub(crate) fn blank_width(ui: &Ui, words: &str) -> f32 {
+    let words = egui::WidgetText::from(face::body(words)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let frame = input::frame().total_margin().sum().x;
+    words.size().x + ui.spacing().item_spacing.x + CARET + frame
+}
+
+const PICTURE: f32 = 18.0;
 /// The room the caret of a chip takes after what it names.
 const CARET: f32 = 18.0;
 
@@ -1179,18 +1201,18 @@ fn groups_of(
     candidates: &[PickerCandidate],
 ) -> Vec<(String, String)> {
     let index = cx.files.index();
-    let mut groups: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, &PickedKey> = BTreeMap::new();
     for one in candidates {
-        groups.entry(&one.folder).or_insert(&one.pick.key);
+        groups.entry(&one.folder).or_insert(&one.pick);
     }
     let mut groups: Vec<(String, String)> = groups
         .into_iter()
         .map(|(folder, within)| {
-            let list = lists::list_of(&index, within);
-            let title = list.map_or_else(
-                || folder.to_owned(),
-                |list| lists::group_name(&index, list, folder),
-            );
+            let title = match lists::list_of(&index, &within.key) {
+                Some(list) => lists::group_name(&index, list, folder),
+                None if rules::lists(&within.category) => rules::title(&within.category),
+                None => folder.to_owned(),
+            };
             (folder.to_owned(), title)
         })
         .collect();

@@ -313,7 +313,6 @@ pub struct ShownConversation {
 #[derive(Clone)]
 pub struct ShownSeveral {
     pub kind: Option<String>,
-    pub title: String,
     pub files: Vec<String>,
     pub delete: Rect,
     pub duplicate: Rect,
@@ -1054,7 +1053,6 @@ pub fn skill_tree(ctx: &Context, nodes: Vec<ShownNode>, first: egui::Pos2, next:
 #[derive(Clone, Default)]
 pub struct ShownTable {
     pub kind: String,
-    pub title: String,
     /// How many rows it shows, and how many there are.
     pub rows: usize,
     pub total: usize,

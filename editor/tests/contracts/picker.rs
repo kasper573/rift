@@ -80,6 +80,16 @@ fn what_makes_a_new_thing_is_in_sight_wherever_the_list_opens() {
         page.settle(&mut editor);
     }
     let open = page.picker.clone().expect("the list stays open");
+    let titles: Vec<&str> = open
+        .groups
+        .iter()
+        .map(|(title, _)| title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Rarities"],
+        "rows of the rules go under their table"
+    );
 
     let names: Vec<&str> = open.rows.iter().map(|row| row.name.as_str()).collect();
     let held = open.rows.iter().find(|row| row.lit);

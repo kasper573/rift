@@ -259,7 +259,6 @@ pub struct EditorTryThis {
 pub struct EditorSeveral {
     /// The kind they are of: none where they are of different ones, which have no field in common.
     pub kind: Option<String>,
-    pub title: String,
     pub files: Vec<String>,
     #[schemars(with = "RectSchema")]
     pub delete: Rect<WindowPx>,
@@ -300,7 +299,6 @@ pub struct EditorSkillNode {
 pub struct EditorTable {
     /// The kind of its rows.
     pub kind: String,
-    pub title: String,
     /// How many rows it shows, and how many there are.
     pub shown: usize,
     pub total: usize,

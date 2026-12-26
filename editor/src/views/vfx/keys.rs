@@ -178,8 +178,7 @@ pub(super) fn show(
         let start = schema::template(cx.root, curve.field.schema, cx.nearby());
         let shown = ui.scope(|ui| {
             row.show(ui, cx, object, |ui, _, value| {
-                let said = format!("Set {}", curve.label.to_lowercase());
-                if !control::blank(ui, words, &said).clicked() {
+                if !control::unset(ui, curve.label, words, "changes over time") {
                     return FormChange::default();
                 }
                 *value = start.clone();

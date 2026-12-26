@@ -128,9 +128,14 @@ fn own_fields(ui: &mut Ui, cx: &mut FormCx, own: Own, value: &mut Value, path: &
             .inner;
     }
     let cells = own.cells(cx.root);
-    let room = CellRoom::shared(cx.root, &cells, ui.available_width());
+    let room = CellRoom::shared(
+        ui,
+        cx,
+        &cells,
+        (ui.available_width(), std::slice::from_ref(value)),
+    );
     let changed = cells::labelled(ui, cx, (own.of, &cells, room), value, path);
-    cells::wrong(ui, cx, (own.of, &cells), value, path);
+    cells::wrong(ui, cx, &cells, value, path);
     changed
 }
 
@@ -214,7 +219,7 @@ pub(super) fn variant(
         .iter()
         .map(|title| Choice { title, about: None })
         .collect();
-    let width = kinds_width(titles.iter().map(String::as_str));
+    let width = kinds_width(ui, titles.iter().map(String::as_str));
     let Some(index) = one_of(ui, cx, &choices, picked, path, width) else {
         return FormChange::default();
     };
@@ -288,7 +293,7 @@ pub(super) fn keyed(
     let mut changed = FormChange::default();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let width = kinds_width(titles.iter().map(String::as_str));
+        let width = kinds_width(ui, titles.iter().map(String::as_str));
         if let Some(index) = one_of(ui, cx, &choices, picked, path, width) {
             let (kind, held) = kinds[index];
             let lasts = crate::does::lasting(kind).and_then(|_| crate::does::row::fresh(kind));
@@ -387,7 +392,7 @@ fn alternative(
     let picked = among
         .iter()
         .position(|schema| schema::fits(cx.root, schema, value));
-    let width = kinds_width(titles.iter().map(String::as_str));
+    let width = kinds_width(ui, titles.iter().map(String::as_str));
     let Some(index) = one_of(ui, cx, &choices, picked, path, width) else {
         return FormChange::default();
     };

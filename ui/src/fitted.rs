@@ -143,7 +143,7 @@ impl FittedRow {
 
 /// The widest each of `whole` may be for all of them to take no more than `room`: without end
 /// where they fit as they are.
-fn widest_within(whole: &[f32], room: f32) -> f32 {
+pub fn widest_within(whole: &[f32], room: f32) -> f32 {
     if whole.iter().sum::<f32>() <= room {
         return f32::INFINITY;
     }

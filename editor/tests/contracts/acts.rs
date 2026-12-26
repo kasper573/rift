@@ -12,7 +12,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
 use testkit::{Game, chain, path, told};
-use ui::egui::{self, Key, Modifiers};
+use ui::egui::{Key, Modifiers};
 use ui::field::FieldState;
 
 use crate::page::Page;
@@ -432,13 +432,20 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     };
     assert!(needed(&page, 1), "{:?}", page.drawn);
     assert!(!needed(&page, 0), "the others stand");
-    let narrow = egui::vec2(560.0, 3000.0);
-    let narrow = Page::in_window(&mut editor, "quest", vec![hunt], narrow);
-    let said = narrow
-        .drawn
-        .rect("Creature: needed")
-        .expect("what the goal lacks");
-    assert!(said.width() > said.height(), "in lines of words: {said}");
+    let tall = |page: &Page| -> Vec<f32> {
+        let goals = page
+            .thing
+            .lists
+            .iter()
+            .find(|list| list.pointer == "/goals");
+        let rows = goals.expect("the goals").rows.iter();
+        rows.map(|row| row.rect.height()).collect()
+    };
+    let goals = tall(&page);
+    assert_eq!(
+        goals[0], goals[1],
+        "what a row lacks moves nothing under it"
+    );
 
     page.type_in(&mut editor, "/blurb", "Cull them.");
     let left = page.file(&mut editor);

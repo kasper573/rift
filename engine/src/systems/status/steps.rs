@@ -19,7 +19,7 @@ use super::{
     STATUS_EFFECT_RUNNER, StatusCategory, StatusEffectDef, StatusEffectId, StatusFilter,
     StatusTypeId,
 };
-use crate::core::content::SchemaMark;
+use crate::core::content::{SchemaMark, serial};
 use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
@@ -553,9 +553,10 @@ impl RowDef for ResistRow {
 }
 
 /// What an empowered blow counts for more against.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EmpowerAgainst {
+    #[default]
     Everything,
     Shields,
 }
@@ -566,7 +567,9 @@ pub enum EmpowerAgainst {
 pub struct EmpowerRow {
     pub damage: Option<DamageTypeId>,
     pub skills: Option<SkillTypeId>,
-    pub against: Option<EmpowerAgainst>,
+    #[schemars(extend("default" = "everything"))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub against: EmpowerAgainst,
     #[schemars(transform = SchemaMark::Lacked.with("a share"))]
     #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: NumberFormula,
@@ -579,7 +582,7 @@ impl RowDef for EmpowerRow {
         ScriptEffect::new(Empower {
             damage: self.damage,
             skill_type: self.skills,
-            to: match self.against.unwrap_or(EmpowerAgainst::Everything) {
+            to: match self.against {
                 EmpowerAgainst::Everything => MightTo::Blows,
                 EmpowerAgainst::Shields => MightTo::Shields,
             },

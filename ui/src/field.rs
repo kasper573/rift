@@ -443,7 +443,7 @@ pub fn kinds(
         Some(picked) => egui::RichText::new(choices[picked].title),
         None => theme::muted(CHOOSE),
     };
-    let width = kinds_width(choices.iter().map(|choice| choice.title));
+    let width = kinds_width(ui, choices.iter().map(|choice| choice.title));
     let width = width.min(ui.available_width().max(LEAST_KINDS));
     ui.push_id(name, |ui| dropdown(ui, name, shown, width, choices, picked))
         .inner
@@ -474,16 +474,14 @@ pub fn kind_of<T: Copy + PartialEq, S: AsRef<str>>(
     (response, picked.is_some())
 }
 
-/// How wide the dropdown of kinds called `titles` stands.
-pub fn kinds_width<'t>(titles: impl Iterator<Item = &'t str>) -> f32 {
-    let longest = titles.map(|title| title.chars().count()).max();
-    (longest.unwrap_or_default() as f32 * 6.6 + 42.0).clamp(LEAST_KINDS, MOST_KINDS)
+/// How wide the dropdown of kinds called `titles` stands: the longest of them is whole in it.
+pub fn kinds_width<'t>(ui: &Ui, titles: impl Iterator<Item = &'t str>) -> f32 {
+    controls::combo_width(ui, titles).max(LEAST_KINDS)
 }
 
 /// What a dropdown nothing is picked in says.
 pub const CHOOSE: &str = "Choose…";
 const LEAST_KINDS: f32 = 84.0;
-const MOST_KINDS: f32 = 220.0;
 
 /// A dropdown of `choices`, each with what it is under its title, `width` wide and showing `shown`:
 /// which was picked now. `name` is what the whole is called.
@@ -540,23 +538,11 @@ pub fn dropdown(
 /// The least room a list of choices takes that says what each is.
 const EXPLAINED: f32 = 300.0;
 
-/// A box that holds nothing yet, saying what that means: a press sets something in it.
-pub fn blank(ui: &mut Ui, words: &str, said: &str) -> Response {
-    let response = controls::pressable(ui, |ui| {
-        crate::input::frame().show(ui, |ui| {
-            ui.set_min_size(Vec2::new(ui.available_width(), crate::input::ROW_HEIGHT));
-            ui.horizontal_centered(|ui| {
-                glyph::show(ui, Mark::Plus, 12.0, theme::MUTED);
-                ui.add(Label::new(theme::muted(words)).truncate());
-            });
-        })
-    })
-    .response;
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), said));
-    if response.has_focus() {
-        controls::focus_ring(ui.painter(), response.rect, controls::RADIUS);
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// The dropdown of a value called `name` that is not set, showing the `words` for that: whether it
+/// was picked to be `set`, as that is called.
+pub fn unset(ui: &mut Ui, name: &str, words: &str, set: &str) -> bool {
+    let choices = [words, set].map(|title| Choice { title, about: None });
+    kinds(ui, name, &choices, Some(0)).1 == Some(1)
 }
 
 /// Rings the box at `rect` as holding what can't be.

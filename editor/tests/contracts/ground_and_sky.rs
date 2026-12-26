@@ -217,7 +217,8 @@ fn a_terrain_says_whether_it_is_walked_how_it_looks_wet_and_what_stands_on_it() 
     page.click_on(&mut editor, "No");
     assert_eq!(page.file(&mut editor), blocking);
 
-    page.click_on(&mut editor, "Looks the same when wet");
+    page.click_on(&mut editor, "the same as dry");
+    page.click_on(&mut editor, "a look of its own");
     let wet = read::<TerrainDef>(&mut editor, ROCK).wet;
     assert!(wet.is_some_and(|wet| wet.darkening > 0.0), "{wet:?}");
 

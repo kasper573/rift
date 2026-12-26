@@ -114,6 +114,8 @@ pub struct FormCx<'a> {
     pub(crate) lines: HashMap<String, String>,
     /// The module of a scene the form is of, and where it is in the scene's file.
     pub(crate) placed: Option<(String, Value)>,
+    /// Whether what the form is of stands in no file yet, so none can name what is made for it.
+    pub(crate) unwritten: bool,
     /// The values several things the form is of hold apart, by pointer.
     pub(crate) mixed: HashSet<String>,
     report: Option<&'a LoadReport>,
@@ -278,6 +280,7 @@ impl<'a> FormCx<'a> {
             empty: None,
             lines: HashMap::new(),
             placed: None,
+            unwritten: false,
             mixed: HashSet::new(),
             report: project.report.as_deref(),
             load_errors: HashMap::new(),
@@ -335,6 +338,12 @@ impl<'a> FormCx<'a> {
         self.several = Some(several);
         self.is_page = true;
         self.room = room_for(width);
+        self
+    }
+
+    /// Has the form be of what stands in no file yet.
+    pub(crate) fn unwritten(mut self) -> Self {
+        self.unwritten = true;
         self
     }
 

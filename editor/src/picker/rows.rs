@@ -258,6 +258,9 @@ pub(super) fn named_in_a_file(
     path: &str,
     takes: impl Fn(&Value, &Value) -> bool,
 ) -> bool {
+    if cx.unwritten {
+        return false;
+    }
     let pointer = plain_pointer(path);
     if let Some((at, module)) = &cx.placed {
         let shape = &cx.shapes.scene_module;
