@@ -193,7 +193,6 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     }
     if editor.apply(edit) {
         editor.pick = None;
-        editor.tell(format!("Picked {here} {}, {}", at.x, at.y));
     }
 }
 

@@ -587,10 +587,7 @@ fn write(editor: &mut Editor, table: &str, paste: &WaitingPaste) -> Result<(), S
             value,
         });
     }
-    typing::write(editor, table, &writes, paste.label.clone())?;
-    let said = counted(writes.len(), all_looks(&paste.cells));
-    editor.tell_undoable(format!("{said} pasted"));
-    Ok(())
+    typing::write(editor, table, &writes, paste.label.clone())
 }
 
 fn all_looks(cells: &[PastedCell]) -> bool {

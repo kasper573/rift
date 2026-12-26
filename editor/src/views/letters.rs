@@ -11,7 +11,7 @@ use engine::systems::npc::NpcDef;
 use serde_json::Value;
 use ui::egui::{self, Color32, Key, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::{controls, face, field, theme};
+use ui::{controls, face, field, theme, words};
 
 use super::sound::AskedClip;
 use crate::app::Editor;
@@ -203,18 +203,12 @@ pub(crate) fn lacks(editor: &Editor, folder: &str) -> Option<String> {
     let held = clips_of(editor, folder);
     let missing = LETTERS.chars().filter(|letter| !held.contains_key(letter));
     let missing: Vec<String> = missing.map(String::from).collect();
-    let (all, them) = match missing.as_slice() {
+    let all = match missing.as_slice() {
         [] => return None,
-        [one] => (one.clone(), "it"),
-        [before @ .., last] => (format!("{} and {last}", before.join(", ")), "them"),
+        missing if missing.len() == LETTERS.len() => "every letter, a to z".to_owned(),
+        missing => words::join_and(missing),
     };
-    let all = if missing.len() == LETTERS.len() {
-        "every letter, a to z".to_owned()
-    } else {
-        all
-    };
-    let starts = "The game doesn't start until it has";
-    Some(format!("Needs a clip for {all}. {starts} {them}."))
+    Some(format!("Needs a clip for {all}."))
 }
 
 /// Something asked of the boxes.
@@ -323,7 +317,7 @@ impl LetterBox<'_> {
         let ink = if holds { theme::ACCENT } else { theme::MUTED };
         let place = Rect::from_center_size(rect.center() - Vec2::new(0.0, 14.0), Vec2::splat(20.0));
         mark.paint(&painter, place, ink);
-        for (words, below, colour) in [
+        for (said, below, colour) in [
             (self.letter.to_string(), 14.0, theme::TEXT),
             (said, 30.0, theme::MUTED),
         ] {
@@ -332,7 +326,7 @@ impl LetterBox<'_> {
                 rect.center() + Vec2::new(0.0, below),
                 Vec2::new(BOX.x - 8.0, 16.0),
             );
-            let mut job = egui::text::LayoutJob::simple_singleline(words, font, colour);
+            let mut job = egui::text::LayoutJob::simple_singleline(said, font, colour);
             job.wrap = egui::text::TextWrapping::truncate_at_width(within.width());
             job.halign = egui::Align::Center;
             let galley = painter.layout_job(job);

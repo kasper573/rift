@@ -27,8 +27,8 @@ pub struct Page {
     pub tree: Option<ShownSkillTree>,
     /// The boxes expressions are typed in that show.
     pub formulas: Vec<ShownFormula>,
-    /// What the page says its thing still needs.
-    pub needs: Option<String>,
+    /// Whether the page says its thing has problems.
+    pub has_problems: bool,
     pub drawn: Drawn,
 }
 
@@ -84,7 +84,7 @@ impl Page {
             picker: None,
             tree: None,
             formulas: Vec::new(),
-            needs: None,
+            has_problems: false,
             drawn: Drawn::default(),
         };
         page.settle(editor);
@@ -119,7 +119,7 @@ impl Page {
         self.picker = pass.picker;
         self.tree = pass.skill_tree;
         self.formulas = pass.formulas;
-        self.needs = pass.needs;
+        self.has_problems = pass.has_problems;
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
@@ -246,14 +246,28 @@ impl Page {
 
     /// Types `text` over what the box at `at` holds.
     pub fn type_at(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
+        self.type_unwaited(editor, at, text);
+        self.settle(editor);
+    }
+
+    /// Types `text` over what the box at `at` holds, drawn once more before the game loads with it.
+    pub fn type_unwaited(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
         self.click(editor, at);
         self.press(editor, Key::A, Modifiers::COMMAND);
         self.run(editor, vec![egui::Event::Text(text.to_owned())]);
-        self.press(editor, Key::Enter, Modifiers::NONE);
+        self.run(editor, key(Key::Enter, Modifiers::NONE));
+        self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
     }
 
     pub fn file(&self, editor: &mut Editor) -> Value {
         file_of(editor, self.key())
+    }
+
+    /// What is wrong with the page's thing, as its page says it: nothing where all is well.
+    pub fn problems(&self, editor: &mut Editor) -> String {
+        let found = editor::findings::of_thing(editor, self.key());
+        assert_eq!(found.is_some(), self.has_problems, "{:?}", self.drawn);
+        found.map_or_else(String::new, |found| found.under_its_name())
     }
 }
 

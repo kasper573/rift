@@ -173,6 +173,38 @@ fn a_list_names_things_as_players_read_them_in_a_group_a_folder_once_they_lie_in
         [expected[1].as_str()]
     );
     assert_eq!(everything(&mut editor).len(), 2);
+
+    let orc = format!("{camps}/{orc}");
+    for (thing, folder) in [(orc, "moor/npc"), (goblin, "fen/creatures")] {
+        rows::move_into(&mut editor, &[thing], folder).expect("moved");
+        support::settled(&mut editor);
+    }
+    let shown = lists::listed(&mut editor, "");
+    assert_eq!(
+        names(&shown),
+        ["Fen / creatures", "Moor / creatures"],
+        "groups of one name say which each is"
+    );
+}
+
+/// A prop holds no name, so its file says what it is called.
+#[test]
+fn a_thing_without_a_name_goes_by_its_file_in_words_and_its_file_by_what_it_is_called() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = camp().prop("log-large", box_footprint(1.0, 1.0));
+    let mut editor = support::open(game, &scratch);
+    let log = path("prop", "log-large");
+    assert_eq!(editor.name_of(&log), "Log large");
+    let kept = rows::rename(&mut editor, &log, "Log large").expect("the same");
+    assert_eq!(kept, log, "a name left as it is renames nothing");
+
+    let named = rows::rename(&mut editor, &log, "Smith's old-log").expect("renamed");
+    support::settled(&mut editor);
+    assert_eq!(editor.name_of(&named), "Smiths old log");
+
+    let refused = rows::rename(&mut editor, &named, "Bål").expect_err("no file says it");
+    assert!(refused.contains('å'), "{refused}");
+    assert_eq!(editor.name_of(&named), "Smiths old log");
 }
 
 #[test]
@@ -205,9 +237,9 @@ fn the_filter_finds_by_name_alone_and_not_used_leaves_only_what_nothing_leads_to
     assert_eq!(names(&everything(&mut editor)), ["Snarl"]);
     window.click(&mut editor, "Not used ×");
 
-    window.click(&mut editor, "Lacks something");
+    window.click(&mut editor, "Has problems");
     let drawn = window.frame(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text == "Everything here has all it needs."));
+    assert!(drawn.any(|text| text == "Nothing here has problems."));
     let goblin = path("npc", "goblin");
     let taken = |editor: &mut Editor, name: Option<&str>| {
         let files = support::files(editor).clone();
@@ -732,20 +764,14 @@ fn the_menu_of_a_thing_and_of_the_space_below_the_rows_open_on_a_right_click() {
     let orc = everything(&mut editor)[0].1.name.clone();
 
     let menu = window.click_with(&mut editor, &orc, PointerButton::Secondary);
-    for entry in [
-        "Open in a new tab",
-        "Rename",
-        "Move to a group…",
-        "Show file",
-        "Delete",
-    ] {
+    for entry in ["Open in a new tab", "Rename", "Move to a group…", "Delete"] {
         assert!(menu.any(|text| text == entry), "{entry}: {menu:?}");
     }
     window.press(&mut editor, Key::Escape, Modifiers::NONE);
     window.press(&mut editor, Key::F10, Modifiers::SHIFT);
     let again = window.frame(&mut editor, Vec::new());
     assert!(
-        again.any(|text| text == "Show file"),
+        again.any(|text| text == "Move to a group…"),
         "the list has the keys again: {again:?}"
     );
     window.click(&mut editor, "Base it on…");

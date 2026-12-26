@@ -20,11 +20,14 @@ fn a_time_of_day_renamed_or_taken_away_is_carried_into_everything_that_names_it(
     assert_eq!(named(&editor), ["Night", "Night"]);
     assert_eq!(told_there(&mut editor), "Day, Dusk");
 
-    let renamed = retime(&mut editor, |times| {
+    retime(&mut editor, |times| {
         times[2].name = TimeOfDayName("Dark".to_owned());
     });
-    assert_eq!(renamed, 2, "the baker's absence and the wolves' share");
-    assert_eq!(named(&editor), ["Dark", "Dark"]);
+    assert_eq!(
+        named(&editor),
+        ["Dark", "Dark"],
+        "the baker's absence and the wolves' share follow"
+    );
 
     retime(&mut editor, |times| {
         times.remove(2);
@@ -81,8 +84,8 @@ fn the_stage_shows_what_is_used_and_what_is_there_at_the_hour_looked_at() {
 }
 
 /// Changes the times of day in the game's settings as `change` does, carried into what names
-/// them; how many places that changed.
-fn retime(editor: &mut Editor, change: impl FnOnce(&mut Vec<TimeOfDay>)) -> usize {
+/// them.
+fn retime(editor: &mut Editor, change: impl FnOnce(&mut Vec<TimeOfDay>)) {
     let project = editor.project.as_ref().expect("a project");
     let mut settings = (*project.settings().expect("the settings read")).clone();
     let cycle = settings.daylight.as_mut().expect("the game has a day");
@@ -92,10 +95,9 @@ fn retime(editor: &mut Editor, change: impl FnOnce(&mut Vec<TimeOfDay>)) -> usiz
     let mut edit = ContentEdit::new("Edit the game");
     edit.write_settings(project, &settings)
         .expect("the settings write");
-    let places = editor::day::carry_names(project, &mut edit, &before, &after);
+    editor::day::carry_names(project, &mut edit, &before, &after);
     assert!(editor.apply(edit), "the game still loads once retimed");
     support::settled(editor);
-    places
 }
 
 /// The times of day the area's list has beside the baker, as a probe is told them.

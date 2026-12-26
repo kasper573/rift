@@ -1022,7 +1022,7 @@ impl Project {
         }
         let verified = self.verifying.take() == Some(self.files.revision()) && !self.stale;
         if let Ok(loaded) = &outcome {
-            self.gaps = loaded.gaps.clone();
+            self.gaps = self.gaps_since(loaded);
         }
         match outcome {
             Ok(loaded) if verified => {
@@ -1066,7 +1066,20 @@ impl Project {
         }
     }
 
-    /// Takes what `loaded` found of the game that it loads with, where it held it to every rule.
+    /// What things lack as `loaded` found it, but for the files edited since it began: what those
+    /// lack is told by what the edits did to them.
+    fn gaps_since(&self, loaded: &Loaded) -> Arc<[LoadError]> {
+        if !self.stale {
+            return loaded.gaps.clone();
+        }
+        let edited: HashSet<String> =
+            (self.files.changed_since(&loaded.files).into_iter()).collect();
+        let found = (loaded.gaps.iter()).filter(|gap| !edited.contains(&gap.file));
+        let since = self.gaps.iter().filter(|gap| edited.contains(&gap.file));
+        found.chain(since).cloned().collect()
+    }
+
+    /// Takes what `loaded` found of the game, where it held it to every rule.
     fn take_found(&mut self, loaded: &Loaded) {
         if let Some(flaws) = &loaded.flaws {
             self.flaws = flaws.clone();
@@ -1076,6 +1089,9 @@ impl Project {
         }
         if let Some(hints) = &loaded.hints {
             self.hints = hints.clone();
+        }
+        if let Some(clips) = &loaded.clips {
+            self.clips = clips.clone();
         }
     }
 
@@ -1256,9 +1272,17 @@ impl Project {
             next,
             changes,
             scenes,
+            told: self.told_of(&touched),
             touched,
             known,
         }))
+    }
+
+    /// Whether any of `files` is told to have problems.
+    fn told_of(&self, files: &[String]) -> bool {
+        let refused = self.report.iter().flat_map(|report| &report.errors);
+        let mut told = refused.chain(self.gaps.iter());
+        told.any(|error| files.contains(&error.file))
     }
 
     /// Has each file `changes` write that the game writes, as JSON or as the fields code opens
@@ -1365,6 +1389,7 @@ impl Project {
             scenes,
             checked,
             read,
+            problems,
             ..
         } = checked;
         // A scene file the edit also writes whole is that file change's to hold, as the edit
@@ -1424,7 +1449,7 @@ impl Project {
                 }
             })
             .collect();
-        self.adopt(next);
+        self.adopt(next, problems);
         self.paths_moved(moves.iter().cloned());
         let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
         self.hold_made(&written);
@@ -1642,7 +1667,15 @@ impl Project {
             };
             kept.push(changed);
         }
-        self.adopt(next);
+        let touched: Vec<String> = next.changed_since(&self.files);
+        let reader = self.reader_of(&next);
+        let problems = if checks_within((&reader, &next), &touched, CHECKED_ON_THE_FRAME) {
+            let before = problems_of(&self.reader(), &touched);
+            ProblemsChanged::between(&before, &reader.check(&touched).errors)
+        } else {
+            ProblemsChanged::default()
+        };
+        self.adopt(next, problems);
         let written: Vec<String> = changes.iter().map(|change| change.file.clone()).collect();
         self.hold_made(&written);
         self.keep_scenes(&kept);
@@ -1683,13 +1716,30 @@ impl Project {
         EditChecker {
             clean: self.whole(),
             files: self.files.clone(),
-            gaps: self.gaps.clone(),
             known: OnceLock::new(),
         }
     }
 
-    fn adopt(&mut self, next: ProjectFiles) {
+    /// Takes `next` for the files, with what that does to their `problems` until a load tells anew.
+    fn adopt(&mut self, next: ProjectFiles, problems: ProblemsChanged) {
+        let ProblemsChanged {
+            mut mended,
+            lacking,
+        } = problems;
+        // What one file lacks by another's word is found by a load alone, yet a value given is
+        // there at once.
+        let edited: HashSet<String> = next.changed_since(&self.files).into_iter().collect();
+        let given = (self.gaps.iter())
+            .filter(|gap| edited.contains(&gap.file) && gap.problem.weight == Weight::Gap)
+            .filter(|gap| states(&next, gap) && !states(&self.files, gap));
+        mended.extend(given.map(error_key));
         self.files = next;
+        let stands = |error: &&LoadError| !mended.contains(&error_key(error));
+        let gaps = self.gaps.iter().filter(&stands).cloned();
+        self.gaps = gaps.chain(lacking).collect();
+        if let Some(report) = &mut self.report {
+            Arc::make_mut(report).errors.retain(|error| stands(&error));
+        }
         self.begin_load();
     }
 
@@ -1793,9 +1843,6 @@ impl Project {
 
     fn install(&mut self, loaded: Loaded) {
         self.keep_rows(&loaded);
-        if let Some(clips) = loaded.clips {
-            self.clips = clips;
-        }
         self.moved_outside.clear();
         self.moved_since_load
             .retain(|(revision, _)| *revision > loaded.revision);
@@ -2387,12 +2434,14 @@ pub struct PreparedEdit {
     /// The files whose problems the edit may change.
     touched: Vec<String>,
     known: Known,
+    /// Whether the touched files are told to have problems.
+    told: bool,
 }
 
 /// The problems the touched files have as they stand: found already, or to be found by reading
 /// them.
 enum Known {
-    Found(HashSet<(String, &'static str, String)>),
+    Found(HashSet<ErrorKey>),
     Unchecked(Arc<FolderReader>),
 }
 
@@ -2412,6 +2461,32 @@ pub struct CheckedEdit {
     checked: Option<Checked>,
     /// The content among the touched files that reads whole after it.
     read: Vec<ReadRow>,
+    problems: ProblemsChanged,
+}
+
+/// What new files do to the problems the files before them are told to have, as reading the files
+/// that differ tells: what they are told to have otherwise is what the last load found.
+#[derive(Default)]
+struct ProblemsChanged {
+    mended: HashSet<ErrorKey>,
+    /// What their things lack that they didn't.
+    lacking: Vec<LoadError>,
+}
+
+impl ProblemsChanged {
+    /// Those between files with the problems `before` and files with those `after`.
+    fn between(before: &HashSet<ErrorKey>, after: &[LoadError]) -> ProblemsChanged {
+        let standing: HashSet<ErrorKey> = after.iter().map(error_key).collect();
+        let new = |error: &&LoadError| {
+            error.problem.weight == Weight::Gap
+                && left_to_state(error)
+                && !before.contains(&error_key(error))
+        };
+        ProblemsChanged {
+            mended: before.difference(&standing).cloned().collect(),
+            lacking: after.iter().filter(new).cloned().collect(),
+        }
+    }
 }
 
 impl CheckedEdit {
@@ -2423,30 +2498,10 @@ impl CheckedEdit {
 }
 
 impl PreparedEdit {
-    /// Whether the check decodes no more than `budget` bytes of content: what it costs.
-    /// Checking a part of a bundle reads the bundle whole, as the game does, however small the
-    /// part, and what others are laid over reads all of them; an image's cost is its pixels, not
-    /// its file.
-    pub fn checks_within(&self, budget: usize) -> bool {
-        let mut read: BTreeSet<String> = self.touched.iter().cloned().collect();
-        let holding: BTreeSet<String> = self
-            .touched
-            .iter()
-            .flat_map(|file| self.next_reader.read_from(file))
-            .collect();
-        for content in holding {
-            read.extend(self.next.files_of(&content));
-        }
-        let mut decoded = 0;
-        for file in &read {
-            if let Some(bytes) = self.next.get(file) {
-                decoded += media::decoded_size(file, &bytes);
-            }
-            if decoded > budget {
-                return false;
-            }
-        }
-        true
+    /// Whether its check may be waited for within a frame.
+    pub fn checks_on_the_frame(&self) -> bool {
+        let after = (&self.next_reader, &self.next);
+        checks_within(after, &self.touched, CHECKED_ON_THE_FRAME)
     }
 
     /// The edit taken as it is, for the load after it to vouch for.
@@ -2463,6 +2518,7 @@ impl PreparedEdit {
             scenes: self.scenes,
             introduced: Vec::new(),
             read: Vec::new(),
+            problems: ProblemsChanged::default(),
         }
     }
 
@@ -2470,24 +2526,18 @@ impl PreparedEdit {
     /// to tell those the edit introduces.
     pub fn check(self) -> CheckedEdit {
         let CheckedFiles { errors, read } = self.next_reader.check(&self.touched);
-        let introduced = if errors.is_empty() {
-            Vec::new()
-        } else {
-            let known = match &self.known {
-                Known::Found(known) => known.clone(),
-                Known::Unchecked(reader) => reader
-                    .check(&self.touched)
-                    .errors
-                    .iter()
-                    .map(error_key)
-                    .collect(),
-            };
-            errors
-                .iter()
-                .filter(|error| !left_to_state(error) && !known.contains(&error_key(error)))
-                .cloned()
-                .collect()
+        let known = match self.known {
+            // Neither has the edit brought problems, nor can it have mended any.
+            _ if errors.is_empty() && !self.told => HashSet::new(),
+            Known::Found(known) => known,
+            Known::Unchecked(reader) => problems_of(&reader, &self.touched),
         };
+        let introduced = errors
+            .iter()
+            .filter(|error| !left_to_state(error) && !known.contains(&error_key(error)))
+            .cloned()
+            .collect();
+        let problems = ProblemsChanged::between(&known, &errors);
         CheckedEdit {
             label: self.label,
             merge: self.merge,
@@ -2504,8 +2554,46 @@ impl PreparedEdit {
             scenes: self.scenes,
             introduced,
             read,
+            problems,
         }
     }
+}
+
+/// The most bytes of content a check decodes on the frame: an edit whose check decodes more is taken
+/// at once, and the load after it vouches for it.
+const CHECKED_ON_THE_FRAME: usize = 256 << 10;
+
+/// Whether checking `touched` of `files` decodes no more than `budget` bytes of content: what it
+/// costs. Checking a part of a bundle reads the bundle whole, as the game does, however small the
+/// part, and what others are laid over reads all of them; an image's cost is its pixels, not its
+/// file.
+fn checks_within(
+    (reader, files): (&FolderReader, &ProjectFiles),
+    touched: &[String],
+    budget: usize,
+) -> bool {
+    let mut read: BTreeSet<String> = touched.iter().cloned().collect();
+    let holding: BTreeSet<String> = touched
+        .iter()
+        .flat_map(|file| reader.read_from(file))
+        .collect();
+    for content in holding {
+        read.extend(files.files_of(&content));
+    }
+    let mut decoded = 0;
+    for file in &read {
+        if let Some(bytes) = files.get(file) {
+            decoded += media::decoded_size(file, &bytes);
+        }
+        if decoded > budget {
+            return false;
+        }
+    }
+    true
+}
+
+fn problems_of(reader: &FolderReader, files: &[String]) -> HashSet<ErrorKey> {
+    reader.check(files).errors.iter().map(error_key).collect()
 }
 
 /// The files as they stand, to load whole as an edit would leave them.
@@ -2514,23 +2602,15 @@ pub struct EditChecker {
     /// Whether the files load whole as they stand, so an edit may keep no problem of theirs.
     clean: bool,
     /// The problems the files have as they stand, once worked out.
-    known: OnceLock<HashSet<(String, &'static str, String)>>,
-    /// What the things in them lack as they stand.
-    gaps: Arc<[LoadError]>,
+    known: OnceLock<HashSet<ErrorKey>>,
 }
 
 impl EditChecker {
-    /// What the game's things would lack after `edit` that they have now, or why it can't be: the
-    /// folder loaded after it has problems it doesn't have now.
-    pub fn check(&self, edit: &ContentEdit) -> Result<Vec<LoadError>, Box<EditRefusal>> {
-        let report = match load(&files_after(&self.files, edit)) {
-            Ok((content, _)) => {
-                let lacked: HashSet<_> = self.gaps.iter().map(error_key).collect();
-                let gaps = content.gaps().iter();
-                let new = gaps.filter(|gap| !lacked.contains(&error_key(gap)));
-                return Ok(new.cloned().collect());
-            }
-            Err(report) => report,
+    /// Why `edit` can't be, where it can't: the folder loaded after it has problems it doesn't
+    /// have now.
+    pub fn check(&self, edit: &ContentEdit) -> Result<(), Box<EditRefusal>> {
+        let Err(report) = load(&files_after(&self.files, edit)) else {
+            return Ok(());
         };
         let known = self.known.get_or_init(|| {
             if self.clean {
@@ -2547,7 +2627,7 @@ impl EditChecker {
             .filter(|error| !known.contains(&error_key(error)))
             .collect();
         if introduced.is_empty() {
-            Ok(Vec::new())
+            Ok(())
         } else {
             Err(Box::new(EditRefusal::of_errors(&introduced)))
         }
@@ -2769,8 +2849,20 @@ fn left_to_state(error: &LoadError) -> bool {
         && error.file != SETTINGS_FILE
 }
 
+/// Whether a value stands in `files` where `gap` is.
+fn states(files: &ProjectFiles, gap: &LoadError) -> bool {
+    let stated = files.json(&gap.file);
+    let value = stated
+        .as_ref()
+        .and_then(|file| file.pointer(gap.at.pointer()));
+    value.is_some_and(|value| !value.is_null())
+}
+
+/// What tells a problem apart: its file, the rule it breaks, and where in the file.
+pub(crate) type ErrorKey = (String, &'static str, String);
+
 /// What tells two reports of a problem apart, wherever in its file the problem moved to.
-pub(crate) fn error_key(error: &LoadError) -> (String, &'static str, String) {
+pub(crate) fn error_key(error: &LoadError) -> ErrorKey {
     (
         error.file.clone(),
         error.problem.rule,

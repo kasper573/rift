@@ -261,9 +261,6 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     });
     if applied {
         nodes::select(editor, &bundle, vec![node.to_owned()]);
-        editor.tell(format!(
-            "{name} stands alone; Ctrl Z has it follow its group again"
-        ));
     }
 }
 

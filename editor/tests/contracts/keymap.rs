@@ -80,7 +80,6 @@ fn a_field_typed_into_keeps_undo_to_itself_and_ctrl_s_does_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = crate::support::open(crate::support::game(), &scratch);
     let made = editor::rows::new_file(&mut editor, "npc", "Hog").expect("a new npc");
-    let told = editor.messages.newest().cloned();
     let mut frames = crate::support::Frames::new(egui::vec2(800.0, 600.0));
     let mut typed = String::new();
     let mut frame = |editor: &mut editor::app::Editor, events: Vec<Event>| {
@@ -95,7 +94,7 @@ fn a_field_typed_into_keeps_undo_to_itself_and_ctrl_s_does_nothing() {
     assert!(crate::support::files(&mut editor).contains(&made));
     frame(&mut editor, crate::support::key(Key::S, Modifiers::COMMAND));
     assert!(!editor.busy.is_busy());
-    assert_eq!(editor.messages.newest().cloned(), told);
+    assert_eq!(editor.messages.newest(), None);
     assert_eq!(typed, "");
     let project = editor.project.as_ref().expect("a project");
     assert_eq!(project.history.applied(), project.history.steps().len());

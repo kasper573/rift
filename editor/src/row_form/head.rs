@@ -79,7 +79,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             });
         });
     });
-    needs(editor, ui, key);
+    has_problems(editor, ui, key);
     let inherits = inherits(editor, key);
     if let Some(inherits) = &inherits {
         ui.label(face::small_faint(inherits));
@@ -91,10 +91,22 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     ui.add_space(6.0);
 }
 
-/// What the thing at `key` still needs, in a line whose place is kept while it needs nothing: the
-/// check that finds what it needs ends a while after the edit, and the page under the line must
-/// not move then.
-pub(crate) fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
+/// Says that the thing at `key` has problems, where it has: each stands where it is, and all of them
+/// under the pointer.
+pub(crate) fn says_problems(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let Some(found) = findings::of_thing(editor, key) else {
+        return;
+    };
+    glyph::show(ui, Mark::Warning, 16.0, theme::DANGER);
+    let said = face::small("Has problems.").color(theme::DANGER);
+    ui.add(Label::new(said).truncate())
+        .on_hover_text(found.under_its_name());
+    shown::has_problems(ui.ctx());
+}
+
+/// Whether the thing at `key` has problems, in a line whose place is kept while it has none, so the
+/// page under it never moves as that comes and goes.
+pub(crate) fn has_problems(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let size = egui::vec2(ui.available_width(), NEEDS);
     let (line, _) = ui.allocate_exact_size(size, Sense::hover());
     let within = egui::UiBuilder::new()
@@ -104,13 +116,7 @@ pub(crate) fn needs(editor: &mut Editor, ui: &mut Ui, key: &str) {
     // many children came before them, and without those the page is drawn once at another length,
     // which moves it where it is scrolled.
     let mut inside = ui.new_child(within);
-    let Some(needs) = findings::needs(editor, key) else {
-        return;
-    };
-    glyph::show(&mut inside, Mark::Warning, 16.0, theme::DANGER);
-    let said = Label::new(face::small(&needs).color(theme::DANGER)).truncate();
-    inside.add(said).on_hover_text(needs.as_str());
-    shown::needs(ui.ctx(), needs);
+    says_problems(editor, &mut inside, key);
 }
 
 /// The head of the page of what every thing of `table` starts from, the default file at `key`.

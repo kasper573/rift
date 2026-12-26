@@ -1,4 +1,4 @@
-//! The problems page: what stops the game, and what is worth a look, a line a thing.
+//! The problems page: what has problems, and what is warned of, a line a thing.
 
 use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
@@ -36,41 +36,33 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
 
 /// The page's parts, giving what was asked of a line of theirs.
 fn parts(editor: &mut Editor, ui: &mut Ui) -> Option<ProblemStep> {
-    let stopping = findings::stopping(editor);
-    let to_look_at = findings::to_look_at(editor);
-    if stopping.is_empty() && to_look_at.is_empty() {
+    let problems = findings::problems(editor);
+    let warnings = findings::warnings(editor);
+    if problems.is_empty() && warnings.is_empty() {
         ui.horizontal(|ui| {
             glyph::show(ui, Mark::Fine, 18.0, theme::OK);
-            ui.label(face::body("No problems. The game starts."));
+            ui.label(face::body("No problems"));
         });
         return None;
     }
     let mut done = None;
-    if !stopping.is_empty() {
-        let part = ProblemPart {
-            title: "Stops the game",
-            about: "The game starts when these are fixed. Everything opens and edits.",
+    for part in [
+        ProblemPart {
+            title: "Problems",
             color: ink::RUBRIC,
-            stops: true,
-        };
-        part.show(editor, ui, &stopping, &mut done);
-    }
-    if !to_look_at.is_empty() {
-        let refused = editor
-            .project
-            .as_ref()
-            .is_some_and(|project| !project.loads());
-        let part = ProblemPart {
-            title: "To look at",
-            about: if refused {
-                "Hints, as the game was when it last loaded. They stop nothing."
-            } else {
-                "Hints. They stop nothing."
-            },
+            warning: false,
+            found: problems,
+        },
+        ProblemPart {
+            title: "Warnings",
             color: ink::OCHRE,
-            stops: false,
-        };
-        part.show(editor, ui, &to_look_at, &mut done);
+            warning: true,
+            found: warnings,
+        },
+    ] {
+        if !part.found.is_empty() {
+            part.show(editor, ui, &mut done);
+        }
     }
     tools(editor, ui);
     done
@@ -84,28 +76,21 @@ enum ProblemStep {
 /// One of the page's two parts.
 struct ProblemPart {
     title: &'static str,
-    about: &'static str,
     color: egui::Color32,
-    stops: bool,
+    warning: bool,
+    found: Vec<Finding>,
 }
 
 impl ProblemPart {
-    fn show(
-        &self,
-        editor: &mut Editor,
-        ui: &mut Ui,
-        found: &[Finding],
-        done: &mut Option<ProblemStep>,
-    ) {
+    fn show(&self, editor: &mut Editor, ui: &mut Ui, done: &mut Option<ProblemStep>) {
         ui.horizontal(|ui| {
             glyph::show(ui, Mark::Warning, 18.0, self.color);
             ui.label(face::bold(self.title).size(17.0));
-            ui.label(face::secondary(words::thousands(found.len())));
-            ui.label(face::secondary(self.about));
+            ui.label(face::secondary(words::thousands(self.found.len())));
         });
         form::rule(ui);
         ui.add_space(6.0);
-        for finding in found {
+        for finding in &self.found {
             if let Some(step) = self.line(editor, ui, finding) {
                 *done = Some(step);
             }
@@ -157,7 +142,7 @@ impl ProblemPart {
                 name: finding.name.clone(),
                 fields: finding.fields.clone(),
                 sentence: finding.sentence(),
-                stops: self.stops,
+                warning: self.warning,
                 rect,
                 button: button
                     .as_ref()

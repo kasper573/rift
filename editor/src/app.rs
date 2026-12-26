@@ -164,9 +164,6 @@ impl Plugin for EditorPlugin {
 }
 
 const FRAME_RATE_MARGIN: f32 = 8.0;
-/// The most bytes of content an edit's check decodes on the frame: one decoding more is applied
-/// at once, and the load after it vouches for it.
-const CHECKED_ON_THE_FRAME: usize = 256 << 10;
 /// How long the game folder keeps quiet before the editor takes in what changed on disk, so a
 /// tool writing many files is taken in once.
 const FOLDER_QUIET: Duration = Duration::from_millis(500);
@@ -465,7 +462,6 @@ pub struct StartScreen {
 pub struct PlacePick {
     pub file: String,
     pub pointer: String,
-    pub area: Option<String>,
 }
 
 impl Editor {
@@ -642,7 +638,7 @@ impl Editor {
     fn say_opened(&mut self, folder: &Path, project: &Project) {
         match (&project.report, project.last_load) {
             (Some(_), Some(_)) => self.say(format!(
-                "Opened {} without what stops the game: Problems lists it",
+                "Opened {} without what has problems: Problems lists it",
                 folder.display()
             )),
             (Some(report), None) => self.say(format!(
@@ -732,7 +728,7 @@ impl Editor {
                 return Err(self.refused(&refusal));
             }
         };
-        let checked = if prepared.checks_within(CHECKED_ON_THE_FRAME) {
+        let checked = if prepared.checks_on_the_frame() {
             prepared.check()
         } else {
             prepared.unchecked()
@@ -774,15 +770,12 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
-        self.revisit(Travel {
-            did: Some("Undone"),
-            ..UNDO
-        });
+        self.revisit(UNDO);
     }
 
-    /// Takes the last step back without a word of it, for an act that puts another step in its
-    /// place and tells of that one.
-    pub(crate) fn undo_quietly(&mut self) {
+    /// Takes the last step back for an act that puts another in its place, which leads to where
+    /// that one was made instead.
+    pub(crate) fn undo_for_another(&mut self) {
         self.revisit(UNDO);
         self.form.landing.leave();
     }
@@ -791,7 +784,6 @@ impl Editor {
         self.revisit(Travel {
             may: |project| project.history.applied() < project.history.steps().len(),
             go: Project::redo,
-            did: Some("Done again"),
             cannot: "What was undone last can't be done again: what it changed isn't as it was",
         });
     }
@@ -873,11 +865,7 @@ impl Editor {
             Some(applied) => {
                 self.unseen_acts = None;
                 self.drop_told_acts();
-                let label = applied.label.clone();
                 self.return_to(applied);
-                if let Some(did) = travel.did {
-                    self.tell(format!("{did}: {label}"));
-                }
             }
             None => self.warn(travel.cannot),
         }
@@ -1157,7 +1145,7 @@ impl Editor {
         });
     }
 
-    /// Takes in what changed on disk, then once the folder loads again says how that went.
+    /// Takes in what changed on disk, then once the folder loads again tells what that broke.
     fn take_outside(&mut self, read: project::DiskRead) {
         let Some(project) = &mut self.project else {
             return;
@@ -1174,29 +1162,29 @@ impl Editor {
         });
     }
 
-    /// Says how the folder loaded after the files `taken` were taken in from disk, and whether
-    /// steps were let go of that can't be undone over them.
+    /// Tells what taking in the files `taken` from disk broke: the game, which no longer loads, or
+    /// the way back over steps that were let go of, where it `forgot` some.
     fn reloaded_outside(&mut self, taken: &[String], forgot: bool) {
         let things: BTreeSet<&str> = taken
             .iter()
             .map(|file| content_of(file).map_or(file.as_str(), |(_, key)| key))
             .collect();
-        let mut changed = match things.first() {
+        let changed = match things.first() {
             Some(thing) if things.len() == 1 => {
                 format!("{} was changed by another program", self.name_of(thing))
             }
             _ => format!("{} files were changed by another program", taken.len()),
         };
-        if forgot {
-            changed.push_str(" · what was done to it before can't be undone any more");
-        }
         let Some(project) = &mut self.project else {
             return;
         };
         project.reloaded_outside(taken.len());
         let moved = project.moved_outside.clone();
-        let (text, actions) = if project.loads() {
-            (changed, Vec::new())
+        if project.loads() {
+            if forgot {
+                let lost = "what was done to it before can't be undone any more";
+                self.warn(format!("{changed} · {lost}"));
+            }
         } else if !moved.is_empty() && !project.broken_on_disk() {
             for step in &moved {
                 self.output.say(
@@ -1210,22 +1198,16 @@ impl Editor {
                     ),
                 );
             }
-            (
-                crate::moves::moved_outside_summary(&moved, &project.files.index()),
-                vec![MessageAction::PointThere, MessageAction::ShowProblems],
-            )
+            let text = crate::moves::moved_outside_summary(&moved, &project.files.index());
+            let actions = vec![MessageAction::PointThere, MessageAction::ShowProblems];
+            self.tell_standing(text, actions);
         } else {
-            (
+            self.tell_standing(
                 format!("{changed}, and the game no longer loads"),
                 vec![MessageAction::ShowProblems],
-            )
-        };
-        let text = crate::views::area::drop_gone(self).unwrap_or(text);
-        if actions.is_empty() {
-            self.tell(text);
-        } else {
-            self.tell_standing(text, actions);
+            );
         }
+        crate::views::area::drop_gone(self);
         crate::import::returning::came_back(self, taken);
     }
 
@@ -1256,15 +1238,12 @@ struct Travel {
     /// Whether there is a step that way.
     may: fn(&Project) -> bool,
     go: fn(&mut Project) -> Option<AppliedStep>,
-    /// What the line says it did, where it says so.
-    did: Option<&'static str>,
     cannot: &'static str,
 }
 
 const UNDO: Travel = Travel {
     may: |project| project.history.applied() > 0,
     go: Project::undo,
-    did: None,
     cannot: "What was done last can't be undone any more: what it changed isn't as it left it",
 };
 

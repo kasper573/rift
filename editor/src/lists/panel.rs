@@ -41,7 +41,7 @@ const NARROW: f32 = 1100.0;
 const GRID_FROM: f32 = 400.0;
 const CARD: f32 = 104.0;
 const NOT_USED: &str = "Not used";
-const LACKS: &str = "Lacks something";
+const HAS_PROBLEMS: &str = "Has problems";
 
 pub(crate) fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW
@@ -240,12 +240,12 @@ fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
             }
         }
         if matches!(list.holds, ListedThings::Kind(_)) {
-            let only = &mut editor.lists.only_lacking;
+            let only = &mut editor.lists.only_with_problems;
             narrows(
                 ui,
                 only,
-                LACKS,
-                Some("Only what needs a value before the game can start"),
+                HAS_PROBLEMS,
+                Some("The game can't be started before fixing these issues"),
             );
         }
         if matches!(list.holds, ListedThings::Kind(_) | ListedThings::Media(_)) {
@@ -362,7 +362,7 @@ fn rows_of(
     };
     let named = names.of(project);
     let filter = lists.filter.trim().to_owned();
-    let (lacking, unused) = (lists.only_lacking, lists.only_unused);
+    let (problems, unused) = (lists.only_with_problems, lists.only_unused);
     let folded = lists.state(list).folded.clone();
     let mut rows = ListRows::new(project, lists, list, named).with_pictures(
         ui.ctx(),
@@ -384,9 +384,9 @@ fn rows_of(
     if rows.finds_none() {
         said_in_place(ui, |ui| {
             if filter.is_empty() {
-                ui.label(match (lacking, unused) {
-                    (true, true) => "Everything here that is not used has all it needs.",
-                    (true, false) => "Everything here has all it needs.",
+                ui.label(match (problems, unused) {
+                    (true, true) => "Nothing here that is not used has problems.",
+                    (true, false) => "Nothing here has problems.",
                     (false, _) => "Everything here is used.",
                 });
             } else {
@@ -603,11 +603,6 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
             }
         }
         ListAction::Copy(paths) => {
-            editor.tell(format!(
-                "Copied {}; {} pastes into a group",
-                words::counted(paths.len(), "file"),
-                EditorKey::Paste.name()
-            ));
             editor.lists.copied = paths;
         }
         ListAction::Paste { folder } => {
@@ -711,7 +706,7 @@ pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListSho
         count: list.count(&project.files.index()),
         filter: editor.lists.filter.trim().to_owned(),
         only_unused: editor.lists.only_unused,
-        only_lacking: editor.lists.only_lacking,
+        only_with_problems: editor.lists.only_with_problems,
         groups: rows.groups().into_iter().collect(),
         title_rect: at(head.title),
         filter_rect: at(head.filter),

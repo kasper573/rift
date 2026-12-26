@@ -117,7 +117,9 @@ impl<'a> ListRows<'a> {
             listed: 0,
             needle: panel.filter.trim().to_lowercase(),
             only_unused: panel.only_unused,
-            only: panel.only_lacking.then(|| findings::lacking(project)),
+            only: panel
+                .only_with_problems
+                .then(|| findings::with_problems(project)),
             made_groups: state
                 .map(|state| {
                     (state.made_groups.iter())
@@ -694,39 +696,35 @@ pub(crate) fn group_name(index: &FolderIndex, list: &EditorList, folder: &str) -
     titles.remove(folder).unwrap_or_default()
 }
 
-/// How the group of each folder reads: the folder's name, after as many of those it lies in as
-/// tell it from the other groups.
+/// How the group of each folder reads: the folder's name in words, after as many of those it lies in
+/// as have no other group read the same.
 pub(crate) fn group_titles<'f>(
     folders: impl Iterator<Item = &'f String>,
 ) -> HashMap<String, String> {
-    let folders: Vec<&String> = folders.collect();
+    let folders: Vec<(&String, Vec<String>)> = folders
+        .map(|folder| (folder, folder.split('/').map(folder_words).collect()))
+        .collect();
     folders
         .iter()
-        .map(|folder| {
-            let shared = |tail: &str| {
-                let ends = |other: &&&String| {
-                    other
-                        .strip_suffix(tail)
-                        .is_some_and(|above| above.is_empty() || above.ends_with('/'))
-                };
-                folders.iter().filter(ends).count() > 1
+        .map(|(folder, words)| {
+            let alone = |tail: &&[String]| {
+                let same = folders.iter().filter(|(_, other)| other.ends_with(tail));
+                same.count() == 1
             };
-            let starts = folder.rmatch_indices('/').map(|(at, _)| at + 1).chain([0]);
-            let mut tails = starts.map(|start| &folder[start..]);
-            let tail = tails.find(|tail| !shared(tail)).unwrap_or(folder);
-            ((*folder).clone(), folder_words(tail))
+            let mut tails = (0..words.len()).rev().map(|start| &words[start..]);
+            let tail = tails.find(alone).unwrap_or(words);
+            ((*folder).clone(), words::capitalised(&tail.join(" / ")))
         })
         .collect()
 }
 
-/// A folder's name in words: one named by the word files write a kind with reads as the things
-/// of that kind.
+/// One folder's name in words: one named by the word files write a kind with reads as the things of
+/// that kind.
 fn folder_words(folder: &str) -> String {
-    let parts = folder.split('/').map(|part| match list_of_kind(part) {
+    match list_of_kind(folder) {
         Some(list) => words::several(list.one),
-        None => part.replace(['_', '-'], " "),
-    });
-    words::capitalised(&parts.collect::<Vec<_>>().join(" / "))
+        None => folder.replace(['_', '-'], " "),
+    }
 }
 
 /// The deepest folder every one of `folders` lies in or is.

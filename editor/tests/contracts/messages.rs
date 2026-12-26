@@ -16,10 +16,10 @@ fn the_line_shows_the_newest_message_counts_those_waiting_and_moves_nothing_as_i
     let quiet = rail_at(&window.frame(&mut editor, Vec::new()));
 
     editor::rows::duplicate(&mut editor, &path("npc", "orc")).expect("a copy");
-    editor.tell_undoable("Made a copy");
-    editor.tell("Looked round");
+    editor.warn_undoable("The copy went wrong");
+    editor.warn_undoable("So did its name");
     let told = window.frame(&mut editor, Vec::new());
-    assert!(told.any(|text| text == "Looked round"));
+    assert!(told.any(|text| text == "So did its name"));
     assert!(told.any(|text| text == "· 1 more"));
     assert_eq!(rail_at(&told), quiet, "nothing under it moves");
 
@@ -27,13 +27,13 @@ fn the_line_shows_the_newest_message_counts_those_waiting_and_moves_nothing_as_i
     let told = window.frame(&mut editor, Vec::new());
     assert!(told.any(|text| text == "That won't do"));
     assert!(
-        told.any(|text| text == "· 1 more"),
-        "what offers nothing to do doesn't wait"
+        told.any(|text| text == "· 2 more"),
+        "what can still be taken back waits"
     );
 
     editor.close_message();
     let told = window.frame(&mut editor, Vec::new());
-    assert!(told.any(|text| text == "Made a copy"));
+    assert!(told.any(|text| text == "So did its name"));
     window.click_at(
         &mut editor,
         told.at("Undo"),
@@ -61,10 +61,10 @@ fn a_line_of_an_act_goes_with_the_next_and_one_of_how_things_stand_stays_until_t
     editor.warn("Can't stand on the floor");
     editor.try_apply(note("a.md")).expect("applies");
     assert_eq!(line(&editor), None, "why the one before was refused");
-    editor.tell_undoable("Wrote it down");
+    editor.warn_undoable("It left a gap");
     editor.warn("Can't stand on the floor");
     editor.close_message();
-    assert_eq!(line(&editor).as_deref(), Some("Wrote it down"), "it waited");
+    assert_eq!(line(&editor).as_deref(), Some("It left a gap"), "it waited");
     editor.try_apply(note("b.md")).expect("applies");
     assert_eq!(line(&editor), None, "what the one before did");
     editor.warn("Can't stand on the floor");
@@ -84,7 +84,7 @@ fn a_line_of_an_act_goes_with_the_next_and_one_of_how_things_stand_stays_until_t
     };
     assert!(!write(&mut editor));
     let stuck = line(&editor).expect("the line says so");
-    editor.tell("Looked round");
+    editor.warn("Can't stand on the floor");
     editor.try_apply(note("c.md")).expect("applies");
     assert_eq!(line(&editor), Some(stuck), "it still can't be written");
     std::fs::remove_file(&in_the_way).expect("out of the way");

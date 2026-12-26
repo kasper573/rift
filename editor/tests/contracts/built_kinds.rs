@@ -175,10 +175,10 @@ fn each_kind_is_renamed_copied_based_on_another_and_deleted_with_all_that_names_
         support::written_as_the_game_writes_it(&mut editor, &format!("{table} based on another"));
         undone(&mut editor, table);
 
-        let told = support::delete(&mut editor, vec![key.clone()]).text;
+        let told = support::delete(&mut editor, vec![key.clone()]);
         let after = bytes_of(&mut editor);
         let left = after.keys().find(|file| file.starts_with(&key));
-        assert_eq!(left, None, "{table}: {told}");
+        assert_eq!(left, None, "{table}: {told:?}");
         assert_eq!(naming(&after, &key), [] as [String; 0], "{table}");
         editor.undo();
         assert_eq!(bytes_of(&mut editor), before, "{table}: one undo");
@@ -558,8 +558,8 @@ fn a_building_is_built_part_by_part_of_what_can_be_built_into_it() {
     page.add(&mut editor, "Dressing");
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(
-        page.needs.as_deref(),
-        Some("Needs a prop. The game doesn't start until it has it."),
+        page.problems(&mut editor),
+        "Needs a prop.",
         "once, however many are based on it"
     );
     page.add_to(&mut editor, "/dressing/0/scatter/props");
@@ -653,10 +653,9 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     let told = editor.messages.newest().expect("told").clone();
     assert_eq!(
         told.text,
-        "Byre is based on Shed and now needs a prop for its windows. \
-         The game doesn't start until it has it."
+        "Byre is based on Shed and now needs a prop for its windows"
     );
-    let places = told.places();
+    let places = told.places;
     assert_eq!(places[0].file, path("building", "byre"));
     editor.undo();
     let project = support::settled(&mut editor);
@@ -676,7 +675,7 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         json!(path("prop", "gap"))
     );
     let told = editor.messages.newest().expect("told").clone();
-    let places = told.places();
+    let places = &told.places;
     assert_eq!(places.len(), 1, "{told:?}");
     assert_eq!(
         places[0].file,
@@ -699,8 +698,12 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     editor.tell_of_load();
     let told = editor.messages.newest().expect("told").text.clone();
     assert_eq!(told, shut, "of the very scene the act was made in");
-    let (stops, to_look_at) = findings::counts(editor.project.as_ref().expect("a project"));
-    assert_eq!((stops, to_look_at), (0, 1), "the game starts with it");
+    let (problems, warnings) = findings::counts(editor.project.as_ref().expect("a project"));
+    assert_eq!(
+        (problems, warnings),
+        (0, 1),
+        "the game can be played with it"
+    );
 
     let mut told_of = |file: String, act: &dyn Fn(&mut Value)| {
         editor.undo();
@@ -714,7 +717,7 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         assert!(editor.apply(edit));
         support::settled(&mut editor);
         editor.tell_of_load();
-        editor.messages.newest().expect("told").text.clone()
+        editor.messages.newest().map(|told| told.text.clone())
     };
     let harvested = told_of(fields_file(&path("prop", "rock")), &|rock| {
         rock["harvest"] = json!({
@@ -723,8 +726,8 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         });
     });
     assert_eq!(
-        harvested, "After this change Rock can be harvested, but no life of any area brings it",
-        "what the loader warns of"
+        harvested, None,
+        "what is merely unused needs nobody at once"
     );
     let doorway = told_of(scene_file(&path("area", "close")), &|scene| {
         scene.as_array_mut().expect("a scene").push(json!({
@@ -737,7 +740,8 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         }));
     });
     assert_eq!(
-        doorway, "After this change players can't see Cellar door",
+        doorway.as_deref(),
+        Some("After this change players can't see Cellar door"),
         "what is worth a look about a door"
     );
 }

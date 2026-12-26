@@ -580,7 +580,7 @@ fn a_topic_taken_away_leaves_each_step_that_went_to_it_needing_one() {
     let gone_to = shown_list(&page, "/topics/rumours").rows[1].step.as_ref();
     let lacks = gone_to.and_then(|step| step.lacks.as_deref());
     assert_eq!(lacks, Some("a topic"));
-    let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
+    let needs = page.problems(&mut editor);
     assert!(needs.contains("a topic for Go to in 2 places"), "{needs}");
     assert_eq!(steps_told(&editor), ["bram · # bye removed"]);
 

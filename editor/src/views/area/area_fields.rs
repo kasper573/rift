@@ -176,7 +176,7 @@ pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         row_form::head::used_by(editor, ui, bundle);
         try_this::why_not(editor, ui, bundle);
     });
-    row_form::head::needs(editor, ui, bundle);
+    row_form::head::has_problems(editor, ui, bundle);
     if let Some(action) = picked {
         thing_menu::act(editor, bundle, action);
     }

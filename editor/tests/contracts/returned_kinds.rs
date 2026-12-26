@@ -384,9 +384,9 @@ fn a_file_no_version_is_kept_of_plays_as_it_is_and_its_page_asks() {
                 kind.called
             );
         }
-        let to_look_at = editor::findings::to_look_at(&mut editor);
+        let warned_of = editor::findings::warnings(&mut editor);
         assert!(
-            to_look_at.iter().any(|found| found.thing == kind.page.1),
+            warned_of.iter().any(|found| found.thing == kind.page.1),
             "{} is to be looked at",
             kind.called
         );

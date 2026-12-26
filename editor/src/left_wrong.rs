@@ -7,8 +7,9 @@ use std::sync::Arc;
 use engine::core::content::LoadError;
 
 use crate::app::Editor;
-use crate::findings::{self, Finding, Weighs, worth_a_look};
-use crate::messages::{EditorMessage, MessageAction, MessagePlace};
+use crate::deletion::Deletion;
+use crate::findings::{self, Finding, Weighs, wrong_in_the_world};
+use crate::messages::MessagePlace;
 use crate::project::{CheckedEdit, Project, error_key};
 use crate::views::area::problems::Problem;
 
@@ -18,10 +19,12 @@ pub(crate) struct UnseenActs {
     written: BTreeSet<String>,
     /// Those of them that weren't there before: what is new is still being made.
     made: BTreeSet<String>,
-    /// What was lacking before them, unless what they leave lacking is told already.
+    /// What was lacking before them, where that was known.
     lacked: Option<Arc<[LoadError]>>,
-    /// What there was to look at before them, where that was known.
+    /// What was wrong in the world the files make before them, where that was known.
     flawed: Option<Vec<(LoadError, Weighs)>>,
+    /// The one of them that deleted things, which writes the files of others.
+    deletion: Option<Deletion>,
 }
 
 impl UnseenActs {
@@ -30,9 +33,11 @@ impl UnseenActs {
         let mut acts = earlier.unwrap_or_else(|| UnseenActs {
             written: BTreeSet::new(),
             made: BTreeSet::new(),
-            // While a load is under way, the gaps told are those of the files before it.
+            // While a load is under way, what the files lack across one another is as it was
+            // before the last edits.
             lacked: (!project.loading()).then(|| project.gaps.clone()),
-            flawed: project.knows_flaws().then(|| worth_a_look(project)),
+            flawed: project.knows_flaws().then(|| wrong_in_the_world(project)),
+            deletion: None,
         });
         for file in edit.writes() {
             if !project.files.contains(&file) {
@@ -43,20 +48,24 @@ impl UnseenActs {
         acts
     }
 
-    /// Takes what the acts leave lacking as told.
-    pub fn lacking_is_told(&mut self) {
-        self.lacked = None;
+    /// Takes the last of the acts as `deletion`.
+    pub fn deleted(&mut self, deletion: Deletion) {
+        self.deletion = Some(deletion);
     }
 
-    /// Those of `gaps` the acts brought to files they didn't write.
+    /// Those of `gaps` the acts brought to files whose pages they weren't made on.
     fn lacking<'e>(&self, gaps: &'e [LoadError]) -> Vec<&'e LoadError> {
         let Some(before) = &self.lacked else {
             return Vec::new();
         };
         let known: HashSet<_> = before.iter().map(error_key).collect();
+        let elsewhere = |gap: &&LoadError| match self.deletion {
+            Some(_) => !self.made.contains(&gap.file),
+            None => !self.written.contains(&gap.file),
+        };
         gaps.iter()
             .filter(|gap| !known.contains(&error_key(gap)))
-            .filter(|gap| !self.written.contains(&gap.file))
+            .filter(elsewhere)
             .collect()
     }
 
@@ -97,8 +106,8 @@ fn said_of(error: &LoadError) -> (&str, &'static str, &str) {
 
 impl Editor {
     /// Tells what the last acts left wrong, whatever page they were made on, once the game has loaded
-    /// with them: what things none of them wrote now lack, which keeps the game from starting, or
-    /// else what there is to look at.
+    /// with them: the problems they brought to other things, or else what they left wrong in the
+    /// world. What is merely unused or odd since needs nobody's attention.
     pub(crate) fn tell_left_wrong(&mut self) {
         let Some(project) = self.project.as_ref().filter(|project| !project.loading()) else {
             return;
@@ -108,17 +117,17 @@ impl Editor {
         };
         let mut left: BTreeMap<String, Vec<&LoadError>> = BTreeMap::new();
         for gap in acts.lacking(&project.gaps) {
-            let thing = findings::thing_of(project, gap, Weighs::Stops);
+            let thing = findings::thing_of(project, gap, Weighs::Problem);
             left.entry(thing).or_default().push(gap);
         }
         if left.is_empty() {
-            let brought = acts.flawed(worth_a_look(project));
-            self.tell_left_flawed(brought);
+            let brought = acts.flawed(wrong_in_the_world(project));
+            self.tell_left_flawed(brought, acts.deletion);
             return;
         }
         let unreached = match left.values().next() {
             Some(gaps) if left.len() == 1 && findings::all_unreached(gaps) => {
-                Some(gaps.iter().map(|gap| ((*gap).clone(), Weighs::Stops)))
+                Some(gaps.iter().map(|gap| ((*gap).clone(), Weighs::Problem)))
             }
             _ => None,
         };
@@ -127,66 +136,48 @@ impl Editor {
             .into_iter()
             .map(|(thing, gaps)| LeftLacking::of(project, thing, &gaps))
             .collect();
-        let applied = project.history.applied();
         if let Some(unreached) = unreached {
             let found = findings::findings(self, unreached);
             let text = found.first().map(Finding::brought).unwrap_or_default();
-            let text = format!("{text}. The game doesn't start until players can come to it.");
-            self.tell_left(text, found.into_iter().map(place_of).collect(), applied);
+            let places = found.into_iter().map(place_of).collect();
+            self.tell_left(text, places, acts.deletion);
             return;
         }
+        let (now, since) = match &acts.deletion {
+            Some(deletion) => ("", format!(" since {}", deletion.sentence())),
+            None => ("now ", String::new()),
+        };
         let text = match left.as_slice() {
             [one] => {
                 let base = one.base.as_deref();
                 let based = base.map_or_else(String::new, |base| {
                     format!("is based on {} and ", self.name_of(base))
                 });
-                let said = format!(
-                    "{} {based}now needs {}.",
-                    self.name_of(&one.thing),
-                    one.needs
-                );
-                findings::needs_line(&said, one.count)
+                let name = self.name_of(&one.thing);
+                format!("{name} {based}{now}needs {}{since}", one.needs)
             }
-            several => format!(
-                "{} other things now lack something. The game doesn't start until they have it.",
-                several.len()
-            ),
+            several => format!("{} other things {now}have problems{since}", several.len()),
         };
-        let changed = left.into_iter().map(|one| MessagePlace {
-            name: self.name_of(&one.thing),
-            left: format!("needs {}", one.needs),
-            file: one.thing,
-            node: one.node,
-        });
-        let changed = changed.collect();
-        self.tell_left(text, changed, applied);
+        let places = left
+            .into_iter()
+            .map(|one| MessagePlace {
+                name: self.name_of(&one.thing),
+                said: format!("needs {}", one.needs),
+                file: one.thing,
+                node: one.node,
+            })
+            .collect();
+        self.tell_left(text, places, acts.deletion);
     }
 
-    fn tell_left_flawed(&mut self, flaws: Vec<(LoadError, Weighs)>) {
-        let applied = self
-            .project
-            .as_ref()
-            .map_or(0, |project| project.history.applied());
+    fn tell_left_flawed(&mut self, flaws: Vec<(LoadError, Weighs)>, deletion: Option<Deletion>) {
         let found = findings::findings(self, flaws);
         let text = match found.as_slice() {
             [] => return,
             [one] => one.brought(),
-            several => format!("This change left {} things to look at", several.len()),
+            several => format!("This change brought warnings to {} things", several.len()),
         };
-        self.tell_left(text, found.into_iter().map(place_of).collect(), applied);
-    }
-
-    fn tell_left(&mut self, text: String, changed: Vec<MessagePlace>, applied: usize) {
-        self.tell_message(EditorMessage {
-            text,
-            alarming: true,
-            actions: vec![MessageAction::ShowPlaces, MessageAction::Undo { applied }],
-            deletion: None,
-            changed,
-            unfolded: false,
-            standing: false,
-        });
+        self.tell_left(text, found.into_iter().map(place_of).collect(), deletion);
     }
 }
 
@@ -194,7 +185,7 @@ fn place_of(found: Finding) -> MessagePlace {
     MessagePlace {
         file: found.thing,
         name: found.name,
-        left: found.said,
+        said: found.said,
         node: found.first.node,
     }
 }
@@ -203,19 +194,16 @@ struct LeftLacking {
     thing: String,
     base: Option<String>,
     needs: String,
-    /// How many things it needs.
-    count: usize,
     /// The first in its scene that needs one.
     node: Option<String>,
 }
 
 impl LeftLacking {
     fn of(project: &Project, thing: String, gaps: &[&LoadError]) -> LeftLacking {
-        let (needs, count) = findings::needs_where(project, &thing, gaps);
+        let needs = findings::needs_where(project, &thing, gaps);
         LeftLacking {
             base: findings::base_of(project, &thing),
             needs,
-            count,
             node: gaps.iter().find_map(|gap| Problem::of(gap).node),
             thing,
         }

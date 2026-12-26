@@ -7,16 +7,15 @@ use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::field::BACK_TO_INHERITED;
 use ui::glyph::Mark;
-use ui::{controls, ends, face, form, theme, words};
+use ui::{controls, ends, face, form, theme};
 
 use super::{act, in_a_box, take_file, with_legend};
 use crate::app::Editor;
 use crate::forms::{
     self, AbsentPart, Added, FormAction, FormChange, FormCx, SeveralEdits, SeveralThings,
-    name_of_thing, plain_pointer, put_at,
+    plain_pointer, put_at,
 };
 use crate::icons::{self, IconTone};
-use crate::messages::MessagePlace;
 use crate::project::ContentEdit;
 use crate::rows::{duplicate_all, new_thing_into};
 use crate::shown::{self, ShownSeveral};
@@ -99,12 +98,10 @@ pub(crate) fn duplicate_marked(editor: &mut Editor, table: &str, keys: &[String]
     match duplicate_all(editor, keys) {
         Ok(copies) => {
             lists::show_moved(editor, &copies);
-            let title = EditorPage::title_of_several(table, copies.len());
             editor.open_page(EditorPage::Rows {
                 table: table.to_owned(),
                 keys: copies,
             });
-            editor.tell_undoable(format!("{title} made as copies of those marked"));
         }
         Err(error) => editor.warn(error),
     }
@@ -178,7 +175,7 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
         actions,
     };
     for said in std::mem::take(&mut editor.form.status) {
-        editor.tell(said);
+        editor.warn(said);
     }
     if let Some(refused) = editor.form.refused_undrawn() {
         editor.warn(refused);
@@ -273,11 +270,7 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
     let mut edit = ContentEdit::new(format!("Edit {} of {title}", field.to_lowercase()));
     let paths: Vec<&str> = several.paths().collect();
     let mut values: BTreeMap<usize, Value> = BTreeMap::new();
-    let mut changed: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for write in &done.edits.writes {
-        let before = several.value(write.thing).pointer(&write.pointer);
-        let said = change_said(project, &write.pointer, before, write.value.as_ref());
-        changed.entry(write.thing).or_default().push(said);
         let value = values
             .entry(write.thing)
             .or_insert_with(|| several.value(write.thing).clone());
@@ -286,19 +279,10 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
     for (thing, value) in &values {
         edit.write_laid(project, paths[*thing], value);
     }
-    let places: Vec<MessagePlace> = changed
-        .into_iter()
-        .map(|(thing, said)| MessagePlace {
-            file: paths[thing].to_owned(),
-            name: name_of_thing(project, paths[thing]),
-            left: said.join(" · "),
-            node: None,
-        })
-        .collect();
     let passed = passed_over(&done.edits);
     if edit.changes.is_empty() {
         if let Some(passed) = passed {
-            editor.tell(format!("Nothing changed: {passed}"));
+            editor.warn(format!("Nothing changed: {passed}"));
         }
         return;
     }
@@ -314,23 +298,8 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
         }
         return;
     }
-    let count = done.edits.writes.len();
-    if count > 1 || passed.is_some() {
-        let one = title_of_one(title, places.len());
-        let mut said = format!("{} in {one}", words::counted(count, "value"));
-        if let Some(passed) = passed {
-            said.push_str(&format!(" · {passed}"));
-        }
-        editor.tell_changed(said, places);
-    }
-}
-
-/// `title`, which counts several things, counting `count` of them.
-fn title_of_one(title: &str, count: usize) -> String {
-    let (_, kind) = title.split_once(' ').unwrap_or(("", title));
-    match count {
-        1 => format!("1 {}", words::singular(kind)),
-        count => format!("{count} {kind}"),
+    if let Some(passed) = passed {
+        editor.warn_undoable(format!("Not all changed: {passed}"));
     }
 }
 
@@ -352,34 +321,6 @@ pub(crate) fn hold_no_number(count: usize) -> Option<String> {
         0 => None,
         1 => Some("1 holds no number".to_owned()),
         count => Some(format!("{count} hold no number")),
-    }
-}
-
-fn change_said(
-    project: &crate::project::Project,
-    pointer: &str,
-    before: Option<&Value>,
-    after: Option<&Value>,
-) -> String {
-    let field = pointer
-        .rsplit('/')
-        .find(|part| part.parse::<usize>().is_err())
-        .unwrap_or_default();
-    let field = schema::title(field).to_lowercase();
-    let said = |value: &Value| match value {
-        Value::Number(number) => number.as_f64().map(words::figure),
-        Value::Bool(yes) => Some(if *yes { "yes" } else { "no" }.to_owned()),
-        Value::String(text) if engine::core::content::table_of(text).is_some() => {
-            Some(name_of_thing(project, text))
-        }
-        Value::String(text) => Some(words::clip(text, 40)),
-        _ => None,
-    };
-    match (before.and_then(said), after.map(said)) {
-        (_, None) => format!("{field} taken off"),
-        (Some(before), Some(Some(after))) => format!("{field} {before} → {after}"),
-        (None, Some(Some(after))) => format!("{field} {after}"),
-        (_, Some(None)) => format!("{field} changed"),
     }
 }
 

@@ -14,7 +14,7 @@ use editor::import::repair::{ModelPart, PartChoice};
 use editor::import::returning::ReturnedModel;
 use editor::import::sheet::SheetPlace;
 use editor::import::{self, returning};
-use editor::messages::MessageAction;
+use editor::lists;
 use editor::project::watch::FolderChange;
 use editor::tabs::EditorPage;
 use editor::views::prop;
@@ -428,7 +428,7 @@ fn a_broken_or_huge_model_is_refused_with_a_reason() {
 }
 
 #[test]
-fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
+fn an_import_shows_what_it_made_which_can_be_a_model_file_alone_instead() {
     let scratch = tempfile::tempdir().expect("scratch");
     let picked = tempfile::tempdir().expect("picked");
     let shared = png(6, 6);
@@ -449,12 +449,7 @@ fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
         gathered,
     );
     support::settled(&mut editor);
-    let told = editor.messages.newest().expect("told").text.clone();
-    assert_eq!(
-        told,
-        "Imported Hand lantern as a prop \
-         · the game had Planks already, so it is not copied"
-    );
+    assert_eq!(editor.messages.newest(), None, "its page shows it");
     let prop = "props/hand_lantern.prop";
     let corner = |x: f64, y: f64| Pos::new(x, y);
     let drawn = Footprint(vec![vec![
@@ -470,24 +465,14 @@ fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
     editor.undo();
     support::settled(&mut editor);
 
-    let applied = editor
-        .project
-        .as_ref()
-        .expect("a project")
-        .history
-        .applied();
-    editor.tell_with("", false, vec![MessageAction::OnlyTheModel { applied }]);
-    editor.answer_message(MessageAction::OnlyTheModel { applied });
+    lists::show_list(&mut editor, lists::list_of_kind("prop").expect("a list"));
+    let mut window = Window::new(1600.0);
+    window.click_with(&mut editor, "Hand lantern", PointerButton::Secondary);
+    window.click(&mut editor, "Keep only its model");
     let project = support::settled(&mut editor);
     let alone = "props/hand_lantern.glb";
     assert!(project.files.contains(alone));
     assert!(!project.files.index().is_content(prop));
-    let told = editor.messages.newest().expect("told").clone();
-    assert_eq!(
-        told.text,
-        "The prop Hand lantern went with its outline and light: it is a model alone \
-         now, and nothing of the game yet"
-    );
     let front = editor.tabs.in_front();
     assert!(matches!(front, Some(EditorPage::Asset { path }) if path == alone));
     editor.undo();

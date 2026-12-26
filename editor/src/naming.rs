@@ -11,7 +11,6 @@ use ui::input::InputField;
 use ui::{face, input, theme};
 
 use crate::app::Editor;
-use crate::findings;
 use crate::forms::LaidFields;
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -39,8 +38,6 @@ struct Unmade {
     path: String,
     fields: Value,
     laid: Arc<LaidFields>,
-    /// What it will lack.
-    needs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -240,7 +237,6 @@ pub(crate) fn beneath(editor: &Editor, ui: &mut Ui) {
     if let Named::New { table } = &naming.named {
         let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
         ui.label(face::small_faint(one));
-        ui.label(face::small_faint("· used by nothing yet"));
     }
 }
 
@@ -266,15 +262,9 @@ impl Unmade {
         make::content_file(&mut edit, project, table, &path, &name).ok()?;
         let laid = project.reader_after(&edit).laid(&path)?;
         Some(Unmade {
-            needs: findings::needs_of_new(project, &path, &laid.gaps),
             fields: laid.fields.clone(),
             laid: Arc::new(LaidFields::laid(project, &path, laid)),
             path,
         })
     }
-}
-
-/// What the new thing being named will lack, as the line under its header says it.
-pub(crate) fn needs(editor: &Editor) -> Option<String> {
-    editor.naming.as_ref()?.unmade.as_ref()?.needs.clone()
 }

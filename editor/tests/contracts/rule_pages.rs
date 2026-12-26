@@ -425,7 +425,7 @@ fn a_test_characters_level_is_its_experience_said_by_its_class() {
         .row("test_character", "juno", json!({ "name": "Juno" }));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "test_character", "juno");
-    assert_eq!(page.needs, None, "a name is all it needs");
+    assert!(!page.has_problems, "a name is all it needs");
 
     page.type_in(&mut editor, "/xp", "3");
     assert_eq!(page.file(&mut editor)["xp"], 250);

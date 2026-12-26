@@ -107,11 +107,7 @@ fn everything_not_used_is_marked_and_deleted_with_its_parts_in_one_undo_step() {
     let model = format!("{}.glb", path("body", "hermit"));
 
     let told = support::delete(&mut editor, unused);
-    assert_eq!(
-        told.deletion.expect("what went").places,
-        [],
-        "nothing left behind names any of it"
-    );
+    assert_eq!(told, None, "nothing left behind names any of it");
 
     let project = support::settled(&mut editor);
     assert!(project.unused.is_empty());

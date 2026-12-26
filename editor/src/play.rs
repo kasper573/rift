@@ -31,7 +31,7 @@ use ui::glyph::Mark;
 use ui::{face, menu, sheet, words};
 
 use crate::app::{Editor, content_version};
-use crate::findings::{self, Finding};
+use crate::findings;
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -40,7 +40,6 @@ use crate::names::title_of_file;
 use crate::output_log::OutputLine;
 use crate::project::history::{EditHistory, StepVersion};
 use crate::project::{EditRefusal, PlayableCheck, ProjectFiles, problem_place};
-use crate::tabs::page_in_front;
 use crate::try_this::{self, CantTry, KnownTry};
 
 const SERVER: &str = "game-server";
@@ -132,8 +131,8 @@ struct PlayBegins {
     carried: Option<String>,
     /// The character as it is picked to be played.
     fresh: String,
-    /// What the designer is told once it is played.
-    said: Option<String>,
+    /// What is unlike the game's own start or the play before in how it begins, for the play log.
+    said: Vec<String>,
 }
 
 /// The game as a play of it started on.
@@ -365,7 +364,7 @@ fn join(editor: &mut Editor, ports: ServerReady) -> Result<(), String> {
         .take()
         .map(|carried| post_character(ports.http, &carried));
     if let Some(Err(reason)) = &refused {
-        running.begins.said = Some(format!(
+        running.begins.said.push(format!(
             "The character couldn't be taken over, so play begins afresh: {reason}"
         ));
     }
@@ -383,8 +382,8 @@ fn join(editor: &mut Editor, ports: ServerReady) -> Result<(), String> {
     .map_err(|error| format!("{CLIENT} did not start: {error}"))?;
     running.client = Some(client);
     running.phase = Phase::Playing;
-    if let Some(said) = running.begins.said.take() {
-        editor.tell(said);
+    for said in std::mem::take(&mut running.begins.said) {
+        editor.output.say("editor", said);
     }
     Ok(())
 }
@@ -442,7 +441,8 @@ enum PlayedBy {
 }
 
 fn begin(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
-    if is_stopped(editor) {
+    if let Some(why) = refused(editor) {
+        editor.warn_with(why, vec![MessageAction::ShowProblems]);
         return;
     }
     editor.when_written("Getting the game ready", move |editor| {
@@ -450,35 +450,24 @@ fn begin(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
     });
 }
 
-/// Whether something stops the game, telling what and opening it: nothing plays any of it then.
-pub(crate) fn is_stopped(editor: &mut Editor) -> bool {
-    let stopping = findings::stopping(editor);
-    let Some(first) = stopping.first() else {
-        return false;
-    };
-    let in_front = page_in_front(editor).and_then(|page| page.file());
-    if in_front.as_deref() != Some(first.thing.as_str()) {
-        findings::go_to(editor, first);
-    }
-    let said = stopped_by(first, stopping.len());
-    editor.tell_with(said, true, vec![MessageAction::ShowProblems]);
-    true
+/// Why the game can't be played as it is, where it can't. All that plays the game goes by this: its
+/// buttons and the entries of its menus through [`plays`], and what its keys and commands do.
+pub(crate) fn refused(editor: &Editor) -> Option<&'static str> {
+    let project = editor.project.as_ref()?;
+    let (problems, _) = findings::counts(project);
+    (problems > 0).then_some("All problems must be fixed before the game can be played")
 }
 
-/// Why the game can't start: the `first` thing that stops it with what it needs, and how many of
-/// the `count` that do are more.
-fn stopped_by(first: &Finding, count: usize) -> String {
-    let first = first.sentence();
-    match count - 1 {
-        0 => format!("The game doesn't start: {first}"),
-        more => format!(
-            "The game doesn't start: {first}, and {} the game too",
-            match more {
-                1 => "one more thing stops".to_owned(),
-                more => format!("{more} more things stop"),
-            }
-        ),
-    }
+/// The button or the entry `draw` draws, which plays the game: it can't be pressed while the game
+/// can't be played, and says why under the pointer.
+pub(crate) fn plays(
+    editor: &Editor,
+    ui: &mut Ui,
+    draw: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let refused = refused(editor);
+    let drawn = ui.add_enabled_ui(refused.is_none(), draw).inner;
+    menu::refused(drawn, refused)
 }
 
 /// Starts playing from what `from` says once the game is found whole enough to be played, the editor
@@ -604,10 +593,12 @@ impl PlayAsked {
         let mut begins = PlayBegins {
             carried: None,
             fresh: written(&content, fresh, start).map_err(NotReady::Otherwise)?,
-            said: self
-                .lost
-                .then(|| "The last play ended with its server, so this one begins afresh".into()),
+            said: later.into_iter().collect(),
         };
+        if self.lost {
+            let afresh = "The last play ended with its server, so this one begins afresh";
+            begins.said.push(afresh.to_owned());
+        }
         if let Some(StandingPlay { http, names, .. }) = self.standing {
             let carried = standing_character(http, &names, &content).and_then(|carried| {
                 Ok((
@@ -617,19 +608,17 @@ impl PlayAsked {
             });
             match carried {
                 Ok((said, character)) => {
-                    begins.said = said;
+                    begins.said.extend(said);
                     begins.carried = Some(character);
                 }
                 Err(reason) => {
-                    begins.said = Some(format!(
+                    begins.said.push(format!(
                         "The game didn't tell how the character stands, so play begins afresh: \
                          {reason}"
                     ));
                 }
             }
         }
-        let said: Vec<String> = later.into_iter().chain(begins.said).collect();
-        begins.said = (!said.is_empty()).then(|| said.join(" · "));
         Ok(NextPlay {
             begins,
             hour,
@@ -670,9 +659,8 @@ fn written(
     .map_err(|error| error.to_string())
 }
 
-/// What the designer is told of a character carried over from one play to the next, when it isn't
-/// all as it stood.
-fn said_of(carried: &CarriedCharacter) -> Option<String> {
+/// What is unlike how it stood of a character carried over from one play to the next.
+fn said_of(carried: &CarriedCharacter) -> Vec<String> {
     let mut said = Vec::new();
     if let Some(area) = &carried.inside {
         said.push(format!(
@@ -686,7 +674,7 @@ fn said_of(carried: &CarriedCharacter) -> Option<String> {
             words::join_and(&carried.left_out)
         ));
     }
-    (!said.is_empty()).then(|| said.join(" · "))
+    said
 }
 
 fn not_playable(editor: &mut Editor, report: &LoadReport) {
@@ -784,7 +772,10 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             edits => format!("Restart · {} not in it yet", words::counted(edits, "edit")),
         };
         controls::pill(ui, said, look);
-        if controls::keyed(ui, &restart, None, !stopping)
+        let restart = plays(editor, ui, |ui| {
+            controls::keyed(ui, &restart, None, !stopping && ui.is_enabled())
+        });
+        if restart
             .on_hover_text(format!(
                 "Start again with every edit, the same character standing where they stood ({})",
                 EditorKey::PlayFromStart.name()
@@ -806,7 +797,10 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
     let (play, who) = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let play = controls::marked_primary(ui, Mark::Play, "Play").on_hover_text(format!(
+            let play = plays(editor, ui, |ui| {
+                controls::marked_primary(ui, Mark::Play, "Play")
+            });
+            let play = play.on_hover_text(format!(
                 "Play as {} ({})",
                 played_name(editor),
                 EditorKey::PlayFromStart.name()
@@ -865,7 +859,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
     sheet::section(ui, "Play as");
     let first = egui::Button::selectable(current.is_none(), first_class(editor))
         .right_text(face::small_faint("level 1"));
-    let first = ui.add(first);
+    let first = plays(editor, ui, |ui| ui.add(first));
     if first.clicked() {
         picked = Some(PlayAs::FirstClass);
     }
@@ -895,7 +889,8 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
                 )
                 .right_text(face::small_faint(format!("level {}", character.level)));
                 let starts = format!("Starts in {}", title_of_file(&character.area));
-                if ui.add(row).on_hover_text(starts).clicked() {
+                let row = plays(editor, ui, |ui| ui.add(row));
+                if row.on_hover_text(starts).clicked() {
                     picked = Some(PlayAs::Character(character.key.clone()));
                 }
             }
@@ -1283,7 +1278,7 @@ fn fail(editor: &mut Editor, failure: PlayFailure) {
             } else {
                 "The game can't be played yet"
             };
-            editor.tell_with(format!("{said}: {reason}"), true, actions);
+            editor.warn_with(format!("{said}: {reason}"), actions);
         }
         PlayFailure::Stopped(reason) => {
             if let Some(running) = editor.play.running.as_mut() {

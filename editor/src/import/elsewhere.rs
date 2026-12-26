@@ -6,14 +6,9 @@ use crate::app::Editor;
 
 /// Opens the model at `path` in the 3D program of its user, or shows where it lies when none opens.
 pub fn edit(editor: &mut Editor, path: &str) {
-    match opened(editor, path) {
-        Ok(program) => editor.tell(format!(
-            "Opening it in {program} · export it there and it is here"
-        )),
-        Err(reason) => {
-            editor.warn(format!("{reason} · the model's folder is open instead"));
-            show_file(editor, path);
-        }
+    if let Err(reason) = opened(editor, path) {
+        editor.warn(format!("{reason} · the model's folder is open instead"));
+        show_file(editor, path);
     }
 }
 

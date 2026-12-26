@@ -336,9 +336,9 @@ fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].text.contains("not walkable"), "{problems:?}");
     assert_eq!(problems[0].node.as_deref(), Some("/0"));
-    let stops = editor::findings::stopping(&mut editor);
+    let stops = editor::findings::problems(&mut editor);
     assert!(stops.is_empty(), "the game still starts: {stops:?}");
-    let looks = editor::findings::to_look_at(&mut editor);
+    let looks = editor::findings::warnings(&mut editor);
     assert_eq!(looks.len(), 1, "it is to look at: {looks:?}");
 
     let mut edit = ContentEdit::new("take the plank away");
@@ -350,7 +350,7 @@ fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
         [],
         "what is mended is listed no longer"
     );
-    assert!(editor::findings::to_look_at(&mut editor).is_empty());
+    assert!(editor::findings::warnings(&mut editor).is_empty());
 }
 
 /// An area with a copy of a yard, a saved group of one post, and a post saved to lay in it.

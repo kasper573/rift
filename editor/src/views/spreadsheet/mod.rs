@@ -1052,7 +1052,7 @@ fn take_typed(
     if is_relative(text)
         && let Some(passed) = hold_no_number(passed)
     {
-        editor.tell(passed);
+        editor.warn(passed);
     }
     Ok(())
 }
@@ -1475,8 +1475,6 @@ fn keys(
         open_marked(editor, table, None);
     } else if pressed(EditorKey::Rename) {
         names::begin(editor, table, &sheet.rows[range.from[0]].key);
-    } else if pressed(EditorKey::Duplicate) {
-        editor.tell("Type: it goes into every marked cell");
     } else if pressed(EditorKey::Delete) {
         if let Err(reason) = empty(editor, table, marked_cells((sheet, picked), range)) {
             editor.warn(reason);
@@ -1562,10 +1560,6 @@ fn copy(
     };
     ui.ctx().copy_text(text);
     look_paste::take(editor, copied);
-    editor.tell(format!(
-        "{} copied",
-        words::counted(rows.len() * columns.len(), "cell")
-    ));
 }
 
 /// Takes what `cells` hold away.

@@ -12,17 +12,15 @@ use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Align, Layout, Ui, UiBuilder};
-use ui::glyph::{self, Mark};
-use ui::{controls, ends, face, ink, panel, theme, words};
+use ui::glyph::Mark;
+use ui::{controls, ends, face, panel, theme, words};
 
 use super::{empty_page, help, play_log, preferences, problems, region};
 use crate::app::Editor;
-use crate::findings;
 use crate::icons::IconTone;
 use crate::lists;
 use crate::naming;
 use crate::row_form;
-use crate::shown;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::try_this;
@@ -34,7 +32,6 @@ use crate::widgets::VIEW_PADDING;
 const HEADER: f32 = 44.0;
 /// The header with a second row, which says what a new thing is as yet.
 const NAMED_HEADER: f32 = 70.0;
-const NEEDS: f32 = 30.0;
 const FOOT: f32 = 26.0;
 /// How often what is being worked on is told anew.
 const RETOLD: Duration = Duration::from_millis(100);
@@ -55,7 +52,6 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     }
     if !heads_itself(&page) {
         header(editor, ui, &page);
-        needs(editor, ui, &page);
     }
     if speaks_at_foot(&page) {
         let shown = egui::Panel::bottom("page foot")
@@ -95,26 +91,6 @@ fn keys(editor: &mut Editor, ui: &Ui, page: &EditorPage) {
     }
 }
 
-/// What a thing being named will lack before the game can start, where it will lack something.
-fn needs(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
-    let new = matches!(page, EditorPage::New { .. });
-    let Some(needs) = new.then(|| naming::needs(editor)).flatten() else {
-        return;
-    };
-    let shown = egui::Panel::top("page needs")
-        .exact_size(NEEDS)
-        .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)))
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                glyph::show(ui, Mark::Warning, 16.0, ink::RUBRIC);
-                ui.add(egui::Label::new(face::body(&needs)).truncate());
-            });
-        });
-    panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
-    shown::needs(ui.ctx(), needs);
-}
-
 fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     if naming::is_on(editor, page) {
         named_header(editor, ui, page);
@@ -144,7 +120,7 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                         if let Some(file) = &file {
                             kind_of(editor, ui, file);
                         }
-                        lacks(editor, ui, page);
+                        has_problems(editor, ui, page);
                         let project = editor.project.as_ref();
                         if let Some(said) = project
                             .filter(|_| *page == EditorPage::Game)
@@ -164,17 +140,12 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     panel::divide(ui, shown.response.rect, panel::Edge::Bottom);
 }
 
-/// What the page's thing lacks before the game can start, beside its name: the check that finds
-/// it ends a while after the edit, and nothing of the page may move then.
-fn lacks(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
-    let row = page.row();
-    let Some(needs) = row.and_then(|(_, path)| findings::needs(editor, &path)) else {
-        return;
-    };
-    glyph::show(ui, Mark::Warning, 16.0, ink::RUBRIC);
-    ui.add(egui::Label::new(face::body(&needs)).truncate())
-        .on_hover_text(needs.as_str());
-    shown::needs(ui.ctx(), needs);
+/// That the page's thing has problems, beside its name, so nothing of the page moves as that comes
+/// and goes.
+fn has_problems(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    if let Some((_, path)) = page.row() {
+        row_form::head::says_problems(editor, ui, &path);
+    }
 }
 
 /// The header while the thing's name is typed in it.

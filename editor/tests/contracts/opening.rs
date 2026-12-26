@@ -66,7 +66,7 @@ fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it()
     let content = project.content.as_ref().expect("what reads of it");
     let guard = content.by_path::<NpcDef>(&path("npc", "guard"));
     assert!(guard.is_some(), "who runs the routine stands without it");
-    let stopping = findings::stopping(&mut editor);
+    let stopping = findings::problems(&mut editor);
     let things: Vec<&str> = stopping.iter().map(|found| found.thing.as_str()).collect();
     assert_eq!(things, [path("routine", "broken")], "{stopping:?}");
 
@@ -84,7 +84,7 @@ fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it()
         project.content.is_some(),
         "it reads with the starter's value"
     );
-    let stopping = findings::stopping(&mut editor);
+    let stopping = findings::problems(&mut editor);
     let [wrong] = stopping.as_slice() else {
         panic!("what is wrong in the game's settings alone: {stopping:?}");
     };

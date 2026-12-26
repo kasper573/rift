@@ -19,6 +19,7 @@ use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::LookDef;
 use engine::systems::actor::body::BodyDef;
+use engine::systems::area::AreaDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::build::BuildingDef;
 use engine::systems::class::ClassDef;
@@ -43,11 +44,9 @@ use crate::app::{Editor, PlacePick};
 use crate::does::run::PlayerPlace;
 use crate::findings;
 use crate::forms::{self, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
-use crate::keymap::EditorKey;
 use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
-use crate::schema;
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::views::EditorViews;
@@ -426,7 +425,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     for said in std::mem::take(&mut editor.form.status) {
         let name = editor.name_of(key);
-        editor.tell(format!("{name} › {said}"));
+        editor.warn(format!("{name} › {said}"));
     }
     if let Some(refused) = editor.form.refused_undrawn() {
         editor.warn(refused);
@@ -521,15 +520,11 @@ fn write_changed(
     let typed = editor.form.take_typed(pointer);
     match editor.try_apply(edit) {
         Ok(()) => {
-            let reach_told = default
-                .then(|| tell_reached(editor, key, pointer, &value))
-                .flatten();
             editor.form.made(MadeLast {
                 label,
                 changed: pointer.clone(),
                 typed,
                 adder,
-                reach_told,
             });
         }
         Err(reason) => match (typed.or_else(|| in_a_box(value.pointer(pointer)?)), adder) {
@@ -541,30 +536,6 @@ fn write_changed(
             }
         },
     }
-}
-
-/// Tells how many things the change at `pointer` of the default file at `key` reaches, the first
-/// time one of its lists is changed, as nothing on the page of any of them says so: the list it
-/// told of, when it did.
-fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) -> Option<String> {
-    let Editor { project, form, .. } = &mut *editor;
-    let starts = project
-        .as_ref()
-        .and_then(|project| form.starts(project, key))?;
-    let ends = pointer.match_indices('/').map(|(at, _)| at).skip(1);
-    let mut places = ends.chain([pointer.len()]).map(|end| &pointer[..end]);
-    let list = places.find(|place| value.pointer(place).is_some_and(Value::is_array));
-    let (list, uses) = list.and_then(|list| Some((list, starts.use_of(list)?)))?;
-    if !form.lists_told.insert(list.to_owned()) {
-        return None;
-    }
-    let field = schema::title(list.rsplit('/').next().unwrap_or_default());
-    let things = words::counted(starts.things, &starts.one);
-    editor.tell_undoable(format!(
-        "{field}: this list reaches {} of {things}, all that state none of their own",
-        words::thousands(uses.taken),
-    ));
-    Some(list.to_owned())
 }
 
 /// `value` as its box shows it, for one that is typed in a box.
@@ -713,16 +684,14 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         }
         FormAction::OpenPlace(place) => editor.open_at(&place, false),
         FormAction::Hear(sound) => editor.views.sound.play.push(sound),
-        FormAction::PickPlace { path } => {
+        FormAction::PickPlace { path, area } => {
             editor.pick = Some(PlacePick {
                 file: fields_file(key),
                 pointer: path,
-                area: None,
             });
-            editor.tell(format!(
-                "Click a walkable cell on an area to pick the place ({} click for any point)",
-                EditorKey::Unsnapped.name()
-            ));
+            if let Some(area) = area {
+                editor.open_page_apart(EditorPage::for_row(AreaDef::TABLE, &area));
+            }
         }
         FormAction::NewRow {
             table: into_table,

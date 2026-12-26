@@ -321,8 +321,7 @@ fn a_part_added_by_name_shows_on_its_page_and_starts_as_something_the_game_takes
             let shown = page.thing.fields.iter();
             let shown: Vec<&str> = shown.map(|field| field.pointer.as_str()).collect();
             assert!(shown.contains(&pointer), "{part} shows: {shown:?}");
-            let alarmed = editor.messages.newest().filter(|told| told.alarming);
-            assert_eq!(alarmed.map(|told| told.text.clone()), None, "{part}");
+            assert_eq!(editor.messages.newest(), None, "{part}");
             assert!(support::refused(&mut editor).is_none(), "{part}");
         }
     }

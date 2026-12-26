@@ -76,8 +76,8 @@ pub struct EditorSnapshot {
     pub top_bar: Option<EditorTopBar>,
     /// The name being typed on the page in front, while one is.
     pub naming: Option<EditorNaming>,
-    /// What the page in front says its thing needs before the game can start.
-    pub needs: Option<String>,
+    /// Whether the page in front says that its thing has problems.
+    pub has_problems: bool,
     /// The lines of the problems page in sight, while it is in front.
     pub problems: Vec<EditorProblem>,
     /// What the page in front shows of the thing it is about, when it is about one.
@@ -730,8 +730,8 @@ pub struct EditorListShown {
     pub filter: String,
     /// Whether it shows only what nothing in the game leads to.
     pub only_unused: bool,
-    /// Whether it shows only what lacks something the game doesn't start without.
-    pub only_lacking: bool,
+    /// Whether it shows only what has problems.
+    pub only_with_problems: bool,
     /// The folders its rows stand in groups by.
     pub groups: Vec<String>,
     #[schemars(with = "RectSchema")]
@@ -761,11 +761,13 @@ pub struct EditorListChip {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorTopBar {
     pub saved: EditorSaved,
-    /// How many things keep the game from being played, however much each lacks.
-    pub stops: usize,
-    /// How many things are worth a look, though they stop nothing.
-    pub to_look_at: usize,
+    /// How many things have problems, which keep the game from being played.
+    pub problems: usize,
+    /// How many things are warned of, which keep nothing from being played.
+    pub warnings: usize,
     pub play: EditorPlay,
+    /// Why nothing that plays the game can be pressed, while it can't.
+    pub play_refused: Option<String>,
     /// How many edits the running game was started without.
     pub edits_not_played: usize,
 }
@@ -795,12 +797,10 @@ pub enum EditorPlay {
     Stopping,
 }
 
-/// What the editor tells its designer: the newest message, with what can be done about it.
+/// What needs its designer's attention: the newest message, with what can be done about it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorLine {
     pub text: String,
-    /// Whether it tells of something refused or gone wrong.
-    pub alarming: bool,
     /// Its buttons, the cross that closes it last.
     pub buttons: Vec<EditorLineButton>,
     /// How many messages wait behind it.
@@ -809,14 +809,14 @@ pub struct EditorLine {
     pub places: Vec<EditorLinePlace>,
 }
 
-/// A thing the line tells of: one that named what was deleted, or one an edit of several reached.
+/// A thing the line tells of: one an edit made elsewhere left something wrong with.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorLinePlace {
     /// The file it is in, which a click on the place opens.
     pub file: String,
     pub name: String,
-    /// What became of it there.
-    pub left: String,
+    /// What is wrong with it.
+    pub said: String,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }
@@ -840,8 +840,8 @@ pub struct EditorProblem {
     /// The fields it is about, in words.
     pub fields: Vec<String>,
     pub sentence: String,
-    /// Whether it keeps the game from being played.
-    pub stops: bool,
+    /// Whether the game can be played with it all the same.
+    pub warning: bool,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
     /// What mends it, where one thing does.

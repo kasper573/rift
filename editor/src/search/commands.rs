@@ -70,6 +70,14 @@ impl SearchCommand {
             .collect()
     }
 
+    /// Why it can't be done as the editor stands, where it can't.
+    pub(super) fn refused(&self, editor: &Editor) -> Option<&'static str> {
+        match self {
+            SearchCommand::Play => play::refused(editor),
+            _ => None,
+        }
+    }
+
     pub(super) fn icon(&self) -> KindIcon {
         match self {
             SearchCommand::New(_) => Mark::Plus.into(),

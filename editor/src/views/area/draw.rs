@@ -499,7 +499,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         CardInHand::OnItsWay => return,
         CardInHand::Gone => {
             editor.views.area.view_mut(view_key).drawing.disarm();
-            editor.tell(format!(
+            editor.warn(format!(
                 "{} no longer loads, so its card is put down",
                 armed.name(&frame.names)
             ));

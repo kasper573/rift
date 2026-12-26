@@ -152,7 +152,7 @@ fn a_sound_that_lacks_its_clip_says_so_and_takes_one_where_its_page_asks_for_it(
     editor.open_path(&step);
     let mut window = Window::new(1600.0);
     let drawn = window.frame(&mut editor, Vec::new());
-    let needs = "Needs a clip. The game doesn't start until it has it.";
+    let needs = "Has problems.";
     for said in [needs, "Choose a clip…"] {
         assert!(drawn.any(|text| text == said), "{said}: {drawn:?}");
     }
@@ -169,7 +169,7 @@ fn a_sound_that_lacks_its_clip_says_so_and_takes_one_where_its_page_asks_for_it(
     assert_eq!(held.map(|clip| clip.to_vec()), Some(testkit::wav()));
     let stated = support::files(&mut editor).get(&fields_file(&step));
     assert_eq!(stated, None, "it states nothing of its own");
-    assert!(editor::findings::stopping(&mut editor).is_empty());
+    assert!(editor::findings::problems(&mut editor).is_empty());
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(!drawn.any(|text| text == needs), "{drawn:?}");
     assert!(drawn.any(|text| text == "Replace the clip…"), "{drawn:?}");

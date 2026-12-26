@@ -243,10 +243,10 @@ fn the_door_back_lays_a_doors_missing_end_again_beside_where_it_arrives() {
     run_action(&mut editor, &snapshot, AreaAction::ReturnDoor(place));
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(marks(&editor, &hall), marked, "marked as this end is");
-    let told = support::told(&editor);
-    assert!(
-        told.starts_with("The door back stands in"),
-        "the editor says where it stands: {told}"
+    assert_eq!(
+        support::told(&editor),
+        "",
+        "the scene shows where it stands"
     );
     let (this, arrives) = support::door_of(&editor, &area());
     let (back, returns) = support::door_of(&editor, &hall);

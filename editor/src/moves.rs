@@ -43,12 +43,6 @@ impl PathMove {
     }
 }
 
-/// What a move does to the folder: the edit, and in how many places it follows what moved.
-pub struct PlannedMove {
-    pub edit: ContentEdit,
-    pub rewritten: usize,
-}
-
 /// Why `path` stays where it is, if the engine finds it there.
 pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     if path == STARTER_DIR {
@@ -128,7 +122,7 @@ pub(crate) fn unnumbered(name: &str, before: char) -> &str {
 }
 
 /// Plans each move with every reference to what moves rewritten, as one edit labelled `label`.
-pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<PlannedMove, String> {
+pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<ContentEdit, String> {
     for step in moves {
         if let Some(reason) = fixed_place(&step.from) {
             return Err(format!("{} stays: {reason}", title_of_file(&step.from)));
@@ -172,10 +166,7 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
             edit.write(moved, bytes);
         }
     }
-    Ok(PlannedMove {
-        edit,
-        rewritten: named.len(),
-    })
+    Ok(edit)
 }
 
 /// `fields`, those of the content that moves to `path`, stating the `identity` it had where it was.
@@ -188,16 +179,11 @@ fn known_as(fields: &FileBytes, path: &str, identity: Option<&str>) -> FileBytes
 }
 
 /// Points every reference to a path that moved on disk at where its file is now, as one step,
-/// once the folder's loads are in, saying how many references were rewritten.
+/// once the folder's loads are in.
 pub fn repoint(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
     let moved = moved.to_vec();
     editor.act_when_settled("Pointing references where their files are", move |editor| {
-        let count = repoint_settled(editor, &moved)?;
-        editor.tell_undoable(format!(
-            "{count} reference{} now name where their files are",
-            words::plural(count)
-        ));
-        Ok(())
+        repoint_settled(editor, &moved)
     })
 }
 
@@ -213,7 +199,7 @@ pub(crate) fn point_there(editor: &mut Editor) {
     }
 }
 
-fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize, String> {
+fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String> {
     let project = settled(editor)?;
     let named: Vec<(&ContentUsage, String, String)> = moved
         .iter()
@@ -236,9 +222,7 @@ fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize,
     for step in moved {
         keep_identity(project, &mut edit, step);
     }
-    let count = named.len();
-    editor.try_apply(edit)?;
-    Ok(count)
+    editor.try_apply(edit)
 }
 
 /// Has every model that names a picture `moved` on disk, or was itself moved there, name its pictures
@@ -356,12 +340,12 @@ fn moved_folder(step: &MovedOutside, index: &FolderIndex) -> Option<(String, Str
 }
 
 /// Writes each reference's new path into the files that hold them, each file read and written
-/// back by its type. Gives how many files that touched.
+/// back by its type.
 fn rewrite_named(
     project: &Project,
     edit: &mut ContentEdit,
     named: &[(&ContentUsage, String, String)],
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let renames: BTreeMap<String, String> = named
         .iter()
         .map(|(_, from, to)| (from.clone(), to.clone()))
@@ -376,13 +360,13 @@ fn rewrite_named(
 
 /// Writes every path `renames` names as a key as its value in the content files and settings
 /// that `files` belong to, each read as its type and written back as the game writes it, as the
-/// folder stands once `edit` is applied. Gives how many files that touched.
+/// folder stands once `edit` is applied.
 pub(crate) fn rewrite_renamed<'f>(
     project: &Project,
     edit: &mut ContentEdit,
     files: impl IntoIterator<Item = &'f str>,
     renames: &BTreeMap<String, String>,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let holders: BTreeSet<&str> = files
         .into_iter()
         .filter_map(|file| match file {
@@ -391,7 +375,7 @@ pub(crate) fn rewrite_renamed<'f>(
         })
         .collect();
     if holders.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
     let reader = project.reader_after(edit);
     for holder in &holders {
@@ -407,7 +391,7 @@ pub(crate) fn rewrite_renamed<'f>(
         }
         edit.take_written(reader.rewritten(holder, renames)?);
     }
-    Ok(holders.len())
+    Ok(())
 }
 
 /// Has every model that `moves` takes elsewhere, or that names a picture they do, name its pictures
@@ -457,20 +441,12 @@ fn is_whole(file: &str) -> bool {
 }
 
 /// Moves and renames as one step, and points every open tab and the selection at where things
-/// went. Says how many places follow.
+/// went.
 pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(), String> {
     let project = settled(editor)?;
-    let planned = plan(project, moves, label.clone())?;
-    let named_in = planned.rewritten;
-    editor.try_apply(planned.edit)?;
+    let edit = plan(project, moves, label)?;
+    editor.try_apply(edit)?;
     follow(editor, moves);
-    let mut said = label;
-    match named_in {
-        0 => {}
-        1 => said.push_str(", and the one place that names it follows"),
-        places => said.push_str(&format!(", and the {places} places that name it follow")),
-    }
-    editor.tell_undoable(said);
     Ok(())
 }
 

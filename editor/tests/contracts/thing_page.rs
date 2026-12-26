@@ -593,7 +593,7 @@ fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_rou
         assert_eq!(done.words, format!("wolf · {fights} → {way}"));
         fights = way;
     }
-    let needs = editor::findings::needs(&mut editor, page.key()).unwrap_or_default();
+    let needs = page.problems(&mut editor);
     assert!(needs.contains("sight"), "{needs}");
 }
 
@@ -680,7 +680,7 @@ fn a_thing_that_lacks_what_it_needs_is_set_right_on_its_page() {
     );
     let mut editor = support::open_as_is(game, &scratch);
     let mut page = Page::of(&mut editor, "status_effect", "chilled");
-    let needs = page.needs.clone().unwrap_or_default();
+    let needs = page.problems(&mut editor);
     assert!(
         needs.contains("an icon") && needs.contains("a kind"),
         "{needs}"
@@ -728,7 +728,7 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     support::settled(&mut editor);
 
     let drawn = window.frame(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text.starts_with("Needs ")), "{drawn:?}");
+    assert!(drawn.any(|text| text == "Has problems."), "{drawn:?}");
     assert_eq!(said(&drawn), stood);
 }
 
@@ -1081,7 +1081,7 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
         added.get("item").is_none(),
         "{added}: only its maker knows which"
     );
-    let needs = page.needs.clone().unwrap_or_default();
+    let needs = page.problems(&mut editor);
     assert!(needs.contains("an item"), "{needs}");
     assert_eq!(
         under_the_head(&page),
@@ -1090,7 +1090,7 @@ fn a_row_added_to_a_list_others_take_asks_which_one_it_is_and_says_who_takes_it(
     );
     editor.open_path(&path("npc", "wolf"));
     let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
-    let said = |(text, _): &&(String, egui::Rect)| text.contains("Needs an item");
+    let said = |(text, _): &&(String, egui::Rect)| text == "Has problems.";
     assert_eq!(
         drawn.0.iter().filter(said).count(),
         1,
@@ -1353,7 +1353,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     for (kind, fields, words) in from_the_start {
         let made = rows::new_file(&mut editor, kind, "Fresh").expect("made");
         let page = Page::at(&mut editor, kind, vec![made.clone()]);
-        let needs = editor::findings::needs(&mut editor, &made).unwrap_or_default();
+        let needs = page.problems(&mut editor);
         match kind {
             "npc" => assert!(needs.starts_with("Needs a look."), "{needs}"),
             "quest" => assert!(
@@ -1559,11 +1559,8 @@ fn a_heading_lands_asking_for_what_it_waits_for() {
             "{title}: {:?}",
             page.drawn
         );
-        let needs = editor::findings::needs(&mut editor, &path("npc", "wolf"));
-        assert!(
-            needs.is_some_and(|needs| needs.contains("a distance")),
-            "{title}"
-        );
+        let needs = page.problems(&mut editor);
+        assert!(needs.contains("a distance"), "{title}: {needs}");
     }
 }
 
@@ -1714,11 +1711,11 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     page.type_over(&mut editor, "new input", "leash");
     let file = page.file(&mut editor);
     assert!(file["asks"].get("leash").is_some(), "{file}");
-    let needs = editor::findings::needs(&mut editor, &path("npc", "boar"));
-    assert!(
-        needs.is_some_and(|needs| needs.contains("leash")),
-        "who shares it is told to say it"
-    );
+    let sharer = editor::findings::of_thing(&mut editor, &path("npc", "boar"));
+    let needs = sharer
+        .expect("who shares it has to say it")
+        .under_its_name();
+    assert!(needs.contains("leash"), "{needs}");
 }
 
 #[test]

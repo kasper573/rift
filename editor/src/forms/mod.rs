@@ -488,8 +488,6 @@ pub struct FormState {
     pub headings: Vec<PageHeading>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
     pub landing: PageLanding,
-    /// The lists of the default file whose page is in front that the line told the reach of.
-    pub(crate) lists_told: HashSet<String>,
     added: Option<takers::AddedRow>,
     /// Whether the change being made adds a row that itself says what it lacks.
     pub(crate) adds_unfinished: bool,
@@ -535,8 +533,6 @@ pub(crate) struct MadeLast {
     pub typed: Option<String>,
     /// The pointer of the object or the list it added to, for one made at an adder.
     pub adder: Option<String>,
-    /// The list of a default file whose reach the line told with the step.
-    pub reach_told: Option<String>,
 }
 
 /// What was worked out of the thing or the things `of` while the files stood as at `revision`.
@@ -587,7 +583,6 @@ impl FormState {
         self.errors.clear();
         self.told.clear();
         self.typed.clear();
-        self.lists_told.clear();
         self.added = None;
         self.add_refused = None;
         self.made_last = None;
@@ -674,9 +669,6 @@ impl FormState {
         let Some(made) = self.made_last.take().filter(|made| made.label == label) else {
             return false;
         };
-        if let Some(list) = &made.reach_told {
-            self.lists_told.remove(list);
-        }
         if let Some(typed) = made.typed {
             self.refuse(&made.changed, typed, reason.to_owned());
             return true;
@@ -793,8 +785,10 @@ pub enum FormAction {
     },
     /// Opens the page of a thing at a place in its file.
     OpenPlace(PagePlace),
+    /// Has the place at `path` picked on the ground, that of the area it names in front meanwhile.
     PickPlace {
         path: String,
+        area: Option<String>,
     },
     /// Plays the sound at this path as the game plays it.
     Hear(String),
@@ -1294,7 +1288,10 @@ fn absent_part(
         SchemaKind::Array(items) if holding == Holding::List => {
             asks = lists::asked_first(cx, items, &path);
             let first = lists::fresh_item(cx, items, &[], &path);
-            waits = lists::waiting_box(cx.root, items, &first, &format!("{path}/0"));
+            // One asked which it is of has nothing left to wait for.
+            if asks.is_none() {
+                waits = lists::waiting_box(cx.root, items, &first, &format!("{path}/0"));
+            }
             Value::Array(vec![first])
         }
         SchemaKind::Map(_) => Value::Object(Map::new()),

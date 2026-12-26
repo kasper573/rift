@@ -190,6 +190,7 @@ pub(crate) fn told_apart(index: &FolderIndex, things: &[(&str, &str)]) -> Vec<Op
     told
 }
 
+/// The name of a file, or a word files write, as a designer reads it.
 pub(crate) fn in_words(name: &str) -> String {
-    words::capitalised(&name.replace('_', " "))
+    words::capitalised(&name.replace(['_', '-'], " "))
 }

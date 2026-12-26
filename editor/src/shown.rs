@@ -35,8 +35,8 @@ pub struct ShownPass {
     pub list_head: Option<ShownListHead>,
     pub line: Option<ShownLine>,
     pub naming: Option<ShownNaming>,
-    /// What the page in front says its thing needs.
-    pub needs: Option<String>,
+    /// Whether the page in front says that its thing has problems.
+    pub has_problems: bool,
     pub problems: Vec<ShownProblem>,
     pub search: Option<ShownSearch>,
     pub search_box: Option<ShownSearchBox>,
@@ -359,19 +359,18 @@ pub struct ShownListHead {
 #[derive(Clone)]
 pub struct ShownLine {
     pub text: String,
-    pub alarming: bool,
     pub buttons: Vec<(&'static str, Rect)>,
     pub waiting: usize,
     /// The places unfolded under it.
     pub places: Vec<ShownPlaceLeft>,
 }
 
-/// A thing the line tells of, and what became of it.
+/// A thing the line tells of, and what is wrong with it.
 #[derive(Clone)]
 pub struct ShownPlaceLeft {
     pub file: String,
     pub name: String,
-    pub left: String,
+    pub said: String,
     pub rect: Rect,
 }
 
@@ -390,7 +389,7 @@ pub struct ShownProblem {
     pub name: String,
     pub fields: Vec<String>,
     pub sentence: String,
-    pub stops: bool,
+    pub warning: bool,
     pub rect: Rect,
     pub button: Option<(&'static str, Rect)>,
 }
@@ -789,8 +788,8 @@ pub fn naming(ctx: &Context, naming: ShownNaming) {
     with_pass(ctx, |pass| pass.naming = Some(naming));
 }
 
-pub fn needs(ctx: &Context, needs: String) {
-    with_pass(ctx, |pass| pass.needs = Some(needs));
+pub fn has_problems(ctx: &Context) {
+    with_pass(ctx, |pass| pass.has_problems = true);
 }
 
 pub fn problem(ctx: &Context, problem: ShownProblem) {

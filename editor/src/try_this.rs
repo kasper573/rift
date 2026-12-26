@@ -30,6 +30,7 @@ use ui::{controls, face};
 use crate::app::Editor;
 use crate::does;
 use crate::keymap::EditorKey;
+use crate::messages::MessageAction;
 use crate::play;
 use crate::project::Project;
 use crate::reaches::{Doer, who_does};
@@ -122,7 +123,6 @@ fn refused(editor: &mut Editor, path: &str) -> Option<String> {
     {
         return known.refused.clone();
     }
-    // A game that doesn't load has what stops it told as it is tried.
     let refused = project.content.as_ref().and_then(|content| {
         let path = project.loaded_as(path);
         let character = play::picked(content, played.as_deref()).ok()?;
@@ -157,14 +157,16 @@ pub(crate) fn button(editor: &mut Editor, ui: &mut Ui, path: &str) {
     if !is_tried(path) {
         return;
     }
-    let refused = refused(editor, path);
+    let refused = (play::refused(editor).map(str::to_owned)).or_else(|| refused(editor, path));
     let in_front = page_in_front(editor).and_then(|page| page.file());
     let keyed = refused.is_none()
         && in_front.as_deref() == Some(path)
         && editor.dialogs.is_empty()
         && editor.views.area.hover.is_none();
     let cap = EditorKey::PlayHere.cap();
-    let button = controls::keyed(ui, "Try this", keyed.then_some(&cap), refused.is_none());
+    let button = play::plays(editor, ui, |ui| {
+        controls::keyed(ui, "Try this", keyed.then_some(&cap), refused.is_none())
+    });
     shown::thing(ui.ctx(), |thing| {
         thing.tries = Some(ShownTry {
             rect: button.rect,
@@ -178,7 +180,8 @@ pub(crate) fn button(editor: &mut Editor, ui: &mut Ui, path: &str) {
 
 /// Tries what the pointer is over in an area's view, or else what the page in front is about.
 pub(crate) fn act(editor: &mut Editor) {
-    if play::is_stopped(editor) {
+    if let Some(why) = play::refused(editor) {
+        editor.warn_with(why, vec![MessageAction::ShowProblems]);
         return;
     }
     if editor.views.area.hover.is_some() {

@@ -2,8 +2,6 @@
 //! page says instead.
 
 use editor::app::Editor;
-use editor::play;
-use editor::shown::ShownTry;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::try_this::{Trying, tried};
 use engine::core::content::{Content, ContentFile, default_file};
@@ -19,7 +17,7 @@ use engine::systems::skill::{Rank, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use serde_json::{Value, json};
 use testkit::{Game, Map, path};
-use ui::egui::{Key, Modifiers};
+use ui::egui::{self, Key, Modifiers};
 
 use crate::page::TallPage;
 use crate::support;
@@ -126,14 +124,6 @@ fn game() -> Game {
             "wren",
             json!({ "name": "Wren", "class": path("class", "hero") }),
         )
-        .row(
-            "shop",
-            "booth",
-            json!({
-                "mark": testkit::mark("sign"), "buys_back": 12, "name": "Booth",
-                "sells": [{ "item": path("item", "ore"), "price": [] }],
-            }),
-        )
 }
 
 fn try_it(content: &Content, table: &str, name: &str) -> Trying {
@@ -150,7 +140,7 @@ fn newcomer(content: &Content) -> TestCharacterDef {
 /// Whoever is played holds what is tried, by its kind, and the server takes them as they are.
 #[test]
 fn whoever_tries_a_thing_is_made_ready_for_it() {
-    let content = game().remove(&path("shop", "booth")).load();
+    let content = game().load();
     let content = &content;
     let item = |name: &str| {
         content
@@ -285,7 +275,6 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         ("npc", "dire_wolf", Some("It stands nowhere yet")),
         ("npc", "toad", Some("It waits for rain(me) >= 0.3")),
         ("npc", "ghost", Some("It is away at every time of day")),
-        ("shop", "booth", Some("Nobody offers it yet")),
         ("skill", "forgotten", Some("Nothing teaches it yet")),
     ] {
         let page = TallPage::of(&mut editor, EditorPage::for_row(table, &path(table, name)));
@@ -314,9 +303,6 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         assert!(!page.drawn.any(|text| text == cap), "{key}");
     }
 
-    // A shop nobody opens stops the game, which is told before anything else.
-    support::delete(&mut editor, vec![path("shop", "booth")]);
-    support::settled(&mut editor);
     let mut page = TallPage::of(
         &mut editor,
         EditorPage::for_row("npc", &path("npc", "dire_wolf")),
@@ -330,16 +316,55 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
     );
 }
 
-/// Nothing starts a game that something stops: what does is named and opened, however playing it
-/// was asked for.
+/// Nothing plays a game that has problems, however it is asked for, and all that would says the
+/// same of why.
 #[test]
-fn what_stops_the_game_is_named_and_opened_in_place_of_playing_it() {
+fn nothing_plays_the_game_while_it_has_problems_and_all_that_would_says_why_alike() {
+    const WHY: &str = "All problems must be fixed before the game can be played";
     type Asks = fn(&mut TallPage, &mut Editor);
     let of = |table: &str, name: &str| EditorPage::for_row(table, &path(table, name));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game(), &scratch);
     let pelt = of("item", "pelt");
-    let ways: [(&str, EditorPage, Asks); 6] = [
-        ("Play", pelt.clone(), |_, editor| play::start(editor, None)),
-        ("F6", pelt.clone(), |page, editor| {
+    let plays = [
+        ("Play", pelt.clone()),
+        ("Try this", pelt.clone()),
+        ("Play as Wren", of("test_character", "wren")),
+    ];
+    let said_over = |editor: &mut Editor, (button, on): &(&str, EditorPage)| {
+        let mut page = TallPage::of(editor, on.clone());
+        let at = page.drawn.at(button);
+        page.run(editor, vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..60 {
+            page.run(editor, Vec::new());
+        }
+        let said = page.drawn.any(|text| text == WHY);
+        (page, at, said)
+    };
+    for play in &plays {
+        assert!(!said_over(&mut editor, play).2, "{}", play.0);
+    }
+
+    let told = support::delete(&mut editor, vec![path("npc", "wolf")]);
+    assert!(
+        told.expect("what it left")
+            .text
+            .starts_with("The Hunt needs")
+    );
+    editor.close_message();
+    for play in &plays {
+        let (mut page, at, said) = said_over(&mut editor, play);
+        assert!(said, "{}: {:?}", play.0, page.drawn);
+        page.click(&mut editor, at);
+        assert!(editor.play.running.is_none(), "{}", play.0);
+        assert_eq!(support::told(&editor), "", "{}", play.0);
+    }
+
+    let ways: [(&str, EditorPage, Asks); 4] = [
+        ("F5", pelt.clone(), |page, editor| {
+            page.press(editor, Key::F5, Modifiers::NONE)
+        }),
+        ("F6", pelt, |page, editor| {
             page.press(editor, Key::F6, Modifiers::NONE)
         }),
         (
@@ -352,33 +377,14 @@ fn what_stops_the_game_is_named_and_opened_in_place_of_playing_it() {
             of("npc", "dire_wolf"),
             |page, editor| page.press(editor, Key::F6, Modifiers::NONE),
         ),
-        ("F8", pelt.clone(), |page, editor| {
-            page.press(editor, Key::F8, Modifiers::NONE)
-        }),
-        ("Try this", pelt, |page, editor| {
-            let ShownTry { rect, .. } = page.thing.tries.clone().expect("a button");
-            page.click(editor, rect.center());
-        }),
     ];
     for (way, on, asks) in ways {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(game(), &scratch);
-        let told = support::delete(&mut editor, vec![path("npc", "wolf")]);
-        assert!(!told.alarming, "{}", told.text);
-        let mut page = TallPage::of(&mut editor, on);
+        let mut page = TallPage::of(&mut editor, on.clone());
         asks(&mut page, &mut editor);
 
         assert!(editor.play.running.is_none(), "{way}");
-        let front = page_in_front(&editor).and_then(|page| page.file());
-        assert_eq!(front, Some(path("quest", "hunt")), "{way}");
-        let said = editor
-            .messages
-            .newest()
-            .map(|told| told.text.clone())
-            .unwrap_or_default();
-        assert!(
-            said.starts_with("The game doesn't start: ") && said.contains("The Hunt"),
-            "{way}: {said}"
-        );
+        assert_eq!(page_in_front(&editor), Some(on), "{way}: the page stays");
+        assert_eq!(support::told(&editor), WHY, "{way}");
+        editor.close_message();
     }
 }

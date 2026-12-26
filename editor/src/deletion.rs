@@ -4,21 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use engine::core::content::files::default_file;
 use engine::core::content::locate::unescape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, BASED_ON, ContentFile, LoadError, RULES_FILE, SETTINGS_FILE, SchemaMark,
-    fields_file, table_of,
+    AssetKind, BASED_ON, RULES_FILE, SETTINGS_FILE, SchemaMark, fields_file, table_of,
 };
 use engine::systems::area::AreaModule;
 use engine::systems::area::scene;
-use engine::systems::class::ClassDef;
-use engine::systems::item::ItemDef;
-use engine::systems::quest::QuestDef;
 use engine::systems::registry;
-use engine::systems::skill::SkillDef;
-use engine::systems::status::StatusEffectDef;
 use serde_json::Value;
 use ui::words;
 
@@ -37,70 +30,20 @@ use crate::schema::{self, SchemaKind};
 use crate::usages::ContentUsage;
 use crate::views::area;
 
-/// What was deleted, or what couldn't be, as the line tells it.
+/// What was deleted, or what couldn't be.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Deletion {
     /// The files and folders picked to delete.
     paths: Vec<String>,
     /// Every content file and media file that goes with them, with what each was called.
     gone: Vec<(String, String)>,
-    pub places: Vec<DeletedPlace>,
     /// How many places named what went, each by itself.
     named: usize,
-    /// What stands in for it in those places, where something does, as it is called.
-    instead: Option<String>,
     /// How many steps stood once it was deleted: none where it couldn't be.
     pub(crate) applied: Option<usize>,
 }
 
-/// The kinds a character has, and keeps set aside while the game holds none.
-const HAD: [&str; 5] = [
-    ItemDef::TABLE,
-    SkillDef::TABLE,
-    StatusEffectDef::TABLE,
-    ClassDef::TABLE,
-    QuestDef::TABLE,
-];
-
-/// A thing that named what was deleted or was based on it, and what became of that.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeletedPlace {
-    /// The file it is in, which a click on it opens.
-    pub file: String,
-    pub name: String,
-    pub left: PlaceLeft,
-    /// How many times it named it.
-    pub times: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PlaceLeft {
-    /// The line that named it is gone from its list.
-    TakenOut,
-    /// The value is what its base or its default states, or none.
-    WentBack,
-    /// The value is left for its designer to state.
-    Empty,
-    /// It names another thing now.
-    Another,
-    /// It was based on it, and states itself all it took from it.
-    StandsAlone,
-}
-
-impl PlaceLeft {
-    pub fn words(self) -> &'static str {
-        match self {
-            PlaceLeft::TakenOut => "taken out of the list",
-            PlaceLeft::WentBack => "goes without it now",
-            PlaceLeft::Empty => "needs another, and the game doesn't start until it has one",
-            PlaceLeft::Another => "names the other one now",
-            PlaceLeft::StandsAlone => "stands alone now, every value as it was",
-        }
-    }
-}
-
-/// Deletes what is at `paths`, files and folders with all they hold, at once and as one step, and
-/// tells on the line what became of whatever named it.
+/// Deletes what is at `paths`, files and folders with all they hold, at once and as one step.
 pub fn delete(editor: &mut Editor, paths: Vec<String>) {
     let stays = paths
         .iter()
@@ -121,7 +64,7 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) {
 /// one step in the place of the one that deleted it.
 pub fn use_another(editor: &mut Editor, deletion: &Deletion, to: &str) {
     if deletion.applied.is_some() {
-        editor.undo_quietly();
+        editor.undo_for_another();
     }
     let (paths, to) = (deletion.paths.clone(), to.to_owned());
     editor.when_settled("Pointing at another", move |editor| {
@@ -137,7 +80,7 @@ pub(crate) fn pick_another(editor: &mut Editor, deletion: Deletion) {
         .map(|project| deletion.others(project))
         .unwrap_or_default();
     editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
-        title: format!("Use another instead of {}", deletion.title()),
+        title: format!("Replace usages of {} with", deletion.title()),
         table: String::new(),
         search: String::new(),
         picked: None,
@@ -203,44 +146,10 @@ impl Deletion {
         sorts.all(|sort| sort == Some(first)).then_some(first)
     }
 
-    /// The line that tells it.
-    fn sentence(&self) -> String {
-        let were = if self.gone.len() == 1 || self.gone.is_empty() {
-            "was"
-        } else {
-            "were"
-        };
-        let mut said = format!("{} {were} deleted", self.title());
-        let places: usize = self.places.iter().map(|place| place.times).sum();
-        if self.gone.len() == 1 && places > 0 {
-            let was_in = words::counted(places, "place");
-            said.push_str(&match &self.instead {
-                None => format!(". It was in {was_in}"),
-                Some(other) if places == 1 => {
-                    format!(". It was in {was_in}, which names {other} now")
-                }
-                Some(other) if self.named == places => {
-                    format!(". It was in {was_in}, and all of them name {other} now")
-                }
-                Some(other) => format!(
-                    ". It was in {was_in}, and {} of them {} {other} now",
-                    self.named,
-                    if self.named == 1 { "names" } else { "name" }
-                ),
-            });
-        }
-        let had = |path: &str| table_of(path).is_some_and(|table| HAD.contains(&table));
-        if self.gone.iter().any(|(path, _)| had(path)) {
-            let (it, comes) = if self.gone.len() == 1 {
-                ("it", "it comes")
-            } else {
-                ("them", "they come")
-            };
-            said.push_str(&format!(
-                ". Characters who have {it} keep {it} set aside until {comes} back"
-            ));
-        }
-        said
+    /// What it did, within a sentence: *Wolf was deleted*.
+    pub(crate) fn sentence(&self) -> String {
+        let were = if self.gone.len() > 1 { "were" } else { "was" };
+        format!("{} {were} deleted", self.title())
     }
 }
 
@@ -287,11 +196,11 @@ fn attempt(
     } = plan;
     editor.run_busy(
         format!("Checking the game without {}", deletion.title()),
-        move |_| checker.check(&edit).map(|lacks| (edit, lacks)),
+        move |_| checker.check(&edit).map(|()| edit),
         move |editor, checked| {
             let refusal = match checked {
-                Ok((edit, lacks)) => match editor.try_apply(edit) {
-                    Ok(()) => return deleted(editor, deletion.lacking(&lacks)),
+                Ok(edit) => match editor.try_apply(edit) {
+                    Ok(()) => return deleted(editor, deletion),
                     Err(reason) => Refused::told(&reason),
                 },
                 Err(refusal) => {
@@ -347,28 +256,22 @@ fn refuse(editor: &mut Editor, paths: Vec<String>, refused: Refused) {
     });
     let mut actions = Vec::new();
     if deletion.replaceable() {
-        actions.push(MessageAction::UseAnother);
+        actions.push(MessageAction::ReplaceUsages);
     }
     editor.tell_message(EditorMessage {
-        text: format!(
-            "{title} stays. {}{}",
-            by.unwrap_or_default(),
-            refused.reason
-        ),
-        alarming: true,
-        actions,
         deletion: Some(deletion),
-        changed: Vec::new(),
-        unfolded: false,
-        standing: false,
+        ..EditorMessage::new(
+            format!(
+                "{title} stays. {}{}",
+                by.unwrap_or_default(),
+                refused.reason
+            ),
+            actions,
+        )
     });
 }
 
-fn deleted(editor: &mut Editor, deletion: Deletion) {
-    // What the deletion leaves lacking is told with it.
-    if let Some(acts) = &mut editor.unseen_acts {
-        acts.lacking_is_told();
-    }
+fn deleted(editor: &mut Editor, mut deletion: Deletion) {
     for (path, _) in &deletion.gone {
         editor.close_pages_of(path);
     }
@@ -377,33 +280,11 @@ fn deleted(editor: &mut Editor, deletion: Deletion) {
             || (deletion.paths.iter()).any(|path| key.starts_with(&folder_entry(path)))
     };
     editor.selection.keys.retain(|key| !gone(key));
-    let applied = editor
-        .project
-        .as_ref()
-        .map_or(0, |project| project.history.applied());
-    let mut deletion = deletion;
-    deletion.applied = Some(applied);
-    let mut actions = Vec::new();
-    if !deletion.places.is_empty() {
-        actions.push(MessageAction::ShowPlaces);
+    let project = editor.project.as_ref();
+    deletion.applied = project.map(|project| project.history.applied());
+    if let Some(acts) = &mut editor.unseen_acts {
+        acts.deleted(deletion);
     }
-    let another = deletion
-        .places
-        .iter()
-        .any(|place| place.left == PlaceLeft::Another);
-    if deletion.gone.len() == 1 && deletion.replaceable() && !another {
-        actions.push(MessageAction::UseAnother);
-    }
-    actions.push(MessageAction::Undo { applied });
-    editor.tell_message(EditorMessage {
-        text: deletion.sentence(),
-        alarming: false,
-        actions,
-        deletion: Some(deletion),
-        changed: Vec::new(),
-        unfolded: false,
-        standing: false,
-    });
 }
 
 struct DeletionPlan {
@@ -427,26 +308,9 @@ impl Deletion {
         Deletion {
             gone: gone.into_iter().map(called).collect(),
             paths,
-            places: Vec::new(),
             named,
-            instead: None,
             applied: None,
         }
-    }
-
-    /// Has every place that went without what it named, and stops the game for it, say so.
-    fn lacking(mut self, lacks: &[LoadError]) -> Deletion {
-        let stops = |place: &DeletedPlace| {
-            lacks
-                .iter()
-                .any(|gap| content_holding(&gap.file).unwrap_or(&gap.file) == place.file)
-        };
-        for place in &mut self.places {
-            if place.left == PlaceLeft::WentBack && stops(place) {
-                place.left = PlaceLeft::Empty;
-            }
-        }
-        self
     }
 
     fn holds(&self, path: &str) -> bool {
@@ -454,8 +318,8 @@ impl Deletion {
     }
 }
 
-/// The step that deletes `paths`, and what becomes of each place that names what goes: it names
-/// `instead` where that is given.
+/// The step that deletes `paths`, each place that names what goes naming `instead` where that is
+/// given.
 fn plan_deletion(
     project: &Project,
     names: &Names,
@@ -463,10 +327,9 @@ fn plan_deletion(
     instead: Option<&str>,
     held: &HashSet<(String, String)>,
 ) -> Result<DeletionPlan, Refused> {
-    let mut deletion = Deletion::of(project, names, paths.to_vec());
+    let deletion = Deletion::of(project, names, paths.to_vec());
     let mut edit = ContentEdit::new(format!("Delete {}", deletion.title()));
     let gone: Vec<String> = deletion.gone.iter().map(|(path, _)| path.clone()).collect();
-    let mut places = Places::default();
     let mut lines = Vec::new();
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
     let usages = named_from_outside(project, &gone);
@@ -480,35 +343,27 @@ fn plan_deletion(
         {
             rules::repoint(&mut edit, project, row, word)
                 .map_err(|reason| Refused::told(&reason))?;
-            for (file, usages) in &by_file {
-                places.add(file, PlaceLeft::Another, usages.len());
-            }
-            deletion.instead = Some(thing_name(project, names, to));
         }
         Some(to) => {
             let renames = gone.iter().map(|gone| (gone.clone(), to.to_owned()));
             let files = by_file.keys().copied();
             moves::rewrite_renamed(project, &mut edit, files, &renames.collect())
                 .map_err(|reason| Refused::told(&reason))?;
-            for (file, usages) in &by_file {
-                places.add(file, PlaceLeft::Another, usages.len());
-            }
-            deletion.instead = Some(thing_name(project, names, to));
         }
         None => {
             for (file, usages) in &by_file {
                 let taken = without(project, &deletion, file, usages, held)?;
-                for (left, line) in taken.left {
-                    places.add(file, left, 1);
-                    lines.extend(line.map(|line| ((*file).to_owned(), line)));
-                }
+                lines.extend(
+                    taken
+                        .lines
+                        .into_iter()
+                        .map(|line| ((*file).to_owned(), line)),
+                );
                 edit.write_fields(&project.files, file, &taken.value);
             }
         }
     }
-    for follower in stand_alone(project, &mut edit, &gone) {
-        places.add(&follower, PlaceLeft::StandsAlone, 1);
-    }
+    stand_alone(project, &mut edit, &gone);
     for path in paths {
         if rules::row_of(path).is_some() {
             rules::remove(&mut edit, project, path)
@@ -519,42 +374,11 @@ fn plan_deletion(
             edit.remove(entry);
         }
     }
-    deletion.places = places.named(project, names);
     Ok(DeletionPlan {
         edit,
         deletion,
         lines,
     })
-}
-
-/// How often each outcome came to each thing, in the order they were met.
-#[derive(Default)]
-struct Places(Vec<(String, PlaceLeft, usize)>);
-
-impl Places {
-    fn add(&mut self, file: &str, left: PlaceLeft, times: usize) {
-        let thing = content_holding(file).unwrap_or(file);
-        let met = (self.0.iter_mut()).find(|(known, how, _)| known == thing && *how == left);
-        match met {
-            Some((.., count)) => *count += times,
-            None => self.0.push((thing.to_owned(), left, times)),
-        }
-    }
-
-    fn named(self, project: &Project, names: &Names) -> Vec<DeletedPlace> {
-        let mut places: Vec<DeletedPlace> = self
-            .0
-            .into_iter()
-            .map(|(file, left, times)| DeletedPlace {
-                name: place_name(project, names, &file),
-                file,
-                left,
-                times,
-            })
-            .collect();
-        places.sort_by(|a, b| (a.left, &a.name).cmp(&(b.left, &b.name)));
-        places
-    }
 }
 
 /// Every place outside `gone` that names one of them, but for what is based on one.
@@ -599,11 +423,11 @@ fn files_at(project: &Project, path: &str) -> Vec<String> {
     project.files.files_of(path)
 }
 
-/// What a file holds once nothing in it names what goes, and what each place that did became,
-/// with the line of a list it was taken out with.
+/// What a file holds once nothing in it names what goes, and the lines of its lists taken out for
+/// naming it that could stay there empty.
 struct Taken {
     value: Value,
-    left: Vec<(PlaceLeft, Option<String>)>,
+    lines: Vec<String>,
 }
 
 fn without(
@@ -631,7 +455,7 @@ fn without(
         ));
     }
     let shape = Shape::of(project, file);
-    let mut left = Vec::new();
+    let mut lines = Vec::new();
     let mut cuts: BTreeSet<String> = BTreeSet::new();
     for usage in usages {
         let line = shape.line_of(&value, &usage.pointer);
@@ -639,8 +463,7 @@ fn without(
             .as_ref()
             .is_some_and(|line| held.contains(&(file.to_owned(), line.clone())));
         let cut = shape.cut(&value, &usage.pointer, empty);
-        let line = line.filter(|line| cut.left == PlaceLeft::TakenOut && *line != usage.pointer);
-        left.push((cut.left, line));
+        lines.extend(line.filter(|line| cut.line && *line != usage.pointer));
         cuts.insert(cut.pointer);
     }
     cuts.extend(emptied_nodes(project, file, &cuts));
@@ -649,7 +472,7 @@ fn without(
     for cut in cuts.iter().rev() {
         take(&mut value, cut);
     }
-    Ok(Taken { value, left })
+    Ok(Taken { value, lines })
 }
 
 /// The entries of the scene file `file` that nobody is left in once `taken` go: the lives and the
@@ -673,7 +496,8 @@ fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec
 /// What goes from a file for want of what it named there.
 struct Cut {
     pointer: String,
-    left: PlaceLeft,
+    /// Whether it is a whole line of a list.
+    line: bool,
 }
 
 /// What a file's type says of the values it holds.
@@ -682,8 +506,6 @@ struct Shape<'p> {
     scene: bool,
     /// Whether it is the game's rules, each row of which is a thing.
     rules: bool,
-    /// What the file's thing takes from what is under it, by which a value it states can go.
-    under: Option<Value>,
 }
 
 impl<'p> Shape<'p> {
@@ -699,20 +521,10 @@ impl<'p> Shape<'p> {
             }
             _ => &project.shapes.settings,
         };
-        let thing = content_holding(file).filter(|_| !scene);
-        let under = thing.zip(table).and_then(|(path, table)| {
-            let reader = project.reader();
-            let names = reader.scope().files_named(table)?;
-            match names.base_of(path) {
-                Some(base) => project.laid_json(base).map(|laid| (*laid).clone()),
-                None => project.files.json_owned(&default_file(table)),
-            }
-        });
         Shape {
             root,
             scene,
             rules: file == RULES_FILE,
-            under,
         }
     }
 
@@ -784,28 +596,21 @@ impl<'p> Shape<'p> {
         loop {
             let holder = at.rsplit_once('/').map_or("", |(holder, _)| holder);
             let key = at.rsplit_once('/').map_or("", |(_, key)| key);
-            let left = if self.is_line(value, &at) {
-                Some(PlaceLeft::TakenOut)
-            } else {
-                match self.field(value, holder, key) {
+            let line = self.is_line(value, &at);
+            let goes = line
+                || match self.field(value, holder, key) {
                     Some((object, field))
                         if self.needs(value.pointer(holder), (object, field), key) =>
                     {
                         let line = self.line_said_in(value, holder);
                         let stays = empty || line.is_some_and(|line| self.is_step(value, line));
-                        let under = self.under.as_ref();
-                        if holder.is_empty() && under.is_some_and(|under| holds(under, &at)) {
-                            Some(PlaceLeft::WentBack)
-                        } else {
-                            (self.is_thing(holder) || stays && line.is_some())
-                                .then_some(PlaceLeft::Empty)
-                        }
+                        // Left empty it is for its designer to state, as every value of a thing is.
+                        self.is_thing(holder) || stays && line.is_some()
                     }
-                    _ => Some(PlaceLeft::WentBack),
-                }
-            };
-            if let Some(left) = left {
-                return Cut { pointer: at, left };
+                    _ => true,
+                };
+            if goes {
+                return Cut { pointer: at, line };
             }
             at = holder.to_owned();
         }
@@ -842,8 +647,9 @@ impl<'p> Shape<'p> {
                 any.iter().filter_map(Value::as_str).collect()
             });
         let last_of_them = either.contains(&key)
-            && !(either.iter().filter(|other| **other != key))
-                .any(|other| held.is_some_and(|held| holds(held, &format!("/{other}"))));
+            && !(either.iter().filter(|other| **other != key)).any(|other| {
+                held.is_some_and(|held| held.get(*other).is_some_and(|held| !held.is_null()))
+            });
         schema::required(object).contains(&key)
             || SchemaMark::Essential.is_on(field)
             || last_of_them
@@ -859,13 +665,8 @@ impl<'p> Shape<'p> {
     }
 }
 
-fn holds(value: &Value, pointer: &str) -> bool {
-    value.pointer(pointer).is_some_and(|held| !held.is_null())
-}
-
-/// Has every file based on one of `gone` that stays state itself all it took from it, and gives
-/// those files.
-fn stand_alone(project: &Project, edit: &mut ContentEdit, gone: &[String]) -> Vec<String> {
+/// Has every file based on one of `gone` that stays state itself all it took from it.
+fn stand_alone(project: &Project, edit: &mut ContentEdit, gone: &[String]) {
     let reader = project.reader_after(edit);
     let mut followers: Vec<String> = Vec::new();
     for base in gone {
@@ -879,7 +680,6 @@ fn stand_alone(project: &Project, edit: &mut ContentEdit, gone: &[String]) -> Ve
             edit.write(fields_file(path), FileBytes::from(alone));
         }
     }
-    followers
 }
 
 /// A step of a JSON pointer, its list indices ordered as numbers.

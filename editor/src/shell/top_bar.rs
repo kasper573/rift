@@ -1,4 +1,4 @@
-//! The top bar: the game's menu, the way back and forward, undo and redo, the search, how the
+//! The top bar: the game's menu, undo and redo, the search, how the
 //! game stands, and playing it.
 
 use engine::systems::probe::{EditorPlay, EditorRegion, EditorSaved, EditorTopBar};
@@ -180,23 +180,22 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
 }
 
 fn problems(editor: &mut Editor, ui: &mut Ui, told: &EditorTopBar) {
-    let (mark, color, said) = match (told.stops, told.to_look_at) {
+    let (mark, color, said) = match (told.problems, told.warnings) {
         (0, 0) => (Mark::Fine, ink::VERDIGRIS, "No problems".to_owned()),
         (0, count) => {
-            let said = format!("{} to look at", words::thousands(count));
+            let said = format!("Warnings: {}", words::thousands(count));
             (Mark::Warning, ink::OCHRE, said)
         }
         (count, _) => {
-            let said = format!("Stops the game: {}", words::thousands(count));
+            let said = format!("Problems: {}", words::thousands(count));
             (Mark::Warning, ink::RUBRIC, said)
         }
     };
-    let said = match told.stops {
+    let said = match told.problems {
         0 => egui::RichText::new(said),
         _ => egui::RichText::new(said).color(ink::RUBRIC),
     };
     let problems = ui.add(egui::Button::new((mark.text(14.0).color(color), said)));
-    let problems = problems.on_hover_text("What the game's rules find wrong with it");
     if let Some(press) = link::pressed(&problems) {
         editor.follow(press, |editor| editor.open_page(EditorPage::Problems));
     }
@@ -205,11 +204,12 @@ fn problems(editor: &mut Editor, ui: &mut Ui, told: &EditorTopBar) {
 /// What the bar says of the open game.
 pub(crate) fn told(editor: &Editor) -> Option<EditorTopBar> {
     let project = editor.project.as_ref()?;
-    let (stops, to_look_at) = findings::counts(project);
+    let (problems, warnings) = findings::counts(project);
     Some(EditorTopBar {
         saved: project.saved(),
-        stops,
-        to_look_at,
+        problems,
+        warnings,
+        play_refused: play::refused(editor).map(str::to_owned),
         play: (editor.play.running.as_ref()).map_or(EditorPlay::Stopped, |running| running.told()),
         edits_not_played: play::edits_not_played(editor),
     })

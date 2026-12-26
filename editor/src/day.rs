@@ -303,13 +303,13 @@ pub(crate) fn uses(project: &Project) -> Vec<TimeUse> {
 
 /// Carries a change of the settings' times of day, from `before` to `after`, into everything
 /// that names one: a time renamed is renamed there, and what followed a time taken away follows
-/// the one before it. Answers how many places `edit` changes for it.
+/// the one before it.
 pub fn carry_names(
     project: &Project,
     edit: &mut ContentEdit,
     before: &[TimeOfDay],
     after: &[TimeOfDay],
-) -> usize {
+) {
     let gone: Vec<&TimeOfDay> = before
         .iter()
         .filter(|time| !after.iter().any(|kept| kept.name == time.name))
@@ -331,27 +331,25 @@ pub fn carry_names(
                 .unwrap_or(0);
             let Some(heir) = after.get((at + after.len()).saturating_sub(1) % after.len().max(1))
             else {
-                return 0;
+                return;
             };
             (&old.name, heir.name.clone())
         }
-        _ => return 0,
+        _ => return,
     };
-    uses(project)
-        .into_iter()
-        .filter(|named| named.time == *old)
-        .filter(|named| {
-            edit.update_at(
+    for named in uses(project) {
+        if named.time == *old {
+            // A place that no longer reads names no time to carry.
+            let _ = edit.update_at(
                 project,
                 &named.file,
                 &named.pointer,
                 |time: &mut TimeOfDayName| {
                     *time = new.clone();
                 },
-            )
-            .is_ok()
-        })
-        .count()
+            );
+        }
+    }
 }
 
 /// Where `json`, a value of the type whose schema is `root` kept at `prefix` in `file`, names a

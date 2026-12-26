@@ -162,7 +162,7 @@ fn show_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         let said = if loads {
             "This doesn't load; Problems says why."
         } else {
-            "The folder does not load; the view waits for it."
+            "It shows here once the game's problems are fixed."
         };
         ui.label(egui::RichText::new(said).weak());
         return;

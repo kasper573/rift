@@ -808,8 +808,10 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
     .on_hover_text("Show the preview in what the character wears and holds");
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if controls::marked_primary(ui, Mark::Play, format!("Play as {}", character.name)).clicked()
-        {
+        let play = play::plays(editor, ui, |ui| {
+            controls::marked_primary(ui, Mark::Play, format!("Play as {}", character.name))
+        });
+        if play.clicked() {
             play::play_as(editor, Some(key.to_owned()), None);
         }
     });

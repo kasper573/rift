@@ -547,11 +547,9 @@ fn a_change_on_disk_drops_only_the_selected_nodes_it_took_away() {
         vec!["/1".to_owned(), "/9".to_owned()],
     );
 
-    let said = drop_gone(&mut editor).expect("one was dropped");
+    drop_gone(&mut editor);
 
     assert_eq!(editor.selection.parts, ["/1"]);
-    assert!(said.contains("changed on disk"), "{said}");
-    assert!(drop_gone(&mut editor).is_none());
 }
 
 /// An area of three things.

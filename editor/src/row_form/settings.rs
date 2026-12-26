@@ -384,7 +384,6 @@ fn write(editor: &mut Editor, label: String, before: &Value, value: &Value) {
     for (file, bytes) in brings {
         edit.write(file, bytes);
     }
-    let mut said = Vec::new();
     if let Ok(before) = project.settings()
         && let Ok(after) = project.reader().from_json::<GameSettings>(value)
     {
@@ -392,14 +391,9 @@ fn write(editor: &mut Editor, label: String, before: &Value, value: &Value) {
             let cycle = settings.daylight.as_ref();
             cycle.map_or_else(Vec::new, |cycle| cycle.times.clone())
         };
-        let places = day::carry_names(project, &mut edit, &times(&before), &times(&after));
-        if places > 0 {
-            said.push(format!(
-                "The time of day was changed in {places} places that name it"
-            ));
-        }
+        day::carry_names(project, &mut edit, &times(&before), &times(&after));
     }
-    said.extend(named_by_commands(project, before, value));
+    let said = named_by_commands(project, before, value);
     if !said.is_empty() {
         editor.form.status = said;
     }

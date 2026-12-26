@@ -1,5 +1,5 @@
-//! The one line a window tells its user things on: what happened, what can be done about it, and
-//! how many earlier messages wait behind it.
+//! The one line a window alerts its user on: what is wrong, what can be done about it, and how many
+//! earlier messages wait behind it.
 
 use egui::{Label, Rect, Ui};
 
@@ -7,14 +7,12 @@ use crate::face::Face;
 use crate::glyph::{self, Mark};
 use crate::keys::KeyCap;
 use crate::link::{self, LinkPress};
-use crate::{controls, ends, ink, panel, words};
+use crate::{controls, ends, ink, menu, panel, words};
 
 pub const HEIGHT: f32 = 34.0;
 
 pub struct MessageLine<'a> {
     pub text: &'a str,
-    /// Whether it tells of something that went wrong or was refused, which its sign says too.
-    pub alarming: bool,
     pub buttons: &'a [LineButton<'a>],
     pub waiting: usize,
 }
@@ -24,6 +22,8 @@ pub struct LineButton<'a> {
     pub key: Option<KeyCap>,
     /// Whether it leads on to a page.
     pub leads: bool,
+    /// Why it can't be pressed now, where it can't.
+    pub refused: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,12 +49,7 @@ pub fn show(ui: &mut Ui, line: &MessageLine) -> LineOutput {
         &mut (),
         |(), ui| {
             ui.add_space(12.0);
-            let (mark, color) = if line.alarming {
-                (Mark::Warning, ink::RUBRIC)
-            } else {
-                (Mark::Fine, ink::VERDIGRIS)
-            };
-            glyph::show(ui, mark, 16.0, color);
+            glyph::show(ui, Mark::Warning, 16.0, ink::RUBRIC);
             ui.add(
                 Label::new(
                     egui::RichText::new(line.text)
@@ -79,7 +74,9 @@ fn answers(ui: &mut Ui, line: &MessageLine) -> (Option<LineAnswer>, Vec<Rect>) {
         );
     }
     for (index, button) in line.buttons.iter().enumerate() {
-        let pressed = controls::keyed(ui, button.label, button.key.as_ref(), true);
+        let enabled = button.refused.is_none();
+        let pressed = controls::keyed(ui, button.label, button.key.as_ref(), enabled);
+        let pressed = menu::refused(pressed, button.refused);
         buttons.push(pressed.rect);
         let press = link::pressed(&pressed).filter(|press| button.leads || !press.apart);
         if let Some(press) = press {

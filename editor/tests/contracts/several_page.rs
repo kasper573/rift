@@ -61,17 +61,17 @@ fn an_edit_of_several_reaches_every_one_as_one_step_and_a_change_of_a_number_wor
         (
             "5",
             [5.0, 5.0, 5.0],
-            "2 values in 2 creatures · 1 follows what it is based on",
+            "Not all changed: 1 follows what it is based on",
         ),
         (
             "+50%",
             [12.0, 18.0, 12.0],
-            "2 values in 2 creatures · 1 follows what it is based on",
+            "Not all changed: 1 follows what it is based on",
         ),
         (
             "+5",
             [13.0, 17.0, 13.0],
-            "2 values in 2 creatures · 1 follows what it is based on",
+            "Not all changed: 1 follows what it is based on",
         ),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");

@@ -142,8 +142,8 @@ pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let needs = (project.reader().laid(key))
-        .and_then(|laid| findings::needs_of_new(project, key, &laid.gaps));
+    let needs =
+        (project.reader().laid(key)).and_then(|laid| findings::needs_of(project, key, &laid.gaps));
     let why = if let Some(needs) = needs {
         needs
     } else if project.loading() {
@@ -151,7 +151,7 @@ pub(crate) fn not_shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
     } else if let Some(finding) = findings::of_thing(editor, key) {
         finding.under_its_name()
     } else {
-        "It shows here once what keeps the game from starting is mended.".to_owned()
+        "It shows here once the game's problems are fixed.".to_owned()
     };
     form::hint(ui, &why);
 }

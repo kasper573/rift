@@ -76,12 +76,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     );
     sheet::vellum(root.painter(), ctx.viewport_rect());
     top_bar::show(editor, &mut root);
-    let line_room = egui::Panel::top("line")
-        .exact_size(message_line::HEIGHT)
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE)
-        .show(&mut root, |_| {});
-    line(editor, ctx, line_room.response.rect);
+    let under_bar = root.available_rect_before_wrap();
     if editor.project.is_some() {
         workspace(editor, &mut root);
         if !editor.busy.is_busy() {
@@ -94,13 +89,11 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     } else if editor.start.opening.is_none() {
         start::show(editor, &mut root);
     }
-    if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::PlayPreview.consume(i)) {
-        play::is_stopped(editor);
-    }
     if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::WalkRegions.consume(i)) {
         walk_regions(editor, ctx);
     }
     PlayedBeside::show(editor, ctx);
+    line(editor, ctx, under_bar);
     ui::menu::walk(ctx);
     dialogs::show(editor, ctx);
     if let Some(text) = editor.copied.take() {
@@ -248,9 +241,9 @@ pub(crate) fn pretty_path(path: &Path) -> String {
     }
 }
 
-/// The newest message, with what can be done about it, in the room it always has, so nothing under
-/// it moves as one comes and goes. The places it tells of lie over the page while they are unfolded.
-fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
+/// The newest message, with what can be done about it, lying over the top of what the window shows
+/// in `under`, so nothing moves as one comes and goes. The places it tells of unfold under it.
+fn line(editor: &mut Editor, ctx: &Context, under: Rect) {
     let Some(message) = editor.messages.newest().cloned() else {
         return;
     };
@@ -261,11 +254,12 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
             label: action.label(&message),
             key: action.key().map(EditorKey::cap),
             leads: action.opens_a_page(),
+            refused: action.refused(editor),
         })
         .collect();
     let waiting = editor.messages.waiting();
     let places = if message.unfolded {
-        message.places()
+        message.places.clone()
     } else {
         Vec::new()
     };
@@ -273,8 +267,8 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
         0 => 0.0,
         count => count.min(PLACES_SHOWN) as f32 * PLACE_ROW + PLACES_FOOT,
     };
-    let mut whole = room;
-    whole.max.y += unfolded;
+    let room = under.with_max_y(under.min.y + message_line::HEIGHT);
+    let whole = room.with_max_y(room.max.y + unfolded);
     let shown = egui::Area::new(Id::new("line"))
         .order(egui::Order::Middle)
         .fixed_pos(whole.min)
@@ -282,16 +276,13 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
         .show(ctx, |ui| {
             ui.set_min_size(whole.size());
             ui.set_max_size(whole.size());
-            if unfolded > 0.0 {
-                let depth = sheet::shadow(sheet::Depth::Front);
-                ui.painter().add(depth.as_shape(whole, 0.0));
-                sheet::vellum(ui.painter(), whole);
-                shown::cover(ctx, whole);
-            }
+            let depth = sheet::shadow(sheet::Depth::Front);
+            ui.painter().add(depth.as_shape(whole, 0.0));
+            sheet::vellum(ui.painter(), whole);
+            shown::cover(ctx, whole);
             region(ui, EditorRegion::Line, whole);
             let line = MessageLine {
                 text: &message.text,
-                alarming: message.alarming,
                 buttons: &buttons,
                 waiting,
             };
@@ -305,7 +296,6 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
     shown::line(
         ctx,
         ShownLine {
-            alarming: message.alarming,
             buttons: labels
                 .chain(["Close"])
                 .zip(&output.buttons)
@@ -340,7 +330,7 @@ const PLACE_ROW: f32 = 26.0;
 const PLACES_FOOT: f32 = 8.0;
 const PLACE_NAMES: f32 = 460.0;
 
-/// The `places` a message tells of, each a link to its thing with what became of it.
+/// The `places` a message tells of, each a link to its thing with what is wrong with it.
 /// Gives where each stands, and the one pressed.
 fn places_left(
     editor: &Editor,
@@ -379,11 +369,11 @@ fn places_left(
                     if let Some(press) = link::pressed(&link.inner) {
                         opened = Some((place.clone(), press));
                     }
-                    ui.label(face::secondary(&place.left));
+                    ui.label(face::secondary(&place.said));
                     drawn.push(ShownPlaceLeft {
                         file: place.file.clone(),
                         name: place.name.clone(),
-                        left: place.left.clone(),
+                        said: place.said.clone(),
                         rect: link.inner.rect,
                     });
                 });

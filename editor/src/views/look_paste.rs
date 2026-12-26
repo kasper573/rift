@@ -50,14 +50,13 @@ pub fn copy(editor: &mut Editor, key: &str) -> Option<String> {
             look: project.reader().to_json(&look).ok()?,
         })
     });
-    let name = editor.name_of(key);
     let Some(clip) = copied else {
+        let name = editor.name_of(key);
         editor.warn(format!("{name} has no look to copy"));
         return None;
     };
     let text = clip.text.clone();
     take(editor, Clipboard::Look(clip));
-    editor.tell(format!("{name}'s look copied"));
     Some(text)
 }
 

@@ -8,8 +8,10 @@ use engine::core::content::needed::DEFAULT;
 use engine::core::content::report::{BASED, INVALID_JSON, SAME_IDENTITY};
 use engine::core::content::{
     AssetKind, ContentProblem, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, RULES_FILE,
-    SETTINGS, SETTINGS_FILE, SchemaMark, Weight, fields_file, name_of, table_of,
+    SETTINGS, SETTINGS_FILE, SchemaMark, Weight, name_of, table_of,
 };
+use engine::core::script::Behaviour;
+use engine::field;
 use engine::systems::{crafting, quest, registry, shop};
 use serde_json::Value;
 use ui::words;
@@ -20,7 +22,7 @@ use crate::landing::PagePlace;
 use crate::lists::one_of_kind;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
-use crate::names::title_of_file;
+use crate::names::{self, title_of_file};
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, Project, UNFINISHED, clip_of};
 use crate::reaches::quest_parties;
@@ -105,45 +107,48 @@ impl Finding {
     }
 }
 
-/// Every thing that stops the game, by name: what a server refuses the game for.
-pub fn stopping(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor.project.as_ref().map(what_stops);
+/// Every thing with problems, by name: what a server refuses the game for.
+pub fn problems(editor: &mut Editor) -> Vec<Finding> {
+    let found = editor.project.as_ref().map(problems_weighed);
     findings(editor, found.unwrap_or_default())
 }
 
-/// Every thing worth a look that stops nothing, by name: what is wrong in the world the game's
-/// files make, and what the loader warns of.
-pub fn to_look_at(editor: &mut Editor) -> Vec<Finding> {
-    let found = editor.project.as_ref().map(worth_a_look);
+/// Every thing the game starts with that is warned of, by name: what is wrong in the world the
+/// game's files make, and what the loader warns of.
+pub fn warnings(editor: &mut Editor) -> Vec<Finding> {
+    let found = editor.project.as_ref().map(warned_of);
     findings(editor, found.unwrap_or_default())
 }
 
-/// What stops the game in the thing at `path`, where something does.
+/// The problems of the thing at `path`, where it has any.
 pub fn of_thing(editor: &mut Editor, path: &str) -> Option<Finding> {
     let project = editor.project.as_ref()?;
-    let mut errors = errors_that_stop(project);
-    errors.retain(|error| thing_of(project, error, Weighs::Stops) == path);
-    finding(editor, path.to_owned(), &errors, Weighs::Stops)
+    let mut errors = problems_told(project);
+    errors.retain(|error| thing_of(project, error, Weighs::Problem) == path);
+    finding(editor, path.to_owned(), &errors, Weighs::Problem)
 }
 
-/// How many things stop the game, and how many are worth a look.
+/// How many things have problems, and how many are warned of.
 pub fn counts(project: &Project) -> (usize, usize) {
     let things = |found: &[(LoadError, Weighs)]| {
         let things = (found.iter()).map(|(error, weighs)| thing_of(project, error, *weighs));
         things.collect::<BTreeSet<_>>().len()
     };
-    (things(&what_stops(project)), things(&worth_a_look(project)))
+    (
+        things(&problems_weighed(project)),
+        things(&warned_of(project)),
+    )
 }
 
 /// What a finding does to the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Weighs {
     /// A server refuses the game for it.
-    Stops,
+    Problem,
     /// The game starts with it: something is wrong in the world its files make.
-    Flawed,
+    Flaw,
     /// The game starts with it: the loader, or the editor, warns of it.
-    Hints,
+    Hint,
 }
 
 /// Opens where the first of what `finding` tells is.
@@ -192,9 +197,7 @@ fn put_back(editor: &mut Editor, file: &str) -> Result<(), String> {
     let name = editor.name_of(content_holding(file).unwrap_or(file));
     let mut edit = ContentEdit::new(format!("Put back {name}"));
     edit.write_as_is(file.to_owned(), good);
-    editor.try_apply(edit)?;
-    editor.tell_undoable(format!("{name} is back as it last read"));
-    Ok(())
+    editor.try_apply(edit)
 }
 
 /// Has the default file of `table` state at each of `pointers` what the starter's states there,
@@ -224,9 +227,7 @@ pub(crate) fn take_starters(
     let fields = words::join_and(&fields);
     let mut edit = ContentEdit::new(format!("Take the starter's {fields} for every {one}"));
     edit.write_json(file, &states);
-    editor.try_apply(edit)?;
-    editor.tell_undoable(format!("Every {one} takes the starter's {fields} now"));
-    Ok(())
+    editor.try_apply(edit)
 }
 
 fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
@@ -235,9 +236,9 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
         return;
     };
     let index = project.files.index();
-    let listed = errors_that_stop(project)
+    let listed = problems_told(project)
         .iter()
-        .filter(|error| thing_of(project, error, Weighs::Stops) == thing)
+        .filter(|error| thing_of(project, error, Weighs::Problem) == thing)
         .find_map(|error| table_wanted(error, missing));
     let options: Vec<String> = match (listed, table_of(missing)) {
         (Some(table), _) => {
@@ -276,8 +277,8 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
 pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Result<(), String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for error in errors_that_stop(project) {
-        let within = thing_of(project, &error, Weighs::Stops) == thing;
+    for error in problems_told(project) {
+        let within = thing_of(project, &error, Weighs::Problem) == thing;
         if within && names_missing(&error).as_deref() == Some(missing) {
             let pointers = places.entry(error.file.clone()).or_default();
             pointers.push(error.at.pointer().to_owned());
@@ -298,7 +299,7 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
 }
 
 /// What the game is refused for and what its things lack.
-fn errors_that_stop(project: &Project) -> Vec<LoadError> {
+fn problems_told(project: &Project) -> Vec<LoadError> {
     let mut found: Vec<LoadError> = Vec::new();
     let refused = project.report.iter().flat_map(|report| &report.errors);
     for error in refused.chain(project.gaps.iter()) {
@@ -309,21 +310,24 @@ fn errors_that_stop(project: &Project) -> Vec<LoadError> {
     found
 }
 
-fn what_stops(project: &Project) -> Vec<(LoadError, Weighs)> {
-    let stops = errors_that_stop(project).into_iter();
-    stops.map(|error| (error, Weighs::Stops)).collect()
+fn problems_weighed(project: &Project) -> Vec<(LoadError, Weighs)> {
+    let problems = problems_told(project).into_iter();
+    problems.map(|error| (error, Weighs::Problem)).collect()
 }
 
-/// What the game starts with that is worth a look: what is wrong in the world its files make,
-/// then what the loader and the editor warn of.
-pub(crate) fn worth_a_look(project: &Project) -> Vec<(LoadError, Weighs)> {
-    let flaws = project
-        .flaws
-        .iter()
-        .map(|flaw| (flaw.clone(), Weighs::Flawed));
-    let hints = project.warnings.iter().chain(project.hints.iter());
-    let hints = hints.map(|hint| (hint.clone(), Weighs::Hints));
-    flaws.chain(hints).collect()
+/// What the game starts with that is warned of: what is wrong in the world its files make, then
+/// what the loader warns of.
+fn warned_of(project: &Project) -> Vec<(LoadError, Weighs)> {
+    let mut found = wrong_in_the_world(project);
+    found.extend((project.warnings.iter()).map(|hint| (hint.clone(), Weighs::Hint)));
+    found
+}
+
+/// What is wrong in the world the game's files make, which players would run into.
+pub(crate) fn wrong_in_the_world(project: &Project) -> Vec<(LoadError, Weighs)> {
+    let flaws = (project.flaws.iter()).map(|flaw| (flaw.clone(), Weighs::Flaw));
+    let doors = (project.hints.iter()).map(|hint| (hint.clone(), Weighs::Hint));
+    flaws.chain(doors).collect()
 }
 
 /// What `error` is about: the content or the row of the rules it is in, or its file itself. A hint
@@ -337,7 +341,7 @@ pub(crate) fn thing_of(project: &Project, error: &LoadError, weighs: Weighs) -> 
     let file = error.file.as_str();
     let named_by = || {
         let naming = project.usages.of_media(file).first();
-        naming.filter(|_| weighs == Weighs::Hints)
+        naming.filter(|_| weighs == Weighs::Hint)
     };
     match content_holding(file) {
         Some(thing) => thing.to_owned(),
@@ -404,7 +408,7 @@ fn finding(
         mend,
         first: Problem::of(error),
     };
-    if weighs == Weighs::Hints {
+    if weighs == Weighs::Hint {
         let project = editor.project.as_ref()?;
         let said = hinted(project, &thing, errors);
         if first.problem.rule == problems::DOOR_HINT {
@@ -670,11 +674,11 @@ fn hinted(project: &Project, thing: &str, errors: &[LoadError]) -> String {
             "skills nothing uses" => format!("has a skill nothing uses: {found}"),
             "too loud" => format!("has a sound {found}"),
             _ if first.found == thing => format!("wants {}", first.expected),
-            _ => format!("is worth a look: {found}"),
+            _ => format!("is warned of: {found}"),
         });
     format!(
         "{said}{}",
-        and_more(errors.len() - alike, "worth a look in it")
+        and_more(errors.len() - alike, "warned of in it")
     )
 }
 
@@ -1033,7 +1037,7 @@ pub(crate) fn base_of(project: &Project, path: &str) -> Option<String> {
 
 /// A file as a designer names it: by its name and kind, without where it lies.
 fn file_words(path: &str) -> String {
-    let name = name_of(path).replace('_', " ");
+    let name = names::in_words(name_of(path)).to_lowercase();
     match table_of(path) {
         Some(table) => format!("the {} {name}", one_of_kind(table)),
         None => title_of_file(path),
@@ -1056,58 +1060,48 @@ fn in_words(pointer: &str) -> String {
     steps.join(" ")
 }
 
-/// The things that wait for a value only the designer can say.
-pub(crate) fn lacking(project: &Project) -> BTreeSet<String> {
-    let lacks = what_lacks(project);
-    let things = (lacks.iter()).map(|error| thing_of(project, error, Weighs::Stops));
+/// The things that have problems.
+pub(crate) fn with_problems(project: &Project) -> BTreeSet<String> {
+    let problems = problems_told(project);
+    let things = (problems.iter()).map(|error| thing_of(project, error, Weighs::Problem));
     things.collect()
 }
 
-fn what_lacks(project: &Project) -> Vec<LoadError> {
-    let mut errors = errors_that_stop(project);
-    errors.retain(|error| error.problem.weight.is_lacking() && Unreached::of(error).is_none());
-    errors
-}
-
-/// What the thing at `path` still needs, as its page says it: nothing when it is whole.
-pub fn needs(editor: &mut Editor, path: &str) -> Option<String> {
-    let project = editor.project.as_ref()?;
-    let file = fields_file(path);
-    let mut errors = what_lacks(project);
-    errors.retain(|error| error.file == file || error.file == path);
-    let found = finding(editor, path.to_owned(), &errors, Weighs::Stops)?;
-    Some(needs_line(&found.under_its_name(), found.fields.len()))
-}
-
-/// What a new thing of `table` will need, once it is there with its name alone.
-pub(crate) fn needs_of_new(project: &Project, path: &str, laid: &[LoadError]) -> Option<String> {
+/// What the thing at `path` needs by what `laid` says it lacks, and by the parts it hasn't.
+pub(crate) fn needs_of(project: &Project, path: &str, laid: &[LoadError]) -> Option<String> {
     let lacks: Vec<(String, String)> = laid
         .iter()
         .flat_map(|error| lacks_of(project, path, error))
         .chain(parts_lacking(project, path))
         .collect();
     let wants: Vec<String> = lacks.into_iter().map(|(_, want)| want).collect();
-    let count = wants.len();
-    (count > 0).then(|| needs_line(&format!("Needs {}.", each_once(wants)), count))
+    (!wants.is_empty()).then(|| format!("Needs {}.", each_once(wants)))
 }
 
-/// What `gaps` say `thing` lacks, each with the part of it that lacks it, and how many they are.
-pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -> (String, usize) {
+/// What `gaps` say `thing` lacks, each with the part of it that lacks it.
+pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -> String {
     let wants: Vec<String> = gaps
         .iter()
         .flat_map(|gap| {
             let within = place_in_thing(project, gap).trim_start_matches('/');
+            // The steps are what it does itself, no part of it to name.
             let part = within.split_once('/').map(|(part, _)| part);
+            let part = part.filter(|part| field!(Behaviour, does) != format!("/{part}"));
             let for_part = part.map_or_else(String::new, |part| {
                 format!(" for its {}", in_words(&format!("/{part}")))
             });
-            lacks_of(project, thing, gap)
-                .into_iter()
-                .map(move |(_, want)| format!("{want}{for_part}"))
+            let wants = lacks_of(project, thing, gap).into_iter();
+            // One that says what it is for already takes no second one.
+            wants.map(move |(_, want)| {
+                if want.contains(" for ") {
+                    want
+                } else {
+                    format!("{want}{for_part}")
+                }
+            })
         })
         .collect();
-    let count = wants.len();
-    (each_once(wants), count)
+    each_once(wants)
 }
 
 /// `wants` as a line lists them, one wanted in several places told once with how many.
@@ -1124,9 +1118,4 @@ fn each_once(wants: Vec<String>) -> String {
         places => format!("{want} in {places} places"),
     });
     words::join_and(&told.collect::<Vec<_>>())
-}
-
-pub(crate) fn needs_line(said: &str, count: usize) -> String {
-    let them = if count == 1 { "it" } else { "them" };
-    format!("{said} The game doesn't start until it has {them}.")
 }

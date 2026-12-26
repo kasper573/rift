@@ -1207,6 +1207,7 @@ fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormCha
     if cx.several.is_none() && controls::button(ui, "Pick on the map").clicked() {
         cx.actions.push(FormAction::PickPlace {
             path: path.to_owned(),
+            area: (value.pointer(within).and_then(Value::as_str)).map(str::to_owned),
         });
     }
     changed

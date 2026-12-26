@@ -218,7 +218,6 @@ fn take_back(
         put_away: false,
         written: String::new(),
     };
-    let put_back = !returned.repaired.kept.is_empty();
     let known = &mut editor.views.returned;
     let before = known.models.insert(path.to_owned(), returned);
     if let Err(reason) = write_back(editor, path, step) {
@@ -229,12 +228,6 @@ fn take_back(
         };
         return Err(reason);
     }
-    let name = named(editor, path);
-    editor.tell(if put_back {
-        format!("{name} came back from another program · what its export lost was put back")
-    } else {
-        format!("{name} came back from another program")
-    });
     Ok(())
 }
 

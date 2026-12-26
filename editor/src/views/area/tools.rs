@@ -318,7 +318,7 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
         };
         let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
             view.held_strokes.clear();
-            editor.tell(format!(
+            editor.warn(format!(
                 "{} already names every terrain or liquid it can; lay one it has",
                 frame.called(&frame.bundle)
             ));
@@ -338,7 +338,7 @@ fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) 
         && let Some(stroke) = view.stroke.take()
     {
         if let Some(Refused(why)) = stroke.refused().cloned() {
-            editor.tell(why);
+            editor.warn(why);
             return;
         }
         let armed = view.drawing.armed().cloned();
@@ -638,7 +638,6 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if editor.pick.is_some() {
         if pressed(EditorKey::Cancel) {
             editor.pick = None;
-            editor.tell("Pick cancelled");
         }
         return;
     }
@@ -791,17 +790,17 @@ pub(super) fn change_amount(
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
     let step = if more { 1.0 } else { -1.0 };
     let mut refused = None;
-    let mut took = None;
     let mut moved = nodes::Remap::new();
     let applied = nodes::change_scene(editor, &frame.bundle, |scene| {
         let mut changed = false;
+        let mut lowered = false;
         let mut gone = Vec::new();
         for node in selected {
             if !more && let Some(done) = super::taken_out::top_storey(scene, &reader, node) {
                 match done {
                     Ok(stood) => {
                         gone.extend(stood);
-                        changed = true;
+                        (changed, lowered) = (true, true);
                     }
                     Err(why) => refused = Some(why),
                 }
@@ -841,17 +840,20 @@ pub(super) fn change_amount(
             return None;
         }
         let what = shapes::nodes_label(scene, selected, reader.as_ref(), names.as_ref())?;
-        let step = format!("{what}: {}", if more { "more" } else { "less" });
+        let did = match (more, lowered) {
+            (true, _) => "more",
+            (false, true) => "the top storey taken off",
+            (false, false) => "less",
+        };
+        let step = format!("{what}: {did}");
         if gone.is_empty() {
             return Some(step);
         }
         let with = format!("with the {} on it", words::counted(gone.len(), "thing"));
         (_, moved) = nodes::restructure(scene, |tree| tree.remove(&gone));
-        took = Some(format!("{what}: the top storey is taken off {with}"));
         Some(format!("{step}, {with}"))
     });
-    if applied && let Some(took) = took {
-        editor.tell(took);
+    if applied && !moved.is_empty() {
         let now = |pointer: &String| nodes::remapped(&moved, pointer);
         let parts = editor.selection.parts.iter().filter_map(now).collect();
         editor.selection.parts = parts;

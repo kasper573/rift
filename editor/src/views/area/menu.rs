@@ -113,6 +113,14 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
     .open_memory(None)
     .show(|ui| {
         ui.set_min_width(220.0);
+        if in_area {
+            let said = format!("Play here as {}", play::played_name(editor));
+            let entry = widgets::shortcut_button(said, EditorKey::PlayHere);
+            if play::plays(editor, ui, |ui| ui.add(entry)).clicked() {
+                action = Some(MenuAction::PlayHere);
+                ui.close();
+            }
+        }
         let mut row = |ui: &mut Ui, said: &str, key: Option<EditorKey>, does: MenuAction| {
             let clicked = match key {
                 Some(key) => ui.add(widgets::shortcut_button(said, key)).clicked(),
@@ -123,10 +131,6 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                 ui.close();
             }
         };
-        if in_area {
-            let said = format!("Play here as {}", play::played_name(editor));
-            row(ui, &said, Some(EditorKey::PlayHere), MenuAction::PlayHere);
-        }
         if under {
             row(
                 ui,

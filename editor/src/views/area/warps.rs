@@ -507,20 +507,14 @@ pub(crate) fn has_way_back(project: &Project, here: &str, to: &str) -> bool {
 /// marked alike beside where this one arrives, which sends back to just outside this one.
 pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     match door_back(editor, frame, node) {
-        Ok((edit, said)) => {
-            if editor.apply(edit) {
-                editor.tell(said);
-            }
+        Ok(edit) => {
+            editor.apply(edit);
         }
         Err(why) => editor.warn(why),
     }
 }
 
-fn door_back(
-    editor: &Editor,
-    frame: &AreaSnapshot,
-    node: &str,
-) -> Result<(ContentEdit, String), String> {
+fn door_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<ContentEdit, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let content = (project.content.clone()).ok_or("The game doesn't load")?;
     let reader = project.reader();
@@ -576,8 +570,7 @@ fn door_back(
     there_read.write_in(&mut edit, &after, &there_path, |scene| {
         nodes::SceneTree::new(scene).append(vec![there]);
     })?;
-    let there_name = frame.called(&there_path);
-    Ok((edit, format!("The door back stands in {there_name}")))
+    Ok(edit)
 }
 
 /// What marks an end of a door.

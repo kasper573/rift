@@ -1314,7 +1314,6 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
         count,
         origin,
     }));
-    editor.tell(format!("Copied {count} row{}", words::plural(count)));
 }
 
 /// Copies each of the rows `ids` right after itself, a module a metre down and right of its
@@ -1339,22 +1338,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
         Some(format!("{what} duplicated"))
     });
     if applied {
-        let folder = made
-            .first()
-            .and_then(|pointer| nodes::place_of(pointer))
-            .map(|(folder, _)| folder.to_owned())
-            .unwrap_or_default();
-        let into = match folder.as_str() {
-            "" => "the top level".to_owned(),
-            folder => nodes::bundle_of(editor, &bundle)
-                .and_then(|read| {
-                    nodes::node(read.nodes(), folder)
-                        .map(|node| shapes::node_label(node, reader.as_ref(), names.as_ref()))
-                })
-                .unwrap_or_default(),
-        };
         nodes::select(editor, &bundle, made);
-        editor.tell(format!("Duplicated into {into}"));
     }
 }
 

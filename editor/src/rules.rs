@@ -271,9 +271,7 @@ pub(crate) fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<(), 
         with_row(&mut edit, project, table, word, |row| {
             row.insert(field.to_owned(), Value::String(name.to_owned()));
         })?;
-        editor.try_apply(edit)?;
-        editor.tell_undoable(format!("{old} is now called {name}"));
-        return Ok(());
+        return editor.try_apply(edit);
     }
     let others: Vec<String> = project
         .reader()
@@ -284,7 +282,7 @@ pub(crate) fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<(), 
         .cloned()
         .collect();
     let to = word_for(name, &others);
-    let places = repoint(&mut edit, project, path, &to)?;
+    repoint(&mut edit, project, path, &to)?;
     let saved = registry().saved(table);
     let (word, table) = (word.to_owned(), table.to_owned());
     with_row(&mut edit, project, &table, &word, |row| {
@@ -293,24 +291,16 @@ pub(crate) fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<(), 
             row.insert(id_key().to_owned(), Value::String(word.clone()));
         }
     })?;
-    editor.try_apply(edit)?;
-    let places = match places {
-        0 => String::new(),
-        1 => ", also in the one place that names it".to_owned(),
-        places => format!(", also in the {places} places that name it"),
-    };
-    editor.tell_undoable(format!("{old} is now called {name}{places}"));
-    Ok(())
+    editor.try_apply(edit)
 }
 
-/// Has everything that names the row at `path` name the one of its table that goes by `to`. Gives
-/// how many places that touched.
+/// Has everything that names the row at `path` name the one of its table that goes by `to`.
 pub(crate) fn repoint(
     edit: &mut ContentEdit,
     project: &Project,
     path: &str,
     to: &str,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let mut by_file: BTreeMap<&str, Vec<&ContentUsage>> = BTreeMap::new();
     for usage in project.places_naming(path) {
         by_file.entry(&usage.file).or_default().push(usage);
@@ -329,7 +319,7 @@ pub(crate) fn repoint(
         });
         written.ok_or("a file that names it changed; try again once the game has loaded")?;
     }
-    Ok(by_file.values().map(Vec::len).sum())
+    Ok(())
 }
 
 fn name_there(json: &mut Value, usage: &ContentUsage, to: &str) -> Option<()> {

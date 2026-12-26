@@ -350,10 +350,7 @@ pub(super) fn wrong(
             .as_ref()
             .is_some_and(|laid| laid.needs.contains(&at));
         if empty && (waited || needed.contains(&name)) {
-            let said = format!(
-                "{}: needed, the game waits for it",
-                schema::label(name, field)
-            );
+            let said = format!("{}: needed", schema::label(name, field));
             field::refusal(ui, &said);
         }
     }

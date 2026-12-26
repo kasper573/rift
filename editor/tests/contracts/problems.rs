@@ -7,7 +7,7 @@ use editor::project::watch::FolderChange;
 use editor::project::{ContentEdit, RowSelection};
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::view_key;
-use engine::core::content::{ContentScope, default_file};
+use engine::core::content::{ContentScope, default_file, fields_file};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::scene_file;
@@ -157,7 +157,7 @@ fn write_outside(editor: &mut Editor, file: &str, bytes: &[u8]) {
 /// The one thing that stops the game open in `editor`.
 fn only(editor: &mut Editor) -> Finding {
     support::files(editor);
-    let mut stopping = findings::stopping(editor);
+    let mut stopping = findings::problems(editor);
     assert_eq!(stopping.len(), 1, "{stopping:?}");
     stopping.remove(0)
 }
@@ -169,7 +169,7 @@ fn press(editor: &mut Editor, finding: &Finding) {
 
 fn whole(editor: &mut Editor) {
     support::settled(editor);
-    let left = findings::stopping(editor);
+    let left = findings::problems(editor);
     assert!(left.is_empty(), "{left:?}");
 }
 
@@ -300,8 +300,7 @@ fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() 
         assert!(leash.is_number(), "the value it lacked: {taken}");
         own["leash"] = leash.clone();
         assert_eq!(*taken, own, "and that value alone");
-        let told = editor.messages.newest().map(|told| told.text.as_str());
-        assert_eq!(told, Some("Every creature takes the starter's leash now"));
+        assert_eq!(support::told(&editor), "", "what shows is not told of");
         whole(&mut editor);
     }
 }
@@ -375,13 +374,38 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
     let mut page = Page::of(&mut editor, "skill", "strike");
     let power = |page: &Page| page.field("/power/0").stands.state() == FieldState::Needed;
     assert!(power(&page), "the box its line leads to is marked");
-    let needs = page.needs.clone().unwrap_or_default();
+    let needs = page.problems(&mut editor);
     assert!(needs.contains("a power"), "{needs}");
 
-    page.type_in(&mut editor, "/power/0", "2");
+    let asked = page.field("/power/0").rect.center();
+    page.type_unwaited(&mut editor, asked, "2");
+    let stands = |page: &Page, editor: &Editor| {
+        let problems = findings::counts(editor.project.as_ref().expect("a project")).0;
+        (power(page), page.has_problems, problems)
+    };
+    let mended = (false, false, 0);
+    assert_eq!(stands(&page, &editor), mended, "before the game has loaded");
     whole(&mut editor);
     page.settle(&mut editor);
-    assert!(!power(&page) && page.needs.is_none());
+    assert_eq!(stands(&page, &editor), mended);
+
+    let files = support::files(&mut editor).clone();
+    let mut edit = ContentEdit::new("Take its icon off");
+    edit.update_json(&files, &fields_file(page.key()), |fields| {
+        fields.as_object_mut()?.remove("icon").map(drop)
+    })
+    .expect("strike is there");
+    editor.try_apply(edit).expect("it can wait for one");
+    page.run(&mut editor, Vec::new());
+    assert_eq!(stands(&page, &editor), (false, true, 1), "at once");
+    editor.undo();
+    page.run(&mut editor, Vec::new());
+    assert_eq!(stands(&page, &editor), mended, "taken back at once");
+
+    editor.undo();
+    support::settled(&mut editor);
+    page.settle(&mut editor);
+    assert_eq!(stands(&page, &editor), (true, true, 1));
 }
 
 #[test]
@@ -410,7 +434,7 @@ fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
 
     support::files(&mut editor);
     let said = |editor: &mut Editor| -> Vec<(String, String)> {
-        let stopping = findings::stopping(editor);
+        let stopping = findings::problems(editor);
         let said = stopping.iter();
         said.map(|found| (found.name.clone(), found.under_its_name()))
             .collect()
@@ -427,7 +451,7 @@ fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
             ("The Hunt".to_owned(), nowhere.to_owned())
         ]
     );
-    let errand = findings::stopping(&mut editor).remove(0);
+    let errand = findings::problems(&mut editor).remove(0);
     assert_eq!(
         errand.sentence(),
         "Nobody offers Errand, and nobody takes it back"
@@ -439,10 +463,8 @@ fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
         Some(path("quest", "errand"))
     );
     let page = Page::of(&mut editor, "quest", "errand");
-    assert_eq!(
-        page.needs, None,
-        "the line under its name is for what it lacks itself"
-    );
+    let there = page.problems(&mut editor);
+    assert_eq!(there, unoffered.1, "its page says so too");
 
     let scene = format!("{}/scene.json", support::area());
     let lives = json!([{ "type": "life", "who": [{ "what": path("npc", "smith") }], "at": { "x": 4.0, "y": 4.0 } }]);
@@ -469,12 +491,8 @@ fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
     support::settled(&mut editor);
     editor.tell_of_load();
     let told = editor.messages.newest().expect("told").clone();
-    assert_eq!(
-        told.text,
-        "After this change nobody offers The Hunt. \
-         The game doesn't start until players can come to it."
-    );
-    let places = told.places();
+    assert_eq!(told.text, "After this change nobody offers The Hunt");
+    let places = &told.places;
     assert_eq!(places.len(), 1, "{told:?}");
     assert_eq!(places[0].file, hunt, "the quest, not who was edited");
 }
@@ -491,8 +509,8 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     write_outside(&mut editor, &puff, br#"{ "lasts": 1.0, "layers": [] }"#);
     support::files(&mut editor);
     let drawn = window.frame(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text == "1 to look at"), "{drawn:?}");
-    let hints = findings::to_look_at(&mut editor);
+    assert!(drawn.any(|text| text == "Warnings: 1"), "{drawn:?}");
+    let hints = findings::warnings(&mut editor);
     let hinted: Vec<(&str, &str)> = hints
         .iter()
         .map(|hint| (hint.thing.as_str(), hint.said.as_str()))
@@ -500,7 +518,7 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     assert_eq!(
         hinted,
         [(puff.as_str(), "has no layers, so it draws nothing")],
-        "what the loader warns of stops nothing and is to look at"
+        "what the loader warns of keeps nothing from being played"
     );
 
     let scene = scene_file(&support::area());
@@ -520,7 +538,7 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     editor.tell_of_load();
     let area = editor.name_of(&support::area());
     let goblin = RowSelection::parts("area", &support::area(), vec!["/2".to_owned()]);
-    for list in ["Show", "2 to look at"] {
+    for list in ["Show", "Warnings: 2"] {
         window.click(&mut editor, list);
         let told = window.told(&mut editor);
         let places = told.line.iter().flat_map(|line| &line.places);
@@ -561,21 +579,10 @@ fn the_state_of_the_game_counts_things_and_leads_to_what_is_wrong_with_each() {
     );
     support::files(&mut editor);
     window.press(&mut editor, Key::F5, Modifiers::NONE);
-    let told = editor.messages.newest().expect("why play doesn't start");
-    assert!(
-        told.alarming && told.text.contains("Orc needs"),
-        "{}",
-        told.text
-    );
-    editor.close_message();
-
-    window.click(&mut editor, "Stops the game: 1");
+    let shows = window.frame(&mut editor, Vec::new()).at("Show");
+    window.click_at(&mut editor, shows, PointerButton::Primary);
     assert_eq!(page_in_front(&editor), Some(EditorPage::Problems));
-    let drawn = window.frame(&mut editor, Vec::new());
-    assert!(
-        drawn.any(|text| text == "The game starts when these are fixed. Everything opens and edits."),
-        "{drawn:?}"
-    );
+    window.click(&mut editor, "Problems: 1");
     window.click(&mut editor, "Orc");
     assert_eq!(
         page_in_front(&editor).and_then(|page| page.file()),

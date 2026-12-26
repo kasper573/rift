@@ -154,6 +154,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
     assert!(page.picker.is_some(), "it asks which skill");
     answer(&mut page, &mut editor, "Howl");
     assert_eq!(skills(&page, &mut editor), [json!(path("skill", "howl"))]);
+    assert!(page.picker.is_none(), "it asks once");
 
     let adder = |page: &Page| {
         let lists = page.thing.lists.iter();
@@ -177,8 +178,7 @@ fn a_default_takes_a_row_of_things_once_asked_which_one_and_what_states_none_fol
         "what can't be added says why beside its adder: {:?}",
         page.drawn
     );
-    let on_the_line = editor.messages.newest().filter(|told| told.alarming);
-    assert_eq!(on_the_line.map(|told| told.text.as_str()), None);
+    assert_eq!(editor.messages.newest(), None);
     support::content(&mut editor);
     let deer = editor.read::<NpcDef>(&path("npc", "deer"));
     let deer = deer.expect("a project").expect("the deer");

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use engine::core::content::files::{self, FileShape, content_path};
+use engine::core::content::files::{FileShape, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
     AssetKind, NOTE_EXTENSION, STARTER_DIR, fields_file, name_of, parent_of, table_of, valid_name,
@@ -43,8 +43,8 @@ pub(crate) fn free_name(name: &str, taken: &HashSet<String>) -> String {
         .expect("a free name")
 }
 
-/// A file name made from what someone typed: lower case, and each run of anything else a name can't
-/// hold as one underscore.
+/// A file name made from what someone typed: its letters and digits in lower case, and each run of
+/// anything between them as one underscore, so that it reads as what was typed.
 pub(crate) fn name_from(text: &str) -> String {
     part_of_name(text).trim_matches('_').to_owned()
 }
@@ -52,8 +52,9 @@ pub(crate) fn name_from(text: &str) -> String {
 /// What `text` is within a name made of it and more.
 pub(crate) fn part_of_name(text: &str) -> String {
     let mut name = String::new();
-    for c in text.to_lowercase().chars() {
-        if files::name_char(c) {
+    let spoken = text.chars().filter(|c| !matches!(c, '\'' | '’'));
+    for c in spoken.flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
             name.push(c);
         } else if !name.ends_with('_') {
             name.push('_');
@@ -129,11 +130,26 @@ pub(crate) fn stem_for(name: &str, otherwise: &str) -> String {
         .unwrap_or_else(|| otherwise.to_owned())
 }
 
+/// Refuses a `name` that only a file's name can say, for a thing of `table` whose kind holds none or
+/// for anything else, where it has letters no file is named with.
+fn said_by_its_file(table: Option<&str>, name: &str) -> Result<(), String> {
+    if table.is_some_and(|table| registry().name_field(table).is_some()) {
+        return Ok(());
+    }
+    match name.chars().find(|c| c.is_alphabetic() && !c.is_ascii()) {
+        Some(letter) => Err(format!(
+            "Only the letters a to z can name it, and {letter} is none"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Makes a content file of `table` called `name` where its kind lies. It holds its name and nothing
 /// more. Gives its path.
 pub fn new_file(editor: &mut Editor, table: &str, name: &str) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
+    said_by_its_file(Some(table), name)?;
     let path = place_for(project, table, name);
     let mut edit = ContentEdit::new(format!("New {name}"));
     make::content_file(&mut edit, project, table, &path, name)?;
@@ -504,14 +520,16 @@ pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, Str
     let old = editor.name_of(path);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
+    if name == old {
+        return Ok(path.to_owned());
+    }
     let index = project.files.index();
     let table = table_of(path).filter(|_| index.is_content(path));
     let to = match table {
         Some(table) => renamed_thing(project, table, path, name)?,
         None => renamed_file(project, path, name)?,
     };
-    let called = table.and_then(|table| shown_name(project, table, path));
-    if to == path && called.is_none_or(|called| called == name) {
+    if to == path && table.is_none_or(|table| registry().name_field(table).is_none()) {
         return Ok(to);
     }
     // A group goes by its folder's name as its list words it, before and after.
@@ -537,6 +555,7 @@ fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Resu
             None => Err(format!("{} stays: {reason}", title_of_file(path))),
         };
     }
+    said_by_its_file(Some(table), name)?;
     let stem = stem_for(name, name_of(path));
     if stem == name_of(path) {
         return Ok(path.to_owned());
@@ -557,6 +576,7 @@ fn renamed_file(project: &Project, path: &str, name: &str) -> Result<String, Str
         let named = name.replace(['/', '\\'], " ");
         format!("{}.{NOTE_EXTENSION}", named.trim_start_matches('.'))
     } else {
+        said_by_its_file(None, name)?;
         format!("{}{}", stem_for(name, name_of(path)), name_kind(path))
     };
     let free = free_path(&project.files, folder, &file, &[path.to_owned()]);
@@ -585,30 +605,21 @@ fn rename_settled(
     } else {
         &[]
     };
-    let mut planned = moves::plan(project, steps, label)?;
+    let mut edit = moves::plan(project, steps, label)?;
     if let Some(table) = table {
         if made.is_some() && moved {
-            unidentified(&mut planned.edit, project, &step);
+            unidentified(&mut edit, project, &step);
         }
-        write_name(&mut planned.edit, project, table, &step.to, name);
+        write_name(&mut edit, project, table, &step.to, name);
     }
     let edit = match &made {
-        Some((made, _)) => planned.edit.amending(made),
-        None => planned.edit,
+        Some((made, _)) => edit.amending(made),
+        None => edit,
     };
     editor.try_apply(edit)?;
     moves::follow(editor, steps);
     if moved {
         lists::show_moved(editor, std::slice::from_ref(&step.to));
-    }
-    if made.is_none() {
-        editor.tell_undoable(match planned.rewritten {
-            0 => format!("{old} is now called {name}"),
-            1 => format!("{old} is now called {name}, also in the one place that names it"),
-            places => {
-                format!("{old} is now called {name}, also in the {places} places that name it")
-            }
-        });
     }
     Ok(())
 }

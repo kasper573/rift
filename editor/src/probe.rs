@@ -379,7 +379,6 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         text_size: editor.settings.text_size.0,
         line: shown.line.map(|line| EditorLine {
             text: line.text,
-            alarming: line.alarming,
             buttons: line
                 .buttons
                 .iter()
@@ -395,7 +394,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 .map(|place| EditorLinePlace {
                     file: place.file,
                     name: place.name,
-                    left: place.left,
+                    said: place.said,
                     rect: at(place.rect),
                 })
                 .collect(),
@@ -405,7 +404,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             problem: naming.problem,
             rect: at(naming.rect),
         }),
-        needs: shown.needs,
+        has_problems: shown.has_problems,
         problems: shown
             .problems
             .into_iter()
@@ -414,7 +413,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 name: problem.name,
                 fields: problem.fields,
                 sentence: problem.sentence,
-                stops: problem.stops,
+                warning: problem.warning,
                 rect: at(problem.rect),
                 button: problem.button.map(|(label, rect)| EditorLineButton {
                     label: label.to_owned(),

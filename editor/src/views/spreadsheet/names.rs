@@ -388,9 +388,7 @@ pub(super) fn keys(editor: &mut Editor, ui: &Ui, table: &str, sheet: &SheetShown
         };
         match copied {
             Ok(copies) => {
-                let said = words::counted(copies.len(), &lists::one_of_kind(table));
                 editor.views.spreadsheet.view_or_default(table).names = copies;
-                editor.tell_undoable(format!("{said} made as copies of those marked"));
             }
             Err(error) => editor.warn(error),
         }
@@ -544,7 +542,5 @@ fn rewrite(
             Some(())
         });
     }
-    editor.try_apply(edit)?;
-    editor.tell_undoable(format!("{new} is written for {old} in {count}"));
-    Ok(())
+    editor.try_apply(edit)
 }

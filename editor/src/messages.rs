@@ -1,9 +1,9 @@
-//! What the editor tells its designer, on the line under the top bar: the newest message with what
-//! can be done about it, the others that ask for something waiting behind it.
+//! What needs its designer's attention, told on the line under the top bar: an act that was refused,
+//! or what one left wrong elsewhere. An act whose outcome shows is never told of. The newest message
+//! shows with what can be done about it, the others that ask for something waiting behind it.
 
 use crate::app::Editor;
 use crate::deletion::{self, Deletion};
-use crate::import;
 use crate::keymap::EditorKey;
 use crate::moves;
 use crate::play;
@@ -18,13 +18,11 @@ pub struct Messages {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorMessage {
     pub text: String,
-    /// Whether it tells of something that went wrong or was refused.
-    pub alarming: bool,
     pub actions: Vec<MessageAction>,
-    /// What was deleted, for a message that tells of it.
+    /// The deletion that was refused, or that left what it tells of.
     pub deletion: Option<Deletion>,
-    /// The things an edit changed, for a message that tells of one that reached several.
-    pub changed: Vec<MessagePlace>,
+    /// The things it tells of, each with what is wrong with it now.
+    pub places: Vec<MessagePlace>,
     /// Whether the places it tells of show under the line.
     pub unfolded: bool,
     /// Whether it tells how things stand rather than of an act: it stays through what is done
@@ -32,30 +30,27 @@ pub struct EditorMessage {
     pub standing: bool,
 }
 
-/// A thing a message tells of, with what became of it.
+/// A thing a message tells of, with what is wrong with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessagePlace {
     /// Its file, which a click on it opens.
     pub file: String,
     pub name: String,
-    pub left: String,
+    pub said: String,
     /// What stands in its scene that this tells of, which the click selects.
     pub node: Option<String>,
 }
 
 impl EditorMessage {
-    pub fn places(&self) -> Vec<MessagePlace> {
-        let deleted = self.deletion.iter().flat_map(|deletion| &deletion.places);
-        let deleted = deleted.map(|place| MessagePlace {
-            file: place.file.clone(),
-            name: place.name.clone(),
-            left: match place.times {
-                1 => place.left.words().to_owned(),
-                times => format!("{} · {times} times", place.left.words()),
-            },
-            node: None,
-        });
-        deleted.chain(self.changed.iter().cloned()).collect()
+    pub(crate) fn new(text: impl Into<String>, actions: Vec<MessageAction>) -> EditorMessage {
+        EditorMessage {
+            text: text.into(),
+            actions,
+            deletion: None,
+            places: Vec::new(),
+            unfolded: false,
+            standing: false,
+        }
     }
 }
 
@@ -64,11 +59,6 @@ impl EditorMessage {
 pub enum MessageAction {
     /// Takes back the step told of, offered only while it is the last one of `applied`.
     Undo {
-        applied: usize,
-    },
-    /// Has what the step told of brought in as a prop be a model file alone, offered only while it
-    /// is the last one of `applied`.
-    OnlyTheModel {
         applied: usize,
     },
     ShowProblems,
@@ -81,7 +71,7 @@ pub enum MessageAction {
     /// Shows, or hides again, every place the message tells of.
     ShowPlaces,
     /// Has everything that named what was deleted name another thing instead.
-    UseAnother,
+    ReplaceUsages,
 }
 
 impl MessageAction {
@@ -96,7 +86,6 @@ impl MessageAction {
     pub fn label(self, message: &EditorMessage) -> &'static str {
         match self {
             MessageAction::Undo { .. } => "Undo",
-            MessageAction::OnlyTheModel { .. } => "It is something else",
             MessageAction::ShowProblems => "Show",
             MessageAction::ShowPlayLog => "Show the play log",
             MessageAction::PlayAgain => "Play again",
@@ -104,7 +93,7 @@ impl MessageAction {
             MessageAction::CloseAnyway => "Close without them",
             MessageAction::ShowPlaces if message.unfolded => "Hide",
             MessageAction::ShowPlaces => "Show",
-            MessageAction::UseAnother => "Use another instead…",
+            MessageAction::ReplaceUsages => "Replace usages with...",
         }
     }
 
@@ -115,9 +104,17 @@ impl MessageAction {
         }
     }
 
+    /// Why the button can't be pressed now, where it can't.
+    pub(crate) fn refused(self, editor: &Editor) -> Option<&'static str> {
+        match self {
+            MessageAction::PlayAgain => play::refused(editor),
+            _ => None,
+        }
+    }
+
     fn offered(self, editor: &Editor, message: &EditorMessage) -> bool {
         match self {
-            MessageAction::UseAnother => {
+            MessageAction::ReplaceUsages => {
                 let deletion = message.deletion.as_ref();
                 let project = editor.project.as_ref();
                 deletion.zip(project).is_some_and(|(deletion, project)| {
@@ -126,7 +123,7 @@ impl MessageAction {
                         .is_none_or(|applied| applied == project.history.applied())
                 })
             }
-            MessageAction::Undo { applied } | MessageAction::OnlyTheModel { applied } => editor
+            MessageAction::Undo { applied } => editor
                 .project
                 .as_ref()
                 .is_some_and(|project| project.history.applied() == applied),
@@ -135,8 +132,8 @@ impl MessageAction {
                 .as_ref()
                 .is_some_and(|project| !project.moved_outside.is_empty()),
             MessageAction::CloseAnyway => editor.closing.is_some(),
-            // What an edit changed is worth a look for as long as it is the last one.
-            MessageAction::ShowPlaces if message.deletion.is_none() => {
+            // What an edit left wrong is what is wrong for as long as it is the last one.
+            MessageAction::ShowPlaces => {
                 let undo = |action: &&MessageAction| matches!(action, MessageAction::Undo { .. });
                 let undo = message.actions.iter().find(undo);
                 undo.is_some_and(|undo| undo.offered(editor, message))
@@ -149,17 +146,12 @@ impl MessageAction {
         match self {
             // Folding the places in and out leaves the message where it is.
             MessageAction::ShowPlaces => {}
-            MessageAction::UseAnother => {
+            MessageAction::ReplaceUsages => {
                 if let Some(deletion) = message.deletion {
                     deletion::pick_another(editor, deletion);
                 }
             }
             MessageAction::Undo { .. } => editor.undo(),
-            MessageAction::OnlyTheModel { .. } => {
-                if let Err(why) = import::only_the_model(editor) {
-                    editor.warn(why);
-                }
-            }
             MessageAction::ShowProblems => editor.open_page(EditorPage::Problems),
             MessageAction::ShowPlayLog => editor.open_page(EditorPage::PlayLog),
             MessageAction::PlayAgain => play::again(editor),
@@ -194,67 +186,52 @@ impl Messages {
 }
 
 impl Editor {
-    pub fn tell(&mut self, text: impl Into<String>) {
-        self.tell_with(text, false, Vec::new());
-    }
-
     pub fn warn(&mut self, text: impl Into<String>) {
-        self.tell_with(text, true, Vec::new());
+        self.warn_with(text, Vec::new());
     }
 
-    /// Tells the designer of the step just made, with the button that takes it back.
-    pub fn tell_undoable(&mut self, text: impl Into<String>) {
+    /// Warns of what the step just made did wrong, with the button that takes it back.
+    pub fn warn_undoable(&mut self, text: impl Into<String>) {
         let undo = self.project.as_ref().map(|project| MessageAction::Undo {
             applied: project.history.applied(),
         });
-        self.tell_with(text, false, undo.into_iter().collect());
+        self.warn_with(text, undo.into_iter().collect());
     }
 
-    pub fn tell_with(
-        &mut self,
-        text: impl Into<String>,
-        alarming: bool,
-        actions: Vec<MessageAction>,
-    ) {
-        self.tell_message(EditorMessage {
-            text: text.into(),
-            alarming,
-            actions,
-            deletion: None,
-            changed: Vec::new(),
-            unfolded: false,
-            standing: false,
-        });
+    pub fn warn_with(&mut self, text: impl Into<String>, actions: Vec<MessageAction>) {
+        self.tell_message(EditorMessage::new(text, actions));
     }
 
     /// Tells what is wrong for as long as it is, whatever is done meanwhile.
     pub(crate) fn tell_standing(&mut self, text: String, actions: Vec<MessageAction>) {
         self.tell_message(EditorMessage {
-            text,
-            alarming: true,
-            actions,
-            deletion: None,
-            changed: Vec::new(),
-            unfolded: false,
             standing: true,
+            ..EditorMessage::new(text, actions)
         });
     }
 
-    /// Tells the designer of the step just made, which reached the things `changed`, with the
-    /// button that shows them and the one that takes it back.
-    pub(crate) fn tell_changed(&mut self, text: String, changed: Vec<MessagePlace>) {
+    /// Tells what the step just made left wrong with the things at `places`: what `deletion` did,
+    /// where it was one.
+    pub(crate) fn tell_left(
+        &mut self,
+        text: String,
+        places: Vec<MessagePlace>,
+        deletion: Option<Deletion>,
+    ) {
         let applied = self
             .project
             .as_ref()
             .map_or(0, |project| project.history.applied());
+        let replaces = deletion.as_ref().is_some_and(Deletion::replaceable);
+        let replace = replaces.then_some(MessageAction::ReplaceUsages);
+        let actions = [MessageAction::ShowPlaces]
+            .into_iter()
+            .chain(replace)
+            .chain([MessageAction::Undo { applied }]);
         self.tell_message(EditorMessage {
-            text,
-            alarming: false,
-            actions: vec![MessageAction::ShowPlaces, MessageAction::Undo { applied }],
-            deletion: None,
-            changed,
-            unfolded: false,
-            standing: false,
+            places,
+            deletion,
+            ..EditorMessage::new(text, actions.collect())
         });
     }
 

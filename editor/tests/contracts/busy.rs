@@ -24,7 +24,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
             let _ = told.send(());
             let _ = finished.recv();
         },
-        |editor, ()| editor.tell("Pondered"),
+        |editor, ()| editor.warn("Pondered"),
     );
     let mut frames = Frames::new(egui::vec2(1280.0, 800.0));
     let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {

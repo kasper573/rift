@@ -152,11 +152,12 @@ fn open_project_beside(folder: &Path, work: Work) -> Project {
     Project::open(folder, (shapes, work), &Progress::default()).expect("opens")
 }
 
-/// Deletes what is at `paths`, waiting for the editor: what its line tells of it.
-pub fn delete(editor: &mut Editor, paths: Vec<String>) -> EditorMessage {
+/// Deletes what is at `paths`, waiting for the game to load again: what the line tells of it.
+pub fn delete(editor: &mut Editor, paths: Vec<String>) -> Option<EditorMessage> {
     editor::deletion::delete(editor, paths);
-    editor.finish_busy();
-    editor.messages.newest().expect("the line tells it").clone()
+    files(editor);
+    editor.tell_of_load();
+    editor.messages.newest().cloned()
 }
 
 /// What the editor's line says last, such as why a gesture laid nothing.

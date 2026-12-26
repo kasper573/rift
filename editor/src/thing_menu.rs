@@ -1,12 +1,14 @@
 //! What can be done to one thing of the game, on its row in a list and on its page alike.
 
-use engine::core::content::{parent_of, table_of};
+use engine::core::content::{ContentFile, table_of};
+use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Ui};
 use ui::menu;
 
 use crate::app::Editor;
 use crate::deletion;
+use crate::import;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::moves::fixed_place;
@@ -26,7 +28,7 @@ pub enum ThingAction {
     MoveTo,
     BaseOn,
     ReplaceWith,
-    ShowFile,
+    OnlyTheModel,
     CopyJson,
     Delete,
 }
@@ -47,6 +49,8 @@ pub enum MenuOn {
 pub struct ThingMenu {
     content: bool,
     media: bool,
+    /// Whether it is a prop, whose model may stand without it.
+    prop: bool,
     based: bool,
     fixed: Option<&'static str>,
 }
@@ -56,6 +60,7 @@ impl ThingMenu {
         ThingMenu {
             content: index.is_content(path),
             media: index.media.contains(path),
+            prop: table_of(path) == Some(PropDef::TABLE),
             based: index.is_content(path)
                 && table_of(path).is_some_and(|table| registry().based(table)),
             fixed: fixed_place(path),
@@ -72,7 +77,7 @@ impl ThingMenu {
         for (index, group) in [
             going,
             &[Rename, Duplicate, MoveTo, BaseOn],
-            &[ReplaceWith, ShowFile, CopyJson],
+            &[ReplaceWith, OnlyTheModel, CopyJson],
             &[Delete],
         ]
         .into_iter()
@@ -84,6 +89,7 @@ impl ThingMenu {
             for &action in group {
                 let there = match action {
                     ReplaceWith => self.media,
+                    OnlyTheModel => self.prop,
                     BaseOn => self.based,
                     CopyJson => self.content,
                     _ => true,
@@ -130,7 +136,7 @@ impl ThingAction {
             ThingAction::MoveTo => "Move to a group…",
             ThingAction::BaseOn => "Base it on…",
             ThingAction::ReplaceWith => "Replace with…",
-            ThingAction::ShowFile => "Show file",
+            ThingAction::OnlyTheModel => "Keep only its model",
             ThingAction::CopyJson => "Copy as JSON",
             ThingAction::Delete => "Delete",
         }
@@ -152,7 +158,10 @@ impl ThingAction {
     fn moves_the_file(self) -> bool {
         matches!(
             self,
-            ThingAction::Rename | ThingAction::MoveTo | ThingAction::Delete
+            ThingAction::Rename
+                | ThingAction::MoveTo
+                | ThingAction::OnlyTheModel
+                | ThingAction::Delete
         )
     }
 }
@@ -203,9 +212,9 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
                 editor.warn(error);
             }
         }
-        ThingAction::ShowFile => {
-            if let Some(project) = &editor.project {
-                let _ = opener::open(project.root.join(parent_of(path)));
+        ThingAction::OnlyTheModel => {
+            if let Err(error) = import::only_the_model(editor, path) {
+                editor.warn(error);
             }
         }
         ThingAction::CopyJson => {
@@ -214,10 +223,6 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
                 .and_then(|fields| serde_json::to_string_pretty(&fields).ok());
             if let Some(text) = text {
                 editor.copied = Some(text);
-                {
-                    let named = editor.name_of(path);
-                    editor.tell(format!("Copied {named} as JSON"));
-                }
             }
         }
         ThingAction::Delete => deletion::delete(editor, vec![path.to_owned()]),

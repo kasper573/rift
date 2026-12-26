@@ -3,7 +3,7 @@
 use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align2, Id, Rect, Sense, Ui, Vec2};
 use ui::face::{self, Face, TextRole};
-use ui::{glyph, ink, theme, words};
+use ui::{glyph, ink, menu, theme, words};
 
 use super::answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead, called};
 use super::matching::{folded, marks};
@@ -137,7 +137,14 @@ fn rows(
             at += 1;
             let response = match row {
                 AnswerRow::Answer(answer) => {
-                    let response = answer_row(editor, ui, answer, &marked, is_lit);
+                    let refused = match &answer.leads {
+                        SearchLead::Command(command) => command.refused(editor),
+                        _ => None,
+                    };
+                    let drawn = ui.add_enabled_ui(refused.is_none(), |ui| {
+                        answer_row(editor, ui, answer, &marked, is_lit)
+                    });
+                    let response = menu::refused(drawn.inner, refused);
                     if ui.is_rect_visible(response.rect) {
                         told.answers
                             .push(told_of(editor, group, answer, is_lit, response.rect));

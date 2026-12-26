@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use ui::egui::{self, RichText};
 use ui::input::InputField;
-use ui::{dialog, form, theme, words};
+use ui::{dialog, form, theme};
 
 use engine::core::content::{Content, ContentFile, FolderReader, parent_of};
 use engine::core::math::{Pos, Rect};
@@ -114,7 +114,6 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
         &[],
     );
     let made = GroupDef { children: held };
-    let count = nodes::modules(&made.children).len();
     let mut edit = ContentEdit::new(format!("Save {} for reuse", title_of_file(&path)));
     edit.write_content(project, &path, &made)?;
     let after = project.reader_after(&edit);
@@ -135,11 +134,6 @@ pub fn save_for_reuse(editor: &mut Editor, frame: &AreaSnapshot, name: &str) -> 
     })?;
     editor.try_apply(edit)?;
     nodes::select(editor, &bundle, vec![first]);
-    editor.tell(format!(
-        "{} saved for reuse, {} in it; Ctrl Z takes it back",
-        name.trim(),
-        words::counted(count, "thing")
-    ));
     Ok(())
 }
 

@@ -2699,32 +2699,19 @@ pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {
     view.fitted = true;
 }
 
-/// Drops the selected nodes a change on disk took away; answers what was dropped, as the line says it.
-pub fn drop_gone(editor: &mut Editor) -> Option<String> {
-    let bundle = editor.selection.keys.first()?.clone();
+/// Drops the selected nodes a change on disk took away.
+pub fn drop_gone(editor: &mut Editor) {
+    let Some(bundle) = editor.selection.keys.first().cloned() else {
+        return;
+    };
     if !matches!(table_of(&bundle), Some(AreaDef::TABLE | GroupDef::TABLE)) {
-        return None;
+        return;
     }
     let read = nodes::bundle_of(editor, &bundle);
-    let before = editor.selection.parts.len();
     editor.selection.parts.retain(|part| {
         read.as_ref()
             .is_some_and(|read| nodes::node(read.nodes(), part).is_some())
     });
-    let gone = before - editor.selection.parts.len();
-    let what = match (gone, editor.selection.parts.is_empty()) {
-        (0, _) => return None,
-        (1, true) => "the selected node is gone, so the selection was cleared".to_owned(),
-        (n, true) => format!("the {n} selected nodes are gone, so the selection was cleared"),
-        (n, false) => format!(
-            "{n} selected node{} gone and left the selection",
-            if n == 1 { " is" } else { "s are" }
-        ),
-    };
-    Some(format!(
-        "{} changed on disk: {what}",
-        editor.name_of(&bundle)
-    ))
 }
 
 pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction) {

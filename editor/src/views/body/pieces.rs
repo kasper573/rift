@@ -156,8 +156,8 @@ pub fn remove_piece(
         Ok(())
     });
     if removed && chosen {
-        editor.tell_undoable(format!(
-            "{piece} is gone. Characters who wear it can't sign in while it is."
+        editor.warn_undoable(format!(
+            "Characters who wear {piece} can't sign in since it was taken out"
         ));
     }
     if removed && editor.views.body.views.contains(key) {

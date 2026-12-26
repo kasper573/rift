@@ -1311,7 +1311,7 @@ fn a_card_in_hand_waits_for_the_game_that_holds_its_thing() {
 /// A gesture that leaves the game with a flaw is laid, as one step, and its flaw is to look at as
 /// soon as the gesture's own load ends.
 #[test]
-fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
+fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_warned_of_at_once() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let stood = json!([
         {
@@ -1344,7 +1344,7 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
         found.iter().map(|flaw| flaw.problem.rule).collect()
     };
     let looked_at = |editor: &mut Editor| -> Vec<String> {
-        let found = editor::findings::to_look_at(editor);
+        let found = editor::findings::warnings(editor);
         found.into_iter().map(|found| found.thing).collect()
     };
     let stood = laid(&editor);
@@ -1394,7 +1394,7 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_to_look_at_at_once() {
 /// A door is told of as one players can't see until something by it marks it, at both its ends,
 /// and a mark that covers the ground it is entered by is a flaw to look at as soon as it is laid.
 #[test]
-fn a_door_is_to_look_at_while_nothing_marks_it_or_its_mark_covers_its_ground() {
+fn a_door_is_warned_of_while_nothing_marks_it_or_its_mark_covers_its_ground() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let game = town()
         .prop("arch", json!([]))
@@ -1426,7 +1426,7 @@ fn a_door_is_to_look_at_while_nothing_marks_it_or_its_mark_covers_its_ground() {
         let found_covered =
             (project.flaws.iter()).any(|flaw| flaw.problem.rule == "warp object has no ground");
         assert_eq!(found_covered, covered, "{mark:?}: {:?}", project.flaws);
-        let looked_at: Vec<String> = (editor::findings::to_look_at(&mut editor).into_iter())
+        let looked_at: Vec<String> = (editor::findings::warnings(&mut editor).into_iter())
             .map(|found| found.thing)
             .collect();
         for end in [area(), cellar.clone()] {
@@ -1828,7 +1828,7 @@ fn a_stretch_is_taken_out_of_an_inner_wall() {
     }
 }
 
-/// A house gives up its top storey with what stands on it, and the line says how much that is.
+/// A house gives up its top storey with what stands on it, and the step says how much that is.
 #[test]
 fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
     let rooms = json!([{ "rooms": [[[-8, -6], [8, -6], [8, 6], [-8, 6]]] }, {}]);
@@ -1886,7 +1886,10 @@ fn a_storey_taken_off_a_house_goes_with_what_stands_on_it() {
     assert_eq!(support::refused(&mut editor), None);
     assert_eq!(standing(&editor), (1, vec![0, 0]));
     assert_eq!(copies(&editor), 1, "the copy that stands upstairs goes too");
-    assert!(support::told(&editor).contains("3 things"));
+    let history = &editor.project.as_ref().expect("a project").history;
+    let step = history.steps().last().expect("a step").words.clone();
+    let with = "the top storey taken off, with the 3 things on it";
+    assert!(step.ends_with(with), "{step}");
     let (row, _) = house_of(&editor).expect("the house");
     assert_eq!(editor.selection.parts, [row], "the house stays selected");
     editor.undo();
