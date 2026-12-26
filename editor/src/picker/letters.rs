@@ -37,7 +37,6 @@ impl PickSource for LettersSource {
             name: title_of_file(&folder),
             folder: parent_of(&folder).to_owned(),
             note: None,
-            blocked: None,
             pick: PickedKey::new(self.kind(), folder),
         })
         .collect()

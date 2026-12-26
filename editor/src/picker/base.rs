@@ -1,6 +1,6 @@
 use engine::core::content::parent_of;
 
-use super::rows::{called, new_label};
+use super::rows::{called, misfit, new_label};
 use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
 use crate::forms::{FormAction, FormCx, name_of_thing};
 use crate::icons::{self, KindIcon};
@@ -14,14 +14,10 @@ pub(crate) struct BaseSource<'a> {
 }
 
 impl BaseSource<'_> {
-    fn blocked(&self, cx: &FormCx, path: &str) -> Option<String> {
+    fn fits(&self, cx: &FormCx, path: &str) -> bool {
         let reader = cx.project.reader();
-        let base = reader.scope().files_named(self.table)?.base_of(path);
-        if let Some(base) = base {
-            let base = name_of_thing(cx.project, base);
-            return Some(format!("is based on {base}, so nothing can be based on it"));
-        }
-        None
+        let named = reader.scope().files_named(self.table);
+        named.is_none_or(|files| files.base_of(path).is_none())
     }
 }
 
@@ -37,12 +33,11 @@ impl PickSource for BaseSource<'_> {
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
         let others = cx.files.paths_of(self.table).into_iter();
         others
-            .filter(|path| path != self.key)
+            .filter(|path| path != self.key && self.fits(cx, path))
             .map(|path| PickerCandidate {
                 name: name_of_thing(cx.project, &path),
                 folder: parent_of(&path).to_owned(),
                 note: None,
-                blocked: self.blocked(cx, &path),
                 pick: PickedKey::new(self.table, path),
             })
             .collect()
@@ -60,9 +55,10 @@ impl PickSource for BaseSource<'_> {
     fn accepts(&self, cx: &FormCx, dragged: &Dragged) -> Result<PickedKey, String> {
         match dragged {
             Dragged::Row { table, key } if table == self.table && key != self.key => {
-                match self.blocked(cx, key) {
-                    Some(reason) => Err(format!("{} {reason}", name_of_thing(cx.project, key))),
-                    None => Ok(PickedKey::new(self.table, key.as_str())),
+                if self.fits(cx, key) {
+                    Ok(PickedKey::new(self.table, key.as_str()))
+                } else {
+                    Err(misfit(&name_of_thing(cx.project, key)))
                 }
             }
             _ => Err(format!("this takes another {}", self.one())),

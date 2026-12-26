@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::draft;
 use ui::egui::{self, Ui};
-use ui::field::{self as control, Choice, FieldRow};
+use ui::field::{self as control, FieldRow};
 use ui::glyph::Mark;
 use ui::input::{self, InputField, NumberField};
 use ui::{controls, face, form, menu, panel, sheet};
@@ -299,20 +299,11 @@ fn quest(ui: &mut Ui, cx: &mut FormCx, key: &str, entry: &mut Value, path: &str)
     let Ok(mut told) = QuestMoment::deserialize(&*entry) else {
         return FormChange::default();
     };
-    let words = STANDINGS.map(|standing| standing_words(cx.root, standing));
-    let choices: Vec<Choice> = words
-        .iter()
-        .map(|title| Choice { title, about: None })
-        .collect();
-    let mut changed = false;
-    let picked = STANDINGS.iter().position(|standing| *standing == told.is);
-    let (_, pressed) = control::sides(ui, "Where it stands", &choices, picked);
-    if let Some(standing) = pressed
-        .map(|pressed| STANDINGS[pressed])
-        .filter(|is| *is != told.is)
-    {
-        told = QuestMoment::of(standing);
-        changed = true;
+    let mut is = told.is;
+    let words = |standing| standing_words(cx.root, standing);
+    let mut changed = control::kind_of(ui, "Where it stands", &STANDINGS, words, &mut is).1;
+    if changed {
+        told = QuestMoment::of(is);
     }
     if told.is == QuestState::Active {
         let sheet = Sheet::of(cx);
@@ -445,7 +436,7 @@ fn moments(ui: &mut Ui, cx: &FormCx, character: &Map<String, Value>) -> Option<(
             for moment in Moment::all(cx, &sheet, quest) {
                 let party = moment.party(&sheet, parties.as_ref(), quest);
                 let hint = moment.hint(cx, &sheet, quest, party);
-                if ui::menu::line(ui, &moment.label(), &hint, None, false).clicked() {
+                if ui::menu::line(ui, &moment.label(), &hint, false).clicked() {
                     picked = Some((quest, moment));
                 }
             }
@@ -478,11 +469,9 @@ fn memory(ui: &mut Ui, cx: &mut FormCx, key: &str, entry: &mut Value, path: &str
     let held = MemoryValue::deserialize(&*entry).ok();
     let set = match kind_of_memory(cx, key) {
         ValueType::Boolean => {
-            let choices = ["No", "Yes"].map(|title| Choice { title, about: None });
             let on = matches!(held, Some(MemoryValue::Bool(true)));
-            let (_, pressed) =
-                control::sides(ui, "What it remembers", &choices, Some(usize::from(on)));
-            pressed.map(|pressed| MemoryValue::Bool(pressed == 1))
+            let (_, pressed) = control::yes_or_no(ui, "What it remembers", Some(on));
+            pressed.map(MemoryValue::Bool)
         }
         ValueType::Text => {
             let text = match &held {

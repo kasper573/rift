@@ -520,7 +520,7 @@ fn the_ground_lists_what_paints_it_and_its_rows_only_pick_up_and_frame() {
 }
 
 #[test]
-fn a_saved_group_that_would_hold_itself_is_refused_with_the_chain() {
+fn a_saved_group_can_hold_no_copy_that_holds_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let game = painted_game().group(
         "dais",
@@ -531,11 +531,10 @@ fn a_saved_group_that_would_hold_itself_is_refused_with_the_chain() {
     let rug = path("group", "rug");
     let dais = path("group", "dais");
 
-    assert!(placement::holds_itself(files, &rug, &rug).is_some());
-    let reason = placement::holds_itself(files, &rug, &dais).expect("refused");
-    assert!(reason.contains("Dais"), "{reason}");
-    assert!(placement::holds_itself(files, &dais, &rug).is_none());
-    assert!(placement::holds_itself(files, &area(), &dais).is_none());
+    assert!(placement::holds_itself(files, &rug, &rug));
+    assert!(placement::holds_itself(files, &rug, &dais));
+    assert!(!placement::holds_itself(files, &dais, &rug));
+    assert!(!placement::holds_itself(files, &area(), &dais));
 }
 
 #[test]

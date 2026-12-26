@@ -24,6 +24,7 @@ pub struct StatusTypeDef {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub description: String,
     /// Whether a status of the kind is harmful, unless the status says otherwise.
     pub harmful: bool,

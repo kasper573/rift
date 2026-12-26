@@ -174,14 +174,10 @@ pub struct MarketSettings {
     /// The lengths a seller may choose from.
     #[schemars(title = "An offer lasts")]
     pub durations: Vec<Seconds>,
-    /// The item the deposit is paid in.
-    #[schemars(transform = SchemaMark::Blank.with("the currency"))]
+    /// What a listing costs, kept by the market unless the listing is taken.
+    #[schemars(transform = SchemaMark::Blank.with("none"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(title = "Deposit paid in")]
-    pub deposit_currency: Option<ItemId>,
-    /// How many of the deposit currency a listing costs, kept by the market unless the listing
-    /// is taken.
-    pub deposit: u32,
+    pub deposit: Option<ItemStack>,
     /// How many listings an account may have up at once.
     #[schemars(title = "Offers each")]
     pub max_listings: u32,
@@ -191,22 +187,9 @@ pub struct MarketSettings {
 }
 
 impl MarketSettings {
-    /// What listing costs.
-    pub fn deposit(&self) -> ItemStack {
-        ItemStack::new(self.deposit_currency.unwrap_or(self.currency), self.deposit)
-    }
-
-    /// What a listing of `goods` costs its seller: the goods, and the deposit unless it is none.
+    /// What a listing of `goods` costs its seller: the goods, and the deposit.
     pub fn costs(&self, goods: &[ItemStack]) -> Vec<ItemStack> {
-        goods.iter().chain(&self.deposit_paid()).copied().collect()
-    }
-
-    /// The deposit a listing is put up with, none when it costs none.
-    pub fn deposit_paid(&self) -> Vec<ItemStack> {
-        Some(self.deposit())
-            .filter(|deposit| deposit.count > 0)
-            .into_iter()
-            .collect()
+        goods.iter().copied().chain(self.deposit).collect()
     }
 
     /// Why the market refuses a listing of `goods` for `price` from a seller with `bag` who has
@@ -762,7 +745,10 @@ pub(crate) fn check(loading: &mut Loading, content: &Content, settings: &GameSet
     if let Some(market) = &settings.market {
         let named = [
             ("/market/currency", Some(market.currency)),
-            ("/market/deposit_currency", market.deposit_currency),
+            (
+                "/market/deposit/item",
+                market.deposit.map(|deposit| deposit.item),
+            ),
         ];
         for (pointer, item) in named {
             let Some(item) = item else {
@@ -920,7 +906,7 @@ fn list(
         seller: by.clone(),
         goods: goods.into(),
         price: price.into(),
-        deposit: settings.deposit_paid().into(),
+        deposit: Vec::from_iter(settings.deposit).into(),
         ends: settling.now.after(duration),
     });
     settling.unwritten.put(listing);

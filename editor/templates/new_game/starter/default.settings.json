@@ -533,7 +533,6 @@
       86400.0,
       172800.0
     ],
-    "deposit": 0,
     "max_listings": 20,
     "page_rows": 20
   },

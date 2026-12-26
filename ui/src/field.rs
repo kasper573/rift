@@ -301,7 +301,10 @@ pub fn beside_of(
                 });
             }
             if off {
-                let pressed = take_off(ui, label).on_hover_text(from);
+                let pressed = take_off(ui, label);
+                if !wordy {
+                    pressed.clone().on_hover_text(from);
+                }
                 act(&mut beside, pressed, FieldAct::TakeOff);
             } else if !wordy {
                 response.on_hover_text(from);
@@ -359,103 +362,129 @@ pub struct Choice<'a> {
     pub about: Option<&'a str>,
 }
 
-/// The width the `choices` of a field take side by side.
-pub fn sides_width(ui: &Ui, choices: &[Choice]) -> f32 {
-    let wide = |choice: &Choice| side_words(ui, choice, ink::INK2).size().x + SIDE_MARGINS;
-    choices.iter().map(wide).sum()
-}
-
-fn side_words(ui: &Ui, choice: &Choice, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
-    egui::WidgetText::from(face::body(choice.title).color(ink)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    )
-}
-
-/// The room beside the words of one of a few choices side by side.
-const SIDE_MARGINS: f32 = 16.0;
-
-/// The few `choices` of a field side by side, the one at `picked` pressed in: which was pressed
-/// now. `name` is what the whole is called.
-pub fn sides(
-    ui: &mut Ui,
-    name: &str,
-    choices: &[Choice],
-    picked: Option<usize>,
-) -> (Response, Option<usize>) {
+/// The answers *No* and *Yes* side by side, the one that stands pressed in: which was pressed now.
+/// `name` is what the question is called.
+pub fn yes_or_no(ui: &mut Ui, name: &str, stands: Option<bool>) -> (Response, Option<bool>) {
     let mut pressed = None;
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let backwards = ui.layout().prefer_right_to_left();
-        for nth in 0..choices.len() {
-            // They read from left to right wherever they are laid from the right.
-            let index = if backwards {
-                choices.len() - 1 - nth
-            } else {
-                nth
-            };
-            let choice = &choices[index];
-            let on = picked == Some(index);
-            let ink = if on { ink::RUBRIC } else { ink::INK2 };
-            let text = side_words(ui, choice, ink);
-            let size = Vec2::new(text.size().x + SIDE_MARGINS, CONTROL_HEIGHT);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            response.widget_info(|| {
-                let said = format!("{name}: {}", choice.title);
-                WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, said)
-            });
-            let radius = controls::RADIUS as u8;
-            let corners = egui::CornerRadius {
-                nw: if index == 0 { radius } else { 0 },
-                sw: if index == 0 { radius } else { 0 },
-                ne: if index + 1 == choices.len() {
-                    radius
-                } else {
-                    0
-                },
-                se: if index + 1 == choices.len() {
-                    radius
-                } else {
-                    0
-                },
-            };
-            let fill = match (on, response.hovered()) {
-                (true, _) => ink::LIGHT,
-                (false, true) => ink::ink_wash(0.08),
-                (false, false) => ink::ink_wash(0.03),
-            };
-            let edge = if on { ink::INK2 } else { theme::BORDER };
-            ui.painter().rect(
-                rect,
-                corners,
-                fill,
-                egui::Stroke::new(1.0, edge),
-                egui::StrokeKind::Inside,
-            );
-            let at = rect.center() - text.size() / 2.0;
-            ui.painter().galley(at, text, ink);
-            if response.has_focus() {
-                controls::focus_ring(ui.painter(), rect, controls::RADIUS);
-            }
-            let response = match choice.about {
-                Some(about) => response.on_hover_text(about),
-                None => response,
-            };
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                pressed = Some(index);
+        let mut answers = [false, true];
+        // They read from left to right wherever they are laid from the right.
+        if ui.layout().prefer_right_to_left() {
+            answers.reverse();
+        }
+        for yes in answers {
+            if answer(ui, name, yes, stands == Some(yes)).clicked() {
+                pressed = Some(yes);
             }
         }
     });
     (
         row.response,
-        pressed.filter(|pressed| picked != Some(*pressed)),
+        pressed.filter(|pressed| stands != Some(*pressed)),
     )
 }
+
+/// How wide the two answers of [`yes_or_no`] stand.
+pub const YES_OR_NO: f32 = 2.0 * ANSWER;
+const ANSWER: f32 = 38.0;
+
+fn answer(ui: &mut Ui, name: &str, yes: bool, on: bool) -> Response {
+    let title = if yes { "Yes" } else { "No" };
+    let ink = if on { ink::RUBRIC } else { ink::INK2 };
+    let size = Vec2::new(ANSWER, CONTROL_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        let said = format!("{name}: {title}");
+        WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, said)
+    });
+    let radius = controls::RADIUS as u8;
+    let (left, right) = if yes { (0, radius) } else { (radius, 0) };
+    let corners = egui::CornerRadius {
+        nw: left,
+        sw: left,
+        ne: right,
+        se: right,
+    };
+    let fill = match (on, response.hovered()) {
+        (true, _) => ink::LIGHT,
+        (false, true) => ink::ink_wash(0.08),
+        (false, false) => ink::ink_wash(0.03),
+    };
+    let edge = if on { ink::INK2 } else { theme::BORDER };
+    ui.painter().rect(
+        rect,
+        corners,
+        fill,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        title,
+        face::TextRole::Body.font_id(),
+        ink,
+    );
+    if response.has_focus() {
+        controls::focus_ring(ui.painter(), rect, controls::RADIUS);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A dropdown of the kinds `choices` a thing may be of, no wider than the longest of their names:
+/// which was picked now. What the one that stands brings of its own goes beside it.
+pub fn kinds(
+    ui: &mut Ui,
+    name: &str,
+    choices: &[Choice],
+    picked: Option<usize>,
+) -> (Response, Option<usize>) {
+    let shown = match picked {
+        Some(picked) => egui::RichText::new(choices[picked].title),
+        None => theme::muted(CHOOSE),
+    };
+    let width = kinds_width(choices.iter().map(|choice| choice.title));
+    let width = width.min(ui.available_width().max(LEAST_KINDS));
+    ui.push_id(name, |ui| dropdown(ui, name, shown, width, choices, picked))
+        .inner
+}
+
+/// A dropdown of the `kinds` a thing may be of, each called by `title`, that sets which it `is`:
+/// whether another was picked now.
+pub fn kind_of<T: Copy + PartialEq, S: AsRef<str>>(
+    ui: &mut Ui,
+    name: &str,
+    kinds: &[T],
+    title: impl Fn(T) -> S,
+    is: &mut T,
+) -> (Response, bool) {
+    let titles: Vec<S> = kinds.iter().map(|kind| title(*kind)).collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .map(|title| Choice {
+            title: title.as_ref(),
+            about: None,
+        })
+        .collect();
+    let stands = kinds.iter().position(|kind| kind == is);
+    let (response, picked) = self::kinds(ui, name, &choices, stands);
+    if let Some(picked) = picked {
+        *is = kinds[picked];
+    }
+    (response, picked.is_some())
+}
+
+/// How wide the dropdown of kinds called `titles` stands.
+pub fn kinds_width<'t>(titles: impl Iterator<Item = &'t str>) -> f32 {
+    let longest = titles.map(|title| title.chars().count()).max();
+    (longest.unwrap_or_default() as f32 * 6.6 + 42.0).clamp(LEAST_KINDS, MOST_KINDS)
+}
+
+/// What a dropdown nothing is picked in says.
+pub const CHOOSE: &str = "Choose…";
+const LEAST_KINDS: f32 = 84.0;
+const MOST_KINDS: f32 = 220.0;
 
 /// A dropdown of `choices`, each with what it is under its title, `width` wide and showing `shown`:
 /// which was picked now. `name` is what the whole is called.
@@ -468,13 +497,15 @@ pub fn dropdown(
     picked: Option<usize>,
 ) -> (Response, Option<usize>) {
     let mut pressed = None;
+    let explained = choices.iter().any(|choice| choice.about.is_some());
+    let least = if explained { EXPLAINED } else { width };
     let combo = controls::combo(ui.id().with("choices"))
         .named(name)
         .width(width)
         .truncate()
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            ui.set_min_width(CHOICES);
+            ui.set_min_width(least);
             for (index, choice) in choices.iter().enumerate() {
                 let mut words = egui::text::LayoutJob::default();
                 let title = face::TextRole::Body.format(ink::INK);
@@ -483,7 +514,7 @@ pub fn dropdown(
                     let small = face::TextRole::Small.format(ink::INK3);
                     words.append(&format!("\n{about}"), 0.0, small);
                 }
-                words.wrap.max_width = CHOICES.max(ui.available_width()) - 16.0;
+                words.wrap.max_width = least.max(ui.available_width()) - 16.0;
                 let row = egui::Button::selectable(picked == Some(index), words)
                     .wrap()
                     .min_size(Vec2::new(ui.available_width(), 0.0));
@@ -507,7 +538,8 @@ pub fn dropdown(
     )
 }
 
-const CHOICES: f32 = 300.0;
+/// The least room a list of choices takes that says what each is.
+const EXPLAINED: f32 = 300.0;
 
 /// A box that holds nothing yet, saying what that means: a press sets something in it.
 pub fn blank(ui: &mut Ui, words: &str, said: &str) -> Response {

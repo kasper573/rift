@@ -659,19 +659,31 @@ fn new_listing(ui: &mut Ui, world: &mut World, settings: &MarketSettings) {
                     .duration
                     .min(settings.durations.len() - 1);
                 ui.horizontal(|ui| {
-                    ui.label(words.market.lasts());
-                    for (index, &length) in settings.durations.iter().enumerate() {
-                        let label = words.time.exact(length);
-                        if ui.selectable_label(duration == index, label).clicked() {
-                            duration = index;
-                        }
-                    }
+                    let named = words.market.lasts();
+                    ui.label(named);
+                    let lengths = settings.durations.iter();
+                    let lengths: Vec<String> =
+                        lengths.map(|length| words.time.exact(*length)).collect();
+                    controls::combo("how long it lasts")
+                        .named(named)
+                        .selected_text(lengths[duration].as_str())
+                        .fitting(lengths.iter().cloned())
+                        .show_ui(ui, |ui| {
+                            for (index, length) in lengths.iter().enumerate() {
+                                let lit = duration == index;
+                                if ui.selectable_label(lit, length).clicked() {
+                                    duration = index;
+                                }
+                            }
+                        });
                 });
                 world.resource_mut::<Browse>().duration = duration;
                 ui.add_space(6.0);
-                let deposit = words.market.deposit(settings.deposit().named());
-                line(ui, world, &deposit, TextRole::Small, ink::INK2, false);
-                ui.add_space(6.0);
+                if let Some(deposit) = settings.deposit {
+                    let deposit = words.market.deposit(deposit.named());
+                    line(ui, world, &deposit, TextRole::Small, ink::INK2, false);
+                    ui.add_space(6.0);
+                }
                 let refusal = listing_refusal(world, settings, &goods, &priced);
                 let create = words.market.create();
                 let pressed = match (waiting(world), &refusal) {

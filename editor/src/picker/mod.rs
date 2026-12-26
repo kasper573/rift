@@ -1,8 +1,7 @@
 //! The picker: how every reference is given what it names. A box holds one [`PickedKey`] and draws
 //! it as a chip; pressing the chip opens the list of what a [`PickSource`] offers: first what makes
-//! a new one, then the ones used last, then all of them by group, and at the end what doesn't fit,
-//! with why. Typing narrows it. What is dragged from a list onto the chip is taken as well, where
-//! it fits.
+//! a new one, then the ones used last, then all of them by group. Typing narrows it. What is
+//! dragged from a list onto the chip is taken as well, where it fits.
 
 pub mod assets;
 pub(crate) mod base;
@@ -12,7 +11,7 @@ pub mod rows;
 
 pub use self::assets::AssetSource;
 pub use self::rows::RowSource;
-pub(crate) use self::rows::suits;
+pub(crate) use self::rows::{misfit, suits};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -118,8 +117,6 @@ pub struct PickerCandidate {
     pub folder: String,
     /// What stands at the end of its line.
     pub note: Option<String>,
-    /// Why it doesn't fit here, when it doesn't.
-    pub blocked: Option<String>,
 }
 
 /// The first line of the list: what makes the thing picked there and then.
@@ -138,12 +135,13 @@ pub(crate) trait PickSource {
     fn one(&self) -> String;
     /// What the field says while it holds nothing.
     fn invites(&self) -> String {
-        "Choose…".to_owned()
+        ui::field::CHOOSE.to_owned()
     }
     /// The kinds listed together, where there are several.
     fn categories(&self) -> Vec<PickerCategory> {
         Vec::new()
     }
+    /// What fits the field.
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate>;
     /// Whether a pick stands before all others, whatever it is called.
     fn comes_first(&self, _pick: &PickedKey) -> bool {
@@ -167,6 +165,29 @@ pub(crate) trait PickSource {
 pub fn row(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &mut String, path: &str) -> bool {
     let mut pick = PickedKey::new(table, key.as_str());
     let changed = field(ui, cx, &RowSource::table(table, path), &mut pick, path);
+    if changed {
+        *key = pick.key;
+    }
+    changed
+}
+
+/// The same as wide as what it names, up to the room there is, and with no arrow to its page.
+pub(crate) fn fitted_row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    table: &str,
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let mut pick = PickedKey::new(table, key.as_str());
+    let changed = picked_in_chip(
+        ui,
+        cx,
+        &RowSource::table(table, path),
+        &mut pick,
+        path,
+        true,
+    );
     if changed {
         *key = pick.key;
     }
@@ -397,7 +418,7 @@ pub(crate) fn row_added_by_name(
 /// A thing named among others, with what takes it off.
 pub(crate) struct NamedThing {
     pub rect: Rect,
-    pub opened: bool,
+    pub opens: egui::Response,
     pub off: egui::Response,
 }
 
@@ -419,23 +440,22 @@ pub(crate) fn named(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &str) -> Nam
                 .selectable(false)
                 .sense(Sense::click());
             let room = (ui.available_width() - TAKEN_OFF).max(0.0);
-            let opened = ui
+            let opens = ui
                 .scope(|ui| {
                     ui.set_max_width(room);
                     ui.add(words.truncate())
                 })
                 .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Open {name}"))
-                .clicked();
-            (opened, controls::remove(ui, &format!("Take {name} off")))
+                .on_hover_text(format!("Open {name}"));
+            (opens, controls::remove(ui, &format!("Take {name} off")))
         })
         .inner
     });
-    let (opened, off) = shown.inner;
+    let (opens, off) = shown.inner;
     NamedThing {
         rect: shown.response.rect,
-        opened,
+        opens,
         off,
     }
 }
@@ -485,7 +505,8 @@ pub(crate) fn letters_of(ui: &mut Ui, cx: &mut FormCx, folder: &mut String, path
     changed
 }
 
-/// The field itself: the chip, the arrow button, the drop target and the popover.
+/// The field itself: the chip, the arrow button, the drop target and the popover. In a cell it is
+/// as wide as what it names, elsewhere as wide as the room.
 pub fn field(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -493,18 +514,56 @@ pub fn field(
     pick: &mut PickedKey,
     path: &str,
 ) -> bool {
+    if cx.in_a_cell {
+        return ui
+            .horizontal(|ui| {
+                let room = ui.available_width() - ARROW - ui.spacing().item_spacing.x;
+                let chip = ui.scope(|ui| {
+                    ui.set_max_width(room.max(0.0));
+                    picked_in_chip(ui, cx, source, pick, path, true)
+                });
+                arrow(ui, cx, source, pick);
+                chip.inner
+            })
+            .inner;
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        arrow(ui, cx, source, pick);
+        picked_in_chip(ui, cx, source, pick, path, false)
+    })
+    .inner
+}
+
+/// The arrow that opens the page of the pick, where it has one.
+fn arrow(ui: &mut Ui, cx: &mut FormCx, source: &dyn PickSource, pick: &PickedKey) {
+    if pick.is_empty() {
+        return;
+    }
+    let name = source.named(cx, pick);
+    let Some(opens) = source.opens(pick) else {
+        return;
+    };
+    let said = format!("Open {name}");
+    let arrow = glyph::button(ui, Mark::Arrow, ARROW, theme::MUTED, &said);
+    cx.leads(&arrow, || opens);
+}
+
+const ARROW: f32 = 22.0;
+
+/// The chip a value is picked in, with its popover, `fitted` to what it names or as wide as the
+/// room: whether another was picked.
+fn picked_in_chip(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    source: &dyn PickSource,
+    pick: &mut PickedKey,
+    path: &str,
+    fitted: bool,
+) -> bool {
     let id = ui.id().with(path).with("picker");
     let mut changed = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if !pick.is_empty()
-            && let Some(action) = source.opens(pick)
-            && glyph::button(ui, Mark::Arrow, 22.0, theme::MUTED, "Open")
-                .on_hover_text(format!("Open {}", source.named(cx, pick)))
-                .clicked()
-        {
-            cx.actions.push(action);
-        }
-        let response = chip(ui, cx, source, pick, path);
+    {
+        let response = chip(ui, cx, source, pick, path, fitted);
         if let Some(dragged) = response.dnd_hover_payload::<Dragged>() {
             let verdict = source.accepts(cx, &dragged);
             let (ink, text) = match &verdict {
@@ -555,7 +614,7 @@ pub fn field(
             .width(WIDTH);
         let shown = popup.show(|ui| choose(ui, cx, source, pick, path, id));
         let Some(chosen) = shown.map(|shown| shown.inner) else {
-            return;
+            return changed;
         };
         match chosen {
             Some(Chosen::Pick(chosen)) if chosen != *pick => {
@@ -568,7 +627,7 @@ pub fn field(
         if !egui::Popup::is_id_open(ui.ctx(), id) {
             response.request_focus();
         }
-    });
+    }
     changed
 }
 
@@ -579,28 +638,46 @@ fn chip(
     source: &dyn PickSource,
     pick: &PickedKey,
     path: &str,
+    fitted: bool,
 ) -> egui::Response {
     let name = if pick.is_empty() {
-        cx.said_while_empty().unwrap_or_else(|| source.invites())
+        {
+            let said = cx.said_while_empty().filter(|said| !said.is_empty());
+            said.unwrap_or_else(|| source.invites())
+        }
     } else {
         source.named(cx, pick)
     };
     let response = controls::pressable(ui, |ui| {
         input::frame().show(ui, |ui| {
+            let mut named = |ui: &mut Ui| {
+                let words = if pick.is_empty() {
+                    theme::muted(&name)
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    let mut unlimited = u32::MAX;
+                    face(ui, cx, source, pick, rect, &mut unlimited);
+                    face::body(&name)
+                };
+                ui.add(egui::Label::new(words).truncate().selectable(false));
+            };
+            let caret = Mark::CaretDown.text(11.0).color(theme::MUTED);
+            if fitted {
+                ui.horizontal(|ui| {
+                    ui.set_height(input::ROW_HEIGHT);
+                    let room = (ui.available_width() - CARET).max(0.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        named(ui);
+                    });
+                    ui.label(caret);
+                });
+                return;
+            }
             let row = egui::vec2(ui.available_width(), input::ROW_HEIGHT);
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                ui.label(Mark::CaretDown.text(11.0).color(theme::MUTED));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let words = if pick.is_empty() {
-                        theme::muted(&name)
-                    } else {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        let mut unlimited = u32::MAX;
-                        face(ui, cx, source, pick, rect, &mut unlimited);
-                        face::body(&name)
-                    };
-                    ui.add(egui::Label::new(words).truncate().selectable(false));
-                });
+                ui.label(caret);
+                ui.with_layout(Layout::left_to_right(Align::Center), named);
             });
         })
     })
@@ -619,6 +696,9 @@ fn chip(
     }
     response.on_hover_text(shown_path(&pick.key))
 }
+
+/// The room the caret of a chip takes after what it names.
+const CARET: f32 = 18.0;
 
 /// What was chosen in an open list.
 pub(crate) enum Chosen {
@@ -731,9 +811,7 @@ pub(crate) fn choose(
     let chosen = pressed.or(lit.filter(|_| enter));
     let chosen = chosen.and_then(|line| match &list.lines[line] {
         Line::New => new.and_then(|new| new.gives),
-        Line::Thing(candidate, _) if candidate.blocked.is_none() => {
-            Some(Chosen::Pick(candidate.pick.clone()))
-        }
+        Line::Thing(candidate, _) => Some(Chosen::Pick(candidate.pick.clone())),
         _ => None,
     });
     if let Some(Chosen::Pick(pick)) = &chosen {
@@ -785,14 +863,12 @@ impl Listed {
                     || candidate.name.to_lowercase().contains(&needle)
                     || name_of(&candidate.pick.key).contains(&needle))
         };
-        let (fits, misfits): (Vec<_>, Vec<_>) = (found.candidates.iter())
-            .filter(passes)
-            .partition(|candidate| candidate.blocked.is_none());
+        let fits: Vec<_> = found.candidates.iter().filter(passes).collect();
         let mut listed = Listed { lines: Vec::new() };
         if makes_new {
             listed.lines.push(Line::New);
         }
-        if fits.is_empty() && misfits.is_empty() {
+        if fits.is_empty() {
             listed.lines.push(Line::Said(match typed {
                 "" => format!("No {} to choose from yet.", words::several(&source.one())),
                 typed => format!("Nothing here is called '{typed}'."),
@@ -812,7 +888,6 @@ impl Listed {
                 .collect();
             listed.group(title, Some(held.len()), held);
         }
-        listed.group(MISFITS, None, misfits);
         listed
     }
 
@@ -832,11 +907,7 @@ impl Listed {
 
     /// The places of the lines that can be chosen.
     fn choices(&self) -> Vec<usize> {
-        let chosen = |line: &Line| match line {
-            Line::New => true,
-            Line::Thing(candidate, _) => candidate.blocked.is_none(),
-            Line::Heading { .. } | Line::Said(_) => false,
-        };
+        let chosen = |line: &Line| matches!(line, Line::New | Line::Thing(..));
         let lines = self.lines.iter().enumerate();
         lines
             .filter(|(_, line)| chosen(line))
@@ -844,14 +915,13 @@ impl Listed {
             .collect()
     }
 
-    /// The line lit before the keys move: what the field holds, the first thing that fits, or what
-    /// makes a new one where a name is typed that nothing has.
+    /// The line lit before the keys move: what the field holds, the first thing, or what makes a new
+    /// one where a name is typed that nothing has.
     fn begins(&self, held: &PickedKey, typed: &str) -> Option<usize> {
-        let fits = |line: &Line| matches!(line, Line::Thing(one, _) if one.blocked.is_none());
-        let is_held =
-            |line: &Line| fits(line) && matches!(line, Line::Thing(one, _) if one.pick == *held);
+        let is_held = |line: &Line| matches!(line, Line::Thing(one, _) if one.pick == *held);
+        let is_thing = |line: &Line| matches!(line, Line::Thing(..));
         let mut lines = self.lines.iter();
-        let first = self.lines.iter().position(fits);
+        let first = self.lines.iter().position(is_thing);
         let new = matches!(self.lines.first(), Some(Line::New)).then_some(0);
         (typed.is_empty().then(|| lines.position(is_held)).flatten())
             .or(first)
@@ -860,7 +930,6 @@ impl Listed {
 }
 
 const RECENT: &str = "Recent";
-const MISFITS: &str = "These don't fit here";
 
 /// What the lines of an open list are drawn with, and which was pressed.
 struct Drawing<'a> {
@@ -904,7 +973,7 @@ impl Drawing<'_> {
                 inside.add(egui::Label::new(said).truncate().selectable(false));
             }
             Line::New => {
-                self.ground(ui, index, rect, &response, true, new);
+                self.ground(ui, index, rect, &response, new);
                 let (mark, _) = inside.allocate_exact_size(Vec2::splat(FACE), Sense::hover());
                 Mark::Plus.paint(ui.painter(), mark.shrink(2.0), ink::INK2);
                 inside.add(
@@ -914,47 +983,31 @@ impl Drawing<'_> {
                 );
             }
             Line::Thing(candidate, _) => {
-                let fits = candidate.blocked.is_none();
-                self.ground(ui, index, rect, &response, fits, &candidate.name);
+                self.ground(ui, index, rect, &response, &candidate.name);
                 self.thing(&mut inside, cx, candidate);
-                let tip = shown_path(&candidate.pick.key).to_owned();
-                match &candidate.blocked {
-                    Some(reason) => response.on_hover_text(format!("{tip}\n{reason}")),
-                    None => response.on_hover_text(tip),
-                };
+                response.on_hover_text(shown_path(&candidate.pick.key));
             }
         }
     }
 
     /// What a line that can be pressed stands on, and what pressing it does.
-    fn ground(
-        &mut self,
-        ui: &Ui,
-        index: usize,
-        rect: Rect,
-        response: &egui::Response,
-        fits: bool,
-        name: &str,
-    ) {
+    fn ground(&mut self, ui: &Ui, index: usize, rect: Rect, response: &egui::Response, name: &str) {
         let lit = self.lit == Some(index);
         response
-            .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, fits, lit, name));
-        let wash = match (lit, response.hovered() && fits) {
+            .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, lit, name));
+        let wash = match (lit, response.hovered()) {
             (true, _) => theme::ACCENT_SOFT,
             (false, true) => ink::gold_wash(0.2),
             (false, false) => Color32::TRANSPARENT,
         };
         ui.painter().rect_filled(rect, 3.0, wash);
-        if fits && response.clicked() {
+        if response.clicked() {
             self.pressed = Some(index);
         }
     }
 
     fn thing(&mut self, ui: &mut Ui, cx: &mut FormCx, candidate: &PickerCandidate) {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(FACE), Sense::hover());
-        if candidate.blocked.is_some() {
-            ui.multiply_opacity(MISFIT);
-        }
         face(ui, cx, self.source, &candidate.pick, rect, &mut self.budget);
         let name = face::body(&candidate.name);
         let name = if candidate.pick == *self.held {
@@ -967,10 +1020,6 @@ impl Drawing<'_> {
             let apart = face::small_faint(apart);
             ui.add(egui::Label::new(apart).truncate().selectable(false));
         }
-        if let Some(reason) = &candidate.blocked {
-            let reason = face::small(reason);
-            ui.add(egui::Label::new(reason).truncate().selectable(false));
-        }
         if let Some(note) = &candidate.note {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(egui::Label::new(face::small_faint(note)).selectable(false));
@@ -978,9 +1027,6 @@ impl Drawing<'_> {
         }
     }
 }
-
-/// How strongly what doesn't fit shows.
-const MISFIT: f32 = 0.6;
 
 /// The chips of the kinds listed together, where there are several: the one picked.
 fn categories(ui: &mut Ui, source: &dyn PickSource, id: egui::Id) -> Option<String> {
@@ -1043,7 +1089,6 @@ fn tell(
             apart: None,
             file: None,
             lit: lit == Some(index),
-            refused: None,
             rect,
         };
         match (&list.lines[index], new) {
@@ -1055,7 +1100,6 @@ fn tell(
                 },
                 apart: apart.get(&one.pick).cloned(),
                 file: Some(one.pick.key.clone()),
-                refused: one.blocked.clone(),
                 ..row(&one.name)
             }),
             _ => {}

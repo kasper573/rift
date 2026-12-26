@@ -149,9 +149,8 @@ pub struct ShownThing {
     pub bases: Vec<String>,
     pub inherits: Option<String>,
     pub add: Option<Rect>,
-    /// The headings and where each is pressed: nowhere while they are behind their button.
+    /// The headings and where each is pressed: none where the page has no room for them.
     pub legend: Vec<(String, bool, Rect)>,
-    pub legend_button: Option<Rect>,
     pub fields: Vec<ShownField>,
     pub lists: Vec<ShownList>,
     /// For the page of what every thing of a kind starts from, how many there are.
@@ -282,8 +281,6 @@ pub struct ShownMenuRow {
     pub title: String,
     pub about: String,
     pub rect: Rect,
-    /// Why it can't be added here.
-    pub grey: Option<String>,
 }
 
 /// A box an expression is typed in.
@@ -376,7 +373,6 @@ pub struct ShownPickerRow {
     pub apart: Option<String>,
     pub file: Option<String>,
     pub lit: bool,
-    pub refused: Option<String>,
     pub rect: Rect,
 }
 
@@ -608,22 +604,19 @@ pub struct ShownPreview {
 }
 
 /// What runs in a preview: what it shows in words, whether it runs, the button that starts and
-/// stops it, and the ways of showing it that are picked beside it.
+/// stops it, and the way it is shown, which is picked beside it.
 #[derive(Clone)]
 pub struct ShownRun {
     pub said: String,
     pub running: bool,
     pub button: Rect,
-    pub ways: Vec<ShownWay>,
+    pub way: Option<ShownWay>,
 }
 
-/// One way a preview can be shown: whether it is the one picked, and why it can't be picked
-/// where it can't.
+/// The way a preview is shown, and the box that picks another.
 #[derive(Clone, Debug)]
 pub struct ShownWay {
     pub name: String,
-    pub picked: bool,
-    pub refused: Option<String>,
     pub rect: Rect,
 }
 
@@ -668,7 +661,8 @@ pub struct ShownChange {
     pub says: String,
     pub detail: String,
     pub chosen: PartChoice,
-    pub choices: Vec<(PartChoice, Rect)>,
+    /// The box that picks another answer.
+    pub choices: Rect,
 }
 
 /// The sheet of what a model just brought in becomes.
@@ -1124,8 +1118,9 @@ pub struct ShownFilterForm {
     /// What the column it narrows by is called, and the box that picks another.
     pub column: String,
     pub columns: Rect,
-    /// Each test there is, and whether it is the one picked.
-    pub tests: Vec<(String, bool, Rect)>,
+    /// The test picked, in words, and the box that picks another.
+    pub test: &'static str,
+    pub tests: Rect,
     /// The box of what it is held against, where the test takes that.
     pub value: Option<Rect>,
     /// The button that takes it.

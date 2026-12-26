@@ -8,6 +8,7 @@ use engine::systems::GameSettings;
 use engine::systems::registry;
 use ui::egui::{self, Align, Pos2, Rect, StrokeKind, Ui, Vec2};
 use ui::ink;
+use ui::link::LinkPress;
 
 use crate::app::Editor;
 use crate::project::files::content_holding;
@@ -230,11 +231,9 @@ impl Editor {
         let Some(page) = page_of(place) else {
             return;
         };
-        if apart {
-            self.open_page_apart(page.clone());
-        } else {
-            self.open_page(page.clone());
-        }
+        self.follow(LinkPress { apart }, |editor| {
+            editor.open_page(page.clone());
+        });
         self.form.landing.at(place.clone());
         let thing = content_holding(&place.file).unwrap_or(&place.file);
         let node = scene_graph::node_pointer(&place.pointer);

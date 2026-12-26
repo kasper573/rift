@@ -44,7 +44,9 @@ use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
 pub(crate) use self::boost::{AmountUnit, BoostAmount, in_words, unit_at};
-pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
+pub(crate) use self::kinds::{
+    can_stand, fits_now, heading_at, new_way_to_fight, taken_at, terms_of,
+};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, DraftStands, ListLook, Outline};
@@ -53,7 +55,7 @@ pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{rows_told, topic_step};
 use crate::day;
 use crate::expression::{self, Comes, InputName, KeptHere, Known};
-use crate::forms::{self, AddedKind, FormChange, FormCx, FoundBy, ListEdit, plain_pointer};
+use crate::forms::{self, AddedKind, FormChange, FormCx, FoundBy, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 use crate::views::skill;
@@ -355,12 +357,6 @@ pub(crate) fn under_field(
     changed
 }
 
-/// What the open row at `path` of a list of the page holds beside its fields, and the edit of
-/// the list it asks for: a creature's skill says whether it is its basic attack.
-pub(crate) fn in_entry(ui: &mut Ui, cx: &mut FormCx, path: &str) -> Option<ListEdit> {
-    kinds::basic_attack(ui, cx, path)
-}
-
 /// The fields of the thing `shape` describes that [`show`] draws, which the form of its type
 /// leaves out: none where it is nothing that does anything.
 pub(crate) fn fields_shown<'a>(root: &'a Value, shape: &'a Value) -> Vec<&'a str> {
@@ -504,11 +500,10 @@ impl Owner {
         }
     }
 
-    /// Why the heading written with `word`, which things of the kind can have, can't be added to
-    /// this one.
-    fn barred(&self, word: &str) -> Option<&'static str> {
-        let worn = self.borne == Some(Borne::Worn);
-        (worn && word == row::USED).then_some("Using it puts it on")
+    /// Whether the heading written with `word`, which things of the kind can have, is none of this
+    /// one's: what is worn is put on by using it.
+    fn never_has(&self, word: &str) -> bool {
+        self.borne == Some(Borne::Worn) && word == row::USED
     }
 
     /// Whether a thing of the kind has a state for rows to last through.
@@ -1079,7 +1074,7 @@ pub(crate) fn show(
         let lines = menu::heading_lines(cx, &owner, rows, &has);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            if menu::any_to_add(&lines) {
+            if !lines.is_empty() {
                 let button = list_row::adder(ui, true, "When…");
                 picked = menu::headings(&button, &lines);
             }
@@ -1674,7 +1669,6 @@ fn offered(
                 about: "Rows that hold for as long as it lasts: a boost, a resistance, a ward."
                     .to_owned(),
                 field: name.to_owned(),
-                blocked: None,
                 found: FoundBy::Listed,
             };
             kinds.push((kind, Lands::Lasting));
@@ -1703,7 +1697,6 @@ fn offered(
                 title: heading.title,
                 about: heading.about,
                 field: name.to_owned(),
-                blocked: None,
                 found: FoundBy::Listed,
             };
             let list = list_at(name);
@@ -1733,7 +1726,6 @@ fn under(found: menu::FoundRow, field: &str, heading: &str) -> AddedKind {
         title: found.title,
         about: format!("Goes under {heading}"),
         field: field.to_owned(),
-        blocked: None,
         found: FoundBy::Typed(found.word),
     }
 }

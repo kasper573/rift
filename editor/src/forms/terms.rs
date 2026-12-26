@@ -54,12 +54,10 @@ pub(crate) struct PageTerms {
     pub said: HashMap<&'static str, String>,
     /// The fields nothing stands under the box of, as the label says all there is to say.
     pub plain: Vec<&'static str>,
-    /// Why a field can't be added now.
-    pub barred: HashMap<&'static str, String>,
-    /// Why a field of what stands within the thing can't be added now, by its pointer.
+    /// The fields that can't be added now.
+    pub barred: HashSet<&'static str>,
+    /// Why a field of what stands within the thing can't be there now, by its pointer.
     pub barred_within: HashMap<String, String>,
-    /// What holds while a field isn't added.
-    pub holds: HashMap<&'static str, String>,
     /// What a field takes from another thing while the thing states none, and whose it is.
     pub lent: HashMap<&'static str, LentValue>,
     /// Fields that stand among what can be added while only the default states them.

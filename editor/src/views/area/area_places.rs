@@ -13,6 +13,7 @@ use ui::egui::{self, Ui};
 use ui::field::{FieldRoom, FieldState};
 use ui::fold::FoldCard;
 use ui::glyph::Mark;
+use ui::link::{self, LinkPress};
 use ui::{controls, form, menu};
 
 use super::area_parts::{self, Part};
@@ -410,11 +411,11 @@ pub(super) fn ways(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     };
     let came = rows_of(editor, ui, "Ways in", &ways.inward);
     let left = rows_of(editor, ui, "Ways out", &ways.outward);
-    if let Some(way) = came {
-        editor.open_row(AreaDef::TABLE, &way.area);
+    if let Some((way, press)) = came {
+        editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &way.area));
         nodes::select(editor, &way.area, vec![way.node]);
     }
-    if let Some(way) = left {
+    if let Some((way, _)) = left {
         let bounds = AreaSnapshot::for_bundle(editor, bundle)
             .and_then(|snapshot| snapshot.module_bounds(&way.node));
         nodes::select(editor, bundle, vec![way.node]);
@@ -426,14 +427,15 @@ pub(super) fn ways(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
 }
 
 /// A row for each way, the first under `heading`: the one whose arrow was pressed.
-fn rows_of(editor: &Editor, ui: &mut Ui, heading: &str, ways: &[Way]) -> Option<Way> {
+fn rows_of(editor: &Editor, ui: &mut Ui, heading: &str, ways: &[Way]) -> Option<(Way, LinkPress)> {
     let project = editor.project.as_ref()?;
     let mut pressed = None;
     for (index, way) in ways.iter().enumerate() {
         form::kv(ui, if index == 0 { heading } else { "" }, |ui| {
             ui::chip::plain(ui, name_of_thing(project, &way.area));
-            if controls::tool(ui, Mark::Arrow, "Go to the door", true).clicked() {
-                pressed = Some(way.clone());
+            let arrow = controls::tool(ui, Mark::Arrow, "Go to the door", true);
+            if let Some(press) = link::pressed(&arrow) {
+                pressed = Some((way.clone(), press));
             }
         });
     }

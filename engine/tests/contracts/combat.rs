@@ -195,7 +195,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
 
     let first = fight();
     assert!(
-        first.iter().any(|healths| healths[0] != healths[1]),
+        (first.iter()).any(|healths| healths.iter().any(|health| *health != healths[0])),
         "the dice tell one fight from the next"
     );
     for run in 1..4 {

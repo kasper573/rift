@@ -3,8 +3,9 @@
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Ui};
-use ui::field::{Choice, FieldRow, FieldState};
+use ui::field::{Choice, FieldRow, FieldState, kinds_width};
 
+use super::cells::{self, Cell, CellRoom};
 use super::values::{geometry, geometry_of, one_of, width_of};
 use super::{FormChange, FormCx, Holding, object_without, value};
 use crate::schema::{self, SchemaKind, SchemaVariant};
@@ -24,6 +25,101 @@ pub(super) fn pick(
         _ => FormChange::default(),
     }
 }
+
+/// The shape of `value` picked among those `schema` lists, and the picked one's own fields beside
+/// it where they are few, or else under it.
+pub(super) fn pick_with_body(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let schema = schema::non_null(cx.root, schema);
+    if !stand_beside(cx, schema, value) {
+        let mut changed = pick(ui, cx, schema, value, path);
+        changed |= body(ui, cx, schema, value, path);
+        return changed;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let picked = pick(ui, cx, schema, value, path);
+        if picked.is_some() {
+            return picked;
+        }
+        match schema::kind(cx.root, schema) {
+            SchemaKind::Union(variants) => {
+                let Some(variant) = schema::variant_of(&variants, value) else {
+                    return FormChange::default();
+                };
+                own_fields(ui, cx, variant, value, path)
+            }
+            _ => body(ui, cx, schema, value, path),
+        }
+    })
+    .inner
+}
+
+/// The most fields of a shape that stand beside what picks it.
+const BESIDE: usize = 2;
+
+/// Whether the fields the shape `value` has brings with it stand on the line of what picks it.
+pub(super) fn stand_beside(cx: &FormCx, schema: &Value, value: &Value) -> bool {
+    let schema = schema::non_null(cx.root, schema);
+    match schema::kind(cx.root, schema) {
+        SchemaKind::Union(variants) => match schema::variant_of(&variants, value) {
+            Some(variant) => few_fields(cx.root, variant),
+            None => true,
+        },
+        SchemaKind::Choice(among) => {
+            let mut fit = (among.into_iter()).filter(|shape| schema::fits(cx.root, shape, value));
+            fit.next().is_none_or(|shape| {
+                Holding::of(cx.root, shape) == Holding::Row
+                    && schema::cells(cx.root, shape).is_none()
+                    && !crate::does::holds_a_formula(cx.root, shape)
+            })
+        }
+        _ => false,
+    }
+}
+
+fn few_fields(root: &Value, variant: &SchemaVariant) -> bool {
+    if geometry_of(variant.schema).is_some() {
+        return true;
+    }
+    let cells = cells::cells_of(root, variant.schema, &[variant.field.as_str()]);
+    let plain = |cell: &Cell| match cell {
+        Cell::Field((_, field)) => cells::is_plain(root, field),
+        Cell::Counted { .. } => true,
+    };
+    cells.len() <= BESIDE && cells.iter().all(plain)
+}
+
+/// The fields `variant` brings with it on one line.
+fn own_fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    variant: &SchemaVariant,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    if let Some(kind) = geometry_of(variant.schema) {
+        return ui
+            .scope(|ui| {
+                ui.set_max_width(ui.available_width().min(GEOMETRY));
+                geometry(ui, cx, kind, value, path)
+            })
+            .inner;
+    }
+    let cells = cells::cells_of(cx.root, variant.schema, &[variant.field.as_str()]);
+    let room = CellRoom::shared(cx.root, &cells, ui.available_width());
+    let changed = cells::labelled(ui, cx, (variant.schema, &cells, room), value, path);
+    cells::wrong(ui, cx, (variant.schema, &cells), value, path);
+    changed
+}
+
+/// How wide the box of a point or a rectangle stands beside the kind that brings it.
+const GEOMETRY: f32 = 150.0;
 
 /// The fields the shape `value` has brings with it.
 pub(super) fn body(
@@ -106,7 +202,8 @@ pub(super) fn variant(
             about: schema::description(variant.schema),
         })
         .collect();
-    let Some(index) = one_of(ui, cx, &choices, picked, path) else {
+    let width = kinds_width(titles.iter().map(String::as_str));
+    let Some(index) = one_of(ui, cx, &choices, picked, path, width) else {
         return FormChange::default();
     };
     let variant = &variants[index];
@@ -156,6 +253,9 @@ pub(super) fn flattened(
     };
     let mut whole = value.clone();
     let mut changed = FormChange::default();
+    let mut own = FormChange::default();
+    let current = schema::variant_of(&variants, value);
+    let beside = current.filter(|variant| few_fields(cx.root, variant));
     let label = schema::title(&field);
     FieldRow {
         label: &label,
@@ -167,7 +267,12 @@ pub(super) fn flattened(
     }
     .show(ui, |ui| {
         let at = format!("{path}/{field}");
-        changed = variant(ui, cx, &variants, &mut whole, &at);
+        ui.horizontal_wrapped(|ui| {
+            changed = variant(ui, cx, &variants, &mut whole, &at);
+            if let Some(beside) = beside.filter(|_| !changed.is_some()) {
+                own = own_fields(ui, cx, beside, value, path);
+            }
+        });
     });
     if changed.is_some()
         && let Some(old) = schema::variant_of(&variants, value)
@@ -184,7 +289,10 @@ pub(super) fn flattened(
         fields.extend(fresh);
         changed = FormChange::at(path);
     }
-    if let Some(variant) = schema::variant_of(&variants, value) {
+    changed |= own;
+    if beside.is_none()
+        && let Some(variant) = schema::variant_of(&variants, value)
+    {
         changed |= object_without(ui, cx, variant.schema, value, path, &[field.as_str()]);
     }
     changed
@@ -213,7 +321,8 @@ fn alternative(
     let picked = among
         .iter()
         .position(|schema| schema::fits(cx.root, schema, value));
-    let Some(index) = one_of(ui, cx, &choices, picked, path) else {
+    let width = kinds_width(titles.iter().map(String::as_str));
+    let Some(index) = one_of(ui, cx, &choices, picked, path, width) else {
         return FormChange::default();
     };
     *value = schema::template(cx.root, among[index], cx.nearby());

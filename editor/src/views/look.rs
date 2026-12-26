@@ -402,7 +402,7 @@ fn fitted(
     };
     let loaded = ContentScope::of(content);
     let Some(laid) = look.over(over.as_ref().map(|(_, row)| &row.look)) else {
-        waits(ui, "Choose a body to see it here.");
+        waits(ui, "No body to show it on yet.");
         return edit;
     };
     let shown = LookDef {

@@ -240,7 +240,7 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &str) {
                     said,
                     running: view.began.is_some(),
                     button,
-                    ways: Vec::new(),
+                    way: None,
                 }),
             },
         );

@@ -8,7 +8,7 @@ use engine::systems::actor::body::BodyDef;
 use engine::systems::registry;
 use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, ends, face, menu, theme, words};
+use ui::{chip, controls, ends, face, link, menu, theme, words};
 
 use super::usages;
 use crate::app::Editor;
@@ -241,8 +241,8 @@ fn put_in_the_world(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         return;
     }
     let button = controls::button(ui, "Put it in the world");
-    if button.clicked() {
-        catalogue::put_in_the_world(editor, key);
+    if let Some(press) = link::pressed(&button) {
+        editor.follow(press, |editor| catalogue::put_in_the_world(editor, key));
     }
 }
 
@@ -273,14 +273,14 @@ fn based_on_this(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     egui::Popup::menu(&chip).show(|ui| {
         for path in &based {
             let entry = menu::entry(ui, editor.name_of(path)).on_hover_text(shown_path(path));
-            if entry.clicked() {
-                opened = Some(path.clone());
+            if let Some(press) = link::pressed(&entry) {
+                opened = Some((path.clone(), press));
                 ui.close();
             }
         }
     });
-    if let Some(path) = opened {
-        editor.open_row(table, &path);
+    if let Some((path, press)) = opened {
+        editor.follow(press, |editor| editor.open_row(table, &path));
     }
 }
 
@@ -326,9 +326,10 @@ fn based_on(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let mut off = None;
     let mut written = None;
     if let (Some(base), Some(name)) = (&base, &name) {
-        let open = glyph::button(ui, Mark::Arrow, 18.0, theme::MUTED, &format!("Open {name}"));
-        if open.on_hover_text(format!("Open {name}")).clicked() {
-            editor.open_row(table, base);
+        let open = format!("Open {name}");
+        let arrow = glyph::button(ui, Mark::Arrow, 18.0, theme::MUTED, &open);
+        if let Some(press) = link::pressed(&arrow) {
+            editor.follow(press, |editor| editor.open_row(table, base));
         }
         let said = "Make it stand alone, every value as it is now";
         let cross = controls::remove(ui, said);

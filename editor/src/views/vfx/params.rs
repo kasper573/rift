@@ -17,6 +17,7 @@ use ui::controls;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, AsId, Ui};
 use ui::face;
+use ui::field::FieldRoom;
 use ui::form;
 use ui::glyph::{self, Mark};
 use ui::input::{self, InputField, NumberField, SliderField};
@@ -37,6 +38,8 @@ use crate::tabs::shown_path;
 const PARAM_INDENT: f32 = 22.0;
 const BOUND_WIDTH: f32 = 64.0;
 const SOURCE_WIDTH: f32 = 110.0;
+/// The room the words take that say a value is the shader's own.
+const DEFAULTED: f32 = 150.0;
 const VALUE_AND_RESET: f32 = 110.0;
 const MIN_SLIDER: f32 = 60.0;
 
@@ -420,11 +423,13 @@ pub fn param_fill(
     };
     let row = ui.horizontal(|ui| {
         forms::label_column(ui, cx.room).label(theme::muted(&spec.name).monospace().size(13.0));
-        let beside = if bindable.is_empty() {
-            VALUE_AND_RESET
+        let sourced = if bindable.is_empty() {
+            0.0
         } else {
-            VALUE_AND_RESET + SOURCE_WIDTH
+            SOURCE_WIDTH
         };
+        let wordy = cx.room == FieldRoom::Page;
+        let beside = VALUE_AND_RESET + sourced + if wordy { DEFAULTED } else { 0.0 };
         ui.spacing_mut().slider_width = (ui.available_width() - beside).max(MIN_SLIDER);
         match &fill {
             Some(ParamFill::Color(held)) => {
@@ -484,10 +489,18 @@ pub fn param_fill(
                     }
                 });
         }
+        if fill.is_none() && wordy {
+            ui.label(face::small_faint("from the shader's default"));
+        }
         if fill.is_some()
-            && glyph::button(ui, Mark::Undo, 12.0, theme::FAINT, "Default")
-                .on_hover_text("Back to the shader's default")
-                .clicked()
+            && glyph::button(
+                ui,
+                Mark::Undo,
+                12.0,
+                theme::FAINT,
+                "Back to the shader's default",
+            )
+            .clicked()
         {
             set(fills, None);
         }

@@ -242,8 +242,11 @@ fn a_filter_is_made_on_the_column_picked_in_its_card() {
     sheet.click(&mut editor, other);
     assert!(open(&sheet), "the card stays: {:?}", sheet.drawn);
 
+    let asks = sheet.shown.filter_form.as_ref().expect("the card").tests;
+    sheet.click(&mut editor, asks.center());
     let set = sheet.drawn.at("is set");
     sheet.click(&mut editor, set);
+    assert!(open(&sheet), "the card stays: {:?}", sheet.drawn);
     let filter = sheet.drawn.at("Filter");
     sheet.click(&mut editor, filter);
     let filters: Vec<&str> = (sheet.shown.filters.iter())

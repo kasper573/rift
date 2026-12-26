@@ -203,14 +203,14 @@ pub(crate) fn add_node(tree: &mut SkillTree, skill: SkillId, path: &str) {
     tree.0.push(node);
 }
 
-/// Why the skill at `skill` can't stand at `path` of the class at `class`: a tree teaches a skill
+/// Whether the skill at `skill` can stand at `path` of the class at `class`: a tree teaches a skill
 /// once, and one comes only after others of its tree that don't need it themselves.
-pub(crate) fn out_of_place(
-    project: &Project,
-    class: &str,
-    path: &str,
-    skill: &str,
-) -> Option<String> {
+pub(crate) fn has_place(project: &Project, class: &str, path: &str, skill: &str) -> bool {
+    out_of_place(project, class, path, skill) != Some(true)
+}
+
+/// Whether it can't: nothing where `path` isn't a place of the tree, or the tree doesn't read.
+fn out_of_place(project: &Project, class: &str, path: &str, skill: &str) -> Option<bool> {
     let place = field!(ClassDef, tree);
     let mut at = path.strip_prefix(place)?.strip_prefix('/')?.split('/');
     let node: usize = at.next()?.parse().ok()?;
@@ -221,12 +221,11 @@ pub(crate) fn out_of_place(
     let mut nodes = tree.0.iter();
     let there = nodes.position(|other| reader.path_of(other.skill) == Some(skill));
     if at.next()? == field_name!(SkillNode, skill) {
-        let twice = there.is_some_and(|there| there != node);
-        return twice.then(|| "is in the tree already".to_owned());
+        return Some(there.is_some_and(|there| there != node));
     }
     let row: usize = at.next()?.parse().ok()?;
     let Some(there) = there.map(|there| tree.0[there].skill) else {
-        return Some("isn't in the tree".to_owned());
+        return Some(true);
     };
     let own = tree.0.get(node)?.skill;
     let rows = held.get(node)?.get(field_name!(SkillNode, after));
@@ -235,16 +234,8 @@ pub(crate) fn out_of_place(
         let named = first.get(field_name!(LearnedFirst, skill));
         named.and_then(Value::as_str) == Some(skill)
     };
-    let why = if there == own {
-        "is the skill itself"
-    } else if tree.depends_on(there, own) {
-        "comes after it"
-    } else if rows.any(|(other, first)| other != row && names(first)) {
-        "comes before it already"
-    } else {
-        return None;
-    };
-    Some(why.to_owned())
+    let comes_before = rows.any(|(other, first)| other != row && names(first));
+    Some(there == own || tree.depends_on(there, own) || comes_before)
 }
 
 /// `tree` without the rows that still wait for which skill comes first.

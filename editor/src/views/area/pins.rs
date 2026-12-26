@@ -378,8 +378,9 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) 
         PinHit::Place { file, pointer } => {
             ui::form::hint(ui, "Where the door arrives. Drag the pin to move it.");
             ui.add_space(4.0);
-            if ui::controls::button(ui, "Go to that door").clicked() {
-                go_to_door(editor, &file, &pointer);
+            let link = ui::controls::button(ui, "Go to that door");
+            if let Some(press) = ui::link::pressed(&link) {
+                editor.follow(press, |editor| go_to_door(editor, &file, &pointer));
             }
         }
     }

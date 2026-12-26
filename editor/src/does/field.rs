@@ -8,16 +8,19 @@ use engine::core::content::ContentFile;
 use engine::core::script::{ComesTo, Formula, ValueType};
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
-use ui::egui::{Id, Ui};
+use ui::egui::{Align, Id, Layout, Ui};
 use ui::expression::{ExpressionField, ExpressionHelp, ExpressionLanguage};
 use ui::face;
+use ui::field::{self, Choice};
 use ui::going_on::{Way, WayListed, Ways};
 use ui::signature::ValueKind;
+use ui::words;
 
 use super::boost::{self, AmountUnit};
 use super::{Held, held, inputs_of, names_here, outline, ranks, row};
 use crate::expression::{self, Names, Offer, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
+use crate::lists;
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
 use crate::rules;
@@ -65,8 +68,8 @@ fn picked(root: &Value, one: &Value) -> bool {
     ) || schema::table_of(one).is_some()
 }
 
-/// The control of `value` where its shape is a formula's, or a formula beside other things: a
-/// box to type it in, with what else it may be to pick beside it.
+/// The control of `value` where its shape is a formula's, or a formula beside other things: which
+/// of them it is, and beside that the box of the one it is.
 pub(crate) fn any(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -80,17 +83,67 @@ pub(crate) fn any(
             mixed(ui, cx, (&beside, Some(shape)), value, path)
         }
         _ => match among(cx.root, shape) {
-            Some(among) => {
-                let row = ui.horizontal_wrapped(|ui| mixed(ui, cx, (&among, None), value, path));
-                row.inner
-            }
+            Some(among) => mixed(ui, cx, (&among, None), value, path),
             None => forms::value(ui, cx, shape, value, path),
         },
     }
 }
 
-/// A value that is one of the things `beside`, or a formula where it is of the shape `typed`: what
-/// it is picked or typed as.
+/// What a value of several shapes may be.
+enum MixedKind<'a> {
+    Word(Value),
+    Fields(&'a Value),
+    /// A thing of a table.
+    Thing(&'a str),
+    Formula(&'a Value),
+}
+
+/// The kinds `beside` describes, and a formula of the shape `typed` where one can be typed.
+fn kinds_of<'a>(
+    root: &'a Value,
+    beside: &[&'a Value],
+    typed: Option<&'a Value>,
+) -> Vec<(String, MixedKind<'a>)> {
+    let mut kinds = Vec::new();
+    for shape in beside {
+        let one = schema::resolve(root, shape);
+        match schema::kind(root, one) {
+            SchemaKind::Object => kinds.push((schema::told_as(one), MixedKind::Fields(one))),
+            SchemaKind::Const(word) => {
+                let said = schema::title(word.as_str().unwrap_or_default());
+                kinds.push((said, MixedKind::Word(word.clone())));
+            }
+            SchemaKind::Enum(words) => kinds.extend(words.into_iter().map(|word| {
+                let said = schema::called(root, one, &word);
+                (said, MixedKind::Word(Value::String(word)))
+            })),
+            _ => {
+                if let Some(table) = schema::table_of(one) {
+                    let said = words::capitalised(&lists::one_of_kind(table));
+                    kinds.push((said, MixedKind::Thing(table)));
+                }
+            }
+        }
+    }
+    // Where only an input that names a thing would do, it is picked with the things.
+    let typed = typed.filter(|shape| {
+        schema::comes_to(root, shape)
+            .is_none_or(|takes| takes.held_by.is_some() || !takes.types.is_empty())
+    });
+    if let Some(shape) = typed {
+        let takes = schema::comes_to(root, shape);
+        let said = match AmountUnit::of_share(shape) {
+            Some(AmountUnit::Percent) => "Percentage",
+            _ if takes_a(takes.as_ref(), ValueType::Number) => "Amount",
+            _ => "Expression",
+        };
+        kinds.push((said.to_owned(), MixedKind::Formula(shape)));
+    }
+    kinds
+}
+
+/// A value that is one of the things `beside`, or a formula where it is of the shape `typed`: which
+/// it is, in a dropdown, and what that one is picked or typed as beside it.
 fn mixed(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -98,114 +151,142 @@ fn mixed(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let root = cx.root;
+    let kinds = kinds_of(cx.root, beside, typed);
+    if let [(_, only)] = &kinds[..] {
+        return own_box(ui, cx, only, value, path);
+    }
+    let held = kinds.iter().position(|(_, kind)| is_of(cx, kind, value));
+    // One picked with nothing to begin as waits for what is typed or picked in its box.
+    let waits = ui.id().with(path).with("kind picked");
+    let waiting: Option<(usize, Value)> = ui.data(|data| data.get_temp(waits));
+    let waiting = waiting
+        .filter(|(_, over)| over == value)
+        .map(|(kind, _)| kind);
+    let typed = |(_, kind): &(String, MixedKind)| matches!(kind, MixedKind::Formula(_));
+    let at = waiting.or(held).or_else(|| kinds.iter().position(typed));
+    let titles: Vec<Choice> = (kinds.iter())
+        .map(|(title, _)| Choice { title, about: None })
+        .collect();
     let mut changed = FormChange::default();
-    let is_formula = typed.is_some()
-        && !value.is_null()
-        && !beside
-            .iter()
-            .any(|one| schema::fits(root, one, value) && !value.is_number());
-    let mut filled = None;
-    for one in beside {
-        let one = schema::resolve(root, one);
-        match schema::kind(root, one) {
-            SchemaKind::Object => {
-                let on = value.is_object() && expression::word_of(value).is_none();
-                let said = schema::told_as(one).to_lowercase();
-                if ui.selectable_label(on, face::body(said)).clicked() && !on {
-                    *value = schema::template(root, one, cx.nearby());
-                    cx.state.accept(path);
-                    changed = FormChange::at(path);
-                }
-                if value.is_object() && expression::word_of(value).is_none() {
-                    filled = Some(one);
-                }
-            }
-            SchemaKind::Const(word) => {
-                let said = word.as_str().unwrap_or_default().replace('_', " ");
-                let on = value == word;
-                if ui.selectable_label(on, face::body(said)).clicked() && !on {
-                    *value = word.clone();
-                    cx.state.accept(path);
-                    changed = FormChange::at(path);
-                }
-            }
-            SchemaKind::Enum(words) => {
-                for word in words {
-                    let on = value.as_str() == Some(word.as_str());
-                    if ui
-                        .selectable_label(on, face::body(word.replace('_', " ")))
-                        .clicked()
-                        && !on
-                    {
-                        *value = Value::String(word);
-                        cx.state.accept(path);
-                        changed = FormChange::at(path);
-                    }
-                }
-            }
-            _ => {
-                let Some(table) = schema::table_of(one) else {
-                    continue;
-                };
-                let is_word = |one: &&Value| {
-                    schema::table_of(schema::resolve(root, one)).is_none()
-                        && schema::fits(root, one, value)
-                };
-                let names_one = value.as_str().is_some_and(|named| {
-                    match engine::core::content::table_of(named) {
-                        Some(of) => of == table,
-                        None => rules::lists(table) && !beside.iter().any(is_word),
-                    }
-                });
-                let read_here = if typed.is_some() {
-                    inputs_of(cx)
-                } else {
-                    Vec::new()
-                };
-                let inputs = read_here.iter().filter(|input| input.names_one_of(table));
-                let inputs: Vec<&str> = inputs.map(|input| input.name.as_str()).collect();
-                let reads = input_read(cx, value).filter(|name| inputs.contains(&name.as_str()));
-                let mut picked = if names_one {
-                    value.as_str().unwrap_or_default().to_owned()
-                } else {
-                    reads.unwrap_or_default()
-                };
-                if forms::reference_or_input(ui, cx, (table, &inputs), &mut picked, path) {
-                    *value = if inputs.contains(&picked.as_str()) {
-                        expression::input_named(&picked)
-                    } else {
-                        Value::String(picked)
-                    };
-                    cx.state.accept(path);
-                    changed = FormChange::at(path);
-                }
-            }
-        }
-    }
-    if let Some(fields) = filled {
-        changed |= forms::value(ui, cx, fields, value, path);
-        return changed;
-    }
-    // Where only an input that names a thing would do, it is picked with the things.
-    let typed = typed.filter(|shape| {
-        schema::comes_to(root, shape)
-            .is_none_or(|takes| takes.held_by.is_some() || !takes.types.is_empty())
-    });
-    let Some(shape) = typed else {
-        return changed;
-    };
-    let mut formula = if is_formula {
-        value.clone()
+    let layout = if ui.available_width() < BESIDE {
+        Layout::top_down(Align::Min)
     } else {
-        Value::Null
+        Layout::left_to_right(Align::Min)
     };
-    let edited = counted(ui, cx, shape, &mut formula, path);
-    if edited.is_some() {
-        *value = formula;
-        changed = edited;
+    ui.with_layout(layout, |ui| {
+        let name = cx.name_at(path);
+        let (_, picked) = ui
+            .push_id(path, |ui| field::kinds(ui, &name, &titles, at))
+            .inner;
+        if let Some(picked) = picked {
+            cx.forget(path);
+            match begins_as(cx, &kinds[picked].1) {
+                Some(fresh) => {
+                    *value = fresh;
+                    changed = FormChange::at(path);
+                }
+                None => {
+                    ui.data_mut(|data| data.insert_temp(waits, (picked, value.clone())));
+                    cx.waits_at(path);
+                }
+            }
+            return;
+        }
+        let Some(at) = at else {
+            return;
+        };
+        let mut own = if held == Some(at) {
+            value.clone()
+        } else {
+            cx.says_while_empty(None);
+            Value::Null
+        };
+        let edited = ui.vertical(|ui| own_box(ui, cx, &kinds[at].1, &mut own, path));
+        if edited.inner.is_some() {
+            *value = own;
+            changed = edited.inner;
+        }
+    });
+    if changed.is_some() {
+        ui.data_mut(|data| data.remove_temp::<(usize, Value)>(waits));
     }
     changed
+}
+
+/// The least room in which the box of a value stands beside the kind of it.
+const BESIDE: f32 = 220.0;
+
+/// The box of `value`, which is of the kind `kind` or nothing yet.
+fn own_box(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    kind: &MixedKind,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    match kind {
+        MixedKind::Word(_) => FormChange::default(),
+        MixedKind::Fields(fields) => forms::value(ui, cx, fields, value, path),
+        MixedKind::Formula(shape) => counted(ui, cx, shape, value, path),
+        MixedKind::Thing(table) => {
+            let inputs = inputs_naming(cx, table);
+            let read = input_read(cx, value);
+            let mut picked = read
+                .or_else(|| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let listed: Vec<&str> = inputs.iter().map(String::as_str).collect();
+            if !forms::reference_or_input(ui, cx, (table, &listed), &mut picked, path) {
+                return FormChange::default();
+            }
+            *value = if inputs.contains(&picked) {
+                expression::input_named(&picked)
+            } else {
+                Value::String(picked)
+            };
+            cx.forget(path);
+            FormChange::at(path)
+        }
+    }
+}
+
+/// Whether `value` is of the kind `kind`: anything a formula's box is left with is a formula.
+fn is_of(cx: &FormCx, kind: &MixedKind, value: &Value) -> bool {
+    match kind {
+        MixedKind::Word(word) => value == word,
+        MixedKind::Fields(_) => value.is_object() && expression::word_of(value).is_none(),
+        MixedKind::Thing(table) => match (value.as_str(), input_read(cx, value)) {
+            (_, Some(read)) => inputs_naming(cx, table).contains(&read),
+            (Some(named), None) => match engine::core::content::table_of(named) {
+                Some(of) => of == *table,
+                None => rules::lists(table),
+            },
+            (None, None) => false,
+        },
+        MixedKind::Formula(_) => !value.is_null(),
+    }
+}
+
+/// What a value just picked to be of the kind `kind` is: nothing where that is still to be told.
+fn begins_as(cx: &FormCx, kind: &MixedKind) -> Option<Value> {
+    match kind {
+        MixedKind::Word(word) => Some(word.clone()),
+        MixedKind::Fields(fields) => Some(schema::template(cx.root, fields, cx.nearby())),
+        MixedKind::Thing(_) => None,
+        MixedKind::Formula(shape) => {
+            let among = schema::alternatives(schema::non_null(cx.root, shape));
+            let formula = among
+                .iter()
+                .find(|one| super::holds_a_formula(cx.root, one))?;
+            schema::usual(formula).cloned()
+        }
+    }
+}
+
+/// The inputs of the page that name a thing of `table`.
+fn inputs_naming(cx: &FormCx, table: &str) -> Vec<String> {
+    let inputs = inputs_of(cx);
+    let naming = inputs.iter().filter(|input| input.names_one_of(table));
+    naming.map(|input| input.name.clone()).collect()
 }
 
 /// The name of the input `value` reads, where it is that and nothing else.
@@ -249,10 +330,11 @@ pub(super) fn line(
         tree => expression::typed(tree, &names).unwrap_or_default(),
     };
     let id = ui.id().with(path).with("formula");
-    let focus = cx
+    let asked = cx
         .row_key
         .as_deref()
         .is_some_and(|key| outline::asked_for(ui, key, path));
+    let focus = cx.takes_wait(path) || asked;
     let kinds = kinds_taken(names.takes.as_ref());
     let hint = cx.said_while_empty();
     let hint = hint.unwrap_or_else(|| hint_of(names.takes.as_ref()).to_owned());

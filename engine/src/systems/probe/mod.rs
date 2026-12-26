@@ -10,18 +10,17 @@ pub use editor::{
     EditorAddGroup, EditorAddMenu, EditorAddRow, EditorAppearance, EditorAppearsGroup,
     EditorBasedOn, EditorBehaviourPlayer, EditorCard, EditorCatalogue, EditorConversation,
     EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup, EditorField,
-    EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFilterForm, EditorFilterTest,
-    EditorFormulaLine, EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot,
-    EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorListChip, EditorListShown, EditorLookPaste, EditorMarkedPlace,
-    EditorMenu, EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice,
-    EditorModelChoiceShown, EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment,
-    EditorNaming, EditorNarrowing, EditorOpenAppearance, EditorPasteAnswer, EditorPastedName,
-    EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorPlayerButton, EditorPreview,
-    EditorPreviewRun, EditorPreviewWay, EditorProblem, EditorRegion, EditorRegionShown,
-    EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
-    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
-    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFilterForm, EditorFormulaLine,
+    EditorFrameQuestion, EditorGhostWater, EditorHandle, EditorHotbarSlot, EditorImportSheet,
+    EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace,
+    EditorListChip, EditorListShown, EditorLookPaste, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelFile, EditorModelFiles,
+    EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing, EditorOpenAppearance,
+    EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay,
+    EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
+    EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine,
+    EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
     EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
     EditorStagePin, EditorStepRow, EditorStrip, EditorStripControl, EditorStripMark, EditorTab,
     EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
@@ -644,6 +643,8 @@ pub struct ProbeUiElement {
     /// Whether a checkbox is ticked, or a tab or a row is the one selected; none for anything
     /// else.
     pub checked: Option<bool>,
+    /// What a dropdown stands at, where `text` is its name.
+    pub chosen: Option<String>,
     /// The text of the label that names the element, as a form's label names the field beside it.
     pub labelled_by: Option<String>,
     #[schemars(with = "RectSchema")]
@@ -1911,6 +1912,9 @@ pub fn interface_elements(
             let checked = node
                 .toggled()
                 .map(|toggled| toggled == accesskit::Toggled::True);
+            let chosen = (role == accesskit::Role::ComboBox)
+                .then(|| node.value().map(str::to_owned))
+                .flatten();
             let labelled_by = node
                 .labelled_by()
                 .iter()
@@ -1938,6 +1942,7 @@ pub fn interface_elements(
                 in_world: in_world(widget.layer_id),
                 slider,
                 checked,
+                chosen,
                 labelled_by,
                 rect: gui::zoomed_window_rect(gui, rect),
             })

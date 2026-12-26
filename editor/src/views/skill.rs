@@ -43,8 +43,7 @@ pub(crate) fn terms_of(
     }
     if skill.pointer(field!(SkillDef, area)).is_none() {
         terms.hidden.insert(field_name!(SkillDef, area_from));
-        let most = field_name!(SkillDef, max_targets);
-        terms.barred.insert(most, "only with an area".to_owned());
+        terms.barred.insert(field_name!(SkillDef, max_targets));
     }
     let by_rank = Numbers::of(skill.pointer(field!(SkillDef, range))).told_apart();
     if by_rank.is_some() {
@@ -58,10 +57,8 @@ pub(crate) fn terms_of(
         terms
             .said
             .insert(field_name!(SkillDef, target), PASSIVE.to_owned());
-        for of_use in field_names!(SkillDef, area, use_time, uses_up, basic_attack) {
-            let never = "a passive skill is never used".to_owned();
-            terms.barred.insert(*of_use, never);
-        }
+        let of_use = field_names!(SkillDef, area, use_time, uses_up, basic_attack);
+        terms.barred.extend(of_use);
     } else {
         terms.plain.push(field_name!(SkillDef, target));
         // A range it has no use for stays in sight, as that is where it is taken off.
@@ -69,8 +66,7 @@ pub(crate) fn terms_of(
             terms.hidden.insert(field_name!(SkillDef, range));
         }
         if !lands_on_some(skill) {
-            let aimed = "only where it is aimed at an enemy or an ally".to_owned();
-            terms.barred.insert(field_name!(SkillDef, area), aimed);
+            terms.barred.insert(field_name!(SkillDef, area));
         }
     }
     if project.names_of(SkillTypeDef::TABLE).is_empty() {

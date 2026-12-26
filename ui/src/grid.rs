@@ -10,7 +10,7 @@ use egui::{
 };
 
 use crate::face::TextRole;
-use crate::{controls, ink, paint, theme};
+use crate::{controls, ink, link, paint, theme};
 
 /// How tall a row is.
 pub const ROW: f32 = 30.0;
@@ -93,6 +93,8 @@ pub enum GridAct {
         row: usize,
         toggled: bool,
         extended: bool,
+        /// Whether it was pressed to open its page apart.
+        apart: bool,
     },
 }
 
@@ -419,12 +421,13 @@ impl Grid<'_> {
         let said = rows.name(&mut within, row, inside);
         response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, marked, &said));
         shown.names.push((row, rect));
-        if response.clicked() {
+        if let Some(press) = link::pressed(&response) {
             let held = ui.input(|input| input.modifiers);
             shown.act = Some(GridAct::PressName {
                 row,
                 toggled: held.command,
                 extended: held.shift,
+                apart: press.apart,
             });
         }
     }

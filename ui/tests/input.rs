@@ -555,3 +555,44 @@ fn a_colour_typed_on_its_plate_is_taken_whatever_comes_above_its_patch_meanwhile
     let (.., taken) = frame(true, vec![key(Key::Enter, Modifiers::NONE)]);
     assert_eq!(taken, [0x10, 0x20, 0x30]);
 }
+
+#[test]
+fn a_text_area_is_dragged_taller_by_its_corner_and_never_shorter_than_it_began() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let mut text = "It burns.".to_owned();
+    let mut area = Rect::NOTHING;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+            events,
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let id = egui::Id::new("area");
+            area = ui
+                .scope(|ui| ui::input::text_area(ui, id, &mut text, ""))
+                .response
+                .rect;
+        });
+        output.textures_delta.clear();
+        area
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(Vec::new());
+    let began = frame(Vec::new());
+    for (by, tall) in [(60.0, began.height() + 60.0), (-200.0, began.height())] {
+        let corner = frame(Vec::new()).right_bottom() - Vec2::splat(4.0);
+        let to = corner + Vec2::new(0.0, by);
+        frame(vec![Event::PointerMoved(corner), button(corner, true)]);
+        frame(vec![Event::PointerMoved(to)]);
+        frame(vec![button(to, false)]);
+        let now = frame(Vec::new()).height();
+        assert!((now - tall).abs() < 1.0, "{now} for {tall}");
+    }
+}

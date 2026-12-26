@@ -278,6 +278,14 @@ pub fn tick(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     tick
 }
 
+/// The dot of one of several of which one is picked, called `name` where no words stand beside it.
+pub fn radio(ui: &mut Ui, name: &str, on: bool) -> Response {
+    let radio = ui.add(egui::RadioButton::new(on, ""));
+    ui.ctx()
+        .accesskit_node_builder(radio.id, |node| node.set_label(name));
+    radio
+}
+
 /// A checkbox with no words beside it that shows, by a dash, that what it stands for is only
 /// partly on.
 pub fn tick_mixed(ui: &mut Ui, on: &mut bool, mixed: bool) -> Response {
@@ -971,7 +979,17 @@ pub fn carried_row(ctx: &egui::Context) -> Option<(egui::Id, usize)> {
 
 /// A small cross that removes what it sits beside, saying `what` it does on hover.
 pub fn remove(ui: &mut Ui, what: &str) -> Response {
-    glyph::button(ui, Mark::Cross, 16.0, ink::INK3, what).on_hover_text(what)
+    glyph::button(ui, Mark::Cross, 16.0, ink::INK3, what)
+}
+
+/// What `add` draws, in the middle of the line of a box beside it however far down that box reaches.
+pub fn on_box_line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    let line = Vec2::new(0.0, CONTROL_HEIGHT);
+    let middle = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(line, middle, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        add(ui)
+    })
 }
 
 pub fn stamp(painter: &Painter, center: Pos2, word: &str, color: Color32) {

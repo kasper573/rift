@@ -130,7 +130,7 @@ fn wading(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> Form
     changed
 }
 
-/// Whether the liquid is waded or walked on, side by side.
+/// Whether the liquid is waded or walked on.
 fn underfoot(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> FormChange {
     let root = cx.root;
     let at = field!(LiquidDef, underfoot);
@@ -157,8 +157,8 @@ fn underfoot(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> F
             about: None,
         });
         let stands = sides.iter().position(|side| *side == now);
-        let picked = field::sides(ui, &label, &choices, stands).1;
-        match picked.filter(|picked| Some(*picked) != stands) {
+        let picked = field::kinds(ui, &label, &choices, stands).1;
+        match picked {
             Some(picked) => {
                 *held = words[picked].clone();
                 FormChange::at(at)

@@ -139,7 +139,7 @@ fn typing_in_an_open_list_leaves_the_row_it_picks_for_in_sight() {
 }
 
 #[test]
-fn a_picker_puts_what_was_used_first_and_what_does_not_fit_last_with_why_and_offers_no_default() {
+fn a_picker_lists_only_what_fits_with_what_was_used_first_and_offers_no_default() {
     let status = |name: &str| {
         json!({
             "name": name,
@@ -160,25 +160,14 @@ fn a_picker_puts_what_was_used_first_and_what_does_not_fit_last_with_why_and_off
         .status("dry", status("Dry"));
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game, &scratch);
-    let [ablaze, burning, wet] =
-        ["ablaze", "burning", "wet"].map(|name| path("status_effect", name));
+    let [burning, wet] = ["burning", "wet"].map(|name| path("status_effect", name));
     let mut page = Page::of(&mut editor, "status_effect", "wet");
     let open = open_picker(&mut page, &mut editor, "Based on —");
 
     let files: Vec<_> = open.rows.iter().map(|row| row.file.clone()).collect();
-    let expected = [&burning, &path("status_effect", "dry"), &ablaze];
+    let expected = [&burning, &path("status_effect", "dry")];
     assert_eq!(files, expected.map(|path| Some(path.clone())));
-    let last = open.rows.last().expect("a row");
-    let why = "is based on Burning, so nothing can be based on it";
-    assert_eq!(last.refused.as_deref(), Some(why));
-    assert!(open.rows[0].refused.is_none());
 
-    page.click(&mut editor, last.rect.center());
-    let own = file_of(&mut editor, &wet);
-    assert!(
-        own.get("based_on").is_none(),
-        "what doesn't fit isn't taken"
-    );
     page.click(&mut editor, open.rows[0].rect.center());
     let own = file_of(&mut editor, &wet);
     assert_eq!(own["based_on"], json!(burning));

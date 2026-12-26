@@ -21,9 +21,10 @@ use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::requirement as script_condition;
 use strum::VariantArray;
 use ui::egui::{self, Ui, Vec2};
+use ui::field::{self, Choice};
 use ui::glyph::{self, Mark};
 use ui::input::NumberField;
-use ui::{chip, controls, menu, theme};
+use ui::{controls, menu, theme};
 
 use super::{draw, shapes};
 use crate::app::Editor;
@@ -408,8 +409,8 @@ pub(super) fn seen_at_menu(editor: &mut Editor, ui: &mut Ui, view_key: &str, spe
             } else {
                 (Mark::Play, "Run the day")
             };
-            let play = glyph::button(ui, mark, 13.0, theme::TEXT, does)
-                .on_hover_text(format!("{does} ({})", EditorKey::PlayDay.name()));
+            let said = format!("{does} ({})", EditorKey::PlayDay.name());
+            let play = glyph::button(ui, mark, 13.0, theme::TEXT, &said);
             crate::shown::stage_strip(ui.ctx(), |strip| {
                 strip.controls.push(crate::shown::ShownControl {
                     name: "Run the day".to_owned(),
@@ -422,25 +423,26 @@ pub(super) fn seen_at_menu(editor: &mut Editor, ui: &mut Ui, view_key: &str, spe
             }
             ui.label("Run the day");
         });
-        ui.horizontal_wrapped(|ui| {
-            for &pace in DayPace::VARIANTS {
-                if chip::mode(ui, pace.name(), day.pace == pace).clicked() {
-                    day.pace = pace;
-                }
-            }
-        });
+        let paces = DayPace::VARIANTS;
+        field::kind_of(
+            ui,
+            "How fast the day runs",
+            paces,
+            DayPace::name,
+            &mut day.pace,
+        );
         ui.separator();
     }
     let view = editor.views.area.view_mut(view_key);
     if spells.len() > 1 {
         ui.label(theme::muted("Weather").size(11.5));
-        ui.horizontal_wrapped(|ui| {
-            for (index, spell) in spells.iter().enumerate() {
-                if chip::mode(ui, spell, view.shown_spell == Some(index)).clicked() {
-                    view.shown_spell = Some(index);
-                }
-            }
-        });
+        let choices: Vec<Choice> = spells
+            .iter()
+            .map(|title| Choice { title, about: None })
+            .collect();
+        if let (_, Some(picked)) = field::kinds(ui, "Weather", &choices, view.shown_spell) {
+            view.shown_spell = Some(picked);
+        }
         ui.separator();
     }
     let chosen = view.shown_spell.is_some() || editor.views.area.day.hour.is_some();

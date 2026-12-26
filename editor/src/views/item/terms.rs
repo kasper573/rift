@@ -47,16 +47,13 @@ pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
             terms.said.insert(CATEGORY, what_there_is(project));
         }
         Some(MATERIAL) => {
-            let why = "only for what is worn or held";
-            for field in [
+            terms.barred.extend([
                 ItemDef::GRIP,
                 ItemDef::LOOKS,
                 ItemDef::DAMAGE_TYPE,
                 ItemDef::STANCE,
                 ItemDef::SKILLS,
-            ] {
-                terms.barred.insert(field, why.to_owned());
-            }
+            ]);
             let said = "Neither worn nor held: it is carried, and used from the bag";
             terms.said.insert(CATEGORY, said.to_owned());
             terms.leads.insert(CATEGORY, others(project, MATERIAL));
@@ -75,24 +72,14 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
     let reader = project.reader();
     let whose = &category.name;
     terms.said.insert(CATEGORY, brings(project, category));
-    let mut bar = |fields: &[&'static str], why: &str| {
-        for field in fields {
-            terms.barred.insert(field, why.to_owned());
-        }
+    let none_of: &[&'static str] = match category.held {
+        Some(HeldAs::Hand) => &[ItemDef::LOOKS],
+        Some(HeldAs::Tool) => &[ItemDef::LOOKS, ItemDef::DAMAGE_TYPE],
+        None => &[ItemDef::GRIP, ItemDef::STANCE, ItemDef::DAMAGE_TYPE],
     };
-    let put_on = "using what is worn or held puts it on";
-    match category.held {
-        Some(HeldAs::Hand) => bar(&[ItemDef::LOOKS], "only for what is worn"),
-        Some(HeldAs::Tool) => {
-            bar(&[ItemDef::LOOKS], "only for what is worn");
-            bar(&[ItemDef::DAMAGE_TYPE], "only for what is held in a hand");
-        }
-        None => bar(
-            &[ItemDef::GRIP, ItemDef::STANCE, ItemDef::DAMAGE_TYPE],
-            "only for what is held",
-        ),
-    }
-    bar(&[field_name!(ItemDef, uses_skill)], put_on);
+    terms.barred.extend(none_of);
+    // Using what is worn or held puts it on.
+    terms.barred.insert(field_name!(ItemDef, uses_skill));
     let mut lend = |field: &'static str, path: Option<&str>| {
         if let Some(path) = path {
             let lent = LentValue {
@@ -107,22 +94,16 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
         category.look.and_then(|look| reader.path_of(look)),
     );
     lend(ItemDef::SOUNDS, reader.path_of(category.sounds));
-    // What the menu says holds is what the item is given of its own, to be changed from there.
-    let mut begin = |field: &'static str, table: &str, word: Option<&str>| {
+    let mut begin = |field: &'static str, word: Option<&str>| {
         if let Some(word) = word {
-            let name = name_in(project, table, word).to_lowercase();
-            terms.holds.insert(field, format!("{name}, from {whose}"));
             terms.begins.insert(format!("/{field}"), Value::from(word));
         }
     };
     let stance = category.stance.and_then(|stance| reader.path_of(stance));
-    begin(ItemDef::STANCE, StanceRow::TABLE, stance);
+    begin(ItemDef::STANCE, stance);
     let harm = category.damage_type.and_then(|harm| reader.path_of(harm));
-    begin(ItemDef::DAMAGE_TYPE, DamageTypeDef::TABLE, harm);
-    let taught = taught(project, category);
-    if !taught.is_empty() {
-        let holds = format!("{taught}, from {whose}");
-        terms.holds.insert(ItemDef::SKILLS, holds);
+    begin(ItemDef::DAMAGE_TYPE, harm);
+    if !category.skills.is_empty() {
         let skills = category.skills.iter();
         let paths = skills.filter_map(|skill| reader.path_of(*skill));
         let begins = paths.map(Value::from).collect();

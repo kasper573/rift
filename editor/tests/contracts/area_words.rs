@@ -58,14 +58,7 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
         ),
         (
             "/1",
-            &[
-                "One, here",
-                "In this outline",
-                "Everywhere in the area",
-                "Comes back after",
-                "Facing",
-                "Creature",
-            ],
+            &["One, here", "Once gone", "Facing", "Creature"],
             &["Respawn", "More", "Count", "At", "Outline"],
         ),
         (
@@ -166,10 +159,16 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
     );
     frame(support::key(Key::Escape, Modifiers::NONE));
     drawn = frame(Vec::new());
-    for press in ["until a step wakes it", "At random", "again and again"] {
+    for press in [
+        "until a step wakes it",
+        "In order",
+        "At random",
+        "again and again",
+    ] {
         for events in support::click(drawn.at(press)) {
             frame(events);
         }
+        frame(Vec::new());
         drawn = frame(Vec::new());
     }
     let scene = support::scene(&editor, &area());

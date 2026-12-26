@@ -3,9 +3,9 @@ use editor::lists;
 use editor::project::{ContentEdit, RowSelection, json_bytes};
 use editor::tabs::{EditorPage, TabsClosed, page_in_front};
 use engine::core::content::SETTINGS_FILE;
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, path};
-use ui::egui::{Key, Modifiers, PointerButton};
+use ui::egui::{self, Key, Modifiers, PointerButton};
 
 use crate::page::Page;
 use crate::script_actions::add_step;
@@ -63,6 +63,27 @@ fn a_click_in_a_list_opens_in_the_tab_in_front_and_a_middle_click_in_one_of_its_
     );
     window.press(&mut editor, Key::W, Modifiers::COMMAND);
     assert_eq!(tabs(&editor), [troll]);
+}
+
+/// Whatever leads to a page does as a list does: the arrow beside a picked thing, too.
+#[test]
+fn a_link_on_a_page_opens_in_the_tab_in_front_and_a_middle_click_in_one_of_its_own() {
+    let [orc, goblin] = ["orc", "goblin"].map(|name| path("npc", name));
+    for (button, opened) in [
+        (PointerButton::Primary, vec![goblin.clone()]),
+        (PointerButton::Middle, vec![orc.clone(), goblin.clone()]),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let based = |orc: &mut Value| orc["based_on"] = json!(goblin);
+        let mut editor = support::open(camp().edit("npc", "orc", based), &scratch);
+        editor.open_path(&orc);
+        let mut page = Page::of(&mut editor, "npc", "orc");
+        let cross = page.thing.based_on.as_ref().and_then(|base| base.off);
+        let arrow = cross.expect("a base").left_center() - egui::vec2(12.0, 0.0);
+        page.click_with(&mut editor, arrow, button);
+        assert_eq!(tabs(&editor), opened);
+        assert_eq!(front(&editor), Some(goblin.clone()));
+    }
 }
 
 #[test]

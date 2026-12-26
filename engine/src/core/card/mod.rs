@@ -53,7 +53,7 @@ pub struct CardFinish {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(title = "Behind the picture")]
     pub ground: Option<ColorGradient>,
-    /// The shape of its corners.
+    /// How its corners are cut, and how far from each the cut begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("rounded, as every panel's"))]
     #[schemars(transform = SchemaMark::Part.with(true))]

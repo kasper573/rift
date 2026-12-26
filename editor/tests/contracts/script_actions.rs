@@ -1003,7 +1003,9 @@ fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
     }
 }
 
-/// A part of a whole is told and typed in percent, with the sign or without it.
+/// A part of a whole is told and typed in percent, with the sign or without it. Where all of it is a
+/// kind of its own, that is picked in place of the percentage, which is typed at once when it is
+/// picked again.
 #[test]
 fn a_share_is_told_and_typed_in_percent() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -1033,6 +1035,21 @@ fn a_share_is_told_and_typed_in_percent() {
         let line = lines.rfind(|line| line.pointer.ends_with("/resist/by"));
         assert_eq!(line.expect("its line").text, told, "{typed}");
     }
+
+    let by = |page: &Page, editor: &mut editor::app::Editor| {
+        page.file(editor)["while_active"][0]["resist"]["by"].clone()
+    };
+    let typed_in = |page: &Page| {
+        let mut lines = page.formulas.iter();
+        lines.any(|line| line.pointer.ends_with("/resist/by"))
+    };
+    page.switch(&mut editor, "Percentage", "Immune");
+    assert_eq!(by(&page, &mut editor), json!("immune"));
+    assert!(!typed_in(&page), "nothing to type: {:?}", page.drawn);
+    page.switch(&mut editor, "Immune", "Percentage");
+    page.type_text(&mut editor, "40");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(by(&page, &mut editor), json!(0.4));
 }
 
 /// Whatever kind of thing an input names, a step that takes one of the kind lists the input before
@@ -1100,7 +1117,7 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
 
         let row = shown_list(&page, "/do").rows[0].rect;
         page.click(&mut editor, row.right_center() - ui::egui::vec2(120.0, 0.0));
-        page.click_on(&mut editor, "Choose");
+        page.click_on(&mut editor, "Choose…");
         let open = page.picker.as_ref().expect("the list of what it takes");
         let first = open
             .rows

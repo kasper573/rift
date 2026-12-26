@@ -17,8 +17,7 @@ use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Sense, Ui, Vec2};
-use ui::field::{self, Choice};
-use ui::{face, sheet, theme};
+use ui::{field, sheet, theme};
 
 use super::area::camera;
 use super::stage::{self, StagePicture};
@@ -81,18 +80,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             shell::region(ui, EditorRegion::Preview, ui.max_rect());
-            let page = editor.views.item.view_mut(key).page;
-            let choices = PAGES.map(|page| Choice {
-                title: page.label(),
-                about: None,
+            let mut page = editor.views.item.view_mut(key).page;
+            sheet::section_with(ui, "Preview", |ui| {
+                field::kind_of(ui, "Preview", &PAGES, ItemPage::label, &mut page)
             });
-            let picked = sheet::section_with(ui, "Preview", |ui| {
-                let now = PAGES.iter().position(|known| *known == page);
-                field::sides(ui, "Preview", &choices, now).1
-            });
-            if let Some(picked) = picked {
-                editor.views.item.view_mut(key).page = PAGES[picked];
-            }
+            editor.views.item.view_mut(key).page = page;
             ui.add_space(4.0);
             match page {
                 ItemPage::Card => {
@@ -115,7 +107,6 @@ fn model(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.label(theme::strong("No look yet"));
-            ui.label(face::small("Choose a prop under Look."));
         });
         return;
     }

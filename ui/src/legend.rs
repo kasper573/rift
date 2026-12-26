@@ -1,5 +1,4 @@
-//! What stands on a page longer than its window: its headings, the one in view marked, each a
-//! press away.
+//! What stands on a page: its headings beside it, the one in view marked, each a press away.
 
 use egui::{Align2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType};
 

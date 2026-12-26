@@ -614,7 +614,6 @@ fn the_settings_are_refused_where_players_could_not_start_or_trade() {
         "max_goods_items": 2,
         "max_price_items": 2,
         "durations": [3600.0],
-        "deposit": 0,
         "max_listings": 2,
         "page_rows": 50,
     });

@@ -25,6 +25,7 @@ use ui::expression::{ExpressionField, ExpressionHelp};
 use ui::going_on::Way;
 use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridShown};
 use ui::input::{self, InputField};
+use ui::link::LinkPress;
 use ui::{controls, ends, face, field, form, menu, theme, words};
 
 use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
@@ -802,7 +803,17 @@ fn act(
             row,
             toggled,
             extended,
-        } => names::press(editor, table, sheet, row, (toggled, extended)),
+            apart,
+        } => editor.follow(LinkPress { apart }, |editor| {
+            let marks = !apart;
+            names::press(
+                editor,
+                table,
+                sheet,
+                row,
+                (toggled && marks, extended && marks),
+            );
+        }),
     }
 }
 
@@ -928,7 +939,7 @@ fn open_marked(editor: &mut Editor, table: &str, typed: Option<String>) {
                 Value::Bool(!stands),
             );
         }
-        (CellHolds::Shaped, _) | (CellHolds::Named, None) => {
+        (CellHolds::Shaped | CellHolds::Stacks, _) | (CellHolds::Named, None) => {
             state.form = FormState::default();
             state.opened = Some(OpenedCell::fresh(at));
         }
@@ -1196,8 +1207,12 @@ fn opened(
             })
         });
     let listed = ui::menu::any_open(ui.ctx());
+    let holds =
+        (editor.project.as_ref()).map(|project| column.holds(project.shapes.shape_of(table)));
+    // Each thing picked for a list of them is given its count next.
+    let is_one = holds != Some(CellHolds::Stacks);
     if let Some(open) = &mut editor.views.spreadsheet.view_or_default(table).opened {
-        open.is_list |= fresh && listed;
+        open.is_list |= fresh && listed && is_one;
     }
     let edit = match area.inner.inner {
         CellEdit::Open if was_list && !listed => CellEdit::Cancelled,
@@ -1228,10 +1243,6 @@ fn opened(
                     }
                 }
             }
-            let holds = editor
-                .project
-                .as_ref()
-                .map(|project| column.holds(project.shapes.shape_of(table)));
             if was_list || holds == Some(CellHolds::Named) {
                 editor.views.spreadsheet.view_or_default(table).opened = None;
             }

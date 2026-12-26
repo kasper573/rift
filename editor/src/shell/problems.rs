@@ -3,6 +3,7 @@
 use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
+use ui::link::{self, LinkPress};
 use ui::{ends, face, form, ink, panel, theme, words};
 
 use crate::app::Editor;
@@ -25,7 +26,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         })
         .inner;
     match done {
-        Some(ProblemStep::GoTo(finding)) => findings::go_to(editor, &finding),
+        Some(ProblemStep::GoTo(finding, press)) => {
+            editor.follow(press, |editor| findings::go_to(editor, &finding));
+        }
         Some(ProblemStep::Mend(mend)) => findings::mend(editor, &mend),
         None => {}
     }
@@ -74,7 +77,7 @@ fn parts(editor: &mut Editor, ui: &mut Ui) -> Option<ProblemStep> {
 }
 
 enum ProblemStep {
-    GoTo(Box<Finding>),
+    GoTo(Box<Finding>, LinkPress),
     Mend(Mend),
 }
 
@@ -163,8 +166,10 @@ impl ProblemPart {
         );
         match button {
             Some((mend, pressed)) if pressed.clicked() => Some(ProblemStep::Mend(mend.clone())),
-            _ if line.clicked() => Some(ProblemStep::GoTo(Box::new(finding.clone()))),
-            _ => None,
+            _ => {
+                let press = link::pressed(&line)?;
+                Some(ProblemStep::GoTo(Box::new(finding.clone()), press))
+            }
         }
     }
 }

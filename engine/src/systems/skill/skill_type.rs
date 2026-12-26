@@ -22,6 +22,7 @@ pub struct SkillTypeDef {
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub description: String,
 }
 

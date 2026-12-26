@@ -658,10 +658,11 @@ fn a_life_given_an_outline_in_the_panel_lives_in_a_box_that_ends_at_the_grounds_
     editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    let outline =
-        support::area_frames(&mut frames, &mut editor, &area(), Vec::new()).at("In this outline");
-    for events in support::click(outline) {
-        support::area_frames(&mut frames, &mut editor, &area(), events);
+    for press in ["One, here", "In this outline"] {
+        let drawn = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+        for events in support::click(drawn.at(press)) {
+            support::area_frames(&mut frames, &mut editor, &area(), events);
+        }
     }
 
     assert_eq!(

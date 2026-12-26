@@ -9,9 +9,9 @@ use engine::core::content::{ContentFile, default_file, name_of};
 use engine::core::math::{Rgb, Rgba};
 use engine::core::units::Seconds;
 use engine::core::vfx::{
-    ColorFill, LayerMotion, LayerPlace, LayerSpan, LightLayer, MAX_LAYERS, ModelLayer,
-    NOT_OF_ITS_SHAPE, ParamFill, ParamKind, ParamValue, ParticleLayer, ParticleLook, PlayedSites,
-    ShaderLayer, ShaderShape, SiteKind, SurfaceLayer, VfxDef, VfxLayer,
+    ColorFill, LayerMotion, LayerPlace, LayerSpan, LightLayer, MAX_LAYERS, ModelLayer, ParamFill,
+    ParamKind, ParamValue, ParticleLayer, ParticleLook, PlayedSites, ShaderLayer, ShaderShape,
+    SiteKind, SurfaceLayer, VfxDef, VfxLayer,
 };
 use engine::field;
 use serde_json::{Map, Value};
@@ -538,7 +538,7 @@ fn add_layer(
     egui::Popup::menu(&add).width(ADDS).show(|ui| {
         for kind in schema::tagged_variants(cx.root, item) {
             let about = schema::description(kind.schema).unwrap_or_default();
-            if ui::menu::line(ui, &schema::title(&kind.tag), about, None, false).clicked() {
+            if ui::menu::line(ui, &schema::title(&kind.tag), about, false).clicked() {
                 picked = Some(fresh_layer(cx.files, cx.root, &kind, cx.nearby()));
             }
         }
@@ -885,8 +885,7 @@ fn layer_fields(
 }
 
 /// `part` of the layer at `open` with the first of what it may begin as that the layer and all that
-/// plays the effect take: barred where none is taken, and none where the layer's shape never has
-/// such a part.
+/// plays the effect take: none where none is taken.
 fn fitted<'a>(
     cx: &FormCx,
     (def, open): (&VfxDef, usize),
@@ -900,8 +899,6 @@ fn fitted<'a>(
     });
     let played = played.unwrap_or_default();
     let known = def.wrong_with(open);
-    let mut refused = None;
-    let mut out_of_shape = false;
     for start in part.starts() {
         let mut layer = held.clone();
         let put = |fields: &mut Value| {
@@ -918,45 +915,24 @@ fn fitted<'a>(
         };
         let mut tried = def.clone();
         tried.layers[open] = layer;
-        let wrong = tried
-            .wrong_with(open)
-            .into_iter()
-            .find(|wrong| !known.contains(wrong));
-        if let Some(wrong) = wrong {
-            out_of_shape |= wrong.problem.rule == NOT_OF_ITS_SHAPE;
-            refused = Some(format!("It takes {}", wrong.problem.expected));
-            continue;
-        }
-        match off_site(&tried, played) {
-            None => {
-                part.begin_as(start);
-                return Some((within, part));
-            }
-            Some(why) => refused = Some(why),
+        let wrong = tried.wrong_with(open);
+        if wrong.iter().all(|wrong| known.contains(wrong)) && plays_on(&tried, played) {
+            part.begin_as(start);
+            return Some((within, part));
         }
     }
-    if out_of_shape {
-        return None;
-    }
-    if let Some(why) = refused {
-        part.bar(why);
-    }
-    Some((within, part))
+    None
 }
 
-/// Why the layers of `def` can't play on all of `played`, the kinds of site it is played on, or on
+/// Whether the layers of `def` can play on all of `played`, the kinds of site it is played on, or on
 /// any one site while nothing plays it.
-fn off_site(def: &VfxDef, played: &[SiteKind]) -> Option<String> {
+fn plays_on(def: &VfxDef, played: &[SiteKind]) -> bool {
     let carries = |site: &SiteKind| def.layers.iter().all(|layer| layer.plays_on(*site));
     if played.is_empty() {
-        let none = !SiteKind::VARIANTS.iter().any(carries);
-        return none.then(|| "No one place takes this and what its layers have already".to_owned());
+        SiteKind::VARIANTS.iter().any(carries)
+    } else {
+        played.iter().all(carries)
     }
-    let off = played.iter().find(|site| !carries(site))?;
-    Some(format!(
-        "The effect plays on {}, which takes no such thing",
-        off.label()
-    ))
 }
 
 /// Edits the part `name` of `held` with `edit`, which a thing without it is taken to have empty.

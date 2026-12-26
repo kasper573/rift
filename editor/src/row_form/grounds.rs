@@ -20,7 +20,7 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::player;
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{self, Color32, Rect, Ui, Vec2};
-use ui::{chip, controls};
+use ui::{controls, field};
 
 use crate::app::Editor;
 use crate::keymap::EditorKey;
@@ -90,17 +90,12 @@ pub enum TerrainLies {
 }
 
 impl TerrainLies {
-    /// Whether the weather `falls` of a terrain's stage can show it lying so, and why not where
-    /// it can't.
-    fn shows_under(self, falls: &WeatherDef) -> Result<(), &'static str> {
+    /// Whether the weather `falls` of a terrain's stage can show it lying so.
+    fn shows_under(self, falls: &WeatherDef) -> bool {
         match self {
-            TerrainLies::Wet if falls.rain.is_none() => {
-                Err("The weather it is shown under has no rain")
-            }
-            TerrainLies::SnowedOn if falls.rain.is_none() || falls.snow.is_none() => {
-                Err("The weather it is shown under has no snow")
-            }
-            _ => Ok(()),
+            TerrainLies::Dry => true,
+            TerrainLies::Wet => falls.rain.is_some(),
+            TerrainLies::SnowedOn => falls.rain.is_some() && falls.snow.is_some(),
         }
     }
 
@@ -201,45 +196,29 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: 
             walk(editor, ui, &content, turntable, &view_key, stops, lit),
         )
     });
-    let ways = lying(ui, &mut editor.views.preview.ground.lies, falls.as_deref());
+    let way = lying(ui, &mut editor.views.preview.ground.lies, falls.as_deref());
     let said = format!("{} at {:02}:00", lies.as_ref(), hour.round() as u32 % 24);
-    plays(editor, ui, stood, ("Walk", &said, ways), |ui, ground| {
+    plays(editor, ui, stood, ("Walk", &said, way), |ui, ground| {
         world::hour_of_day(ui, &mut ground.hour);
     });
 }
 
-/// The chips that pick how a terrain's preview lies, each only where the weather of its stage,
-/// `stage`, can show it so: one that can't says why, and a preview left lying so lies dry. The
-/// chips as they were drawn.
-fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> Vec<ShownWay> {
-    let shows = |lies: TerrainLies| stage.map_or(Ok(()), |area| lies.shows_under(&area.weather));
-    if shows(*lies).is_err() {
+/// Picks how a terrain's preview lies, of the ways the weather of its stage, `stage`, can show: a
+/// preview left lying otherwise lies dry.
+fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay {
+    let shows = |lies: &TerrainLies| stage.is_none_or(|area| lies.shows_under(&area.weather));
+    if !shows(lies) {
         *lies = TerrainLies::Dry;
     }
-    let chips = ui.horizontal(|ui| {
-        let chip = |way: &TerrainLies| {
-            let shown = shows(*way);
-            let picked = *lies == *way;
-            let chip = ui
-                .add_enabled_ui(shown.is_ok(), |ui| chip::mode(ui, way.as_ref(), picked))
-                .inner;
-            if chip.clicked() {
-                *lies = *way;
-            }
-            let rect = chip.rect;
-            if let Err(why) = shown {
-                chip.on_disabled_hover_text(why);
-            }
-            ShownWay {
-                name: way.as_ref().to_owned(),
-                picked,
-                refused: shown.err().map(str::to_owned),
-                rect,
-            }
-        };
-        TerrainLies::VARIANTS.iter().map(chip).collect()
-    });
-    chips.inner
+    let ways: Vec<TerrainLies> = (TerrainLies::VARIANTS.iter().copied())
+        .filter(|lies| shows(lies))
+        .collect();
+    let title = |lies: TerrainLies| lies.as_ref().to_owned();
+    let (picks, _) = field::kind_of(ui, "How it lies", &ways, title, lies);
+    ShownWay {
+        name: title(*lies),
+        rect: picks.rect,
+    }
 }
 
 /// A liquid as the game draws it: over each bed it lies on in the areas that lay it, from the
@@ -257,22 +236,12 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &
     let clarity = liquid.get(&content).clarity;
     let beds = area::pictured_beds(&content, liquid);
     let ground = &mut editor.views.preview.ground;
-    let skies = ui.horizontal(|ui| {
-        let chip = |sky: &LiquidSky| {
-            let picked = ground.sky == *sky;
-            let chip = chip::mode(ui, sky.as_ref(), picked);
-            if chip.clicked() {
-                ground.sky = *sky;
-            }
-            ShownWay {
-                name: sky.as_ref().to_owned(),
-                picked,
-                refused: None,
-                rect: chip.rect,
-            }
-        };
-        LiquidSky::VARIANTS.iter().map(chip).collect()
-    });
+    let title = |sky: LiquidSky| sky.as_ref().to_owned();
+    let (picks, _) = field::kind_of(ui, "Its sky", LiquidSky::VARIANTS, title, &mut ground.sky);
+    let way = ShownWay {
+        name: title(ground.sky),
+        rect: picks.rect,
+    };
     let sky = ground.sky;
     let view_key = format!("preview:{}/{key}", LiquidDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
@@ -356,13 +325,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str, loaded: &
         let walks = walk(editor, ui, &content, turntable, &view_key, stops, lit);
         stood = Some((rect, walks));
     }
-    plays(
-        editor,
-        ui,
-        stood,
-        ("Wade", sky.as_ref(), skies.inner),
-        |_, _| {},
-    );
+    plays(editor, ui, stood, ("Wade", sky.as_ref(), way), |_, _| {});
 }
 
 /// Stands the ground of `turntable` in the light `lit` with the game's player on it, walking the
@@ -389,12 +352,12 @@ fn walk(
 
 /// The row under a ground's stage: what starts and stops the walk, by its key too, where there
 /// is a way to walk, and `beside` at its far end. Tells the probe what the preview `stood` shows,
-/// `said` in words, and the `ways` of showing it drawn beside it.
+/// `said` in words, and the `way` it is shown, picked beside it.
 fn plays(
     editor: &mut Editor,
     ui: &mut Ui,
     stood: Option<(Rect, bool)>,
-    (walk, said, ways): (&str, &str, Vec<ShownWay>),
+    (walk, said, way): (&str, &str, ShownWay),
     beside: impl FnOnce(&mut Ui, &mut GroundPreview),
 ) {
     let ground = &mut editor.views.preview.ground;
@@ -428,7 +391,7 @@ fn plays(
                     said: said.to_owned(),
                     running: walks && ground.walker.walking,
                     button,
-                    ways,
+                    way: Some(way),
                 }),
             },
         );
@@ -597,16 +560,11 @@ const LOOP_STOPS: u32 = 8;
 /// How far apart a liquid is tried for how far out it lets a wader go.
 const WADE_STEP: Meters = Meters(0.25);
 
-/// The chips picking the light the previews are drawn under.
+/// Picks the light the previews are drawn under.
 pub(super) fn lights(editor: &mut Editor, ui: &mut Ui) {
     let picked = &mut editor.views.preview.light;
-    ui.horizontal(|ui| {
-        for light in PreviewLight::VARIANTS {
-            if chip::mode(ui, light.as_ref(), picked == light).clicked() {
-                *picked = *light;
-            }
-        }
-    });
+    let title = |light: PreviewLight| light.as_ref().to_owned();
+    field::kind_of(ui, "Its light", PreviewLight::VARIANTS, title, picked);
 }
 
 /// A camera looking down at `at` from the editor's pitch, from as far as takes in `across`

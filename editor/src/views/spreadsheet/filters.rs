@@ -3,7 +3,7 @@
 use ui::egui::{self, Rect, Ui};
 use ui::glyph::Mark;
 use ui::input::InputField;
-use ui::{controls, face, ink, menu, theme};
+use ui::{controls, face, field, ink, menu, theme};
 
 use super::columns::{CellHolds, ColumnSource, SpreadsheetColumn};
 use super::paste::words_for;
@@ -162,20 +162,20 @@ impl FilterForm<'_> {
         let mut told = ShownFilterForm {
             column: self.title(&draft.field),
             columns: columns.response.rect,
-            tests: Vec::new(),
+            test: "",
+            tests: Rect::NOTHING,
             value: None,
             take: Rect::NOTHING,
         };
-        ui.horizontal(|ui| {
-            for &test in tests {
-                let on = draft.test == test;
-                let chip = ui::chip::mode(ui, test.words(), on);
-                told.tests.push((test.words().to_owned(), on, chip.rect));
-                if chip.clicked() {
-                    draft.test = test;
-                }
-            }
-        });
+        let (picks, _) = field::kind_of(
+            ui,
+            "What it asks",
+            tests,
+            FilterTest::words,
+            &mut draft.test,
+        );
+        told.test = draft.test.words();
+        told.tests = picks.rect;
         let compares = !matches!(draft.test, FilterTest::IsSet | FilterTest::IsNotSet);
         let mut done = false;
         if compares {

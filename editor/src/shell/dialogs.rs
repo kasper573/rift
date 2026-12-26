@@ -233,7 +233,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 apart: None,
                                 file: Some(key.clone()),
                                 lit: picked,
-                                refused: None,
                                 rect: response.rect,
                             });
                             if picked && step.is_some() {

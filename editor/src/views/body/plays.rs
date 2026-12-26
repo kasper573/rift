@@ -805,7 +805,6 @@ fn clip_picker(
                             apart: (alike.count() > 1).then(|| file_apart(clips, clip).to_owned()),
                             file: Some(clip.file.as_str().to_owned()),
                             lit,
-                            refused: None,
                             rect: in_sight,
                         });
                     }

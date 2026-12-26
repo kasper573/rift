@@ -99,6 +99,7 @@ pub struct StatusEffectDef {
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub description: String,
     /// The colour its name pops in over whoever gains it.
     #[schemars(transform = SchemaMark::Blank.with("no pop-up"))]

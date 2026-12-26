@@ -528,7 +528,11 @@ fn choice(
     names: impl IntoIterator<Item = String>,
 ) -> (Option<String>, Response) {
     let mut picked = held.to_owned();
-    let shown = if held.is_empty() { "Choose…" } else { held };
+    let shown = if held.is_empty() {
+        ui::field::CHOOSE
+    } else {
+        held
+    };
     let combo = controls::combo(id)
         .named("Joint")
         .selected_text(shown)

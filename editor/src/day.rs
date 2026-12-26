@@ -447,15 +447,10 @@ fn followers(ui: &mut Ui, cx: &mut FormCx, time: &TimeOfDayName) {
             continue;
         };
         let shown = format!("{} · {count}", crate::tabs::shown_path(path));
-        if ui
-            .link(shown)
-            .on_hover_text(format!("Open the {table}"))
-            .clicked()
-        {
-            cx.actions.push(FormAction::OpenRow {
-                table: table.to_owned(),
-                key: path.to_owned(),
-            });
-        }
+        let link = ui.link(shown).on_hover_text(format!("Open the {table}"));
+        cx.leads(&link, || FormAction::OpenRow {
+            table: table.to_owned(),
+            key: path.to_owned(),
+        });
     }
 }

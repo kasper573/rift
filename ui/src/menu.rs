@@ -177,14 +177,14 @@ pub fn refused(response: Response, reason: Option<&str>) -> Response {
     let Some(reason) = reason else {
         return response;
     };
-    tell_refused(&response, reason);
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_description(reason));
     response.on_disabled_hover_text(reason)
 }
 
-/// An entry of an open menu with what it is `about` in small under its `title`, or why it is
-/// `refused`.
-pub fn line(ui: &mut Ui, title: &str, about: &str, refused: Option<&str>, lit: bool) -> Response {
-    let about = refused.unwrap_or(about);
+/// An entry of an open menu with what it is `about` in small under its `title`.
+pub fn line(ui: &mut Ui, title: &str, about: &str, lit: bool) -> Response {
     let mut said = egui::text::LayoutJob::default();
     said.append(title, 0.0, face::TextRole::Body.format(ink::INK));
     if !about.is_empty() {
@@ -195,19 +195,9 @@ pub fn line(ui: &mut Ui, title: &str, about: &str, refused: Option<&str>, lit: b
     let line = egui::Button::selectable(lit, said)
         .wrap()
         .min_size(Vec2::new(ui.available_width(), 0.0));
-    let response = ui.add_enabled(refused.is_none(), line);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, refused.is_none(), title));
-    if let Some(reason) = refused {
-        tell_refused(&response, reason);
-    }
+    let response = ui.add(line);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
     response
-}
-
-/// Tells assistive tech why the entry `response`, which shows its `reason` itself, can't be picked.
-fn tell_refused(response: &Response, reason: &str) {
-    response
-        .ctx
-        .accesskit_node_builder(response.id, |node| node.set_description(reason));
 }
 
 /// An entry of an open menu that may be picked only while `enabled`.

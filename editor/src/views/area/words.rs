@@ -95,8 +95,10 @@ fn rounds<T>(shape: &mut Value, waves: &str) {
         assert!(found, "no field {field} in the rounds");
     }
     let order = concat_path(waves, field!(LifeWaves, order));
-    word::<T>(shape, &order, "listed", "In order");
-    word::<T>(shape, &order, "random", "At random");
+    for (word, title) in [("listed", "In order"), ("random", "At random")] {
+        let found = schema::call_plain_word(shape, &order, word, title);
+        assert!(found, "the rounds take no turns {word}");
+    }
     round::<T>(shape, &concat_path(waves, field!(LifeWaves, rounds)));
 }
 

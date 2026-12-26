@@ -15,6 +15,7 @@ use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
 use serde::{Deserialize, Serialize};
 use ui::glyph::{Mark, phosphor};
+use ui::link::LinkPress;
 use ui::words;
 
 use crate::app::Editor;
@@ -363,6 +364,8 @@ impl EditorPage {
 pub struct PageTabs {
     tabs: Vec<PageTab>,
     front: usize,
+    /// Whether the page opened next gets a tab of its own.
+    next_apart: bool,
 }
 
 /// A tab: the pages it showed, in the order they were opened, and which of them it shows.
@@ -404,6 +407,7 @@ impl PageTabs {
         PageTabs {
             tabs: pages.map(PageTab::showing).collect(),
             front: 0,
+            next_apart: false,
         }
     }
 
@@ -451,7 +455,8 @@ impl PageTabs {
 
     /// Shows `page` in the tab in front, or in a first one when none is open.
     fn open(&mut self, page: EditorPage) {
-        let Some(tab) = self.tabs.get_mut(self.front) else {
+        let apart = std::mem::take(&mut self.next_apart);
+        let Some(tab) = self.tabs.get_mut(self.front).filter(|_| !apart) else {
             self.open_apart(page);
             return;
         };
@@ -542,9 +547,16 @@ impl Editor {
     }
 
     pub fn open_page_apart(&mut self, page: EditorPage) {
-        self.leave_page();
-        self.tabs.open_apart(page);
-        self.arrive();
+        self.follow(LinkPress { apart: true }, |editor| editor.open_page(page));
+    }
+
+    /// Goes where a link leads with `go`, which opens a page: in the tab in front, or in a tab of its
+    /// own where the link was pressed so.
+    pub(crate) fn follow<R>(&mut self, press: LinkPress, go: impl FnOnce(&mut Editor) -> R) -> R {
+        self.tabs.next_apart |= press.apart;
+        let gone = go(self);
+        self.tabs.next_apart = false;
+        gone
     }
 
     /// Shows the page the tab in front showed before, as it was left.

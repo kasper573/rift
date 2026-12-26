@@ -242,9 +242,12 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             | FormAction::RemoveValue(_)
             | FormAction::NewLetters { .. }
             | FormAction::OpenLetters(_) => {}
-            open
+            FormAction::Follow(opens, press) => {
+                editor.follow(press, |editor| act(editor, *opens, table, ""));
+            }
+            does
             @ (FormAction::OpenRow { .. } | FormAction::OpenPlace(_) | FormAction::Hear(_)) => {
-                act(editor, open, table, "");
+                act(editor, does, table, "");
             }
         }
     }

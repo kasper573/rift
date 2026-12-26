@@ -474,11 +474,10 @@ fn game() -> Game {
             });
             settings["market"] = json!({
                 "currency": testkit::path("item", "herb"),
-                "deposit_currency": testkit::path("item", "gold"),
                 "max_goods_items": 2,
                 "max_price_items": 2,
                 "durations": [3600.0, 7200.0],
-                "deposit": 20,
+                "deposit": { "item": testkit::path("item", "gold"), "count": 20 },
                 "max_listings": 2,
                 "page_rows": 50,
             });

@@ -23,12 +23,11 @@ use crate::tabs::shown_path;
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 420.0;
 
-/// A line of a menu: what it adds, and why it can't be added here when it can't.
+/// A line of a menu: what it adds.
 pub(super) struct Line<'a> {
     said: &'a Said,
     title: String,
     about: String,
-    grey: Option<String>,
     fresh: Value,
     /// The thing it makes for its row to act on.
     makes: Option<Made>,
@@ -84,11 +83,6 @@ impl Line<'_> {
     }
 }
 
-/// Whether any of `lines` can be added.
-pub(super) fn any_to_add(lines: &[Line]) -> bool {
-    lines.iter().any(|line| line.grey.is_none())
-}
-
 /// What opens a menu.
 #[derive(Clone, Copy)]
 pub(super) enum Opens {
@@ -125,7 +119,6 @@ pub(super) fn steps(
                     said,
                     title: said.title.to_owned(),
                     about: said.about.to_owned(),
-                    grey: None,
                     fresh: fresh_on(cx, owner, said)?,
                     makes: None,
                     on: None,
@@ -193,7 +186,6 @@ pub(super) fn lasting(
                     said,
                     title: said.title.to_owned(),
                     about: said.about.to_owned(),
-                    grey: None,
                     fresh: fresh(said)?,
                     makes: None,
                     on: None,
@@ -206,8 +198,7 @@ pub(super) fn lasting(
 }
 
 /// The headings that happen to `owner`, each as a line of the menu that adds one: it says who
-/// *them* is under it, and one of those in `has` that holds nothing but steps says it is there
-/// already.
+/// *them* is under it, and one of those in `has` that holds nothing but steps is left out.
 pub(super) fn heading_lines(
     cx: &FormCx,
     owner: &Owner,
@@ -225,6 +216,9 @@ pub(super) fn heading_lines(
             .iter()
             .all(|(_, field)| matches!(held(cx.root, field), Held::Steps(_)));
         let there = valueless && has.iter().any(|word| *word == said.word);
+        if there || owner.never_has(said.word) {
+            return None;
+        }
         let about = match answers {
             Some(answers) if !answers.about_someone => {
                 "About nobody: its steps act on me.".to_owned()
@@ -239,9 +233,6 @@ pub(super) fn heading_lines(
                 .unwrap_or(said.title)
                 .to_owned(),
             about,
-            grey: there
-                .then(|| "It has this heading already".to_owned())
-                .or_else(|| owner.barred(said.word).map(str::to_owned)),
             fresh: landing_heading(cx, shape, said.word, whole),
             makes: None,
             on: None,
@@ -343,8 +334,7 @@ pub(super) fn steps_found(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<Found
 /// tells apart is one for each of those words.
 pub(super) fn headings_by_name(cx: &FormCx, owner: &Owner, rows: &Value) -> Vec<NamedHeading> {
     let mut named = Vec::new();
-    let lines = heading_lines(cx, owner, rows, &[]).into_iter();
-    for line in lines.filter(|line| line.grey.is_none()) {
+    for line in heading_lines(cx, owner, rows, &[]) {
         let word = line.said.word;
         let Some(shape) = shape_of(cx.root, rows, word) else {
             continue;
@@ -587,7 +577,6 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
                 }),
                 title: says.unwrap_or_else(|| format!("{} · {name}", said.title)),
                 about: said.about.to_owned(),
-                grey: None,
                 fresh,
                 makes: None,
             };
@@ -613,7 +602,6 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
             said,
             title: format!("New {one} “{typed}”"),
             about: "Made here; its page opens in the next tab.".to_owned(),
-            grey: None,
             fresh,
             makes: Some(Made {
                 table: held.table.clone(),
@@ -764,7 +752,7 @@ fn typed_in(ui: &mut Ui, id: Id, hint: &str) -> String {
 
 /// The lines of a menu that hold `typed`, under their groups where `grouped`, what is called most
 /// like it first and those that make a thing last: the line pressed, by its place among `lines`.
-/// The key that confirms takes the first that can be added.
+/// The key that confirms takes the first.
 fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> Option<usize> {
     let typed = &typed.to_lowercase();
     let among = |wanted: &dyn Fn(&Line) -> bool| -> Vec<usize> {
@@ -794,8 +782,7 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
     let making = if grouped { "New" } else { "" };
     parts.push((making, among(&|line| line.makes.is_some())));
     parts.retain(|(_, within)| !within.is_empty());
-    let mut shown = parts.iter().flat_map(|(_, within)| within).copied();
-    let first = shown.find(|at| lines[*at].grey.is_none());
+    let first = parts.iter().flat_map(|(_, within)| within).next().copied();
     let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
     let mut picked = None;
     let mut groups: Vec<ShownMenuGroup> = Vec::new();
@@ -808,8 +795,7 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
             for at in within {
                 let line = &lines[*at];
                 let lit = first == Some(*at) && !typed.is_empty();
-                let pressed =
-                    ui::menu::line(ui, &line.title, &line.about, line.grey.as_deref(), lit);
+                let pressed = ui::menu::line(ui, &line.title, &line.about, lit);
                 if pressed.clicked() {
                     picked = Some(*at);
                 }
@@ -817,7 +803,6 @@ fn pick(ui: &mut Ui, typed: &str, lines: &[Line], grouped: bool, told: &str) -> 
                     title: line.title.clone(),
                     about: line.about.clone(),
                     rect: pressed.rect.intersect(ui.clip_rect()),
-                    grey: line.grey.clone(),
                 });
             }
             groups.push(ShownMenuGroup {

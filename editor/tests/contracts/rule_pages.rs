@@ -318,29 +318,100 @@ fn what_a_recipe_takes_and_makes_is_typed_as_it_is_said_and_no_two_recipes_are_o
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "recipe_book", "smithing");
 
-    page.type_over(&mut editor, "2 ore", "3 ore, 1 coal");
-    let from = page.file(&mut editor)["recipes"][0]["from"].clone();
+    let from = "/recipes/0/from";
+    let takes = |page: &Page, editor: &mut Editor| page.file(editor)["recipes"][0]["from"].clone();
+    page.type_in(&mut editor, &format!("{from}/0/count"), "3");
+    page.add_to(&mut editor, from);
+    page.pick(&mut editor, "Coal");
+    let coal = path("item", "coal");
     assert_eq!(
-        from,
-        json!([stack("ore", 3)[0], { "item": path("item", "coal") }])
+        takes(&page, &mut editor),
+        json!([stack("ore", 3)[0], { "item": coal }]),
+        "one of it until its count is typed"
+    );
+    page.type_text(&mut editor, "2");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        takes(&page, &mut editor),
+        json!([stack("ore", 3)[0], stack("coal", 2)[0]])
     );
 
-    page.type_over(&mut editor, "3 ore, 1 coal", "3 gold");
-    assert_eq!(page.file(&mut editor)["recipes"][0]["from"], from);
-    assert!(
-        page.drawn.any(|text| text.contains("gold")),
-        "{:?}",
-        page.drawn
-    );
-    page.press(&mut editor, Key::Escape, Modifiers::NONE);
-
-    page.type_over(&mut editor, "1 ore", "1 ingot");
-    support::settled(&mut editor);
+    let mut lists = page.thing.lists.iter();
+    let first = &lists
+        .find(|list| list.pointer == from)
+        .expect("listed")
+        .rows[0];
+    let cross = first.marks.remove.expect("a cross").center();
+    page.click(&mut editor, cross);
+    assert_eq!(takes(&page, &mut editor), stack("coal", 2));
 
     page.add_to(&mut editor, "/recipes");
     let recipes = page.file(&mut editor)["recipes"].clone();
     let recipes = recipes.as_array().expect("recipes");
     assert_eq!(recipes.len(), 3, "a recipe is there before it is filled in");
+}
+
+/// The basic attack of a creature is the first of its skills that can be one. Picking another
+/// puts that one first, so there is never a second, and a skill that can't be one can't be picked.
+#[test]
+fn a_creature_has_one_basic_attack_picked_among_the_skills_that_can_be_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let strikes = |name: &str| {
+        json!({
+            "name": name, "icon": "icons/hero.png", "points": [1],
+            "target": "enemy", "basic_attack": true, "does": used(),
+        })
+    };
+    let [bite, claw, howl] = ["bite", "claw", "howl"].map(|name| path("skill", name));
+    let knows = json!([{ "skill": howl }, { "skill": bite }, { "skill": claw }]);
+    let game = support::game()
+        .row("skill", "bite", strikes("Bite"))
+        .row("skill", "claw", strikes("Claw"))
+        .row("skill", "howl", skill("Howl"))
+        .npc("wolf", 10.0, json!({ "skills": knows }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "wolf");
+    let opened = |page: &mut Page, editor: &mut Editor, index: usize| {
+        let mut lists = page.thing.lists.iter();
+        let list = lists.find(|list| list.pointer == "/skills");
+        let row = list.expect("its skills").rows[index].rect;
+        page.click(editor, row.left_top() + egui::vec2(60.0, 13.0));
+    };
+    let is_it = |page: &Page| {
+        let mut said = page
+            .drawn
+            .0
+            .iter()
+            .filter(|(text, _)| text == "Basic attack");
+        let (_, at) = said.next().expect("one row says it");
+        assert!(said.next().is_none(), "and no other: {:?}", page.drawn);
+        let mut named = page.drawn.0.iter();
+        let on_line = |(text, other): &&(String, egui::Rect)| {
+            ["Bite", "Claw", "Howl"].contains(&text.as_str())
+                && (other.center().y - at.center().y).abs() < 8.0
+        };
+        named.find(on_line).expect("the skill of the row").0.clone()
+    };
+    assert_eq!(is_it(&page), "Bite");
+
+    opened(&mut page, &mut editor, 0);
+    let refused = page.drawn.rect("Howl can't be used as basic attack.");
+    let dot = refused.expect("it says so").left_center() - egui::vec2(16.0, 0.0);
+    page.click(&mut editor, dot);
+    page.click_on(&mut editor, "Is basic attack");
+    let skills = |page: &Page, editor: &mut Editor| page.file(editor)["skills"].clone();
+    assert_eq!(skills(&page, &mut editor), knows);
+    opened(&mut page, &mut editor, 0);
+
+    opened(&mut page, &mut editor, 2);
+    page.click_on(&mut editor, "Is basic attack");
+    assert_eq!(
+        skills(&page, &mut editor),
+        json!([{ "skill": howl }, { "skill": claw }, { "skill": bite }])
+    );
+    page.settle(&mut editor);
+    opened(&mut page, &mut editor, 1);
+    assert_eq!(is_it(&page), "Claw");
 }
 
 #[test]
@@ -407,7 +478,7 @@ fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_i
         page.click(&mut editor, picked);
 
         assert_eq!(
-            page.drawn.rect("Done").is_some(),
+            page.drawn.rect("Read the letter").is_some(),
             stands.is_some(),
             "{moment}: {:?}",
             page.drawn

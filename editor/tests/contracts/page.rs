@@ -194,6 +194,12 @@ impl Page {
         self.press(editor, Key::Enter, Modifiers::NONE);
     }
 
+    /// Picks `to` in the dropdown that stands at `now`.
+    pub fn switch(&mut self, editor: &mut Editor, now: &str, to: &str) {
+        self.click_on(editor, now);
+        self.click(editor, self.drawn.choice(to));
+    }
+
     /// Drags from `from` to `to` with `held` down.
     pub fn drag(&mut self, editor: &mut Editor, from: egui::Pos2, to: egui::Pos2, held: Modifiers) {
         for events in drag((from, to), held) {

@@ -186,7 +186,7 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "max_goods_items": 3,
                 "max_price_items": 3,
                 "durations": [43200.0, 86400.0, 172800.0],
-                "deposit": 5,
+                "deposit": { "item": path("item", "gold"), "count": 5 },
                 "max_listings": 20,
                 "page_rows": 50,
             });

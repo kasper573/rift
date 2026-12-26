@@ -58,7 +58,6 @@ impl PickSource for HeadingSource {
             name: heading,
             folder: "In use".to_owned(),
             note: Some(count.to_string()),
-            blocked: None,
         })
         .collect()
     }

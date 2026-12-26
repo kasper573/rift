@@ -579,7 +579,7 @@ fn stand(window: &mut support::Window, editor: &mut Editor) -> support::Drawn {
 fn choose(window: &mut support::Window, editor: &mut Editor) {
     let drawn = stand(window, editor);
     let mut boxes = drawn.0.iter();
-    let waits = boxes.rfind(|(text, _)| text.trim_end_matches('…') == "Choose");
+    let waits = boxes.rfind(|(text, _)| text == "Choose…");
     let (_, rect) = waits.unwrap_or_else(|| panic!("a box waits for a thing: {drawn:?}"));
     window.click_at(editor, rect.center(), egui::PointerButton::Primary);
 }
@@ -773,6 +773,7 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
     window.click_at(&mut editor, cross.center(), egui::PointerButton::Primary);
     assert_eq!(counts(&mut editor), [3, 2]);
     assert_eq!(step(&editor), "wolf living · Round 2 removed");
+    window.click(&mut editor, "In order");
     window.click(&mut editor, "At random");
     assert_eq!(step(&editor), "wolf living · Order → At random");
     window.click(&mut editor, "again and again");
@@ -788,6 +789,45 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
     let rows = list_shown(&mut window, &mut editor, list).rows;
     let told = |row: &ShownListRow| row.marks.grip.is_some() && row.marks.remove.is_some();
     assert!(rows.len() == 2 && rows.iter().all(told), "of the next one");
+}
+
+/// Whether a creature that is gone respawns is picked by its kind, and only what respawns has a time,
+/// beside its kind.
+#[test]
+fn what_becomes_of_a_creature_once_it_is_gone_is_picked_and_its_time_typed_beside_it() {
+    let life = json!({
+        "type": "life", "who": [{ "what": path("npc", "wolf") }], "count": 3, "respawn": 45.0,
+        "outline": [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0]],
+    });
+    let game = support::game()
+        .npc("wolf", 10.0, json!({}))
+        .edit_scene(support::AREA, |scene| *scene = json!([life]));
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(game, &scratch);
+    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
+    let mut window = support::Window::tall();
+    support::shown(&mut editor, &area());
+    let respawn = |editor: &mut Editor| scene_file(editor, &scratch)[0].get("respawn").cloned();
+
+    let drawn = stand(&mut window, &mut editor);
+    let kind = drawn.rect("respawns after").expect("its kind");
+    let time = drawn.rect("45").expect("its time");
+    assert!(
+        time.left() > kind.right() && time.y_range().contains(kind.center().y),
+        "the time stands beside the kind: {drawn:?}"
+    );
+
+    window.click(&mut editor, "respawns after");
+    window.click(&mut editor, "doesn't respawn");
+    assert_eq!(respawn(&mut editor), Some(Value::Null));
+    let drawn = stand(&mut window, &mut editor);
+    assert!(drawn.rect("respawns after").is_none(), "{drawn:?}");
+
+    window.click(&mut editor, "doesn't respawn");
+    window.click(&mut editor, "respawns after");
+    let time = respawn(&mut editor).expect("a time to begin with");
+    assert!(time.is_number(), "{time}");
 }
 
 /// Nobody is known where a round is cleared: a step added there says from the start that it needs

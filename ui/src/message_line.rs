@@ -6,6 +6,7 @@ use egui::{Label, Rect, Ui};
 use crate::face::Face;
 use crate::glyph::{self, Mark};
 use crate::keys::KeyCap;
+use crate::link::{self, LinkPress};
 use crate::{controls, ends, ink, panel, words};
 
 pub const HEIGHT: f32 = 34.0;
@@ -21,11 +22,13 @@ pub struct MessageLine<'a> {
 pub struct LineButton<'a> {
     pub label: &'a str,
     pub key: Option<KeyCap>,
+    /// Whether it leads on to a page.
+    pub leads: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineAnswer {
-    Button(usize),
+    Button(usize, LinkPress),
     Close,
 }
 
@@ -78,8 +81,9 @@ fn answers(ui: &mut Ui, line: &MessageLine) -> (Option<LineAnswer>, Vec<Rect>) {
     for (index, button) in line.buttons.iter().enumerate() {
         let pressed = controls::keyed(ui, button.label, button.key.as_ref(), true);
         buttons.push(pressed.rect);
-        if pressed.clicked() {
-            answer = Some(LineAnswer::Button(index));
+        let press = link::pressed(&pressed).filter(|press| button.leads || !press.apart);
+        if let Some(press) = press {
+            answer = Some(LineAnswer::Button(index, press));
         }
     }
     let close = controls::tool(ui, Mark::Cross, "Close the message", true);

@@ -1,7 +1,7 @@
 use std::ops::RangeInclusive;
 use ui::egui::{Align, Layout, Ui, Vec2};
 use ui::input::SliderField;
-use ui::{chip, controls, theme};
+use ui::{controls, field, theme};
 
 use engine::core::audio::playback::{SfxDef, SfxScalar};
 
@@ -44,13 +44,15 @@ pub(crate) fn scalar(
     let mut changed = false;
     ui.horizontal(|ui| {
         let random = matches!(scalar, SfxScalar::Random(_));
-        if chip::mode(ui, "fixed", !random).clicked() && random {
-            *scalar = SfxScalar::Fixed(middle(scalar));
-            changed = true;
-        }
-        if chip::mode(ui, "at random", random).clicked() && !random {
+        let mut to = random;
+        let title = |random| if random { "at random" } else { "fixed" };
+        if field::kind_of(ui, name, &[false, true], title, &mut to).1 {
             let at = middle(scalar);
-            *scalar = SfxScalar::Random([at, at]);
+            *scalar = if to {
+                SfxScalar::Random([at, at])
+            } else {
+                SfxScalar::Fixed(at)
+            };
             changed = true;
         }
         if let SfxScalar::Fixed(value) = scalar {

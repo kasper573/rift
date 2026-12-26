@@ -265,7 +265,7 @@ fn a_liquid_says_what_it_is_to_wade_and_a_depth_the_game_refuses_stays_at_its_fi
     );
     page.press(&mut editor, Key::Escape, Modifiers::NONE);
 
-    page.click_on(&mut editor, "Solid");
+    page.switch(&mut editor, "Waded", "Solid");
     assert_eq!(
         read::<LiquidDef>(&mut editor, POND).underfoot,
         Underfoot::Solid
@@ -341,8 +341,7 @@ fn a_part_added_by_name_shows_on_its_page_and_starts_as_something_the_game_takes
     assert_eq!(given, 1, "the status picked is taken as the row started");
 
     add_part(&mut page, &mut editor, "Rain on it");
-    page.click_on(&mut editor, "Rings");
-    page.click_on(&mut editor, "Hisses");
+    page.switch(&mut editor, "rings", "Hisses");
     let rain = read::<LiquidDef>(&mut editor, POND).rain;
     assert!(
         matches!(rain, RainOn::Hisses { .. }),
@@ -431,17 +430,18 @@ fn heathland() -> Game {
     })
 }
 
-/// The ways the preview of `page` can be shown, as the chips beside its stage say them.
-fn ways(page: &TallPage) -> &[ShownWay] {
+/// How the preview of `page` is shown, as the box beside its stage says it.
+fn way(page: &TallPage) -> &ShownWay {
     let preview = page.preview.as_ref().expect("the page has a preview");
-    &preview.run.as_ref().expect("it says what it shows").ways
+    let run = preview.run.as_ref().expect("it says what it shows");
+    run.way.as_ref().expect("the way it is shown is picked")
 }
 
-/// Clicks the chip of the way called `name` beside the preview of `page`.
+/// Picks the way called `name` for the preview of `page`.
 fn pick_way(page: &mut TallPage, editor: &mut Editor, name: &str) {
-    let chip = ways(page).iter().find(|way| way.name == name);
-    let at = chip.expect("the way is offered").rect.center();
-    page.click(editor, at);
+    page.click(editor, way(page).rect.center());
+    page.click(editor, page.drawn.choice(name));
+    assert_eq!(way(page).name, name);
 }
 
 /// How the stretch of terrain the preview's stage was last asked to draw lies: how hard the rain
@@ -453,10 +453,10 @@ fn stretch_asked_for(editor: &Editor) -> (f32, f32) {
     (asked.rained, rain::snow_share(&asked.picture.area, middle))
 }
 
-/// A terrain's preview lies dry, soaked or under snow as the chip picked says, and its stage is
-/// asked for the stretch so: under snow it is the stretch in air that freezes, which the stage
-/// shows in place of the mild one it showed before. A chip the weather the terrain is shown under
-/// can't show is not to be picked and says why.
+/// A terrain's preview lies dry, soaked or under snow as picked, and its stage is asked for the
+/// stretch so: under snow it is the stretch in air that freezes, which the stage shows in place of
+/// the mild one it showed before. Only what the weather the terrain is shown under can show is
+/// offered.
 #[test]
 fn a_terrains_preview_lies_dry_soaked_or_under_snow_as_picked_where_its_weather_can_show_it() {
     let heath = EditorPage::for_row(TerrainDef::TABLE, &path(TerrainDef::TABLE, HEATH));
@@ -470,23 +470,10 @@ fn a_terrains_preview_lies_dry_soaked_or_under_snow_as_picked_where_its_weather_
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(snowing, &scratch);
     let mut page = TallPage::of(&mut editor, heath.clone());
-    let said = |page: &TallPage| -> Vec<(String, bool, Option<String>)> {
-        let ways = ways(page).iter();
-        ways.map(|way| (way.name.clone(), way.picked, way.refused.clone()))
-            .collect()
-    };
-    let way = |name: &str, picked: bool| (name.to_owned(), picked, None);
-    assert_eq!(
-        said(&page),
-        [way("dry", true), way("wet", false), way("snowed on", false)]
-    );
+    assert_eq!(way(&page).name, "dry");
     assert_eq!(stretch_asked_for(&editor), (0.0, 0.0));
 
     pick_way(&mut page, &mut editor, "wet");
-    assert_eq!(
-        said(&page),
-        [way("dry", false), way("wet", true), way("snowed on", false)]
-    );
     assert_eq!(
         stretch_asked_for(&editor),
         (1.0, 0.0),
@@ -507,37 +494,13 @@ fn a_terrains_preview_lies_dry_soaked_or_under_snow_as_picked_where_its_weather_
         "the mild stretch again"
     );
 
-    for (game, wet, snowed_on) in [
-        (
-            heathland().rain(AREA),
-            None,
-            Some("The weather it is shown under has no snow"),
-        ),
-        (
-            heathland(),
-            Some("The weather it is shown under has no rain"),
-            Some("The weather it is shown under has no snow"),
-        ),
-    ] {
+    for (game, wet) in [(heathland().rain(AREA), true), (heathland(), false)] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(game, &scratch);
         let mut page = TallPage::of(&mut editor, heath.clone());
-        let refused =
-            |name: &str, why: Option<&str>| (name.to_owned(), false, why.map(str::to_owned));
-        assert_eq!(
-            said(&page),
-            [
-                way("dry", true),
-                refused("wet", wet),
-                refused("snowed on", snowed_on)
-            ]
-        );
-        pick_way(&mut page, &mut editor, "snowed on");
-        assert_eq!(
-            said(&page)[0],
-            way("dry", true),
-            "a chip that can't be shown picks nothing"
-        );
-        assert_eq!(stretch_asked_for(&editor), (0.0, 0.0));
+        assert_eq!(way(&page).name, "dry");
+        page.click(&mut editor, way(&page).rect.center());
+        let offers = |name: &str| page.drawn.rect(name).is_some();
+        assert_eq!([offers("wet"), offers("snowed on")], [wet, false]);
     }
 }

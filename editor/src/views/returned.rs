@@ -11,7 +11,7 @@ use engine::systems::actor::body::{BodyDef, ClipMarks};
 use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Rect, Response, Ui};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, face, menu, panel, theme};
+use ui::{controls, face, field, menu, panel, theme};
 
 use crate::app::Editor;
 use crate::forms::PageHeading;
@@ -370,10 +370,10 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&Bo
 
 type ChosenPart = (ModelPart, PartChoice);
 
-/// One difference with its choices: the one just made, and where each is pressed.
-fn change_line(ui: &mut Ui, line: &ChangeLine) -> (Option<ChosenPart>, Vec<(PartChoice, Rect)>) {
+/// One difference with its choices: the one just made, and the box it is made in.
+fn change_line(ui: &mut Ui, line: &ChangeLine) -> (Option<ChosenPart>, Rect) {
     let mut chosen = None;
-    let mut choices = Vec::new();
+    let mut choices = Rect::NOTHING;
     ui.horizontal_top(|ui| {
         glyph::show(ui, mark_of(&line.part), 16.0, theme::MUTED);
         ui.vertical(|ui| {
@@ -382,17 +382,11 @@ fn change_line(ui: &mut Ui, line: &ChangeLine) -> (Option<ChosenPart>, Vec<(Part
             if !line.detail.is_empty() {
                 ui.label(face::small_faint(format!("{}.", line.detail)));
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for &choice in &line.choices {
-                    let on = choice == line.chosen;
-                    let button = chip::mode(ui, words_of(choice), on);
-                    choices.push((choice, button.rect));
-                    if button.clicked() && !on {
-                        chosen = Some((line.part.clone(), choice));
-                    }
-                }
-            });
+            let mut answer = line.chosen;
+            let (picks, picked) =
+                field::kind_of(ui, &line.says, &line.choices, words_of, &mut answer);
+            choices = picks.rect;
+            chosen = picked.then(|| (line.part.clone(), answer));
         });
     });
     ui.add_space(4.0);

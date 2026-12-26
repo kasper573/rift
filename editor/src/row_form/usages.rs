@@ -5,6 +5,7 @@ use ui::egui;
 use ui::egui::{Align, Layout, Ui};
 use ui::face;
 use ui::form;
+use ui::link;
 use ui::theme;
 
 use crate::app::Editor;
@@ -73,19 +74,21 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     // it opens in: no row is measured before it is drawn.
     ui::menu::list(TALLEST).show_rows(ui, ROW, groups.len(), |ui, shown| {
         for group in &groups[shown] {
-            if place(editor, ui, group).clicked() {
-                open = Some(group.thing.clone());
+            if let Some(press) = link::pressed(&place(editor, ui, group)) {
+                open = Some((group.thing.clone(), press));
             }
         }
     });
-    let Some(thing) = open else {
+    let Some((thing, press)) = open else {
         return false;
     };
-    if let Some((table, word)) = rules::row_of(&thing) {
-        editor.open_row(table, word);
-    } else if let Some(path) = content_holding(&thing) {
-        editor.open_path(path);
-    }
+    editor.follow(press, |editor| {
+        if let Some((table, word)) = rules::row_of(&thing) {
+            editor.open_row(table, word);
+        } else if let Some(path) = content_holding(&thing) {
+            editor.open_path(path);
+        }
+    });
     true
 }
 

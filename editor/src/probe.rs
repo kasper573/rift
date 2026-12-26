@@ -19,17 +19,17 @@ use engine::systems::probe::{
     EditorAppearsGroup, EditorBasedOn, EditorBehaviourPlayer, EditorCard, EditorCatalogue,
     EditorConversation, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop,
     EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
-    EditorFilterForm, EditorFilterTest, EditorFormulaLine, EditorFrameQuestion, EditorGhostWater,
-    EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry,
-    EditorLine, EditorLineButton, EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu,
-    EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelChoiceShown,
-    EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming,
-    EditorNarrowing, EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker,
-    EditorPickerRow, EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun,
-    EditorPreviewWay, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
-    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
-    EditorSpell, EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorFilterForm, EditorFormulaLine, EditorFrameQuestion, EditorGhostWater, EditorHandle,
+    EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine,
+    EditorLineButton, EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu,
+    EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelFile,
+    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
+    EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow,
+    EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay,
+    EditorProblem, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine,
+    EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
     EditorStagePin, EditorStepRow, EditorStrip, EditorStripControl, EditorStripMark, EditorTab,
     EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
     EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
@@ -509,14 +509,10 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 said: run.said,
                 running: run.running,
                 button: at(run.button),
-                ways: (run.ways.into_iter())
-                    .map(|way| EditorPreviewWay {
-                        name: way.name,
-                        picked: way.picked,
-                        refused: way.refused,
-                        rect: at(way.rect),
-                    })
-                    .collect(),
+                way: run.way.map(|way| EditorPreviewWay {
+                    name: way.name,
+                    rect: at(way.rect),
+                }),
             }),
         }),
         strip: shown.strip.map(|strip| editor_strip(ctx, strip)),
@@ -652,7 +648,6 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
                 rect: at(rect),
             })
             .collect(),
-        legend_button: thing.legend_button.map(at),
         fields: thing
             .fields
             .into_iter()
@@ -748,12 +743,7 @@ fn editor_model_card(ctx: &egui::Context, card: ShownModelCard) -> EditorModelCa
                     says: change.says,
                     detail: change.detail,
                     chosen: told(change.chosen),
-                    choices: (change.choices.into_iter())
-                        .map(|(choice, rect)| EditorModelChoiceShown {
-                            choice: told(choice),
-                            rect: at(rect),
-                        })
-                        .collect(),
+                    choices: at(change.choices),
                 })
                 .collect(),
         ),
@@ -837,7 +827,6 @@ fn editor_picker(ctx: &egui::Context, picker: ShownPicker) -> EditorPicker {
         apart: row.apart,
         file: row.file,
         lit: row.lit,
-        refused: row.refused,
         rect: at(row.rect),
     };
     EditorPicker {
@@ -903,7 +892,6 @@ fn open_menu(ctx: &egui::Context, tree: &accesskit::TreeUpdate) -> Option<Editor
                         title: row.title,
                         about: row.about,
                         rect: in_sight(ctx, row.rect),
-                        grey: row.grey,
                     })
                     .collect(),
             })
@@ -1146,13 +1134,8 @@ fn editor_table(ctx: &egui::Context, table: ShownTable) -> EditorTable {
         filter_form: table.filter_form.map(|form| EditorFilterForm {
             column: form.column,
             columns: at(form.columns),
-            tests: (form.tests.into_iter())
-                .map(|(said, picked, rect)| EditorFilterTest {
-                    said,
-                    picked,
-                    rect: at(rect),
-                })
-                .collect(),
+            test: form.test.to_owned(),
+            tests: at(form.tests),
             value: form.value.map(at),
             take: at(form.take),
         }),

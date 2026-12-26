@@ -434,7 +434,7 @@ fn a_clip_that_came_back_shorter_is_taken_or_stretched_to_what_it_was() {
         let runs = model.clip_length("jab").expect("the clip").millis();
         assert_eq!(Millis(runs.0.round()), Millis(long), "{choice:?}");
     }
-    assert!(page(&mut editor, &kinds()[3]).any(|text| text == "Keep its old length"));
+    assert!(page(&mut editor, &kinds()[3]).any(|text| text == "Keep as it was"));
 }
 
 /// What a body names must be in its files: a save that lost some of it is told by name, and the

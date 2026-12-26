@@ -15,12 +15,12 @@ use ui::draft::{Typed, draft_of, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
-use ui::input::InputField;
+use ui::input::{InputField, text_area};
 use ui::{colour, controls, face, menu, theme, words};
 
 use super::{
-    FormAction, FormChange, FormCx, as_type, choices, error_line, lists, name_in, object, several,
-    stacks,
+    FormAction, FormChange, FormCx, as_type, choices, counted, error_line, lists, name_in, object,
+    several,
 };
 use crate::body_names::{self, MoveCoverage, NameKind};
 use crate::keymap::EditorKey;
@@ -65,8 +65,11 @@ fn of_shape(
     if let Some(one) = schema::step_of(cx.root, field) {
         return at_each_step(ui, cx, &one, value, path);
     }
-    if let Some(shape) = schema::stacks_of(cx.root, field).filter(|_| cx.in_a_cell) {
-        return stacks::line(ui, cx, &shape, value, path);
+    if let Some(shape) = schema::stacks_of(cx.root, field) {
+        return counted::list(ui, cx, (field, &shape), value, path);
+    }
+    if let Some(shape) = schema::stack_of(cx.root, schema) {
+        return counted::single(ui, cx, (schema, &shape), value, path);
     }
     if let Some(table) = schema::names_several(cx.root, field) {
         let table = table.to_owned();
@@ -102,7 +105,6 @@ fn of_shape(
         // there would leave nothing behind.
         if let Some(usual) = schema::usual(field)
             && !schema::takes_null(cx.root, field)
-            && cx.begins.is_none()
         {
             let mut held = usual.clone();
             let changed = plain(ui, cx, field, &mut held, path);
@@ -111,11 +113,10 @@ fn of_shape(
             }
             return changed;
         }
-        let words = cx.empty_words();
+        let words = cx.said_while_empty().unwrap_or_else(|| "Set".to_owned());
         let said = format!("Set {}", cx.name_at(path));
         if control::blank(ui, &words, &said).clicked() {
-            *value = (cx.begins.clone())
-                .unwrap_or_else(|| schema::template(cx.root, field, cx.nearby()));
+            *value = schema::template(cx.root, field, cx.nearby());
             if value.is_null() {
                 *value = schema::template(cx.root, schema, cx.nearby());
             }
@@ -168,9 +169,7 @@ fn of_shape(
         }
         SchemaKind::Enum(_) => word(ui, cx, field, value, path),
         SchemaKind::Union(_) | SchemaKind::Choice(_) => {
-            let mut changed = choices::pick(ui, cx, schema, value, path);
-            changed |= choices::body(ui, cx, schema, value, path);
-            changed
+            choices::pick_with_body(ui, cx, schema, value, path)
         }
         SchemaKind::Object => object(ui, cx, schema, value, path),
         SchemaKind::Array(items) => lists::items(ui, cx, schema, items, value, path),
@@ -178,7 +177,7 @@ fn of_shape(
             let keys = (schema::key_names(schema), schema::keyed_table(schema));
             lists::entries(ui, cx, values, keys, value, path)
         }
-        SchemaKind::Text => text(ui, cx, value, path),
+        SchemaKind::Text => text(ui, cx, value, path, SchemaMark::Prose.is_on(field)),
         SchemaKind::Integer => number(ui, cx, schema, value, path, true),
         SchemaKind::Number => number(ui, cx, schema, value, path, false),
         SchemaKind::Boolean => boolean(ui, cx, field, value, path),
@@ -317,15 +316,8 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
             Some((blank as f32 * 7.0 + 24.0).clamp(NUMBER, REFERENCE))
         }
         SchemaKind::Boolean if SchemaMark::Ticked.is_on(field) => None,
-        SchemaKind::Boolean => Some(side_by_side(["No", "Yes"].into_iter())),
-        SchemaKind::Enum(words) if words.len() > SIDE_BY_SIDE => Some(CHOICE),
-        SchemaKind::Enum(words) => {
-            let called: Vec<String> = words
-                .iter()
-                .map(|word| schema::called(root, schema, word))
-                .collect();
-            Some(side_by_side(called.iter().map(String::as_str)))
-        }
+        SchemaKind::Boolean => Some(control::YES_OR_NO),
+        SchemaKind::Enum(_) => Some(CHOICE),
         _ => None,
     }
 }
@@ -342,35 +334,47 @@ pub(super) fn is_number(root: &Value, field: &Value) -> bool {
         )
 }
 
-/// How wide the box of `field` is while nothing is chosen in it: no wider than its choices, where
-/// they stand side by side.
+/// How wide the box of `field` is while nothing is chosen in it.
 pub(super) fn unchosen_width(root: &Value, field: &Value) -> Option<f32> {
-    if !sides(root, field) {
-        return width_of(root, field);
-    }
-    let schema = schema::non_null(root, field);
-    let titles: Vec<String> = match schema::kind(root, schema) {
-        SchemaKind::Union(shapes) => shapes
-            .iter()
-            .map(|shape| schema::title(&shape.tag))
-            .collect(),
-        SchemaKind::Choice(shapes) => shapes.iter().map(|shape| schema::told_as(shape)).collect(),
-        _ => return width_of(root, field),
-    };
-    Some(side_by_side(titles.iter().map(String::as_str)))
-}
-
-/// Whether the choices of `field` stand side by side, with no box that could say anything else.
-pub(super) fn sides(root: &Value, field: &Value) -> bool {
     let schema = schema::non_null(root, field);
     match schema::kind(root, schema) {
-        SchemaKind::Boolean => true,
-        SchemaKind::Enum(words) => words.len() <= SIDE_BY_SIDE,
-        _ if one_control(schema) => false,
-        SchemaKind::Union(shapes) => shapes.len() <= SIDE_BY_SIDE,
-        SchemaKind::Choice(shapes) => shapes.len() <= SIDE_BY_SIDE,
-        _ => false,
+        SchemaKind::Union(_) | SchemaKind::Choice(_) if !one_control(schema) => Some(CHOICE),
+        _ => width_of(root, field),
     }
+}
+
+/// Whether the control of `field` has no box that could say anything besides its answers.
+pub(super) fn is_yes_or_no(root: &Value, field: &Value) -> bool {
+    let schema = schema::non_null(root, field);
+    matches!(schema::kind(root, schema), SchemaKind::Boolean)
+}
+
+/// Whether a press of the control of `field` opens a list to choose from.
+pub(super) fn opens_a_list(root: &Value, field: &Value) -> bool {
+    let schema = schema::non_null(root, field);
+    if schema::names_several(root, field).is_some() || crate::does::field::typed_here(root, schema)
+    {
+        return false;
+    }
+    if schema::row_or_word(root, schema).is_some() {
+        return true;
+    }
+    let marked = schema::marker(schema).is_some_and(|marker| {
+        NameKind::of_mark(marker).is_some()
+            || matches!(
+                marker,
+                SchemaMark::Table
+                    | SchemaMark::Asset
+                    | SchemaMark::AssetFolder
+                    | SchemaMark::Role
+                    | SchemaMark::Attention
+            )
+    });
+    let picked = matches!(
+        schema::kind(root, schema),
+        SchemaKind::Enum(_) | SchemaKind::Union(_) | SchemaKind::Choice(_)
+    );
+    marked || schema::stack_of(root, schema).is_some() || picked && !one_control(schema)
 }
 
 /// The room beside a field: three numbers side by side and an expression take all of its row, and in
@@ -397,8 +401,6 @@ const SECONDS: &str = "s";
 const CHOICE: f32 = 190.0;
 const REFERENCE: f32 = 260.0;
 const COLOUR: f32 = 128.0;
-/// As many choices as stand side by side, where the engine fixes them.
-const SIDE_BY_SIDE: usize = 3;
 
 /// The last name of the place `path` points to, as words.
 pub(super) fn name_at(path: &str) -> String {
@@ -406,19 +408,18 @@ pub(super) fn name_at(path: &str) -> String {
     schema::title(several::without_shape(last)).to_lowercase()
 }
 
-fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+/// A box of text: one of several lines where it `runs_on`.
+fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str, runs_on: bool) -> FormChange {
     let held = value.as_str().unwrap_or_default().to_owned();
-    let hint = if held.is_empty() {
-        cx.empty_words()
-    } else {
-        String::new()
-    };
-    let multiline = held.len() > 60 || held.contains('\n');
+    let hint = cx.said_while_empty().unwrap_or_default();
     let id = ui.id().with(path).with("text");
     let autofocus = std::mem::take(&mut cx.autofocus);
     let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
-        let field = InputField::new(draft).hint(&hint);
-        let response = if multiline { field.rows(2) } else { field }.show(ui);
+        let response = if runs_on {
+            text_area(ui, id.with("area"), draft, &hint)
+        } else {
+            InputField::new(draft).hint(&hint).show(ui)
+        };
         if autofocus {
             response.request_focus();
         }
@@ -435,7 +436,7 @@ fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChan
 /// A text edited as `text` edits one.
 pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut String, path: &str) -> FormChange {
     let mut json = Value::String(std::mem::take(text));
-    let changed = self::text(ui, cx, &mut json, path);
+    let changed = self::text(ui, cx, &mut json, path, false);
     error_line(ui, cx, path);
     if let Value::String(typed) = json {
         *text = typed;
@@ -505,6 +506,11 @@ pub(crate) fn kept_typed(
     }
 }
 
+/// What the draft of the number at `path` typed in `ui` is kept under.
+pub(super) fn number_id(ui: &Ui, path: &str) -> egui::Id {
+    ui.id().with(path).with("number")
+}
+
 pub(super) fn number(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -521,12 +527,8 @@ pub(super) fn number(
     let unit = unit.map(str::to_owned);
     let held = long.or_else(|| before.map(words::figure));
     let held = held.unwrap_or_default();
-    let hint = if held.is_empty() {
-        cx.empty_words()
-    } else {
-        String::new()
-    };
-    let id = ui.id().with(path).with("number");
+    let hint = cx.said_while_empty().unwrap_or_default();
+    let id = number_id(ui, path);
     let autofocus = std::mem::take(&mut cx.autofocus);
     let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
         let mut field = InputField::new(draft).hint(&hint);
@@ -689,15 +691,14 @@ fn boolean(
         *value = on.then_some(true).into();
         return FormChange::at(path);
     }
-    let picked = stands.and_then(Value::as_bool).map(usize::from);
-    let answers = ["No", "Yes"].map(|title| Choice { title, about: None });
-    let (response, pressed) = control::sides(ui, &cx.name_at(path), &answers, picked);
+    let stands = stands.and_then(Value::as_bool);
+    let (response, pressed) = control::yes_or_no(ui, &cx.name_at(path), stands);
     if std::mem::take(&mut cx.autofocus) {
         response.request_focus();
     }
     match pressed {
         Some(pressed) => {
-            *value = Value::Bool(pressed == 1);
+            *value = Value::Bool(pressed);
             FormChange::at(path)
         }
         None => FormChange::default(),
@@ -735,7 +736,7 @@ fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &s
         .collect();
     let stands = standing_in(ui, value, schema::usual(field)).and_then(Value::as_str);
     let picked = words.iter().position(|(word, _)| stands == Some(word));
-    match one_of(ui, cx, &choices, picked, path) {
+    match one_of(ui, cx, &choices, picked, path, CHOICE) {
         Some(index) => {
             *value = Value::String(words[index].0.clone());
             FormChange::at(path)
@@ -744,33 +745,23 @@ fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &s
     }
 }
 
-/// The width the choices `titles` take side by side.
-fn side_by_side<'t>(titles: impl Iterator<Item = &'t str>) -> f32 {
-    titles
-        .map(|title| title.chars().count() as f32 * 7.5 + 20.0)
-        .sum()
-}
-
-/// The choice of one of `choices` the engine fixes: a few side by side, more in a dropdown.
+/// The choice of one of `choices` the engine fixes, in a dropdown `width` wide.
 pub(super) fn one_of(
     ui: &mut Ui,
     cx: &mut FormCx,
     choices: &[Choice],
     picked: Option<usize>,
     path: &str,
+    width: f32,
 ) -> Option<usize> {
     let name = cx.name_at(path);
+    let shown = match picked {
+        Some(picked) => egui::RichText::new(choices[picked].title),
+        None => theme::muted(cx.chosen_words()),
+    };
+    let width = ui.available_width().min(width);
     let (response, pressed) = ui
         .push_id(path, |ui| {
-            let needed = control::sides_width(ui, choices);
-            if choices.len() <= SIDE_BY_SIDE && needed <= ui.available_width() {
-                return control::sides(ui, &name, choices, picked);
-            }
-            let shown = match picked {
-                Some(picked) => egui::RichText::new(choices[picked].title),
-                None => theme::muted(cx.empty_words()),
-            };
-            let width = ui.available_width().min(CHOICE);
             control::dropdown(ui, &name, shown, width, choices, picked)
         })
         .inner;
@@ -878,26 +869,42 @@ pub(crate) fn reference_or_input(
     if cx.takes_wait(path) {
         cx.autofocus = true;
     }
-    if let Some(sound) = sound {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = format!("Play {}", name_in(cx.project, table, key));
-            if glyph::button(ui, Mark::Play, 22.0, theme::MUTED, &said).clicked() {
-                cx.actions.push(FormAction::Hear(sound));
+    let plays_effect = table == VfxDef::TABLE && !key.is_empty();
+    if sound.is_none() && !plays_effect {
+        return picker::row_or_input(ui, cx, (table, inputs), key, path);
+    }
+    let said = format!("Play {}", name_in(cx.project, table, key));
+    let play = |ui: &mut Ui, cx: &mut FormCx, key: &str| match &sound {
+        Some(sound) => {
+            let play = glyph::button(ui, Mark::Play, 22.0, theme::MUTED, &said);
+            if play.clicked() {
+                cx.actions.push(FormAction::Hear(sound.clone()));
             }
-            changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
-        });
-    } else if table == VfxDef::TABLE && !key.is_empty() && !cx.in_a_cell {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let said = format!("Play {}", name_in(cx.project, table, key));
+        }
+        None => {
             let id = ui.id().with(("plays", path));
             cx.state.played.button(ui, id, key, &said);
-            changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
+        }
+    };
+    if cx.in_a_cell {
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - PLAYS);
+                changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
+            });
+            play(ui, cx, key);
         });
     } else {
-        changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            play(ui, cx, key);
+            changed = picker::row_or_input(ui, cx, (table, inputs), key, path);
+        });
     }
     changed
 }
+
+/// The room of the mark that plays what a box holds, beside it.
+const PLAYS: f32 = 28.0;
 
 /// The heading a thing is listed under, where `headings` says things of its kind hold theirs.
 fn heading(
@@ -923,7 +930,7 @@ fn heading(
 /// the one an item makes as it is picked up.
 fn sound_of(cx: &FormCx, table: &str, key: &str) -> Option<String> {
     match table {
-        _ if key.is_empty() || cx.in_a_cell => None,
+        _ if key.is_empty() => None,
         SfxDef::TABLE => Some(key.to_owned()),
         ItemSoundsDef::TABLE => {
             let set = cx.project.read::<ItemSoundsDef>(key).ok()?;
@@ -979,7 +986,7 @@ fn named(
         .as_ref()
         .and_then(|content| body_names::choices(content, kind, row, path))
     else {
-        return text(ui, cx, value, path);
+        return text(ui, cx, value, path, false);
     };
     let current = value.as_str().unwrap_or_default().to_owned();
     let chosen = choices.iter().find(|choice| choice.name == current);
@@ -994,7 +1001,7 @@ fn named(
     });
     let mut picked = current.clone();
     let shown = if current.is_empty() {
-        theme::muted(cx.empty_words())
+        theme::muted(cx.chosen_words())
     } else if chosen.is_some() || played {
         egui::RichText::new(&current)
     } else {
@@ -1154,7 +1161,7 @@ fn settings_word(
     let picked = words.iter().position(|(word, _)| *word == held);
     let shown = match picked {
         Some(at) => egui::RichText::new(&words[at].1),
-        None if held.is_empty() => theme::muted(cx.empty_words()),
+        None if held.is_empty() => theme::muted(cx.chosen_words()),
         None => egui::RichText::new(&held).color(theme::DANGER),
     };
     let width = ui.available_width().min(CHOICE);

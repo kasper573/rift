@@ -33,7 +33,8 @@ use strum::VariantArray;
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
 use ui::input::{InputField, NumberField, OptionalNumberField};
-use ui::{chip, controls, form, list_row, menu, panel, sheet, theme};
+use ui::link::{self, LinkPress};
+use ui::{chip, controls, field, form, list_row, menu, panel, sheet, theme};
 
 use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::draw::CardInHand;
@@ -185,8 +186,8 @@ fn armed_card(
     }
     if let Armed::File(path) | Armed::Harvest(path) = armed {
         ui.add_space(8.0);
-        if controls::button(ui, "Open its page").clicked() {
-            editor.open_path(path);
+        if let Some(press) = link::pressed(&controls::button(ui, "Open its page")) {
+            editor.follow(press, |editor| editor.open_path(path));
         }
     }
 }
@@ -306,16 +307,15 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
     let view = editor.views.area.view_mut(view_key);
     match kind {
         Kind::Shape => {
-            ui.horizontal(|ui| {
-                for (mode, says) in [
-                    (SculptMode::Raise, "Raise"),
-                    (SculptMode::Level, "Level"),
-                    (SculptMode::Smooth, "Smooth"),
-                ] {
-                    if chip::mode(ui, says, view.shape == mode).clicked() {
-                        view.shape = mode;
-                    }
-                }
+            let modes = [SculptMode::Raise, SculptMode::Level, SculptMode::Smooth];
+            let title = |mode| match mode {
+                SculptMode::Raise => "Raise",
+                SculptMode::Lower => "Lower",
+                SculptMode::Level => "Level",
+                SculptMode::Smooth => "Smooth",
+            };
+            form::kv(ui, "Shaped", |ui| {
+                field::kind_of(ui, "Shaped", &modes, title, &mut view.shape);
             });
             form::hint(
                 ui,
@@ -926,8 +926,8 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
     {
         super::select::go_inside(editor, view_key, &snapshot, node, None);
     }
-    if let Some(page) = out.open {
-        editor.open_path(&page);
+    if let Some((page, press)) = out.open {
+        editor.follow(press, |editor| editor.open_path(&page));
     }
 }
 
@@ -1254,8 +1254,8 @@ fn module_inspector(
     if let Some(page) = page {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if controls::button(ui, "Open its page").clicked() {
-                out.open = Some(page.clone());
+            if let Some(press) = link::pressed(&controls::button(ui, "Open its page")) {
+                out.open = Some((page.clone(), press));
             }
             ui.label(theme::muted(placement::placed_count(cx.project, &page)).size(12.5));
         });
@@ -2165,7 +2165,7 @@ impl Inspected {
 pub(super) struct Followups {
     pub actions: Vec<super::AreaAction>,
     /// The file whose page is opened.
-    pub open: Option<String>,
+    pub open: Option<(String, LinkPress)>,
     /// Whether the building shown is gone inside of.
     pub go_inside: bool,
     /// The wall just put in the room shown, which is shown in its place.

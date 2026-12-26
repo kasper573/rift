@@ -11,7 +11,8 @@ use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured};
 use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, RoofShape, WallDef};
 use engine::systems::way::WayDef;
 use ui::egui::{Ui, Vec2};
-use ui::{chip, form, sheet, theme};
+use ui::field::{self, Choice};
+use ui::{form, sheet, theme};
 
 use super::grounds::{lights, looking_down_on, stand, turntable};
 use crate::app::Editor;
@@ -23,9 +24,6 @@ use crate::tabs::file_title;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::not_shown;
 use crate::views::stage;
-
-/// How many of the things made of a material its page shows by name.
-const NAMED: usize = 24;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(content) = editor.loaded() else {
@@ -154,7 +152,7 @@ fn pictured(content: &Content, path: &str) -> Option<Pictured> {
     Some(Pictured::Built(built))
 }
 
-/// The things made of the material at `key` as chips to pick one by: the one picked, the first
+/// The things made of the material at `key` to pick one by: the one picked, the first
 /// until then.
 fn made_of(editor: &mut Editor, ui: &mut Ui, key: &str) -> Option<String> {
     let project = editor.project.as_ref()?;
@@ -175,19 +173,21 @@ fn made_of(editor: &mut Editor, ui: &mut Ui, key: &str) -> Option<String> {
         }
     }
     let state = &mut editor.views.preview.made_of;
-    let picked = state.clone().filter(|picked| things.contains(picked));
-    let picked = picked.or_else(|| things.first().cloned());
+    let stands =
+        (state.as_ref()).and_then(|picked| things.iter().position(|thing| thing == picked));
     sheet::section(ui, "made of it");
-    ui.horizontal_wrapped(|ui| {
-        for thing in things.iter().take(NAMED) {
-            let on = picked.as_ref() == Some(thing);
-            if chip::mode(ui, file_title(thing), on).clicked() {
-                *state = Some(thing.clone());
-            }
-        }
-        if things.len() > NAMED {
-            ui.label(theme::muted(format!("and {} more", things.len() - NAMED)));
-        }
-    });
-    picked
+    let choices: Vec<Choice> = things
+        .iter()
+        .map(|thing| Choice {
+            title: file_title(thing),
+            about: None,
+        })
+        .collect();
+    let picked = stands.or((!things.is_empty()).then_some(0));
+    if let (_, Some(at)) = field::kinds(ui, "Made of it", &choices, picked) {
+        *state = Some(things[at].clone());
+    }
+    (state.clone())
+        .filter(|picked| things.contains(picked))
+        .or_else(|| things.first().cloned())
 }

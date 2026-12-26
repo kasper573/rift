@@ -46,7 +46,6 @@ impl PickSource for AssetSource {
                 name: title_of_file(path),
                 folder: parent_of(path).to_owned(),
                 note: None,
-                blocked: None,
             })
             .collect()
     }

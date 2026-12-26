@@ -14,7 +14,7 @@ use engine::systems::interface::InterfaceSettings;
 use ui::egui::{self, Ui};
 use ui::glyph::Mark;
 use ui::input::NumberField;
-use ui::{controls, form, menu, sheet, theme, words};
+use ui::{controls, form, link, menu, sheet, theme, words};
 
 use super::area_start::{self, StartAs};
 use super::{area_parts, area_places, area_select, area_size, area_told, height_import, inspect};
@@ -191,13 +191,13 @@ fn shown_as(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if !area_select::is_named(editor, bundle) {
         return;
     }
-    let mut go = false;
+    let mut go = None;
     form::kv(ui, "Shown", |ui| {
         ui.label("as");
         ui::chip::plain(ui, "Character select".to_owned());
-        go = controls::tool(ui, Mark::Arrow, "Open the setting", true).clicked();
+        go = link::pressed(&controls::tool(ui, Mark::Arrow, "Open the setting", true));
     });
-    if go {
+    if let Some(press) = go {
         let setting = format!(
             "{}{}",
             field!(GameSettings, interface),
@@ -208,7 +208,7 @@ fn shown_as(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
                 file: SETTINGS_FILE.to_owned(),
                 pointer: setting,
             },
-            false,
+            press.apart,
         );
     }
 }

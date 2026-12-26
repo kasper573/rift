@@ -6,7 +6,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::liquid::LiquidDef;
 use ui::egui::{self, Ui};
-use ui::{chip, controls, form, menu, theme, words};
+use ui::{chip, controls, form, link, menu, theme, words};
 
 use crate::app::Editor;
 use crate::appears;
@@ -54,15 +54,15 @@ pub(crate) fn head(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             }
             for area in &areas {
                 let entry = menu::entry(ui, editor.name_of(area)).on_hover_text(shown_path(area));
-                if entry.clicked() {
-                    opened = Some(area.clone());
+                if let Some(press) = link::pressed(&entry) {
+                    opened = Some((area.clone(), press));
                     ui.close();
                 }
             }
         });
     }
-    if let Some(area) = opened {
-        editor.open_row(AreaDef::TABLE, &area);
+    if let Some((area, press)) = opened {
+        editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &area));
         return;
     }
     let from = opened_from(editor).filter(|from| areas.len() > 1 && areas.contains(from));

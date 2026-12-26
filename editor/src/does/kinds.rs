@@ -10,10 +10,9 @@ use engine::systems::build::FloorDef;
 use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::dialogue::steps::SayStep;
+use engine::systems::npc::NpcDef;
 use engine::systems::npc::absence::AbsenceSpan;
-use engine::systems::npc::{NpcDef, NpcSkill};
 use engine::systems::quest::QuestDef;
-use engine::systems::skill::SkillDef;
 use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
@@ -28,8 +27,7 @@ use super::{Parts, keyed, row};
 use crate::app::Editor;
 use crate::expression::Known;
 use crate::forms::{
-    self, FormAction, FormChange, FormCx, LaidFields, LentValue, ListEdit, OfferedField, PageTerms,
-    Standing,
+    self, FormAction, FormChange, FormCx, LaidFields, LentValue, OfferedField, PageTerms, Standing,
 };
 use crate::project::{ContentEdit, Project};
 use crate::views::look;
@@ -63,8 +61,7 @@ fn floor_terms(project: &Project, key: &str) -> PageTerms {
         .is_ok_and(|floor| !floor.is_slab())
     {
         for of_a_slab in field_names!(FloorDef, ground, posts) {
-            let why = "only for a floor made of a material".to_owned();
-            terms.barred.insert(*of_a_slab, why);
+            terms.barred.insert(*of_a_slab);
         }
     }
     terms
@@ -283,12 +280,12 @@ pub(super) fn fights(
             .width(WAYS_WIDTH)
             .show(|ui| {
                 let (title, about) = NEW_WAY;
-                if ui::menu::line(ui, title, about, None, false).clicked() {
+                if ui::menu::line(ui, title, about, false).clicked() {
                     picked = Some(Way::New);
                 }
                 for fighting in &known.fighting {
                     let on = now.is_some_and(|now| now.path == fighting.path);
-                    let line = ui::menu::line(ui, &fighting.name, &fighting.words(), None, on);
+                    let line = ui::menu::line(ui, &fighting.name, &fighting.words(), on);
                     ui.painter().text(
                         line.rect.right_center() - egui::vec2(8.0, 0.0),
                         egui::Align2::RIGHT_CENTER,
@@ -301,20 +298,19 @@ pub(super) fn fights(
                     }
                 }
                 let (title, about) = DOESNT_FIGHT;
-                if ui::menu::line(ui, title, about, None, now.is_none()).clicked() {
+                if ui::menu::line(ui, title, about, now.is_none()).clicked() {
                     picked = Some(Way::None);
                 }
             });
         let (Some(now), Some(row)) = (now, at_row) else {
             return;
         };
-        let opens = glyph::button(ui, Mark::Arrow, 14.0, ink::INK2, "Open the way it fights");
-        if opens.clicked() {
-            cx.actions.push(FormAction::OpenRow {
-                table: RoutineDef::TABLE.to_owned(),
-                key: now.path.clone(),
-            });
-        }
+        let open = format!("Open {}", now.name);
+        let arrow = glyph::button(ui, Mark::Arrow, 14.0, ink::INK2, &open);
+        cx.leads(&arrow, || FormAction::OpenRow {
+            table: RoutineDef::TABLE.to_owned(),
+            key: now.path.clone(),
+        });
         let used = value.get_mut(routines).and_then(|list| list.get_mut(row));
         if let (Some(used), Some(with)) = (used, with) {
             let at = format!("{}{list}/{row}", outline.path);
@@ -510,74 +506,6 @@ pub(super) fn only_at(ui: &mut Ui, cx: &FormCx, value: &mut Value, at: &str) -> 
     FormChange::at(at)
 }
 
-/// In the open row at `path` of a creature's skills, the tick that says whether the skill is its
-/// basic attack: the first of its skills that is marked as one. Ticking moves the row above the
-/// other marked ones, and a skill that isn't marked says so, with the way to it.
-pub(super) fn basic_attack(ui: &mut Ui, cx: &mut FormCx, path: &str) -> Option<ListEdit> {
-    let skills = engine::field!(NpcDef, skills);
-    let index: usize = path.strip_prefix(skills)?.strip_prefix('/')?.parse().ok()?;
-    let key = cx.row_key.as_deref()?;
-    if cx.row_table.as_deref() != Some(NpcDef::TABLE) {
-        return None;
-    }
-    let laid = cx.project.laid_json(key)?;
-    let rows = laid.pointer(skills)?.as_array()?;
-    let marked = |row: &Value| {
-        let skill = skill_of(row).and_then(|skill| cx.project.read::<SkillDef>(skill).ok());
-        skill.is_some_and(|skill| skill.basic_attack)
-    };
-    let others: Vec<usize> = (0..rows.len())
-        .filter(|other| *other != index && marked(&rows[*other]))
-        .collect();
-    let skill = skill_of(rows.get(index)?)?.to_owned();
-    let can_be = marked(&rows[index]);
-    let before = others.first().is_none_or(|first| index < *first);
-    let mut on = can_be && before;
-    let mut asked = None;
-    ui.horizontal_wrapped(|ui| {
-        let mut label = forms::label_column(ui, cx.room);
-        label.label(face::secondary("Basic attack"));
-        // The only skill that can be it stays it: something has to be attacked with.
-        let stays = on && others.is_empty();
-        let ticked = ui
-            .add_enabled_ui(can_be && !stays, |ui| {
-                controls::tick(ui, "Basic attack", &mut on)
-            })
-            .inner;
-        if ticked.changed() {
-            let to = match (
-                on,
-                others.first(),
-                others.iter().find(|other| **other > index),
-            ) {
-                (true, Some(first), _) => Some(*first),
-                (false, _, Some(next)) => Some(*next),
-                _ => None,
-            };
-            asked = to.map(|to| ListEdit::Move(index, to));
-        }
-        if can_be {
-            return;
-        }
-        let name = forms::name_in(cx.project, SkillDef::TABLE, &skill);
-        ui.label(face::small_faint(format!(
-            "{name} isn't marked as a basic attack"
-        )));
-        if glyph::button(ui, Mark::Arrow, 14.0, ink::INK2, "Open the skill").clicked() {
-            cx.actions.push(FormAction::OpenRow {
-                table: SkillDef::TABLE.to_owned(),
-                key: skill.clone(),
-            });
-        }
-    });
-    asked
-}
-
-/// The skill a row of a creature's skills names, by its file.
-fn skill_of(row: &Value) -> Option<&str> {
-    row.pointer(engine::field!(NpcSkill, skill))?.as_str()
-}
-
 /// Makes a routine a creature fights by, one that has it hostile from the moment it appears,
 /// and has the creature at `key` share it, in its list of routines at `list`, in place of those
 /// at `out`, with the routine `uses` at the end. Its page opens in the next tab.
@@ -685,26 +613,30 @@ pub(crate) fn can_stand(cx: &FormCx, path: &str, word: &str) -> bool {
     !typed || Takes::named(word).is_some_and(|takes| InputKind::of(takes).is_some())
 }
 
-/// Why `word` can't be picked at `path` as the thing stands: a quest's card shows only what the
+/// Whether `word` can be picked at `path` as the thing stands: a quest's card shows only what the
 /// quest has, and only a creature makes the gesture of a line.
-pub(crate) fn barred(cx: &FormCx, path: &str, word: &str) -> Option<String> {
+pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
     let pointer = forms::plain_pointer(path);
-    let key = cx.row_key.as_deref()?;
+    let Some(key) = cx.row_key.as_deref() else {
+        return true;
+    };
     if cx.row_table.as_deref() == Some(QuestDef::TABLE) && pointer == field!(QuestDef, reveal) {
-        let quest = cx.project.read_so_far::<QuestDef>(key)?;
-        let mut kinds = ChoiceReveal::VARIANTS.iter().copied();
-        let lacks = quest
-            .revealable()
-            .lacks(kinds.find(|kind| kind.name() == word)?)?;
-        return Some(format!("Give the quest {lacks} first"));
+        let kind = ChoiceReveal::VARIANTS
+            .iter()
+            .find(|kind| kind.name() == word);
+        let quest = cx.project.read_so_far::<QuestDef>(key);
+        return kind
+            .zip(quest)
+            .is_none_or(|(kind, quest)| quest.revealable().lacks(*kind).is_none());
     }
-    let line = pointer
-        .strip_suffix(field!(SayStep, by))
-        .filter(|line| line.ends_with(&format!("/{}", row::SAYS)))?;
-    let laid = cx.project.laid_json(key)?;
-    let gesture = laid.pointer(&format!("{line}{}", field!(SayStep, gesture)));
-    let makes_one = gesture.is_some_and(|gesture| !gesture.is_null());
-    makes_one.then(|| "the line has a gesture, which only a creature makes".to_owned())
+    let by = pointer.strip_suffix(field!(SayStep, by));
+    let Some(line) = by.filter(|line| line.ends_with(&format!("/{}", row::SAYS))) else {
+        return true;
+    };
+    let laid = cx.project.laid_json(key);
+    let gesture = format!("{line}{}", field!(SayStep, gesture));
+    let gesture = laid.as_ref().and_then(|laid| laid.pointer(&gesture));
+    gesture.is_none_or(Value::is_null)
 }
 
 /// A quest's fields in the order its page shows them, the words it hands in with tucked away

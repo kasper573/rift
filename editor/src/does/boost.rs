@@ -70,6 +70,14 @@ impl AmountUnit {
         }
     }
 
+    /// What stands after a number counted in nothing else.
+    fn sign(self) -> &'static str {
+        match self {
+            AmountUnit::Points => "points",
+            AmountUnit::Percent => "%",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             AmountUnit::Points => "points",
@@ -255,8 +263,7 @@ pub(super) fn amount(
             .as_mut()
             .filter(|boost| boost.unit_at(path).is_some());
         let Some(boost) = boost.filter(|boost| !boost.fixed) else {
-            ui.set_min_height(controls::CONTROL_HEIGHT);
-            ui.label(face::body(unit.title()));
+            controls::on_box_line(ui, |ui| ui.label(face::body(unit.sign())));
             return;
         };
         let choices = AmountUnit::ALL.map(|unit| Choice {

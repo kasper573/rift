@@ -1482,15 +1482,18 @@ fn a_quests_card_shows_only_what_the_quest_has() {
         .quest("open", quest(Value::Null))
         .quest("barred", quest(json!({ "type": "in_combat" })));
     let mut editor = support::open(game, &scratch);
-    for (name, shown) in [
-        ("open", json!(["gains"])),
-        ("barred", json!(["gains", "locked"])),
-    ] {
-        let mut page = Page::of(&mut editor, "quest", name);
-        page.click_on(&mut editor, "Locked");
-        assert_eq!(page.file(&mut editor)["reveal"], shown, "{name}");
-        assert_eq!(support::refused(&mut editor), None, "{name}");
-    }
+    let open = Page::of(&mut editor, "quest", "open");
+    assert_eq!(
+        open.drawn.rect("Locked"),
+        None,
+        "nobody is locked out of it"
+    );
+
+    let mut barred = Page::of(&mut editor, "quest", "barred");
+    barred.click_on(&mut editor, "Locked");
+    let shown = &barred.file(&mut editor)["reveal"];
+    assert_eq!(*shown, json!(["gains", "locked"]));
+    assert_eq!(support::refused(&mut editor), None);
 }
 
 #[test]

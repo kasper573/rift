@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::egui::Ui;
 use ui::fitted::FittedRow;
-use ui::{controls, face, theme};
+use ui::{controls, face, link, theme};
 
 use super::{AreaFrame, AreaSnapshot};
 use crate::app::Editor;
@@ -339,8 +339,8 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
                 ui.label(theme::muted(format!("{:.0} %", share * 100.0)));
                 match &heard.source.pick {
                     Some(pick) => {
-                        if ui.link(&heard.source.name).clicked() {
-                            picked = Some(pick.clone());
+                        if let Some(press) = link::pressed(&ui.link(&heard.source.name)) {
+                            picked = Some((pick.clone(), press));
                         }
                     }
                     None => {
@@ -359,7 +359,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
         listening.solo = solo;
     }
     match picked {
-        Some(SourcePick::Node(node)) => {
+        Some((SourcePick::Node(node), _)) => {
             if let Some(bundle) = editor.views.area.active.clone() {
                 let table = engine::core::content::table_of(&bundle)
                     .unwrap_or_default()
@@ -367,7 +367,9 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
                 editor.select(RowSelection::parts(&table, &bundle, vec![node]));
             }
         }
-        Some(SourcePick::File(path)) => editor.open_path(&path),
+        Some((SourcePick::File(path), press)) => {
+            editor.follow(press, |editor| editor.open_path(&path));
+        }
         None => {}
     }
 }

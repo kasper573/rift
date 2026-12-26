@@ -13,7 +13,7 @@ use ui::egui::{self, Id, Rect, Sense, Ui, Vec2};
 use ui::field::{Beside, FieldShown};
 use ui::glyph::{self, Mark};
 use ui::ink::Ground;
-use ui::{chip, controls, face, field, input, sheet, theme, words};
+use ui::{controls, face, field, input, sheet, theme, words};
 
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormCx};
@@ -218,12 +218,14 @@ impl TextView {
         let all = known(cx.shapes);
         let changed = all.iter().filter(|known| own(cx, &known.pointer)).count();
         ui.horizontal(|ui| {
-            if chip::mode(ui, format!("Changed {changed}"), !self.all).clicked() {
-                self.all = false;
-            }
-            if chip::mode(ui, format!("All {}", all.len()), self.all).clicked() {
-                self.all = true;
-            }
+            let title = |every| {
+                if every {
+                    format!("All {}", all.len())
+                } else {
+                    format!("Changed {changed}")
+                }
+            };
+            field::kind_of(ui, "Which messages", &[false, true], title, &mut self.all);
             ui.label(face::small_faint("changed ones first"));
         });
         let locale = value.pointer(engine::field!(Messages, locale));

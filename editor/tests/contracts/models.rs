@@ -212,7 +212,10 @@ fn a_model_nobody_knows_plays_as_it_is_until_it_is_taken_or_compared() {
     assert!(says(&mut editor, FITS));
 
     let (mut window, drawn) = page(&mut editor);
-    window.click_at(&mut editor, drawn.at("Fit"), PointerButton::Primary);
+    window.click_at(&mut editor, drawn.at("Drawn"), PointerButton::Primary);
+    let kinds = window.frame(&mut editor, Vec::new());
+    let fitted = kinds.at("Fitted to the model");
+    window.click_at(&mut editor, fitted, PointerButton::Primary);
     support::settled(&mut editor);
     assert!(!says(&mut editor, FITS), "answered");
     editor.undo();

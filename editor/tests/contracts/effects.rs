@@ -81,7 +81,7 @@ fn a_value_is_one_until_it_is_let_change_and_one_again_when_a_key_is_left() {
     let cross = crosses
         .map(|(_, rect)| rect.center())
         .find(|at| moment.y_range().contains(at.y))
-        .expect("what takes the key off");
+        .unwrap_or_else(|| panic!("what takes the key off at {moment}: {:?}", page.drawn));
     page.click(&mut editor, cross);
     assert_eq!(keys(&page, &mut editor), 1);
     support::content(&mut editor);

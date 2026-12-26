@@ -798,7 +798,6 @@ pub fn pick(page: &mut TallPage, editor: &mut Editor, name: &str) {
     let picker = page.picker.as_ref().expect("a list to pick from");
     let row = picker.rows.iter().find(|row| row.name == name);
     let row = row.unwrap_or_else(|| panic!("{name} in {:?}", page.drawn));
-    assert_eq!(row.refused, None, "{name}");
     let at = row.rect.center();
     page.click(editor, at);
 }

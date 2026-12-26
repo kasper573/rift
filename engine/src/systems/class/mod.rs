@@ -63,6 +63,7 @@ pub struct ClassDef {
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub flavour: String,
     /// The look a new character of the class starts in.
     #[schemars(transform = SchemaMark::Essential.with(true))]

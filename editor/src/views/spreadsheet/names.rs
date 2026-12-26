@@ -4,7 +4,7 @@
 use ui::egui::{self, Rect, Sense, Ui, UiBuilder, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::{self, InputField};
-use ui::{controls, face, field, list_row, panel, theme, words};
+use ui::{controls, face, field, link, list_row, panel, theme, words};
 
 use super::rows::{SheetShown, SpreadsheetRow};
 use super::{CellEdit, Drawn, OpenedCell, page_of};
@@ -414,11 +414,15 @@ pub(super) fn foot(editor: &mut Editor, ui: &mut Ui, table: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(face::small_faint(format!("{count} marked")));
-        if !rules::lists(table) && controls::button(ui, "Edit them as one").clicked() {
-            editor.open_page(EditorPage::Rows {
-                table: table.to_owned(),
+        if !rules::lists(table)
+            && let Some(press) = link::pressed(&controls::button(ui, "Edit them as one"))
+        {
+            let table = table.to_owned();
+            let several = EditorPage::Rows {
+                table,
                 keys: marked,
-            });
+            };
+            editor.follow(press, |editor| editor.open_page(several));
         }
         controls::key_hint_text(ui, &EditorKey::Duplicate.cap(), "copy them");
         controls::key_hint_text(ui, &EditorKey::Delete.cap(), "delete them");

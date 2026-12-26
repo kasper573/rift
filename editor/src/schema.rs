@@ -291,12 +291,29 @@ pub(crate) struct StackShape<'a> {
     pub count: &'a str,
 }
 
+impl<'a> StackShape<'a> {
+    /// The fields `thing` and `count` of `object`, which has the shape.
+    pub fn fields<'o>(&'o self, object: &'o Value) -> ((&'o str, &'o Value), (&'o str, &'o Value)) {
+        let field = |name: &'o str| (name, property(object, name));
+        (field(self.thing), field(self.count))
+    }
+}
+
 /// How the entries of the list `field` name a thing each and how many of it, where they say no more.
 pub(crate) fn stacks_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
-    let SchemaKind::Array(items) = kind(root, non_null(root, field)) else {
+    match kind(root, non_null(root, field)) {
+        SchemaKind::Array(items) => stack_of(root, items),
+        _ => None,
+    }
+}
+
+/// How the object `field` names a thing and how many of it, where it says no more.
+pub(crate) fn stack_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
+    let object = non_null(root, field);
+    if !matches!(kind(root, object), SchemaKind::Object) {
         return None;
-    };
-    let fields = properties(resolve(root, items));
+    }
+    let fields = properties(object);
     let [(thing, of), (count, number)] = fields.as_slice() else {
         return None;
     };
@@ -1285,7 +1302,28 @@ pub(crate) fn call_field(shape: &mut Value, of: &str, name: &str, title: &str) -
 /// Calls the word `word` of those the field at the path `of` within `shape` lists `title` on
 /// screen: whether it lists that word.
 pub(crate) fn call_word(shape: &mut Value, of: &str, word: &str, title: &str) -> bool {
-    let listed = held_at(shape, of).and_then(|held| {
+    listed_word(shape, of, word)
+        .map(|listed| listed.insert("title".to_owned(), title.into()))
+        .is_some()
+}
+
+/// Has `word`, one of those what lies at the path `of` within `shape` may be, be told by `title`
+/// alone: whether it is one of them.
+pub(crate) fn call_plain_word(shape: &mut Value, of: &str, word: &str, title: &str) -> bool {
+    listed_word(shape, of, word)
+        .map(|listed| {
+            listed.remove("description");
+            listed.insert("title".to_owned(), title.into())
+        })
+        .is_some()
+}
+
+fn listed_word<'a>(
+    shape: &'a mut Value,
+    of: &str,
+    word: &str,
+) -> Option<&'a mut Map<String, Value>> {
+    held_at(shape, of).and_then(|held| {
         let key = ["oneOf", "anyOf"]
             .into_iter()
             .find(|key| held.get(key).is_some())?;
@@ -1294,10 +1332,7 @@ pub(crate) fn call_word(shape: &mut Value, of: &str, word: &str, title: &str) ->
             .iter_mut()
             .find(|choice| choice.get("const").and_then(Value::as_str) == Some(word))?
             .as_object_mut()
-    });
-    listed
-        .map(|listed| listed.insert("title".to_owned(), title.into()))
-        .is_some()
+    })
 }
 
 /// Has no form show the field `name` of what lies at the path `of` within `shape`: whether there

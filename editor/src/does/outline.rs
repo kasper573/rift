@@ -1862,7 +1862,7 @@ fn fails_menu(ui: &mut Ui, id: Id, fails: &Fails) -> Option<Failing> {
         .width(forms::ADDS_WIDTH)
         .show(|ui| {
             for (failing, title, about) in FAILINGS {
-                if ui::menu::line(ui, title, about, None, failing == fails.now).clicked() {
+                if ui::menu::line(ui, title, about, failing == fails.now).clicked() {
                     picked = Some(failing).filter(|picked| *picked != fails.now);
                     ui.close();
                 }
@@ -1881,9 +1881,7 @@ fn list_heading(ui: &mut Ui, heading: &str, fails: bool) -> bool {
             ui.label(face::small_faint("then the list stops"));
         } else {
             let said = format!("Remove {heading} with its steps");
-            gone = glyph::button(ui, Mark::Cross, 12.0, ink::INK3, &said)
-                .on_hover_text(said)
-                .clicked();
+            gone = glyph::button(ui, Mark::Cross, 12.0, ink::INK3, &said).clicked();
         }
     });
     gone

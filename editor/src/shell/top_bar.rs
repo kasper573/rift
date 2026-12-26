@@ -4,7 +4,7 @@
 use engine::systems::probe::{EditorPlay, EditorRegion, EditorSaved, EditorTopBar};
 use ui::egui::{self, Align, Layout, Rect, Ui};
 use ui::glyph::Mark;
-use ui::{controls, ends, face, ink, menu, panel, theme, words};
+use ui::{controls, ends, face, ink, link, menu, panel, theme, words};
 
 use super::{history, region, request_close, start};
 use crate::app::Editor;
@@ -141,15 +141,14 @@ fn game_menu(editor: &mut Editor, ui: &mut Ui) {
             }
             ui.separator();
         }
-        if menu::entry(ui, "Editor settings…").clicked() {
-            editor.open_page(EditorPage::EditorSettings);
+        let settings = menu::entry(ui, "Editor settings…");
+        if let Some(press) = link::pressed(&settings) {
+            editor.follow(press, |editor| editor.open_page(EditorPage::EditorSettings));
             ui.close();
         }
-        if ui
-            .add(widgets::shortcut_button("Help", EditorKey::KeySheet))
-            .clicked()
-        {
-            editor.open_page(EditorPage::Help);
+        let help = ui.add(widgets::shortcut_button("Help", EditorKey::KeySheet));
+        if let Some(press) = link::pressed(&help) {
+            editor.follow(press, |editor| editor.open_page(EditorPage::Help));
             ui.close();
         }
     });
@@ -191,8 +190,8 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
         play::controls(editor, ui);
     }
     let help = format!("Help ({})", EditorKey::KeySheet.name());
-    if controls::tool(ui, Mark::Help, &help, true).clicked() {
-        editor.open_page(EditorPage::Help);
+    if let Some(press) = link::pressed(&controls::tool(ui, Mark::Help, &help, true)) {
+        editor.follow(press, |editor| editor.open_page(EditorPage::Help));
     }
 }
 
@@ -213,11 +212,9 @@ fn problems(editor: &mut Editor, ui: &mut Ui, told: &EditorTopBar) {
         _ => egui::RichText::new(said).color(ink::RUBRIC),
     };
     let problems = ui.add(egui::Button::new((mark.text(14.0).color(color), said)));
-    if problems
-        .on_hover_text("What the game's rules find wrong with it")
-        .clicked()
-    {
-        editor.open_page(EditorPage::Problems);
+    let problems = problems.on_hover_text("What the game's rules find wrong with it");
+    if let Some(press) = link::pressed(&problems) {
+        editor.follow(press, |editor| editor.open_page(EditorPage::Problems));
     }
 }
 

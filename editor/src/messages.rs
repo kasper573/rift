@@ -85,6 +85,14 @@ pub enum MessageAction {
 }
 
 impl MessageAction {
+    /// Whether it leads on to a page.
+    pub(crate) fn opens_a_page(self) -> bool {
+        matches!(
+            self,
+            MessageAction::ShowProblems | MessageAction::ShowPlayLog
+        )
+    }
+
     pub fn label(self, message: &EditorMessage) -> &'static str {
         match self {
             MessageAction::Undo { .. } => "Undo",

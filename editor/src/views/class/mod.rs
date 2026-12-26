@@ -4,7 +4,7 @@
 mod levels;
 pub(crate) mod tree;
 
-pub(crate) use tree::out_of_place;
+pub(crate) use tree::has_place;
 
 use engine::core::content::ContentFile;
 use engine::systems::class::ClassDef;
@@ -77,13 +77,12 @@ fn taught(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>) -> FormC
         .iter()
         .map(|path| name_of_thing(cx.project, path))
         .collect();
-    if controls::link(ui, "Change them in the table of skills").clicked() {
-        cx.actions.push(FormAction::OpenThoseWith {
-            table: SkillDef::TABLE,
-            pointer: None,
-            values: names,
-        });
-    }
+    let link = controls::link(ui, "Change them in the table of skills");
+    cx.leads(&link, || FormAction::OpenThoseWith {
+        table: SkillDef::TABLE,
+        pointer: None,
+        values: names,
+    });
     ui.add_space(6.0);
     changed
 }
@@ -109,12 +108,11 @@ fn numbers(ui: &mut Ui, cx: &mut FormCx, skills: &[String]) {
             ui.end_row();
             for path in skills {
                 let name = name_of_thing(cx.project, path);
-                if controls::link(ui, &name).clicked() {
-                    cx.actions.push(FormAction::OpenRow {
-                        table: SkillDef::TABLE.to_owned(),
-                        key: path.clone(),
-                    });
-                }
+                let link = controls::link(ui, &name);
+                cx.leads(&link, || FormAction::OpenRow {
+                    table: SkillDef::TABLE.to_owned(),
+                    key: path.clone(),
+                });
                 let laid = cx.project.laid_json(path);
                 for at in columns {
                     let said = laid.as_ref().and_then(|laid| laid.pointer(at));

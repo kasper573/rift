@@ -504,14 +504,11 @@ fn opening(passes: &str) -> Value {
     json!({ "footprint": [], "opening": { "passes": passes } })
 }
 
-/// Why the open list doesn't take what lies at `path`.
-fn refused(page: &Page, path: &str) -> Option<String> {
+/// Whether the open list offers what lies at `path`.
+fn offers(page: &Page, path: &str) -> bool {
     let picker = page.picker.as_ref().expect("the list is open");
-    let row = picker
-        .rows
-        .iter()
-        .find(|row| row.file.as_deref() == Some(path));
-    row.expect("it is listed").refused.clone()
+    let mut rows = picker.rows.iter();
+    rows.any(|row| row.file.as_deref() == Some(path))
 }
 
 #[test]
@@ -523,9 +520,11 @@ fn a_building_is_built_part_by_part_of_what_can_be_built_into_it() {
     let [plain, block, rough] = ["plain", "block", "rough"].map(|name| path("wall", name));
 
     page.add_to(&mut editor, "/walls");
-    let why = refused(&page, &path("wall", "fence"));
-    assert!(why.is_some_and(|why| why.contains("made of a prop")));
-    assert_eq!(refused(&page, &rough), None);
+    assert!(
+        !offers(&page, &path("wall", "fence")),
+        "it is made of a prop"
+    );
+    assert!(offers(&page, &rough));
     page.pick(&mut editor, "Rough");
     assert_eq!(walls(&page, &mut editor), json!([plain, block, rough]));
 
@@ -550,9 +549,8 @@ fn a_building_is_built_part_by_part_of_what_can_be_built_into_it() {
         .iter()
         .rfind(|(text, at)| text == "Door" && door.contains(at.center()));
     page.click(&mut editor, door.expect("its door").1.center());
-    let told = ["plank", "door", "pane"].map(|name| refused(&page, &path("prop", name)));
-    let nowhere = Some("doesn't go into a wall".to_owned());
-    assert_eq!(told, [nowhere, None, None], "as the loader takes them");
+    let offered = ["plank", "door", "pane"].map(|name| offers(&page, &path("prop", name)));
+    assert_eq!(offered, [false, true, true], "as the loader takes them");
     page.pick(&mut editor, "Arch");
     assert_eq!(page.file(&mut editor)["door"], json!(path("prop", "arch")));
     support::settled(&mut editor);
@@ -791,7 +789,7 @@ fn a_part_of_a_building_begins_as_something_it_can_be() {
     assert_eq!(*windows, json!(path("prop", "pane")));
 }
 
-/// What only a slab has under it is told and not offered for a floor that is the ground levelled,
+/// What only a slab has under it is not offered for a floor that is the ground levelled,
 /// which slopes back to the ground around it.
 #[test]
 fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
@@ -812,9 +810,8 @@ fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
     let mut page = Page::of(&mut editor, "floor", "quay");
     page.click_on(&mut editor, "Add");
     for part in ["Ground under it", "Posts"] {
-        let said = format!("{part}\nonly for a floor made of a material");
-        let barred = page.drawn.any(|text| text.starts_with(&said));
-        assert!(barred, "{part}: {:?}", page.drawn);
+        let offered = page.drawn.any(|text| text.starts_with(part));
+        assert!(!offered, "{part}: {:?}", page.drawn);
     }
     page.pick(&mut editor, "Slope back to the ground");
     assert_eq!(support::refused(&mut editor), None);
@@ -825,9 +822,8 @@ fn a_floor_and_a_roof_are_offered_only_what_they_can_have() {
     let mut page = Page::of(&mut editor, "building", "house");
     let add = page.drawn.following("Shape", "Add");
     page.click(&mut editor, add);
-    let said = format!("Span\n{needs_a_ridge}");
-    let barred = page.drawn.any(|text| text.starts_with(&said));
-    assert!(barred, "never stated: {:?}", page.drawn);
+    let offered = page.drawn.any(|text| text.starts_with("Span"));
+    assert!(!offered, "never stated: {:?}", page.drawn);
     let page = Page::of(&mut editor, "building", "shed");
     let barred = page.drawn.any(|text| text == needs_a_ridge);
     assert!(barred, "taken off its kind's: {:?}", page.drawn);
@@ -858,10 +854,18 @@ fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
     page.settle(&mut editor);
     let played = &page.file(&mut editor)["effects"][0]["play"];
     assert_eq!(*played, json!({ "effect": path("effect", "flame") }));
-    page.click_on(&mut editor, "the effect's");
+
+    let tint = "/effects/0/play/params/tint";
+    assert!(page.drawn.rect("#ff8000").is_some(), "the effect's");
+    assert!(page.field(tint).mark.is_none(), "nothing to take back");
+    page.type_over(&mut editor, "#ff8000", "#0000ff");
     support::settled(&mut editor);
+    page.settle(&mut editor);
     let played = &page.file(&mut editor)["effects"][0]["play"];
-    assert_eq!(played["params"], json!({ "tint": [255, 128, 0] }));
+    assert_eq!(played["params"], json!({ "tint": [0, 0, 255] }));
+    page.mark(&mut editor, tint);
+    let played = &page.file(&mut editor)["effects"][0]["play"];
+    assert_eq!(played["params"], Value::Null, "back to the effect's");
 }
 
 #[test]

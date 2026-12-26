@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use ui::chip;
 use ui::drag;
 use ui::egui;
 use ui::float;
@@ -245,9 +244,8 @@ impl NodeInputs {
     }
 }
 
-/// The game's skill types as a row of chips over the head of `room`, one of them or all picked
-/// to read the tree by; what of the room is left under it. A game with no skill types has no
-/// row.
+/// Picks one of the game's skill types, or all, to read the tree by, over the head of `room`: what
+/// of the room is left under it. A game with no skill types has none to pick.
 fn type_filter(ui: &mut Ui, world: &mut World, room: Rect) -> Rect {
     let content = world.resource::<Content>().clone();
     let mut types: Vec<SkillTypeId> = content.ids::<SkillTypeDef>().collect();
@@ -278,21 +276,29 @@ fn type_filter(ui: &mut Ui, world: &mut World, room: Rect) -> Rect {
                     .rich(all.skill.filter_show())
                     .color(ink::INK3),
             );
-            if chip::mode(ui, all.skill.filter_all(), shown.is_none()).clicked() {
-                picked = None;
-            }
-            for kind in types {
-                let def = kind.get(&content);
-                let chip = chip::mode(ui, def.name.as_str(), shown == Some(kind));
-                if chip.clicked() {
-                    picked = Some(kind);
-                }
-                if !def.description.is_empty() {
-                    float::tooltip(&chip, |ui| {
-                        ui.label(def.description.as_str());
-                    });
-                }
-            }
+            let named = |kind: SkillTypeId| kind.get(&content).name.as_str().to_owned();
+            let every = all.skill.filter_all();
+            controls::combo("skill type")
+                .selected_text(shown.map_or_else(|| every.to_owned(), named))
+                .fitting(std::iter::once(every.to_owned()).chain(types.iter().copied().map(named)))
+                .named(all.skill.filter_show())
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(shown.is_none(), every).clicked() {
+                        picked = None;
+                    }
+                    for kind in types {
+                        let row = ui.selectable_label(shown == Some(kind), named(kind));
+                        if row.clicked() {
+                            picked = Some(kind);
+                        }
+                        let description = kind.get(&content).description.as_str();
+                        if !description.is_empty() {
+                            float::tooltip(&row, |ui| {
+                                ui.label(description);
+                            });
+                        }
+                    }
+                });
         },
     );
     if picked != shown {

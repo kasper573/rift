@@ -18,8 +18,9 @@ use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::spawner::{Schedule, Stocked, WakeLife};
 use engine::systems::stat::StatKind;
 use ui::egui::{self, Ui};
+use ui::field::{self, FieldRoom, FieldRow, FieldState};
 use ui::form;
-use ui::input::InputField;
+use ui::input::{InputField, NumberField};
 use ui::{chip, controls, face, sheet, theme};
 
 use super::draw::box_outline;
@@ -378,7 +379,7 @@ fn said_round(project: &Project, round: &LifeRound) -> String {
     }
 }
 
-/// The switch of where a life lives, with what each place of it asks.
+/// Where a life lives, of the places it can, with what each asks.
 fn where_they_live(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -388,23 +389,18 @@ fn where_they_live(
 ) -> bool {
     let now = Where::of(life);
     let mut to = now;
-    ui.label("Where");
-    for row in [&[Where::Here, Where::Outline][..], &[Where::Everywhere]] {
-        ui.horizontal(|ui| {
-            for &place in row {
-                let can = match place {
-                    Where::Here => life.waves.is_none() && life.who.len() <= 1,
-                    Where::Outline => true,
-                    Where::Everywhere => ground.is_some(),
-                };
-                ui.add_enabled_ui(can || place == now, |ui| {
-                    if chip::mode(ui, place.says(), place == now).clicked() {
-                        to = place;
-                    }
-                });
-            }
-        });
-    }
+    let can_be = |place: &Where| match place {
+        Where::Here => life.waves.is_none() && life.who.len() <= 1,
+        Where::Outline => true,
+        Where::Everywhere => ground.is_some(),
+    };
+    let places = [Where::Here, Where::Outline, Where::Everywhere];
+    let places: Vec<Where> = (places.into_iter())
+        .filter(|place| *place == now || can_be(place))
+        .collect();
+    form::kv(ui, "Where", |ui| {
+        field::kind_of(ui, "Where", &places, Where::says, &mut to);
+    });
     let mut changed = to != now;
     if changed {
         move_to(life, to, ground);
@@ -422,37 +418,44 @@ fn where_they_live(
         _ if life.waves.is_some() => {}
         Where::Everywhere => shown.push(field!(Life, per_square_km)),
         Where::Outline => {
-            let thick = life.per_square_km.is_some();
-            let mut by_thickness = thick;
-            ui.horizontal(|ui| {
-                for (says, thick_one) in [("in all", false), ("a km²", true)] {
-                    if chip::mode(ui, says, thick == thick_one).clicked() {
-                        by_thickness = thick_one;
-                    }
-                }
-            });
-            if by_thickness != thick {
-                let area = km2(Rect::from_points(life.outline.iter().copied()));
-                match life.per_square_km.take() {
-                    Some(PerSquareKm(each)) => {
-                        life.count = Some((f64::from(each) * area).round().max(1.0) as u32);
-                    }
-                    None => {
-                        let count = life.count.take().unwrap_or(1);
-                        life.per_square_km = Some(thickness(count, area));
-                    }
-                }
-                changed = true;
-            }
-            shown.push(match life.per_square_km {
-                Some(_) => field!(Life, per_square_km),
-                None => field!(Life, count),
-            });
+            changed |= how_many(ui, cx, life, path);
         }
     }
     if !shown.is_empty() {
         changed |= forms::of_type_only(ui, cx, life, path, &shown).is_some();
     }
+    changed
+}
+
+/// How many live in the outline of a life: so many in all, or so many a square kilometre.
+fn how_many(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool {
+    let mut thick = life.per_square_km.is_some();
+    let mut changed = false;
+    form::kv(ui, "How many", |ui| {
+        let title = |thick| if thick { "a km²" } else { "in all" };
+        if field::kind_of(ui, "How many", &[false, true], title, &mut thick).1 {
+            let area = km2(Rect::from_points(life.outline.iter().copied()));
+            match life.per_square_km.take() {
+                Some(PerSquareKm(each)) => {
+                    life.count = Some((f64::from(each) * area).round().max(1.0) as u32);
+                }
+                None => {
+                    let count = life.count.take().unwrap_or(1);
+                    life.per_square_km = Some(thickness(count, area));
+                }
+            }
+            changed = true;
+        }
+        let held = if thick {
+            field!(Life, per_square_km)
+        } else {
+            field!(Life, count)
+        };
+        ui.vertical(|ui| {
+            ui.set_max_width(NUMBER);
+            changed |= forms::control_in(ui, cx, life, (path, held), "").is_some();
+        });
+    });
     changed
 }
 
@@ -723,61 +726,72 @@ fn round_step(project: &Project, was: &LifeRound, now: &LifeRound) -> Option<Str
     (!told.is_empty()).then(|| ui::words::join_and(&told))
 }
 
-/// How wide the box of the time a life is back after stands.
-const BACK_WIDTH: f32 = 84.0;
+/// How wide the box of a number beside its kind stands.
+const NUMBER: f32 = 84.0;
 
-/// *Comes back after*: the game's own time in grey until the life says its own, or *never*.
+/// Whether one that is gone comes back, and when: after the game's own time until the life says its
+/// own.
 fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool {
     let game = (cx.content.as_ref())
         .and_then(|content| content.try_built::<GameSettings>())
         .map(|settings| settings.respawn);
     let before = life.respawn;
-    let alone = life.at.is_some();
-    form::kv(ui, "Comes back after", |ui| {
-        let id = egui::Id::new(("comes back", path));
-        let mut typed = ui::draft::draft_of(ui, id).unwrap_or_else(|| match life.respawn {
-            ComesBack::After(after) => forms::metres(f64::from(after.0)),
-            ComesBack::AsGame | ComesBack::Never => String::new(),
-        });
-        let hint = match (life.respawn, game) {
-            (ComesBack::AsGame, Some(game)) => forms::metres(f64::from(game.0)),
-            _ => String::new(),
-        };
-        let field = InputField::new(&mut typed)
-            .hint(hint.as_str())
-            .unit("s")
-            .width(BACK_WIDTH)
-            .show(ui);
-        if field.changed() {
-            ui::draft::set_draft(ui, id, &typed);
-        }
-        if field.lost_focus() {
-            ui::draft::clear_draft(ui, id);
-            let typed = typed.trim();
-            if typed.is_empty() {
-                if life.respawn != ComesBack::Never {
-                    life.respawn = ComesBack::AsGame;
-                }
-            } else if let Ok(after) = typed.parse() {
-                life.respawn = ComesBack::After(Seconds(after));
-            }
-        }
-        let never = life.respawn == ComesBack::Never;
-        if chip::mode(ui, "never", never).clicked() {
-            ui::draft::clear_draft(ui, id);
-            life.respawn = if never {
-                ComesBack::AsGame
-            } else {
-                ComesBack::Never
-            };
-        }
-    });
-    let whose = match life.respawn {
-        ComesBack::AsGame => "The game's, from the settings",
-        ComesBack::Never if !alone => "Not while anyone keeps the ground awake",
-        ComesBack::After(_) | ComesBack::Never => "For this life only",
+    let games = |game: Seconds| format!("{} s, the game's", forms::metres(f64::from(game.0)));
+    let games = game.map_or("the game's".to_owned(), games);
+    let state = match before {
+        ComesBack::AsGame => FieldState::Inherited {
+            from: "the game's, from the settings",
+            off: false,
+        },
+        ComesBack::After(_) | ComesBack::Never => FieldState::Changed { back: &games },
     };
-    form::hint(ui, whose);
+    let row = FieldRow {
+        label: "Once gone",
+        about: None,
+        state,
+        refused: None,
+        width: None,
+        room: match cx.room {
+            FieldRoom::Narrow => FieldRoom::Named,
+            room => room,
+        },
+    };
+    let shown = row.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mut never = before == ComesBack::Never;
+            let title = |never| {
+                if never {
+                    "doesn't respawn"
+                } else {
+                    "respawns after"
+                }
+            };
+            let after = before.after(game).or(game).unwrap_or_default();
+            if field::kind_of(ui, "Once gone", &[false, true], title, &mut never).1 {
+                life.respawn = if never {
+                    ComesBack::Never
+                } else {
+                    ComesBack::After(after)
+                };
+            }
+            if !never {
+                let mut seconds = after.0;
+                let number = NumberField::new((path, "comes back"), &mut seconds)
+                    .range(0.0..=f32::MAX)
+                    .unit("s")
+                    .width(NUMBER);
+                if number.show(ui) {
+                    life.respawn = ComesBack::After(Seconds(seconds));
+                }
+            }
+        });
+    });
+    if shown.beside.act.is_some() {
+        life.respawn = ComesBack::AsGame;
+    }
+    if life.respawn == ComesBack::Never && life.at.is_none() {
+        form::hint(ui, "Not while anyone keeps the ground awake");
+    }
     forms::error_line(ui, cx, &format!("{path}{}", field!(Life, respawn)));
     life.respawn != before
 }
@@ -795,19 +809,13 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
         form::kv_text(ui, "health", health.to_string());
     }
     ui.add_space(4.0);
-    if chip::colored(
-        ui,
-        format!("{} →", forms::name_of_thing(cx.project, npc)),
-        theme::INPUT,
-        theme::CODE,
-    )
-    .clicked()
-    {
-        cx.actions.push(FormAction::OpenRow {
-            table: NpcDef::TABLE.to_owned(),
-            key: npc.to_owned(),
-        });
-    }
+    let name = forms::name_of_thing(cx.project, npc);
+    let link = chip::colored(ui, format!("{name} →"), theme::INPUT, theme::CODE)
+        .on_hover_text(format!("Open {name}"));
+    cx.leads(&link, || FormAction::OpenRow {
+        table: NpcDef::TABLE.to_owned(),
+        key: npc.to_owned(),
+    });
 }
 
 /// Says what wakes the life called `name`, each thing a way to the step that does: the line of a
@@ -825,10 +833,10 @@ fn woken_by(ui: &mut Ui, cx: &mut FormCx, name: Option<&str>) {
         forms::label_column(ui, cx.room).label("Woken by");
         ui.vertical(|ui| {
             for (waker, step) in wakers {
-                let shown = format!("{} →", waker.told(cx.project));
-                if chip::colored(ui, shown, theme::INPUT, theme::CODE).clicked() {
-                    cx.actions.push(FormAction::OpenPlace(step));
-                }
+                let told = waker.told(cx.project);
+                let link = chip::colored(ui, format!("{told} →"), theme::INPUT, theme::CODE)
+                    .on_hover_text(format!("Open {told}"));
+                cx.leads(&link, || FormAction::OpenPlace(step));
             }
         });
     });

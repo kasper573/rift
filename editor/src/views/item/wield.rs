@@ -9,7 +9,7 @@ use engine::systems::actor::{ActorModel, Appearance, BodyDef, appearance, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{Grip, ItemDef, Wear};
 use ui::egui::{Ui, Vec2};
-use ui::{controls, face, form};
+use ui::{controls, face, form, link};
 
 use super::{grip, propose};
 use crate::app::Editor;
@@ -149,8 +149,9 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
     if let Some(row) = stance.as_deref().filter(|_| !made.is_empty()) {
         ui.horizontal_wrapped(|ui| {
             ui.label(face::small_faint(made.join(" · ")));
-            if controls::link(ui, "Change it in the rules").clicked() {
-                editor.open_row(StanceRow::TABLE, row);
+            let link = controls::link(ui, "Change it in the rules");
+            if let Some(press) = link::pressed(&link) {
+                editor.follow(press, |editor| editor.open_row(StanceRow::TABLE, row));
             }
         });
     }

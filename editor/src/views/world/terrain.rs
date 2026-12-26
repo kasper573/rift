@@ -91,16 +91,15 @@ fn walked(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> Form
         about: Some("Whether anyone can walk on it."),
         state: stands.state(),
         refused: refused.as_deref(),
-        width: Some(ANSWERS),
+        width: Some(field::YES_OR_NO),
         room: cx.room,
     }
     .show(ui, |ui| {
-        let answers = ["No", "Yes"].map(|title| Choice { title, about: None });
-        pressed = field::sides(ui, WALKED, &answers, Some(usize::from(walked))).1;
+        pressed = field::yes_or_no(ui, WALKED, Some(walked)).1;
     });
     let mut changed = FormChange::default();
-    if let Some(pressed) = pressed.filter(|pressed| *pressed != usize::from(walked)) {
-        object.insert(blocks.to_owned(), Value::Bool(pressed == 0));
+    if let Some(walked) = pressed {
+        object.insert(blocks.to_owned(), Value::Bool(!walked));
         changed = FormChange::at(at);
     }
     let said = if walked { "yes" } else { "no" };
@@ -109,8 +108,6 @@ fn walked(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> Form
     changed |= forms::settled(cx, blocks, object, at, shown.beside.act);
     changed
 }
-
-const ANSWERS: f32 = 96.0;
 
 /// Where what grows on the ground gathers and where it leaves glades.
 fn clumps(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> FormChange {
@@ -469,7 +466,7 @@ impl LayerList<'_> {
                 let said = format!("Copy {noun}");
                 let copy = glyph::button(ui, Mark::Duplicate, 16.0, theme::FAINT, &said);
                 marks.copy = Some(copy.rect);
-                if copy.on_hover_text(&said).clicked() {
+                if copy.clicked() {
                     marked = Some(LayerAct::Copy(index));
                 }
                 let remove = controls::remove(ui, &format!("Remove {noun}"));
@@ -585,17 +582,13 @@ impl LayerList<'_> {
         let Some(typed) = typed else {
             return FormChange::default();
         };
-        let blades = typed.blade.is_some();
-        let made = ["Props", "Blades"].map(|title| Choice { title, about: None });
-        let mut pressed = None;
-        ui.horizontal(|ui| {
+        let mut blades = typed.blade.is_some();
+        let title = |blades| if blades { "Blades" } else { "Props" };
+        let turned = ui.horizontal(|ui| {
             ui.label(theme::muted("Made of"));
-            pressed = field::sides(ui, "Made of", &made, Some(usize::from(blades))).1;
+            field::kind_of(ui, "Made of", &[false, true], title, &mut blades).1
         });
-        let Some(to_blades) = pressed.map(|pressed| pressed == 1) else {
-            return FormChange::default();
-        };
-        if to_blades == blades || !to_blades {
+        if !turned.inner || !blades {
             // Props are picked one by one: the layer keeps its blades until the first is.
             return FormChange::default();
         }

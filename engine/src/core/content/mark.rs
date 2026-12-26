@@ -103,6 +103,8 @@ pub enum SchemaMark {
     Play,
     /// A position on the ground.
     Pos,
+    /// Text that runs on over several lines.
+    Prose,
     /// Something a thing may have, whose empty place its page shows from the start.
     Ready,
     /// A rectangle on the ground.
@@ -186,6 +188,7 @@ impl SchemaMark {
                 | SchemaMark::Lacked
                 | SchemaMark::Least
                 | SchemaMark::Part
+                | SchemaMark::Prose
                 | SchemaMark::Ready
                 | SchemaMark::Share
                 | SchemaMark::Start

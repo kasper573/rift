@@ -290,6 +290,7 @@ pub struct ItemStack {
 /// cannot tell an omitted field from a missing one.
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 struct ItemStackRow {
     /// The item.
     item: ItemId,
@@ -955,6 +956,7 @@ pub struct ItemDef {
     #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no story"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub flavour: Option<String>,
     /// How many lie in one slot.
     #[schemars(transform = SchemaMark::Blank.with("1"))]

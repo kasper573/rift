@@ -2,7 +2,11 @@
 //! holds, and the marks that copy it and take it away, shown on the row at hand in room every row
 //! keeps for them.
 
-use egui::{Align, EventFilter, Id, Layout, Margin, Rect, Response, Sense, Stroke, Ui, Vec2};
+use egui::layers::ShapeIdx;
+use egui::{
+    Align, EventFilter, Id, Layout, Margin, Rangef, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 
 use crate::controls::{self, CONTROL_HEIGHT};
 use crate::glyph::{self, Mark};
@@ -47,7 +51,6 @@ impl ListRow<'_> {
     pub fn show(self, ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> RowShown {
         let id = self.list.with(self.index);
         let marked = marked(ui, self.list) == Some(self.index);
-        let edge = if marked { ink::RUBRIC } else { theme::BORDER };
         let whole = ui.available_rect_before_wrap();
         let mut act = None;
         let mut marks = RowMarks::default();
@@ -61,10 +64,10 @@ impl ListRow<'_> {
         // Laid under what the row holds, so a press on a box within it is the box's.
         let itself = ui.interact(Rect::from_min_size(whole.min, size), id, Sense::click());
         let shown = egui::Frame::new()
-            .fill(if marked { ink::LIGHT } else { theme::INPUT })
-            .stroke(Stroke::new(1.0, edge))
+            .fill(fill_of(marked))
+            .stroke(edge_of(marked))
             .corner_radius(controls::RADIUS)
-            .inner_margin(Margin::symmetric(6, 3))
+            .inner_margin(Margin::symmetric(PADDING.x as i8, PADDING.y as i8))
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.set_min_width(ui.available_width());
@@ -76,7 +79,7 @@ impl ListRow<'_> {
                         }
                         marks.grip = Some(grip.rect);
                     }
-                    let ends = if self.copies { 2.0 } else { 1.0 } * MARK + 6.0;
+                    let ends = self.ends();
                     let room = (ui.available_width() - ends - 6.0).max(40.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(room, CONTROL_HEIGHT),
@@ -98,6 +101,69 @@ impl ListRow<'_> {
             keys,
             marks,
         }
+    }
+
+    /// The row as one of `table`: its cells, each a widget `draw` adds, between its grip and its
+    /// marks, and across all of them what `draw` puts under them.
+    pub fn show_in(
+        self,
+        ui: &mut Ui,
+        table: &mut RowTable,
+        mut draw: impl FnMut(&mut Ui, TablePart),
+    ) -> RowShown {
+        let id = self.list.with(self.index);
+        let marked = marked(ui, self.list) == Some(self.index);
+        let top = ui.cursor().top() - PADDING.y;
+        let known: Option<Rect> = ui.data(|data| data.get_temp(id.with("rect")));
+        let height = known.map_or(CONTROL_HEIGHT + 2.0 * PADDING.y, |known| known.height());
+        let across = table.across.unwrap_or_else(|| ui.max_rect().x_range());
+        // Laid under what the row holds, so a press on a box within it is the box's.
+        let itself = Rect::from_x_y_ranges(across, top..=top + height);
+        let itself = ui.interact(itself, id, Sense::click());
+        let ground = ui.painter().add(Shape::Noop);
+        let mut marks = RowMarks::default();
+        if self.ordered {
+            ui.vertical(|ui| {
+                let grip = controls::drag_handle(ui, self.list, self.index);
+                if grip.clicked() {
+                    focus(ui, self.list, self.index);
+                }
+                marks.grip = Some(grip.rect);
+            });
+        }
+        draw(ui, TablePart::Cells);
+        let bottom = ui.min_rect().bottom();
+        let mut act = None;
+        ui.vertical(|ui| {
+            let ends = self.ends();
+            act = self.marks(ui, ends, marked, &mut marks);
+            let under = Rect::from_x_y_ranges(across, bottom + UNDER..=f32::INFINITY);
+            let under = under.shrink2(Vec2::new(PADDING.x, 0.0));
+            let mut under = ui.new_child(egui::UiBuilder::new().max_rect(under));
+            draw(&mut under, TablePart::Under);
+            let height = under.min_rect().height();
+            if height > 0.0 {
+                ui.set_min_height(bottom + UNDER + height - ui.min_rect().top());
+            }
+        });
+        let bottom = ui.min_rect().bottom().max(bottom) + PADDING.y;
+        ui.end_row();
+        let rect = Rect::from_x_y_ranges(across, top..=bottom);
+        table.grounds.push((ground, rect.y_range(), marked));
+        ui.data_mut(|data| data.insert_temp(id.with("rect"), rect));
+        let keys = self.takes_keys(ui, &itself, rect);
+        RowShown {
+            rect,
+            act,
+            keys,
+            marks,
+        }
+    }
+
+    /// The room its marks take at its end.
+    fn ends(&self) -> f32 {
+        let marks = if self.copies { 2.0 } else { 1.0 };
+        marks * MARK + 6.0
     }
 
     fn takes_keys(&self, ui: &Ui, itself: &Response, rect: Rect) -> bool {
@@ -147,7 +213,7 @@ impl ListRow<'_> {
                     let said = format!("Copy {}", self.name);
                     let copy = glyph::button(ui, Mark::Duplicate, MARK, ink::INK3, &said);
                     marks.copy = Some(copy.rect);
-                    if copy.on_hover_text(&said).clicked() {
+                    if copy.clicked() {
                         *act = Some(RowAct::Copy);
                     }
                 }
@@ -160,6 +226,62 @@ impl ListRow<'_> {
         );
         act
     }
+}
+
+/// What a row of a table draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TablePart {
+    Cells,
+    /// What stands under its cells, across all of them.
+    Under,
+}
+
+/// Rows laid out as a table, every column as wide as the widest of its cells.
+pub struct RowTable {
+    /// From where to where its rows reach, once it was drawn.
+    across: Option<Rangef>,
+    grounds: Vec<(ShapeIdx, Rangef, bool)>,
+}
+
+/// The table of the list `list`, whose rows `add` shows in it, with a row of titles over them where
+/// it adds one.
+pub fn table<R>(ui: &mut Ui, list: Id, add: impl FnOnce(&mut Ui, &mut RowTable) -> R) -> R {
+    let across = list.with("across");
+    let mut rows = RowTable {
+        across: ui.data(|data| data.get_temp(across)),
+        grounds: Vec::new(),
+    };
+    let sides = Margin::symmetric(PADDING.x as i8, 0);
+    let shown = egui::Frame::new().inner_margin(sides).show(ui, |ui| {
+        egui::Grid::new(list.with("table"))
+            .spacing(Vec2::new(PADDING.x, 2.0 * PADDING.y + BETWEEN))
+            .min_col_width(0.0)
+            .min_row_height(0.0)
+            .show(ui, |ui| add(ui, &mut rows))
+            .inner
+    });
+    let reaches = shown.response.rect.x_range();
+    ui.data_mut(|data| data.insert_temp(across, reaches));
+    for (ground, down, marked) in rows.grounds {
+        let row = egui::epaint::RectShape::new(
+            Rect::from_x_y_ranges(reaches, down),
+            controls::RADIUS,
+            fill_of(marked),
+            edge_of(marked),
+            StrokeKind::Inside,
+        );
+        ui.painter().set(ground, row);
+    }
+    shown.inner
+}
+
+fn fill_of(marked: bool) -> egui::Color32 {
+    if marked { ink::LIGHT } else { theme::INPUT }
+}
+
+fn edge_of(marked: bool) -> Stroke {
+    let edge = if marked { ink::RUBRIC } else { theme::BORDER };
+    Stroke::new(1.0, edge)
 }
 
 /// The row of the list `list` that is at hand.
@@ -303,5 +425,11 @@ pub fn adder(ui: &mut Ui, enabled: bool, noun: &str) -> Response {
 }
 
 const MARK: f32 = 16.0;
+/// The room between the edge of a row and what it holds.
+const PADDING: Vec2 = Vec2::new(6.0, 3.0);
+/// The room between two rows of a table.
+const BETWEEN: f32 = 4.0;
+/// The room between the cells of a row and what stands under them.
+const UNDER: f32 = 3.0;
 /// How strongly the marks of a row that isn't at hand show.
 const UNMARKED: f32 = 0.45;

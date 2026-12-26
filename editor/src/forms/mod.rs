@@ -1,7 +1,9 @@
 //! The forms every value of the game is edited in, drawn from the schema of its type: each field on
 //! a row of its own with where its value comes from, and each part and list on a card.
 
+mod cells;
 mod choices;
+mod counted;
 mod followed;
 pub(crate) mod lists;
 mod numbered;
@@ -31,6 +33,7 @@ use serde_json::{Map, Value};
 use ui::egui::{self, Id, LayerId, Ui};
 use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
+use ui::link::{self, LinkPress};
 use ui::{controls, face, form, input, menu, panel, sheet, theme};
 
 use self::followed::FollowedRows;
@@ -88,8 +91,8 @@ pub struct FormCx<'a> {
     pub room: FieldRoom,
     /// What the kind of the thing the form is of knows of its fields, on its page.
     pub(crate) terms: Arc<PageTerms>,
-    /// Whether what is drawn stands in a cell of a row laid as a table's.
-    in_a_cell: bool,
+    /// Whether what is drawn stands in a cell beside others, as wide as what it holds.
+    pub(crate) in_a_cell: bool,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
     /// Whether the fields being drawn are those of a step or a heading, which an outline draws
@@ -112,8 +115,6 @@ pub struct FormCx<'a> {
     empty: Option<String>,
     /// What the line of an entry of a list says of it, by pointer, where a view words it itself.
     pub(crate) lines: HashMap<String, String>,
-    /// The value that holds for the field being drawn while it is empty, where it is known.
-    begins: Option<Value>,
     /// The module of a scene the form is of, and where it is in the scene's file.
     pub(crate) placed: Option<(String, Value)>,
     /// The values several things the form is of hold apart, by pointer.
@@ -159,6 +160,20 @@ impl<'a> FormCx<'a> {
             self.state.waits = None;
         }
         waits
+    }
+
+    /// Has the keyboard go to the box at `path` as it is next drawn.
+    pub(crate) fn waits_at(&mut self, path: &str) {
+        if let Some(row) = self.row_key.clone() {
+            self.state.waits = Some((row, path.to_owned()));
+        }
+    }
+
+    /// Has `link` lead `to` a page, once it is pressed.
+    pub(crate) fn leads(&mut self, link: &egui::Response, to: impl FnOnce() -> FormAction) {
+        if let Some(press) = link::pressed(link) {
+            self.actions.push(FormAction::Follow(Box::new(to()), press));
+        }
     }
 
     /// Has the thing no longer state the value at `path`, so what lies under it shows.
@@ -246,7 +261,6 @@ impl<'a> FormCx<'a> {
             named: None,
             empty: None,
             lines: HashMap::new(),
-            begins: None,
             placed: None,
             mixed: HashSet::new(),
             report: project.report.as_deref(),
@@ -335,13 +349,15 @@ impl<'a> FormCx<'a> {
         self.empty.take()
     }
 
-    fn empty_words(&mut self) -> String {
+    /// The same, for a control that opens a list to choose from.
+    pub(crate) fn chosen_words(&mut self) -> String {
         self.said_while_empty()
-            .unwrap_or_else(|| "Choose".to_owned())
+            .filter(|words| !words.is_empty())
+            .unwrap_or_else(|| field::CHOOSE.to_owned())
     }
 
     /// What the value at `path` is called where its control is told by name.
-    fn name_at(&self, path: &str) -> String {
+    pub(crate) fn name_at(&self, path: &str) -> String {
         match &self.named {
             Some((at, name)) if at == path => name.clone(),
             _ => values::name_at(path),
@@ -481,6 +497,8 @@ pub struct FormState {
     /// The box a row just added waits at for the thing it is of, by its thing and its place: the
     /// list of that box opens when it is next drawn.
     waits: Option<(String, String)>,
+    /// The box of the count of a thing just picked, which is typed in next.
+    counts_next: Option<String>,
     /// The adder the change in hand was made at: the pointer it changed, and that of the object
     /// or the list the adder adds to.
     adding: Option<(String, String)>,
@@ -770,6 +788,8 @@ impl FormState {
 }
 
 pub enum FormAction {
+    /// Does the other, which opens a page, as the link to it was pressed.
+    Follow(Box<FormAction>, LinkPress),
     OpenRow {
         table: String,
         key: String,
@@ -979,12 +999,9 @@ pub(crate) fn said_in(project: &Project, root: &Value, schema: &Value, value: &V
 /// A part a thing hasn't, which it could have.
 pub(crate) struct AbsentPart {
     name: String,
-    /// What the part is called, and with what holds without it.
-    label: String,
+    /// What the part is called.
     pub title: String,
     about: Option<String>,
-    /// Why it can't be given now.
-    barred: Option<String>,
     fresh: Value,
     /// Every word it may be, where it is one of a few.
     others: Vec<Value>,
@@ -1015,16 +1032,6 @@ impl AbsentPart {
 
     pub(crate) fn begin_as(&mut self, start: Value) {
         self.fresh = start;
-    }
-
-    /// Says why it can't be given now.
-    pub(crate) fn bar(&mut self, why: String) {
-        self.barred = Some(why);
-    }
-
-    /// What it is called, where it can be given now.
-    pub(crate) fn offered(&self) -> Option<&str> {
-        self.barred.is_none().then_some(self.title.as_str())
     }
 
     /// The field it stands in.
@@ -1112,7 +1119,11 @@ pub(crate) fn fields(
                 || cx.state.brought.contains(&cx.folds_at(&at))
                 || terms.stand.contains(&field.name);
             if tucked || !whole && !stands_empty && holding.waits(cx.root, *field, held, &stands) {
-                absent.push(absent_part(cx, *field, *holding, at, &terms));
+                let barred =
+                    terms.barred.contains(field.name) || cx.terms.barred_within.contains_key(&at);
+                if !barred {
+                    absent.push(absent_part(cx, *field, *holding, at, &terms));
+                }
                 continue;
             }
             let object = value.as_object_mut().expect("made an object above");
@@ -1167,10 +1178,8 @@ pub(crate) fn fields(
         let schema = schema::property(schema, offered.name);
         absent.push(AbsentPart {
             name: offered.name.to_owned(),
-            label: schema::label(offered.name, schema),
             title: schema::label(offered.name, schema),
             about: about(cx.root, schema).map(str::to_owned),
-            barred: None,
             fresh: offered.fresh.clone(),
             others: Vec::new(),
             begins_empty: false,
@@ -1221,6 +1230,7 @@ impl Holding {
             return Holding::Row;
         }
         match schema::kind(root, held) {
+            SchemaKind::Object if schema::stack_of(root, held).is_some() => Holding::Row,
             SchemaKind::Object => Holding::Part,
             SchemaKind::Union(_) => Holding::Choice,
             SchemaKind::Choice(among) if choices::larger(root, &among) => Holding::Choice,
@@ -1313,22 +1323,14 @@ fn absent_part(
         }
     };
     let fresh = over_default(cx, fresh, &path);
-    let title = schema::label(field.name, field.schema);
     let begins_empty = holding == Holding::Map
         || terms.begin_empty.contains(&field.name)
         || values::waits_to_be_typed(cx.root, field.schema)
         || fresh.as_array().is_some_and(Vec::is_empty);
     AbsentPart {
         name: field.name.to_owned(),
-        title: match terms.holds.get(field.name) {
-            Some(holds) => format!("{title} ({holds})"),
-            None => title.clone(),
-        },
-        label: title,
+        title: schema::label(field.name, field.schema),
         about: about(cx.root, field.schema).map(str::to_owned),
-        barred: (terms.barred.get(field.name))
-            .or_else(|| cx.terms.barred_within.get(&path))
-            .cloned(),
         fresh,
         others: schema::words_of(cx.root, held)
             .into_iter()
@@ -1473,8 +1475,6 @@ pub(crate) struct AddedKind {
     pub about: String,
     /// The field its rows stand in.
     pub field: String,
-    /// Why it can't be given now.
-    pub blocked: Option<&'static str>,
     pub found: FoundBy,
 }
 
@@ -1488,9 +1488,9 @@ pub(crate) enum FoundBy {
 }
 
 impl FoundBy {
-    /// How near a line called by any of `names`, of which `about` is said, is to `typed`, the
-    /// nearest least: nothing where it isn't found.
-    fn nearness(&self, names: &[&str], about: &str, typed: &str) -> Option<usize> {
+    /// How near a line called `name`, of which `about` is said, is to `typed`, the nearest least:
+    /// nothing where it isn't found.
+    fn nearness(&self, name: &str, about: &str, typed: &str) -> Option<usize> {
         let near = |name: &str| {
             let name = name.to_lowercase();
             if name == typed {
@@ -1501,7 +1501,7 @@ impl FoundBy {
                 name.contains(typed).then_some(2)
             }
         };
-        let nearest = names.iter().filter_map(|name| near(name)).min();
+        let nearest = near(name);
         match self {
             FoundBy::Listed => {
                 let in_about = || about.to_lowercase().contains(typed).then_some(3);
@@ -1558,21 +1558,13 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     menu::list(ADDS_HEIGHT).show(ui, |ui| {
         let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
             let about = part.about.as_deref().unwrap_or_default();
-            let barred = part.barred.as_deref();
-            let names = [part.label.as_str(), part.title.as_str()];
-            let nearness = FoundBy::Listed.nearness(&names, about, &typed)?;
-            Some((Added::Part(index), &part.title, about, barred, nearness))
+            let nearness = FoundBy::Listed.nearness(&part.title, about, &typed)?;
+            Some((Added::Part(index), &part.title, about, nearness))
         });
         let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
             let about = kind.about.as_str();
-            let nearness = kind.found.nearness(&[&kind.title], about, &typed)?;
-            Some((
-                Added::Kind(index),
-                &kind.title,
-                about,
-                kind.blocked,
-                nearness,
-            ))
+            let nearness = kind.found.nearness(&kind.title, about, &typed)?;
+            Some((Added::Kind(index), &kind.title, about, nearness))
         });
         let mut told: [(&str, Vec<_>); 2] = [
             ("What it has", part_lines.collect()),
@@ -1588,8 +1580,7 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
             });
         }
         let lines = told.iter().flat_map(|(_, lines)| lines);
-        let free = lines.filter(|(_, _, _, blocked, _)| blocked.is_none());
-        let nearest = free.map(|(.., nearness)| *nearness).min();
+        let nearest = lines.map(|(.., nearness)| *nearness).min();
         let mut any = false;
         for (heading, lines) in told {
             if lines.is_empty() {
@@ -1599,13 +1590,13 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
             if !kinds.is_empty() {
                 sheet::section(ui, heading);
             }
-            for (added, title, about, blocked, nearness) in lines {
-                let lit = blocked.is_none() && first.is_none() && Some(nearness) == nearest;
+            for (added, title, about, nearness) in lines {
+                let lit = first.is_none() && Some(nearness) == nearest;
                 if lit {
                     first = Some(added);
                 }
                 let lit = lit && !typed.is_empty();
-                if menu::line(ui, title, about, blocked, lit).clicked() {
+                if menu::line(ui, title, about, lit).clicked() {
                     picked = Some(added);
                 }
             }
@@ -1650,12 +1641,12 @@ fn row(
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
     let said = said_under(cx, field, stands, path);
-    let sides = values::sides(cx.root, field.schema);
+    let answers = values::is_yes_or_no(cx.root, field.schema);
     let shown = FieldRow {
         label: &label,
         about: said.as_deref(),
         state: match stands {
-            Standing::Mixed { said } if sides => field::FieldState::Mixed { said: Some(said) },
+            Standing::Mixed { said } if answers => field::FieldState::Mixed { said: Some(said) },
             _ => stands.state(),
         },
         refused: refused_at(cx, stands, path).as_deref(),
@@ -1747,7 +1738,8 @@ pub(crate) fn refused_at(cx: &FormCx, stands: &Standing, path: &str) -> Option<S
         })
 }
 
-/// A field of one of several shapes: which, on a row, and that shape's own fields right under it.
+/// A field of one of several shapes: which, on a row, and that shape's own fields beside it where
+/// they are few, or else right under it.
 fn choice(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -1760,6 +1752,7 @@ fn choice(
     if matches!(stands, Standing::HeldBySome { .. }) {
         cx.only_in_some(path);
     }
+    let beside = choices::stand_beside(cx, field.schema, &held);
     let label = field.label();
     cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
@@ -1768,12 +1761,7 @@ fn choice(
     let shown = FieldRow {
         label: &label,
         about: said.as_deref(),
-        state: match stands {
-            Standing::Mixed { said } if values::sides(cx.root, field.schema) => {
-                field::FieldState::Mixed { said: Some(said) }
-            }
-            _ => stands.state(),
-        },
+        state: stands.state(),
         refused: refused_at(cx, stands, path).as_deref(),
         width: stands
             .mixed()
@@ -1781,10 +1769,14 @@ fn choice(
         room: cx.room,
     }
     .show(ui, |ui| {
-        changed = choices::pick(ui, cx, field.schema, &mut held, path);
+        changed = if beside {
+            choices::pick_with_body(ui, cx, field.schema, &mut held, path)
+        } else {
+            choices::pick(ui, cx, field.schema, &mut held, path)
+        };
     });
     cx.empty = None;
-    if !held.is_null() && !matches!(stands, Standing::TakenOff { .. }) {
+    if !beside && !held.is_null() && !matches!(stands, Standing::TakenOff { .. }) {
         let inherited = matches!(stands, Standing::Inherited { .. });
         ui.indent(ui.id().with(path).with("body"), |ui| {
             if inherited {
@@ -1945,14 +1937,12 @@ pub(crate) fn page_part(
 
 /// The words that lead on from the field just drawn, under its box.
 fn leads_on(ui: &mut Ui, cx: &mut FormCx, lead: &FieldLead) {
-    let pressed = field::under_box(ui, cx.room, |ui| controls::link(ui, &lead.words).clicked());
-    if pressed {
-        cx.actions.push(FormAction::OpenThoseWith {
-            table: lead.table,
-            pointer: lead.pointer,
-            values: lead.values.clone(),
-        });
-    }
+    let link = field::under_box(ui, cx.room, |ui| controls::link(ui, &lead.words));
+    cx.leads(&link, || FormAction::OpenThoseWith {
+        table: lead.table,
+        pointer: lead.pointer,
+        values: lead.values.clone(),
+    });
 }
 
 /// What stands where a part was taken off that something under has.
@@ -2335,7 +2325,7 @@ pub fn about<'s>(root: &'s Value, field: &'s Value) -> Option<&'s str> {
 }
 
 /// What a field says while it holds nothing.
-fn empty_words(cx: &FormCx, field: FieldOf, stands: &Standing) -> String {
+fn empty_words(cx: &FormCx, of: FieldOf, stands: &Standing) -> String {
     if let Some(mixed) = stands.mixed() {
         return mixed.to_owned();
     }
@@ -2343,13 +2333,14 @@ fn empty_words(cx: &FormCx, field: FieldOf, stands: &Standing) -> String {
         return "needed".to_owned();
     }
     if *stands == Standing::Needed {
-        return "Choose".to_owned();
+        let chosen = values::opens_a_list(cx.root, of.schema);
+        return if chosen { field::CHOOSE } else { "" }.to_owned();
     }
-    if let Some(blank) = schema::blank_words(cx.root, field.schema) {
+    if let Some(blank) = schema::blank_words(cx.root, of.schema) {
         return blank.to_owned();
     }
-    schema::usual(field.schema)
-        .and_then(|usual| worded(cx, field.schema, usual))
+    schema::usual(of.schema)
+        .and_then(|usual| worded(cx, of.schema, usual))
         .unwrap_or_else(|| "none".to_owned())
 }
 

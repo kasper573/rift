@@ -2,11 +2,11 @@ use std::fmt::Display;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 
-use egui::{AsId, Id, KeyboardShortcut, Response, TextEdit, Ui};
+use egui::{AsId, Id, InputState, Key, KeyboardShortcut, Modifiers, Response, TextEdit, Ui};
 
 use crate::draft::{Typed, clear_draft, draft_of, in_box, set_draft, typed};
 use crate::keys::KeyCap;
-use crate::{controls, keys, menu, theme, words};
+use crate::{controls, ink, keys, menu, theme, words};
 
 /// The text field: a line, or `rows` of them, typed in the input box.
 pub struct InputField<'t> {
@@ -463,6 +463,64 @@ pub fn boxed(ui: &mut Ui, unit: Option<&str>, field: impl FnOnce(&mut Ui) -> Res
     framed.end(ui);
     response
 }
+
+/// A box of text that runs on, two rows tall until it is dragged taller by its corner: what doesn't
+/// fit scrolls. Enter confirms it as it does any box, and with Shift breaks the line. `id` keeps how
+/// tall it was left.
+pub fn text_area(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> Response {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let least = line * AREA_ROWS as f32 + 2.0 * AREA_MARGIN;
+    let tall = id.with("tall");
+    let height = ui.data(|data| data.get_temp(tall)).unwrap_or(least);
+    let width = ui.available_width();
+    let top = ui.cursor().min;
+    let response = boxed(ui, None, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, |ui| {
+                let rows = ((height - 2.0 * AREA_MARGIN) / line) as usize;
+                let edit = unframed(TextEdit::multiline(text).desired_rows(rows.max(AREA_ROWS)));
+                let breaks = KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter);
+                let edit = edit.return_key(breaks).hint_text(theme::muted(hint));
+                let typed = ui.add(edit);
+                let confirmed =
+                    |input: &InputState| input.key_pressed(Key::Enter) && !input.modifiers.shift;
+                if typed.has_focus() && ui.input(confirmed) {
+                    typed.surrender_focus();
+                }
+                typed
+            })
+            .inner
+    });
+    let corner = top + egui::vec2(width, height + 2.0 * BORDER_WIDTH);
+    let corner = egui::Rect::from_min_max(corner - egui::Vec2::splat(CORNER), corner);
+    let grip = ui.interact(corner, id.with("corner"), egui::Sense::drag());
+    let taller = height + grip.drag_delta().y;
+    if grip.dragged() {
+        ui.data_mut(|data| data.insert_temp(tall, taller.max(least)));
+    }
+    let ink = if grip.hovered() || grip.dragged() {
+        ink::INK2
+    } else {
+        ink::INK3
+    };
+    for inset in [3.0, 7.0] {
+        let from = egui::pos2(corner.right() - 3.0, corner.bottom() - inset - 3.0);
+        let to = egui::pos2(corner.right() - inset - 3.0, corner.bottom() - 3.0);
+        ui.painter()
+            .line_segment([from, to], egui::Stroke::new(1.0, ink));
+    }
+    grip.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    response
+}
+
+const AREA_ROWS: usize = 2;
+const AREA_MARGIN: f32 = 2.0;
+/// How large the corner is that a text area is dragged by.
+const CORNER: f32 = 14.0;
 
 /// The input box's look, for what sits among fields without being typed in (a pick, a key being
 /// captured); its contents keep to one row of [`ROW_HEIGHT`], so it stands as tall as a control.

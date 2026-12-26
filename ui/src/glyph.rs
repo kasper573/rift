@@ -359,6 +359,7 @@ pub fn show(ui: &mut Ui, mark: Mark, size: f32, color: Color32) -> Response {
     response
 }
 
+/// A button that is `mark` alone, called `label` by a screen reader and under the pointer.
 pub fn button(ui: &mut Ui, mark: Mark, size: f32, color: Color32, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
@@ -372,7 +373,9 @@ pub fn button(ui: &mut Ui, mark: Mark, size: f32, color: Color32, label: &str) -
             crate::controls::focus_ring(ui.painter(), rect, 3.0);
         }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A bright disc with an exclamation mark on it, `radius` across from `at`, for what needs a look.

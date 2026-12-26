@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Rect};
+use ui::link::{self, LinkPress};
 use ui::message_line::{self, LineAnswer, LineButton, MessageLine};
 use ui::{controls, face, panel, rail, sheet, tab_strip, theme};
 
@@ -261,6 +262,7 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
         .map(|action| LineButton {
             label: action.label(&message),
             key: action.key().map(EditorKey::cap),
+            leads: action.opens_a_page(),
         })
         .collect();
     let waiting = editor.messages.waiting();
@@ -317,17 +319,19 @@ fn line(editor: &mut Editor, ctx: &Context, room: Rect) {
         },
     );
     let files = editor.project.as_ref().map(|project| &project.files);
-    let page = opened
-        .zip(files)
-        .and_then(|(place, files)| Some((EditorPage::of_file(files, &place.file)?, place)));
-    if let Some((page, place)) = page {
-        editor.open_page(page);
+    let page = opened.zip(files).and_then(|((place, press), files)| {
+        Some((EditorPage::of_file(files, &place.file)?, place, press))
+    });
+    if let Some((page, place, press)) = page {
+        editor.follow(press, |editor| editor.open_page(page));
         if let Some(node) = &place.node {
             select_node(editor, &place.file, node);
         }
     }
     match output.answer {
-        Some(LineAnswer::Button(index)) => editor.answer_message(actions[index]),
+        Some(LineAnswer::Button(index, press)) => {
+            editor.follow(press, |editor| editor.answer_message(actions[index]));
+        }
         Some(LineAnswer::Close) => editor.close_message(),
         None => {}
     }
@@ -344,7 +348,7 @@ fn places_left(
     editor: &Editor,
     ui: &mut egui::Ui,
     places: &[MessagePlace],
-) -> (Vec<ShownPlaceLeft>, Option<MessagePlace>) {
+) -> (Vec<ShownPlaceLeft>, Option<(MessagePlace, LinkPress)>) {
     let mut drawn = Vec::new();
     let mut opened = None;
     let Some(project) = editor.project.as_ref().filter(|_| !places.is_empty()) else {
@@ -374,8 +378,8 @@ fn places_left(
                             .sense(egui::Sense::click());
                         ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand)
                     });
-                    if link.inner.clicked() {
-                        opened = Some(place.clone());
+                    if let Some(press) = link::pressed(&link.inner) {
+                        opened = Some((place.clone(), press));
                     }
                     ui.label(face::secondary(&place.left));
                     drawn.push(ShownPlaceLeft {

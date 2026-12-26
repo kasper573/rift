@@ -13,6 +13,7 @@ use ui::draft::{Typed, typed};
 use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::{InputField, NumberField};
+use ui::link::{self, LinkPress};
 use ui::{chip, controls, face, ink, sheet, theme, words};
 
 use crate::app::Editor;
@@ -25,7 +26,7 @@ use crate::forms::{FormCx, PageHeading, name_in};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::landing::PagePlace;
 use crate::picker::{
-    self, Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew,
+    self, Dragged, PickSource, PickedKey, PickerCandidate, PickerCategory, PickerNew, misfit,
 };
 use crate::project::{ContentEdit, Project};
 use crate::shown::{self, ShownAppearance, ShownAppears, ShownOpenAppearance};
@@ -68,7 +69,7 @@ struct KnownAppears {
 
 /// What was asked of a row or a group as it was drawn, done once the page is.
 enum Asked {
-    Open(String, Option<PagePlace>),
+    Open(String, Option<PagePlace>, LinkPress),
     Put(AppearsAdd, String),
     Recipe { book: String, from: String },
     NoRecipe,
@@ -266,8 +267,9 @@ fn links(
                             ui.label(face::small_faint("·"));
                         }
                         let link = link(ui, place);
-                        if link.clicked() {
-                            *asked = Some(Asked::Open(place.path.clone(), place.place.clone()));
+                        if let Some(press) = link::pressed(&link) {
+                            let (path, place) = (place.path.clone(), place.place.clone());
+                            *asked = Some(Asked::Open(path, place, press));
                         }
                         told.push(tells(place, link.rect, ui));
                         if !place.note.is_empty() {
@@ -352,8 +354,8 @@ fn pictured(
                 .response;
                 rows.push(tells(place, response.rect, ui));
                 let response = response.on_hover_text(shown_path(&place.path));
-                if response.clicked() {
-                    *asked = Some(Asked::Open(place.path.clone(), place.place.clone()));
+                if let Some(press) = link::pressed(&response) {
+                    *asked = Some(Asked::Open(place.path.clone(), place.place.clone(), press));
                 }
             }
         });
@@ -384,8 +386,8 @@ fn open_row(
             let source = AddSource::of(row.add, key);
             moved = pick(editor, ui, &picked, &source, picked.clicked());
             let open = glyph::button(ui, Mark::Arrow, 18.0, theme::MUTED, &format!("Open {name}"));
-            if open.clicked() {
-                *asked = Some(Asked::Open(row.other.clone(), None));
+            if let Some(press) = link::pressed(&open) {
+                *asked = Some(Asked::Open(row.other.clone(), None, press));
             }
             let mut note: Vec<String> = Vec::new();
             let count = now.count.as_mut().map(|count| {
@@ -584,11 +586,13 @@ fn ask_material(
 
 fn act(editor: &mut Editor, key: &str, asked: Asked) {
     match asked {
-        Asked::Open(_, Some(place)) => editor.open_at(&place, false),
-        Asked::Open(path, None) => match rules::row_of(&path) {
-            Some((table, word)) => editor.open_row(table, word),
-            None => editor.open_path(&path),
-        },
+        Asked::Open(path, place, press) => {
+            editor.follow(press, |editor| match (place, rules::row_of(&path)) {
+                (Some(place), _) => editor.open_at(&place, false),
+                (None, Some((table, word))) => editor.open_row(table, word),
+                (None, None) => editor.open_path(&path),
+            })
+        }
         Asked::Put(AppearsAdd::Recipe, book) => {
             editor.form.appears.recipe = Some((key.to_owned(), book));
         }
@@ -706,10 +710,10 @@ impl<'k> AddSource<'k> {
         self.add.map_or("made from", AppearsAdd::id)
     }
 
-    fn blocked(&self, project: &Project, other: &str) -> Option<String> {
+    fn fits(&self, project: &Project, other: &str) -> bool {
         match self.add {
-            Some(add) => add.blocked(project, self.thing, other),
-            None => (other == self.thing).then(|| "is what it makes".to_owned()),
+            Some(add) => add.fits(project, self.thing, other),
+            None => other != self.thing,
         }
     }
 }
@@ -739,13 +743,12 @@ impl PickSource for AddSource<'_> {
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
         let mut found = Vec::new();
         for table in self.tables {
-            for key in cx.project.names_of(table) {
-                let other = thing_at(table, &key);
+            let keys = cx.project.names_of(table).into_iter();
+            for key in keys.filter(|key| self.fits(cx.project, &thing_at(table, key))) {
                 found.push(PickerCandidate {
                     name: name_in(cx.project, table, &key),
                     folder: parent_of(&key).to_owned(),
                     note: None,
-                    blocked: self.blocked(cx.project, &other),
                     pick: PickedKey::new(*table, key),
                 });
             }
@@ -764,9 +767,10 @@ impl PickSource for AddSource<'_> {
             }
             other => return Err(format!("this takes no {}", other.label())),
         };
-        match self.blocked(cx.project, &thing_at(&pick.category, &pick.key)) {
-            Some(reason) => Err(format!("{} {reason}", self.named(cx, &pick))),
-            None => Ok(pick),
+        if self.fits(cx.project, &thing_at(&pick.category, &pick.key)) {
+            Ok(pick)
+        } else {
+            Err(misfit(&self.named(cx, &pick)))
         }
     }
 

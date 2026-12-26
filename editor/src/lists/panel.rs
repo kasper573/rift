@@ -11,7 +11,7 @@ use ui::egui::text::LayoutJob;
 use ui::egui::{self, Align, Id, Layout, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
-use ui::{chip, controls, ends, ink, input, words};
+use ui::{chip, controls, ends, ink, input, link, words};
 
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
@@ -216,9 +216,10 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bo
                 let button = controls::marked(ui, Mark::Table, "Table")
                     .on_hover_text(format!("{} side by side", list.title));
                 shown::list_head(ui.ctx(), |head| head.table = Some(button.rect));
-                if button.clicked() {
-                    editor.open_page(EditorPage::Spreadsheet {
-                        table: table.to_owned(),
+                if let Some(press) = link::pressed(&button) {
+                    let table = table.to_owned();
+                    editor.follow(press, |editor| {
+                        editor.open_page(EditorPage::Spreadsheet { table });
                     });
                 }
             },

@@ -853,7 +853,7 @@ fn pick_among(ui: &mut Ui, words: Vec<(String, String)>, held: &mut Value, asked
     let at = words
         .iter()
         .position(|(word, _)| held.as_str() == Some(word));
-    let shown = at.map_or("Choose…", |at| words[at].1.as_str());
+    let shown = at.map_or(ui::field::CHOOSE, |at| words[at].1.as_str());
     let (_, picked) = ui
         .push_id(asked, |ui| {
             ui::field::dropdown(ui, asked, shown.into(), ANSWER, &choices, at)

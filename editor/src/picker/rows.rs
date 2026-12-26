@@ -16,6 +16,7 @@ use super::{Chosen, Dragged, PickSource, PickedKey, PickerCandidate, PickerCateg
 use crate::forms::{FormAction, FormCx, SeveralThings, name_in, plain_pointer};
 use crate::icons::{self, KindIcon};
 use crate::schema::{self, SchemaKind};
+use crate::views::area::placement;
 use crate::{lists, make, rows};
 
 /// The things of one or more kinds.
@@ -122,7 +123,7 @@ impl PickSource for RowSource {
             let spoken = self.spoken();
             format!("Add {} {spoken}…", words::article(&spoken))
         } else {
-            "Choose…".to_owned()
+            ui::field::CHOOSE.to_owned()
         }
     }
 
@@ -138,21 +139,22 @@ impl PickSource for RowSource {
     }
 
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
-        let words = self.words.iter().map(|(word, called)| PickerCandidate {
-            pick: PickedKey::new(self.kind(), word.as_str()),
-            name: called.clone(),
-            folder: self.words_under.clone(),
-            note: None,
-            blocked: crate::does::barred(cx, &self.path, word),
-        });
+        let words = (self.words.iter())
+            .filter(|(word, _)| crate::does::fits_now(cx, &self.path, word))
+            .map(|(word, called)| PickerCandidate {
+                pick: PickedKey::new(self.kind(), word.as_str()),
+                name: called.clone(),
+                folder: self.words_under.clone(),
+                note: None,
+            });
         let mut listed: Vec<PickerCandidate> = words.collect();
         for table in &self.tables {
-            for key in cx.project.names_of(table) {
+            let keys = cx.project.names_of(table).into_iter();
+            for key in keys.filter(|key| fits(cx, table, &self.path, key)) {
                 listed.push(PickerCandidate {
                     name: name_in(cx.project, table, &key),
                     folder: parent_of(&key).to_owned(),
                     note: None,
-                    blocked: blocked(cx, table, &self.path, &key),
                     pick: PickedKey::new(table.as_str(), key),
                 });
             }
@@ -200,8 +202,8 @@ impl PickSource for RowSource {
             let one = lists::one_of_kind(table);
             return Err(format!("{takes}, not {} {one}", words::article(&one)));
         }
-        if let Some(reason) = blocked(cx, table, &self.path, key) {
-            return Err(format!("{} {reason}", name_in(cx.project, table, key)));
+        if !fits(cx, table, &self.path, key) {
+            return Err(misfit(&name_in(cx.project, table, key)));
         }
         Ok(PickedKey::new(table.as_str(), key.as_str()))
     }
@@ -226,6 +228,11 @@ impl PickSource for RowSource {
             key: pick.key.clone(),
         })
     }
+}
+
+/// What is said of the thing called `name` where it is dragged onto a field it doesn't fit.
+pub(crate) fn misfit(name: &str) -> String {
+    format!("{name} doesn't fit here")
 }
 
 /// What the line that makes a new `one` says, called what was `typed`.
@@ -302,41 +309,44 @@ pub(crate) fn suits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
     if is_window {
         make::is_window(cx.project, key)
     } else {
-        blocked(cx, table, path, key).is_none()
+        fits(cx, table, path, key)
     }
 }
 
-fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
+fn fits(cx: &FormCx, table: &str, path: &str, key: &str) -> bool {
+    let page = cx.row_table.as_deref();
     match table {
-        SkillDef::TABLE if cx.row_table.as_deref() == Some(ClassDef::TABLE) => {
-            crate::views::class::out_of_place(cx.project, cx.row_key.as_deref()?, path, key)
+        SkillDef::TABLE if page == Some(ClassDef::TABLE) => {
+            let class = cx.row_key.as_deref();
+            class.is_none_or(|class| crate::views::class::has_place(cx.project, class, path, key))
         }
-        NpcDef::TABLE
-            if cx.row_table.as_deref() == Some(QuestDef::TABLE) && path.ends_with("/npc") =>
-        {
-            let content = cx.content.as_ref()?;
-            let scripts = content
-                .has_built::<Scripts>()
-                .then(|| content.built::<Scripts>())?;
-            let id = content.by_path::<NpcDef>(key)?;
-            (!npc::can_be_fought(scripts, id))
-                .then(|| "can't be fought: nothing it does turns it hostile".to_owned())
+        NpcDef::TABLE if page == Some(QuestDef::TABLE) && path.ends_with("/npc") => {
+            can_be_fought(cx, key).unwrap_or(true)
         }
         WallDef::TABLE if faces_a_building(cx, path) => {
-            let wall = cx.project.read::<WallDef>(key).ok()?;
-            (!wall.is_built())
-                .then(|| "is made of a prop, and a building's of a material".to_owned())
+            let wall = cx.project.read::<WallDef>(key);
+            wall.map_or(true, |wall| wall.is_built())
         }
-        PropDef::TABLE => {
-            set_in_a_wall(cx, path)?;
-            let prop = cx.project.read::<PropDef>(key).ok()?;
-            (!prop.goes_into_a_wall()).then(|| "doesn't go into a wall".to_owned())
+        PropDef::TABLE if set_in_a_wall(cx, path).is_some() => {
+            let prop = cx.project.read::<PropDef>(key);
+            prop.map_or(true, |prop| prop.goes_into_a_wall())
         }
         GroupDef::TABLE => {
-            crate::views::area::placement::holds_itself(cx.project, cx.row_key.as_deref()?, key)
+            let bundle = cx.row_key.as_deref();
+            !bundle.is_some_and(|bundle| placement::holds_itself(cx.project, bundle, key))
         }
-        _ => None,
+        _ => true,
     }
+}
+
+/// Whether anything turns the creature at `key` hostile: none while the game doesn't load.
+fn can_be_fought(cx: &FormCx, key: &str) -> Option<bool> {
+    let content = cx.content.as_ref()?;
+    let scripts = content
+        .has_built::<Scripts>()
+        .then(|| content.built::<Scripts>())?;
+    let id = content.by_path::<NpcDef>(key)?;
+    Some(npc::can_be_fought(scripts, id))
 }
 
 /// Whether the wall at `path` is one a building is built of.

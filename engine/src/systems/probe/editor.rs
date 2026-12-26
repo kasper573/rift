@@ -230,12 +230,8 @@ pub struct EditorThing {
     /// The button that adds a part, while it is in sight.
     #[schemars(with = "Option<RectSchema>")]
     pub add: Option<Rect<WindowPx>>,
-    /// The headings of a page longer than its window, in their order, with no area while they are
-    /// behind their button.
+    /// The headings beside its fields, in their order: none on a page with no room for them.
     pub legend: Vec<EditorLegendEntry>,
-    /// The button that opens the headings, on a page with no room to show them beside its fields.
-    #[schemars(with = "Option<RectSchema>")]
-    pub legend_button: Option<Rect<WindowPx>>,
     /// The fields and the cards of the page in reading order, those scrolled out of sight with no
     /// area.
     pub fields: Vec<EditorField>,
@@ -435,21 +431,17 @@ pub struct EditorFilterForm {
     /// The box that picks another column.
     #[schemars(with = "RectSchema")]
     pub columns: Rect<WindowPx>,
-    pub tests: Vec<EditorFilterTest>,
+    /// The test picked, in words.
+    pub test: String,
+    /// The box that picks another test.
+    #[schemars(with = "RectSchema")]
+    pub tests: Rect<WindowPx>,
     /// The box of what the cells are held against, where the test takes that.
     #[schemars(with = "Option<RectSchema>")]
     pub value: Option<Rect<WindowPx>>,
     /// The button that takes the filter.
     #[schemars(with = "RectSchema")]
     pub take: Rect<WindowPx>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorFilterTest {
-    pub said: String,
-    pub picked: bool,
-    #[schemars(with = "RectSchema")]
-    pub rect: Rect<WindowPx>,
 }
 
 /// A name in a paste that nothing goes by.
@@ -948,8 +940,6 @@ pub struct EditorAddRow {
     pub about: String,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
-    /// Why it can't be added here, for a row that is grey.
-    pub grey: Option<String>,
 }
 
 /// A box an expression is typed in.
@@ -1068,8 +1058,6 @@ pub struct EditorPickerRow {
     pub file: Option<String>,
     /// Whether confirming picks it.
     pub lit: bool,
-    /// Why it can't be picked, where it can't.
-    pub refused: Option<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }
@@ -1362,23 +1350,20 @@ pub struct EditorPreview {
 }
 
 /// What runs in a preview: what it shows in words, whether it runs, the button that starts and
-/// stops it, and the ways of showing it that are picked beside it, such as how a terrain lies.
+/// stops it, and the way it is shown, such as how a terrain lies, where that is picked.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorPreviewRun {
     pub said: String,
     pub running: bool,
     #[schemars(with = "RectSchema")]
     pub button: Rect<WindowPx>,
-    pub ways: Vec<EditorPreviewWay>,
+    pub way: Option<EditorPreviewWay>,
 }
 
-/// One way a preview can be shown.
+/// The way a preview is shown, and the box that picks another.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorPreviewWay {
     pub name: String,
-    pub picked: bool,
-    /// Why it can't be picked, when it can't.
-    pub refused: Option<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }
@@ -1443,7 +1428,9 @@ pub struct EditorModelChange {
     pub says: String,
     pub detail: String,
     pub chosen: EditorModelChoice,
-    pub choices: Vec<EditorModelChoiceShown>,
+    /// The box that picks another answer.
+    #[schemars(with = "RectSchema")]
+    pub choices: Rect<WindowPx>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1452,13 +1439,6 @@ pub enum EditorModelChoice {
     AsItWas,
     New,
     NewAtItsOldLength,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorModelChoiceShown {
-    pub choice: EditorModelChoice,
-    #[schemars(with = "RectSchema")]
-    pub rect: Rect<WindowPx>,
 }
 
 /// What a model just brought in becomes, line by line, each proposed from the model.

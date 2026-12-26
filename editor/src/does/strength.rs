@@ -131,12 +131,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
             ui.label(face::bold(in_all));
         }
         let open = format!("Open {}", names[at]);
-        if glyph::button(ui, Mark::Arrow, 14.0, ink::INK2, &open).clicked() {
-            cx.actions.push(FormAction::OpenPlace(PagePlace {
+        let arrow = glyph::button(ui, Mark::Arrow, 14.0, ink::INK2, &open);
+        cx.leads(&arrow, || {
+            FormAction::OpenPlace(PagePlace {
                 file: path.clone(),
                 pointer: String::new(),
-            }));
-        }
+            })
+        });
     });
     let whole = match &told.in_all {
         Some(in_all) => format!("{}: {in_all}", told.says),

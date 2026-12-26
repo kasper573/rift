@@ -40,11 +40,11 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
     let volume = drawn
         .0
         .iter()
-        .filter(|(text, _)| text == "at random")
+        .filter(|(text, _)| text == "fixed")
         .map(|(_, rect)| *rect)
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("the volume's shapes are drawn");
-    let handle = egui::pos2(volume.right() + 60.0, volume.center().y);
+    let handle = egui::pos2(volume.right() + 90.0, volume.center().y);
     let button = |pressed| egui::Event::PointerButton {
         pos: handle,
         button: egui::PointerButton::Primary,

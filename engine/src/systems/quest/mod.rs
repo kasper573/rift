@@ -296,6 +296,7 @@ pub struct QuestDef {
     #[schemars(title = "Text")]
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Prose.with(true))]
     pub blurb: String,
     /// On its card, of any size and in any colours.
     ///

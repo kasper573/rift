@@ -123,36 +123,28 @@ impl AppearsAdd {
         }
     }
 
-    /// Why `thing` can't be put in `other`, when it can't.
-    pub fn blocked(self, project: &Project, thing: &str, other: &str) -> Option<String> {
-        let named = self.holding(project, thing, other).is_some();
+    /// Whether `thing` can be put in `other`, which doesn't hold it so already.
+    pub fn fits(self, project: &Project, thing: &str, other: &str) -> bool {
+        let named = || self.holding(project, thing, other).is_some();
+        let worn = || {
+            let item = (table_at(other) == ItemDef::TABLE).then(|| project.read::<ItemDef>(other));
+            item.and_then(Result::ok).map(|item| {
+                (
+                    item.category.equipment().is_some(),
+                    item.uses_skill.is_some(),
+                )
+            })
+        };
         match self {
             AppearsAdd::Harvest => {
-                let prop = project.read::<PropDef>(other).ok()?;
-                (prop.harvest.is_none())
-                    .then(|| "is nothing to harvest: add that on its own page first".to_owned())
+                let prop = project.read::<PropDef>(other);
+                prop.map_or(true, |prop| prop.harvest.is_some())
             }
-            AppearsAdd::Lesson if named => Some("teaches it already".to_owned()),
-            AppearsAdd::Known if named => Some("knows it already".to_owned()),
-            AppearsAdd::Teaching if named => Some("teaches it already".to_owned()),
-            AppearsAdd::Teaching if table_at(other) == ItemDef::TABLE => {
-                let item = project.read::<ItemDef>(other).ok()?;
-                (item.category.equipment().is_none())
-                    .then(|| "is neither worn nor held, so it teaches nothing".to_owned())
-            }
-            AppearsAdd::Status(StatusStep::Gives) if named => Some("gives it already".to_owned()),
-            AppearsAdd::Status(StatusStep::TakesOff) if named => {
-                Some("takes it off already".to_owned())
-            }
-            AppearsAdd::Status(_) if table_at(other) == ItemDef::TABLE => {
-                let item = project.read::<ItemDef>(other).ok()?;
-                if item.category.equipment().is_some() {
-                    Some("is worn or held, so it is never used".to_owned())
-                } else {
-                    (item.uses_skill.is_some()).then(|| "uses a skill as it is used".to_owned())
-                }
-            }
-            _ => None,
+            AppearsAdd::Lesson | AppearsAdd::Known => !named(),
+            AppearsAdd::Teaching => !named() && worn().is_none_or(|(worn, _)| worn),
+            AppearsAdd::Status(StatusStep::Gives | StatusStep::TakesOff) if named() => false,
+            AppearsAdd::Status(_) => worn().is_none_or(|(worn, uses)| !worn && !uses),
+            _ => true,
         }
     }
 

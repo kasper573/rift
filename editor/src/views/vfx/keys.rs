@@ -297,7 +297,7 @@ fn opened(
     for index in 0..keys.keys.len() {
         let (at, held) = &mut keys.keys[index];
         let choice = curve.lets_choose(held);
-        let row = ui.horizontal(|ui| {
+        let row = ui.horizontal_top(|ui| {
             let mut share = tidy(*at * 100.0);
             let field = NumberField::new((curve.path, index), &mut share)
                 .range(0.0..=100.0)
@@ -311,9 +311,11 @@ fn opened(
                 egui::Label::new(face::small_faint(moment)),
             );
             changed |= key_value(ui, cx, curve, held_schema, value, (index, held));
-            if controls::remove(ui, "Remove the key").clicked() {
-                remove = Some(index);
-            }
+            controls::on_box_line(ui, |ui| {
+                if controls::remove(ui, "Remove the key").clicked() {
+                    remove = Some(index);
+                }
+            });
         });
         let offers = FieldOffers {
             choice,

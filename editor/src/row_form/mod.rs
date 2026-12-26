@@ -232,8 +232,8 @@ pub(crate) fn show_unmade(
     });
 }
 
-/// The fields of the page of the thing at `key`, which scroll, with the legend of them at the top
-/// right while they are longer than the room, those above the first heading under its `name`.
+/// The fields of the page of the thing at `key`, which scroll, with the legend of them beside them
+/// wherever the room is wide enough for both, those above the first heading under its `name`.
 fn with_legend(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -244,28 +244,11 @@ fn with_legend(
     let room = ui.available_rect_before_wrap();
     let beside = room.width() >= LEAST_FIELDS + LEGEND;
     let widest = table_of(key).map_or(FIELDS, widest_of);
-    let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
-    let long = known
-        .as_ref()
-        .is_some_and(|known| known.content > room.height() + 1.0 && !known.headings.is_empty());
     let width = if beside {
         (room.width() - LEGEND).min(widest)
     } else {
         room.width()
     };
-    if long && !beside {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let button = controls::dropdown(ui, "On this page");
-                let titles = known.as_ref().map(PageLength::titles);
-                shown::thing(ui.ctx(), |thing| {
-                    thing.legend_button = Some(button.rect);
-                    thing.legend = titles.unwrap_or_default();
-                });
-                egui::Popup::menu(&button).show(|ui| legend_of(ui, id, &room));
-            });
-        });
-    }
     let goal: Option<f32> = ui.data_mut(|data| data.remove_temp(id.with("goal")));
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("page", key))
@@ -298,7 +281,7 @@ fn with_legend(
         headings,
     };
     ui.data_mut(|data| data.insert_temp(id, length));
-    if long && beside {
+    if beside {
         let at = egui::pos2(scrolled.inner_rect.right() + 16.0, room.top());
         let place = Rect::from_min_size(at, egui::vec2(legend::WIDTH, room.height()));
         let mut aside = ui.new_child(egui::UiBuilder::new().max_rect(place));
@@ -346,16 +329,6 @@ struct PageLength {
 }
 
 impl PageLength {
-    /// The headings, whether each is the one in view, and no place where any is pressed.
-    fn titles(&self) -> Vec<(String, bool, Rect)> {
-        let in_view = self.in_view();
-        let headings = self.headings.iter().enumerate();
-        let told = |(index, (title, _)): (usize, &(String, f32))| {
-            (title.clone(), index == in_view, Rect::ZERO)
-        };
-        headings.map(told).collect()
-    }
-
     /// The heading what is at the top of the window stands under: the last one, once the page is
     /// scrolled to its end.
     fn in_view(&self) -> usize {
@@ -372,12 +345,15 @@ fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
         return;
     };
-    let titles = known.titles();
-    let entries: Vec<LegendEntry> = titles
-        .iter()
-        .map(|(title, in_view, _)| LegendEntry {
+    if known.headings.is_empty() {
+        return;
+    }
+    let in_view = known.in_view();
+    let headings = known.headings.iter().enumerate();
+    let entries: Vec<LegendEntry> = headings
+        .map(|(index, (title, _))| LegendEntry {
             title,
-            in_view: *in_view,
+            in_view: index == in_view,
         })
         .collect();
     let (rects, picked) = legend::show(ui, &entries);
@@ -393,7 +369,6 @@ fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
         let goal = known.headings[picked].1.min(most);
         ui.data_mut(|data| data.insert_temp(id.with("goal"), goal));
         ui.ctx().request_repaint();
-        ui.close();
     }
 }
 
@@ -440,11 +415,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 return;
             }
             ui.add_space(6.0);
-            let parts = absent
-                .iter()
-                .filter_map(|part| Some((part.field(), part.offered()?)));
-            let listed =
-                |kind: &&AddedKind| kind.blocked.is_none() && kind.found == FoundBy::Listed;
+            let parts = (absent.iter()).map(|part| (part.field(), part.title.as_str()));
+            let listed = |kind: &&AddedKind| kind.found == FoundBy::Listed;
             let free = kinds.iter().filter(listed);
             let headings = free.map(|kind| (kind.field.as_str(), kind.title.as_str()));
             let mut offered: Vec<(&str, &str)> = parts.chain(headings).collect();
@@ -756,6 +728,9 @@ pub(crate) fn unfold_to(editor: &mut Editor, key: &str, pointer: &str) {
 
 pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
     match action {
+        FormAction::Follow(opens, press) => {
+            editor.follow(press, |editor| act(editor, *opens, table, key));
+        }
         FormAction::OpenRow { table, key } => {
             editor.open_row(&table, &key);
         }

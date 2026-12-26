@@ -19,7 +19,7 @@ use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::player;
 use ui::egui::{self, Ui};
-use ui::{chip, words};
+use ui::{chip, field, words};
 
 use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
@@ -406,28 +406,57 @@ pub(super) fn pictured(content: &Content, key: &str) -> Option<Pictured> {
     content.by_path::<PropDef>(key).map(Pictured::Prop)
 }
 
+/// What stops whoever walks into a prop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutlineKind {
+    Fitted,
+    Drawn,
+    None,
+}
+
+impl OutlineKind {
+    fn title(self) -> &'static str {
+        match self {
+            OutlineKind::Fitted => "Fitted to the model",
+            OutlineKind::Drawn => "Drawn",
+            OutlineKind::None => "None",
+        }
+    }
+}
+
+/// Something asked of the outline of a prop.
 enum OutlineAct {
     Fit,
+    /// Begins to lay its corners by hand, or ends it.
     Draw,
     None,
 }
 
 fn outline_act(ui: &mut Ui, row: &PropDef, drawing: bool, fitted: bool) -> Option<OutlineAct> {
-    let fit = ui
-        .add_enabled_ui(row.model.is_some(), |ui| {
-            chip::mode(ui, "Fit", fitted && !drawing)
-        })
-        .inner
-        .on_hover_text("round the model's base, so nobody walks through it");
+    let stands = match () {
+        () if drawing => OutlineKind::Drawn,
+        () if row.footprint.is_none() => OutlineKind::None,
+        () if fitted => OutlineKind::Fitted,
+        () => OutlineKind::Drawn,
+    };
+    let kinds = [OutlineKind::Fitted, OutlineKind::Drawn, OutlineKind::None];
+    let kinds = if row.model.is_some() {
+        &kinds[..]
+    } else {
+        &kinds[1..]
+    };
+    let mut to = stands;
+    if field::kind_of(ui, "Outline", kinds, OutlineKind::title, &mut to).1 {
+        return Some(match to {
+            OutlineKind::Fitted => OutlineAct::Fit,
+            OutlineKind::Drawn => OutlineAct::Draw,
+            OutlineKind::None => OutlineAct::None,
+        });
+    }
+    if stands != OutlineKind::Drawn {
+        return None;
+    }
     let draw =
-        chip::mode(ui, "Draw", drawing).on_hover_text("click to lay its corners, Esc to end");
-    let none = chip::mode(ui, "None", row.footprint.is_none() && !drawing)
-        .on_hover_text("nobody is stopped, as by a rug");
-    let acts = [
-        (fit, OutlineAct::Fit),
-        (draw, OutlineAct::Draw),
-        (none, OutlineAct::None),
-    ];
-    let mut acts = acts.into_iter();
-    acts.find_map(|(button, act)| button.clicked().then_some(act))
+        chip::mode(ui, "Draw", drawing).on_hover_text("Click to lay its corners, Esc to end");
+    draw.clicked().then_some(OutlineAct::Draw)
 }

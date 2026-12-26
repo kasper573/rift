@@ -32,11 +32,6 @@ pub(crate) fn terms_of(project: &Project, status: &Value) -> PageTerms {
     // One harmful kind makes the status harmful.
     let says = kinds.iter().find(|kind| kind.harmful).or(kinds.first());
     if let Some(kind) = says {
-        let harmful = if kind.harmful { "yes" } else { "no" };
-        terms.holds.insert(
-            StatusEffectDef::HARMFUL,
-            format!("{harmful}, from {}", kind.name),
-        );
         let at = format!("/{}", StatusEffectDef::HARMFUL);
         terms.begins.insert(at, kind.harmful.into());
     }

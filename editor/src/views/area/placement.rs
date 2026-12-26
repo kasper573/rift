@@ -338,44 +338,28 @@ fn group_of(project: &Project, copy: &GroupCopy) -> Option<(String, Arc<GroupDef
     Some((path, def))
 }
 
-/// Why laying a copy of `group` in `bundle` is refused, when it would end up inside itself: the
-/// chain of what holds what.
-pub fn holds_itself(project: &Project, bundle: &str, group: &str) -> Option<String> {
-    if table_of(bundle) != Some(GroupDef::TABLE) {
-        return None;
-    }
-    let chain = chain_to(project, group, bundle, &mut HashSet::new())?;
-    let names: Vec<String> = std::iter::once(bundle)
-        .chain(chain.iter().map(String::as_str))
-        .map(title_of_file)
-        .collect();
-    Some(format!("would hold itself: {}", names.join(" › ")))
+/// Whether a copy of `group` laid in `bundle` would end up inside itself.
+pub fn holds_itself(project: &Project, bundle: &str, group: &str) -> bool {
+    table_of(bundle) == Some(GroupDef::TABLE)
+        && leads_to(project, group, bundle, &mut HashSet::new())
 }
 
-/// The saved groups from `from` down to `target` through copies, both ends included.
-fn chain_to(
-    project: &Project,
-    from: &str,
-    target: &str,
-    seen: &mut HashSet<String>,
-) -> Option<Vec<String>> {
+/// Whether the saved group at `from` is the one at `target` or holds it through copies.
+fn leads_to(project: &Project, from: &str, target: &str, seen: &mut HashSet<String>) -> bool {
     if from == target {
-        return Some(vec![from.to_owned()]);
+        return true;
     }
     if !seen.insert(from.to_owned()) {
-        return None;
+        return false;
     }
     let reader = project.reader();
-    let def = project.read::<GroupDef>(from).ok()?;
-    nodes::modules(&def.children)
-        .iter()
-        .filter_map(|part| match &part.module {
-            AreaModule::Group(copy) => reader.path_of(copy.based_on),
-            _ => None,
-        })
-        .find_map(|placed| {
-            let mut chain = chain_to(project, placed, target, seen)?;
-            chain.insert(0, from.to_owned());
-            Some(chain)
-        })
+    let Ok(def) = project.read::<GroupDef>(from) else {
+        return false;
+    };
+    let parts = nodes::modules(&def.children);
+    let mut placed = parts.iter().filter_map(|part| match &part.module {
+        AreaModule::Group(copy) => reader.path_of(copy.based_on),
+        _ => None,
+    });
+    placed.any(|placed| leads_to(project, placed, target, seen))
 }

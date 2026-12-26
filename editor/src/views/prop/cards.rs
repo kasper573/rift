@@ -10,6 +10,7 @@ use engine::core::content::{ContentFile, locate};
 use engine::field;
 use engine::systems::area::prop::{MAX_PROP_MATERIALS, MAX_PROP_TRIANGLES, PropDef};
 use ui::egui::Ui;
+use ui::link::{self, LinkPress};
 use ui::{chip, controls, face, menu, panel, theme, words};
 
 use super::{OutlineAct, doubt, outline_act};
@@ -154,14 +155,19 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         }
         None => {}
     }
-    if let Some(path) = opened {
-        editor.open_media(&path);
+    if let Some((path, press)) = opened {
+        editor.follow(press, |editor| editor.open_media(&path));
     }
 }
 
 /// The pictures the model at `model` draws with, and how many other files each serves: the one
 /// clicked, to open.
-fn pictures(editor: &Editor, ui: &mut Ui, model: &str, drawn: &[String]) -> Option<String> {
+fn pictures(
+    editor: &Editor,
+    ui: &mut Ui,
+    model: &str,
+    drawn: &[String],
+) -> Option<(String, LinkPress)> {
     let project = editor.project.as_ref().filter(|_| !drawn.is_empty())?;
     let mut opened = None;
     ui.horizontal_wrapped(|ui| {
@@ -171,8 +177,8 @@ fn pictures(editor: &Editor, ui: &mut Ui, model: &str, drawn: &[String]) -> Opti
             "Pictures"
         }));
         for picture in drawn {
-            if controls::link(ui, file_name(picture)).clicked() {
-                opened = Some(picture.clone());
+            if let Some(press) = link::pressed(&controls::link(ui, file_name(picture))) {
+                opened = Some((picture.clone(), press));
             }
             let others: BTreeSet<&str> = (project.usages.of_media(picture).iter())
                 .map(|usage| usage.file.as_str())

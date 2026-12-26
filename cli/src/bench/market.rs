@@ -169,7 +169,7 @@ fn listing(
         seller: seller.clone(),
         goods: vec![ItemStack::new(item, 1 + index as u32 % most)].into(),
         price: vec![ItemStack::new(settings.currency, price_of(index))].into(),
-        deposit: vec![settings.deposit()].into(),
+        deposit: Vec::from_iter(settings.deposit).into(),
         ends: now.after(Seconds(duration.0 * share)),
     })
 }
