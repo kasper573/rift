@@ -1,9 +1,9 @@
-//! Copying what somebody looks like and pasting it on others: all of it with its body, its clothes
+//! Copying what somebody looks like and pasting it on others: all of it with its body, its pieces
 //! and colours on the body there is, or as what one body shows of something worn.
 
 use engine::core::content::{ContentFile, table_of};
 use engine::field;
-use engine::systems::actor::skeleton::{ClothesGroup, PieceKey};
+use engine::systems::actor::skeleton::{PieceGroupKey, PieceKey};
 use engine::systems::actor::{BodyDef, LookDef, LookRow};
 use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, Wear};
@@ -125,7 +125,7 @@ pub(super) fn whole(project: &Project, look: &LookDef) -> Option<LookDef> {
     })
 }
 
-/// The body of `look` and the clothes on it, by their names.
+/// The body of `look` and the pieces on it, by their names.
 pub(super) fn said(project: &Project, look: &LookDef) -> Option<String> {
     let look = whole(project, look)?;
     let body = name_of_thing(project, &body_in(project, &look)?);
@@ -138,7 +138,7 @@ pub(super) fn said(project: &Project, look: &LookDef) -> Option<String> {
 /// What a body shows of something worn that has `look` for it: the names of its pieces.
 pub(super) fn said_worn(project: &Project, look: &LookDef) -> Option<String> {
     let wears = whole(project, look)?.wears;
-    Some(wears.map_or_else(|| "no clothes".to_owned(), |wears| listed(&wears)))
+    Some(wears.map_or_else(|| "no pieces".to_owned(), |wears| listed(&wears)))
 }
 
 fn listed(wears: &[PieceKey]) -> String {
@@ -152,7 +152,7 @@ pub(super) fn missing(
     project: &Project,
     look: &Value,
     body: &str,
-) -> Vec<(PieceKey, Option<ClothesGroup>)> {
+) -> Vec<(PieceKey, Option<PieceGroupKey>)> {
     let asked = || {
         let look: LookDef = project.reader().from_json(look).ok()?;
         let of = project.read_id::<BodyDef>(look.body?)?;
@@ -173,7 +173,7 @@ pub(super) fn missing(
 pub(super) fn standing_for(
     project: &Project,
     body: &str,
-    group: Option<&ClothesGroup>,
+    group: Option<&PieceGroupKey>,
 ) -> Vec<PieceKey> {
     let Ok(body) = project.read::<BodyDef>(body) else {
         return Vec::new();

@@ -186,7 +186,7 @@ fn a_picker_puts_what_was_used_first_and_what_does_not_fit_last_with_why_and_off
     let mut next = Page::of(&mut editor, "status_effect", "dry");
     let open = open_picker(&mut next, &mut editor, "Based on —");
     let first = open.groups.first().map(|(title, _)| title.as_str());
-    assert_eq!(first, Some("Last used"));
+    assert_eq!(first, Some("Recent"));
     assert_eq!(open.rows[0].file, Some(burning));
 }
 

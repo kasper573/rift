@@ -4,9 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use super::casting::UseSkill;
 use super::query::{AimedPoint, SkillArea, SkillRank, SkillStatValue};
 use super::reset::{AskSkillReset, ResetSkills};
+use super::using::UseSkill;
 use super::{SKILL_RUNNER, SkillDef, SkillId, SkillStat, SkillTarget};
 use crate::core::content::Content;
 use crate::core::script::formula::{asking_words, plain_words};
@@ -82,13 +82,13 @@ fn use_skill(who: Option<Expr>, skill: SkillId, at: Option<Expr>, lent: bool) ->
 fn aimed_at(cx: &mut Lowering, skill: SkillId, at: &Option<Formula>) -> Option<Expr> {
     match at {
         Some(at) => Some(cx.formula(at)),
-        None if aims_at_caster(cx.content(), skill) => None,
+        None if aims_at_user(cx.content(), skill) => None,
         None => Some(cx.someone_or(&None, FallsOn::Them)),
     }
 }
 
-fn aims_at_caster(content: &Content, skill: SkillId) -> bool {
-    skill.get(content).target == SkillTarget::Caster
+fn aims_at_user(content: &Content, skill: SkillId) -> bool {
+    skill.get(content).target == SkillTarget::User
 }
 
 /// Uses the first of the creature's skills that can be used.

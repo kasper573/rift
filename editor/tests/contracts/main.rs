@@ -7,7 +7,6 @@ mod body_view;
 mod brought_in;
 mod built_kinds;
 mod busy;
-mod clothes;
 mod content_integrity;
 mod day;
 mod default_page;

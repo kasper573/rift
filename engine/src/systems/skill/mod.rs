@@ -1,7 +1,6 @@
 pub mod aim;
 pub mod bar;
 pub mod card;
-pub mod casting;
 pub mod client;
 pub mod hotbar;
 pub mod learn;
@@ -10,13 +9,16 @@ pub mod query;
 pub mod reset;
 pub mod skill_type;
 pub mod steps;
+pub mod using;
 pub mod window;
 
-pub use casting::{CastAim, CastWay, Casting, UseSkill, UseSkillRequest, cast, in_use};
 pub use hotbar::{AssignBasicAttackRequest, AssignHotbarRequest, BasicAttackPick};
 pub use learn::LearnSkillsRequest;
 pub use reset::{AskSkillReset, ResetAnswerRequest, ResetPrompt, ResetSkills};
 pub use skill_type::{SkillSet, SkillTypeDef, SkillTypeId};
+pub use using::{
+    ReadyingSkill, SkillAim, SkillUseWay, UseSkill, UseSkillRequest, in_use, use_skill,
+};
 
 use crate::core::script::Me;
 use crate::core::script::ReachDef;
@@ -73,7 +75,7 @@ use crate::systems::reach;
 use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::stat::{self, StatKind};
 use crate::systems::status::Attempt;
-use crate::systems::status::aspect::{Activated, Cast, Deactivated, Dealt, Interval, Struck};
+use crate::systems::status::aspect::{Activated, Deactivated, Dealt, Interval, SkillUsed, Struck};
 
 messages! {
     /// What the game says of skills.
@@ -88,25 +90,25 @@ messages! {
         no_basic_attack_slot,
         /// What a player is told aiming a skill at a spot farther off than it reaches.
         spot_too_far,
-        /// What a player is told casting at someone out of their sight.
+        /// What a player is told using a skill on someone out of their sight.
         cant_see,
-        /// What a player is told casting a skill, `{skill}`, at someone it can't land on.
+        /// What a player is told using a skill, `{skill}`, on someone it can't land on.
         cant_target[skill: Line],
-        /// What a player is told casting a skill, `{skill}`, that wants a target without one.
+        /// What a player is told using a skill, `{skill}`, that wants a target without one.
         needs_target[skill: Line],
-        /// What a player is told casting an area skill, `{skill}`, without a point to aim at.
+        /// What a player is told using an area skill, `{skill}`, without a point to aim at.
         needs_point[skill: Line],
-        /// What a player is told casting a spot skill, `{skill}`, without a spot to aim at.
+        /// What a player is told using a spot skill, `{skill}`, without a spot to aim at.
         needs_spot[skill: Line],
-        /// What a player is told casting a skill, `{skill}`, that is still cooling down.
+        /// What a player is told using a skill, `{skill}`, that is still cooling down.
         cooling_down[skill: Line],
-        /// What a player is told casting a skill, `{skill}`, while lacking something it needs, `{need}`.
+        /// What a player is told using a skill, `{skill}`, while lacking something it needs, `{need}`.
         needs_unmet[need: Line, skill: Line],
-        /// What a player is told casting a skill, `{skill}`, with too little mana, `{mana}` being what it takes.
+        /// What a player is told using a skill, `{skill}`, with too little mana, `{mana}` being what it takes.
         needs_mana[mana: Number, skill: Line],
         /// What a player is told using or placing a skill, `{skill}`, they have not learned.
         unknown_skill[skill: Line],
-        /// What a player is told casting a passive skill, `{skill}`.
+        /// What a player is told using a passive skill, `{skill}`.
         passive_holds[skill: Line],
         /// What a player is told placing a passive skill, `{skill}`, on the bar.
         passive_unslotted[skill: Line],
@@ -146,7 +148,7 @@ messages! {
         under_attack,
         /// What a player is told attacking with an empty basic attack slot.
         nothing_to_attack_with,
-        /// What a player is told quick casting a skill, `{skill}`, with nothing under the pointer.
+        /// What a player is told using a skill, `{skill}`, at once with nothing under the pointer.
         nothing_to_aim_at[skill: Line],
         /// The prompt shown while aiming where to step off a mount.
         pick_shore,
@@ -276,14 +278,14 @@ messages! {
         target_area_ally,
         /// How a skill that lands on enemies in an area is described.
         target_area_enemy,
-        /// How a skill that lands on allies in an area from where its caster stands is described.
+        /// How a skill that lands on allies in an area from where its user stands is described.
         target_melee_ally,
-        /// How a skill that lands on enemies in an area from where its caster stands is described.
+        /// How a skill that lands on enemies in an area from where its user stands is described.
         target_melee_enemy,
         /// How a skill aimed at a spot is described.
         target_spot,
-        /// How a skill that lands on its caster is described.
-        target_caster,
+        /// How a skill that lands on its user is described.
+        target_user,
         /// How a circular area is described, `{radius}` being its radius in meters.
         area_circle(radius: Number),
         /// How a rectangular area is described, `{width}` by `{height}` meters.
@@ -296,8 +298,8 @@ messages! {
         range_of(meters: Number),
         /// How a skill's cooldown, `{seconds}`, is described.
         cooldown_of(seconds: Number),
-        /// How a skill's cast time, `{seconds}`, is described.
-        cast_time_of(seconds: Number),
+        /// How a skill's use time, `{seconds}`, is described.
+        use_time_of(seconds: Number),
         /// How a rank is introduced on a skill card, `{rank}` being the rank and `{cost}` its cost in points.
         rank_cost(cost: Number, rank: Number),
         /// How a rank is introduced on a skill card when it changes stats: `{rank}`, its cost in points `{cost}` and `{changes}`, the list of the stats it changes.
@@ -367,7 +369,7 @@ pub fn register(app: &mut App) {
     use bevy_replication::AppMessageExt;
 
     use bevy_replication::AppReplicationExt;
-    app.replicate::<Casting>()
+    app.replicate::<ReadyingSkill>()
         .replicate_private::<Learned>()
         .replicate_private::<Cooldowns>()
         .replicate_private::<Hotbar>()
@@ -382,7 +384,7 @@ pub fn register(app: &mut App) {
 
 /// Every request a client may send about its skills, answered in one place.
 pub fn requests(world: &mut World) {
-    casting::request(world);
+    using::request(world);
     learn::requests(world);
     hotbar::requests(world);
     reset::answers(world);
@@ -391,13 +393,13 @@ pub fn requests(world: &mut World) {
 pub type SkillId = ContentId<SkillDef>;
 
 /// The time a skill's user spends readying it before it is performed. Meanwhile they stand making
-/// `move` over and over, under a bar that fills. Nothing is spent until the time is up, so a cast
+/// `move` over and over, under a bar that fills. Nothing is spent until the time is up, so a skill
 /// cut short before then costs nothing.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 #[serde(deny_unknown_fields)]
-pub struct CastTime {
-    /// How long the cast takes.
+pub struct UseTime {
+    /// How long readying it takes.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Lacked.with("a time"))]
     #[schemars(transform = SchemaMark::Above.with(0))]
@@ -405,7 +407,7 @@ pub struct CastTime {
     pub seconds: Seconds,
     /// What the body does meanwhile.
     pub r#move: MoveName,
-    /// Shown for as long as the cast lasts and no longer: over the ground the skill would cover
+    /// Shown for as long as readying it lasts and no longer: over the ground the skill would cover
     /// when it lands on an area, else on its user.
     #[schemars(transform = SchemaMark::Blank.with("no effect"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,7 +416,7 @@ pub struct CastTime {
 
 behaving! {
 /// Something a character does, or something that holds while it is known. A skill that does
-/// nothing when it is cast is passive. Its numbers may each differ by rank.
+/// nothing when it is used is passive. Its numbers may each differ by rank.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
@@ -430,8 +432,7 @@ pub struct SkillDef {
     #[schemars(transform = SchemaMark::Ready.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no type"))]
     pub types: Vec<SkillTypeId>,
-    /// Whom it is aimed at. A passive skill has no aim, whatever this says.
-    #[schemars(title = "Aimed at")]
+    /// Whom it is used on. A passive skill has no use for one.
     pub target: SkillTarget,
     /// How far away what it is aimed at may be.
     #[schemars(transform = SchemaMark::Blank.with("own range"))]
@@ -439,7 +440,7 @@ pub struct SkillDef {
     #[schemars(title = "Within")]
     #[schemars(transform = SchemaMark::Above.with(0))]
     pub range: Option<PerRank<Meters>>,
-    /// The ground a cast covers. Without one, it lands on one target.
+    /// The ground a use covers. Without one, it lands on one target.
     #[schemars(transform = SchemaMark::Blank.with("one target alone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<SkillArea>,
@@ -466,7 +467,7 @@ pub struct SkillDef {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(5.0))]
     pub duration: Option<PerRank<Seconds>>,
-    /// The mana each cast takes.
+    /// The mana each use takes.
     #[schemars(transform = SchemaMark::Blank.with("0"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Least.with(0))]
@@ -476,20 +477,20 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Least.with(0))]
     pub cooldown: Option<PerRank<Seconds>>,
-    /// Sounded as its user sets about it: as the cast begins, for a skill with a cast time.
+    /// Sounded as its user sets about it: as its use time begins, for a skill with one.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub sound: Option<SfxId>,
-    /// The caster turns to its aim and makes a move for this long before the skill is cast.
+    /// The user turns to its aim and makes a move for this long before the skill is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cast_time: Option<CastTime>,
+    pub use_time: Option<UseTime>,
     /// What must hold for it to be used: *me* is whoever would use it.
     #[schemars(transform = SchemaMark::Blank.with("always usable"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    #[schemars(title = "Only for")]
+    #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
     pub requires: Option<Formula>,
     /// The categories of equipment of which its user must hold or wear any one to use it.
@@ -497,7 +498,7 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub wielding: Vec<EquipmentCategoryId>,
-    /// The items each cast takes from the bag.
+    /// The items each use takes from the bag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_up: Vec<ItemStack>,
     /// Whether it can be set as the attack a click on an enemy uses.
@@ -538,12 +539,12 @@ pub struct SkillDef {
 #[strum(serialize_all = "snake_case")]
 pub enum SkillTarget {
     Enemy,
-    /// The caster's allies, and the caster.
+    /// The user's allies, and the user.
     Ally,
     #[serde(rename = "self")]
     #[strum(serialize = "self")]
-    Caster,
-    /// A point on the ground, which the caster is never walked toward.
+    User,
+    /// A point on the ground, which the user is never walked toward.
     Spot,
 }
 
@@ -561,17 +562,17 @@ pub enum SkillTarget {
     VariantArray,
     IntoStaticStr,
 )]
-#[schemars(transform = called(&[("target", "the target"), ("self", "the caster")]))]
+#[schemars(transform = called(&[("target", "the target"), ("self", "the user")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum AreaFrom {
-    /// Where the caster aims.
+    /// Where the user aims.
     #[default]
     Target,
-    /// From where the caster stands toward where they aim, as a sweep does.
+    /// From where the user stands toward where they aim, as a sweep does.
     #[serde(rename = "self")]
     #[strum(serialize = "self")]
-    Caster,
+    User,
 }
 
 impl AreaFrom {
@@ -580,7 +581,7 @@ impl AreaFrom {
     }
 }
 
-/// The ground a cast covers: one shape, which ranks may widen.
+/// The ground a use covers: one shape, which ranks may widen.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SkillArea {
@@ -590,7 +591,7 @@ pub enum SkillArea {
         #[schemars(transform = SchemaMark::Start.with(3.0))]
         radius: PerRank<Meters>,
     },
-    /// A box, turned the way the caster faces.
+    /// A box, turned the way the user faces.
     Rect {
         /// How wide the area is.
         #[schemars(transform = SchemaMark::Start.with(2.0))]
@@ -599,7 +600,7 @@ pub enum SkillArea {
         #[schemars(transform = SchemaMark::Start.with(2.0))]
         height: Meters,
     },
-    /// A cone opening away from the caster.
+    /// A cone opening away from the user.
     Cone {
         /// How wide the cone opens.
         #[schemars(transform = SchemaMark::Start.with(90.0))]
@@ -608,7 +609,7 @@ pub enum SkillArea {
         #[schemars(transform = SchemaMark::Start.with(3.0))]
         length: PerRank<Meters>,
     },
-    /// A strip leading away from the caster.
+    /// A strip leading away from the user.
     Line {
         /// How far the line reaches.
         #[schemars(transform = SchemaMark::Start.with(5.0))]
@@ -698,13 +699,13 @@ impl ContentFile for SkillDef {
                 check.error(pointer, "out of range", below, "0 or more");
             }
         }
-        if let Some(cast) = &self.cast_time
-            && cast.seconds.0 <= 0.0
+        if let Some(time) = &self.use_time
+            && time.seconds.0 <= 0.0
         {
             check.error(
-                "/cast_time/seconds",
+                "/use_time/seconds",
                 "out of range",
-                cast.seconds.0,
+                time.seconds.0,
                 "more than 0 s",
             );
         }
@@ -751,30 +752,30 @@ impl BehavingRow for SkillDef {
     }
 }
 
-/// How a skill is aimed, and so whether its caster walks before using it.
+/// How a skill is aimed, and so whether its user walks before using it.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Targeting {
-    /// The casting actor themselves.
-    Caster,
+    /// The actor using it themselves.
+    User,
     /// A single actor it affects, walked into range of.
     Single { affects: Affects },
     /// A shape centred on a point, walked into range of.
     RangedArea { affects: Affects },
-    /// A shape from where the caster stands, toward the point aimed at, which is never walked
-    /// toward: however far off, it only says which way the caster turns.
+    /// A shape from where the user stands, toward the point aimed at, which is never walked
+    /// toward: however far off, it only says which way the user turns.
     MeleeArea { affects: Affects },
-    /// A spot within range of where the caster stands, which they are never walked toward:
+    /// A spot within range of where the user stands, which they are never walked toward:
     /// nothing is hit there, and what comes of it is for the skill's steps to say.
     Spot,
 }
 
-/// Whom a skill lands on, by how its caster regards them.
+/// Whom a skill lands on, by how its user regards them.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Affects {
-    /// The caster's allies, and the caster.
+    /// The user's allies, and the user.
     Ally,
     Enemy,
 }
@@ -794,19 +795,19 @@ impl Targeting {
             Targeting::Single { affects, .. }
             | Targeting::RangedArea { affects, .. }
             | Targeting::MeleeArea { affects, .. } => Some(affects),
-            Targeting::Caster | Targeting::Spot => None,
+            Targeting::User | Targeting::Spot => None,
         }
     }
 
-    /// Whether it is aimed no farther from the caster than the skill's range.
+    /// Whether it is aimed no farther from the user than the skill's range.
     pub fn in_range(self) -> bool {
         match self {
             Targeting::Single { .. } | Targeting::RangedArea { .. } | Targeting::Spot => true,
-            Targeting::Caster | Targeting::MeleeArea { .. } => false,
+            Targeting::User | Targeting::MeleeArea { .. } => false,
         }
     }
 
-    /// Whether the caster walks until what it is aimed at is in range.
+    /// Whether the user walks until what it is aimed at is in range.
     pub fn walks(self) -> bool {
         matches!(
             self,
@@ -833,7 +834,7 @@ impl Targeting {
         self.affects() == Some(Affects::Enemy)
     }
 
-    /// Where a cast toward `point` by a caster standing at `from` lays the shape down.
+    /// Where a use toward `point` by a user standing at `from` lays the shape down.
     pub fn place(self, shape: Shape, from: Pos<Meters>, point: Pos<Meters>) -> PlacedShape {
         let facing = facing_from(from, point);
         match self {
@@ -842,7 +843,7 @@ impl Targeting {
         }
     }
 
-    /// What those a cast lands on are counted nearest to, for a cast toward `point` by a caster
+    /// What those a use lands on are counted nearest to, for a use toward `point` by a user
     /// standing at `from`.
     pub fn anchor(self, from: Pos<Meters>, point: Pos<Meters>) -> Pos<Meters> {
         match self {
@@ -876,7 +877,7 @@ impl Targeting {
                 affects: Affects::Enemy,
             } => words.target_melee_enemy(),
             Targeting::Spot => words.target_spot(),
-            Targeting::Caster => words.target_caster(),
+            Targeting::User => words.target_user(),
         }
     }
 }
@@ -1205,17 +1206,17 @@ impl SkillId {
             SkillTarget::Enemy => Affects::Enemy,
             SkillTarget::Ally => Affects::Ally,
             SkillTarget::Spot if !self.is_passive(content) => return Targeting::Spot,
-            SkillTarget::Spot | SkillTarget::Caster => return Targeting::Caster,
+            SkillTarget::Spot | SkillTarget::User => return Targeting::User,
         };
         match (&def.area, def.area_from) {
-            _ if self.is_passive(content) => Targeting::Caster,
+            _ if self.is_passive(content) => Targeting::User,
             (None, _) => Targeting::Single { affects },
             (Some(_), AreaFrom::Target) => Targeting::RangedArea { affects },
-            (Some(_), AreaFrom::Caster) => Targeting::MeleeArea { affects },
+            (Some(_), AreaFrom::User) => Targeting::MeleeArea { affects },
         }
     }
 
-    /// The ground a cast at `rank` covers, when it covers any.
+    /// The ground a use at `rank` covers, when it covers any.
     pub fn shape_at(self, content: &Content, rank: Rank) -> Option<Shape> {
         let on_ground = self.targeting(content).on_ground();
         let area = self.get(content).area.as_ref();
@@ -1284,7 +1285,7 @@ pub fn known_from(
     for skill in worn.flat_map(|item| grants_of(content, item)) {
         known.entry(*skill).or_insert(Rank::FIRST);
     }
-    for skill in carried.filter_map(|item| cast_by(content, item)) {
+    for skill in carried.filter_map(|item| item_skill(content, item)) {
         known.entry(skill).or_insert(Rank::FIRST);
     }
     if let Some(npc) = npc {
@@ -1303,7 +1304,7 @@ pub fn unusable(world: &World, actor: Entity, skill: SkillId) -> Option<LineText
     }
 }
 
-/// Why `skill` is never cast: it is passive, and holds on its own.
+/// Why `skill` is never used: it is passive, and holds on its own.
 pub fn passive(world: &World, skill: SkillId) -> Option<LineText> {
     let content = world.resource::<Content>();
     skill.is_passive(content).then(|| {
@@ -1347,7 +1348,7 @@ pub fn grants_of(content: &Content, item: ItemId) -> &[SkillId] {
 }
 
 /// What `actor` attempts by using `skill`, as its bans are asked: the use of an item when one
-/// they carry casts it, and the skill itself otherwise.
+/// they carry uses it, and the skill itself otherwise.
 pub fn attempt<'a>(
     world: &World,
     actor: Entity,
@@ -1361,18 +1362,18 @@ pub fn attempt<'a>(
     }
 }
 
-/// Whether using `skill` is using an item `actor` carries: one whose use casts it.
+/// Whether using `skill` is using an item `actor` carries: one that uses it.
 pub fn carried_as_item(world: &World, actor: Entity, skill: SkillId) -> bool {
     let content = world.resource::<Content>();
     world.get::<Inventory>(actor).is_some_and(|bag| {
         bag.stacks()
-            .any(|(_, stack)| cast_by(content, stack.item) == Some(skill))
+            .any(|(_, stack)| item_skill(content, stack.item) == Some(skill))
     })
 }
 
-/// The skill a use of the item casts, for a usable item that casts one.
-pub fn cast_by(content: &Content, item: ItemId) -> Option<SkillId> {
-    item.get(content).casts
+/// The skill a use of the item uses, for a usable item that uses one.
+pub fn item_skill(content: &Content, item: ItemId) -> Option<SkillId> {
+    item.get(content).uses_skill
 }
 
 /// The first skill flagged a basic attack among what the worn items grant, in slot order.
@@ -1385,7 +1386,7 @@ pub fn first_flagged_grant(
 }
 
 /// How far from where `actor` stands the skill may be aimed at `rank`, the actor's own Range where
-/// the skill says none; none for a skill used where its caster stands.
+/// the skill says none; none for a skill used where its user stands.
 pub fn range_of(world: &World, actor: Entity, skill: SkillId, rank: Rank) -> Option<Meters> {
     let content = world.resource::<Content>();
     if !skill.targeting(content).in_range() {
@@ -1396,20 +1397,20 @@ pub fn range_of(world: &World, actor: Entity, skill: SkillId, rank: Rank) -> Opt
     Some(stated.unwrap_or_else(own))
 }
 
-/// Whom a cast lands on, read from the use that raised the running script: the caster, the aimed
+/// Whom a use lands on, read from the use that raised the running script: the user, the aimed
 /// actor when it still stands where the skill may reach it, or the actors inside the shape, the
 /// nearest its anchor first.
 pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
-    let Some(caster) = cx.subject else {
+    let Some(user) = cx.subject else {
         return Vec::new();
     };
     let content = world.resource::<Content>();
     let target = skill.targeting(content);
     match target {
-        Targeting::Caster => vec![caster],
+        Targeting::User => vec![user],
         Targeting::Spot => Vec::new(),
         Targeting::Single { .. } => used_target(world, cx)
-            .filter(|who| casting::fits(world, caster, *who, target))
+            .filter(|who| using::fits(world, user, *who, target))
             .into_iter()
             .collect(),
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => {
@@ -1419,14 +1420,14 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
             let Some(roster) = world.get_resource::<TickRoster>() else {
                 return Vec::new();
             };
-            let Some(area) = world.get::<AreaTag>(caster).map(|tag| tag.area) else {
+            let Some(area) = world.get::<AreaTag>(user).map(|tag| tag.area) else {
                 return Vec::new();
             };
             let mut inside: Vec<(Entity, Meters)> = roster
                 .near(Among::Anyone, footprint.at, footprint.reach())
                 .filter(|listed| listed.area == area && footprint.contains(listed.at))
-                .filter(|listed| lands_on(world, caster, &footprint, listed))
-                .filter(|listed| casting::fits(world, caster, listed.entity, target))
+                .filter(|listed| lands_on(world, user, &footprint, listed))
+                .filter(|listed| using::fits(world, user, listed.entity, target))
                 .map(|listed| (listed.entity, listed.at.distance(anchor)))
                 .collect();
             inside.sort_by(|(a, da), (b, db)| da.0.total_cmp(&db.0).then(a.cmp(b)));
@@ -1440,11 +1441,11 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
     }
 }
 
-/// Whether an area `caster` laid as `footprint` lands on `listed`, who stands within its
-/// outline: no farther from where it is laid, on its caster's storey, than it reaches, a
-/// storey's height counted, and along a clear line from its caster.
-fn lands_on(world: &World, caster: Entity, footprint: &PlacedShape, listed: &Listed) -> bool {
-    let (Some(from), Some(area)) = (reach::end(world, caster), area::of(world, caster)) else {
+/// Whether an area `user` laid as `footprint` lands on `listed`, who stands within its
+/// outline: no farther from where it is laid, on its user's storey, than it reaches, a
+/// storey's height counted, and along a clear line from its user.
+fn lands_on(world: &World, user: Entity, footprint: &PlacedShape, listed: &Listed) -> bool {
+    let (Some(from), Some(area)) = (reach::end(world, user), area::of(world, user)) else {
         return false;
     };
     if area.storeys.is_empty() {
@@ -1458,15 +1459,15 @@ fn lands_on(world: &World, caster: Entity, footprint: &PlacedShape, listed: &Lis
     area.apart(laid, there.at) <= footprint.reach() && area.sees(from, there, SkyOver::of(world))
 }
 
-/// The ground a cast covers, laid as its targeting lays it toward the aimed point.
+/// The ground a use covers, laid as its targeting lays it toward the aimed point.
 pub fn footprint(world: &World, cx: &FlowCx, skill: SkillId) -> Option<PlacedShape> {
     laid(world, cx, skill).map(|(footprint, _)| footprint)
 }
 
 pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyPos> {
-    let caster = cx.subject?;
+    let user = cx.subject?;
     match skill.targeting(world.resource::<Content>()) {
-        Targeting::Caster => movement::standing(world, caster),
+        Targeting::User => movement::standing(world, user),
         Targeting::Single { .. } => movement::standing(world, used_target(world, cx)?),
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot => {
             cx.event.get(USED_POINT)?.as_place()
@@ -1474,13 +1475,13 @@ pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyP
     }
 }
 
-/// The ground a cast covers, with the point those it lands on are counted nearest to.
+/// The ground a use covers, with the point those it lands on are counted nearest to.
 fn laid(world: &World, cx: &FlowCx, skill: SkillId) -> Option<(PlacedShape, Pos<Meters>)> {
-    let caster = cx.subject?;
+    let user = cx.subject?;
     let content = world.resource::<Content>();
     let shape = skill.shape_at(content, used_rank(cx))?;
     let targeting = skill.targeting(content);
-    let from = movement::position(world, caster)?;
+    let from = movement::position(world, user)?;
     let point = aimed_point(world, cx, skill).map_or(from, |point| point.pos);
     Some((
         targeting.place(shape, from, point),
@@ -1501,8 +1502,8 @@ fn used_rank(cx: &FlowCx) -> Rank {
 }
 
 /// What a skill may state follows from what its scripts answer: an active skill answers `used` and
-/// no aspect event, a passive one is never used, so nothing of a use may be stated of it. A value
-/// only the default file states is no fault of the skill's.
+/// no aspect event, a passive one is never used, so nothing of a use may be stated of it but its
+/// target, which goes unread. A value only the default file states is no fault of the skill's.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
@@ -1512,17 +1513,17 @@ pub fn check_all(loading: &mut Loading) {
             let worn = CardWearer::plain(ColorGradient::BLANK);
             finish.check(&content, "/finish", worn, &mut check);
         }
-        if let Some(cast) = &def.cast_time {
-            if let Some(problem) = Declared::problem(&content, &(&cast.r#move).into()) {
-                check.problem("/cast_time/move", problem);
+        if let Some(time) = &def.use_time {
+            if let Some(problem) = Declared::problem(&content, &(&time.r#move).into()) {
+                check.problem("/use_time/move", problem);
             }
-            if let Some(vfx) = cast.effect {
+            if let Some(vfx) = time.effect {
                 let site = if id.targeting(&content).on_ground() {
                     SiteKind::Area
                 } else {
                     SiteKind::Actor
                 };
-                let by = format!("{}, as its cast time's effect", id.path(&content));
+                let by = format!("{}, as its use time's effect", id.path(&content));
                 check_played(loading, vfx, &[site], &by);
             }
         }
@@ -1549,7 +1550,7 @@ pub fn check_all(loading: &mut Loading) {
             EventKind::of::<Interval>(),
             EventKind::of::<Struck>(),
             EventKind::of::<Dealt>(),
-            EventKind::of::<Cast>(),
+            EventKind::of::<SkillUsed>(),
         ];
         let holds = holds.into_iter().any(|kind| may_do.answers(kind));
         let lasts = scripts
@@ -1559,11 +1560,6 @@ pub fn check_all(loading: &mut Loading) {
         if !used {
             let passive = "nothing: a passive skill is never used, it holds while known";
             for (pointer, rule, stated) in [
-                (
-                    "/target",
-                    "passive with a target",
-                    def.target != SkillTarget::Caster,
-                ),
                 ("/range", "passive with a range", def.range.is_some()),
                 ("/area", "passive with an area", def.area.is_some()),
                 ("/mana", "passive that takes mana", def.mana.is_some()),
@@ -1578,9 +1574,9 @@ pub fn check_all(loading: &mut Loading) {
                     !def.uses_up.is_empty(),
                 ),
                 (
-                    "/cast_time",
-                    "passive with a cast time",
-                    def.cast_time.is_some(),
+                    "/use_time",
+                    "passive with a use time",
+                    def.use_time.is_some(),
                 ),
                 ("/basic_attack", "passive basic attack", def.basic_attack),
             ] {
@@ -1598,13 +1594,13 @@ pub fn check_all(loading: &mut Loading) {
                 "a target of enemies or allies",
             );
         }
-        let stands = def.target == SkillTarget::Caster || def.area_from == AreaFrom::Caster;
+        let stands = def.target == SkillTarget::User || def.area_from == AreaFrom::User;
         if used && stands && says("/range", def.range.is_some()) {
             check.error(
                 "/range",
-                "range from the caster",
+                "range from the user",
                 id.path(&content),
-                "none: it starts from the caster",
+                "none: it starts from the user",
             );
         }
         for (pointer, stated) in [
@@ -1656,11 +1652,11 @@ pub fn check_all(loading: &mut Loading) {
 
 pub const SKILL_RUNNER: RunnerKind = RunnerKind::new("skill");
 
-/// A script that may cast a skill.
+/// A script that may use a skill.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Casts(pub SkillId);
+pub struct UsesSkill(pub SkillId);
 
-impl ReachDef for Casts {}
+impl ReachDef for UsesSkill {}
 
 /// A script that reads a number of a skill.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1683,6 +1679,6 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 .lasting_from::<Activated>(),
         )
         .binder(|loading, content, bind| bind.behave_table::<SkillDef>(loading, content));
-    casting::scripting(vocabulary);
+    using::scripting(vocabulary);
     reset::scripting(vocabulary);
 }

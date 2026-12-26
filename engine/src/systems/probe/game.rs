@@ -239,7 +239,7 @@ pub struct ProbeNpc {
     /// What it's listed as holding, whether or not its body has the hands to show it.
     pub held: Vec<ItemId>,
     pub body: BodyId,
-    /// The body its own is based on, which its clips and its clothes come from.
+    /// The body its own is based on, which its clips and its pieces come from.
     pub based_on: Option<BodyId>,
 }
 

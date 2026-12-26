@@ -81,14 +81,14 @@ fn an_item_is_refused_where_what_it_states_means_nothing_for_its_category() {
         ),
         ("a stack of nothing", json!({ "stack": 0 }), "out of range"),
         (
-            "casting and steps for its use",
-            json!({ "casts": path("skill", "strike"), "does": [{ "when_used": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
-            "casts and used",
+            "using a skill and steps for its use",
+            json!({ "uses_skill": path("skill", "strike"), "does": [{ "when_used": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
+            "uses a skill and used",
         ),
         (
-            "casting while held",
-            json!({ "category": "gear", "casts": path("skill", "strike") }),
-            "casts while worn or held",
+            "using a skill while equipped",
+            json!({ "category": "gear", "uses_skill": path("skill", "strike") }),
+            "uses a skill while equipped",
         ),
         (
             "used up by a use it has none of",
@@ -142,7 +142,7 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
             "a range from where its user stands",
             strikes(),
             json!({ "target": "self", "range": 2.0 }),
-            "range from the caster",
+            "range from the user",
         ),
         (
             "an area on its user",

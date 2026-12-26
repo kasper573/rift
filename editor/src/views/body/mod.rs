@@ -1,13 +1,13 @@
 //! The view of a body: the body on a stage doing what its page has marked, in its hitbox and with
 //! the points something hangs from, and under it the clip it plays with the moments marked on it.
 
-pub mod clothes;
 pub mod files;
 pub mod grips;
 pub mod hitbox;
 pub mod motion;
 pub(crate) mod page;
 mod paints;
+pub mod pieces;
 pub mod plays;
 pub mod stage;
 pub mod staged;
@@ -23,7 +23,7 @@ use engine::core::geometry::Capsule;
 use engine::core::units::Seconds;
 use engine::systems::actor::body::{BodyDef, BodyHitbox};
 use engine::systems::actor::rigging;
-use engine::systems::actor::skeleton::{ClipName, ClothesGroup, PieceKey, TintName};
+use engine::systems::actor::skeleton::{ClipName, PieceGroupKey, PieceKey, TintName};
 use engine::systems::actor::{ActorModel, BodyId};
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Ui};
@@ -70,14 +70,14 @@ pub struct BodyView {
     pub unfolded: bool,
     /// Whether a clip is being chosen for the open cell.
     pub picking: bool,
-    /// The group of clothes in sight, and the piece whose fields are open.
-    pub group: Option<ClothesGroup>,
+    /// The group of pieces in sight, and the piece whose fields are open.
+    pub group: Option<PieceGroupKey>,
     pub piece: Option<PieceKey>,
     /// The paint whose fields are open.
     pub paint: Option<TintName>,
     pub tried: Option<Tried>,
-    /// The clothes the body wears on the stage, one a group.
-    pub wears: HashMap<ClothesGroup, PieceKey>,
+    /// The pieces the body wears on the stage, one a group.
+    pub wears: HashMap<PieceGroupKey, PieceKey>,
     pub scrub: Scrub,
     pub strip: strip::StripState,
     pub stage: StageState,

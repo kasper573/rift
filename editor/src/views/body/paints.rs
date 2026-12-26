@@ -10,8 +10,8 @@ use ui::egui::{self, Color32, Sense, Ui, Vec2};
 use ui::list_row::{self, ListRow, RowAct};
 use ui::{controls, face};
 
-use super::clothes::{edited, named};
 use super::page::{heading, standing, told, with_page};
+use super::pieces::{edited, named};
 use crate::app::Editor;
 use crate::forms::lists::{ListEdit, row_keys};
 use crate::names::in_words;

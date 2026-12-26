@@ -109,7 +109,7 @@ pub enum Scenario {
 /// Where a stage was drawn, for a window to draw over it.
 pub struct DrawnStage {
     pub canvas: AreaCanvas,
-    /// What a live scenario reports: its cast count, or why a cast refuses.
+    /// What a live scenario reports: how many times its skill was used, or why it is refused.
     pub report: Option<String>,
 }
 
@@ -199,7 +199,7 @@ pub(crate) fn show_seen_from(
         if unshown {
             ui.label(line);
         } else {
-            // Effects come and go from one cast to the next, and nothing under the line may jump.
+            // Effects come and go from one use to the next, and nothing under the line may jump.
             let kept = egui::WidgetText::from(line).into_galley(
                 ui,
                 None,

@@ -31,7 +31,9 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, PlayedBy, player_requests, session};
 use crate::systems::reach::{self, ResumedAttack};
 use crate::systems::shield;
-use crate::systems::skill::{self, BasicAttack, CastAim, CastWay, SkillId, SkillTypeId, Targeting};
+use crate::systems::skill::{
+    self, BasicAttack, SkillAim, SkillId, SkillTypeId, SkillUseWay, Targeting,
+};
 use crate::systems::stat::{self, StatKind, Stats, Vital};
 use crate::systems::status::aspect::{self, Dealt, Struck};
 use crate::systems::status::traits::{self, MightTo, Resisted};
@@ -237,7 +239,7 @@ fn side(world: &World, entity: Entity) -> Side {
 
 /// Whether a basic attack may land on the target: what a single-target enemy skill asks.
 pub fn attackable(world: &World, attacker: Entity, target: Entity) -> bool {
-    skill::casting::fits(
+    skill::using::fits(
         world,
         attacker,
         target,
@@ -322,7 +324,7 @@ pub fn regen(world: &mut World) {
     }
 }
 
-/// A click on an enemy casts whatever sits in the basic attack slot at it, again and again until
+/// A click on an enemy uses whatever sits in the basic attack slot at it, again and again until
 /// it falls.
 pub fn request(world: &mut World) {
     player_requests::<AttackRequest>(world, RequestNeeds::Command, |world, player, request| {
@@ -353,12 +355,12 @@ pub fn request(world: &mut World) {
         if reach::attack_after_skill(world, player, attack) {
             return Ok(());
         }
-        skill::cast(
+        skill::use_skill(
             world,
             player,
             skill,
-            CastAim::Actor(request.target),
-            CastWay::Repeated,
+            SkillAim::Actor(request.target),
+            SkillUseWay::Repeated,
         )
     });
 }

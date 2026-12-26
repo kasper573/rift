@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BasicAttack, CastAim, CastWay, Hotbar, HotbarEntry, HotbarSlot, ItemId, Learned, SkillId,
+    BasicAttack, Hotbar, HotbarEntry, HotbarSlot, ItemId, Learned, SkillAim, SkillId, SkillUseWay,
 };
 use crate::core::content::Content;
 use crate::core::text::LineText;
@@ -204,9 +204,9 @@ fn follow_attack(world: &mut World, player: Entity) {
         return;
     };
     let (
-        ReachAct::Cast {
+        ReachAct::UseSkill {
             skill,
-            way: CastWay::Repeated,
+            way: SkillUseWay::Repeated,
         },
         Some(target),
     ) = (intent.act, intent.target.actor())
@@ -216,12 +216,12 @@ fn follow_attack(world: &mut World, player: Entity) {
     match world.get::<BasicAttack>(player).and_then(|slot| slot.0) {
         Some(slotted) if slotted == skill => {}
         Some(slotted) => {
-            if super::cast(
+            if super::use_skill(
                 world,
                 player,
                 slotted,
-                CastAim::Actor(target),
-                CastWay::Repeated,
+                SkillAim::Actor(target),
+                SkillUseWay::Repeated,
             )
             .is_err()
             {

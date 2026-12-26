@@ -12,7 +12,7 @@ use crate::systems::interact::Interactive;
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths};
 use crate::systems::skill::SkillId;
-use crate::systems::skill::casting::{self, CastWay};
+use crate::systems::skill::using::{self, SkillUseWay};
 use crate::systems::status::{AspectSource, Attempt, traits};
 use crate::systems::{stat, visibility};
 
@@ -31,8 +31,8 @@ pub struct ResumedAttack {
     pub target: Entity,
 }
 
-/// The actor a character is casting at, replicated so its client knows whom a single-target skill
-/// goes on without another click.
+/// The actor a character is using a skill on, replicated so its client knows whom a single-target
+/// skill goes on without another click.
 #[derive(Component, Serialize, Deserialize, MapEntities, Clone, Copy, Debug, PartialEq)]
 pub struct Engaged(#[entities] pub Entity);
 
@@ -41,13 +41,13 @@ pub fn register(app: &mut bevy_app::App) {
     app.replicate::<Engaged>();
 }
 
-/// Keeps every character's `Engaged` in step with the actor its cast intent aims at.
+/// Keeps every character's `Engaged` in step with the actor the skill it is set on aims at.
 pub fn mirror_engaged(
     world: &mut World,
     intents: &mut Intents,
     engaged: &mut QueryState<(Entity, &Engaged)>,
 ) {
-    let aims_at = |intent: &ReachIntent| intent.cast().and_then(|_| intent.target.actor());
+    let aims_at = |intent: &ReachIntent| intent.skill().and_then(|_| intent.target.actor());
     let idle: Vec<Entity> = engaged
         .iter(world)
         .filter(|(actor, _)| {
@@ -81,7 +81,7 @@ pub enum ReachTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReachAct {
-    Cast { skill: SkillId, way: CastWay },
+    UseSkill { skill: SkillId, way: SkillUseWay },
     Pickup,
     Interact,
     Gather,
@@ -193,9 +193,9 @@ impl ReachTarget {
 }
 
 impl ReachIntent {
-    pub fn cast(&self) -> Option<SkillId> {
+    pub fn skill(&self) -> Option<SkillId> {
         match self.act {
-            ReachAct::Cast { skill, .. } => Some(skill),
+            ReachAct::UseSkill { skill, .. } => Some(skill),
             ReachAct::Pickup | ReachAct::Interact | ReachAct::Gather | ReachAct::Trade => None,
         }
     }
@@ -227,7 +227,7 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
     (!within).then_some(Lapse::OutOfReach)
 }
 
-/// Sets an actor out for something. A cast it was readying for anything else is given up; one
+/// Sets an actor out for something. A skill it was readying for anything else is given up; one
 /// for this very thing goes on.
 pub fn intend(world: &mut World, actor: Entity, target: ReachTarget, act: ReachAct) {
     movement::halt(world, actor);
@@ -235,7 +235,7 @@ pub fn intend(world: &mut World, actor: Entity, target: ReachTarget, act: ReachA
         .get::<ReachIntent>(actor)
         .is_some_and(|now| now.target == target && now.act == act);
     if !same {
-        casting::stop(world, actor);
+        using::stop(world, actor);
         world.entity_mut(actor).insert(ReachIntent {
             target,
             act,
@@ -250,9 +250,9 @@ pub fn attack_to_resume(world: &World, actor: Entity) -> Option<ResumedAttack> {
     let intent = current(world, actor)?;
     match (intent.act, intent.target) {
         (
-            ReachAct::Cast {
+            ReachAct::UseSkill {
                 skill,
-                way: CastWay::Repeated,
+                way: SkillUseWay::Repeated,
             },
             ReachTarget::Actor(target),
         ) => Some(ResumedAttack { skill, target }),
@@ -265,8 +265,8 @@ pub fn resume_after(world: &mut World, actor: Entity, attack: Option<ResumedAtta
     if let Some(mut intent) = world.get_mut::<ReachIntent>(actor)
         && matches!(
             intent.act,
-            ReachAct::Cast {
-                way: CastWay::Once,
+            ReachAct::UseSkill {
+                way: SkillUseWay::Once,
                 ..
             }
         )
@@ -284,8 +284,8 @@ pub fn attack_after_skill(world: &mut World, actor: Entity, attack: ResumedAttac
     };
     let using = matches!(
         intent.act,
-        ReachAct::Cast {
-            way: CastWay::Once,
+        ReachAct::UseSkill {
+            way: SkillUseWay::Once,
             ..
         }
     );
@@ -311,11 +311,11 @@ pub fn intending(world: &World, intents: &mut Intents, act: ReachAct) -> Vec<(En
         .collect()
 }
 
-pub fn casting<'a>(
+pub fn using_skills<'a>(
     intents: impl Iterator<Item = (Entity, &'a ReachIntent)>,
 ) -> Vec<(Entity, ReachIntent)> {
     intents
-        .filter(|(_, intent)| intent.cast().is_some())
+        .filter(|(_, intent)| intent.skill().is_some())
         .map(|(actor, intent)| (actor, *intent))
         .collect()
 }
@@ -324,10 +324,10 @@ pub fn current(world: &World, actor: Entity) -> Option<ReachIntent> {
     world.get::<ReachIntent>(actor).copied()
 }
 
-/// The actor a cast is aimed at, while the actor is casting at one.
+/// The actor a skill is aimed at, while the actor is using one on them.
 pub fn attacking(world: &World, actor: Entity) -> Option<Entity> {
     current(world, actor)
-        .filter(|intent| intent.cast().is_some())
+        .filter(|intent| intent.skill().is_some())
         .and_then(|intent| intent.target.actor())
 }
 
@@ -442,11 +442,11 @@ pub fn forget(world: &mut World, actor: Entity) {
     movement::halt(world, actor);
 }
 
-/// Gives up reaching for anything, and with it a cast being readied, leaving the actor's walk
+/// Gives up reaching for anything, and with it a skill being readied, leaving the actor's walk
 /// as it is.
 pub fn drop_intent(world: &mut World, actor: Entity) {
     world.entity_mut(actor).remove::<ReachIntent>();
-    casting::stop(world, actor);
+    using::stop(world, actor);
 }
 
 fn pursued(world: &World, actor: Entity) -> Option<ReachTarget> {

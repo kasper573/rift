@@ -15,7 +15,7 @@ use engine::systems::held_ground;
 use engine::systems::movement::displace::{self, Displacement};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, Rank, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     let (mut sim, player, _) = course();
     let landed = |sim: &mut Sim, skill: &str, lane: f64| {
         place(sim, player, Pos::new(FROM, lane));
-        cast(sim, skill, CastAim::Point(Pos::new(TO, lane).into()));
+        use_skill(sim, skill, SkillAim::Point(Pos::new(TO, lane).into()));
         sim.run(1.5);
         position(&sim.world, player).expect("position")
     };
@@ -120,10 +120,10 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     );
 
     place(&mut sim, player, Pos::new(FROM, POCKET));
-    cast(
+    use_skill(
         &mut sim,
         "teleport",
-        CastAim::Point(Pos::new(13.5, POCKET).into()),
+        SkillAim::Point(Pos::new(13.5, POCKET).into()),
     );
     sim.run(0.3);
     let at = position(&sim.world, player).expect("position");
@@ -134,10 +134,10 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
 
     place(&mut sim, player, Pos::new(10.4, POCKET));
     sim.forget_notified();
-    cast(
+    use_skill(
         &mut sim,
         "teleport",
-        CastAim::Point(Pos::new(13.5, POCKET).into()),
+        SkillAim::Point(Pos::new(13.5, POCKET).into()),
     );
     sim.run(0.3);
     assert_eq!(
@@ -155,7 +155,7 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     let (mut sim, player, _) = course();
 
     place(&mut sim, player, Pos::new(FROM, OPEN));
-    cast(&mut sim, "dash", CastAim::Point(Pos::new(TO, OPEN).into()));
+    use_skill(&mut sim, "dash", SkillAim::Point(Pos::new(TO, OPEN).into()));
     sim.run(0.4);
     let under_way = displace::standing(&sim.world, player).expect("standing");
     assert!(
@@ -178,10 +178,10 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
         "it lands where it was going, walking held meanwhile, and crossing a plate triggers nothing"
     );
 
-    cast(
+    use_skill(
         &mut sim,
         "dash",
-        CastAim::Point(Pos::new(ACROSS, OPEN).into()),
+        SkillAim::Point(Pos::new(ACROSS, OPEN).into()),
     );
     sim.run(1.0);
     assert!(
@@ -191,7 +191,11 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
 
     lift(&mut sim, player, &["arrived"]);
     place(&mut sim, player, Pos::new(FROM, FENCE));
-    cast(&mut sim, "leap", CastAim::Point(Pos::new(TO, FENCE).into()));
+    use_skill(
+        &mut sim,
+        "leap",
+        SkillAim::Point(Pos::new(TO, FENCE).into()),
+    );
     sim.run(0.3);
     let aloft = displace::standing(&sim.world, player).expect("standing");
     assert!(
@@ -212,10 +216,10 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
 
     hold(&mut sim, player, "rooted", 5.0);
     sim.forget_notified();
-    cast(
+    use_skill(
         &mut sim,
         "blink",
-        CastAim::Point(Pos::new(FROM, FENCE).into()),
+        SkillAim::Point(Pos::new(FROM, FENCE).into()),
     );
     sim.run(0.3);
     assert_eq!(
@@ -234,12 +238,16 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     lift(&mut sim, player, &["rooted", "blocked"]);
 
     place(&mut sim, player, Pos::new(FROM, OPEN));
-    cast(&mut sim, "crawl", CastAim::Point(Pos::new(TO, OPEN).into()));
+    use_skill(
+        &mut sim,
+        "crawl",
+        SkillAim::Point(Pos::new(TO, OPEN).into()),
+    );
     sim.run(1.0);
-    cast(
+    use_skill(
         &mut sim,
         "teleport",
-        CastAim::Point(Pos::new(FROM + 1.0, WALL).into()),
+        SkillAim::Point(Pos::new(FROM + 1.0, WALL).into()),
     );
     sim.run(0.2);
     let hopped = position(&sim.world, player);
@@ -264,7 +272,7 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
     stands(&mut sim, player, home);
     stands(&mut sim, dummy, far);
     hold(&mut sim, dummy, "rooted", 30.0);
-    cast(&mut sim, "pull", CastAim::Actor(dummy));
+    use_skill(&mut sim, "pull", SkillAim::Actor(dummy));
     sim.run(1.5);
     let pulled = position(&sim.world, dummy).expect("position");
     assert!(
@@ -280,7 +288,7 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
 
     stands(&mut sim, dummy, far);
     hold(&mut sim, dummy, "anchored", 30.0);
-    cast(&mut sim, "pull", CastAim::Actor(dummy));
+    use_skill(&mut sim, "pull", SkillAim::Actor(dummy));
     sim.run(1.5);
     assert_eq!(
         (
@@ -293,7 +301,7 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
     lift(&mut sim, dummy, &["anchored"]);
     lift(&mut sim, player, &["blocked"]);
 
-    cast(&mut sim, "strike", CastAim::Actor(dummy));
+    use_skill(&mut sim, "strike", SkillAim::Actor(dummy));
     sim.run(0.15);
     let dagger = sim.id::<PropDef>("dagger");
     assert_eq!(
@@ -329,7 +337,7 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
 
     stands(&mut sim, player, Pos::new(FROM, WALL));
     stands(&mut sim, dummy, Pos::new(TO, WALL));
-    cast(&mut sim, "strike", CastAim::Actor(dummy));
+    use_skill(&mut sim, "strike", SkillAim::Actor(dummy));
     sim.run(1.0);
     assert_eq!(
         (position(&sim.world, player), carries(&sim, player, "lost")),
@@ -562,15 +570,15 @@ fn course() -> (Sim, Entity, Entity) {
         ))
         .add((
             movement::move_request,
-            skill::casting::request,
-            skill::casting::cut_barred,
+            skill::using::request,
+            skill::using::cut_barred,
             actor::playing::progress,
         ))
         .plan((
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             area::object::TrackUnderfoot::default(),
@@ -603,7 +611,7 @@ fn place(sim: &mut Sim, who: Entity, at: Pos<Meters>) {
     sim.run(0.1);
 }
 
-fn cast(sim: &mut Sim, skill: &str, aim: CastAim) {
+fn use_skill(sim: &mut Sim, skill: &str, aim: SkillAim) {
     let skill = sim.id::<SkillDef>(skill);
     let conn = sim.conn(1);
     sim.send(conn, UseSkillRequest { skill, aim });

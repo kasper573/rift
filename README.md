@@ -265,7 +265,7 @@ and play through the game's own requests, each in a role:
 
 | Role | Share | What it does |
 | --- | --- | --- |
-| fighters | two in five | Cast the skills on their bars at the nearest foe, and use what their bags hold to be used. |
+| fighters | two in five | Use the skills on their bars at the nearest foe, and use what their bags hold to be used. |
 | walkers | two in five | Click a stride ahead across the area every second and a half, never standing long. |
 | talkers | one in five | Walk up to the nearest one who talks, and pick their way through the conversation. |
 

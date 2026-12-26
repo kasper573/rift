@@ -1500,7 +1500,7 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     let mut page = Page::of(&mut editor, "skill", BASED);
 
     page.click_on(&mut editor, "Add");
-    page.type_text(&mut editor, "only for");
+    page.type_text(&mut editor, "available to");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
 
     assert_eq!(
@@ -1740,7 +1740,7 @@ fn a_new_items_page_stands_with_its_two_headings_which_write_nothing_while_empty
     let game = support::game().item("rag", json!({}));
     let mut editor = support::open(game, &scratch);
     let mut window = Window::tall();
-    let headings = ["When used", "While worn or carried"];
+    let headings = ["When used", "While equipped or carried"];
     let standing = |window: &mut Window, editor: &mut Editor| {
         let drawn = window.frame(editor, Vec::new());
         headings.map(|heading| drawn.any(|text| text == heading))

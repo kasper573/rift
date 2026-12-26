@@ -41,16 +41,16 @@ pub struct ItemView {
 pub enum ItemPage {
     #[default]
     Card,
-    InTheHand,
+    Model,
 }
 
-const PAGES: [ItemPage; 2] = [ItemPage::Card, ItemPage::InTheHand];
+const PAGES: [ItemPage; 2] = [ItemPage::Card, ItemPage::Model];
 
 impl ItemPage {
     fn label(self) -> &'static str {
         match self {
             ItemPage::Card => "Card",
-            ItemPage::InTheHand => "In the hand",
+            ItemPage::Model => "Model",
         }
     }
 }
@@ -104,13 +104,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                             unfit(editor, ui, key);
                         });
                 }
-                ItemPage::InTheHand => in_the_hand(editor, ui, key, &row),
+                ItemPage::Model => model(editor, ui, key, &row),
             }
         });
 }
 
 /// The item on whoever holds or wears it, or as it lies on the ground where it is for neither.
-fn in_the_hand(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
+fn model(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
     if look_path(editor, row).is_none() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
@@ -256,11 +256,8 @@ pub fn pictures(editor: &mut Editor, key: &str) -> Vec<PictureCheck> {
         return Vec::new();
     };
     let files = &project.files;
-    let card = row
-        .card
-        .as_ref()
-        .map(|card| ("card", card.as_str(), CARD_SIZE));
-    [Some(("picture", row.icon.as_str(), ICON_SIZE)), card]
+    let art = row.art.as_ref().map(|art| ("art", art.as_str(), CARD_SIZE));
+    [Some(("picture", row.icon.as_str(), ICON_SIZE)), art]
         .into_iter()
         .flatten()
         .map(|(field, path, wanted)| PictureCheck {

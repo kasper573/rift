@@ -14,8 +14,8 @@
     }
   }
 }*/
-// How far a ranged skill reaches from its caster: a thin dashed ring at that distance that
-// turns slowly, so the player sees whether the cast lands at once or walks them in first.
+// How far a ranged skill reaches from its user: a thin dashed ring at that distance that
+// turns slowly, so the player sees whether the skill lands at once or walks them in first.
 
 fn fx(i: FxIn) -> vec4<f32> {
     let p = vec2<f32>(i.local.x * i.size.x, i.local.z * i.size.z);

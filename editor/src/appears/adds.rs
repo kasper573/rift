@@ -149,7 +149,7 @@ impl AppearsAdd {
                 if item.category.equipment().is_some() {
                     Some("is worn or held, so it is never used".to_owned())
                 } else {
-                    (item.casts.is_some()).then(|| "casts a skill as it is used".to_owned())
+                    (item.uses_skill.is_some()).then(|| "uses a skill as it is used".to_owned())
                 }
             }
             _ => None,

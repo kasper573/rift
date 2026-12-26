@@ -1,6 +1,6 @@
 //! A server world run inside the editor, for the previews that need the game's own mechanics: a
-//! status a designer applies to an actor, a skill cast on a loop with the scene it needs set up
-//! around the caster. It steps at the server's tick rate in real time; the stage mirrors what it
+//! status a designer applies to an actor, a skill used on a loop with the scene it needs set up
+//! around the user. It steps at the server's tick rate in real time; the stage mirrors what it
 //! holds.
 
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SnapshotSkill};
 use engine::systems::player::{ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules};
 use engine::systems::reach;
-use engine::systems::skill::casting::{self, CastAim};
+use engine::systems::skill::using::{self, SkillAim};
 use engine::systems::skill::{self, Affects, Rank, SkillDef, SkillId, Targeting};
 use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::status::{self, StatusEffectId};
@@ -38,11 +38,11 @@ use super::{PosedActor, Scenario};
 
 const SEED: u64 = 0x57a6e;
 const TICKS_PER_FRAME_AT_MOST: u32 = 6;
-const REST_BETWEEN_CASTS: Seconds = Seconds(1.0);
+const REST_BETWEEN_USES: Seconds = Seconds(1.0);
 const TARGET_REACH: f64 = 2.0;
 const AREA_REACH: f64 = 3.0;
 const CROWD: u32 = 3;
-const CLEAR_OF_CASTER: f64 = 1.3;
+const CLEAR_OF_USER: f64 = 1.3;
 const STURDY: f32 = 1_000_000.0;
 const STATUS_POWER: f32 = 1.0;
 
@@ -52,7 +52,8 @@ pub(crate) struct LiveWorld {
     carry: Duration,
     pub generation: u64,
     setup: Setup,
-    /// What the scenario is up to, in words for the window: the cast count, or why a cast refuses.
+    /// What the scenario is up to, in words for the window: how many times its skill was used, or
+    /// why it is refused.
     pub report: String,
     /// Raised once the scene no longer holds (a target fell), so it is built again.
     pub stale: bool,
@@ -64,12 +65,12 @@ enum Setup {
         effect: StatusEffectId,
     },
     Skill {
-        caster: Entity,
+        user: Entity,
         skill: SkillId,
         targets: Vec<Entity>,
-        aim: CastAim,
+        aim: SkillAim,
         phase: Phase,
-        casts: u32,
+        uses: u32,
     },
 }
 
@@ -97,16 +98,16 @@ impl LiveWorld {
                 effect: *effect,
             },
             Scenario::Skill { skill } => {
-                let scene = cast_scene(&mut world, content, *skill, spawn, CasterLevel::Last)?;
+                let scene = skill_scene(&mut world, content, *skill, spawn, SkillUserLevel::Last)?;
                 Setup::Skill {
-                    caster: scene.caster.actor,
+                    user: scene.user.actor,
                     skill: *skill,
                     targets: scene.targets,
                     aim: scene.aim,
                     phase: Phase::Resting {
-                        until: clock.now.after(REST_BETWEEN_CASTS),
+                        until: clock.now.after(REST_BETWEEN_USES),
                     },
-                    casts: 0,
+                    uses: 0,
                 }
             }
         };
@@ -179,9 +180,7 @@ impl LiveWorld {
     fn cast(&self) -> Vec<Entity> {
         match &self.setup {
             Setup::Status { actor, .. } => vec![*actor],
-            Setup::Skill {
-                caster, targets, ..
-            } => std::iter::once(*caster)
+            Setup::Skill { user, targets, .. } => std::iter::once(*user)
                 .chain(targets.iter().copied())
                 .collect(),
         }
@@ -190,12 +189,12 @@ impl LiveWorld {
     fn scenario_tick(&mut self) {
         let now = self.clock.now;
         let Setup::Skill {
-            caster,
+            user,
             skill,
             targets,
             aim,
             phase,
-            casts,
+            uses,
         } = &mut self.setup
         else {
             return;
@@ -213,24 +212,24 @@ impl LiveWorld {
             Phase::Resting { until } if now >= *until => {
                 if let Some(mut inventory) = self
                     .world
-                    .get_mut::<engine::systems::item::Inventory>(*caster)
+                    .get_mut::<engine::systems::item::Inventory>(*user)
                 {
                     let _ = inventory.exchange(&content, &[], &def.uses_up);
                 }
-                if let Some(mut cooldowns) = self.world.get_mut::<skill::Cooldowns>(*caster) {
+                if let Some(mut cooldowns) = self.world.get_mut::<skill::Cooldowns>(*user) {
                     cooldowns.0.remove(skill);
                 }
-                match casting::cast(
+                match using::use_skill(
                     &mut self.world,
-                    *caster,
+                    *user,
                     *skill,
                     *aim,
-                    casting::CastWay::Once,
+                    using::SkillUseWay::Once,
                 ) {
                     Ok(()) => {
-                        *casts += 1;
+                        *uses += 1;
                         *phase = Phase::Playing { since: now };
-                        self.report = format!("{} · cast {casts}", def.name);
+                        self.report = format!("{} · used {uses}×", def.name);
                     }
                     Err(reason) => self.report = reason.plain_words(&content),
                 }
@@ -248,14 +247,14 @@ impl LiveWorld {
                         });
                 let acting = self
                     .world
-                    .get::<Actor>(*caster)
+                    .get::<Actor>(*user)
                     .is_some_and(|actor| actor.action != Action::Idle);
                 let going = acting
-                    || reach::current(&self.world, *caster).is_some()
-                    || casting::in_use(&self.world, *caster);
+                    || reach::current(&self.world, *user).is_some()
+                    || using::in_use(&self.world, *user);
                 if !playing && !going {
                     *phase = Phase::Resting {
-                        until: now.after(REST_BETWEEN_CASTS),
+                        until: now.after(REST_BETWEEN_USES),
                     };
                 }
             }
@@ -327,41 +326,41 @@ pub fn tick(world: &mut World) {
     world.clear_trackers();
 }
 
-/// Who casts a skill in a scene set for it, at what, and who stands there to be acted on.
-pub(crate) struct CastScene {
-    pub caster: Joined,
+/// Who uses a skill in a scene set for it, at what, and who stands there to be acted on.
+pub(crate) struct SkillScene {
+    pub user: Joined,
     pub targets: Vec<Entity>,
-    pub aim: CastAim,
+    pub aim: SkillAim,
 }
 
-/// How far along the one who casts in a scene is.
+/// How far along the one who uses the skill in a scene is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CasterLevel {
+pub(crate) enum SkillUserLevel {
     /// As a character of the class begins, which a skill's numbers are worked out for.
     First,
-    /// The last of the class, where a character has grown into whatever a cast of any skill of
+    /// The last of the class, where a character has grown into whatever a use of any skill of
     /// its tree costs.
     Last,
 }
 
-/// The scene a skill needs to be cast: a character who knows it, as far along as `level` says,
+/// The scene a skill needs to be used: a character who knows it, as far along as `level` says,
 /// wearing and carrying what it asks, with whatever it targets standing before them.
-pub(crate) fn cast_scene(
+pub(crate) fn skill_scene(
     world: &mut World,
     content: &Content,
     skill: SkillId,
     spawn: Place,
-    level: CasterLevel,
-) -> Result<CastScene, String> {
+    level: SkillUserLevel,
+) -> Result<SkillScene, String> {
     let def = skill.get(content);
     let settings = content.built::<GameSettings>();
-    let mut snapshot = CharacterSnapshot::of_def(content, "Caster", &settings.player);
+    let mut snapshot = CharacterSnapshot::of_def(content, "User", &settings.player);
     // Short of mana, it would show nothing of the skill.
     snapshot.stats = Stats::default();
     match taught_by(content, skill) {
         Some((class, node)) => {
             snapshot.class = class;
-            if level == CasterLevel::Last {
+            if level == SkillUserLevel::Last {
                 snapshot.xp = class.get(content).xp.last().copied().unwrap_or(0);
             }
             snapshot.skills = vec![SnapshotSkill {
@@ -387,7 +386,7 @@ pub(crate) fn cast_scene(
     }
     let area = area::load(content, spawn.area);
     let free = |at: Pos<Meters>| area.walk().nearest(at).unwrap_or(at);
-    let cast_by = join(world, snapshot.clone(), spawn, ClientId(1))?;
+    let item_skill = join(world, snapshot.clone(), spawn, ClientId(1))?;
     let ally = || {
         let mut friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
         friend.start = snapshot.start;
@@ -396,10 +395,10 @@ pub(crate) fn cast_scene(
     let beside = Pos::new(spawn.at.x + TARGET_REACH, spawn.at.y);
     let targeting = skill.targeting(content);
     let (targets, aim) = match targeting {
-        Targeting::Caster => (Vec::new(), CastAim::None),
+        Targeting::User => (Vec::new(), SkillAim::None),
         Targeting::Spot => (
             Vec::new(),
-            CastAim::Point(StoreyPos::new(beside, spawn.storey)),
+            SkillAim::Point(StoreyPos::new(beside, spawn.storey)),
         ),
         Targeting::Single {
             affects: Affects::Enemy,
@@ -411,7 +410,7 @@ pub(crate) fn cast_scene(
                 free(beside),
                 spawn.area,
             );
-            (vec![enemy], CastAim::Actor(enemy))
+            (vec![enemy], SkillAim::Actor(enemy))
         }
         Targeting::Single {
             affects: Affects::Ally,
@@ -426,7 +425,7 @@ pub(crate) fn cast_scene(
                 ClientId(2),
             )?
             .actor;
-            (vec![friend], CastAim::Actor(friend))
+            (vec![friend], SkillAim::Actor(friend))
         }
         Targeting::RangedArea { affects } | Targeting::MeleeArea { affects } => {
             let shape = skill
@@ -438,7 +437,7 @@ pub(crate) fn cast_scene(
             let spots: Vec<Pos<Meters>> = footprint
                 .spread(CROWD * 2)
                 .into_iter()
-                .filter(|spot| spot.distance(spawn.at).0 >= CLEAR_OF_CASTER)
+                .filter(|spot| spot.distance(spawn.at).0 >= CLEAR_OF_USER)
                 .take(CROWD as usize)
                 .collect();
             for (index, spot) in spots.into_iter().enumerate() {
@@ -461,17 +460,20 @@ pub(crate) fn cast_scene(
                     .actor
                 });
             }
-            (targets, CastAim::Point(StoreyPos::new(point, spawn.storey)))
+            (
+                targets,
+                SkillAim::Point(StoreyPos::new(point, spawn.storey)),
+            )
         }
     };
-    Ok(CastScene {
-        caster: cast_by,
+    Ok(SkillScene {
+        user: item_skill,
         targets,
         aim,
     })
 }
 
-/// An actor of a body that no cast brings down, so the scene stands through every repeat.
+/// An actor of a body that no use brings down, so the scene stands through every repeat.
 fn spawn_sturdy(
     world: &mut World,
     content: &Content,
@@ -531,7 +533,7 @@ fn granted_by(content: &Content, skill: SkillId) -> Option<ItemId> {
         .find(|item| skill::grants_of(content, *item).contains(&skill))
 }
 
-/// The items a skill's requirements ask the caster to wear or hold.
+/// The items a skill's requirements ask the user to wear or hold.
 fn required_items(content: &Content, def: &SkillDef) -> Vec<ItemId> {
     let mut items = Vec::new();
     let requires = def.requires.as_ref();

@@ -1,5 +1,5 @@
 //! What a look may change: what its body lets players choose, the choices each offers, derived from
-//! the bodies, clothes and paints the content already holds, and the test a look a player asks for
+//! the bodies, pieces and paints the content already holds, and the test a look a player asks for
 //! must pass.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +31,7 @@ pub enum LookOptionOf {
     Body,
     /// What is laid over some regions: any piece the body can wear whose covers all fall within
     /// them, or none of them, so what the body has on of itself shows.
-    Clothes {
+    Pieces {
         label: String,
         regions: Vec<BodyRegion>,
     },
@@ -47,7 +47,7 @@ impl LookOption {
         match &self.of {
             LookOptionOf::Body => words.body_option(),
             LookOptionOf::Size(_) => words.size_option(),
-            LookOptionOf::Clothes { label, .. } | LookOptionOf::Paint { label, .. } => label,
+            LookOptionOf::Pieces { label, .. } | LookOptionOf::Paint { label, .. } => label,
         }
     }
 }
@@ -99,9 +99,9 @@ pub fn offered(body: &BodyDef) -> Vec<LookOption> {
             let of = match chosen {
                 ChosenByPlayers::Body => LookOptionOf::Body,
                 ChosenByPlayers::Size(range) => LookOptionOf::Size(*range),
-                ChosenByPlayers::Clothes(group) => {
+                ChosenByPlayers::Pieces(group) => {
                     let group = body.wardrobe.get(group)?;
-                    LookOptionOf::Clothes {
+                    LookOptionOf::Pieces {
                         label: group.label.clone(),
                         regions: group.covers.clone(),
                     }
@@ -132,7 +132,7 @@ pub fn choices(content: &Content, option: &LookOption, look: &Appearance) -> Vec
             .into_iter()
             .map(LookChoice::Body)
             .collect(),
-        LookOptionOf::Clothes { regions, .. } => {
+        LookOptionOf::Pieces { regions, .. } => {
             let within = |covers: &[BodyRegion]| {
                 !covers.is_empty() && covers.iter().all(|region| regions.contains(region))
             };
@@ -160,7 +160,7 @@ pub fn picked(content: &Content, option: &LookOption, look: &Appearance) -> Look
         LookOptionOf::Body => offered
             .iter()
             .position(|choice| *choice == LookChoice::Body(look.body)),
-        LookOptionOf::Clothes { regions, .. } => {
+        LookOptionOf::Pieces { regions, .. } => {
             match own_pieces(content, look, regions).as_slice() {
                 [] => Some(0),
                 [only] => offered
@@ -191,11 +191,11 @@ pub fn with_choice(
     let mut changed = look.clone();
     match (&option.of, choice) {
         (_, LookChoice::Body(body)) => return with_body(content, look, *body),
-        (LookOptionOf::Clothes { regions, .. }, LookChoice::Plain) => {
+        (LookOptionOf::Pieces { regions, .. }, LookChoice::Plain) => {
             let taken = own_pieces(content, look, regions);
             changed.pieces.retain(|piece| !taken.contains(piece));
         }
-        (LookOptionOf::Clothes { regions, .. }, LookChoice::Piece(piece)) => {
+        (LookOptionOf::Pieces { regions, .. }, LookChoice::Piece(piece)) => {
             let taken = own_pieces(content, look, regions);
             changed.pieces.retain(|laid| !taken.contains(laid));
             changed.pieces.push(*piece);
@@ -222,7 +222,7 @@ pub fn with_body(
     let model = ActorModel::get(content, body);
     let mut went_back = Vec::new();
     for option in offered_for(content, &changed) {
-        let LookOptionOf::Clothes { regions, .. } = &option.of else {
+        let LookOptionOf::Pieces { regions, .. } = &option.of else {
             continue;
         };
         let held = own_pieces(content, look, regions);
@@ -268,7 +268,7 @@ pub fn framing(content: &Content, look: &Appearance, option: &LookOption) -> Loo
     let model = ActorModel::get(content, look.body);
     let portrait = look.body.get(content).shown_in_portrait();
     let face = match &option.of {
-        LookOptionOf::Clothes { regions, .. } => {
+        LookOptionOf::Pieces { regions, .. } => {
             !regions.is_empty() && regions.iter().all(|region| portrait.contains(region))
         }
         LookOptionOf::Paint { paint, .. } => {
@@ -304,7 +304,7 @@ pub fn check(content: &Content, look: &Appearance) -> Result<(), LookRefusal> {
     let mut claimed: BTreeSet<PieceId> = BTreeSet::new();
     for option in &options {
         match &option.of {
-            LookOptionOf::Clothes { regions, .. } => {
+            LookOptionOf::Pieces { regions, .. } => {
                 let own = own_pieces(content, look, regions);
                 if own.len() > 1 || picked(content, option, look) == LookPicked::Custom {
                     return Err(refused(option));
@@ -358,7 +358,7 @@ pub fn changes_only(
         }
         let same = match &option.of {
             LookOptionOf::Body => before.body == after.body,
-            LookOptionOf::Clothes { regions, .. } => {
+            LookOptionOf::Pieces { regions, .. } => {
                 let pieces = |look: &Appearance| -> BTreeSet<PieceId> {
                     own_pieces(content, look, regions).into_iter().collect()
                 };
@@ -406,8 +406,8 @@ pub(crate) fn check_options(body: &BodyDef, cx: &mut RowCheck) {
                     );
                 }
             }
-            ChosenByPlayers::Clothes(group) => {
-                let at = format!("{at}/clothes");
+            ChosenByPlayers::Pieces(group) => {
+                let at = format!("{at}/pieces");
                 let Some(of) = body.wardrobe.get(group) else {
                     let groups = body.wardrobe.keys();
                     cx.problem(at, rigging::unknown("group", group.as_str(), groups));
@@ -419,7 +419,7 @@ pub(crate) fn check_options(body: &BodyDef, cx: &mut RowCheck) {
                         at.clone(),
                         "no regions",
                         format!("{called} covers nothing"),
-                        "clothes that cover a part of the body",
+                        "pieces that cover a part of the body",
                     );
                 }
                 let shared = of

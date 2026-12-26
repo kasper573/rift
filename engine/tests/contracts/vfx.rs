@@ -18,7 +18,7 @@ use engine::systems::class::{self, NodeKey};
 use engine::systems::combat::{self, Attitude};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, Rank, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind, Vital};
 use engine::systems::visibility::Presence;
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ fn healing_and_a_level_reached_play_on_the_actor_for_everyone_but_regeneration_d
 }
 
 #[test]
-fn a_skill_plays_its_vfx_on_every_target_it_struck_and_once_on_its_area_but_not_on_its_caster() {
+fn a_skill_plays_its_vfx_on_every_target_it_struck_and_once_on_its_area_but_not_on_its_user() {
     {
         let (mut sim, player) = arena();
         learn(&mut sim, player, "cleave");
@@ -68,7 +68,7 @@ fn a_skill_plays_its_vfx_on_every_target_it_struck_and_once_on_its_area_but_not_
         let full = stat::effective(&sim.world, near, StatKind::Health);
         let at = position(&sim.world, near).expect("position");
 
-        cast(&mut sim, "cleave", at);
+        use_skill(&mut sim, "cleave", at);
         assert!(sim.run_until(10.0, |world| any_shown(world, "slash_hit")));
 
         let mut hit: Vec<VfxSite> = instances(&mut sim, "slash_hit")
@@ -98,7 +98,7 @@ fn a_skill_plays_its_vfx_on_every_target_it_struck_and_once_on_its_area_but_not_
         let dummy = dummy_toward(&mut sim, player, 1.0);
         let feet = position(&sim.world, player).expect("position");
 
-        cast(&mut sim, "fireball", feet);
+        use_skill(&mut sim, "fireball", feet);
         assert!(sim.run_until(10.0, |world| any_shown(world, "blast")));
 
         let blasts = instances(&mut sim, "blast");
@@ -123,7 +123,7 @@ fn a_skill_plays_its_vfx_on_every_target_it_struck_and_once_on_its_area_but_not_
 }
 
 #[test]
-fn a_path_vfx_runs_from_the_caster_through_its_targets_nearest_first_as_its_script_fills_it() {
+fn a_path_vfx_runs_from_the_user_through_its_targets_nearest_first_as_its_script_fills_it() {
     let (mut sim, player) = arena();
     learn(&mut sim, player, "chain");
     let from = position(&sim.world, player).expect("position");
@@ -132,7 +132,7 @@ fn a_path_vfx_runs_from_the_caster_through_its_targets_nearest_first_as_its_scri
     let middle = dummy_toward(&mut sim, player, 4.0);
     sim.run(0.5);
 
-    cast(&mut sim, "chain", from + Offset::new(3.0, 0.0));
+    use_skill(&mut sim, "chain", from + Offset::new(3.0, 0.0));
     assert!(sim.run_until(10.0, |world| any_shown(world, "arc")));
 
     let shown = instances(&mut sim, "arc");
@@ -154,7 +154,7 @@ fn a_bolt_flies_to_where_its_skill_is_aimed_and_its_hit_waits_for_it_to_land() {
     let full = stat::effective(&sim.world, dummy, StatKind::Health);
     let at = position(&sim.world, dummy).expect("position");
 
-    cast(&mut sim, "bolt", at);
+    use_skill(&mut sim, "bolt", at);
     assert!(sim.run_until(10.0, |world| any_shown(world, "flight")));
 
     let flight = instances(&mut sim, "flight");
@@ -173,7 +173,7 @@ fn a_bolt_flies_to_where_its_skill_is_aimed_and_its_hit_waits_for_it_to_land() {
 
     learn(&mut sim, player, "trace");
     let from = position(&sim.world, player).expect("position");
-    cast(&mut sim, "trace", at);
+    use_skill(&mut sim, "trace", at);
     assert!(sim.run_until(10.0, |world| any_shown(world, "streak")));
     let streak = instances(&mut sim, "streak");
     assert!(
@@ -196,7 +196,7 @@ fn what_a_script_shows_is_stamped_as_far_apart_as_its_waits_set_it_whatever_tick
     learn(&mut sim, player, "paced");
     let at = position(&sim.world, player).expect("position");
 
-    cast(&mut sim, "paced", at);
+    use_skill(&mut sim, "paced", at);
     assert!(sim.run_until(10.0, |world| any_shown(world, "early")));
     let early = instances(&mut sim, "early")[0].started;
     assert!(sim.run_until(10.0, |world| any_shown(world, "late")));
@@ -391,12 +391,8 @@ fn arena() -> (Sim, Entity) {
     let mut sim = Sim::new(content);
     sim.serve("arena")
         .accept::<UseSkillRequest>()
-        .add((
-            vfx::expire,
-            skill::casting::request,
-            actor::playing::progress,
-        ))
-        .plan(skill::casting::StepCasts::default())
+        .add((vfx::expire, skill::using::request, actor::playing::progress))
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
@@ -441,14 +437,14 @@ fn learn(sim: &mut Sim, player: Entity, node: &str) {
         )])));
 }
 
-fn cast(sim: &mut Sim, skill: &str, at: Pos<Meters>) {
+fn use_skill(sim: &mut Sim, skill: &str, at: Pos<Meters>) {
     let conn = sim.conn(1);
     let skill = sim.id::<SkillDef>(skill);
     sim.send(
         conn,
         UseSkillRequest {
             skill,
-            aim: CastAim::Point(at.into()),
+            aim: SkillAim::Point(at.into()),
         },
     );
 }

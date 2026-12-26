@@ -13,7 +13,7 @@ use crate::systems::actor::BodyId;
 use crate::systems::aim::{self as effects, Aimed, Reaching};
 use crate::systems::item::USED_POINT;
 use crate::systems::messages;
-use crate::systems::skill::casting::CastAim;
+use crate::systems::skill::using::SkillAim;
 
 /// Seats an actor on a mount of their own: where they stand, or for a mount that
 /// floats, on the liquid at the spot the skill that runs this was aimed at.
@@ -25,7 +25,7 @@ pub struct Mount {
     pub mount: BodyId,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
-    /// Taken when the mount cannot be called here, with the caster told why.
+    /// Taken when the mount cannot be called here, with the user told why.
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
 }
@@ -52,8 +52,8 @@ impl EffectDef for Mount {
             let aimed =
                 effects::aimed_character(world, cx, &who).map_or(Aimed::Nobody, Aimed::Here);
             let aim = match cx.event.get(USED_POINT).and_then(|point| point.as_place()) {
-                Some(spot) => CastAim::Point(spot),
-                None => CastAim::None,
+                Some(spot) => SkillAim::Point(spot),
+                None => SkillAim::None,
             };
             let nobody = messages::of(world.resource::<Content>())
                 .mount
@@ -69,7 +69,7 @@ impl EffectDef for Mount {
                     refused: Some(&refused),
                     nobody: Some(nobody.as_str()),
                 },
-                move |world, caster| super::call(world, caster, mount, aim),
+                move |world, user| super::call(world, user, mount, aim),
             )
         }))
     }

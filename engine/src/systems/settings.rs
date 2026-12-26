@@ -326,12 +326,12 @@ fn show_interface(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameSide
             settings.toggle_day_clock();
         }
         ui.end_row();
-        let mut quick_cast = settings.quick_cast();
-        if controls::toggle(ui, words.quick_cast(), &mut quick_cast)
-            .hinted(words.quick_cast_hint())
+        let mut quick_use = settings.quick_use();
+        if controls::toggle(ui, words.quick_use(), &mut quick_use)
+            .hinted(words.quick_use_hint())
             .changed()
         {
-            settings.toggle_quick_cast();
+            settings.toggle_quick_use();
         }
         ui.end_row();
         let mut confirms = settings.confirms_risky_crafts();
@@ -1021,12 +1021,12 @@ impl UserSettings {
         self.crafting.unconfirmed = !self.crafting.unconfirmed;
     }
 
-    pub(crate) fn quick_cast(&self) -> bool {
-        self.skills.quick_cast
+    pub(crate) fn quick_use(&self) -> bool {
+        self.skills.quick_use
     }
 
-    pub(crate) fn toggle_quick_cast(&mut self) {
-        self.skills.quick_cast = !self.skills.quick_cast;
+    pub(crate) fn toggle_quick_use(&mut self) {
+        self.skills.quick_use = !self.skills.quick_use;
     }
 
     pub(crate) fn widget_pos(&self, id: &str) -> Option<Pos<WindowPx>> {
@@ -1319,7 +1319,7 @@ struct CombatSettings {
 #[derive(Serialize, Deserialize, Default)]
 struct SkillSettings {
     #[serde(default)]
-    quick_cast: bool,
+    quick_use: bool,
 }
 
 /// The least and most a player may smooth the camera's turns and tilts by: none at all, up to
@@ -1444,10 +1444,10 @@ messages! {
         show_fps,
         /// The label of the settings row for showing the day clock.
         show_time_of_day,
-        /// The label of the settings row for casting skills at once.
-        quick_cast,
-        /// What the tooltip of the settings row for casting skills at once says.
-        quick_cast_hint,
+        /// The label of the settings row for using skills at once.
+        quick_use,
+        /// What the tooltip of the settings row for using skills at once says.
+        quick_use_hint,
         /// The label of the settings row for asking before a craft that may fail.
         confirm_crafts,
         /// What the tooltip of the settings row for asking before a craft that may fail says.

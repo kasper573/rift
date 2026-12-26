@@ -24,21 +24,21 @@ fn a_piece_that_does_not_fit_its_body_is_refused_naming_the_joint() {
         (
             "a joint bound under another parent",
             |tree| tree.nodes[3].parent = Some(2),
-            "clothes/coat.glb: its joint `hand.l` rests 0.0° and 360.6 mm off that of the rig of hero",
+            "pieces/coat.glb: its joint `hand.l` rests 0.0° and 360.6 mm off that of the rig of hero",
         ),
         (
             "a joint bound turned",
             |tree| tree.nodes[3].rest.rotation = Quat::from_rotation_z(10f32.to_radians()),
-            "clothes/coat.glb: its joint `hand.l` rests 10.0° and 0.0 mm off that of the rig of hero",
+            "pieces/coat.glb: its joint `hand.l` rests 10.0° and 0.0 mm off that of the rig of hero",
         ),
         (
             "a joint bound moved",
             |tree| tree.nodes[4].rest.translation.x += 0.01,
-            "clothes/coat.glb: its joint `finger.r` rests 0.0° and 10.0 mm off that of the rig of hero",
+            "pieces/coat.glb: its joint `finger.r` rests 0.0° and 10.0 mm off that of the rig of hero",
         ),
     ];
     let coated = |tree: &NodeTree| {
-        let game = game().clothes("hero", "torso", &["coat"]);
+        let game = game().pieces("hero", "torso", &["coat"]);
         game.asset(&piece_file("coat"), skin_glb(tree, &[]))
     };
     for (case, change, found) in cases {
@@ -71,7 +71,7 @@ fn a_piece_that_does_not_fit_its_body_is_refused_naming_the_joint() {
     let told: Vec<&str> = told.map(|problem| problem.found.as_str()).collect();
     assert_eq!(
         told,
-        ["clothes/coat.glb: its joint tail is none of the rig of hero"]
+        ["pieces/coat.glb: its joint tail is none of the rig of hero"]
     );
 
     let mut fewer = rig();
@@ -163,16 +163,15 @@ fn a_body_draws_what_it_has_on_of_itself_then_its_look_then_its_gear_each_over_w
 }
 
 #[test]
-fn a_body_based_on_another_wears_its_clothes_in_files_of_its_own_and_none_that_is_only_the_others()
-{
+fn a_body_based_on_another_wears_its_pieces_in_files_of_its_own_and_none_that_is_only_the_others() {
     let content = dressed().load();
     let drawn = |name: &str| {
         let body = content.declared::<BodyDef>(name).expect("declared");
         let look = look(&content, &Appearance::of(body), &BTreeMap::new());
-        let skins = ActorModel::get(&content, body).clothes(&look);
+        let skins = ActorModel::get(&content, body).pieces(&look);
         skins.into_iter().map(|skin| skin.mesh).collect::<Vec<_>>()
     };
-    let file = |name: &str| format!("clothes/{name}.glb");
+    let file = |name: &str| format!("pieces/{name}.glb");
     assert_eq!(
         drawn("man"),
         [
@@ -243,7 +242,7 @@ fn a_bigger_body_is_hit_in_a_hitbox_bigger_by_as_much() {
 }
 
 #[test]
-fn clothes_are_painted_in_the_bodys_colours_under_its_looks_and_what_it_wears() {
+fn pieces_are_painted_in_the_bodys_colours_under_its_looks_and_what_it_wears() {
     const SKIN: Rgb = Rgb([255, 200, 170]);
     const HAIR: Rgb = Rgb([90, 60, 30]);
     const METAL: Rgb = Rgb([140, 150, 150]);
@@ -289,7 +288,7 @@ fn clothes_are_painted_in_the_bodys_colours_under_its_looks_and_what_it_wears() 
         let mail = content.declared::<ItemDef>("mail").expect("declared");
         let worn = BTreeMap::from([(EquipmentSlot::new("chest"), mail)]);
         let look = look(&content, &appearance, &worn);
-        let skins = ActorModel::get(&content, man).clothes(&look);
+        let skins = ActorModel::get(&content, man).pieces(&look);
         let paint_of = |piece: &str| {
             let file = piece_file(piece);
             let skin = skins.iter().find(|skin| skin.mesh == file);
@@ -335,7 +334,7 @@ fn clothes_are_painted_in_the_bodys_colours_under_its_looks_and_what_it_wears() 
         .load();
     let man = content.declared::<BodyDef>("man").expect("declared");
     let look = look(&content, &Appearance::of(man), &BTreeMap::new());
-    let skins = ActorModel::get(&content, man).clothes(&look);
+    let skins = ActorModel::get(&content, man).pieces(&look);
     let cape = skins.iter().find(|skin| skin.mesh == piece_file("cape"));
     let paint = cape.and_then(|skin| skin.paint.as_ref()).expect("painted");
     let layers: Vec<(&str, Rgb)> = (paint.layers.iter())

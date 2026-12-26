@@ -36,7 +36,7 @@ use engine::systems::quest::{
 };
 use engine::systems::reach::ReachIntent;
 use engine::systems::skill::SKILL_RUNNER;
-use engine::systems::skill::casting::{self, CastWay, Casting};
+use engine::systems::skill::using::{self, ReadyingSkill, SkillUseWay};
 use engine::systems::window::WindowStep;
 use engine::systems::{self, GameSettings, TICK_HZ};
 use ui::egui::{self, RichText, Ui};
@@ -50,7 +50,7 @@ use crate::keymap::EditorKey;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
-use crate::stage::live::{self, CasterLevel};
+use crate::stage::live::{self, SkillUserLevel};
 use crate::tabs::{file_title, shown_path};
 use crate::views::character::QuestStanding;
 
@@ -564,10 +564,10 @@ fn starts_from(
                 });
         });
     }
-    // A skill is cast by someone the scene makes for it: one who knows it.
-    let cast = owner.row.kind == SKILL_RUNNER;
+    // A skill is used by someone the scene makes for it: one who knows it.
+    let is_skill = owner.row.kind == SKILL_RUNNER;
     form::kv(ui, "As", |ui| {
-        if cast {
+        if is_skill {
             ui.disable();
         }
         let characters: Vec<(String, String)> = content
@@ -941,16 +941,16 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         .nearest(near)
         .unwrap_or_else(|| area.fallback_spawn());
     let place = Place::ground(area_id, at);
-    // A skill is cast as the game casts it, by someone who knows it at what it is aimed at.
-    let (joined, cast) = if owner.row.kind == SKILL_RUNNER {
-        let scene = live::cast_scene(
+    // A skill is used as the game uses it, by someone who knows it at what it is aimed at.
+    let (joined, aim) = if owner.row.kind == SKILL_RUNNER {
+        let scene = live::skill_scene(
             &mut world,
             &content,
             owner.row.id(),
             place,
-            CasterLevel::Last,
+            SkillUserLevel::Last,
         )?;
-        (scene.caster, Some(scene.aim))
+        (scene.user, Some(scene.aim))
     } else {
         let snapshot = snapshot_for(&content, setup.character.as_deref(), &project.reader())?;
         let joined = live::join(&mut world, snapshot, place, ClientId(CLIENT))?;
@@ -998,10 +998,16 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     run.traced = run.world().resource::<FlowTrace>().steps.len();
     run.visited.clear();
     run.notices.clear();
-    if let Some(aim) = cast {
-        let caster = run.subject;
-        casting::cast(run.world_mut(), caster, owner.row.id(), aim, CastWay::Once)
-            .map_err(|refused| refused.plain_words(&content))?;
+    if let Some(aim) = aim {
+        let user = run.subject;
+        using::use_skill(
+            run.world_mut(),
+            user,
+            owner.row.id(),
+            aim,
+            SkillUseWay::Once,
+        )
+        .map_err(|refused| refused.plain_words(&content))?;
         return Ok(run);
     }
     if hostile {
@@ -1278,11 +1284,11 @@ impl StepsRun {
 
     /// Whether whoever plays a skill is still on the way to using it: set out for it, or
     /// readying it.
-    fn casts(&self) -> bool {
+    fn uses_skill(&self) -> bool {
         let meant = self.world.get::<ReachIntent>(self.subject);
         self.of.row.kind == SKILL_RUNNER
-            && (meant.is_some_and(|meant| meant.cast().is_some())
-                || self.world.get::<Casting>(self.subject).is_some())
+            && (meant.is_some_and(|meant| meant.skill().is_some())
+                || self.world.get::<ReadyingSkill>(self.subject).is_some())
     }
 
     /// Goes on in the conversation as the game's key does: to its next line, and after the last
@@ -1439,7 +1445,7 @@ impl StepsRun {
                 Some(Pause::Effect { .. }) => StepsRunState::Paused {
                     what: self.visited.last().cloned().unwrap_or_default(),
                 },
-                None if live == 0 && !self.casts() => StepsRunState::Ended,
+                None if live == 0 && !self.uses_skill() => StepsRunState::Ended,
                 None => StepsRunState::Running,
             }
         };

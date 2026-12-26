@@ -51,7 +51,7 @@ pub fn field() -> (Sim, Entity) {
             dialogue::requests,
             actor::playing::progress,
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

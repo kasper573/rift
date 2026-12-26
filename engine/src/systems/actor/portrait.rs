@@ -205,7 +205,7 @@ fn framed(content: &Content, of: &Sitter) -> Option<(Figure, StillFrame)> {
             });
             Figure {
                 rig: model.rig().tree.clone(),
-                skins: model.clothes(&bare),
+                skins: model.pieces(&bare),
             }
         }
     };

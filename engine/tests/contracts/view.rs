@@ -792,19 +792,19 @@ fn a_model_fronts_the_way_its_actor_faces() {
 }
 
 #[test]
-fn a_body_wears_the_paint_its_clothes_bake_from_the_games_images() {
+fn a_body_wears_the_paint_its_pieces_bake_from_the_games_images() {
     const CLOTH: [u8; 3] = [200, 30, 40];
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
-        .clothes("hero", "torso", &["shirt"])
+        .pieces("hero", "torso", &["shirt"])
         .edit("body", "hero", |body| {
             body["wears"] = json!(["shirt"]);
-            body["texture"] = json!("clothes/base.png");
-            body["paints"] = json!({ "cloth": { "colour": CLOTH, "mask": "clothes/mask.png" } });
+            body["texture"] = json!("pieces/base.png");
+            body["paints"] = json!({ "cloth": { "colour": CLOTH, "mask": "pieces/mask.png" } });
         })
-        .asset("clothes/base.png", png(4, 4))
-        .asset("clothes/mask.png", testkit::plain_png(4, 4, [255; 4]));
+        .asset("pieces/base.png", png(4, 4))
+        .asset("pieces/mask.png", testkit::plain_png(4, 4, [255; 4]));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
     app.insert_resource(testkit::look());

@@ -56,7 +56,7 @@ pub struct ShownPass {
     pub look_paste: Option<ShownLookPaste>,
     /// The names a paste asks about, while it does.
     pub paste_asked: Option<Vec<ShownPastedName>>,
-    /// The groups of clothes a dragged piece can be let go on, by name.
+    /// The groups of pieces a dragged piece can be let go on, by name.
     pub drop_groups: Vec<(String, Rect)>,
     pub menu: Option<ShownMenu>,
     pub formulas: Vec<ShownFormula>,
@@ -88,12 +88,12 @@ pub struct ShownSpell {
 }
 
 /// An arrow from the chosen spell to one that may follow it, by that one's place, and where its
-/// share and per cent are written.
+/// share and percent are written.
 #[derive(Clone)]
 pub struct ShownSpellArrow {
     pub to: usize,
     pub share: f32,
-    pub per_cent: f32,
+    pub percent: f32,
     pub rect: Rect,
 }
 

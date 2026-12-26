@@ -42,11 +42,11 @@
   }
 }*/
 // The ground an armed area skill would land on. It draws a crisp rim exactly on the shape, a soft
-// glow stepping off it both ways, a faint floor and pulses that show where the cast goes: a
-// ranged cast's rings close in on its centre, a melee cast's sweep out from the caster. A
-// hostile cast swaps to its own colours, marches a dashed band round its rim and pulses
+// glow stepping off it both ways, a faint floor and pulses that show where the skill goes: a
+// ranged skill's rings close in on its centre, a melee skill's sweep out from its user. A
+// hostile skill swaps to its own colours, marches a dashed band round its rim and pulses
 // faster. The shape comes from the site: a circle, a rectangle, or a cone with its tip at the
-// caster.
+// user.
 
 // Signed distance in metres to the site's shape, negative inside; p is x right, y ahead.
 fn shape_sdf(p: vec2<f32>) -> f32 {
@@ -82,16 +82,16 @@ fn fx(i: FxIn) -> vec4<f32> {
     let band = inside * exp(d / 0.25) * 0.3;
     let floor_fill = inside * 0.16;
 
-    // Where the cast travels: inward from the rim for a ranged cast, outward from the caster
+    // Where the skill travels: inward from the rim for a ranged skill, outward from its user
     // for a melee one.
     let speed = mix(0.7, 1.15, hostile);
     var travel: f32;
     if params.melee > 0.5 {
-        var from_caster = length(p);
+        var from_user = length(p);
         if frame.site.y <= 0.5 {
-            from_caster = p.y + frame.site.z * 0.5;
+            from_user = p.y + frame.site.z * 0.5;
         }
-        travel = from_caster / 0.55 - i.age * speed * 1.4;
+        travel = from_user / 0.55 - i.age * speed * 1.4;
     } else {
         travel = -d / 0.55 - i.age * speed;
     }
@@ -103,7 +103,7 @@ fn fx(i: FxIn) -> vec4<f32> {
     let dash = step(0.5, fract(around / 0.22 - i.age * 1.2));
     let dashes = hostile * dash * window(d, 0.045, 0.075, px) ;
 
-    // A ranged cast marks the point it is aimed at.
+    // A ranged skill marks the point it is aimed at.
     var mark = 0.0;
     if params.melee < 0.5 {
         let r = length(p);

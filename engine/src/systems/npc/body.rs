@@ -424,23 +424,23 @@ fn step(world: &mut World, npc: Entity, running: Running) -> Option<Outcome> {
                 return Some(Outcome::Lost);
             };
             let intent = reach::current(world, npc);
-            let casting = intent.is_some_and(|intent| {
-                intent.target.actor() == Some(target) && intent.cast() == Some(skill)
+            let using = intent.is_some_and(|intent| {
+                intent.target.actor() == Some(target) && intent.skill() == Some(skill)
             });
             // A skill its script set it to use comes before its next swing, and is seen through:
             // coming for the target again would cut what the skill still has it doing.
             let using_another = intent
-                .and_then(|intent| intent.cast())
-                .is_some_and(|cast| cast != skill)
+                .and_then(|intent| intent.skill())
+                .is_some_and(|set_on| set_on != skill)
                 || skill::in_use(world, npc);
-            if !casting
+            if !using
                 && !using_another
-                && skill::cast(
+                && skill::use_skill(
                     world,
                     npc,
                     skill,
-                    skill::CastAim::Actor(target),
-                    skill::CastWay::Repeated,
+                    skill::SkillAim::Actor(target),
+                    skill::SkillUseWay::Repeated,
                 )
                 .is_err()
             {

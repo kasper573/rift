@@ -1186,11 +1186,11 @@ pub fn hang(world: &mut World) {
             let at = *places.hands.get(hand.index())?;
             Some((places.steed, ActorModel::get(&content, places.look), at))
         };
-        let casting = world.get::<Body>(entity).and_then(|body| {
+        let dealing = world.get::<Body>(entity).and_then(|body| {
             let hand = model.hands().first()?;
             Some(VfxHand(body.joint(&hand.joint.0)?))
         });
-        if let Some(hand) = casting
+        if let Some(hand) = dealing
             && world.get::<VfxHand>(entity) != Some(&hand)
         {
             world.entity_mut(entity).insert(hand);

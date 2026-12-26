@@ -226,14 +226,14 @@ pub struct ShopWare {
     /// How long until one is back, in real time and not the game's.
     #[schemars(transform = SchemaMark::Blank.with("never"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(title = "Back after")]
+    #[schemars(title = "Restocks after")]
     #[schemars(transform = SchemaMark::Above.with(0))]
     pub restock: Option<Seconds>,
     /// Who may buy it: *me* is the buyer.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    #[schemars(title = "Only for")]
+    #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
     pub requires: Option<Formula>,
 }
@@ -265,7 +265,7 @@ pub struct ShopBuys {
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
-    #[schemars(title = "Only for")]
+    #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
     pub requires: Option<Formula>,
 }

@@ -18,11 +18,11 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, s
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ArrivalHold, ClientId, Players, RespawnRequest};
 use engine::systems::reach::ReachIntent;
-use engine::systems::skill::{Affects, CastAim, Hotbar, HotbarEntry, Targeting, UseSkillRequest};
+use engine::systems::skill::{Affects, Hotbar, HotbarEntry, SkillAim, Targeting, UseSkillRequest};
 use engine::systems::{stat, visibility};
 
-/// Ticks between one fighter's casts: two seconds at the server's rate.
-pub const CAST_EVERY: usize = 60;
+/// Ticks between one fighter's uses of a skill: two seconds at the server's rate.
+pub const USE_EVERY: usize = 60;
 /// Ticks between one fighter's drinks from its bag: ten seconds.
 const DRINK_EVERY: usize = 300;
 /// Ticks between one walker's clicks ahead: a second and a half.
@@ -38,7 +38,7 @@ const TALK_EVERY: usize = 30;
 /// walk about, and some talk with whoever lives there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Casts the skills on its bar at the nearest foe, and drinks what its bag holds to drink.
+    /// Uses the skills on its bar at the nearest foe, and drinks what its bag holds to drink.
     Fighter,
     /// Clicks ahead across the area, a stride at a time, never standing long.
     Walker,
@@ -120,8 +120,8 @@ pub fn act(
         let round = |every: usize| tick / every + first + index;
         match Role::of(index) {
             Role::Fighter => {
-                if turn(CAST_EVERY) {
-                    cast(world, content, roster, index, player, round(CAST_EVERY));
+                if turn(USE_EVERY) {
+                    use_skill(world, content, roster, index, player, round(USE_EVERY));
                 }
                 if turn(DRINK_EVERY) {
                     drink(world, content, conn, player);
@@ -143,8 +143,8 @@ pub fn act(
     }
 }
 
-/// Casts the `round`th skill on `player`'s bar, aimed as its targeting asks.
-fn cast(
+/// Uses the `round`th skill on `player`'s bar, aimed as its targeting asks.
+fn use_skill(
     world: &mut World,
     content: &Content,
     roster: &[Entity],
@@ -172,11 +172,11 @@ fn cast(
         return;
     };
     let aim = match skill.targeting(content) {
-        Targeting::Caster => CastAim::None,
+        Targeting::User => SkillAim::None,
         Targeting::Single {
             affects: Affects::Enemy,
         } => match nearest_npc(world, at, |_, _| true) {
-            Some((npc, _)) => CastAim::Actor(npc),
+            Some((npc, _)) => SkillAim::Actor(npc),
             None => return,
         },
         Targeting::Single {
@@ -184,7 +184,7 @@ fn cast(
         } => {
             let other = roster[(index + 1) % roster.len()];
             match player_of(world, other) {
-                Some(ally) => CastAim::Actor(ally),
+                Some(ally) => SkillAim::Actor(ally),
                 None => return,
             }
         }
@@ -194,7 +194,7 @@ fn cast(
         | Targeting::MeleeArea {
             affects: Affects::Enemy,
         }
-        | Targeting::Spot => CastAim::Point(
+        | Targeting::Spot => SkillAim::Point(
             nearest_npc(world, at, |_, _| true)
                 .map_or(at, |(_, pos)| pos)
                 .into(),
@@ -204,7 +204,7 @@ fn cast(
         }
         | Targeting::MeleeArea {
             affects: Affects::Ally,
-        } => CastAim::Point(at.into()),
+        } => SkillAim::Point(at.into()),
     };
     let conn = roster[index];
     from_client(world, conn, UseSkillRequest { skill, aim });
@@ -333,7 +333,7 @@ fn carry_on(world: &mut World, roster: &[Entity], tick: usize) {
 /// Ticks between the chances the fallen take to rise: five seconds.
 const RISE_EVERY: usize = 150;
 /// Ticks between one fighter's looks for something to pick up: a little over three seconds, so
-/// they come at every point of its casts.
+/// they come at every point of its skills.
 const LOOT_EVERY: usize = 97;
 
 pub fn player_of(world: &World, conn: Entity) -> Option<Entity> {

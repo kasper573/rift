@@ -50,7 +50,7 @@ use crate::systems::reach::Engaged;
 use crate::systems::resource::{self, Left, Resource, Working};
 use crate::systems::shield::Shielded;
 use crate::systems::shop::{self, ShopId};
-use crate::systems::skill::client::ShownCast;
+use crate::systems::skill::client::ShownReadyingSkill;
 use crate::systems::skill::{self, Rank, SkillId};
 use crate::systems::social_request::SocialRequestId;
 use crate::systems::society::AccountNumber;
@@ -166,7 +166,7 @@ pub struct ProbeBody {
     pub statuses: Vec<ProbeStatus>,
     /// The dash or leap that is taking it somewhere.
     pub displacement: Option<ProbeDisplacement>,
-    /// The actor it is casting at, a blow or a bolt alike.
+    /// The actor it is using a skill on, a blow or a bolt alike.
     #[entities]
     #[schemars(with = "Option<u64>")]
     pub engaged: Option<Entity>,
@@ -206,8 +206,8 @@ pub struct ProbeBody {
     /// The work it has under way at a resource.
     #[entities]
     pub gathering: Option<ProbeGathering>,
-    /// The skill it is readying, for one with a cast time.
-    pub casting: Option<ProbeCasting>,
+    /// The skill it is readying, for one with a use time.
+    pub readying: Option<ProbeReadyingSkill>,
 }
 
 /// A hand of a body.
@@ -289,11 +289,11 @@ pub struct ProbeGathering {
     pub progress: f32,
 }
 
-/// The cast a character has under way.
+/// The skill a character is readying.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct ProbeCasting {
+pub struct ProbeReadyingSkill {
     pub skill: SkillId,
-    /// How far through the cast time it is, from none to all of it.
+    /// How far through the use time it is, from none to all of it.
     pub progress: f32,
 }
 
@@ -645,11 +645,11 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
             tool: working.tool,
             progress: resource::progress(world, working).unwrap_or(0.0),
         }),
-        casting: time::shown_now(world).and_then(|now| {
-            let cast = entity.get::<ShownCast>()?.0;
-            (cast.since <= now).then(|| ProbeCasting {
-                skill: cast.skill,
-                progress: time::share_done(now, cast.since, cast.until),
+        readying: time::shown_now(world).and_then(|now| {
+            let readying = entity.get::<ShownReadyingSkill>()?.0;
+            (readying.since <= now).then(|| ProbeReadyingSkill {
+                skill: readying.skill,
+                progress: time::share_done(now, readying.since, readying.until),
             })
         }),
         look: LookDef::of_appearance(content, appearance),

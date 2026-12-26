@@ -620,7 +620,7 @@ fn cell_widths(root: &Value, item: &Value, room: f32) -> Vec<f32> {
     let fields = cell_fields(item);
     let fixed: Vec<Option<f32>> = fields
         .iter()
-        .map(|(_, field)| {
+        .map(|(name, field)| {
             let schema = schema::non_null(root, field);
             let number = matches!(
                 schema::kind(root, schema),
@@ -633,7 +633,8 @@ fn cell_widths(root: &Value, item: &Value, room: f32) -> Vec<f32> {
                     let blank = schema::blank_words(root, field).map_or(0, str::len);
                     let unit = SchemaMark::Unit.is_on(schema);
                     let words = blank as f32 * 7.0 + if unit { 34.0 } else { 20.0 };
-                    Some(words.clamp(NUMBERED, 150.0))
+                    let title = schema::label(name, field).chars().count() as f32 * 7.0;
+                    Some(words.max(title).clamp(NUMBERED, 150.0))
                 }
                 () if yes_or_no => Some(TICKED),
                 () => None,

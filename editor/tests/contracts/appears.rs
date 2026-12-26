@@ -84,7 +84,7 @@ pub fn valley() -> Game {
         )
         .item(
             "scroll",
-            json!({ "name": "Scroll", "category": "material", "stack": 5, "casts": path("skill", "scorch") }),
+            json!({ "name": "Scroll", "category": "material", "stack": 5, "uses_skill": path("skill", "scorch") }),
         )
         .prop_of("vein", testkit::glb(&[]), json!({ "harvest": vein }))
         .prop("rock", json!([]))
@@ -284,14 +284,14 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
             vec![
                 ("Taught by", vec!["Hero: after Guard"]),
                 ("Used by", vec!["No creature yet"]),
-                ("Cast by", vec!["No item casts it yet"]),
+                ("Items that use it", vec!["No item uses it yet"]),
             ],
         ),
         (
             "skill",
             "scorch",
             vec![
-                ("Taught by", vec!["Blade: while it is worn or held"]),
+                ("Taught by", vec!["Blade: while it is equipped"]),
                 (
                     "Used by",
                     vec![
@@ -300,7 +300,7 @@ fn a_page_says_where_its_thing_appears_under_its_kinds_headings() {
                         "Wolf: at rank 1",
                     ],
                 ),
-                ("Cast by", vec!["Scroll: "]),
+                ("Items that use it", vec!["Scroll: "]),
             ],
         ),
         (

@@ -51,7 +51,7 @@ pub enum Fully {
 }
 
 /// Takes health as a blow, or mana, which is a blow to nobody. A blow is of the damage type `of`
-/// names, and is whose doing the flow says: an npc's own, the caster's whose skill ran, or
+/// names, and is whose doing the flow says: an npc's own, the user's whose skill ran, or
 /// whoever put on the status whose script it is.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct Damage {

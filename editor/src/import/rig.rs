@@ -1,6 +1,6 @@
 //! What the parts of a body are proposed to be from the models brought in for it: which clip it
 //! plays for what, the space it is hit in, which joints of another rig move which of its own, and
-//! which files are the pieces of its clothes. Starting points, every one of them.
+//! which files are the pieces it may wear. Starting points, every one of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -115,7 +115,7 @@ pub fn hangs_from(joints: &BTreeSet<String>, above: &str) -> Option<String> {
         .cloned()
 }
 
-/// A piece of clothes and the files it is made of, by where each came from among those given.
+/// A piece a body may wear and the files it is made of, by where each came from among those given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposedPiece {
     pub key: PieceKey,

@@ -124,14 +124,14 @@ fn check_taken_in(loading: &mut Loading, content: &Content) {
             let clips = from.clips.iter().enumerate();
             clips.map(move |(clip, file)| (format!("/retarget/{index}/clips/{clip}"), file))
         });
-        let clothes = body.wardrobe.iter().flat_map(|(group, held)| {
+        let pieces = body.wardrobe.iter().flat_map(|(group, held)| {
             held.pieces.iter().flat_map(move |(piece, of)| {
                 let at = format!("/wardrobe/{group}/pieces/{piece}/files");
                 let files = of.files.iter().enumerate();
                 files.map(move |(file, model)| (format!("{at}/{file}"), model))
             })
         });
-        for (at, model) in own.chain(borrowed).chain(clothes) {
+        for (at, model) in own.chain(borrowed).chain(pieces) {
             let unknown = infos.get(model.as_str()).is_some_and(|info| !info.signed);
             if unknown && told.insert(model) {
                 let problem = ContentProblem::new(

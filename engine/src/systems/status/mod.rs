@@ -659,6 +659,6 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .event::<aspect::Interval>("interval")
         .event::<aspect::Struck>("struck")
         .event::<aspect::Dealt>("dealt")
-        .event::<aspect::Cast>("cast");
+        .event::<aspect::SkillUsed>("skill_used");
     effects::scripting(vocabulary);
 }

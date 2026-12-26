@@ -12,7 +12,7 @@ use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, UseItemRequest};
 use engine::systems::movement::{self, position};
-use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground};
 use serde_json::json;
@@ -35,7 +35,7 @@ fn a_kit_used_at_a_point_stands_a_fire_there_that_burns_until_a_hand_or_a_cloudb
     let burning = sim.id::<StatusEffectDef>("burning");
     assert!(
         skill::known(&sim.world, player).contains_key(&pitch),
-        "whoever carries an item that casts a skill knows the skill"
+        "whoever carries an item that uses a skill knows the skill"
     );
 
     let slot = sim.slot_of(player, "kit");
@@ -137,7 +137,7 @@ fn pitched(sim: &mut Sim, player: Entity, pitch: skill::SkillId, at: Pos<Meters>
         conn,
         UseSkillRequest {
             skill: pitch,
-            aim: CastAim::Point(at.into()),
+            aim: SkillAim::Point(at.into()),
         },
     );
     assert!(
@@ -216,7 +216,7 @@ fn moor() -> Sim {
         .asset("icons/fire.png", testkit::png(1, 1))
         .item(
             "kit",
-            json!({ "category": "material", "casts": path("skill", "pitch_fire"), "stack": 10 }),
+            json!({ "category": "material", "uses_skill": path("skill", "pitch_fire"), "stack": 10 }),
         )
         .row(
             "skill",
@@ -292,7 +292,7 @@ fn moor() -> Sim {
             status::expire,
             area::spawned::expire,
             item::use_item,
-            skill::casting::request,
+            skill::using::request,
             interact::interact_request,
             dialogue::requests,
             actor::playing::progress,
@@ -301,7 +301,7 @@ fn moor() -> Sim {
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

@@ -21,10 +21,10 @@ fn worn() -> Game {
     let bodies = support::game()
         .body_of("human", &testkit::body_clips(), json!({}))
         .slots("human", &["head"])
-        .clothes("human", "head", &["cap", "crown", "plume"])
+        .pieces("human", "head", &["cap", "crown", "plume"])
         .body_of("lizard", &testkit::body_clips(), json!({}))
         .slots("lizard", &["head"])
-        .clothes("lizard", "head", &["crest", "spikes"]);
+        .pieces("lizard", "head", &["crest", "spikes"]);
     let items = [
         ("iron_helm", &["cap"][..]),
         ("steel_helm", &["cap", "plume"]),
@@ -592,11 +592,11 @@ fn boosting() -> Game {
         })
 }
 
-const ARMOR: &str = "While worn · boost armor";
-const ARMOR_UNIT: &str = "While worn · boost armor · unit";
-const RESIST: &str = "While worn · resist every damage · per cent";
-const SPEED: &str = "While worn · boost movement speed";
-const SPEED_UNIT: &str = "While worn · boost movement speed · unit";
+const ARMOR: &str = "While equipped · boost armor";
+const ARMOR_UNIT: &str = "While equipped · boost armor · unit";
+const RESIST: &str = "While equipped · resist every damage · percent";
+const SPEED: &str = "While equipped · boost movement speed";
+const SPEED_UNIT: &str = "While equipped · boost movement speed · unit";
 
 /// Ticks what is called `column` in the list of all there is to show.
 fn tick(sheet: &mut Sheet, editor: &mut Editor, column: &str) {
@@ -645,7 +645,7 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
         assert_eq!(sheet.cell(item, ARMOR_UNIT).0, unit, "ticked with it");
     }
     assert_eq!(sheet.cell(&greaves, SPEED).0, "-10");
-    assert_eq!(sheet.cell(&greaves, SPEED_UNIT).0, "per cent");
+    assert_eq!(sheet.cell(&greaves, SPEED_UNIT).0, "percent");
     assert_eq!(sheet.cell(&boots, SPEED).0, "0.5");
 
     sheet.mark(&mut editor, &cape, ARMOR);
@@ -656,7 +656,7 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
 
     sheet.mark(&mut editor, &cape, ARMOR_UNIT);
     sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
-    let share = sheet.drawn.at("per cent");
+    let share = sheet.drawn.at("percent");
     sheet.click(&mut editor, share);
     let share = json!([{ "boost": { "stat": "armor", "by": 0.06, "share": true } }]);
     assert_eq!(held(&mut editor, &cape), share);
@@ -727,7 +727,7 @@ fn a_column_found_by_its_name_is_ticked_by_enter_and_comes_in_sight() {
     sheet.mark(&mut editor, &cuirass, ARMOR);
     sheet.press(&mut editor, Key::ArrowRight, Modifiers::NONE);
     sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
-    let line = sheet.drawn.at("per cent");
+    let line = sheet.drawn.at("percent");
     assert!(sheet.covered(line), "the units are listed");
     let edge = egui::pos2(WIDTH - 2.0, line.y);
     assert!(!sheet.covered(edge), "the list ends within the window");
@@ -781,7 +781,7 @@ fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_
     });
     show_only(&mut editor, "item", "category");
     let mut sheet = Sheet::of(&mut editor, "item");
-    tick(&mut sheet, &mut editor, "While worn");
+    tick(&mut sheet, &mut editor, "While equipped");
     let add = sheet.shown.add_filter.expect("what adds a filter");
     sheet.click(&mut editor, add.center());
     let armor = sheet.drawn.at("boost armor");
@@ -806,7 +806,7 @@ fn a_step_under_a_heading_is_a_column_of_the_kinds_that_can_do_it() {
         .row("skill", "twice", skill(json!([damage(4.0), damage(6.0)])));
     let mut editor = support::open(game, &scratch);
     let [strike, twice] = ["strike", "twice"].map(|name| path("skill", name));
-    let [first, second] = ["When cast · damage", "When cast · damage 2"];
+    let [first, second] = ["When used · damage", "When used · damage 2"];
     show_only(&mut editor, "skill", "types");
     let mut sheet = Sheet::of(&mut editor, "skill");
     tick(&mut sheet, &mut editor, first);

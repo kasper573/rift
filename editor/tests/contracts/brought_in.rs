@@ -15,7 +15,7 @@ use engine::core::units::{Millis, Seconds};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::body::Play;
 use engine::systems::actor::skeleton::{
-    ClipName, ClothesGroup, JointName, PieceKey, PlayName, TintName,
+    ClipName, JointName, PieceGroupKey, PieceKey, PlayName, TintName,
 };
 use engine::systems::npc::NpcDef;
 use serde_json::json;
@@ -31,7 +31,7 @@ fn game() -> Game {
         .npc("guard", 10.0, json!({}))
         .body_of(BODY, &testkit::body_clips(), json!({}))
         .plays(BODY, json!({ "sit": "talk" }))
-        .clothes(BODY, "head", &["cap"])
+        .pieces(BODY, "head", &["cap"])
 }
 
 /// A creature another program made, on joints no body of the game has: it holds in a hand, and is
@@ -86,7 +86,7 @@ fn let_go(editor: &mut Editor, scratch: &TempDir, place: SheetPlace, files: &[(&
 fn on_body(group: Option<&str>) -> SheetPlace {
     SheetPlace::Body {
         body: path("body", BODY),
-        group: group.map(ClothesGroup::new),
+        group: group.map(PieceGroupKey::new),
     }
 }
 
@@ -376,14 +376,14 @@ fn clips_let_go_of_over_a_body_are_clips_it_can_play() {
 }
 
 #[test]
-fn clothes_let_go_of_over_a_group_hang_in_it_and_the_same_model_can_be_the_bodys() {
+fn pieces_let_go_of_over_a_group_hang_in_it_and_the_same_model_can_be_the_bodys() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(game(), &scratch);
     let skin = testkit::skin_glb(&testkit::rig(), &[]);
     let files = [("dummy_hood.glb", skin.clone())];
     let_go(&mut editor, &scratch, on_body(Some("head")), &files);
     let made = body(&mut editor, &path("body", BODY));
-    let head = &made.wardrobe[&ClothesGroup::new("head")];
+    let head = &made.wardrobe[&PieceGroupKey::new("head")];
     let names: Vec<&str> = head.pieces.keys().map(PieceKey::as_str).collect();
     assert_eq!(names, ["cap", "hood"], "called without the body's own name");
 
@@ -434,7 +434,7 @@ fn the_models_of_a_piece_for_two_bodies_are_one_piece_and_its_twins() {
     let_go(&mut editor, &scratch, on_body(Some("head")), &files);
     let mut worn = |of: &str| -> Vec<String> {
         let made = body(&mut editor, &path("body", of));
-        let head = &made.wardrobe[&ClothesGroup::new("head")];
+        let head = &made.wardrobe[&PieceGroupKey::new("head")];
         let bracer = &head.pieces[&PieceKey::new("bracer")];
         let files = bracer.files.iter();
         files.map(|file| file.as_str().to_owned()).collect()

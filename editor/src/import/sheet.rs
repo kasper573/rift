@@ -17,7 +17,7 @@ use engine::systems::actor::body::{
     WardrobePiece,
 };
 use engine::systems::actor::skeleton::{
-    BodyRegion, ClipName, ClothesGroup, JointName, PlayName, TintName,
+    BodyRegion, ClipName, JointName, PieceGroupKey, PlayName, TintName,
 };
 use engine::systems::class::ClassDef;
 use engine::systems::mount::{Ridden, Travels};
@@ -45,10 +45,10 @@ pub enum SheetPlace {
     Folder(String),
     /// Nowhere of their own: each thing made of them lies where most of its kind do.
     Game,
-    /// On the page of this body, the pieces of this group of its clothes in sight.
+    /// On the page of this body, the pieces of this group of them in sight.
     Body {
         body: String,
-        group: Option<ClothesGroup>,
+        group: Option<PieceGroupKey>,
     },
     /// On the page of this creature or class.
     Wearer(String),
@@ -69,7 +69,7 @@ pub enum Becomes {
     /// The model of the body at this path, compared with the one it has.
     ModelOf(String),
     ClipsOf(String),
-    PiecesOf(String, ClothesGroup),
+    PiecesOf(String, PieceGroupKey),
     /// Where the paints of the body at this path lie.
     MasksOf(String),
 }
@@ -402,7 +402,7 @@ impl ImportSheet {
         }
     }
 
-    /// The pieces the files are of the clothes of `body`.
+    /// The pieces of `body` the files are.
     pub fn pieces(&self, project: &Project, body: &str) -> Vec<ProposedPiece> {
         let names: Vec<String> = self.models.iter().map(|held| held.name.clone()).collect();
         let held = project.read::<BodyDef>(body).ok();
@@ -729,7 +729,7 @@ impl ImportSheet {
         edit: &mut ContentEdit,
         project: &Project,
         path: &str,
-        group: &ClothesGroup,
+        group: &PieceGroupKey,
     ) -> Result<(), String> {
         let files = project.files.with(&edit.changes);
         let reader = project.reader_after(edit);
@@ -907,7 +907,7 @@ fn offered(
         let rig = RigNames::of(project, body);
         let on_its_joints = rig.is_some_and(|rig| joints.is_subset(&rig.nodes));
         let is_alike = elsewhere.contains(&Becomes::VariantOf(body.clone()));
-        let group = group.clone().unwrap_or(ClothesGroup::new("clothes"));
+        let group = group.clone().unwrap_or(PieceGroupKey::new("pieces"));
         let clips = Becomes::ClipsOf(body.clone());
         let pieces = Becomes::PiecesOf(body.clone(), group);
         let model = Becomes::ModelOf(body.clone());

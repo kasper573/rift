@@ -8,7 +8,7 @@ use crate::core::content::{
 pub type SkillTypeId = ContentId<SkillTypeDef>;
 
 /// A kind of skill, by the name players are told: what a skill's card shows it as, and what a
-/// ban, a cast event or a damage bonus can single out.
+/// ban, an event of a skill's use or a damage bonus can single out.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillTypeDef {

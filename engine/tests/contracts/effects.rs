@@ -22,8 +22,8 @@ use engine::systems::notification::NotificationKind;
 use engine::systems::notification::pop::PopSubject;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::skill::{
-    self, AssignBasicAttackRequest, AssignHotbarRequest, CastAim, Hotbar, HotbarEntry, HotbarSlot,
-    Rank, SkillDef, UseSkillRequest,
+    self, AssignBasicAttackRequest, AssignHotbarRequest, Hotbar, HotbarEntry, HotbarSlot, Rank,
+    SkillAim, SkillDef, UseSkillRequest,
 };
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{
@@ -342,7 +342,7 @@ fn a_stat_is_its_base_plus_the_points_times_one_plus_the_shares_and_never_below_
 }
 
 #[test]
-fn a_passive_skill_holds_its_boost_while_known_and_cannot_be_cast_or_slotted() {
+fn a_passive_skill_holds_its_boost_while_known_and_cannot_be_used_or_slotted() {
     let (mut sim, player) = clinic();
     let base = stat::max_health(&sim.world, player);
     let toughness = sim.id::<SkillDef>("toughness");
@@ -362,7 +362,7 @@ fn a_passive_skill_holds_its_boost_while_known_and_cannot_be_cast_or_slotted() {
         conn,
         UseSkillRequest {
             skill: toughness,
-            aim: CastAim::Actor(player),
+            aim: SkillAim::Actor(player),
         },
     );
     sim.run(0.5);
@@ -433,7 +433,7 @@ fn an_area_skill_leaves_its_status_on_everyone_it_hit() {
     sim.run(0.5);
     let burning = sim.id::<StatusEffectDef>("burning");
 
-    cast_fireball(&mut sim, aimed);
+    use_fireball(&mut sim, aimed);
     let hit = [near, far, scripted];
     assert!(sim.run_until(10.0, |world| {
         hit.iter()
@@ -468,7 +468,7 @@ fn a_monsters_kind_is_told_to_nobody() {
     let burning = sim.id::<StatusEffectDef>("burning");
     sim.forget_notified();
 
-    cast_fireball(&mut sim, aimed);
+    use_fireball(&mut sim, aimed);
     assert!(sim.run_until(10.0, |world| status::has(world, bystander, burning)));
     sim.run(0.5);
     assert!(
@@ -514,7 +514,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
     let smite = |field: &'static str, value: Value| {
         move |game: Game| game.edit("skill", "smite", |skill| skill[field] = value)
     };
-    let cast = |step: Value| smite("does", json!([{ "when_used": { "do": [step] } }]));
+    let used = |step: Value| smite("does", json!([{ "when_used": { "do": [step] } }]));
     let passive = |row: Value| smite("while_active", json!([row]));
     let settings = |at: &'static str, field: &'static str, to: f32| {
         move |game: Game| game.edit_settings(|settings| settings[at][field] = json!(to))
@@ -559,12 +559,12 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a dash at no speed",
             "out of range",
-            Box::new(cast(way(json!({ "ground": { "speed": 0.0 } })))),
+            Box::new(used(way(json!({ "ground": { "speed": 0.0 } })))),
         ),
         (
             "a leap that takes no time",
             "out of range",
-            Box::new(cast(way(json!({ "air": { "seconds": 0.0, "arc": 2.0 } })))),
+            Box::new(used(way(json!({ "air": { "seconds": 0.0, "arc": 2.0 } })))),
         ),
         (
             "a cap over the whole blow",
@@ -584,7 +584,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a blow that adds to Armor",
             "penetration below zero",
-            Box::new(cast(blow)),
+            Box::new(used(blow)),
         ),
         (
             "a shield in a skill that is used",
@@ -640,7 +640,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a strip of more than every shield",
             "share out of range",
-            Box::new(cast(json!({ "strip_shield": { "share": 1.5 } }))),
+            Box::new(used(json!({ "strip_shield": { "share": 1.5 } }))),
         ),
         (
             "shields gained less than none",
@@ -652,7 +652,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a blow that lands softer on shields",
             "weaker on shields",
-            Box::new(cast(
+            Box::new(used(
                 json!({ "damage": { "type": "none", "amount": 5.0, "to_shields": -1.0 } }),
             )),
         ),
@@ -1103,8 +1103,8 @@ fn clinic() -> (Sim, Entity) {
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .add((skill::casting::request, skill::hotbar::requests))
-        .plan(skill::casting::StepCasts::default())
+        .add((skill::using::request, skill::hotbar::requests))
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
@@ -1170,7 +1170,7 @@ fn sharing(stat: &str, by: f32) -> Value {
 
 /// A status that puts `status` on its bearer as they use a skill of the type `kind`.
 fn listening(kind: &str, status: &str) -> Value {
-    json!({ "does": [{ "when_casting": {
+    json!({ "does": [{ "when_using_skill": {
         "skills": [path("skill_types", kind)],
         "do": [{ "apply": { "status": status, "for": "until_removed" } }],
     } }] })
@@ -1201,14 +1201,14 @@ fn knows_fireball(sim: &mut Sim, player: Entity) {
         )])));
 }
 
-fn cast_fireball(sim: &mut Sim, at: Pos<Meters>) {
+fn use_fireball(sim: &mut Sim, at: Pos<Meters>) {
     let conn = sim.conn(1);
     let fireball = sim.id::<SkillDef>("fireball");
     sim.send(
         conn,
         UseSkillRequest {
             skill: fireball,
-            aim: CastAim::Point(at.into()),
+            aim: SkillAim::Point(at.into()),
         },
     );
 }

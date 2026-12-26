@@ -44,7 +44,7 @@ use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
 use crate::systems::notification::{self, Notification};
-use crate::systems::skill::casting::CastAim;
+use crate::systems::skill::using::SkillAim;
 use crate::systems::skill::{self, SkillDef, SkillId, Targeting};
 use crate::systems::stat;
 use crate::systems::status::aspect;
@@ -165,7 +165,7 @@ pub enum Travels {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum RiderAct {
-    /// Casting skills and attacking.
+    /// Using skills and attacking.
     Skills,
     /// Using items.
     Items,
@@ -361,63 +361,58 @@ pub fn shut(world: &World, actor: Entity, skill: SkillId) -> Option<LineText> {
         .or_else(|| called_by(world, skill).and_then(|mount| unwelcome(world, actor, mount)))
 }
 
-/// Why `caster` may not call `mount` at `aim`, in the game's words.
-pub fn uncallable(world: &World, caster: Entity, mount: BodyId, aim: CastAim) -> Option<LineText> {
-    if let Some(refusal) = unwelcome(world, caster, mount) {
+/// Why `user` may not call `mount` at `aim`, in the game's words.
+pub fn uncallable(world: &World, user: Entity, mount: BodyId, aim: SkillAim) -> Option<LineText> {
+    if let Some(refusal) = unwelcome(world, user, mount) {
         return Some(refusal);
     }
     let content = world.resource::<Content>();
     let words = &messages::of(world.resource::<Content>()).mount;
     let def = ridden(content, mount);
-    let tag = world.get::<AreaTag>(caster)?;
+    let tag = world.get::<AreaTag>(user)?;
     match def.travels {
         Travels::Riding | Travels::Flying { .. } => None,
         Travels::Floating { draught } => {
             let floats = match aim {
-                CastAim::Point(spot) => area::load(content, tag.area)
+                SkillAim::Point(spot) => area::load(content, tag.area)
                     .afloat(draught)
                     .is_some_and(|liquid| liquid.walkable(spot.pos)),
-                CastAim::Actor(_) | CastAim::None => false,
+                SkillAim::Actor(_) | SkillAim::None => false,
             };
             (!floats).then(|| words.no_liquid_in_reach().into())
         }
     }
 }
 
-/// Why `caster` may call no `mount` where they are, wherever they would call it to, in the
+/// Why `user` may call no `mount` where they are, wherever they would call it to, in the
 /// game's words: they already ride, or their area or the building they stand in bars mounts of
 /// its kind.
-fn unwelcome(world: &World, caster: Entity, mount: BodyId) -> Option<LineText> {
+fn unwelcome(world: &World, user: Entity, mount: BodyId) -> Option<LineText> {
     let content = world.resource::<Content>();
     let words = &messages::of(world.resource::<Content>()).mount;
-    if world.get::<Riding>(caster).is_some() {
+    if world.get::<Riding>(user).is_some() {
         return Some(words.step_off_first().into());
     }
     let travels = ridden(content, mount).travels;
-    let welcome = standing(world, caster).is_some_and(|place| welcome_at(content, place, travels));
+    let welcome = standing(world, user).is_some_and(|place| welcome_at(content, place, travels));
     (!welcome).then(|| words.barred_here().into())
 }
 
-/// Seats `caster` on a `mount` of their own: where they stand, or for a mount that floats on the
+/// Seats `user` on a `mount` of their own: where they stand, or for a mount that floats on the
 /// liquid at the spot `aim` picks.
-pub fn call(
-    world: &mut World,
-    caster: Entity,
-    mount: BodyId,
-    aim: CastAim,
-) -> Result<(), LineText> {
-    if let Some(refusal) = uncallable(world, caster, mount, aim) {
+pub fn call(world: &mut World, user: Entity, mount: BodyId, aim: SkillAim) -> Result<(), LineText> {
+    if let Some(refusal) = uncallable(world, user, mount, aim) {
         return Err(refusal);
     }
     let riding = Riding { mount };
     let travels = ridden(world.resource::<Content>(), mount).travels;
     match (travels, aim) {
-        (Travels::Floating { .. }, CastAim::Point(spot)) => {
-            movement::hop(world, caster, StoreyPos::ground(spot.pos))
+        (Travels::Floating { .. }, SkillAim::Point(spot)) => {
+            movement::hop(world, user, StoreyPos::ground(spot.pos))
         }
-        _ => movement::halt(world, caster),
+        _ => movement::halt(world, user),
     }
-    seat(world, caster, riding);
+    seat(world, user, riding);
     Ok(())
 }
 
@@ -637,7 +632,7 @@ pub fn check_all(loading: &mut Loading) {
             let (aimed, wanted) = if floats {
                 (target == Targeting::Spot, "spot")
             } else {
-                (target == Targeting::Caster, "caster")
+                (target == Targeting::User, "user")
             };
             if !aimed {
                 loading.row_error(
@@ -716,7 +711,7 @@ impl MountsAllowed {
 
 /// Seats `rider` on the mount `riding` names, where they are: what a pointer lands on is the
 /// mount, and its script holds on them. They take the seat at once, so whatever they were doing
-/// on foot, as the cast that called the mount, ends there.
+/// on foot, as the skill that called the mount, ends there.
 fn seat(world: &mut World, rider: Entity, riding: Riding) {
     playing::cut_short(world, rider);
     let content = world.resource::<Content>().clone();

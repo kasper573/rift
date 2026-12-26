@@ -70,7 +70,7 @@ pub fn check_sites(loading: &mut Loading) {
 const LINGER: Seconds = Seconds(0.25);
 
 /// How a vfx is dealt, beyond its site: by whom, which heads a vfx on an actor from where the
-/// dealer stands and lets a layer leave from the dealer's hand, and `struck`, the actors a cast
+/// dealer stands and lets a layer leave from the dealer's hand, and `struck`, the actors a skill
 /// hit, which an area's `on_actors_inside` then reaches instead of everyone standing in it.
 #[derive(Default)]
 pub struct Delivery {
@@ -404,7 +404,7 @@ impl EffectDef for PlayVfx {
         };
         let (effect, part, wait) = (self.effect, self.part.clone(), self.wait);
         let lands = def.lands();
-        let cast = cx
+        let used = cx
             .owner_row()
             .filter(|row| row.kind == SKILL_RUNNER)
             .map(|row| row.id::<SkillDef>());
@@ -420,7 +420,7 @@ impl EffectDef for PlayVfx {
             let value = on(world, cx);
             let dealer = cx.subject;
             let started = Some(cx.moment(world));
-            let struck = cast.map(|skill| skill::targets(world, cx, skill));
+            let struck = used.map(|skill| skill::targets(world, cx, skill));
             let mut played = false;
             match &from {
                 None => {

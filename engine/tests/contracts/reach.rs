@@ -122,7 +122,7 @@ fn yard() -> Sim {
             actor::playing::progress,
         ))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan(movement::AdvanceWalks::default())
         .add((item::pickups, item::expire_drops))
         .plan(stat::SettleVitals::default())

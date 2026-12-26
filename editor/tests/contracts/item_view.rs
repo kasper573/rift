@@ -30,7 +30,7 @@ fn an_items_pictures_are_checked_against_the_sizes_the_game_draws() {
             .iter()
             .map(|check| (check.field, check.wanted, check.fits()))
             .collect::<Vec<_>>(),
-        vec![("picture", ICON_SIZE, true), ("card", CARD_SIZE, true)]
+        vec![("picture", ICON_SIZE, true), ("art", CARD_SIZE, true)]
     );
 
     let checks = item::pictures(&mut editor, &path("item", FLASK));
@@ -87,7 +87,7 @@ fn a_thing_nothing_says_the_grip_of_is_offered_that_of_one_like_it() {
     assert!(grip(&mut editor).is_identity());
     let mut frames = Frames::new(egui::vec2(1800.0, 1400.0));
     item::ensure_view(&mut editor, &key);
-    editor.views.item.view_mut(&key).page = item::ItemPage::InTheHand;
+    editor.views.item.view_mut(&key).page = item::ItemPage::Model;
     let mut draw = |editor: &mut Editor, events: Vec<egui::Event>| {
         frames.run(events, |ui| item::show(editor, ui, &key))
     };
@@ -115,14 +115,14 @@ fn an_items_rows_are_headed_by_whether_it_is_worn_or_carried() {
     for (item, heading, about, barred) in [
         (
             "blade",
-            "While worn",
+            "While equipped",
             "Counts only while it is worn or held.",
             true,
         ),
         ("key", "While carried", "Counts while it is carried.", false),
         (
             "fresh",
-            "While worn or carried",
+            "While equipped or carried",
             "Pick a category: it decides which.",
             false,
         ),
@@ -166,9 +166,9 @@ fn a_heading_left_empty_is_gone_when_its_page_is_come_back_to() {
 
 /// What adds a part finds the rows and the steps of what a thing does too, each with the heading
 /// it lands under, and a boost says what it makes of the number of whoever the game is played as,
-/// in points or in per cent of it.
+/// in points or in percent of it.
 #[test]
-fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_per_cent() {
+fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_percent() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game().equipment("blade", json!({}));
     let mut editor = support::open(game, &scratch);
@@ -176,7 +176,7 @@ fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_per
     page.click_on(&mut editor, "Add");
     page.type_text(&mut editor, "damage");
     let place = |text: &str| page.drawn.0.iter().position(|(drawn, _)| drawn == text);
-    let boost = place("Boost damage\nGoes under While worn");
+    let boost = place("Boost damage\nGoes under While equipped");
     let step = place("Damage\nGoes under When hitting");
     let part = page.drawn.0.iter();
     let part = part
@@ -213,8 +213,8 @@ fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_per
     assert_eq!((said.as_str(), after - before), ("boost damage by 4", 4.0));
 
     page.click_on(&mut editor, "points");
-    let per_cent = page.drawn.choice("per cent");
-    page.click(&mut editor, per_cent);
+    let percent = page.drawn.choice("percent");
+    page.click(&mut editor, percent);
     assert_eq!(
         page.field(by).value.as_deref(),
         Some("4"),
@@ -226,14 +226,14 @@ fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_per
         json!([{ "boost": { "stat": "damage", "by": 0.5, "share": true } }])
     );
     let (said, before, after) = row(&page);
-    assert_eq!(said, "boost damage by 50 per cent");
+    assert_eq!(said, "boost damage by 50 percent");
     assert_eq!(after, before * 1.5);
 
     page.type_in(&mut editor, by, "2 * damage(me)");
     let typed = |page: &Page| page.formulas.first().map(|line| line.text.clone());
     let stated = page.file(&mut editor)["while_active"][0]["boost"]["by"].clone();
     assert_eq!(typed(&page).as_deref(), Some("2 * damage(me)"), "{stated}");
-    page.click_on(&mut editor, "per cent");
+    page.click_on(&mut editor, "percent");
     let points = page.drawn.choice("points");
     page.click(&mut editor, points);
     let boost = page.file(&mut editor)["while_active"][0]["boost"].clone();

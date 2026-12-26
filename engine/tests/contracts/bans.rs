@@ -17,7 +17,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::reach::ReachIntent;
 use engine::systems::resource::{self, GatherRequest, StopGathering};
 use engine::systems::skill::{
-    self, CastAim, CastWay, Casting, Cooldowns, Rank, SkillDef, UseSkillRequest,
+    self, Cooldowns, Rank, ReadyingSkill, SkillAim, SkillDef, SkillUseWay, UseSkillRequest,
 };
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
@@ -55,8 +55,8 @@ fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
 
     hold(&mut sim, player, "silenced", 3.0);
     sim.run(0.2);
-    cast(&mut sim, "bolt");
-    cast(&mut sim, "jab");
+    use_skill(&mut sim, "bolt");
+    use_skill(&mut sim, "jab");
     sim.run(1.5);
     assert_eq!(
         (
@@ -74,7 +74,7 @@ fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
 
     hold(&mut sim, player, "stunned", 1.0);
     sim.run(0.2);
-    cast(&mut sim, "bolt");
+    use_skill(&mut sim, "bolt");
     sim.run(0.2);
     assert_eq!(
         refused(&mut sim),
@@ -99,10 +99,10 @@ fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
     sim.send(conn, InteractRequest { target: dummy });
     sim.run(0.1);
     refusals.push(refused(&mut sim));
-    cast(&mut sim, "jab");
+    use_skill(&mut sim, "jab");
     sim.run(0.1);
     refusals.push(refused(&mut sim));
-    cast(&mut sim, "roll");
+    use_skill(&mut sim, "roll");
     sim.run(0.2);
     assert_eq!(
         refusals,
@@ -129,7 +129,14 @@ fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
     sim.run(0.2);
     let jab = sim.id::<SkillDef>("jab");
     assert!(
-        skill::cast(&mut sim.world, dummy, jab, CastAim::None, CastWay::Lent).is_err(),
+        skill::use_skill(
+            &mut sim.world,
+            dummy,
+            jab,
+            SkillAim::None,
+            SkillUseWay::Lent
+        )
+        .is_err(),
         "a ban on every skill stops whoever holds it, a monster as a player"
     );
 
@@ -170,7 +177,7 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
         conn,
         UseSkillRequest {
             skill: lance,
-            aim: CastAim::Actor(dummy),
+            aim: SkillAim::Actor(dummy),
         },
     );
     sim.run(0.3);
@@ -185,11 +192,11 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
             carries(&sim, player, "landed"),
         ),
         (false, false, false),
-        "a cast cut before it is performed costs nothing"
+        "a skill cut before it is performed costs nothing"
     );
     sim.run(2.0);
 
-    cast(&mut sim, "bolt");
+    use_skill(&mut sim, "bolt");
     assert!(sim.run_until(2.0, |world| world.get::<Playing>(player).is_some()));
     hold(&mut sim, player, "silenced", 2.0);
     sim.run(0.5);
@@ -210,7 +217,7 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
     );
 
     lift(&mut sim, player, &["fizzled"]);
-    cast(&mut sim, "bolt");
+    use_skill(&mut sim, "bolt");
     assert!(sim.run_until(2.0, |world| world.get::<Playing>(player).is_some()));
     let apex = sim.world.get::<Playing>(player).expect("the chant").apex;
     let two_ticks = Seconds(2.0 * engine::systems::TICK_HZ.period().as_secs_f32());
@@ -218,12 +225,12 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
         sim.tick();
     }
     let hush = sim.id::<SkillDef>("hush");
-    skill::casting::cast(
+    skill::use_skill(
         &mut sim.world,
         dummy,
         hush,
-        CastAim::Actor(player),
-        skill::CastWay::Lent,
+        SkillAim::Actor(player),
+        skill::SkillUseWay::Lent,
     )
     .expect("the dummy hushes the player");
     sim.run(0.5);
@@ -236,7 +243,7 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
         "a ban another's skill puts on takes hold at once, cutting short a skill about to land"
     );
 
-    cast(&mut sim, "jab");
+    use_skill(&mut sim, "jab");
     sim.run(0.2);
     hold(&mut sim, player, "silenced", 2.0);
     sim.run(1.5);
@@ -247,7 +254,7 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
     lift(&mut sim, player, &["jabbed"]);
     sim.run(1.0);
 
-    cast(&mut sim, "jab");
+    use_skill(&mut sim, "jab");
     sim.run(0.2);
     hold(&mut sim, player, "shackled", 2.0);
     sim.run(1.5);
@@ -258,7 +265,7 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
 }
 
 #[test]
-fn a_skill_with_a_cast_time_is_readied_that_long_and_costs_nothing_until_it_is_performed() {
+fn a_skill_with_a_use_time_is_readied_that_long_and_costs_nothing_until_it_is_performed() {
     let (mut sim, player, _) = yard();
     let ritual = sim.id::<SkillDef>("ritual");
     let chanting = |sim: &Sim| {
@@ -271,65 +278,70 @@ fn a_skill_with_a_cast_time_is_readied_that_long_and_costs_nothing_until_it_is_p
     let readying = |sim: &Sim| {
         let now = sim.world.resource::<WallClock>().now;
         (
-            sim.world.get::<Casting>(player).map(|cast| cast.skill),
+            sim.world
+                .get::<ReadyingSkill>(player)
+                .map(|readying| readying.skill),
             chanting(sim).is_some(),
             cooling(sim, player, "ritual", now),
             carries(sim, player, "invoked"),
         )
     };
 
-    cast(&mut sim, "ritual");
+    use_skill(&mut sim, "ritual");
     sim.run(0.3);
-    let began = sim.world.get::<Casting>(player).copied();
+    let began = sim.world.get::<ReadyingSkill>(player).copied();
     assert_eq!(
         (
-            began.map(|cast| cast.until.since(cast.since)),
+            began.map(|readying| readying.until.since(readying.since)),
             readying(&sim)
         ),
         (Some(Seconds(3.0)), (Some(ritual), true, false, false)),
-        "its caster readies it for the cast time, with nothing spent yet"
+        "its user readies it for the use time, with nothing spent yet"
     );
     assert_eq!(
         chanting(&sim),
-        began.map(|cast| cast.until),
-        "and makes the cast's move over and over until the cast ends"
+        began.map(|readying| readying.until),
+        "and makes its move over and over until the time is up"
     );
-    cast(&mut sim, "ritual");
+    use_skill(&mut sim, "ritual");
     sim.run(2.2);
     assert_eq!(
-        (sim.world.get::<Casting>(player).copied(), readying(&sim)),
+        (
+            sim.world.get::<ReadyingSkill>(player).copied(),
+            readying(&sim)
+        ),
         (began, (Some(ritual), true, false, false)),
-        "asked for again, the cast under way goes on"
+        "asked for again, the use under way goes on"
     );
     sim.run(1.0);
     assert_eq!(
         readying(&sim),
         (None, false, true, true),
-        "the skill is performed as its cast time is up"
+        "the skill is performed as its use time is up"
     );
     lift(&mut sim, player, &["invoked"]);
     sim.run(1.0);
 
     for cut in ["a ban on the skill", "a walk", "another skill"] {
-        cast(&mut sim, "ritual");
+        use_skill(&mut sim, "ritual");
         sim.run(0.5);
         assert_eq!(readying(&sim).0, Some(ritual), "{cut}");
         match cut {
             "a ban on the skill" => hold(&mut sim, player, "silenced", 1.0),
             "a walk" => walk(&mut sim, Pos::new(HOME.x, HOME.y + 1.0)),
-            _ => cast(&mut sim, "roll"),
+            _ => use_skill(&mut sim, "roll"),
         }
         sim.run(0.3);
         assert_eq!(
             readying(&sim),
             (None, false, false, false),
-            "{cut} cuts the cast, and its move with it"
+            "{cut} cuts the use, and its move with it"
         );
         sim.run(4.0);
         assert_eq!(
             readying(&sim),
             (None, false, false, false),
-            "a cast cut short by {cut} is never performed, and cost nothing"
+            "a use cut short by {cut} is never performed, and cost nothing"
         );
         lift(&mut sim, player, &["rolled"]);
     }
@@ -344,7 +356,7 @@ fn no_one_else_singles_out_an_actor_exempt_from_targeting() {
 
     let conn = sim.conn(1);
     let lance = sim.id::<SkillDef>("lance");
-    let aim = CastAim::Actor(dummy);
+    let aim = SkillAim::Actor(dummy);
     sim.send(conn, UseSkillRequest { skill: lance, aim });
     sim.run(0.5);
     let mut refusals = vec![refused(&mut sim)];
@@ -357,7 +369,7 @@ fn no_one_else_singles_out_an_actor_exempt_from_targeting() {
     );
 
     let (burst, around) = (sim.id::<SkillDef>("burst"), position(&sim.world, player));
-    let aim = CastAim::Point(around.expect("position").into());
+    let aim = SkillAim::Point(around.expect("position").into());
     sim.send(conn, UseSkillRequest { skill: burst, aim });
     sim.run(0.5);
     assert!(
@@ -369,7 +381,7 @@ fn no_one_else_singles_out_an_actor_exempt_from_targeting() {
 /// A yard with a player who knows a spell that chants, a reflex and a plain skill that lands
 /// after a wait, a dummy standing off, and the statuses that hold each ban.
 fn yard() -> (Sim, Entity, Entity) {
-    let caster = |name: &str, types: Value, steps: Value| {
+    let on_self = |name: &str, types: Value, steps: Value| {
         json!({
             "name": name,
             "icon": "icons/status.png",
@@ -417,7 +429,7 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({ "name": "Reflex", "icon": "icons/status.png" }),
         )
         .row("skill", "bolt", {
-            let mut bolt = caster(
+            let mut bolt = on_self(
                 "Bolt",
                 json!([path("skill_types", "spell")]),
                 json!([
@@ -431,20 +443,20 @@ fn yard() -> (Sim, Entity, Entity) {
         .row(
             "skill",
             "roll",
-            caster(
+            on_self(
                 "Roll",
                 json!([path("skill_types", "reflex")]),
                 json!([marks("rolled")]),
             ),
         )
         .row("skill", "ritual", {
-            let mut ritual = caster(
+            let mut ritual = on_self(
                 "Ritual",
                 json!([path("skill_types", "spell")]),
                 json!([marks("invoked")]),
             );
             ritual["cooldown"] = json!(1.0);
-            ritual["cast_time"] = json!({ "seconds": 3.0, "move": "chant" });
+            ritual["use_time"] = json!({ "seconds": 3.0, "move": "chant" });
             ritual
         })
         .row(
@@ -464,7 +476,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .row(
             "skill",
             "jab",
-            caster(
+            on_self(
                 "Jab",
                 json!([]),
                 json!([{ "wait": { "seconds": 0.8 } }, marks("jabbed")]),
@@ -582,20 +594,20 @@ fn yard() -> (Sim, Entity, Entity) {
         .add((movement::file_by_chunk, status::expire))
         .add((
             movement::move_request,
-            skill::casting::request,
+            skill::using::request,
             item::use_item,
             item::pickup_request,
             resource::gather_request,
             interact::interact_request,
             combat::request,
-            skill::casting::cut_barred,
+            skill::using::cut_barred,
             actor::playing::progress,
         ))
         .plan((
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
@@ -671,14 +683,14 @@ fn walk(sim: &mut Sim, to: Pos<Meters>) {
     );
 }
 
-fn cast(sim: &mut Sim, skill: &str) {
+fn use_skill(sim: &mut Sim, skill: &str) {
     let skill = sim.id::<SkillDef>(skill);
     let conn = sim.conn(1);
     sim.send(
         conn,
         UseSkillRequest {
             skill,
-            aim: CastAim::None,
+            aim: SkillAim::None,
         },
     );
 }

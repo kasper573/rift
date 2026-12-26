@@ -50,7 +50,7 @@ pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, ta
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, DraftStands, ListLook, Outline};
-pub(crate) use self::ranks::RankCasters;
+pub(crate) use self::ranks::RankUsers;
 use self::row::Known;
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{rows_told, topic_step};
@@ -58,6 +58,7 @@ use crate::day;
 use crate::forms::{self, AddedKind, FormChange, FormCx, FoundBy, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
+use crate::views::skill;
 
 /// What a value on a page of steps is, by the shape its type gives it.
 pub(crate) enum Held<'a> {
@@ -107,7 +108,7 @@ pub(crate) struct DamageAtRanks {
 }
 
 /// What the damage steps of the skill `value`, the form being of it, come to at each of its
-/// `ranks`: a plain number is the same at every rank, and a step whose amount only a cast can
+/// `ranks`: a plain number is the same at every rank, and a step whose amount only a use can
 /// answer is left out.
 pub(crate) fn damage_at_ranks(cx: &mut FormCx, value: &Value, ranks: usize) -> Vec<DamageAtRanks> {
     let mut asked = Vec::new();
@@ -419,10 +420,10 @@ impl Borne {
     /// What the rows that last are headed by, and when they count.
     fn lasting(self) -> (&'static str, &'static str) {
         match self {
-            Borne::Worn => ("While worn", "Counts only while it is worn or held."),
+            Borne::Worn => ("While equipped", "Counts only while it is worn or held."),
             Borne::Carried => ("While carried", "Counts while it is carried."),
             Borne::Undecided => (
-                "While worn or carried",
+                "While equipped or carried",
                 "Pick a category: it decides which.",
             ),
         }
@@ -599,7 +600,6 @@ fn read_by_itself(project: &Project, heading: &Value) -> Option<Trigger> {
 /// how every page says it.
 fn heading_reads(table: &str, word: &str) -> Option<&'static str> {
     const READS: &[(&str, &str, &str)] = &[
-        (SkillDef::TABLE, "when_used", "When cast"),
         (NpcDef::TABLE, "when_started", "When it appears"),
         (ItemDef::TABLE, "when_started", "When put on"),
         (ItemDef::TABLE, "when_ended", "When taken off"),
@@ -1050,7 +1050,7 @@ fn talks(written: Option<&Value>, waiting: &Waiting) -> bool {
 }
 
 /// Every heading with its steps: those the file holds, the one a thing of the kind stands with
-/// from the start, and those added that the file doesn't hold yet. A heading is written with its
+/// from the start unless it is a skill that is passive, and those added that the file doesn't hold yet. A heading is written with its
 /// first step.
 fn headings(
     ui: &mut Ui,
@@ -1085,7 +1085,9 @@ fn headings(
             .filter_map(keyed)
             .any(|(held, _)| held == word)
     };
-    if let Some(standing) = owner.standing()
+    let passive = owner.table == SkillDef::TABLE
+        && skill::is_passive(cx.project, cx.row_key.as_deref().unwrap_or_default(), value);
+    if let Some(standing) = owner.standing().filter(|_| !passive)
         && !has(standing, waiting)
         && let Some(fresh) = menu::fresh_heading(standing)
     {

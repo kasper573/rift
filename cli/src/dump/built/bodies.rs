@@ -881,7 +881,7 @@ impl LookOffer {
                     })
                     .collect(),
             ),
-            LookOptionOf::Clothes { .. } => {
+            LookOptionOf::Pieces { .. } => {
                 let own = pieces_of(&drawn(content, model, bare));
                 Offers::Parts(
                     choices

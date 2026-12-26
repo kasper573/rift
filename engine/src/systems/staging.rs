@@ -19,7 +19,7 @@ use crate::systems::movement::{self, MoveRequest, MoveSeq, Position};
 use crate::systems::notification::{self, notice};
 use crate::systems::npc::Npc;
 use crate::systems::player::{conn_player, may_command, tell_clocks};
-use crate::systems::skill::casting::CastAim;
+use crate::systems::skill::using::SkillAim;
 use crate::systems::{
     GameSettings, ServerClocks, WorldArea, from_client, run_day, start_clocks, stat,
 };
@@ -144,7 +144,7 @@ pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), St
         Staging::Mount { mount } if mount.get(world.resource::<Content>()).ridden.is_none() => {
             return Err("nobody can ride that body".to_owned());
         }
-        Staging::Mount { mount } => mount::call(world, player, mount, CastAim::None)
+        Staging::Mount { mount } => mount::call(world, player, mount, SkillAim::None)
             .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,
         Staging::Dismount => mount::step_off(world, player, None)
             .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,

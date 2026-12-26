@@ -14,8 +14,8 @@ use super::Action;
 use super::appearance::BodySize;
 use super::rigging;
 use super::skeleton::{
-    BodyEasing, BodyRegion, ClipName, ClothesGroup, EquipmentSlot, JointName, LocalOffset,
-    LocalTurn, LookOptionKey, MAX_CUES, MAX_HANDS, NameKind, PieceKey, PlayName, Swatch, Times,
+    BodyEasing, BodyRegion, ClipName, EquipmentSlot, JointName, LocalOffset, LocalTurn,
+    LookOptionKey, MAX_CUES, MAX_HANDS, NameKind, PieceGroupKey, PieceKey, PlayName, Swatch, Times,
     TintName,
 };
 use super::stance::StanceId;
@@ -44,7 +44,7 @@ pub type BodyId = ContentId<BodyDef>;
 pub struct BodyDef {
     #[serde(skip)]
     pub model: BodyModel,
-    /// The words replaced in the names of the clips and the clothes this body takes from the one it
+    /// The words replaced in the names of the clips and the pieces this body takes from the one it
     /// is based on, such as one name for hers.
     #[schemars(transform = SchemaMark::OfBase.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the same names"))]
@@ -127,7 +127,7 @@ pub struct BodyDef {
     pub squash: Option<SquashedJoint>,
     /// How the body goes from one way of standing to the next.
     pub eases: BodyEasing,
-    /// The clothes the body has on of itself, under everything else.
+    /// The pieces the body has on of itself, under everything else.
     #[schemars(title = "Has on of itself")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wears: Vec<PieceKey>,
@@ -136,14 +136,14 @@ pub struct BodyDef {
     #[schemars(transform = SchemaMark::Words.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<EquipmentSlot>,
-    /// The picture all its clothes are drawn with.
+    /// The picture all its pieces are drawn with.
     #[schemars(transform = SchemaMark::Blank.with("the model's own materials"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<ImageRef>,
     /// What a portrait shows of the body.
     #[schemars(title = "Portrait shows")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    #[schemars(transform = SchemaMark::Blank.with("whatever players choose the clothes of"))]
+    #[schemars(transform = SchemaMark::Blank.with("whatever players choose the pieces of"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait: Option<Vec<BodyRegion>>,
     /// The colours the body is painted in, in the order they are laid.
@@ -151,12 +151,12 @@ pub struct BodyDef {
     #[schemars(transform = laid_as_group)]
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub paints: IndexMap<TintName, BodyPaint>,
-    /// The clothes there are for the body.
-    #[schemars(title = "Clothes")]
+    /// What there is to lay over the body: hair, beards, clothes and the like.
+    #[schemars(title = "Pieces")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = laid_as_group)]
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub wardrobe: IndexMap<ClothesGroup, WardrobeGroup>,
+    pub wardrobe: IndexMap<PieceGroupKey, WardrobeGroup>,
     /// What players may choose of their look, in the order they are asked.
     #[schemars(title = "Players may choose")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -870,8 +870,8 @@ pub struct BodyPaint {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub metal: bool,
-    /// A grey picture, white where the body's clothes are painted in it.
-    #[schemars(transform = SchemaMark::Blank.with("only clothes that say where"))]
+    /// A grey picture, white where the body's pieces are painted in it.
+    #[schemars(transform = SchemaMark::Blank.with("only pieces that say where"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<ImageRef>,
     /// The colours players may choose between.
@@ -880,7 +880,7 @@ pub struct BodyPaint {
     pub swatches: Vec<Swatch>,
 }
 
-/// Clothes that go on the same part of a body.
+/// Pieces that go on the same part of a body.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = laid_as_group)]
 #[serde(deny_unknown_fields)]
@@ -904,7 +904,7 @@ pub struct WardrobeGroup {
     pub pieces: IndexMap<PieceKey, WardrobePiece>,
 }
 
-/// One piece of clothing.
+/// One of a body's pieces: hair, a beard, a shirt, whatever is laid over its own model.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = laid_as_group)]
 #[serde(deny_unknown_fields)]
@@ -915,7 +915,7 @@ pub struct WardrobePiece {
     pub id: Option<String>,
     /// The models it is made of.
     pub files: Vec<ModelRef>,
-    /// Whether only this body wears it, and none that takes its clothes under other names.
+    /// Whether only this body wears it, and none that takes its pieces under other names.
     #[schemars(title = "Only for this body")]
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
@@ -976,9 +976,9 @@ pub enum ChosenByPlayers {
     /// How large it stands.
     #[schemars(title = "How large")]
     Size(SizeRange),
-    /// Which piece of a group of clothes it wears, or none.
-    #[schemars(title = "Clothes")]
-    Clothes(ClothesGroup),
+    /// Which piece of a group it wears, or none.
+    #[schemars(title = "Pieces")]
+    Pieces(PieceGroupKey),
     /// Which of a paint's colours it is painted in.
     #[schemars(title = "A colour")]
     Paint(TintName),
@@ -1001,7 +1001,7 @@ impl ChosenByPlayers {
         match self {
             ChosenByPlayers::Body => LookOptionKey::new(LookOptionKey::BODY),
             ChosenByPlayers::Size(_) => LookOptionKey::new(LookOptionKey::SIZE),
-            ChosenByPlayers::Clothes(group) => LookOptionKey::new(group.0.clone()),
+            ChosenByPlayers::Pieces(group) => LookOptionKey::new(group.0.clone()),
             ChosenByPlayers::Paint(paint) => LookOptionKey::new(paint.0.clone()),
         }
     }
@@ -1140,7 +1140,7 @@ impl BodyDef {
     }
 
     /// Every piece there is for it, with the group it is in.
-    pub fn pieces(&self) -> impl Iterator<Item = (&ClothesGroup, &PieceKey, &WardrobePiece)> {
+    pub fn pieces(&self) -> impl Iterator<Item = (&PieceGroupKey, &PieceKey, &WardrobePiece)> {
         self.wardrobe.iter().flat_map(|(group, of)| {
             of.pieces
                 .iter()
@@ -1148,12 +1148,12 @@ impl BodyDef {
         })
     }
 
-    /// The regions a portrait of it shows: those it says, or those of the clothes players choose.
+    /// The regions a portrait of it shows: those it says, or those of the pieces players choose.
     pub fn shown_in_portrait(&self) -> Vec<BodyRegion> {
         self.portrait.clone().unwrap_or_else(|| {
             let mut regions = Vec::new();
             for chosen in &self.players_choose {
-                let ChosenByPlayers::Clothes(group) = chosen else {
+                let ChosenByPlayers::Pieces(group) = chosen else {
                     continue;
                 };
                 let covers = self.wardrobe.get(group).into_iter();

@@ -11,7 +11,7 @@ use engine::systems::mail::InboxView;
 use engine::systems::mount;
 use engine::systems::movement::{self, position};
 use engine::systems::player::{ClientId, Players};
-use engine::systems::skill::CastAim;
+use engine::systems::skill::SkillAim;
 use engine::systems::social_request::RequestAnswer;
 use engine::systems::trade::{self, TradeAsk, TradeRequest, TradeView};
 use engine::systems::{combat, request_sources};
@@ -223,7 +223,7 @@ fn a_trade_ends_for_both_when_either_cancels_or_can_no_longer_trade() {
             |host| {
                 let hale = host.character(2);
                 let horse = host.server.village.id::<BodyDef>("horse");
-                mount::call(&mut host.server.village.world, hale, horse, CastAim::None)
+                mount::call(&mut host.server.village.world, hale, horse, SkillAim::None)
                     .expect("a horse to ride");
             },
         ),

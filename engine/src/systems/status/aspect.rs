@@ -686,7 +686,7 @@ pub struct Dealt {
 
 /// The aspect's actor used a skill: one of those named, or any.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
-pub struct Cast {
+pub struct SkillUsed {
     #[schemars(extend("default" = SkillSet::default()))]
     #[serde(default, skip_serializing_if = "SkillSet::is_all")]
     pub skills: SkillSet,
@@ -764,7 +764,7 @@ impl EventDef for Dealt {
     }
 }
 
-impl EventDef for Cast {
+impl EventDef for SkillUsed {
     fn owners(&self) -> &'static [RunnerKind] {
         ASPECTS
     }

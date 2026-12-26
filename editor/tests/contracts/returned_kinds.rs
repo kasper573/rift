@@ -144,7 +144,7 @@ fn game() -> Game {
             &testkit::body_clips(),
             json!({ "retarget": [{ "clips": [JABS], "joints": own }] }),
         )
-        .clothes(BODY, "head", &["cap"]);
+        .pieces(BODY, "head", &["cap"]);
     let [_, body, piece, clips] = kinds().try_into().unwrap_or_else(|_| panic!("four kinds"));
     game.part("body", BODY, ".glb", body.finished)
         .asset(&piece.file, piece.finished)

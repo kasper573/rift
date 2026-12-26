@@ -222,7 +222,7 @@ fn a_monster_uses_its_skill_on_the_player_it_fights() {
         let hexed = sim.id::<StatusEffectDef>("hexed");
         assert!(
             sim.run_until(5.0, |world| status::has(world, player, hexed)),
-            "{case}: the skill its script casts lands, though it is coming for the player"
+            "{case}: the skill its script uses lands, though it is coming for the player"
         );
         assert!(
             sim.run_until(10.0, |world| stat::effective(
@@ -409,7 +409,7 @@ fn fighting(sim: &mut Sim) {
         .add((combat::request, actor::playing::progress))
         .add(skill::hotbar::settle_basic_attack)
         .add(reach::mirror_engaged)
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             npc::ApproachWatchers::default(),
@@ -440,7 +440,7 @@ fn swinging(game: Game, in_turn: bool) -> Game {
 }
 
 /// What the file of a monster says that hunts, and uses `skill` on whoever comes near, trying
-/// until it is cast.
+/// until it is used.
 fn noticing(skill: &str) -> serde_json::Value {
     let tried = json!([{ "go_to": { "topic": "use" } }]);
     let mut monster = hunting(8.0);

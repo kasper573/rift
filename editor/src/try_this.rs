@@ -400,8 +400,8 @@ fn with_skill(
         first_on_bar(content, &mut wearing, OnBar::Skill(skill));
         return whole(content, wearing, |kept| kept.worn(content).contains(&item));
     }
-    let casts = items().find(|item| item.get(content).casts == Some(skill));
-    let item = casts.ok_or(NOTHING_TEACHES)?;
+    let using = items().find(|item| item.get(content).uses_skill == Some(skill));
+    let item = using.ok_or(NOTHING_TEACHES)?;
     let mut carrying = with_item(content, character, item)?;
     first_on_bar(content, &mut carrying, OnBar::Item(item));
     whole(content, carrying, |kept| {

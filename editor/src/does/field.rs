@@ -229,8 +229,8 @@ fn counted(
     }
 }
 
-/// The line the formula `value`, counted in `unit`, is typed on, which takes a per cent sign after
-/// what is counted in per cent.
+/// The line the formula `value`, counted in `unit`, is typed on, which takes a percent sign after
+/// what is counted in percent.
 pub(super) fn line_in(
     ui: &mut Ui,
     cx: &mut FormCx,

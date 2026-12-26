@@ -1,5 +1,5 @@
 //! A thing read as far as it stands: one new effect without a file yet must not keep a tool from
-//! showing a creature's hundred clothes. The least in the thing that holds what lacks is left out
+//! showing a creature's hundred pieces. The least in the thing that holds what lacks is left out
 //! of the read, and put back where it was when the thing is written.
 
 use std::collections::{BTreeMap, BTreeSet};

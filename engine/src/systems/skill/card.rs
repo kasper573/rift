@@ -405,8 +405,8 @@ fn use_line(content: &Content, skill: SkillId, rank: Rank) -> String {
     if let Some(range) = def.range_at(rank).filter(|_| ranged) {
         parts.push(words.range_of(range.0));
     }
-    if let Some(cast) = &def.cast_time {
-        parts.push(words.cast_time_of(cast.seconds.0));
+    if let Some(time) = &def.use_time {
+        parts.push(words.use_time_of(time.seconds.0));
     }
     let cooldown = def.cooldown_at(rank);
     if cooldown.0 > 0.0 {

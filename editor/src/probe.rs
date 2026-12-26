@@ -483,7 +483,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 .map(|arrow| EditorSpellArrow {
                     to: arrow.to,
                     share: arrow.share,
-                    per_cent: arrow.per_cent,
+                    percent: arrow.percent,
                     rect: at(arrow.rect),
                 })
                 .collect(),

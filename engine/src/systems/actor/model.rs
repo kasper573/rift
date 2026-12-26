@@ -836,12 +836,12 @@ impl ActorModel {
         let own = self.skin.iter().cloned();
         Figure {
             rig: self.rig.tree.clone(),
-            skins: own.chain(self.clothes(look)).collect(),
+            skins: own.chain(self.pieces(look)).collect(),
         }
     }
 
     /// The pieces of `look` alone, without the body's own mesh.
-    pub fn clothes(&self, look: &BodyLook) -> Vec<Skin> {
+    pub fn pieces(&self, look: &BodyLook) -> Vec<Skin> {
         let paints = self.def.paint_colours();
         let worn = look.pieces.iter().filter_map(|laid| {
             let colours = laid.colours.over(&paints);

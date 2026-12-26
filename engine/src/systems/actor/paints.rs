@@ -1,4 +1,4 @@
-//! Where the paints of a body lie on its clothes: which of them each piece shows, and what the
+//! Where the paints of a body lie on its pieces: which of them each piece shows, and what the
 //! pictures that mark them must be.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

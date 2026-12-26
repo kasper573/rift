@@ -1,4 +1,4 @@
-//! What an amount is counted in, points or per cent, and the row that boosts a stat: what it makes
+//! What an amount is counted in, points or percent, and the row that boosts a stat: what it makes
 //! of the stat of whoever the game is played as.
 
 use engine::core::content::{ContentFile, SchemaMark};
@@ -26,21 +26,21 @@ use crate::schema;
 
 const UNIT_WIDTH: f32 = 110.0;
 
-/// What an amount is counted in. A file holds per cents as a share.
+/// What an amount is counted in. A file holds percentages as a share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AmountUnit {
     Points,
-    PerCent,
+    Percent,
 }
 
 impl AmountUnit {
-    pub const ALL: [AmountUnit; 2] = [AmountUnit::Points, AmountUnit::PerCent];
+    pub const ALL: [AmountUnit; 2] = [AmountUnit::Points, AmountUnit::Percent];
 
     /// What the boost `body` counts in.
     pub fn of(body: &Value) -> AmountUnit {
         let share = body.get(field_name!(BoostRow, share));
         if share.and_then(Value::as_bool) == Some(true) || always_a_share(body) {
-            AmountUnit::PerCent
+            AmountUnit::Percent
         } else {
             AmountUnit::Points
         }
@@ -57,28 +57,28 @@ impl AmountUnit {
 
     /// What a number of the shape `shape` is counted in whatever stands beside it.
     pub fn of_share(shape: &Value) -> Option<AmountUnit> {
-        (SchemaMark::Share.is_on(shape)).then_some(AmountUnit::PerCent)
+        (SchemaMark::Share.is_on(shape)).then_some(AmountUnit::Percent)
     }
 
     /// How a table's cell holds it.
     pub fn word(self) -> &'static str {
         match self {
             AmountUnit::Points => "points",
-            AmountUnit::PerCent => "per_cent",
+            AmountUnit::Percent => "percent",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             AmountUnit::Points => "points",
-            AmountUnit::PerCent => "per cent",
+            AmountUnit::Percent => "percent",
         }
     }
 
     fn about(self) -> &'static str {
         match self {
             AmountUnit::Points => "Added to the number.",
-            AmountUnit::PerCent => "So much of the number is added to it.",
+            AmountUnit::Percent => "So much of the number is added to it.",
         }
     }
 
@@ -86,7 +86,7 @@ impl AmountUnit {
     pub fn said(self, stated: &Value) -> Value {
         match self {
             AmountUnit::Points => stated.clone(),
-            AmountUnit::PerCent => formula::in_per_cent(stated),
+            AmountUnit::Percent => formula::in_percent(stated),
         }
     }
 
@@ -94,19 +94,19 @@ impl AmountUnit {
     pub fn stated(self, said: &Value) -> Value {
         match self {
             AmountUnit::Points => said.clone(),
-            AmountUnit::PerCent => formula::as_share(said),
+            AmountUnit::Percent => formula::as_share(said),
         }
     }
 
     /// The amount `typed` in a box counted in this, without the sign of the unit after it.
     pub fn without_sign(self, typed: &str) -> &str {
         let bare = typed.trim_end().strip_suffix('%');
-        let bare = bare.filter(|_| self == AmountUnit::PerCent);
+        let bare = bare.filter(|_| self == AmountUnit::Percent);
         bare.unwrap_or(typed)
     }
 
     /// As [`Self::without_sign`], where `typed` may work on the number that stands there: a sign
-    /// after that is of the number's own per cents.
+    /// after that is of the number's own percentages.
     pub fn without_sign_unless_relative(self, typed: &str) -> &str {
         if is_relative(typed) {
             typed
@@ -128,7 +128,7 @@ impl AmountUnit {
             *by = self.stated(&was.said(by));
         }
         let share = field_name!(BoostRow, share);
-        if self == AmountUnit::PerCent && !fixed {
+        if self == AmountUnit::Percent && !fixed {
             fields.insert(share.to_owned(), Value::Bool(true));
         } else {
             fields.shift_remove(share);
@@ -182,7 +182,7 @@ impl BoostAmount {
     /// things each keeps the number it says.
     pub fn settle(self, cx: &mut FormCx, body: &mut Value) {
         let unit = if always_a_share(body) {
-            AmountUnit::PerCent
+            AmountUnit::Percent
         } else {
             self.picked.unwrap_or(self.unit)
         };
@@ -200,14 +200,14 @@ impl BoostAmount {
 }
 
 /// What the amount at `path`, of the shape `shape`, is counted in where that is said: that of a
-/// boost in what its row picks, and a share of a whole always in per cent.
+/// boost in what its row picks, and a share of a whole always in percent.
 pub(crate) fn unit_at(cx: &FormCx, shape: &Value, path: &str) -> Option<AmountUnit> {
     let of_boost = cx.boosts.as_ref().and_then(|boost| boost.unit_at(path));
     of_boost.or_else(|| AmountUnit::of_share(shape))
 }
 
 /// The row `body`, written with `word` and of the shape `shape`, with each number of it that is
-/// counted in per cent said in words, for what tells of a row by the numbers it states.
+/// counted in percent said in words, for what tells of a row by the numbers it states.
 pub(crate) fn in_words(root: &Value, (word, shape): (&str, &Value), body: &Value) -> Value {
     let shape = schema::non_null(root, shape);
     let Some(fields) = body.as_object() else {
@@ -216,7 +216,7 @@ pub(crate) fn in_words(root: &Value, (word, shape): (&str, &Value), body: &Value
     let fields = fields.iter().map(|(name, held)| {
         let of = schema::property(shape, name);
         let unit = AmountUnit::of_field((word, name), of, body);
-        let unit = unit.filter(|unit| *unit == AmountUnit::PerCent);
+        let unit = unit.filter(|unit| *unit == AmountUnit::Percent);
         let number = unit.and_then(|unit| Some((unit, unit.said(held).as_f64()?)));
         let said = number.map(|(unit, number)| {
             let label = schema::label(name, of).to_lowercase();
@@ -300,7 +300,7 @@ pub(super) fn yours(cx: &mut FormCx, owner: &Owner, body: &Value, path: &str) ->
         .into_iter()
         .map(|amount| match AmountUnit::of(body) {
             AmountUnit::Points => BoostBy::Points(amount as f32),
-            AmountUnit::PerCent => BoostBy::Share(amount as f32),
+            AmountUnit::Percent => BoostBy::Share(amount as f32),
         });
     let boosts: Vec<BoostBy> = boosts.collect();
     let content = cx.content.as_ref()?;

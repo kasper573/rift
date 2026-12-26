@@ -495,7 +495,7 @@ pub struct FormState {
     /// A step a page asked for with a thing made for it, until the list it goes into adds it.
     pub(crate) step_made: Option<crate::does::StepMade>,
     /// Who the formulas of the skills shown were worked out for.
-    pub(crate) at_ranks: crate::does::RankCasters,
+    pub(crate) at_ranks: crate::does::RankUsers,
     /// What those who give the statuses shown do by them.
     pub(crate) given: crate::does::StatusGivers,
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
@@ -1706,7 +1706,8 @@ fn settled_whole(cx: &mut FormCx, stands: &Standing, path: &str) {
 fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Option<String> {
     let said = cx.terms.said.get(field.name);
     let said = said.filter(|_| cx.is_at_top(path)).map(String::as_str);
-    let about = said.or_else(|| about(cx.root, field.schema));
+    let plain = cx.is_at_top(path) && cx.terms.plain.contains(&field.name);
+    let about = said.or_else(|| about(cx.root, field.schema).filter(|_| !plain));
     let more = match (&cx.starts, &cx.several) {
         (Some(starts), _) => starts.used(path),
         (None, Some(_)) if stands.mixed().is_some() && holds_numbers(cx.root, field.schema) => {

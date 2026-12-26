@@ -24,7 +24,7 @@ const DARK: Rgb = Rgb([90, 60, 40]);
 const RED: Rgb = Rgb([200, 30, 30]);
 
 #[test]
-fn an_options_choices_follow_from_the_bodies_their_clothes_and_their_swatches() {
+fn an_options_choices_follow_from_the_bodies_their_pieces_and_their_swatches() {
     struct Case {
         case: &'static str,
         option: &'static str,
@@ -165,8 +165,8 @@ fn an_option_frames_the_face_when_it_changes_only_what_a_portrait_shows() {
     let plain = dressed_in(&content, "man", &[], &[]);
     let cloaked = dressed_in(&content, "man", &["cloak"], &[]);
     for (case, look, key, framing) in [
-        ("clothes over the hair", &plain, "hair", LookFraming::Face),
-        ("clothes over the beard", &plain, "beard", LookFraming::Face),
+        ("pieces over the hair", &plain, "hair", LookFraming::Face),
+        ("pieces over the beard", &plain, "beard", LookFraming::Face),
         (
             "a paint the look shows on the head alone",
             &plain,
@@ -186,7 +186,7 @@ fn an_option_frames_the_face_when_it_changes_only_what_a_portrait_shows() {
             LookFraming::Body,
         ),
         ("the body", &plain, "body", LookFraming::Body),
-        ("clothes over the arms", &plain, "arms", LookFraming::Body),
+        ("pieces over the arms", &plain, "arms", LookFraming::Body),
         ("the size", &plain, "size", LookFraming::Body),
     ] {
         let option = option(&content, look, key);
@@ -365,7 +365,7 @@ fn a_look_based_on_a_shared_one_is_that_look_but_for_what_it_says_itself() {
             ),
         ),
         (
-            "other clothes",
+            "other pieces",
             json!({ "wears": ["bun"] }),
             ("man", &["bun"], &[("skin", DARK), ("cloth", RED)], 1.1),
         ),
@@ -479,15 +479,15 @@ fn what_players_choose_of_a_body_must_not_contradict_itself() {
     type Change = fn(&mut Value);
     let cases: [(&str, Change, &str); 6] = [
         (
-            "the same clothes twice",
-            |man| man["players_choose"] = json!([{ "clothes": "hair" }, { "clothes": "hair" }]),
+            "the same pieces twice",
+            |man| man["players_choose"] = json!([{ "pieces": "hair" }, { "pieces": "hair" }]),
             "players choose hair twice",
         ),
         (
-            "clothes over a region of two choices",
+            "pieces over a region of two choices",
             |man| {
                 man["wardrobe"]["back"]["covers"] = json!(["back", "hair"]);
-                man["players_choose"] = json!([{ "clothes": "hair" }, { "clothes": "back" }]);
+                man["players_choose"] = json!([{ "pieces": "hair" }, { "pieces": "back" }]);
             },
             "both cover hair",
         ),
@@ -502,8 +502,8 @@ fn what_players_choose_of_a_body_must_not_contradict_itself() {
             "from 1.2 to 0.8",
         ),
         (
-            "clothes the body doesn't have",
-            |man| man["players_choose"] = json!([{ "clothes": "hats" }]),
+            "pieces the body doesn't have",
+            |man| man["players_choose"] = json!([{ "pieces": "hats" }]),
             "there is no group hats",
         ),
         (
@@ -531,7 +531,7 @@ fn what_players_choose_of_a_body_must_not_contradict_itself() {
 }
 
 /// A man, and a woman based on him, whose players choose hair, a beard, skin, the body, sleeves,
-/// cloth and a size. Of his clothes the short hair and the beard are only his, the sleeves are two
+/// cloth and a size. Of his pieces the short hair and the beard are only his, the sleeves are two
 /// models over both arms, and a cloak is no choice. The head, the tunic and the cloak are drawn in
 /// the body's picture: skin lies where the head and the cloak do on it, and cloth where the tunic
 /// does.
@@ -584,11 +584,11 @@ fn looks_cloaked(cloak: Vec2) -> Game {
             "back": { "covers": ["back"], "pieces": { "cloak": painted("cloak") } },
         },
         "players_choose": [
-            { "clothes": "hair" },
-            { "clothes": "beard" },
+            { "pieces": "hair" },
+            { "pieces": "beard" },
             { "paint": "skin" },
             "body",
-            { "clothes": "arms" },
+            { "pieces": "arms" },
             { "paint": "cloth" },
             { "size": { "from": 0.9, "to": 1.1 } },
         ],

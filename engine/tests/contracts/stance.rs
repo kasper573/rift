@@ -458,7 +458,7 @@ fn armed(game: Game) -> (Sim, Entity) {
         ))
         .add((status::expire, reward::kills))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

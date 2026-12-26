@@ -1928,8 +1928,8 @@ pub fn worked_out(tree: &Value, known: &dyn Fn(&Value) -> Option<f64>) -> Option
     }
 }
 
-/// `share`, a number or a formula of a share, as one of per cents.
-pub(super) fn in_per_cent(share: &Value) -> Value {
+/// `share`, a number or a formula of a share, as one of percentages.
+pub(super) fn in_percent(share: &Value) -> Value {
     match share.as_f64() {
         // What a number loses to being counted in halves shows in no place a file has.
         Some(share) => number_value((share * HUNDRED * 1e9).round() / 1e9),
@@ -1937,11 +1937,11 @@ pub(super) fn in_per_cent(share: &Value) -> Value {
     }
 }
 
-/// `per_cent`, a number or a formula of per cents, as one of a share.
-pub(super) fn as_share(per_cent: &Value) -> Value {
-    match per_cent.as_f64() {
-        Some(per_cent) => number_value(per_cent / HUNDRED),
-        None => by_hundred(per_cent, "/", "*"),
+/// `percent`, a number or a formula of percentages, as one of a share.
+pub(super) fn as_share(percent: &Value) -> Value {
+    match percent.as_f64() {
+        Some(percent) => number_value(percent / HUNDRED),
+        None => by_hundred(percent, "/", "*"),
     }
 }
 

@@ -1,4 +1,4 @@
-//! Every piece of clothing of every body, each by an id of its own for as long as the game runs, and
+//! Every piece of every body's wardrobe, each by an id of its own for as long as the game runs, and
 //! by its identity in what is saved.
 
 use std::collections::HashMap;
@@ -7,10 +7,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::body::{BodyDef, BodyId};
-use super::skeleton::{ClothesGroup, PieceKey};
+use super::skeleton::{PieceGroupKey, PieceKey};
 use crate::core::content::Content;
 
-/// A piece of clothing, valid only within the content it was found in. What a client sends may
+/// A piece of a body's wardrobe, valid only within the content it was found in. What a client sends may
 /// name any number, so one is looked up, never taken to be there.
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
@@ -38,7 +38,7 @@ pub struct PieceEntry {
     /// What saves name it by.
     pub identity: String,
     pub body: BodyId,
-    pub group: ClothesGroup,
+    pub group: PieceGroupKey,
     pub key: PieceKey,
 }
 

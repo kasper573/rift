@@ -30,7 +30,7 @@ pub struct LookDef {
     #[schemars(transform = SchemaMark::Blank.with("the shared look's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<BodyId>,
-    /// The clothes laid over those the body has on of itself.
+    /// The pieces laid over those the body has on of itself.
     #[schemars(transform = SchemaMark::Blank.with("the shared look's, or only what the body itself wears"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wears: Option<Vec<PieceKey>>,

@@ -353,9 +353,9 @@ fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_ha
         ("+0", [20.0, 8.0, 6.0]),
     ];
     let points = points.map(|(typed, left)| (typed, left, false));
-    let per_cent = points.map(|(typed, left, _)| (typed, left, true));
+    let percent = points.map(|(typed, left, _)| (typed, left, true));
     let signed = ("25%", [25.0, 25.0, 25.0], true);
-    for (typed, left, share) in points.into_iter().chain(per_cent).chain([signed]) {
+    for (typed, left, share) in points.into_iter().chain(percent).chain([signed]) {
         let scratch = tempfile::tempdir().expect("scratch");
         let (mut editor, all) = plated(&scratch, |by| plate(by, share));
         let mut page = Page::at(&mut editor, "npc", all.clone());
@@ -381,7 +381,7 @@ fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_ha
     let (mut editor, all) = plated(&scratch, |by| plate(by, false));
     let mut page = Page::at(&mut editor, "npc", all.clone());
     page.click_on(&mut editor, "points");
-    let unit = page.drawn.choice("per cent");
+    let unit = page.drawn.choice("percent");
     page.click(&mut editor, unit);
     for (path, by) in all.iter().zip([20.0, 8.0, 6.0]) {
         let stated = boost_of(&file_of(&mut editor, path));

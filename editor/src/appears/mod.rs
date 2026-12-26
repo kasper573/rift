@@ -728,14 +728,14 @@ fn skill(naming: &Naming) -> Option<Vec<AppearsGroup>> {
         let needs = Some(joined([after, level])).filter(|needs| !needs.is_empty());
         taught.push(naming.put_by(AppearsAdd::Lesson, &namer.path, (None, needs)));
     }
-    let worn = || "while it is worn or held".to_owned();
-    let (mut used, mut cast) = (Vec::new(), Vec::new());
+    let worn = || "while it is equipped".to_owned();
+    let (mut used, mut items) = (Vec::new(), Vec::new());
     for (namer, item) in naming.read::<ItemDef>() {
         if item.own_skills().is_some_and(|skills| skills.contains(&id)) {
             taught.push(naming.put_by(AppearsAdd::Teaching, &namer.path, (None, Some(worn()))));
         }
-        if item.casts == Some(id) {
-            cast.push(naming.appears(&namer.path, None, String::new()));
+        if item.uses_skill == Some(id) {
+            items.push(naming.appears(&namer.path, None, String::new()));
         }
     }
     for namer in &naming.namers {
@@ -769,7 +769,7 @@ fn skill(naming: &Naming) -> Option<Vec<AppearsGroup>> {
             .adding(AppearsAdd::Lesson)
             .adding(AppearsAdd::Teaching),
         group("Used by", "No creature yet", used).adding(AppearsAdd::Known),
-        group("Cast by", "No item casts it yet", cast),
+        group("Items that use it", "No item uses it yet", items),
     ])
 }
 

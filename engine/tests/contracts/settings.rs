@@ -28,7 +28,7 @@ const SAVED_BY_THE_OLD_INTERFACE: &str = r#"{
   "text": { "characters_per_second": 42.0 },
   "sound": { "master": 0.25, "music": 0.5, "ambience": 0.5, "effects": 0.5, "voice": 0.75 },
   "screen": { "transition": "Mosaic", "frame_rate": true },
-  "skills": { "quick_cast": true },
+  "skills": { "quick_use": true },
   "camera": { "turn_ease": null }
 }"#;
 
@@ -44,7 +44,7 @@ fn settings_saved_by_an_older_interface_keep_what_still_applies_and_lose_what_is
         "\"master\": 0.25",
         "\"voice\": 0.75",
         "\"frame_rate\": true",
-        "\"quick_cast\": true",
+        "\"quick_use\": true",
         "\"Item\"",
         "\"Skill\"",
     ] {

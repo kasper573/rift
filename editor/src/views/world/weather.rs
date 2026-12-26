@@ -482,8 +482,8 @@ fn follows(
             about: None,
         })
         .collect();
-    let per_cents: Vec<f32> = (0..spells[chosen].next.len())
-        .map(|index| spells::per_cent(&spells[chosen], index))
+    let percents: Vec<f32> = (0..spells[chosen].next.len())
+        .map(|index| spells::percent(&spells[chosen], index))
         .collect();
     let spell = &mut spells[chosen];
     let mut changed = None;
@@ -536,7 +536,7 @@ fn follows(
                 ui.painter().text(
                     percent.left_center(),
                     egui::Align2::LEFT_CENTER,
-                    format!("{} %", per_cents[index].round()),
+                    format!("{} %", percents[index].round()),
                     ui::face::TextRole::Body.font_id(),
                     ui::ink::INK2,
                 );
@@ -572,7 +572,7 @@ fn follows(
                 "{} · share {} · {} %",
                 next.spell,
                 next.share,
-                per_cents[index].round()
+                percents[index].round()
             );
             let shown = control::FieldShown {
                 rect: row.response.rect,

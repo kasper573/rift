@@ -7,7 +7,7 @@ use ui::egui::emath::TSTransform;
 use ui::face::{self, Face, TextRole};
 use ui::{dialog, dusk, ink};
 
-use super::{CastAim, Rank, SkillId, Targeting, UseSkillRequest, casting};
+use super::{Rank, SkillAim, SkillId, Targeting, UseSkillRequest, using};
 use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::render::Pointed;
@@ -106,7 +106,7 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
     let pointed = render::pointed(world)?;
     let at = brought_in(world, me, aimed, pointed.spot?);
     let landing = aimed.skill().and_then(|skill| {
-        let way = casting::displaces(world.resource::<Content>(), skill)?;
+        let way = using::displaces(world.resource::<Content>(), skill)?;
         displace::landing(world, me, at, &way)
     });
     Some(SpotAim {
@@ -119,24 +119,24 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
     })
 }
 
-/// Quick cast: the skill is cast at what the pointer rests on, with no arming in between. Whether
-/// anything fitting was there to cast at.
-pub fn cast_at_pointer(world: &mut World, skill: SkillId) -> bool {
+/// Quick use: the skill is used on what the pointer rests on, with no arming in between. Whether
+/// anything fitting was there to use it on.
+pub fn use_at_pointer(world: &mut World, skill: SkillId) -> bool {
     let content = world.resource::<Content>().clone();
     let targeting = skill.targeting(&content);
     let aim = render::pointed(world).and_then(|pointed| aim_at(world, &pointed, targeting));
     let me = session::me(world);
     let aim = match (aim, me) {
-        (Some(CastAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
+        (Some(SkillAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
             let rank = super::rank_of(world, me, skill);
             let aimed = Aimed::Skill { skill, rank };
-            Some(CastAim::Point(brought_in(world, me, aimed, spot)))
+            Some(SkillAim::Point(brought_in(world, me, aimed, spot)))
         }
         (aim, _) => aim,
     };
     let refusal = match (aim, me) {
-        (Some(CastAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
-            casting::spot_refused(world, me, skill, spot)
+        (Some(SkillAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
+            using::spot_refused(world, me, skill, spot)
         }
         _ => None,
     };
@@ -323,13 +323,13 @@ impl Claimant for AimClaimant {
         }
         let pointed = pointed?;
         let targeting = aimed.targeting(world.resource::<Content>());
-        if targeting == Targeting::Caster {
+        if targeting == Targeting::User {
             return None;
         }
         Some(match aim_at(world, pointed, targeting) {
-            Some(CastAim::Actor(target)) => ClickClaim::Aim(target),
-            Some(CastAim::Point(point)) => ClickClaim::AimAt(point),
-            Some(CastAim::None) | None => {
+            Some(SkillAim::Actor(target)) => ClickClaim::Aim(target),
+            Some(SkillAim::Point(point)) => ClickClaim::AimAt(point),
+            Some(SkillAim::None) | None => {
                 ClickClaim::AimAt(StoreyPos::new(pointed.ground?, pointed.storey))
             }
         })
@@ -344,12 +344,12 @@ impl Claimant for AimClaimant {
         };
         let targeting = aimed.targeting(world.resource::<Content>());
         let aim = match (claim, session::me(world)) {
-            (Some(ClickClaim::Aim(target)), _) => CastAim::Actor(target),
+            (Some(ClickClaim::Aim(target)), _) => SkillAim::Actor(target),
             (Some(ClickClaim::AimAt(point)), Some(me)) if matches!(targeting, Targeting::Spot) => {
-                CastAim::Point(brought_in(world, me, aimed, point))
+                SkillAim::Point(brought_in(world, me, aimed, point))
             }
             (Some(ClickClaim::AimAt(point)), _) if targeting.aimed_at_point() => {
-                CastAim::Point(point)
+                SkillAim::Point(point)
             }
             _ => {
                 disarm(world);
@@ -358,7 +358,7 @@ impl Claimant for AimClaimant {
         };
         // A click on a spot that will not do says why and leaves the aim armed for a better one.
         let refusal = match (targeting, aim, session::me(world)) {
-            (Targeting::Spot, CastAim::Point(spot), Some(me)) => {
+            (Targeting::Spot, SkillAim::Point(spot), Some(me)) => {
                 spot_refusal(world, me, aimed, spot)
             }
             _ => None,
@@ -372,10 +372,10 @@ impl Claimant for AimClaimant {
             (Aimed::Skill { skill, .. }, aim) => {
                 world.write_message(UseSkillRequest { skill, aim });
             }
-            (Aimed::Landing, CastAim::Point(at)) => {
+            (Aimed::Landing, SkillAim::Point(at)) => {
                 world.write_message(MountRequest::StepOff { at: Some(at.pos) });
             }
-            (Aimed::Landing, CastAim::Actor(_) | CastAim::None) => {}
+            (Aimed::Landing, SkillAim::Actor(_) | SkillAim::None) => {}
         }
     }
 
@@ -415,7 +415,7 @@ pub fn draw_aim(world: &mut World) {
     });
     let displaces = aimed
         .skill()
-        .is_some_and(|skill| casting::displaces(world.resource::<Content>(), skill).is_some());
+        .is_some_and(|skill| using::displaces(world.resource::<Content>(), skill).is_some());
     let screen = gui.content_rect();
     let area = gui::world_area(world, "aim preview");
     area.fixed_pos(screen.min).show(&gui, |ui| {
@@ -518,7 +518,7 @@ fn brought_in(world: &World, me: Entity, aimed: Aimed, at: StoreyPos) -> StoreyP
     let Aimed::Skill { skill, rank } = aimed else {
         return at;
     };
-    if casting::displaces(world.resource::<Content>(), skill).is_none() {
+    if using::displaces(world.resource::<Content>(), skill).is_none() {
         return at;
     }
     let (Some(from), Some(range)) = (
@@ -617,7 +617,7 @@ fn reach_of(world: &World, me: Entity, aimed: Aimed) -> Option<Meters> {
 /// What the spot `at` has against being taken by what is armed, in the game's words.
 fn spot_refusal(world: &World, me: Entity, aimed: Aimed, at: StoreyPos) -> Option<LineText> {
     match aimed {
-        Aimed::Skill { skill, .. } => casting::spot_refused(world, me, skill, at),
+        Aimed::Skill { skill, .. } => using::spot_refused(world, me, skill, at),
         Aimed::Landing => mount::landing(world, me, Some(at.pos)).err(),
     }
 }
@@ -638,23 +638,23 @@ fn outline(world: &mut World, shape: &PlacedShape, storey: Storey) -> Option<Vec
         .collect()
 }
 
-/// What a skill of the targeting cast where the pointer points lands on: the fitting actor there,
+/// What a skill of the targeting used where the pointer points lands on: the fitting actor there,
 /// the ground point for an area, the point on the ground or the liquid over it for a spot, or
 /// nothing fitting.
-fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<CastAim> {
+fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<SkillAim> {
     match targeting {
         Targeting::Single { .. } => {
             let me = session::me(world)?;
             actor::target_at(world, pointed, None, |world, entity| {
-                world.get::<Actor>(entity).is_some() && casting::fits(world, me, entity, targeting)
+                world.get::<Actor>(entity).is_some() && using::fits(world, me, entity, targeting)
             })
-            .map(CastAim::Actor)
+            .map(SkillAim::Actor)
         }
-        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => Some(CastAim::Point(
+        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => Some(SkillAim::Point(
             StoreyPos::new(pointed.ground?, pointed.storey),
         )),
-        Targeting::Spot => Some(CastAim::Point(pointed.spot?)),
-        Targeting::Caster => None,
+        Targeting::Spot => Some(SkillAim::Point(pointed.spot?)),
+        Targeting::User => None,
     }
 }
 

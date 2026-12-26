@@ -240,7 +240,7 @@ fn every_card_is_one_size_whatever_it_holds_and_however_it_is_dressed() {
             let mut card = Card::new(CardKind::Equipment, "Equipment", name);
             card.dress = dress;
             let response = card.show(ui, |ui, plate| {
-                card::heading(ui, plate, "grants while worn");
+                card::heading(ui, plate, "grants while equipped");
                 for line in 0..lines {
                     card::fact(ui, &format!("Line {line}"));
                 }

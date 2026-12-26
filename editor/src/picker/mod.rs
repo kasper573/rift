@@ -802,7 +802,7 @@ impl Listed {
         if typed.is_empty() {
             let used = cx.state.last_used.of(source.kind()).iter();
             let used = used.filter_map(|key| fits.iter().find(|fit| fit.pick.key == *key));
-            listed.group(LAST_USED, None, used.copied().collect());
+            listed.group(RECENT, None, used.copied().collect());
         }
         for (folder, title) in &*found.groups {
             let held: Vec<_> = fits
@@ -859,7 +859,7 @@ impl Listed {
     }
 }
 
-const LAST_USED: &str = "Last used";
+const RECENT: &str = "Recent";
 const MISFITS: &str = "These don't fit here";
 
 /// What the lines of an open list are drawn with, and which was pressed.

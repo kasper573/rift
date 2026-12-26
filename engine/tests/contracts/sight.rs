@@ -17,7 +17,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::party::PartyRequest;
 use engine::systems::player::ClientId;
 use engine::systems::reach::ReachIntent;
-use engine::systems::skill::{self, CastAim, CastWay, Rank, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, Rank, SkillAim, SkillDef, SkillUseWay, UseSkillRequest};
 use engine::systems::social_request::RequestAnswer;
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::visibility::{self, ClientSight, Perceivers};
@@ -181,26 +181,27 @@ fn a_concealed_actor_is_there_only_for_itself_its_party_and_those_with_sight_of_
     );
 
     let (bite, burst) = (sim.id::<SkillDef>("bite"), sim.id::<SkillDef>("burst"));
-    let at_wren = CastAim::Point(position(&sim.world, wren).expect("a position").into());
+    let at_wren = SkillAim::Point(position(&sim.world, wren).expect("a position").into());
     assert!(
-        skill::cast(
+        skill::use_skill(
             &mut sim.world,
             wolf,
             bite,
-            CastAim::Actor(wren),
-            CastWay::Lent
+            SkillAim::Actor(wren),
+            SkillUseWay::Lent
         )
         .is_err(),
         "nobody singles out whom they do not see"
     );
-    skill::cast(&mut sim.world, wolf, burst, at_wren, CastWay::Lent).expect("an area is cast at");
+    skill::use_skill(&mut sim.world, wolf, burst, at_wren, SkillUseWay::Lent)
+        .expect("an area is used at");
     assert!(
         sim.run_until(3.0, |world| has(world, wren, "singed")),
         "a skill that lands on whoever stands in an area lands on the concealed too"
     );
 
     let conn = sim.conn(1);
-    let aim = CastAim::Actor(wolf);
+    let aim = SkillAim::Actor(wolf);
     sim.send(conn, UseSkillRequest { skill: bite, aim });
     assert!(
         sim.run_until(5.0, |world| has(world, wolf, "bitten")),
@@ -241,7 +242,7 @@ fn a_concealed_actor_is_there_only_for_itself_its_party_and_those_with_sight_of_
             false,
             Some("You lost sight of your target".to_owned())
         ),
-        "a cast not yet performed is given up when its target can no longer be seen"
+        "a skill not yet performed is given up when its target can no longer be seen"
     );
 }
 
@@ -290,7 +291,7 @@ fn has(world: &World, who: Entity, status: &str) -> bool {
 }
 
 /// What the player was told, in words.
-/// A server whose village plays statuses, casts and a wolf that marks the nearest character it
+/// A server whose village plays statuses, skills and a wolf that marks the nearest character it
 /// finds within six metres as spotted.
 fn hiding() -> Server {
     let apply = |status: &str, who: Option<serde_json::Value>| {
@@ -395,8 +396,8 @@ fn hiding() -> Server {
     sim.accept::<UseSkillRequest>()
         .add((movement::file_by_chunk, status::expire))
         .add((
-            skill::casting::request,
-            skill::casting::cut_barred,
+            skill::using::request,
+            skill::using::cut_barred,
             visibility::settle_concealed,
             visibility::tell_perceivers,
             actor::playing::progress,
@@ -405,7 +406,7 @@ fn hiding() -> Server {
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

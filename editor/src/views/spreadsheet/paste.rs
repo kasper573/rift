@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use engine::systems::actor::skeleton::{ClothesGroup, PieceKey};
+use engine::systems::actor::skeleton::{PieceGroupKey, PieceKey};
 use engine::systems::actor::{BodyDef, LookDef};
 use serde_json::Value;
 use ui::dialog::{self, Answer};
@@ -90,7 +90,7 @@ enum Asked {
     /// A piece the body at `body` lacks, which hangs in `group` on the body it was copied off.
     Piece {
         body: String,
-        group: Option<ClothesGroup>,
+        group: Option<PieceGroupKey>,
     },
 }
 

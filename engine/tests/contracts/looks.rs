@@ -256,15 +256,15 @@ fn changing_game() -> Game {
         )
         .prop("stand", json!([]))
         .hero("room", 4.0, 3.0)
-        .clothes("hero", "hair", &["long_hair"])
-        .clothes("hero", "head", &["bald"])
+        .pieces("hero", "hair", &["long_hair"])
+        .pieces("hero", "head", &["bald"])
         .edit("body", "hero", |hero| {
             hero["wears"] = json!(["bald"]);
             hero["paints"] = json!({ "skin": { "label": "Skin", "colour": PALE.0, "swatches": [
                 { "label": "Pale", "colour": PALE.0 },
                 { "label": "Dark", "colour": DARK.0 },
             ] } });
-            hero["players_choose"] = json!([{ "clothes": "hair" }, { "paint": "skin" }]);
+            hero["players_choose"] = json!([{ "pieces": "hair" }, { "paint": "skin" }]);
         })
 }
 

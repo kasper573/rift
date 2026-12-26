@@ -20,9 +20,9 @@ fn an_item_names_its_three_pictures_each_as_what_draws_it_takes_them() {
             json!({ "icon": "icons/gone.png", "category": "material" }),
         ),
         (
-            "/card",
+            "/art",
             "wrong size",
-            json!({ "card": "icons/cap.png", "category": "material" }),
+            json!({ "art": "icons/cap.png", "category": "material" }),
         ),
     ];
     for (field, rule, fields) in cases {
@@ -57,7 +57,7 @@ fn an_item_names_its_three_pictures_each_as_what_draws_it_takes_them() {
         .asset("art/cap_card.png", png(CARD_SIZE.0, CARD_SIZE.1))
         .item(
             "cap",
-            json!({ "card": "art/cap_card.png", "category": "material" }),
+            json!({ "art": "art/cap_card.png", "category": "material" }),
         );
     assert!(painted.try_load().is_ok());
 }

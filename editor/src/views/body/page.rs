@@ -1,4 +1,4 @@
-//! What a body's page draws of its own over its other fields: what it plays, its clothes and its
+//! What a body's page draws of its own over its other fields: what it plays, its pieces and its
 //! paints.
 
 use engine::core::content::ContentFile;
@@ -6,12 +6,12 @@ use engine::systems::actor::body::BodyDef;
 use ui::egui::{Rect, Ui, Vec2};
 use ui::{face, sheet};
 
-use super::{clothes, files, paints, plays, swap};
+use super::{files, paints, pieces, plays, swap};
 use crate::app::Editor;
 use crate::forms::{FormAction, FormCx, PageHeading, Standing, tell_shown};
 use crate::row_form;
 
-/// The fields of `body` the parts here draw, and the views beside the page. Clothes and paints are
+/// The fields of `body` the parts here draw, and the views beside the page. Pieces and paints are
 /// parts to add until it has some.
 pub(crate) fn apart(body: &BodyDef) -> Vec<&'static str> {
     let mut apart = vec!["hitbox", "plays", "stances", "marks", "swap"];
@@ -38,7 +38,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     swap::show(editor, ui, key, &body);
     plays::show(editor, ui, key, &body);
     ui.add_space(8.0);
-    clothes::show(editor, ui, key, &body);
+    pieces::show(editor, ui, key, &body);
     paints::show(editor, ui, key, &body);
 }
 

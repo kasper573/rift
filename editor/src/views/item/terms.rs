@@ -22,7 +22,7 @@ const CATEGORY: &str = field_name!(ItemDef, category);
 const FIRST: &[&str] = &[
     field_name!(ItemDef, name),
     field_name!(ItemDef, icon),
-    field_name!(ItemDef, card),
+    field_name!(ItemDef, art),
     CATEGORY,
     field_name!(ItemDef, rarity),
     ItemDef::LOOK,
@@ -80,7 +80,7 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
             terms.barred.insert(field, why.to_owned());
         }
     };
-    let casts = "using what is worn or held puts it on";
+    let put_on = "using what is worn or held puts it on";
     match category.held {
         Some(HeldAs::Hand) => bar(&[ItemDef::LOOKS], "only for what is worn"),
         Some(HeldAs::Tool) => {
@@ -92,7 +92,7 @@ fn given_by(project: &Project, category: &Arc<EquipmentCategoryDef>, terms: &mut
             "only for what is held",
         ),
     }
-    bar(&[field_name!(ItemDef, casts)], casts);
+    bar(&[field_name!(ItemDef, uses_skill)], put_on);
     let mut lend = |field: &'static str, path: Option<&str>| {
         if let Some(path) = path {
             let lent = LentValue {

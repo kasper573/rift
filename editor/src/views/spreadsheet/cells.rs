@@ -67,7 +67,7 @@ pub(super) fn look(
     }
 }
 
-/// The look `value` holds, by its body and its clothes.
+/// The look `value` holds, by its body and its pieces.
 pub(super) fn said_look(project: &Project, value: &Value) -> Option<String> {
     look_paste::said(project, &project.reader().from_json(value).ok()?)
 }

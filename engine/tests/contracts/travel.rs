@@ -15,7 +15,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::player::{self, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked};
-use engine::systems::skill::casting::CastAim;
+use engine::systems::skill::using::SkillAim;
 use engine::systems::{notification, npc, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue};
@@ -119,7 +119,7 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
     }
 }
 
-/// A place, and a point a cast is aimed at, cross the wire between server and client as they
+/// A place, and a point a skill is aimed at, cross the wire between server and client as they
 /// were written, on the ground or on a storey over it.
 #[test]
 fn a_place_or_a_point_reaches_the_other_side_as_written_on_the_ground_or_a_storey_over_it() {
@@ -135,9 +135,9 @@ fn a_place_or_a_point_reaches_the_other_side_as_written_on_the_ground_or_a_store
         assert_eq!(received, sent);
     }
     for sent in [on_the_ground.stands(), upstairs.stands()] {
-        let wire = postcard::to_allocvec(&CastAim::Point(sent)).expect("an aim serializes");
-        let received: CastAim = postcard::from_bytes(&wire).expect("it deserializes");
-        assert_eq!(received, CastAim::Point(sent));
+        let wire = postcard::to_allocvec(&SkillAim::Point(sent)).expect("an aim serializes");
+        let received: SkillAim = postcard::from_bytes(&wire).expect("it deserializes");
+        assert_eq!(received, SkillAim::Point(sent));
     }
 }
 

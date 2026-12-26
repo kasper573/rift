@@ -20,6 +20,9 @@ use crate::schema;
 /// The numbers every skill's ranks are told with.
 const ALWAYS: &[&str] = field_names!(SkillDef, power, mana, cooldown);
 
+const PASSIVE: &str = "This skill is considered passive so its target property will be ignored. \
+                       To make it an active skill, add \"When used\".";
+
 pub(crate) fn terms_of(
     project: &Project,
     key: &str,
@@ -51,14 +54,18 @@ pub(crate) fn terms_of(
             .insert(field_name!(SkillDef, range), said.to_owned());
     }
     if is_passive(project, key, skill) {
-        terms.hidden.extend(field_names!(SkillDef, target, range));
-        for of_use in field_names!(SkillDef, area, cast_time, uses_up, basic_attack) {
+        terms.hidden.insert(field_name!(SkillDef, range));
+        terms
+            .said
+            .insert(field_name!(SkillDef, target), PASSIVE.to_owned());
+        for of_use in field_names!(SkillDef, area, use_time, uses_up, basic_attack) {
             let never = "a passive skill is never used".to_owned();
             terms.barred.insert(*of_use, never);
         }
     } else {
+        terms.plain.push(field_name!(SkillDef, target));
         // A range it has no use for stays in sight, as that is where it is taken off.
-        if from_caster(skill) && skill.pointer(field!(SkillDef, range)).is_none() {
+        if from_user(skill) && skill.pointer(field!(SkillDef, range)).is_none() {
             terms.hidden.insert(field_name!(SkillDef, range));
         }
         if !lands_on_some(skill) {
@@ -82,13 +89,13 @@ fn lands_on_some(skill: &Value) -> bool {
     matches!(target, Some(SkillTarget::Enemy | SkillTarget::Ally))
 }
 
-/// Whether the skill starts where its caster stands, so nothing it is aimed at has a distance.
-fn from_caster(skill: &Value) -> bool {
+/// Whether the skill starts where its user stands, so nothing it is aimed at has a distance.
+fn from_user(skill: &Value) -> bool {
     let target = skill.pointer(field!(SkillDef, target));
     let target = target.and_then(|target| SkillTarget::deserialize(target).ok());
     let from = skill.pointer(field!(SkillDef, area_from));
     let from = from.and_then(|from| AreaFrom::deserialize(from).ok());
-    target == Some(SkillTarget::Caster) || from == Some(AreaFrom::Caster)
+    target == Some(SkillTarget::User) || from == Some(AreaFrom::User)
 }
 
 /// Takes off what tells of an area once the skill has none.
@@ -103,7 +110,7 @@ fn only_with_area(_: &Project, skill: &mut Value) {
 }
 
 /// Whether nothing the skill at `key` does answers its use, so it holds by being known.
-fn is_passive(project: &Project, key: &str, skill: &Value) -> bool {
+pub(crate) fn is_passive(project: &Project, key: &str, skill: &Value) -> bool {
     let does = field_names!(SkillDef, while_active, does, routines)
         .iter()
         .filter_map(|list| skill.get(*list).and_then(Value::as_array))

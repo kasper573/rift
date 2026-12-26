@@ -438,7 +438,7 @@ fn a_body_with_a_line_not_filled_in_is_worked_on_all_the_same() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = game()
         .vfx("embers")
-        .clothes(BODY, "head", &["hood"])
+        .pieces(BODY, "head", &["hood"])
         .edit("body", BODY, |body| {
             body["effects"] = json!([{ "effect": path("effect", "embers") }]);
         });
@@ -453,7 +453,7 @@ fn a_body_with_a_line_not_filled_in_is_worked_on_all_the_same() {
     assert!(editor.read::<BodyDef>(&key).expect("there").is_err());
     assert!(
         page.drawn.any(|text| text == "hood") && page.drawn.any(|text| text == "What it plays"),
-        "its clothes and what it plays show still: {:?}",
+        "its pieces and what it plays show still: {:?}",
         page.drawn
     );
     let now = page.thing.fields.len();
@@ -512,7 +512,7 @@ fn a_piece_whose_model_does_not_fit_the_body_is_told() {
     for (case, rig, fits) in [("crossed", crossed, false), ("fewer joints", fewer, true)] {
         let scratch = tempfile::tempdir().expect("scratch");
         let game = game()
-            .clothes(BODY, "head", &["hood"])
+            .pieces(BODY, "head", &["hood"])
             .asset(&piece_file("hood"), testkit::skin_glb(&rig, &[]));
         let mut editor = support::open_as_is(game, &scratch);
         support::files(&mut editor);

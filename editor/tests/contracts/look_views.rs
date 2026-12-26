@@ -22,9 +22,9 @@ fn an_npcs_look_is_a_shared_one_or_its_own_choice_by_choice() {
             "townsfolk",
             json!({ "name": "Townsfolk", "look": { "body": path("body", "hero") } }),
         )
-        .clothes("guard", "head", &["cap", "hood"])
+        .pieces("guard", "head", &["cap", "hood"])
         .edit("body", "guard", |body| {
-            body["players_choose"] = json!([{ "clothes": "head" }]);
+            body["players_choose"] = json!([{ "pieces": "head" }]);
         });
     let mut editor = support::open(game, &scratch);
     let key = path("npc", "guard");
@@ -130,7 +130,7 @@ fn piece_choice(content: &Content, body: &str, piece: &str) -> String {
     let look = Appearance::of(body);
     let option = ModelEditor::new(&look, None)
         .open_option(content, &look, &[])
-        .expect("the clothes are offered");
+        .expect("the pieces are offered");
     let choices = look::choices(content, &option, &look);
     let index = choices
         .iter()

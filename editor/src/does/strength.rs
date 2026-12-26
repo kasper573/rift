@@ -27,7 +27,7 @@ use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, sheet};
 
 use super::formula::result_typed;
-use super::ranks::{Caster, by_rank, scene};
+use super::ranks::{SkillUser, by_rank, scene};
 use crate::appears::called;
 use crate::forms::{self, FormAction, FormCx, Standing};
 use crate::landing::PagePlace;
@@ -226,16 +226,16 @@ fn by_a_skill(
     path: &str,
     step: &ApplyStep,
 ) -> Option<Vec<Given>> {
-    let mut caster = Caster::in_scene(content, path)?;
-    let holder = caster.target.unwrap_or(caster.actor);
+    let mut user = SkillUser::in_scene(content, path)?;
+    let holder = user.target.unwrap_or(user.actor);
     let skill = content.by_path::<SkillDef>(path)?;
-    let ranks = caster.ranks(content).into_iter();
+    let ranks = user.ranks(content).into_iter();
     ranks
         .map(|rank| {
-            caster.learn(rank);
+            user.learn(rank);
             let by = Behaving::of_row(content, skill, Facts::default());
-            let people = (caster.actor, holder);
-            given(&mut caster.world, &by, people, status, step)
+            let people = (user.actor, holder);
+            given(&mut user.world, &by, people, status, step)
         })
         .collect()
 }

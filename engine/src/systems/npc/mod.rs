@@ -58,7 +58,7 @@ use crate::systems::reach;
 use crate::systems::reward::Reward;
 use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::skill::steps::{PreferredSkill, PreferredSkills};
-use crate::systems::skill::{self, Casts, Rank, SkillId};
+use crate::systems::skill::{self, Rank, SkillId, UsesSkill};
 use crate::systems::stat::Stats;
 use crate::systems::status::{AspectSource, traits};
 use crate::systems::visibility::{self, Presence};
@@ -99,10 +99,10 @@ pub fn check_all(loading: &mut Loading) {
             Interactive::of(&content, scripts.of(OwnerRow::of_row(id))).is_some(),
             &mut check,
         );
-        let casts: Vec<SkillId> = scripts
+        let used: Vec<SkillId> = scripts
             .may_do(OwnerRow::of_row(id))
-            .reaching::<Casts>()
-            .map(|casts| casts.0)
+            .reaching::<UsesSkill>()
+            .map(|uses| uses.0)
             .collect();
         let fights_with = def.basic_attack(&content);
         let mut unused = Vec::new();
@@ -116,7 +116,7 @@ pub fn check_all(loading: &mut Loading) {
                     "none: a passive skill is always on",
                 );
             }
-            if !passive && Some(listed.skill) != fights_with && !casts.contains(&listed.skill) {
+            if !passive && Some(listed.skill) != fights_with && !used.contains(&listed.skill) {
                 unused.push(listed.skill.path(&content));
             }
         }

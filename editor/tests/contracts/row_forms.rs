@@ -11,7 +11,7 @@ use engine::core::audio::playback::{SfxDef, SfxScalar};
 use engine::core::math::Rgba;
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
 use engine::systems::actor::BodyDef;
-use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup};
+use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey};
 use engine::systems::area::AreaModule;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
@@ -298,8 +298,8 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
 fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one_picked() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .clothes("hero", "head", &["hood"])
-        .clothes("hero", "torso", &["shirt"])
+        .pieces("hero", "head", &["hood"])
+        .pieces("hero", "torso", &["shirt"])
         .edit("body", "hero", |hero| {
             let sway = json!({ "from": ["body"], "amplitude": 0.1, "hz": 1.0, "lag": 0.1 });
             hero["sways"] = json!([sway]);
@@ -333,7 +333,7 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     }
     let body = editor.read::<BodyDef>(&hero).expect("a project");
     let body = body.expect("the body reads");
-    let covered: Vec<&str> = body.wardrobe[&ClothesGroup::new("head")]
+    let covered: Vec<&str> = body.wardrobe[&PieceGroupKey::new("head")]
         .covers
         .iter()
         .map(BodyRegion::as_str)
@@ -341,7 +341,7 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     assert_eq!(
         covered,
         ["head", "torso"],
-        "a region the body has clothes for, though others can be made up here"
+        "a region the body has pieces for, though others can be made up here"
     );
     let from = &body.sways[0].from;
     assert_eq!(from.len(), joints.len(), "none once all are listed");

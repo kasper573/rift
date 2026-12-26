@@ -29,7 +29,7 @@ pub enum FileDrop {
     Reading,
     /// The model of the prop whose page is in front.
     Model { prop: String },
-    /// What the body whose page is in front is made of: its model, its clips, its clothes.
+    /// What the body whose page is in front is made of: its model, its clips, its pieces.
     Body { body: String },
     /// The body of the creature or the class whose page is in front.
     BodyOf { creature: String },

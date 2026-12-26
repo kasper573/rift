@@ -19,7 +19,7 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, S
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::probe::{GameAnswers, ProbeGame, ProbeGameQuestion};
 use engine::systems::resource::{self, GatherRequest, StopGathering, Working};
-use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, reach, request_sources, status};
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ const BEACH: Pos<Meters> = Pos::new(10.0, 6.0);
 const ROCK: Pos<Meters> = Pos::new(3.0, 3.0);
 const OFFSHORE: Pos<Meters> = Pos::new(15.5, 6.0);
 const FAR_OUT: Pos<Meters> = Pos::new(21.0, 6.0);
-/// How long a call is given to seat its caster, in steps of the clock.
+/// How long a call is given to seat its user, in steps of the clock.
 const CALLING_STEPS: usize = 100;
 const CALLING_STEP: f32 = 0.02;
 /// How long a shoal takes to give once.
@@ -58,14 +58,14 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     assert_eq!(
         (seat(&server, wren), speed(&server)),
         (Some("mare"), on_foot + 4.0),
-        "an item that casts a mount's skill calls it, and what the mount's script does holds on its driver"
+        "an item that uses a mount's skill calls it, and what the mount's script does holds on its driver"
     );
     walk(&mut server, 1, ROCK);
     assert!(
         at(&server, wren).distance(ROCK) > Meters(0.5),
         "a riding mount is stopped by what stops feet"
     );
-    cast(&mut server, 1, "call_mare", CastAim::None);
+    use_skill(&mut server, 1, "call_mare", SkillAim::None);
     assert_eq!(
         (
             seat(&server, wren),
@@ -76,7 +76,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         "the skill that called the mount steps off it, and the item is kept"
     );
 
-    cast(&mut server, 1, "call_crow", CastAim::None);
+    use_skill(&mut server, 1, "call_crow", SkillAim::None);
     walk(&mut server, 1, ROCK);
     assert!(
         seat(&server, wren) == Some("crow") && at(&server, wren).distance(ROCK) < Meters(0.1),
@@ -100,13 +100,13 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         "nobody steps off where no ground is within the mount's reach"
     );
     walk(&mut server, 1, BEACH);
-    cast(&mut server, 1, "call_crow", CastAim::None);
+    use_skill(&mut server, 1, "call_crow", SkillAim::None);
     assert_eq!(
         seat(&server, wren),
         None,
-        "landing is no cast: the cooldown the call began does not hold it up"
+        "landing is no use: the cooldown the call began does not hold it up"
     );
-    cast(&mut server, 1, "call_crow", CastAim::None);
+    use_skill(&mut server, 1, "call_crow", SkillAim::None);
     assert!(
         seat(&server, wren).is_none()
             && server
@@ -121,7 +121,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         (Pos::new(8.0, 6.0), "No water deep enough within reach"),
         (FAR_OUT, "That spot is too far away"),
     ] {
-        cast(&mut server, 1, "call_boat", CastAim::Point(spot.into()));
+        use_skill(&mut server, 1, "call_boat", SkillAim::Point(spot.into()));
         assert_eq!(
             (
                 seat(&server, wren),
@@ -136,11 +136,16 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         placed.expect("placed").jumps
     };
     let ashore_jumps = jumps(&server);
-    cast(&mut server, 1, "call_boat", CastAim::Point(OFFSHORE.into()));
+    use_skill(
+        &mut server,
+        1,
+        "call_boat",
+        SkillAim::Point(OFFSHORE.into()),
+    );
     assert_eq!(
         (seat(&server, wren), at(&server, wren), jumps(&server)),
         (Some("boat"), OFFSHORE, ashore_jumps),
-        "a good spot launches: the caster is on the liquid there, aboard, with no jump to cut their view for"
+        "a good spot launches: the user is on the liquid there, aboard, with no jump to cut their view for"
     );
     walk(&mut server, 1, BEACH);
     assert!(
@@ -151,7 +156,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     stand(&mut server, hale, BEACH);
     server.village.give(hale, "hook", 1);
     stand(&mut server, wren, FAR_OUT);
-    cast(&mut server, 2, "tow", CastAim::Actor(wren));
+    use_skill(&mut server, 2, "tow", SkillAim::Actor(wren));
     run(&mut server, 1.0);
     let towed = at(&server, wren);
     assert!(
@@ -159,11 +164,11 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         "a rider someone moves is moved mount and all, as far as the mount goes: {towed:?}"
     );
     stand(&mut server, wren, OFFSHORE);
-    cast(
+    use_skill(
         &mut server,
         1,
         "call_boat",
-        CastAim::Point(Pos::new(3.0, 8.0).into()),
+        SkillAim::Point(Pos::new(3.0, 8.0).into()),
     );
     assert_eq!(
         (
@@ -178,7 +183,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     );
     let ashore = Pos::new(12.5, 6.0);
     let afloat_jumps = jumps(&server);
-    cast(&mut server, 1, "call_boat", CastAim::Point(ashore.into()));
+    use_skill(&mut server, 1, "call_boat", SkillAim::Point(ashore.into()));
     assert_eq!(
         (seat(&server, wren), at(&server, wren), jumps(&server)),
         (None, ashore, afloat_jumps),
@@ -186,10 +191,10 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     );
 }
 
-/// A call that casts before it seats its caster seats them at once at the cast's apex: the cast,
-/// done on foot, ends there, so no client shows the rider casting on in the saddle.
+/// A call that plays a move before it seats its user seats them at once at the move's apex: the move,
+/// done on foot, ends there, so no client shows the rider playing on in the saddle.
 #[test]
-fn a_rider_called_onto_their_mount_by_a_cast_sits_at_once() {
+fn a_rider_called_onto_their_mount_by_a_skill_sits_at_once() {
     let mut server = server_of(game().edit("skill", "call_mare", |skill| {
         skill["does"][0]["when_used"]["do"] = json!([
             { "animate": { "move": "angle" } },
@@ -201,28 +206,31 @@ fn a_rider_called_onto_their_mount_by_a_cast_sits_at_once() {
     server.village.give(wren, "bridle", 1);
     let slot = server.village.slot_of(wren, "bridle");
     server.send(1, UseItemRequest { slot });
-    let mut cast_on_foot = false;
+    let mut played_on_foot = false;
     for _ in 0..CALLING_STEPS {
         server.later(CALLING_STEP);
         if seat(&server, wren).is_some() {
             break;
         }
-        cast_on_foot |= server.village.world.get::<actor::Playing>(wren).is_some();
+        played_on_foot |= server.village.world.get::<actor::Playing>(wren).is_some();
     }
     let refused = server.village.errors(1);
     assert_eq!(
         seat(&server, wren),
         Some("mare"),
-        "the call seats its caster: {:?} {refused:?}",
+        "the call seats its user: {:?} {refused:?}",
         server.village.world.get::<actor::Playing>(wren),
     );
     let world = &server.village.world;
-    assert!(cast_on_foot, "the call casts before it seats its caster");
+    assert!(
+        played_on_foot,
+        "the call plays its move before it seats its user"
+    );
     assert!(
         world.get::<actor::Playing>(wren).is_none()
             && world.get::<actor::Actor>(wren).map(|shown| shown.action)
                 == Some(actor::Action::Idle),
-        "the tick its caster is seated, they cast no longer"
+        "the tick its user is seated, they play it no longer"
     );
 }
 
@@ -237,7 +245,7 @@ fn a_mount_is_refused_before_anything_is_spent() {
     server.village.give(wren, "raft", 1);
     server.forest.give(hale, "feather", 1);
 
-    cast(&mut server, 2, "call_crow", CastAim::None);
+    use_skill(&mut server, 2, "call_crow", SkillAim::None);
     assert_eq!(
         (seat(&server, hale), server.forest.errors(2)),
         (None, vec!["This area does not allow mounts".to_owned()]),
@@ -250,27 +258,32 @@ fn a_mount_is_refused_before_anything_is_spent() {
         "and a call refused began no cooldown to run out"
     );
 
-    cast(&mut server, 1, "call_mare", CastAim::None);
-    cast(&mut server, 1, "call_crow", CastAim::None);
+    use_skill(&mut server, 1, "call_mare", SkillAim::None);
+    use_skill(&mut server, 1, "call_crow", SkillAim::None);
     assert_eq!(
         (seat(&server, wren), server.village.errors(1)),
         (Some("mare"), vec!["Step off first".to_owned()]),
         "nobody calls a mount from the back of another"
     );
-    cast(&mut server, 1, "call_mare", CastAim::None);
+    use_skill(&mut server, 1, "call_mare", SkillAim::None);
 
-    cast(
+    use_skill(
         &mut server,
         1,
         "call_raft",
-        CastAim::Point(Pos::new(8.0, 6.0).into()),
+        SkillAim::Point(Pos::new(8.0, 6.0).into()),
     );
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (None, 1),
         "a single-use mount refused is not used up"
     );
-    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE.into()));
+    use_skill(
+        &mut server,
+        1,
+        "call_raft",
+        SkillAim::Point(OFFSHORE.into()),
+    );
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (Some("boat"), 0),
@@ -283,7 +296,12 @@ fn a_mount_is_refused_before_anything_is_spent() {
     let wren = server.sign_in(1, "Wren", "village");
     stand(&mut server, wren, BEACH);
     server.village.give(wren, "raft", 1);
-    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE.into()));
+    use_skill(
+        &mut server,
+        1,
+        "call_raft",
+        SkillAim::Point(OFFSHORE.into()),
+    );
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (None, 1),
@@ -301,10 +319,10 @@ fn a_seat_lets_its_rider_do_what_it_allows() {
     }
     stand(&mut server, hale, BEACH);
     server.village.give(hale, "feather", 1);
-    cast(&mut server, 2, "call_crow", CastAim::None);
+    use_skill(&mut server, 2, "call_crow", SkillAim::None);
     stand(&mut server, wren, Pos::new(8.0, 9.0));
     server.village.give(wren, "bridle", 1);
-    cast(&mut server, 1, "call_mare", CastAim::None);
+    use_skill(&mut server, 1, "call_mare", SkillAim::None);
 
     for client in [1, 2] {
         let who = server.village.player(client);
@@ -334,7 +352,7 @@ fn a_seat_lets_its_rider_do_what_it_allows() {
     stand(&mut server, bryn, Pos::new(6.0, 9.0));
     server.village.give(bryn, "bridle", 1);
     server.village.equip(bryn, "sword");
-    cast(&mut server, 5, "call_mare", CastAim::None);
+    use_skill(&mut server, 5, "call_mare", SkillAim::None);
     let village = server.village.id::<AreaDef>("village");
     let dummy = server.village.id::<NpcDef>("dummy");
     let dummy = npc::spawn(
@@ -530,7 +548,7 @@ fn a_warp_keeps_its_rider_mounted_only_where_the_mount_may_be_at_the_spot_it_lea
     let on_foot = pace(&server.village, hale);
     server.village.give(hale, "bridle", 1);
     stand(&mut server, hale, BEACH);
-    cast(&mut server, 2, "call_mare", CastAim::None);
+    use_skill(&mut server, 2, "call_mare", SkillAim::None);
     warp(&mut server.village, hale, "forest", landing);
     server.village.hand_over(&mut server.forest);
     server.step();
@@ -583,7 +601,7 @@ fn a_warp_keeps_its_rider_mounted_only_where_the_mount_may_be_at_the_spot_it_lea
     );
 
     server.village.give(hale, "feather", 1);
-    cast(&mut server, 2, "call_crow", CastAim::None);
+    use_skill(&mut server, 2, "call_crow", SkillAim::None);
     warp(&mut server.village, hale, "forest", landing);
     assert_eq!(
         (rides(&server.village, hale), told(&mut server.village, 2)),
@@ -674,7 +692,7 @@ fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_ne
         memory::get(&server.village.world, wren, memory) == Recalled::Bool(true)
     };
 
-    cast(&mut server, 1, "call_crow", CastAim::None);
+    use_skill(&mut server, 1, "call_crow", SkillAim::None);
     walk(&mut server, 1, Pos::new(6.0, 9.0));
     assert_eq!(
         (
@@ -773,7 +791,7 @@ fn asked<Answer: serde::de::DeserializeOwned>(
 
 /// A village with a rock to walk around and a lake east of its beach, shallow along the north
 /// bank and closed to feet past its shallows, and a forest that bars whatever flies; a mare, a
-/// crow and a boat to ride, each called by a skill an item casts.
+/// crow and a boat to ride, each called by a skill an item uses.
 fn game() -> Game {
     let mut clips = body_clips();
     clips.extend(["sit", "row", "angle"].map(|made| (made, Seconds(0.4))));
@@ -789,7 +807,7 @@ fn game() -> Game {
         }
         row
     };
-    let casts = |skill: &str| json!({ "category": "material", "casts": path("skill", skill) });
+    let uses = |skill: &str| json!({ "category": "material", "uses_skill": path("skill", skill) });
     let liquid = LiquidSurface::from_fn(
         GroundSize {
             width: 24,
@@ -901,12 +919,12 @@ fn game() -> Game {
                 "drops": [{ "item": path("item", "trout") }],
             } }),
         )
-        .item("bridle", casts("call_mare"))
-        .item("feather", casts("call_crow"))
-        .item("oar", casts("call_boat"))
-        .item("raft", casts("call_raft"))
-        .item("shell", casts("tide"))
-        .item("hook", casts("tow"))
+        .item("bridle", uses("call_mare"))
+        .item("feather", uses("call_crow"))
+        .item("oar", uses("call_boat"))
+        .item("raft", uses("call_raft"))
+        .item("shell", uses("tide"))
+        .item("hook", uses("tow"))
         .item(
             "tonic",
             json!({
@@ -968,7 +986,7 @@ fn server() -> Server {
     server_of(game())
 }
 
-/// A server of `game` whose two worlds play what mounts take: walks, casts and what they play out,
+/// A server of `game` whose two worlds play what mounts take: walks, skills and what they play out,
 /// items, and the scripts and statuses a mount's own script runs through.
 fn server_of(game: Game) -> Server {
     let mut server = Server::of(game, request_sources());
@@ -987,7 +1005,7 @@ fn server_of(game: Game) -> Server {
                 movement::move_request,
                 resource::gather_request,
                 combat::request,
-                skill::casting::request,
+                skill::using::request,
                 item::use_item,
                 mount::seat::requests,
             ))
@@ -996,7 +1014,7 @@ fn server_of(game: Game) -> Server {
                 status::aspect::SettleAspects::default(),
                 status::aspect::TickAspects::default(),
             ))
-            .plan(skill::casting::StepCasts::default())
+            .plan(skill::using::StepSkillUses::default())
             .plan((
                 engine::systems::roster::ListRoster::default(),
                 npc::ApproachWatchers::default(),
@@ -1032,7 +1050,12 @@ impl Server {
 fn launch(server: &mut Server, client: u32, who: Entity) {
     stand(server, who, BEACH);
     server.village.give(who, "oar", 1);
-    cast(server, client, "call_boat", CastAim::Point(OFFSHORE.into()));
+    use_skill(
+        server,
+        client,
+        "call_boat",
+        SkillAim::Point(OFFSHORE.into()),
+    );
     assert_eq!(seat(server, who), Some("boat"), "a boat launched");
 }
 
@@ -1043,7 +1066,7 @@ fn run(server: &mut Server, seconds: f32) {
     }
 }
 
-fn cast(server: &mut Server, client: u32, skill: &str, aim: CastAim) {
+fn use_skill(server: &mut Server, client: u32, skill: &str, aim: SkillAim) {
     let skill = server.village.id::<SkillDef>(skill);
     server.send(client, UseSkillRequest { skill, aim });
     run(server, 0.5);

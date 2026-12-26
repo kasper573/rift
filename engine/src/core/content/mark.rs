@@ -56,7 +56,7 @@ pub enum SchemaMark {
     Essential,
     /// The name of a gesture bodies make.
     Gesture,
-    /// The key of a group of a body's clothes.
+    /// The key of a group of a body's pieces.
     Group,
     /// What saves name a file by once it has moved, kept beside its type's own fields.
     Identity,
@@ -93,7 +93,7 @@ pub enum SchemaMark {
     OfBase,
     /// Something a thing may have, offered by name until it has it.
     Part,
-    /// The key of a piece of a body's clothes.
+    /// The key of one of a body's pieces.
     Piece,
     /// A place in the world.
     Place,

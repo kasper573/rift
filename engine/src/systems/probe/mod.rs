@@ -43,9 +43,9 @@ pub use game::{
 pub use hitches::{SystemTimes, time_systems, timing_layer};
 pub use measures::{ProbeMeasures, measures};
 pub use sight::{
-    ProbeAnswer, ProbeBody, ProbeCasting, ProbeChatLine, ProbeConversation, ProbeCrafting,
-    ProbeFinishedQuest, ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject,
-    ProbePrompt, ProbeQuest, ProbeQuests, ProbeRank, ProbeRecipe, ProbeRecord, ProbeRequest,
+    ProbeAnswer, ProbeBody, ProbeChatLine, ProbeConversation, ProbeCrafting, ProbeFinishedQuest,
+    ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject, ProbePrompt, ProbeQuest,
+    ProbeQuests, ProbeRank, ProbeReadyingSkill, ProbeRecipe, ProbeRecord, ProbeRequest,
     ProbeResource, ProbeSaid, ProbeShop, ProbeSight, ProbeSkills, ProbeStack, ProbeStatus,
     ProbeWare, ProbeWarp, ProbeWorn, sight,
 };

@@ -132,7 +132,7 @@ impl CountedRow {
         )
     }
 
-    /// What its page heads it by and calls it: *While worn · boost armor*.
+    /// What its page heads it by and calls it: *While equipped · boost armor*.
     pub fn title(&self) -> String {
         format!("{} · {}", self.heading, self.name)
     }
@@ -349,7 +349,7 @@ impl CountedRow {
                 return Err("it holds no number to work on".to_owned());
             }
             return Ok(match unit {
-                Some(AmountUnit::PerCent) => super::formula::number_value(number),
+                Some(AmountUnit::Percent) => super::formula::number_value(number),
                 _ => Value::from(number),
             });
         }

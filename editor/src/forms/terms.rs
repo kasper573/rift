@@ -52,6 +52,8 @@ pub(crate) struct PageTerms {
     pub entries: Vec<(&'static str, EntryTerms)>,
     /// What stands under the box of a field in place of what it is for.
     pub said: HashMap<&'static str, String>,
+    /// The fields nothing stands under the box of, as the label says all there is to say.
+    pub plain: Vec<&'static str>,
     /// Why a field can't be added now.
     pub barred: HashMap<&'static str, String>,
     /// Why a field of what stands within the thing can't be added now, by its pointer.

@@ -509,12 +509,12 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
 fn a_character_looks_as_they_did_once_their_body_and_what_they_wear_are_renamed() {
     let open = || {
         game(None)
-            .clothes("hero", "torso", &["shirt", "coat"])
-            .clothes("hero", "head", &["hat"])
+            .pieces("hero", "torso", &["shirt", "coat"])
+            .pieces("hero", "head", &["hat"])
             .edit("body", "hero", |hero| {
                 hero["players_choose"] = json!([
-                    { "clothes": "torso" },
-                    { "clothes": "head" },
+                    { "pieces": "torso" },
+                    { "pieces": "head" },
                     { "size": { "from": 0.9, "to": 1.1 } },
                 ])
             })

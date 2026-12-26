@@ -15,7 +15,7 @@ fn a_new_character_starts_in_its_classs_look_wearing_its_starting_items() {
     let content = dressing(game())
         .edit("body", "hero", |hero| {
             hero["players_choose"] = json!([
-                { "clothes": "head" },
+                { "pieces": "head" },
                 { "size": { "from": 0.8, "to": 1.2 } },
             ])
         })
@@ -114,8 +114,8 @@ fn dressing(game: Game) -> Game {
             "squire",
             json!({ "based_on": path("body", "hero"), "slots": ["chest"] }),
         )
-        .clothes("hero", "torso", &["mail"])
-        .clothes("hero", "head", &["helm", "cap"]);
+        .pieces("hero", "torso", &["mail"])
+        .pieces("hero", "head", &["helm", "cap"]);
     let worn = |slot: &str, piece: Option<&str>| {
         let look = |piece| json!({ "body": path("body", "hero"), "wears": [piece] });
         let looks: Vec<Value> = piece.map(look).into_iter().collect();

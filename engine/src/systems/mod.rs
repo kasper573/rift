@@ -595,7 +595,7 @@ pub fn server_app(
                         .chain(),
                     (
                         skill::reset::expire,
-                        skill::casting::cut_barred,
+                        skill::using::cut_barred,
                         visibility::settle_concealed,
                         visibility::tell_perceivers,
                     )
@@ -685,14 +685,14 @@ pub fn server_app(
 }
 
 /// The planners of an area's tick, in the order their plans are written: what every script,
-/// body, walk, cast, status and quest comes to, and what each client is told of it, worked out
+/// body, walk, skill use, status and quest comes to, and what each client is told of it, worked out
 /// on every core at once from the world as the tick found it.
 fn tick_planners() -> Tick {
     let mut tick = Tick::default();
     tick.add((
         status::aspect::SettleAspects::default(),
         status::aspect::TickAspects::default(),
-        skill::casting::StepCasts::default(),
+        skill::using::StepSkillUses::default(),
         roster::ListRoster::default(),
         area::object::TrackUnderfoot::default(),
         npc::ApproachWatchers::default(),

@@ -74,7 +74,7 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::{ClientId, PlayedBy, player_requests};
 use crate::systems::reach::{self, Pursuit, ReachAct, ReachTarget};
 use crate::systems::resource::work::WorkId;
-use crate::systems::skill::{self, CastAim, SkillId};
+use crate::systems::skill::{self, SkillAim, SkillId};
 use crate::systems::status::Attempt;
 use crate::systems::visibility::{self, Presence, seen_by};
 use steps::{UsedUp, WhenUsed};
@@ -159,7 +159,7 @@ messages! {
         tool,
         /// The mark of an item a quest needs.
         quest_item,
-        /// The heading over the skills an item grants while it is worn.
+        /// The heading over the skills an item grants while it is equipped.
         grants,
         /// What a card says of an item whose granted skill is a basic attack.
         lends_basic_attack,
@@ -167,8 +167,8 @@ messages! {
         grant_hint[carry: Line, pin: Line],
         /// What an item requires of its wearer, `{requirement}`.
         requires[requirement: Line],
-        /// The skill `{skill}` an item casts as it is used.
-        casts[skill: Line],
+        /// The skill `{skill}` an item uses as it is used.
+        uses_skill[skill: Line],
         /// What an item does to the stat `{stat}` while it is in the bag: `{by}`, raising it or
         /// lowering it as `{direction}` is `up` or `down`.
         carried_boost_by(by: Number, direction: Text, stat: Text),
@@ -936,7 +936,7 @@ pub struct ItemDef {
     /// The large art on its card.
     #[schemars(transform = SchemaMark::Blank.with("the icon"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<ImageRef>,
+    pub art: Option<ImageRef>,
     /// What sort of item it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub category: ItemSort,
@@ -991,24 +991,24 @@ pub struct ItemDef {
     stance: Option<StanceId>,
     /// Skills its wearer knows while it is on.
     #[schemars(transform = SchemaMark::Blank.with("its category's"))]
-    #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
+    #[schemars(transform = SchemaMark::Usage.with("known while equipped"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Teaches")]
     skills: Option<Vec<SkillId>>,
     /// Who may wear it: *me* is whoever would.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(title = "Only for")]
+    #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(transform = SchemaMark::Condition.with(true))]
     pub requires: Option<Formula>,
-    /// Using it casts this skill, at its first rank, whether its user learned the skill or not.
+    /// Used, it uses this skill, at its first rank, whether its user learned the skill or not.
     #[schemars(transform = SchemaMark::Blank.with("no skill"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(title = "Casts a skill")]
+    #[schemars(title = "Uses a skill")]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub casts: Option<SkillId>,
+    pub uses_skill: Option<SkillId>,
     /// What of it is seen on whoever wears it, one entry a body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(title = "Worn look")]
@@ -1147,10 +1147,10 @@ impl ContentFile for ItemDef {
                 );
             }
         }
-        if let (Some(_), Some(_)) = (self.casts, self.category.equipment()) {
+        if let (Some(_), Some(_)) = (self.uses_skill, self.category.equipment()) {
             cx.error(
-                "/casts",
-                "casts while worn or held",
+                "/uses_skill",
+                "uses a skill while equipped",
                 &self.name,
                 "a material: using something worn or held puts it on",
             );
@@ -1209,11 +1209,11 @@ pub fn check_all(loading: &mut Loading) {
         );
         let used = has_heading::<WhenUsed>(&content, &item.does, &item.routines);
         out_of_place(
-            "/casts",
-            item.casts.is_some(),
+            "/uses_skill",
+            item.uses_skill.is_some(),
             !used,
-            "casts and used",
-            "one of the two: using it casts the skill, and its steps would never run",
+            "uses a skill and used",
+            "one of the two: using it uses the skill, and its steps would never run",
         );
         if let Some(requires) = &item.requires
             && let Err(fault) = condition::check_stated(&content, requires)
@@ -1265,7 +1265,7 @@ pub fn check_pictures(loading: &mut Loading) {
         let mut check = RowCheck::default();
         for (field, picture, wanted) in [
             ("/icon", Some(&item.icon), ICON_SIZE),
-            ("/card", item.card.as_ref(), CARD_SIZE),
+            ("/art", item.art.as_ref(), CARD_SIZE),
         ] {
             if let Some(picture) = picture
                 && let Some(&size) = sizes.0.get(picture.as_str())
@@ -1479,7 +1479,9 @@ impl ItemId {
         let used = || has_heading::<WhenUsed>(content, &def.does, &def.routines);
         match def.wear(content) {
             Some(wear) => ItemKind::Equipment(wear),
-            None if def.casts.is_some() || used() => ItemKind::Usable { casts: def.casts },
+            None if def.uses_skill.is_some() || used() => ItemKind::Usable {
+                skill: def.uses_skill,
+            },
             None => ItemKind::Resource,
         }
     }
@@ -1501,8 +1503,8 @@ impl ItemId {
 pub enum ItemKind<'a> {
     Equipment(Wear<'a>),
     Usable {
-        /// The skill a use casts. Without one, a use raises `used` on the item's own scripts.
-        casts: Option<SkillId>,
+        /// The skill it uses. Without one, a use raises `used` on the item's own scripts.
+        skill: Option<SkillId>,
     },
     /// A material, with no use of its own.
     Resource,
@@ -1749,7 +1751,7 @@ pub struct DropRow {
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
     pub count: u32,
     /// How often it drops.
-    #[schemars(transform = SchemaMark::Blank.with("always"))]
+    #[schemars(transform = SchemaMark::Blank.with("100"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chance: Option<Percent>,
 }
@@ -1810,16 +1812,20 @@ fn use_slot(world: &mut World, actor: Entity, slot: usize) -> Result<(), LineTex
         .and_then(|inventory| inventory.at(slot).map(|stack| stack.item))
         .ok_or_else(|| LineText::from(messages::of(&content).item.nothing_there()))?;
     let leaves =
-        skill::cast_by(&content, item).is_some_and(|skill| mount::left_by(world, actor, skill));
+        skill::item_skill(&content, item).is_some_and(|skill| mount::left_by(world, actor, skill));
     if !leaves {
         mount::seat::act(world, actor, Attempt::Item)?;
     }
     match item.kind(&content) {
         ItemKind::Equipment(_) => equipment::equip(world, actor, slot, None),
-        ItemKind::Usable { casts: Some(skill) } => {
-            skill::cast(world, actor, skill, CastAim::None, skill::CastWay::Once)
-        }
-        ItemKind::Usable { casts: None } => {
+        ItemKind::Usable { skill: Some(skill) } => skill::use_skill(
+            world,
+            actor,
+            skill,
+            SkillAim::None,
+            skill::SkillUseWay::Once,
+        ),
+        ItemKind::Usable { skill: None } => {
             announce_consumed(world, actor, item);
             raise(world, item, EventKind::of::<Used>(), actor);
             Ok(())

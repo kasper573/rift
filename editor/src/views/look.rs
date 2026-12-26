@@ -521,7 +521,7 @@ const BODY: f32 = 210.0;
 const SIZED: f32 = 150.0;
 const BODY_AT: &str = "/look/body";
 
-/// The body, chosen from every one there is. A look keeps the clothes and colours another body of
+/// The body, chosen from every one there is. A look keeps the pieces and colours another body of
 /// the same family has too.
 fn body(
     ui: &mut Ui,
@@ -616,7 +616,7 @@ fn own_parts(ui: &mut Ui, look: &mut LookDef) -> bool {
             look.body = None;
             changed = true;
         }
-        if look.wears.is_some() && chip::closable(ui, "its own clothes").1 {
+        if look.wears.is_some() && chip::closable(ui, "its own pieces").1 {
             look.wears = None;
             changed = true;
         }

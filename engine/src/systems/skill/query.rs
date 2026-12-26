@@ -100,7 +100,7 @@ impl QueryDef for SkillTargets {
 
     fn value_type(&self, cx: &Compiler) -> ValueType {
         match skill_of(cx).map(|skill| skill.targeting(cx.content)) {
-            Ok(Targeting::Caster | Targeting::Single { .. }) => ValueType::Actor,
+            Ok(Targeting::User | Targeting::Single { .. }) => ValueType::Actor,
             _ => ValueType::Actors,
         }
     }

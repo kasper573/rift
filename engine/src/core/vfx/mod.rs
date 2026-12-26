@@ -93,7 +93,7 @@ pub struct VfxDef {
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub socket: Option<String>,
     /// Played on everyone inside the area this one plays on, with the same settings.
-    // Those a cast struck in the area, else everyone standing in it. It plays on each headed the
+    // Those a skill struck in the area, else everyone standing in it. It plays on each headed the
     // area's way, so a blow lands from where it came: what a blast does to whoever it catches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("nothing more plays"))]

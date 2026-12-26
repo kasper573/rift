@@ -599,7 +599,7 @@ fn field_column(
 }
 
 /// The column of what `row` counts, in the list `field`, and that of its unit where it has one: what
-/// is always counted in per cent says so in its title.
+/// is always counted in percent says so in its title.
 fn counted_columns(
     root: &Value,
     within: &[String],
@@ -608,8 +608,8 @@ fn counted_columns(
 ) -> Vec<SpreadsheetColumn> {
     let titles: Vec<String> = within.iter().cloned().chain([row.title()]).collect();
     let mut title = titles.join(" · ");
-    if row.counted_in() == Some(AmountUnit::PerCent) {
-        title = format!("{title} · {}", AmountUnit::PerCent.title());
+    if row.counted_in() == Some(AmountUnit::Percent) {
+        title = format!("{title} · {}", AmountUnit::Percent.title());
     }
     let schema = row.schema(root, field).clone();
     let row = Arc::new(row);
@@ -620,7 +620,7 @@ fn counted_columns(
     }];
     if row.has_unit() {
         columns.push(SpreadsheetColumn {
-            about: Some("Whether it is counted in points or in per cent".to_owned()),
+            about: Some("Whether it is counted in points or in percent".to_owned()),
             ..read_off(
                 &format!("{}/unit", row.id()),
                 &format!("{title} · unit"),

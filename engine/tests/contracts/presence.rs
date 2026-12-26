@@ -139,7 +139,7 @@ fn arena() -> Sim {
         .accept::<AttackRequest>()
         .add((combat::request, actor::playing::progress))
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

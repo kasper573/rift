@@ -111,7 +111,7 @@ pub(crate) fn is_shown(table: &str) -> bool {
 }
 
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
-/// status effect on an actor, a skill cast over and over.
+/// status effect on an actor, a skill used over and over.
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     // The game in hand knows a thing just renamed or moved by the path it had when it loaded:
     // what is drawn from it stays drawn while the load after the move is on its way.
@@ -221,8 +221,8 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     reads::status(ui, &content, effect);
 }
 
-/// A skill cast on a loop by a character set up to cast it, at whatever it targets, in a game
-/// world that plays each cast out for real.
+/// A skill used on a loop by a character set up to use it, at whatever it targets, in a game
+/// world that plays each use out for real.
 fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         not_shown(editor, ui, key);

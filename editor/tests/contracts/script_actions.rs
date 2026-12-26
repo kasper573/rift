@@ -21,7 +21,7 @@ use crate::page::{Page, TallPage, file_of};
 use crate::support;
 
 /// A game of one skill, which does nothing yet.
-fn caster() -> Game {
+fn one_skill() -> Game {
     support::game()
         .file("icons/flame.png", testkit::png(32, 32))
         .row(
@@ -64,7 +64,7 @@ fn said_in(page: &Page, list: &str) -> Vec<String> {
 fn the_menu_of_steps_lists_only_what_the_thing_can_run() {
     let scratch = tempfile::tempdir().expect("scratch");
     let appears = json!({ "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }] });
-    let game = caster().npc("crier", 8.0, appears);
+    let game = one_skill().npc("crier", 8.0, appears);
     let mut editor = support::open(game, &scratch);
     for (table, name, list, calls_out) in [
         ("skill", "strike", "/when_used/do", false),
@@ -90,7 +90,7 @@ fn the_menu_of_steps_lists_only_what_the_thing_can_run() {
 #[test]
 fn a_step_is_added_set_in_carried_copied_and_taken_away_on_the_outline() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(caster(), &scratch);
+    let mut editor = support::open(one_skill(), &scratch);
     let mut page = Page::of(&mut editor, "skill", "strike");
     let steps = |page: &Page, editor: &mut editor::app::Editor| {
         let file = page.file(editor);
@@ -188,7 +188,7 @@ fn the_row_after_a_step_the_list_goes_on_past_says_it_runs_either_way() {
     };
     let wait = json!({ "wait": { "seconds": 1 } });
     let steps = [take(Some("go_on")), wait.clone(), take(None), wait];
-    let game = caster()
+    let game = one_skill()
         .resource("coin", 20)
         .edit("skill", "strike", |strike| {
             strike["does"] = json!([{ "when_used": { "do": steps } }]);
@@ -477,7 +477,7 @@ fn what_is_open_and_folded_goes_with_its_row_when_the_row_is_moved_and_moved_bac
         { "skill": path("skill", "bash"), "rank": 1 },
     ]);
     let bash = json!({ "name": "Bash", "icon": "icons/flame.png", "types": ["fire"] });
-    let game = caster().row("skill", "bash", bash).npc(
+    let game = one_skill().row("skill", "bash", bash).npc(
         "bram",
         8.0,
         json!({ "does": talks, "skills": skills }),
@@ -877,7 +877,7 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
     });
     let mut soaked = burning.clone();
     soaked["name"] = json!("Soaked");
-    let game = caster()
+    let game = one_skill()
         .row("status_types", "fire", kind)
         .row("status_effect", "burning", burning)
         .vfx("burning_trail")
@@ -944,7 +944,7 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
 fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let shows = json!({ "effect": path("effect", "slash"), "params": { "angle": 45 } });
-    let game = caster()
+    let game = one_skill()
         .vfx("slash")
         .edit("effect", "slash", |slash| {
             slash["params"] = json!({ "angle": 30.0, "tilt": 5.0 })
@@ -974,15 +974,15 @@ fn a_value_an_effect_takes_is_worked_out_by_the_step_that_shows_it() {
     }
 }
 
-/// A part of a whole is told and typed in per cent, with the sign or without it.
+/// A part of a whole is told and typed in percent, with the sign or without it.
 #[test]
-fn a_share_is_told_and_typed_in_per_cent() {
+fn a_share_is_told_and_typed_in_percent() {
     let scratch = tempfile::tempdir().expect("scratch");
     let tough = json!({ "while_active": [{ "resist": { "by": 0.5 } }] });
     let mut editor = support::open(support::game().npc("guard", 8.0, tough), &scratch);
     let mut page = Page::of(&mut editor, "npc", "guard");
     let row = shown_list(&page, "/while_active").rows[0].clone();
-    assert!(row.said.contains("50 per cent"), "{}", row.said);
+    assert!(row.said.contains("50 percent"), "{}", row.said);
     page.click(&mut editor, row.rect.center());
     for (typed, by, told) in [
         ("25%", json!(0.25), "25"),
@@ -1141,7 +1141,7 @@ fn a_steps_own_word_takes_that_step_first() {
 fn a_move_a_step_asks_for_says_which_bodies_play_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let lunges = json!([{ "when_used": { "do": [{ "animate": { "move": "lunge" } }] } }]);
-    let game = caster()
+    let game = one_skill()
         .body("elf", 1.5)
         .plays("elf", json!({ "lunge": "attack" }))
         .edit("skill", "strike", |skill| skill["does"] = lunges);

@@ -925,8 +925,8 @@ fn every_heading_answers_the_event_it_stands_for() {
         ),
         (
             "item",
-            json!({ "when_casting": { "skills": [spell] } }),
-            json!({ "event": "cast", "skills": { "of": [spell] } }),
+            json!({ "when_using_skill": { "skills": [spell] } }),
+            json!({ "event": "skill_used", "skills": { "of": [spell] } }),
         ),
         (
             "npc",

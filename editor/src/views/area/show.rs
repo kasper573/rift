@@ -310,7 +310,7 @@ fn walk_list(
     }
 }
 
-/// Each layer heard at the middle of the stage: its sound, its share in per cent, and *Solo*.
+/// Each layer heard at the middle of the stage: its sound, its share in percent, and *Solo*.
 fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     let Some(listening) = &editor.views.sound.listening else {
         return;

@@ -117,6 +117,34 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
 }
 
 #[test]
+fn a_skills_target_is_explained_only_while_the_skill_is_passive() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut slash = skill("Slash");
+    slash["does"] = used();
+    let mut vigor = skill("Vigor");
+    vigor["while_active"] = json!([{ "boost": { "stat": "max_health", "by": 5 } }]);
+    vigor["target"] = json!("enemy");
+    let game = support::game()
+        .row("skill", "slash", slash)
+        .row("skill", "vigor", vigor);
+    let mut editor = support::open(game, &scratch);
+
+    for (name, passive) in [("slash", false), ("vigor", true)] {
+        let page = Page::of(&mut editor, "skill", name);
+        page.field("/target");
+        assert!(page.drawn.rect("Target").is_some(), "{:?}", page.drawn);
+        let explained = page.drawn.any(|text| {
+            text == "This skill is considered passive so its target property will be ignored. \
+                     To make it an active skill, add \"When used\"."
+        });
+        assert_eq!(explained, passive, "{name}: {:?}", page.drawn);
+        assert!(!page.drawn.any(|text| text.starts_with("Whom")), "{name}");
+        let used = page.drawn.rect("When used").is_some();
+        assert_eq!(used, !passive, "{name}: a passive skill is asked to add it");
+    }
+}
+
+#[test]
 fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_reason() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut slash = skill("Slash");
@@ -136,7 +164,7 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
         ("Duration", "/duration"),
         ("Area", "/area/circle/radius"),
         ("Most targets", "/max_targets"),
-        ("Cast time", "/cast_time/seconds"),
+        ("Use time", "/use_time/seconds"),
     ] {
         page.settle(&mut editor);
         page.add(&mut editor, added);
@@ -168,7 +196,7 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
     let page = Page::of(&mut editor, "skill", "whirl");
     assert!(
         !asks_how_far(&page),
-        "what starts from the caster has no range"
+        "what starts from the user has no range"
     );
 }
 

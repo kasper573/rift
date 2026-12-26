@@ -40,7 +40,7 @@ use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin};
 use engine::systems::player::{self, ClientId};
 use engine::systems::skill::aim::{self, Aiming};
-use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
+use engine::systems::skill::{self, Rank, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
@@ -402,7 +402,7 @@ fn nobody_reaches_a_storey_but_over_a_climb_they_may_take() {
     sim.run(0.2);
 
     let mare = sim.id::<BodyDef>("mare");
-    mount::call(&mut sim.world, player, mare, CastAim::None).expect("a mare called");
+    mount::call(&mut sim.world, player, mare, SkillAim::None).expect("a mare called");
     sim.run(0.2);
     assert!(
         stays_down(&mut sim, player, StoreyPos::new(TOWER_TOP, UP), 6.0),
@@ -424,14 +424,14 @@ fn a_house_takes_in_no_mount_its_kind_bars_and_nobody_through_its_roof() {
     });
     let (mut sim, player) = play(barring);
     let (mare, crow) = (sim.id::<BodyDef>("mare"), sim.id::<BodyDef>("crow"));
-    mount::call(&mut sim.world, player, mare, CastAim::None).expect("a mare called in the lane");
+    mount::call(&mut sim.world, player, mare, SkillAim::None).expect("a mare called in the lane");
     assert!(
         walks(&mut sim, player, StoreyPos::ground(HALL)) && !mount::rides(&sim.world, player),
         "whoever rides into a house that bars their mount stands in it on foot"
     );
     for barred in [mare, crow] {
         assert!(
-            mount::call(&mut sim.world, player, barred, CastAim::None).is_err()
+            mount::call(&mut sim.world, player, barred, SkillAim::None).is_err()
                 && !mount::rides(&sim.world, player),
             "and calls no mount it bars inside it"
         );
@@ -439,7 +439,7 @@ fn a_house_takes_in_no_mount_its_kind_bars_and_nobody_through_its_roof() {
 
     let (mut sim, player) = play(town(house(true, "shut", false)));
     let crow = sim.id::<BodyDef>("crow");
-    mount::call(&mut sim.world, player, crow, CastAim::None).expect("a crow called in the lane");
+    mount::call(&mut sim.world, player, crow, SkillAim::None).expect("a crow called in the lane");
     assert!(
         walks(&mut sim, player, StoreyPos::ground(HALL)),
         "a mount that flies carries its rider over a house"
@@ -500,8 +500,8 @@ fn nothing_reaches_through_a_wall_or_a_floor() {
     );
 
     // An area laid upstairs over a creature in the lane, and beside one upstairs.
-    let (mut sim, caster) = play(town(house(true, "shut", false)));
-    movement::relocate(&mut sim.world, caster, StoreyPos::new(UPSTAIRS, UP));
+    let (mut sim, user) = play(town(house(true, "shut", false)));
+    movement::relocate(&mut sim.world, user, StoreyPos::new(UPSTAIRS, UP));
     let below = dummy(&mut sim, UNDER_THE_WINDOW);
     let beside = dummy(&mut sim, StoreyPos::new(Pos::new(10.5, 11.5), UP));
     let full = stat::effective(&sim.world, below, StatKind::Health);
@@ -511,14 +511,14 @@ fn nothing_reaches_through_a_wall_or_a_floor() {
         conn,
         UseSkillRequest {
             skill: quake,
-            aim: CastAim::Point(StoreyPos::new(Pos::new(UPSTAIRS.x, UPSTAIRS.y + 1.0), UP)),
+            aim: SkillAim::Point(StoreyPos::new(Pos::new(UPSTAIRS.x, UPSTAIRS.y + 1.0), UP)),
         },
     );
     assert!(
         sim.run_until(4.0, |world| {
             stat::effective(world, beside, StatKind::Health) < full
         }),
-        "a skill's area lands on whoever stands in it on the caster's storey"
+        "a skill's area lands on whoever stands in it on the user's storey"
     );
     sim.run(1.0);
     assert_eq!(
@@ -538,7 +538,7 @@ fn nothing_reaches_through_a_wall_or_a_floor() {
             Radians::default(),
         )),
         Delivery {
-            dealer: Some(caster),
+            dealer: Some(user),
             ..Delivery::default()
         },
     )
@@ -922,7 +922,7 @@ fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
             conn,
             UseSkillRequest {
                 skill,
-                aim: CastAim::Point(to),
+                aim: SkillAim::Point(to),
             },
         );
         sim.run(1.5);
@@ -1272,7 +1272,7 @@ fn a_population_lives_in_no_house_but_the_one_it_is_laid_in() {
     );
 }
 
-/// A world playing `game`'s town: walks, casts and what they play out, creatures and their
+/// A world playing `game`'s town: walks, skills and what they play out, creatures and their
 /// scripts, statuses and mounts. Its first player stands in the lane, a sword in hand.
 fn play(game: Game) -> (Sim, Entity) {
     let mut sim = Sim::new(game.load());
@@ -1286,7 +1286,7 @@ fn play(game: Game) -> (Sim, Entity) {
             movement::displace::land,
             movement::move_request,
             combat::request,
-            skill::casting::request,
+            skill::using::request,
             mount::seat::requests,
             actor::playing::progress,
         ))
@@ -1295,7 +1295,7 @@ fn play(game: Game) -> (Sim, Entity) {
             status::aspect::SettleAspects::default(),
             status::aspect::TickAspects::default(),
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             npc::ApproachWatchers::default(),

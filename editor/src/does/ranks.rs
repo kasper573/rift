@@ -1,5 +1,5 @@
 //! What a formula on a skill's page comes to at each of the skill's ranks, for a new character of
-//! the class that teaches the skill, in a scene set for casting it.
+//! the class that teaches the skill, in a scene set for using it.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::formula;
 use crate::forms::FormCx;
-use crate::stage::live::{self, CasterLevel};
+use crate::stage::live::{self, SkillUserLevel};
 use crate::views::steps::run::{RunOwner, owner_row};
 
 const SEED: u64 = 1;
@@ -25,17 +25,17 @@ const NOON: UnixMillis = UnixMillis(12 * 3_600_000);
 /// How many ranks are named one by one after the results.
 const RANKS_NAMED: usize = 3;
 
-/// The casters the formulas of skills were worked out for, by the skill's file: each stands in a
+/// The users the formulas of skills were worked out for, by the skill's file: each stands in a
 /// scene of the game as it loaded last.
 #[derive(Default)]
-pub(crate) struct RankCasters {
+pub(crate) struct RankUsers {
     generation: u64,
-    of: BTreeMap<String, Option<Caster>>,
+    of: BTreeMap<String, Option<SkillUser>>,
 }
 
 /// What the formula `tree` at `pointer` of the skill the form is of comes to at each of the
 /// skill's ranks, as a line says it after its `=`: nothing where the form is of no skill, where nobody can
-/// cast it, and where the formula asks what only a cast can answer.
+/// use it, and where the formula asks what only a use can answer.
 pub(super) fn said_at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Option<String> {
     let results = at_ranks(cx, pointer, tree)?;
     let said: Vec<String> = results
@@ -74,25 +74,25 @@ pub(crate) fn at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Option<V
     }
     let content = cx.content.as_ref()?;
     let key = cx.row_key.as_deref()?;
-    let casters = &mut cx.state.at_ranks;
-    if casters.generation != cx.project.generation {
-        *casters = RankCasters {
+    let users = &mut cx.state.at_ranks;
+    if users.generation != cx.project.generation {
+        *users = RankUsers {
             generation: cx.project.generation,
             of: BTreeMap::new(),
         };
     }
-    let caster = casters
+    let user = users
         .of
         .entry(key.to_owned())
-        .or_insert_with(|| Caster::in_scene(content, key))
+        .or_insert_with(|| SkillUser::in_scene(content, key))
         .as_mut()?;
     let written = tree.to_string();
-    if !caster.results.contains_key(&written) {
+    if !user.results.contains_key(&written) {
         let formula = cx.project.reader().from_json::<Formula>(tree).ok();
-        let results = formula.and_then(|formula| caster.at_ranks(content, pointer, &formula));
-        caster.results.insert(written.clone(), results);
+        let results = formula.and_then(|formula| user.at_ranks(content, pointer, &formula));
+        user.results.insert(written.clone(), results);
     }
-    caster.results.get(&written)?.clone()
+    user.results.get(&written)?.clone()
 }
 
 /// A world of the game at noon where a character starts, with where that is.
@@ -106,33 +106,34 @@ pub(super) fn scene(content: &Content) -> (World, Place) {
     (world, spawn)
 }
 
-/// Someone who knows a skill, in a world of the game where they could cast it.
-pub(super) struct Caster {
+/// Someone who knows a skill, in a world of the game where they could use it.
+pub(super) struct SkillUser {
     pub world: World,
     pub actor: Entity,
-    /// Whoever stands there to be cast at, where the skill is aimed at anyone.
+    /// Whoever stands there for it to be used on, where the skill is aimed at anyone.
     pub target: Option<Entity>,
     skill: RunOwner,
     /// What each formula asked so far comes to at each rank, by how it is written.
     results: BTreeMap<String, Option<Vec<f64>>>,
 }
 
-impl Caster {
-    pub fn in_scene(content: &Content, key: &str) -> Option<Caster> {
+impl SkillUser {
+    pub fn in_scene(content: &Content, key: &str) -> Option<SkillUser> {
         let skill = owner_row(content, SkillDef::TABLE, key, "")?;
         let (mut world, spawn) = scene(content);
         let id = skill.row.id();
-        let stands = live::cast_scene(&mut world, content, id, spawn, CasterLevel::First).ok()?;
-        Some(Caster {
+        let stands =
+            live::skill_scene(&mut world, content, id, spawn, SkillUserLevel::First).ok()?;
+        Some(SkillUser {
             world,
-            actor: stands.caster.actor,
+            actor: stands.user.actor,
             target: stands.targets.first().copied(),
             skill,
             results: BTreeMap::new(),
         })
     }
 
-    /// The ranks the caster can have the skill at: the first alone where they learned it from
+    /// The ranks the user can have the skill at: the first alone where they learned it from
     /// nothing that has ranks.
     pub fn ranks(&self, content: &Content) -> Vec<Rank> {
         let learned = self.world.get::<Learned>(self.actor);
@@ -150,7 +151,7 @@ impl Caster {
         }
     }
 
-    /// What `formula` comes to for the caster at each rank of the skill: at the one rank they
+    /// What `formula` comes to for the user at each rank of the skill: at the one rank they
     /// have it at where they learned it from nothing that has ranks.
     fn at_ranks(
         &mut self,

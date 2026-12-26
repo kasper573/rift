@@ -97,8 +97,8 @@ fn a_blow_spends_the_shield_soonest_to_end_first_and_a_spent_one_ends_its_status
     );
 
     let (mut sim, player, _) = yard();
-    cast(&mut sim, player, "warded", 20.0, Some(20.0));
-    cast(&mut sim, player, "ironbark", 1.0, Some(20.0));
+    give(&mut sim, player, "warded", 20.0, Some(20.0));
+    give(&mut sim, player, "ironbark", 1.0, Some(20.0));
     sim.run(0.2);
     strike(&mut sim, player, 10.0);
     assert_eq!(
@@ -239,15 +239,15 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
         assert_eq!(sounds, wanted, "{case}: sounds sent");
     };
 
-    cast(&mut sim, player, "warded", 20.0, Some(25.0));
+    give(&mut sim, player, "warded", 20.0, Some(25.0));
     watch(&mut sim, player, "gained", true, &["shield_gained"]);
-    cast(&mut sim, player, "ironbark", 1.0, Some(20.0));
+    give(&mut sim, player, "ironbark", 1.0, Some(20.0));
     watch(&mut sim, player, "a second shield", true, &[]);
-    cast(&mut sim, player, "warded", 20.0, Some(25.0));
+    give(&mut sim, player, "warded", 20.0, Some(25.0));
     watch(
         &mut sim,
         player,
-        "the only shield's status cast again",
+        "the only shield's status given again",
         true,
         &[],
     );
@@ -261,18 +261,18 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
     );
 
     strike(&mut sim, player, 1000.0);
-    cast(&mut sim, player, "warded", 20.0, Some(25.0));
+    give(&mut sim, player, "warded", 20.0, Some(25.0));
     watch(
         &mut sim,
         player,
-        "the last broken as a new one is cast",
+        "the last broken as a new one is given",
         true,
         &[],
     );
     strike(&mut sim, player, 1000.0);
     watch(&mut sim, player, "lost to a blow", false, &["shield_lost"]);
 
-    cast(&mut sim, player, "warded", 20.0, Some(25.0));
+    give(&mut sim, player, "warded", 20.0, Some(25.0));
     sim.tick();
     strike(&mut sim, player, 1000.0);
     watch(
@@ -283,7 +283,7 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
         &[],
     );
 
-    cast(&mut sim, player, "ironbark", 1.0, Some(2.0));
+    give(&mut sim, player, "ironbark", 1.0, Some(2.0));
     watch(&mut sim, player, "gained again", true, &["shield_gained"]);
     watch(
         &mut sim,
@@ -293,7 +293,7 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
         &["shield_lost"],
     );
 
-    cast(&mut sim, player, "stoneshell", 1.0, None);
+    give(&mut sim, player, "stoneshell", 1.0, None);
     watch(
         &mut sim,
         player,
@@ -311,8 +311,8 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
         &["shield_lost"],
     );
 
-    cast(&mut sim, dummy, "stoneshell", 1.0, None);
-    cast(&mut sim, dummy, "warded", 20.0, None);
+    give(&mut sim, dummy, "stoneshell", 1.0, None);
+    give(&mut sim, dummy, "warded", 20.0, None);
     watch(
         &mut sim,
         dummy,
@@ -324,7 +324,7 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
     watch(&mut sim, dummy, "it falls while shielded", false, &[]);
     assert!(stat::is_dead(&sim.world, dummy));
 
-    cast(&mut sim, dummy, "stoneshell", 1.0, None);
+    give(&mut sim, dummy, "stoneshell", 1.0, None);
     watch(&mut sim, dummy, "put on the fallen", false, &[]);
     combat::revive(&mut sim.world, dummy, Pos::new(9.0, 4.0));
     watch(
@@ -335,7 +335,7 @@ fn an_actor_is_shielded_or_not_once_a_tick_with_one_moment_for_each_change() {
         &[],
     );
 
-    cast(&mut sim, player, "stoneshell", 1.0, None);
+    give(&mut sim, player, "stoneshell", 1.0, None);
     watch(
         &mut sim,
         player,
@@ -495,12 +495,12 @@ fn shield(points: Value, stays: bool) -> Value {
 
 /// Puts `status` on `who` and lets it settle.
 fn put(sim: &mut Sim, who: Entity, status: &str, power: f32, seconds: Option<f32>) {
-    cast(sim, who, status, power, seconds);
+    give(sim, who, status, power, seconds);
     sim.run(0.2);
 }
 
 /// Puts `status` on `who`, to settle as the world ticks on.
-fn cast(sim: &mut Sim, who: Entity, status: &str, power: f32, seconds: Option<f32>) {
+fn give(sim: &mut Sim, who: Entity, status: &str, power: f32, seconds: Option<f32>) {
     let status = sim.id::<StatusEffectDef>(status);
     status::apply_by(
         &mut sim.world,

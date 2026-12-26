@@ -1,12 +1,12 @@
-//! A body's clothes worked on where they show: a piece dragged to another group, and a look copied
+//! A body's pieces worked on where they show: a piece dragged to another group, and a look copied
 //! from one creature and pasted on another whose body lacks some of it.
 
 use editor::app::Editor;
-use editor::views::body::clothes;
+use editor::views::body::pieces;
 use editor::views::look_paste::{self, PastedOn};
 use engine::core::content::ContentFile;
 use engine::systems::actor::BodyDef;
-use engine::systems::actor::skeleton::{ClothesGroup, PieceKey};
+use engine::systems::actor::skeleton::{PieceGroupKey, PieceKey};
 use engine::systems::npc::NpcDef;
 use serde_json::json;
 use testkit::{Game, path};
@@ -18,10 +18,10 @@ fn game() -> Game {
     let looks = |body: &str, wears: &[&str]| json!({ "body": path("body", body), "wears": wears });
     support::game()
         .body_of("human", &testkit::body_clips(), json!({}))
-        .clothes("human", "head", &["cap", "crown"])
-        .clothes("human", "chest", &["shirt"])
+        .pieces("human", "head", &["cap", "crown"])
+        .pieces("human", "chest", &["shirt"])
         .body_of("orc", &testkit::body_clips(), json!({}))
-        .clothes("orc", "head", &["bone_helm", "hide_hood"])
+        .pieces("orc", "head", &["bone_helm", "hide_hood"])
         .npc("guard", 10.0, json!({}))
         .edit("npc", "guard", |npc| {
             npc["look"] = looks("human", &["cap", "shirt"])
@@ -84,7 +84,7 @@ fn a_piece_dragged_onto_another_group_hangs_there_as_it_was() {
             .expect("there")
             .expect("reads");
         ["head", "chest"].map(|group| {
-            let pieces = body.wardrobe[&ClothesGroup::new(group)].pieces.keys();
+            let pieces = body.wardrobe[&PieceGroupKey::new(group)].pieces.keys();
             pieces.map(ToString::to_string).collect::<Vec<_>>()
         })
     };
@@ -93,9 +93,9 @@ fn a_piece_dragged_onto_another_group_hangs_there_as_it_was() {
     editor.undo();
     assert_eq!(groups(&mut editor), was);
 
-    let (head, gone) = (ClothesGroup::new("head"), ClothesGroup::new("gone"));
+    let (head, gone) = (PieceGroupKey::new("head"), PieceGroupKey::new("gone"));
     let cap = PieceKey::new("cap");
-    assert!(!clothes::move_piece(
+    assert!(!pieces::move_piece(
         &mut editor,
         &human,
         (&cap, &head),

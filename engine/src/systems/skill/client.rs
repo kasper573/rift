@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::ink;
 
-use super::{Casting, aim, bar, card, prompt, window};
+use super::{ReadyingSkill, aim, bar, card, prompt, window};
 use crate::core::gui::{self, Band};
 use crate::core::time;
 use crate::systems::actor::plate;
@@ -32,7 +32,7 @@ impl Plugin for SkillClientPlugin {
                     aim::settle,
                     aim::surface,
                     prompt::ask,
-                    settle_shown_casts,
+                    settle_shown_readying,
                 )
                     .run_if(in_state(ClientScreen::Area)),
             )
@@ -40,7 +40,7 @@ impl Plugin for SkillClientPlugin {
                 EguiPrimaryContextPass,
                 (
                     aim::draw_aim.in_set(Band::World),
-                    draw_cast_bars.in_set(Band::World),
+                    draw_use_bars.in_set(Band::World),
                     bar::drop_off_bar.in_set(Band::Pointer),
                 )
                     .run_if(in_state(ClientScreen::Area)),
@@ -66,53 +66,53 @@ impl Plugin for SkillClientPlugin {
     }
 }
 
-/// On a client, the cast it shows an actor readying. The client keeps it for itself until it
-/// has shown the end of a cast that ran its time, which is after the server took its own away.
+/// On a client, the skill it shows an actor readying. The client keeps it for itself until it
+/// has shown the end of a use time that ran out, which is after the server took its own away.
 #[derive(Component, Clone, Copy, PartialEq)]
-pub struct ShownCast(pub Casting);
+pub struct ShownReadyingSkill(pub ReadyingSkill);
 
-/// Keeps the cast every actor is shown readying: the one the server tells of, and after the
-/// server took one away at its end, that one until the client has shown its end. A cast cut short
+/// Keeps the skill every actor is shown readying: the one the server tells of, and after the
+/// server took one away at its end, that one until the client has shown its end. One cut short
 /// is gone at once.
-fn settle_shown_casts(world: &mut World) {
+fn settle_shown_readying(world: &mut World) {
     let (Some(shown_now), Some(server_now)) = (time::shown_now(world), time::server_now(world))
     else {
         return;
     };
-    let casters: Vec<(Entity, Option<Casting>, Option<ShownCast>)> = world
-        .query_filtered::<(Entity, Option<&Casting>, Option<&ShownCast>), Or<(With<Casting>, With<ShownCast>)>>()
+    let users: Vec<(Entity, Option<ReadyingSkill>, Option<ShownReadyingSkill>)> = world
+        .query_filtered::<(Entity, Option<&ReadyingSkill>, Option<&ShownReadyingSkill>), Or<(With<ReadyingSkill>, With<ShownReadyingSkill>)>>()
         .iter(world)
-        .map(|(caster, told, shown)| (caster, told.copied(), shown.copied()))
+        .map(|(user, told, shown)| (user, told.copied(), shown.copied()))
         .collect();
-    for (caster, told, was) in casters {
+    for (user, told, was) in users {
         let shown = told
             .or_else(|| was.map(|was| was.0).filter(|was| was.until <= server_now))
-            .filter(|cast| shown_now < cast.until)
-            .map(ShownCast);
+            .filter(|readying| shown_now < readying.until)
+            .map(ShownReadyingSkill);
         if shown == was {
             continue;
         }
-        let mut caster = world.entity_mut(caster);
+        let mut user = world.entity_mut(user);
         match shown {
-            Some(shown) => caster.insert(shown),
-            None => caster.remove::<ShownCast>(),
+            Some(shown) => user.insert(shown),
+            None => user.remove::<ShownReadyingSkill>(),
         };
     }
 }
 
-/// Under everyone shown readying a skill, the bar of its cast time filling.
-fn draw_cast_bars(world: &mut World) {
+/// Under everyone shown readying a skill, the bar of its use time filling.
+fn draw_use_bars(world: &mut World) {
     let (Some(gui), Some(now)) = (gui::context(world), time::shown_now(world)) else {
         return;
     };
-    let casters: Vec<(Entity, Casting)> = world
-        .query::<(Entity, &ShownCast)>()
+    let users: Vec<(Entity, ReadyingSkill)> = world
+        .query::<(Entity, &ShownReadyingSkill)>()
         .iter(world)
-        .map(|(caster, shown)| (caster, shown.0))
-        .filter(|(_, cast)| cast.since <= now)
+        .map(|(user, shown)| (user, shown.0))
+        .filter(|(_, readying)| readying.since <= now)
         .collect();
-    for (caster, cast) in casters {
-        let share = time::share_done(now, cast.since, cast.until);
-        plate::bar_under(world, &gui, caster, share, ink::AZURE);
+    for (user, readying) in users {
+        let share = time::share_done(now, readying.since, readying.until);
+        plate::bar_under(world, &gui, user, share, ink::AZURE);
     }
 }

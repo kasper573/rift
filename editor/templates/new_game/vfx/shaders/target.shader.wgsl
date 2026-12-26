@@ -25,7 +25,7 @@
   }
 }*/
 // The mark on each actor an aimed skill would land on: a rim of light round its silhouette in the
-// aim's own colours, blue for a friendly cast and red for a hostile one, that snaps on with the
+// aim's own colours, blue for a friendly skill and red for a hostile one, that snaps on with the
 // aim and breathes while it holds, faster when hostile.
 
 fn fx(i: FxIn) -> vec4<f32> {

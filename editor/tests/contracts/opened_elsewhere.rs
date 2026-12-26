@@ -194,7 +194,7 @@ fn a_model_that_leads_out_of_the_game_is_not_opened() {
     let climbing = "../theirs.glb";
     support::game()
         .body_of("dummy", &testkit::body_clips(), json!({}))
-        .clothes("dummy", "head", &["cap"])
+        .pieces("dummy", "head", &["cap"])
         .edit("body", "dummy", |body| {
             body["wardrobe"]["head"]["pieces"]["cap"]["files"] = json!([climbing]);
         })

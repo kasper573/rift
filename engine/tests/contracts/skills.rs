@@ -13,9 +13,9 @@ use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::skill::{
-    self, AssignBasicAttackRequest, AssignHotbarRequest, BasicAttack, BasicAttackPick, CastAim,
-    Hotbar, HotbarEntry, HotbarSlot, LearnSkillsRequest, Learned, Rank, ResetAnswerRequest,
-    ResetPrompt, SkillDef, SkillId, UseSkillRequest,
+    self, AssignBasicAttackRequest, AssignHotbarRequest, BasicAttack, BasicAttackPick, Hotbar,
+    HotbarEntry, HotbarSlot, LearnSkillsRequest, Learned, Rank, ResetAnswerRequest, ResetPrompt,
+    SkillAim, SkillDef, SkillId, UseSkillRequest,
 };
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::{actor, reach};
@@ -291,7 +291,7 @@ fn clicking_another_player_does_nothing_hostile() {
         conn,
         UseSkillRequest {
             skill: strike,
-            aim: CastAim::Actor(other),
+            aim: SkillAim::Actor(other),
         },
     );
     sim.run(0.5);
@@ -307,7 +307,7 @@ fn clicking_another_player_does_nothing_hostile() {
 
 #[test]
 fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
-    // A melee area is cast where its caster stands, however far off the click: only the way
+    // A melee area is laid where its user stands, however far off the click: only the way
     // to it counts.
     let (mut sim, player) = yard();
     request(&mut sim, learn(&[("cleave", 1)]));
@@ -317,10 +317,10 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     let stood = position(&sim.world, player).expect("the player");
     let cleave = sim.id::<SkillDef>("cleave");
 
-    cast(
+    use_skill(
         &mut sim,
         cleave,
-        CastAim::Point((stood + Offset::new(9.0, 0.0)).into()),
+        SkillAim::Point((stood + Offset::new(9.0, 0.0)).into()),
     );
     assert!(sim.run_until(2.0, |world| {
         stat::effective(world, near, StatKind::Health) < full
@@ -329,10 +329,10 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     assert_eq!(stat::effective(&sim.world, far, StatKind::Health), full);
     assert_eq!(position(&sim.world, player), Some(stood));
 
-    cast(
+    use_skill(
         &mut sim,
         cleave,
-        CastAim::Point((stood + Offset::new(9.0, 0.0)).into()),
+        SkillAim::Point((stood + Offset::new(9.0, 0.0)).into()),
     );
     sim.run(0.5);
     assert!(
@@ -342,7 +342,7 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     );
     assert_eq!(stat::effective(&sim.world, near, StatKind::Health), struck);
 
-    // A ranged area walks its caster into range, lies centred on the point, and lands on the
+    // A ranged area walks its user into range, lies centred on the point, and lands on the
     // nearest the point first.
     let (mut sim, player) = yard();
     class::grant_xp(&mut sim.world, player, 30);
@@ -353,13 +353,13 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     let full = stat::effective(&sim.world, behind, StatKind::Health);
     let sweep = sim.id::<SkillDef>("sweep");
 
-    cast(&mut sim, sweep, CastAim::Point(point.into()));
+    use_skill(&mut sim, sweep, SkillAim::Point(point.into()));
     assert!(sim.run_until(10.0, |world| {
         stat::effective(world, behind, StatKind::Health) < full
     }));
     assert_eq!(stat::effective(&sim.world, beyond, StatKind::Health), full);
-    let cast_from = position(&sim.world, player).expect("the player");
-    assert!(cast_from.distance(point) <= Meters(2.0));
+    let used_from = position(&sim.world, player).expect("the player");
+    assert!(used_from.distance(point) <= Meters(2.0));
 }
 
 #[test]
@@ -372,13 +372,13 @@ fn a_skill_needs_its_cost_in_items_and_in_mana_and_takes_both_on_use() {
     let full = health(&sim);
     let throw = sim.id::<SkillDef>("throw_knife");
 
-    cast(&mut sim, throw, CastAim::Actor(dummy));
+    use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     sim.run(0.5);
     assert!(sim.errors(1).iter().any(|text| text.contains("knife")));
     assert_eq!(health(&sim), full);
 
     sim.give(player, "knife", 2);
-    cast(&mut sim, throw, CastAim::Actor(dummy));
+    use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     assert!(sim.run_until(10.0, |world| {
         stat::effective(world, dummy, StatKind::Health) < full
     }));
@@ -391,7 +391,7 @@ fn a_skill_needs_its_cost_in_items_and_in_mana_and_takes_both_on_use() {
 
     let struck = health(&sim);
     sim.run(2.5);
-    cast(&mut sim, throw, CastAim::Actor(dummy));
+    use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     sim.run(0.5);
     assert!(sim.errors(1).iter().any(|text| text.contains("mana")));
     assert_eq!(health(&sim), struck, "no mana, no throw");
@@ -401,7 +401,7 @@ fn a_skill_needs_its_cost_in_items_and_in_mana_and_takes_both_on_use() {
     let slot = sim.slot_of(player, "potion");
     request(&mut sim, UseItemRequest { slot });
     assert_eq!(mana(&sim), 6.0, "mana is restored up to its maximum");
-    cast(&mut sim, throw, CastAim::Actor(dummy));
+    use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     assert!(sim.run_until(10.0, |world| {
         stat::effective(world, dummy, StatKind::Health) < struck
     }));
@@ -417,7 +417,7 @@ fn a_skill_asking_for_equipment_categories_is_used_only_with_one_of_them_equippe
     let full = health(&sim);
     let lunge = sim.id::<SkillDef>("lunge");
 
-    cast(&mut sim, lunge, CastAim::Actor(dummy));
+    use_skill(&mut sim, lunge, SkillAim::Actor(dummy));
     sim.run(0.5);
     assert!(
         sim.errors(1)
@@ -430,7 +430,7 @@ fn a_skill_asking_for_equipment_categories_is_used_only_with_one_of_them_equippe
     sim.give(player, "pike", 1);
     let pike = sim.id::<ItemDef>("pike");
     equipment::equip_from_bag(&mut sim.world, player, pike).expect("the pike is worn");
-    cast(&mut sim, lunge, CastAim::Actor(dummy));
+    use_skill(&mut sim, lunge, SkillAim::Actor(dummy));
     assert!(
         sim.run_until(10.0, |world| stat::effective(
             world,
@@ -442,7 +442,7 @@ fn a_skill_asking_for_equipment_categories_is_used_only_with_one_of_them_equippe
 }
 
 #[test]
-fn a_single_target_cast_engages_its_target_while_walking_and_lets_go_after() {
+fn a_single_target_skill_engages_its_target_while_walking_and_lets_go_after() {
     let (mut sim, player) = yard();
     request(&mut sim, learn(&[("throw_knife", 1)]));
     sim.give(player, "knife", 1);
@@ -450,7 +450,7 @@ fn a_single_target_cast_engages_its_target_while_walking_and_lets_go_after() {
     let full = stat::effective(&sim.world, dummy, StatKind::Health);
     let throw = sim.id::<SkillDef>("throw_knife");
 
-    cast(&mut sim, throw, CastAim::Actor(dummy));
+    use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     sim.tick();
     sim.tick();
     assert_eq!(
@@ -477,10 +477,10 @@ fn a_skill_used_mid_attack_cuts_the_swing_short_and_the_attack_goes_on_after_it(
         assert!(sim.run_until(5.0, |world| world.get::<Playing>(player).is_some()));
         let swing_ends = sim.world.get::<Playing>(player).expect("a swing").ends;
         let stood = position(&sim.world, player).expect("the player");
-        cast(
+        use_skill(
             &mut sim,
             cleave,
-            CastAim::Point((stood + Offset::new(1.0, 0.0)).into()),
+            SkillAim::Point((stood + Offset::new(1.0, 0.0)).into()),
         );
         if clicked_again {
             sim.tick();
@@ -745,7 +745,7 @@ fn yard() -> (Sim, Entity) {
         ))
         .add(reach::mirror_engaged)
         .add(skill::hotbar::settle_basic_attack)
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
@@ -809,7 +809,7 @@ fn request<M: bevy_ecs::message::Message>(sim: &mut Sim, message: M) {
     sim.run(0.5);
 }
 
-fn cast(sim: &mut Sim, skill: SkillId, aim: CastAim) {
+fn use_skill(sim: &mut Sim, skill: SkillId, aim: SkillAim) {
     let conn = sim.conn(1);
     sim.send(conn, UseSkillRequest { skill, aim });
 }
@@ -838,7 +838,7 @@ fn learned(sim: &Sim, player: Entity, node: &str) -> Rank {
 
 fn cooling(world: &World, player: Entity, skill: SkillId) -> bool {
     let now = world.resource::<WallClock>().now;
-    skill::casting::ready(world, player, skill, now).is_err()
+    skill::using::ready(world, player, skill, now).is_err()
 }
 
 fn now(sim: &Sim) -> UnixMillis {

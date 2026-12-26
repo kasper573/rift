@@ -80,8 +80,8 @@ pub(super) fn icon_of(spell: &Spell) -> Icon {
 }
 
 /// The share of the spells that may follow `spell` that the one at `index` among them takes, in
-/// per cent.
-pub(super) fn per_cent(spell: &Spell, index: usize) -> f32 {
+/// percent.
+pub(super) fn percent(spell: &Spell, index: usize) -> f32 {
     let total: f32 = spell.next.iter().map(|next| next.share.max(0.0)).sum();
     if total <= 0.0 {
         return 0.0;
@@ -501,7 +501,7 @@ fn paint_chip(
 }
 
 /// The arrows from the chosen spell to each that may follow it, a likelier one thicker: a short
-/// one arriving at each follower from the chosen spell's side, its share and per cent beside it
+/// one arriving at each follower from the chosen spell's side, its share and percent beside it
 /// in the band over or under the follower, so that nothing drawn for one spell crosses another.
 fn arrows(
     painter: &egui::Painter,
@@ -518,7 +518,7 @@ fn arrows(
         let Some(to) = spells.iter().position(|other| other.name == next.spell) else {
             continue;
         };
-        let likely = per_cent(spell, index);
+        let likely = percent(spell, index);
         let said = format!("{} · {} %", next.share, likely.round());
         let stroke = Stroke::new(1.0 + 2.0 * likely / 100.0, ARROW);
         let label = if to == chosen {
@@ -529,7 +529,7 @@ fn arrows(
         told.push(ShownSpellArrow {
             to,
             share: next.share,
-            per_cent: likely,
+            percent: likely,
             rect: label,
         });
     }

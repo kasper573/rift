@@ -3,7 +3,7 @@
 
 use engine::core::units::Millis;
 use engine::systems::actor::body::{ATTACK, BodyDef, HITBOX_HEIGHTS, HITBOX_RADII};
-use engine::systems::actor::skeleton::{ClipName, ClothesGroup, JointName, PlayName, TintName};
+use engine::systems::actor::skeleton::{ClipName, JointName, PieceGroupKey, PlayName, TintName};
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Response, Ui};
 use ui::input::NumberField;
@@ -110,7 +110,7 @@ fn becomes_words(editor: &mut Editor, becomes: &Becomes) -> String {
         Becomes::VariantOf(body) => format!("Variant of {}", editor.name_of(body)),
         Becomes::ModelOf(body) => format!("The model of {}", editor.name_of(body)),
         Becomes::ClipsOf(body) => format!("Clips of {}", editor.name_of(body)),
-        Becomes::PiecesOf(body, _) => format!("Clothes of {}", editor.name_of(body)),
+        Becomes::PiecesOf(body, _) => format!("Pieces of {}", editor.name_of(body)),
         Becomes::MasksOf(body) => format!("Masks of the paints of {}", editor.name_of(body)),
     }
 }
@@ -418,13 +418,13 @@ impl Lines {
         ui: &mut Ui,
         open: &ImportSheet,
         body: &str,
-        group: &ClothesGroup,
+        group: &PieceGroupKey,
     ) {
         let Some(project) = editor.project.as_ref() else {
             return;
         };
         let held = project.read::<BodyDef>(body).ok();
-        let groups: Vec<ClothesGroup> = held.map_or_default(|held| {
+        let groups: Vec<PieceGroupKey> = held.map_or_default(|held| {
             let groups = held.wardrobe.keys();
             groups.cloned().collect()
         });

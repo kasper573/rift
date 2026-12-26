@@ -1,11 +1,11 @@
-//! *Clothes*: a group of the wardrobe at a time, its pieces pictured on the body, and the fields of
+//! *Pieces*: a group of the wardrobe at a time, its pieces pictured on the body, and the fields of
 //! the group or of the piece that is open.
 
 use engine::core::content::Content;
 use engine::core::content::locate::escape;
 use engine::systems::actor::body::{BodyDef, ChosenByPlayers, WardrobeGroup, WardrobePiece};
 use engine::systems::actor::look::LookFraming;
-use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup, PieceKey};
+use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey, PieceKey};
 use engine::systems::actor::{Appearance, BodyId, Pieces};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -30,12 +30,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if body.wardrobe.is_empty() {
         return;
     }
-    heading(
-        editor,
-        ui,
-        "Clothes",
-        "Click a piece and the body wears it.",
-    );
+    heading(editor, ui, "Pieces", "Click a piece and the body wears it.");
     let view = editor.views.body.views.view(key);
     let group = view
         .group
@@ -63,10 +58,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     ui.add_space(8.0);
 }
 
-/// Gives the body at `key` a group of clothes called `name`, for the part of the body of that name.
+/// Gives the body at `key` a group of pieces called `name`, for the part of the body of that name.
 pub fn add_group(editor: &mut Editor, key: &str, name: &str) -> bool {
-    let edit = ContentEdit::new(format!("Give {} a group of clothes", editor.name_of(key)));
-    let group = ClothesGroup::new(name);
+    let edit = ContentEdit::new(format!("Give {} a group of pieces", editor.name_of(key)));
+    let group = PieceGroupKey::new(name);
     let added = editor.change(edit, key, |body: &mut BodyDef| {
         let fresh = WardrobeGroup {
             label: String::new(),
@@ -87,7 +82,7 @@ pub fn add_group(editor: &mut Editor, key: &str, name: &str) -> bool {
 
 /// Hangs a piece called `name` in `group` of the body at `key`, which has no model until one is
 /// chosen.
-pub fn add_piece(editor: &mut Editor, key: &str, group: &ClothesGroup, name: &str) -> bool {
+pub fn add_piece(editor: &mut Editor, key: &str, group: &PieceGroupKey, name: &str) -> bool {
     let edit = ContentEdit::new(format!("Hang {name} in {}'s wardrobe", editor.name_of(key)));
     let piece = PieceKey::new(name);
     let added = editor.change(edit, key, |body: &mut BodyDef| {
@@ -114,8 +109,8 @@ pub fn add_piece(editor: &mut Editor, key: &str, group: &ClothesGroup, name: &st
 pub fn move_piece(
     editor: &mut Editor,
     key: &str,
-    (piece, from): (&PieceKey, &ClothesGroup),
-    to: &ClothesGroup,
+    (piece, from): (&PieceKey, &PieceGroupKey),
+    to: &PieceGroupKey,
 ) -> bool {
     let named = editor.name_of(key);
     let edit = ContentEdit::new(format!("Move {piece} to {to} in {named}'s wardrobe"));
@@ -145,7 +140,7 @@ pub fn move_piece(
 pub fn remove_piece(
     editor: &mut Editor,
     key: &str,
-    group: &ClothesGroup,
+    group: &PieceGroupKey,
     piece: &PieceKey,
 ) -> bool {
     let named = editor.name_of(key);
@@ -154,7 +149,7 @@ pub fn remove_piece(
     let removed = editor.change(edit, key, |body: &mut BodyDef| {
         chosen = body
             .players_choose
-            .contains(&ChosenByPlayers::Clothes(group.clone()));
+            .contains(&ChosenByPlayers::Pieces(group.clone()));
         let group = body.wardrobe.get_mut(group).ok_or("the group is gone")?;
         group.pieces.shift_remove(piece);
         body.wears.retain(|worn| worn != piece);
@@ -173,12 +168,12 @@ pub fn remove_piece(
     removed
 }
 
-fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &ClothesGroup) {
-    let title = |group: &ClothesGroup| group_title(body, group);
+fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &PieceGroupKey) {
+    let title = |group: &PieceGroupKey| group_title(body, group);
     let mut picked = group.clone();
     let row = ui.horizontal_wrapped(|ui| {
-        controls::combo(("clothes of", key))
-            .named("Group of clothes")
+        controls::combo(("pieces of", key))
+            .named("Group of pieces")
             .selected_text(title(group))
             .width(150.0)
             .show_ui(ui, |ui| {
@@ -199,12 +194,12 @@ fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &C
                 let gone = gone.map(|group| group.pieces).unwrap_or_default();
                 body.wears.retain(|worn| !gone.contains_key(worn));
                 body.players_choose
-                    .retain(|chosen| *chosen != ChosenByPlayers::Clothes(group.clone()));
+                    .retain(|chosen| *chosen != ChosenByPlayers::Pieces(group.clone()));
                 Ok(())
             });
         }
         let taken = |name: &str| {
-            let taken = body.wardrobe.contains_key(&ClothesGroup::new(name));
+            let taken = body.wardrobe.contains_key(&PieceGroupKey::new(name));
             taken.then_some("It has a group of that name.")
         };
         if let Some(name) = named(ui, "Group", taken) {
@@ -229,11 +224,11 @@ fn groups(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef, group: &C
 #[derive(Clone)]
 struct DraggedPiece {
     body: String,
-    group: ClothesGroup,
+    group: PieceGroupKey,
     piece: PieceKey,
 }
 
-fn group_title(body: &BodyDef, group: &ClothesGroup) -> String {
+fn group_title(body: &BodyDef, group: &PieceGroupKey) -> String {
     let label = &body.wardrobe[group].label;
     if label.is_empty() {
         in_words(group.as_str())
@@ -244,7 +239,7 @@ fn group_title(body: &BodyDef, group: &ClothesGroup) -> String {
 
 /// The other groups, laid over `row` while a piece of `group` is dragged, and the one it was let
 /// go of on.
-fn dropped_on(ui: &Ui, row: Rect, body: &BodyDef, group: &ClothesGroup) -> Option<ClothesGroup> {
+fn dropped_on(ui: &Ui, row: Rect, body: &BodyDef, group: &PieceGroupKey) -> Option<PieceGroupKey> {
     let mut onto = None;
     egui::Area::new(ui.id().with("groups to drop on"))
         .order(egui::Order::Foreground)
@@ -275,7 +270,7 @@ fn tiles(
     ui: &mut Ui,
     key: &str,
     body: &BodyDef,
-    group: &ClothesGroup,
+    group: &PieceGroupKey,
     of: &WardrobeGroup,
 ) {
     let built = super::built(editor, key);
@@ -401,7 +396,7 @@ fn piece_fields(
     ui: &mut Ui,
     key: &str,
     body: &BodyDef,
-    (group, piece, held): (&ClothesGroup, &PieceKey, &WardrobePiece),
+    (group, piece, held): (&PieceGroupKey, &PieceKey, &WardrobePiece),
 ) {
     let mut on = body.wears.contains(piece);
     let mut removed = false;
@@ -472,7 +467,7 @@ fn group_fields(
     editor: &mut Editor,
     ui: &mut Ui,
     key: &str,
-    group: &ClothesGroup,
+    group: &PieceGroupKey,
     held: &WardrobeGroup,
 ) {
     let at = format!("/wardrobe/{}", escape(group.as_str()));

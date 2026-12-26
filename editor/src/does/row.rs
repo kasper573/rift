@@ -735,10 +735,10 @@ pub const HEADINGS: &[Said] = &[
         "When hitting< with {by}>",
     ),
     heading(
-        "when_casting",
+        "when_using_skill",
         phosphor::LIGHTNING,
-        ("When casting", ""),
-        "When casting< {skills}>",
+        ("When using a skill", ""),
+        "When using a skill< of type {skills}>",
     ),
     heading(
         "when_near",
@@ -997,7 +997,7 @@ pub const COUNTED: &[Counted] = &[
 ];
 
 /// The step a skill starts with a value typed, that value, and what is typed: a blow as strong as
-/// whoever casts it, times the skill's own power.
+/// whoever uses it, times the skill's own power.
 pub const STARTS_ON_A_SKILL: (&str, &str, &str) = ("damage", "amount", "damage(me) * power");
 /// The value of a step that can be as strong as the skill whose step it is, and what is typed for
 /// that.
@@ -1006,7 +1006,7 @@ pub const STRONG_AS_ITS_SKILL: (&str, &str, &str) = ("apply", "power", "power");
 /// that takes it off, with where it names it.
 pub const GIVES: (&str, &str, &str) = ("apply", "status", "for");
 pub const TAKES_OFF: (&str, &str, &str) = ("remove", "statuses", "status");
-/// The row that boosts a stat, whose amount is counted in points or in per cent.
+/// The row that boosts a stat, whose amount is counted in points or in percent.
 pub const BOOSTS: &str = "boost";
 /// The step whose row says what it comes to, and the value of it that does.
 pub const COMES_TO: (&str, &str) = ("damage", "amount");
@@ -1610,7 +1610,7 @@ impl<'a> Laying<'a> {
         };
         let unit = match counted {
             Some(AmountUnit::Points) => None,
-            Some(AmountUnit::PerCent) => Some(AmountUnit::PerCent.title()),
+            Some(AmountUnit::Percent) => Some(AmountUnit::Percent.title()),
             None => unit,
         };
         into.push(Piece::Value {

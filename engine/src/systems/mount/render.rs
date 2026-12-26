@@ -291,7 +291,7 @@ fn seat(world: &mut World) {
             None => stands.compute_affine(),
         };
         let (_, seated, translation) = sits.to_scale_rotation_translation();
-        // Whoever strikes, casts or works from a seat turns on it to what they aim at.
+        // Whoever strikes, uses a skill or works from a seat turns on it to what they aim at.
         let rotation = world
             .get::<RenderActor>(rider)
             .filter(|shown| shown.action == Action::Attack)

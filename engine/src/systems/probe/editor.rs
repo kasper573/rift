@@ -134,7 +134,7 @@ pub struct EditorSnapshot {
     pub look_paste: Option<EditorLookPaste>,
     /// The names a paste asks about before it writes anything, while it does.
     pub paste_asked: Vec<EditorPastedName>,
-    /// The groups of clothes a dragged piece can be let go on, while one is dragged.
+    /// The groups of pieces a dragged piece can be let go on, while one is dragged.
     pub drop_groups: Vec<EditorDropGroup>,
     pub scenery: EditorScenery,
     /// How many views' sceneries have yet to stand what their sight takes in.
@@ -706,8 +706,8 @@ pub struct EditorSpellArrow {
     pub to: usize,
     pub share: f32,
     /// How likely the share makes it to follow, of a hundred.
-    pub per_cent: f32,
-    /// Where its share and per cent are written.
+    pub percent: f32,
+    /// Where its share and percent are written.
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }

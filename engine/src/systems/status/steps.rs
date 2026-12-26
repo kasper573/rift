@@ -8,7 +8,7 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use super::aspect::{ASPECTS, BLOW_FIELDS, Cast, Deactivated, Dealt, Interval, Struck};
+use super::aspect::{ASPECTS, BLOW_FIELDS, Deactivated, Dealt, Interval, SkillUsed, Struck};
 use super::effects::{
     ApplyStatus, BanActs, Boost, Conceal, Empower, Exempt, Immunity, Perceive, RemoveStatus,
     Resist, ResistBy, WARDED, Ward,
@@ -46,7 +46,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .trigger::<Every>("every")
         .trigger::<WhenHit>("when_hit")
         .trigger::<WhenHitting>("when_hitting")
-        .trigger::<WhenCasting>("when_casting")
+        .trigger::<WhenUsingSkill>("when_using_skill")
         .word::<GiverWord>("giver")
         .word::<HasStatusWord>("has_status")
         .takes::<StatusEffectDef>("status_effect");
@@ -231,12 +231,12 @@ headings! {
     WhenHitting { by: Option<DamageTypeId> }
         them |_owner| told_of(TARGET);
         answers |held, at| of_aspect(at, Dealt { damage: held.by });
-    WhenCasting {
+    WhenUsingSkill {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skills: Vec<SkillTypeId>,
     }
         them |_owner| Them::Nobody;
-        answers |held, at| of_aspect(at, Cast {
+        answers |held, at| of_aspect(at, SkillUsed {
             skills: if held.skills.is_empty() {
                 SkillSet::All
             } else {

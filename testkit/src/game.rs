@@ -79,9 +79,9 @@ pub const HEIGHTS: Relief = Relief {
     roughness: 0,
 };
 
-/// The glTF file of the piece of clothing declared as `name`.
+/// The glTF file of the body's piece declared as `name`.
 pub fn piece_file(name: &str) -> String {
-    format!("clothes/{name}.glb")
+    format!("pieces/{name}.glb")
 }
 
 /// The clips a declared body carries: one per action, named as a body plays it, each `CLIP` long.
@@ -437,9 +437,9 @@ impl Game {
         self.edit("body", body, |row| row["slots"] = json!(slots))
     }
 
-    /// Gives the body declared as `body` clothes nobody would notice for `region`: a group named
+    /// Gives the body declared as `body` pieces nobody would notice for `region`: a group named
     /// after it, of `pieces`, each a model at [`piece_file`].
-    pub fn clothes(self, body: &str, region: &str, pieces: &[&str]) -> Game {
+    pub fn pieces(self, body: &str, region: &str, pieces: &[&str]) -> Game {
         let files = |piece: &&str| {
             let files = json!({ "files": [piece_file(piece)] });
             ((*piece).to_owned(), files)
@@ -486,7 +486,7 @@ impl Game {
             "rarity": PLAIN,
             "look": path("prop", DROP),
             "icon": icon,
-            "card": card,
+            "art": card,
             "sounds": QUIET,
         });
         for (field, value) in fields.as_object().expect("an item's fields") {

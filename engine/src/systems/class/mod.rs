@@ -445,7 +445,7 @@ fn check_look(content: &Content, def: &ClassDef, check: &mut RowCheck) {
     }
     if let Err(refusal) = look::check(content, &def.look.resolve(content)) {
         let option = refusal.option.map_or_else(
-            || "clothes, a colour or a size no option offers".to_owned(),
+            || "pieces, a colour or a size no option offers".to_owned(),
             |key| format!("its {key} option"),
         );
         check.error(

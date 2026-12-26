@@ -1,7 +1,7 @@
 {
   "name": "Practice sword",
   "icon": "practice_sword.png",
-  "card": "practice_sword_card.png",
+  "art": "practice_sword_card.png",
   "category": "sword",
   "look": "practice_sword.prop"
 }

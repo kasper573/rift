@@ -37,7 +37,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
         send(&mut sim, "/home");
         assert!(
             home(&mut sim),
-            "a command without a cooldown runs every time, here casting a skill its sender doesn't know"
+            "a command without a cooldown runs every time, here using a skill its sender doesn't know"
         );
     }
 
@@ -190,7 +190,7 @@ fn camp(game: Game) -> Sim {
             player::arrival_holds,
             actor::playing::progress,
         ))
-        .plan(skill::casting::StepCasts::default())
+        .plan(skill::using::StepSkillUses::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),

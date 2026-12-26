@@ -15,8 +15,7 @@ use ui::{controls, ink, sheet, slip};
 
 use super::{
     AssignBasicAttackRequest, AssignHotbarRequest, BasicAttack, BasicAttackPick, Cooldowns, Hotbar,
-    HotbarEntry, HotbarSlot, Rank, SkillId, SkillMessages, Targeting, UseSkillRequest, card,
-    casting,
+    HotbarEntry, HotbarSlot, Rank, SkillId, SkillMessages, Targeting, UseSkillRequest, card, using,
 };
 use crate::core::content::Content;
 use crate::core::content::ImageRef;
@@ -46,7 +45,7 @@ use crate::systems::player::session;
 use crate::systems::reach::Engaged;
 use crate::systems::requirement;
 use crate::systems::settings::{BarKey, BarShape, UserSettings};
-use crate::systems::skill::{CastAim, aim};
+use crate::systems::skill::{SkillAim, aim};
 use crate::systems::stat::{self, Vital};
 use crate::systems::status::{AspectSource, Attempt, traits};
 use crate::systems::terminal::chat;
@@ -280,7 +279,7 @@ pub fn cancel_rebind(world: &mut World) -> bool {
     world.resource_mut::<BarState>().rebinding.take().is_some()
 }
 
-/// Uses what a slot holds: a skill is cast or aimed, an item is used from the bag. A skill that
+/// Uses what a slot holds: a skill is used or aimed, an item is used from the bag. A skill that
 /// isn't ready is refused at once, and nothing is armed. A slot drawn as cooling, blocked or
 /// barred counts its press as denied whatever the use comes to.
 pub fn fire(world: &mut World, entry: HotbarEntry) -> SlotPress {
@@ -430,7 +429,7 @@ impl SlotBan {
         let uses = match entry {
             HotbarEntry::Empty => return None,
             HotbarEntry::Skill(skill) => Some(skill),
-            HotbarEntry::Item(item) => super::cast_by(content, item),
+            HotbarEntry::Item(item) => super::item_skill(content, item),
         };
         if uses.is_some_and(|skill| mount::left_by(world, me, skill)) {
             return None;
@@ -504,7 +503,7 @@ impl SlotView {
                     },
                     barred: SlotBan::of(world, me, entry),
                     name: def.name.clone(),
-                    ridden: super::cast_by(content, item)
+                    ridden: super::item_skill(content, item)
                         .is_some_and(|skill| mount::left_by(world, me, skill)),
                 }
             }
@@ -517,7 +516,7 @@ fn shut(world: &World, me: Entity, entry: HotbarEntry) -> Option<LineText> {
     match entry {
         HotbarEntry::Empty => None,
         HotbarEntry::Skill(skill) => mount::shut(world, me, skill),
-        HotbarEntry::Item(item) => match super::cast_by(world.resource::<Content>(), item) {
+        HotbarEntry::Item(item) => match super::item_skill(world.resource::<Content>(), item) {
             Some(skill) => mount::shut(world, me, skill),
             None => mount::seat::barred(world, me, Attempt::Item),
         },
@@ -1122,11 +1121,11 @@ fn primed(world: &World, slot: HotbarSlot, entry: HotbarEntry) -> bool {
     world.resource::<BarState>().primed == Some(slot) && arms(world, entry)
 }
 
-/// Whether what is armed is the skill `entry` uses: the skill itself, or the one its item casts.
+/// Whether what is armed is the skill `entry` uses: the skill itself, or the one its item uses.
 fn arms(world: &World, entry: HotbarEntry) -> bool {
     let uses = match entry {
         HotbarEntry::Skill(skill) => Some(skill),
-        HotbarEntry::Item(item) => super::cast_by(world.resource::<Content>(), item),
+        HotbarEntry::Item(item) => super::item_skill(world.resource::<Content>(), item),
         HotbarEntry::Empty => None,
     };
     uses.is_some() && aim::aiming(world).and_then(aim::Aimed::skill) == uses
@@ -1140,7 +1139,7 @@ fn cooldown_text(words: &SkillMessages, left: Seconds) -> String {
     }
 }
 
-/// Whether the skill was asked for, armed or cast; not whether the server then performs it.
+/// Whether the skill was asked for, armed or used; not whether the server then performs it.
 fn use_skill(world: &mut World, skill: SkillId) -> bool {
     let Some(me) = session::me(world) else {
         return false;
@@ -1157,10 +1156,10 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
     let rank = super::rank_of(world, me, skill);
     let circles = matches!(skill.shape_at(&content, rank), Some(Shape::Circle { .. }));
     match targeting {
-        Targeting::Caster => {
+        Targeting::User => {
             world.write_message(UseSkillRequest {
                 skill,
-                aim: CastAim::None,
+                aim: SkillAim::None,
             });
             true
         }
@@ -1168,31 +1167,31 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
             let engaged = world
                 .get::<Engaged>(me)
                 .map(|engaged| engaged.0)
-                .filter(|target| casting::fits(world, me, *target, targeting));
+                .filter(|target| using::fits(world, me, *target, targeting));
             match engaged {
                 Some(target) => {
                     world.write_message(UseSkillRequest {
                         skill,
-                        aim: CastAim::Actor(target),
+                        aim: SkillAim::Actor(target),
                     });
                     true
                 }
-                None => aim_or_cast(world, skill, rank),
+                None => aim_or_use(world, skill, rank),
             }
         }
-        // A circle round where the caster stands is the same whichever way it is aimed.
+        // A circle round where the user stands is the same whichever way it is aimed.
         Targeting::MeleeArea { .. } if circles => match movement::standing(world, me) {
             Some(at) => {
                 world.write_message(UseSkillRequest {
                     skill,
-                    aim: CastAim::Point(at),
+                    aim: SkillAim::Point(at),
                 });
                 true
             }
             None => false,
         },
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot => {
-            aim_or_cast(world, skill, rank)
+            aim_or_use(world, skill, rank)
         }
     }
 }
@@ -1204,24 +1203,24 @@ fn unready(world: &World, me: Entity, skill: SkillId) -> Option<LineText> {
     if mount::left_by(world, me, skill) {
         return None;
     }
-    casting::ready(world, me, skill, time::server_now(world)?).err()
+    using::ready(world, me, skill, time::server_now(world)?).err()
 }
 
-fn aim_or_cast(world: &mut World, skill: SkillId, rank: Rank) -> bool {
-    if world.resource::<UserSettings>().quick_cast() {
-        aim::cast_at_pointer(world, skill)
+fn aim_or_use(world: &mut World, skill: SkillId, rank: Rank) -> bool {
+    if world.resource::<UserSettings>().quick_use() {
+        aim::use_at_pointer(world, skill)
     } else {
         aim::arm(world, skill, rank);
         true
     }
 }
 
-/// Asks to use what lies in the character's bag at `slot`: an item that casts a skill is aimed as
+/// Asks to use what lies in the character's bag at `slot`: an item that uses a skill is aimed as
 /// the skill is, and any other is used at once.
 pub fn use_bag_slot(world: &mut World, slot: u32) -> bool {
-    let casts =
-        bag_item(world, slot).and_then(|item| super::cast_by(world.resource::<Content>(), item));
-    match casts {
+    let skill =
+        bag_item(world, slot).and_then(|item| super::item_skill(world.resource::<Content>(), item));
+    match skill {
         Some(skill) => use_skill(world, skill),
         None => {
             world.write_message(UseItemRequest { slot });

@@ -1,4 +1,4 @@
-//! The model files of a body: its own, those its clips lie in, and those of its clothes.
+//! The model files of a body: its own, those its clips lie in, and those of its pieces.
 
 use std::collections::BTreeSet;
 
@@ -26,7 +26,7 @@ pub(crate) fn models_of(body: &BodyDef) -> Vec<ThingModel> {
         .map(|model| (model, "Its joints".to_owned()));
     let clips = body.retarget.iter().flat_map(|from| &from.clips);
     let clips = clips.map(|model| (model, "Clips".to_owned()));
-    let clothes = body.pieces().flat_map(|(group, piece, held)| {
+    let pieces = body.pieces().flat_map(|(group, piece, held)| {
         let is = format!(
             "{} · {piece}",
             words::capitalised(&in_words(group.as_str()))
@@ -34,7 +34,7 @@ pub(crate) fn models_of(body: &BodyDef) -> Vec<ThingModel> {
         held.files.iter().map(move |model| (model, is.clone()))
     });
     let mut seen = BTreeSet::new();
-    (drawn.into_iter().chain(rig).chain(clips).chain(clothes))
+    (drawn.into_iter().chain(rig).chain(clips).chain(pieces))
         .filter(|(model, _)| seen.insert(model.as_str().to_owned()))
         .map(|(model, is)| ThingModel {
             path: model.as_str().to_owned(),

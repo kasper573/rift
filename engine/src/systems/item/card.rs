@@ -598,10 +598,12 @@ fn facts(
                 line(ui, Some(&requirement), &messages.item.requires(asked));
             }
         }
-        ItemKind::Usable { casts: None } => does(ui, row),
-        ItemKind::Usable { casts: Some(skill) } => {
-            let casts = messages.item.casts(Mention::Skill(skill).span(content));
-            line(ui, None, &casts);
+        ItemKind::Usable { skill: None } => does(ui, row),
+        ItemKind::Usable { skill: Some(skill) } => {
+            let uses = messages
+                .item
+                .uses_skill(Mention::Skill(skill).span(content));
+            line(ui, None, &uses);
             does(ui, OwnerRow::of_row(skill));
         }
         ItemKind::Resource => {

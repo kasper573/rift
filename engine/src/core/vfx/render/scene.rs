@@ -40,7 +40,7 @@ pub struct SiteExtent {
     pub height: f32,
 }
 
-/// The node of a thing that what it deals leaves from: the hand it casts with. Whoever draws the
+/// The node of a thing that what it deals leaves from: the hand it uses skills with. Whoever draws the
 /// thing says which.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct VfxHand(pub Entity);

@@ -144,17 +144,17 @@ name_type!(
     NameKind::Joint
 );
 name_type!(
-    /// The key of a group of a body's clothes.
-    ClothesGroup,
+    /// The key of a group of a body's pieces.
+    PieceGroupKey,
     NameKind::Group
 );
 name_type!(
-    /// The key of a piece of a body's clothes.
+    /// The key of one of a body's pieces.
     PieceKey,
     NameKind::Piece
 );
 name_type!(
-    /// A word for a part of the surface of a body, which clothes cover or hide.
+    /// A word for a part of the surface of a body, which pieces cover or hide.
     BodyRegion,
     NameKind::Region
 );
@@ -170,7 +170,7 @@ name_type!(
     NameKind::Tint
 );
 name_type!(
-    /// One of the things players choose of a look: the body, its size, or what a group of clothes or
+    /// One of the things players choose of a look: the body, its size, or what a group of pieces or
     /// a paint is called.
     LookOptionKey,
     NameKind::LookOption

@@ -51,7 +51,7 @@ pub struct EquipmentCategoryDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkId>,
     /// Skills whoever wears or holds one of its items knows.
-    #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
+    #[schemars(transform = SchemaMark::Usage.with("known while equipped"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(title = "Teaches")]
     pub skills: Vec<SkillId>,

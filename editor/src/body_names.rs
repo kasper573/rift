@@ -1,4 +1,4 @@
-//! The names a body's fields may hold: what bodies play, and the clips, joints, clothes, regions,
+//! The names a body's fields may hold: what bodies play, and the clips, joints, pieces, regions,
 //! slots and paints of the body a form is about.
 
 use std::collections::{BTreeMap, BTreeSet};

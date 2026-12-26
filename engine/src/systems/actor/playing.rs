@@ -275,7 +275,7 @@ pub fn play_at(
 }
 
 /// Has an actor make a move over and over until `until`, in place of once: a move held for a
-/// time its clip does not set, as a cast's is. It lands nowhere.
+/// time its clip does not set, as the move of a skill's use time is. It lands nowhere.
 pub fn hold(world: &mut World, actor: Entity, motion: Motion, until: UnixMillis) {
     let now = world.resource::<WallClock>().now;
     let Some(played) = play_from(world, actor, motion, None, PlaybackRate(1.0), None, now) else {

@@ -5,7 +5,7 @@ use engine::core::content::Content;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::systems::combat::effects::{Damages, dealt_lines};
 use engine::systems::messages;
-use engine::systems::skill::{SkillId, casting};
+use engine::systems::skill::{SkillId, using};
 use engine::systems::status::{StatusEffectId, effects, traits};
 use ui::egui::Ui;
 use ui::{form, sheet, theme};
@@ -81,7 +81,7 @@ pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
              Armor lowers it",
         ));
     }
-    if casting::displaces(content, skill).is_some() {
+    if using::displaces(content, skill).is_some() {
         form::hint(
             ui,
             "its aim draws a landing marker: it takes its user to the aimed point",

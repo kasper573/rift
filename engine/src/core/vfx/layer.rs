@@ -693,7 +693,7 @@ pub enum VfxAnchor {
     Feet,
     Center,
     Head,
-    /// The hand of whoever dealt the vfx: where a cast leaves from.
+    /// The hand of whoever dealt the vfx: where a skill leaves from.
     Hand,
     /// The vfx's socket on the thing it plays on.
     Socket,
