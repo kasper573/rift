@@ -1,0 +1,288 @@
+//! How wires are drawn and taken hold of, and the canvas they lie on.
+
+use egui::{
+    Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    WidgetType,
+};
+
+use super::gesture::{Held, Live};
+use super::path::WirePath;
+use super::view::DiagramView;
+use super::wiring::Wiring;
+use super::{
+    ARROW, DiagramAct, DiagramAdd, DiagramDotOf, DiagramKey, DiagramPicked, HEAD, Laid,
+    NodeDiagram, REMOVE, WAY_BACK, WAY_ON, WIRE_REACH, keyboard,
+};
+use crate::{controls, ink, menu, paint};
+
+const BEND: f32 = 6.0;
+const BEND_REACH: f32 = 16.0;
+
+impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
+    /// The canvas under the nodes: pressed on a wire it takes hold of that, and elsewhere of the
+    /// view.
+    pub(super) fn ground(
+        &self,
+        canvas: &mut Ui,
+        view: &mut DiagramView<N, D>,
+        wiring: &Wiring<N>,
+        laid: &Laid<D>,
+        acts: &mut Vec<DiagramAct<N, D>>,
+    ) {
+        let nothing_picked =
+            self.picked_nodes(wiring).is_empty() && self.picked_wire(wiring).is_none();
+        let reached_by_tab = nothing_picked || keyboard::has_keys(canvas, self.id);
+        let sense = Sense::CLICK | Sense::DRAG;
+        let sense = if reached_by_tab {
+            sense | Sense::FOCUSABLE
+        } else {
+            sense
+        };
+        let ground = canvas.interact(canvas.clip_rect(), self.id, sense);
+        ground.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Diagram"));
+        keyboard::keep_keys(&ground, false);
+        let reach = WIRE_REACH / view.zoom().0;
+        let wire_at = |at: Pos2| {
+            let paths = wiring
+                .leads
+                .iter()
+                .map(|lead| (lead, self.path(laid, &Live::default(), lead)));
+            let near = paths.map(|(lead, path)| (lead, path.nearest(at), path.corners));
+            let near = near.filter(|(_, (off, _), _)| *off <= reach);
+            near.min_by(|(_, (a, _), _), (_, (b, _), _)| a.total_cmp(b))
+                .map(|(lead, (_, stretch), corners)| (*lead, stretch, corners))
+        };
+        view.pointed_wire = (ground.hover_pos().filter(|_| view.held.is_none()))
+            .and_then(wire_at)
+            .map(|(lead, ..)| self.wires[lead.wire].from.clone());
+        if view.pointed_wire.is_some() {
+            canvas.set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        if ground.drag_started()
+            && let Some(at) = canvas.input(|input| input.pointer.press_origin())
+        {
+            let at = view.on_canvas(at);
+            let by_primary = ground.drag_started_by(egui::PointerButton::Primary);
+            view.held = Some(match wire_at(at).filter(|_| by_primary) {
+                Some((lead, stretch, mut bends)) => {
+                    let from = self.wires[lead.wire].from.clone();
+                    let picked = DiagramPicked::Wire(from.clone());
+                    if *self.picked != picked {
+                        acts.push(DiagramAct::Pick(picked));
+                    }
+                    let index = if bends.is_empty() { 0 } else { stretch };
+                    bends.insert(index, at);
+                    Held::Bend { from, bends, index }
+                }
+                None => Held::View { grabbed: at },
+            });
+        } else if ground.double_clicked()
+            && let Some(screen) = canvas.input(|input| input.pointer.interact_pos())
+        {
+            acts.push(DiagramAct::Add(DiagramAdd {
+                at: view.on_canvas(screen).round(),
+                screen,
+                from: None,
+                before: None,
+            }));
+        } else if (ground.clicked() || ground.secondary_clicked())
+            && let Some(at) = ground.interact_pointer_pos()
+        {
+            let wire = wire_at(at).map(|(lead, ..)| self.wires[lead.wire].from.clone());
+            view.menu_on_wire = wire.is_some();
+            view.keys_go_to = Some(wire.as_ref().map_or(self.id, |from| self.wire_id(from)));
+            let picked = wire.map_or_else(DiagramPicked::default, DiagramPicked::Wire);
+            if *self.picked != picked {
+                acts.push(DiagramAct::Pick(picked));
+            }
+        }
+        if view.menu_on_wire {
+            ground.context_menu(|ui| {
+                if let DiagramPicked::Wire(from) = self.picked
+                    && menu::entry(ui, REMOVE).clicked()
+                {
+                    acts.push(DiagramAct::Unjoin(from.clone()));
+                }
+            });
+        }
+        let keep = canvas.input(|input| !input.pointer.any_down());
+        if ground.has_focus() && nothing_picked && keep {
+            let edge = canvas.clip_rect().shrink(1.0);
+            controls::focus_ring(canvas.painter(), edge, controls::RADIUS);
+        }
+    }
+
+    pub(super) fn wires_drawn(
+        &self,
+        canvas: &Ui,
+        wiring: &Wiring<N>,
+        laid: &Laid<D>,
+        live: &Live,
+        under: egui::layers::ShapeIdx,
+    ) -> Vec<WirePath> {
+        let paths: Vec<WirePath> = (wiring.leads.iter())
+            .map(|lead| self.path(laid, live, lead))
+            .collect();
+        let seen = canvas.clip_rect().expand(ARROW);
+        let picked = self.picked_wire(wiring).map(|lead| lead.wire);
+        let mut shapes = Vec::new();
+        for (lead, path) in wiring.leads.iter().zip(&paths) {
+            if !Rect::from_points(&path.points).intersects(seen) {
+                continue;
+            }
+            let lit = live.onto == Some(lead.wire) || live.pointed == Some(lead.wire);
+            let width = match (picked == Some(lead.wire), lit) {
+                (true, _) => 2.75,
+                (false, true) => 2.5,
+                (false, false) => 1.5,
+            };
+            let color = color_of(lead.back);
+            shapes.push(Shape::line(path.points.clone(), Stroke::new(width, color)));
+            shapes.extend(arrow(&path.points, color));
+        }
+        canvas.painter().set(under, Shape::Vec(shapes));
+        paths
+    }
+
+    pub(super) fn bend_handles(
+        &self,
+        canvas: &mut Ui,
+        view: &mut DiagramView<N, D>,
+        wiring: &Wiring<N>,
+        paths: &[WirePath],
+        acts: &mut Vec<DiagramAct<N, D>>,
+    ) -> Vec<Pos2> {
+        let Some(lead) = self.picked_wire(wiring) else {
+            return Vec::new();
+        };
+        let from = &self.wires[lead.wire].from;
+        let Some((_, path)) =
+            (wiring.leads.iter().zip(paths)).find(|(other, _)| other.wire == lead.wire)
+        else {
+            return Vec::new();
+        };
+        let middle = Rect::from_center_size(path.middle(), Vec2::splat(BEND_REACH));
+        let wire = canvas.interact(
+            middle,
+            self.wire_id(from),
+            Sense::focusable_noninteractive(),
+        );
+        let [source, target] = [lead.from, lead.to].map(|node| self.nodes[node].kind);
+        let said = format!("Wire from {source} to {target}");
+        wire.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, &said));
+        keyboard::keep_keys(&wire, true);
+        for (index, corner) in path.corners.iter().enumerate() {
+            let room = Rect::from_center_size(*corner, Vec2::splat(BEND_REACH));
+            let bend = canvas.interact(room, self.bend_id(from, index), Sense::click_and_drag());
+            let said = format!("Bend {}", index + 1);
+            bend.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, &said));
+            keyboard::keep_keys(&bend, true);
+            if bend.drag_started() {
+                view.held = Some(Held::Bend {
+                    from: from.clone(),
+                    bends: path.corners.clone(),
+                    index,
+                });
+            }
+            if bend.clicked() {
+                keyboard::give_keys(canvas, self.bend_id(from, index));
+            }
+            bend.context_menu(|ui| {
+                if menu::entry(ui, REMOVE).clicked() {
+                    acts.push(self.unbent(from, &path.corners, index));
+                }
+            });
+            let square = Rect::from_center_size(*corner, Vec2::splat(BEND));
+            let lit = bend.hovered() || bend.has_focus();
+            let square = if lit { square.expand(1.5) } else { square };
+            let edge = Stroke::new(1.5, color_of(lead.back));
+            let painter = canvas.painter();
+            painter.rect(square, 1.0, ink::LIGHT, edge, StrokeKind::Middle);
+            if bend.has_focus() {
+                controls::focus_ring(painter, square.expand(4.0), 3.0);
+            }
+        }
+        path.corners.clone()
+    }
+
+    pub(super) fn wire_in_hand(
+        &self,
+        ui: &Ui,
+        canvas: &Ui,
+        view: &DiagramView<N, D>,
+        wiring: &Wiring<N>,
+        laid: &Laid<D>,
+    ) {
+        let (from, end) = match (&view.held, self.adding) {
+            (Some(Held::Wire { from }), _) => {
+                let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) else {
+                    return;
+                };
+                (from, view.on_canvas(pointer))
+            }
+            (
+                None,
+                Some(DiagramAdd {
+                    from: Some(from),
+                    at,
+                    ..
+                }),
+            ) => (from, *at + Vec2::new(0.0, HEAD)),
+            _ => return,
+        };
+        let Some(source) = wiring.place(&from.node) else {
+            return;
+        };
+        let dot = laid.dot_at(source, &from.dot);
+        let rect = laid.nodes[source].rect;
+        let onto = (view.held.is_some())
+            .then(|| self.may_lead(laid, from, end))
+            .flatten();
+        let target = match onto {
+            Some(node) => laid.nodes[node].rect,
+            None => Rect::from_min_size(end - Vec2::new(0.0, HEAD), Vec2::ZERO),
+        };
+        let points = if onto.is_some() || end.x > dot.x {
+            WirePath::new(dot, rect, target, &[]).points
+        } else {
+            vec![dot, end]
+        };
+        let painter = canvas.painter();
+        if let Some(node) = onto {
+            let room = laid.nodes[node].rect.expand(3.0);
+            controls::focus_ring(painter, room, self.nodes[node].look.rounding());
+        }
+        paint::dashed_line(painter, &points, Stroke::new(1.75, ink::INK2), 6.0, 4.0);
+        painter.extend(arrow(&points, ink::INK2));
+    }
+
+    pub(super) fn unbent(
+        &self,
+        from: &DiagramDotOf<N, D>,
+        corners: &[Pos2],
+        without: usize,
+    ) -> DiagramAct<N, D> {
+        let mut bends = corners.to_vec();
+        bends.remove(without);
+        DiagramAct::Bend {
+            from: from.clone(),
+            bends,
+        }
+    }
+}
+
+pub(super) fn color_of(back: bool) -> Color32 {
+    if back { WAY_BACK } else { WAY_ON }
+}
+
+fn arrow(points: &[Pos2], color: Color32) -> Option<Shape> {
+    let [.., before, tip] = points else {
+        return None;
+    };
+    let along = (*tip - *before).normalized();
+    let back = *tip - along * ARROW;
+    let aside = along.rot90() * ARROW * 0.42;
+    let corners = vec![*tip, back + aside, back - aside];
+    Some(Shape::convex_polygon(corners, color, Stroke::NONE))
+}

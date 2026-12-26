@@ -3589,28 +3589,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui-scale"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16194efd2800275df80448afa0ee11d3e23ce0220f6754e1af53fec8e9b7467a"
-dependencies = [
- "egui",
-]
-
-[[package]]
-name = "egui-snarl"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "247c36a1f3b71fb25597f16f9396687641fec220a8116d5093941138fae59e61"
-dependencies = [
- "ahash",
- "egui",
- "egui-scale",
- "slab",
- "smallvec",
-]
-
-[[package]]
 name = "egui_code_editor"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10633,11 +10611,11 @@ dependencies = [
  "ab_glyph",
  "egui",
  "egui-phosphor",
- "egui-snarl",
  "egui_code_editor",
  "geo",
  "image",
  "jiff",
+ "petgraph 0.8.3",
  "serde",
  "serde_json",
  "strum",

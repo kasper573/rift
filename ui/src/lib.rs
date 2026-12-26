@@ -1,6 +1,5 @@
 pub use egui;
 pub use egui_code_editor;
-pub use egui_snarl;
 
 pub mod card;
 pub mod chip;
@@ -8,6 +7,7 @@ pub mod colour;
 pub mod controls;
 pub mod counted;
 pub mod day_strip;
+pub mod diagram;
 pub mod dialog;
 pub mod draft;
 pub mod drag;
