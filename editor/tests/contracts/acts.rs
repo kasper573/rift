@@ -8,7 +8,6 @@ use editor::project::watch::FolderChange;
 use editor::project::{ContentEdit, FileBytes};
 use editor::rows;
 use editor::tabs::page_in_front;
-use editor::templates;
 use engine::core::content::{default_file, fields_file};
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
@@ -74,8 +73,7 @@ fn front(editor: &Editor) -> Option<String> {
 #[test]
 fn a_new_thing_asks_its_name_alone_lies_where_its_kind_does_and_stops_the_game_until_it_is_whole() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let quests = templates::starters_default("quest").expect("the starter's");
-    let game = camp().file(&default_file("quest"), quests.to_vec());
+    let game = camp().default_file("quest", json!({ "category": "Side" }));
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
     lists::show_list(&mut editor, lists::list_of_kind("npc").expect("a list"));

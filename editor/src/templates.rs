@@ -19,7 +19,7 @@ fn starter() -> &'static Dir<'static> {
 }
 
 /// What the starter's default file for `table` holds.
-pub fn starters_default(table: &str) -> Option<&'static [u8]> {
+pub(crate) fn starters_default(table: &str) -> Option<&'static [u8]> {
     let path = starter().path().join(default_file(table));
     TEMPLATES.get_file(path).map(|file| file.contents())
 }

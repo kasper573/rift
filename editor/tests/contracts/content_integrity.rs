@@ -4,9 +4,8 @@ use editor::moves::{self, PathMove};
 use editor::project::{ContentEdit, FileBytes, ProjectFiles};
 use editor::rows;
 use editor::schema::{self, SchemaKind};
-use editor::templates;
 use editor::views::{sound, vfx::fresh_layer};
-use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, default_file, fields_file};
+use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file};
 use engine::core::vfx::{Stage, VfxDef, VfxShaderDef};
 use engine::field;
 use engine::systems::area::stages::PROP;
@@ -154,12 +153,37 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
 #[test]
 fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let effect = templates::starters_default(VfxDef::TABLE).expect("the starter's");
     let game = camp()
         .vfx("spark")
         .shader_on("blade", Stage::EFFECT)
-        .asset("models/shard.glb", testkit::glb(&[]));
-    let game = game.file(&default_file(VfxDef::TABLE), effect.to_vec());
+        .asset("models/shard.glb", testkit::glb(&[]))
+        .default_file(
+            VfxDef::TABLE,
+            json!({
+                "lasts": 1.0,
+                "layers": [
+                    {
+                        "type": "shader",
+                        "on": { "type": "ring", "inner": 0.8, "outer": 1.0 },
+                        "blend": "add",
+                    },
+                    {
+                        "type": "particles",
+                        "emit": { "type": "burst", "count": 24 },
+                        "from": { "type": "sphere", "radius": 0.1 },
+                        "velocity": { "type": "out", "speed": [1.0, 2.0] },
+                        "life": [0.4, 0.8],
+                        "size": [[0.0, 0.1], [1.0, 0.0]],
+                        "size_spread": [0.7, 1.3],
+                        "color": [[0.0, [255, 255, 255]]],
+                        "look": { "type": "glow" },
+                        "blend": "add",
+                    },
+                    { "type": "light", "color": [255, 255, 255], "intensity": { "keys": [[0.0, 1.0]] }, "radius": 4.0 },
+                    { "type": "shake", "strength": 0.05, "reach": 8.0 },
+                ],
+            }),
+        );
     let mut editor = support::open(game, &scratch);
     let vfx = path("effect", "spark");
     let project = editor.project.as_ref().expect("a project");

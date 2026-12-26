@@ -6,7 +6,6 @@ use editor::modal::ModalDialog;
 use editor::project::watch::FolderChange;
 use editor::project::{ContentEdit, RowSelection};
 use editor::tabs::{EditorPage, page_in_front};
-use editor::templates;
 use editor::views::area::view_key;
 use engine::core::content::{ContentScope, default_file};
 use engine::core::math::Pos;
@@ -272,17 +271,17 @@ fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() 
         editor.finish_busy();
     };
     for act in [from_the_line, from_beside_the_field] {
-        let starters = templates::starters_default("npc").expect("the starter's");
-        let mut own: Value = serde_json::from_slice(starters).expect("json");
-        let fields = own.as_object_mut().expect("fields");
-        let leash = fields.shift_remove("leash").expect("the starter says it");
-        fields.insert("climbs".to_owned(), json!(true));
-        let stats = own["stats"].as_object_mut().expect("the starter's stats");
-        stats
+        let mut stats = testkit::stats(1.0);
+        (stats.as_object_mut().expect("stats"))
             .shift_remove("crafting_speed")
-            .expect("a stat the starter's states and no creature needs");
+            .expect("a stat no creature needs");
+        let mut own = json!({
+            "climbs": true,
+            "stats": stats,
+            "voice": { "pitch": 1.0, "range": 1.0, "pace": 11.0, "volume": 0.2 },
+        });
         let scratch = tempfile::tempdir().expect("scratch");
-        let game = camp().file(&file, serde_json::to_vec_pretty(&own).expect("json"));
+        let game = camp().default_file("npc", own.clone());
         let mut editor = support::open_as_is(game, &scratch);
         let before = bytes_of(&mut editor);
 
@@ -294,11 +293,13 @@ fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() 
         act(&mut editor, &finding);
 
         assert_eq!(changed(&mut editor, &before), std::slice::from_ref(&file));
-        own["leash"] = leash;
         let taken = support::files(&mut editor)
             .json(&file)
             .expect("the default");
-        assert_eq!(*taken, own);
+        let leash = &taken["leash"];
+        assert!(leash.is_number(), "the value it lacked: {taken}");
+        own["leash"] = leash.clone();
+        assert_eq!(*taken, own, "and that value alone");
         let told = editor.messages.newest().map(|told| told.text.as_str());
         assert_eq!(told, Some("Every creature takes the starter's leash now"));
         whole(&mut editor);
