@@ -729,6 +729,12 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     let taken = line(&page);
     assert_eq!((taken.text.as_str(), taken.typing), ("level(them)", true));
 
+    type_over(&mut page, &mut editor, "armo");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(line(&page).text, "armor(", "a stat is taken like a word");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(line(&page).text, "armor(me)", "and so is whose it is");
+
     type_over(&mut page, &mut editor, "");
     page.press(&mut editor, Key::Backspace, Modifiers::NONE);
     assert!(line(&page).offers.is_empty(), "nothing is asked for");

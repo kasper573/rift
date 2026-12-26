@@ -745,10 +745,10 @@ impl Offering<'_> {
         let word = within.word;
         let is_stat = self.words.by_field(word, true).is_some();
         let form = self.words.shape(word).map(|shape| shape.form);
-        let asks = usize::from(asks_someone(word));
         let more = match form {
             _ if is_stat => false,
             Some(Form::Call { takes, .. } | Form::Is { takes, .. }) => {
+                let asks = usize::from(asks_someone(word));
                 let after = (within.nth + 1).saturating_sub(asks);
                 takes
                     .iter()
