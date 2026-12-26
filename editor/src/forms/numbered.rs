@@ -358,7 +358,7 @@ impl NumberedTable<'_> {
             let repeats = row.held.repeats(step);
             let mut cell = ui.new_child(UiBuilder::new().max_rect(place).id_salt((&row.at, step)));
             if row.worked_out {
-                let said = number.as_f64().map(crate::does::formula::result_typed);
+                let said = number.as_f64().map(crate::expression::result_typed);
                 let layout = egui::Layout::left_to_right(egui::Align::Center);
                 cell.with_layout(layout, |ui| {
                     ui.add_space(6.0);

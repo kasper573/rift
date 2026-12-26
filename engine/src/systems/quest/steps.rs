@@ -12,7 +12,7 @@ use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
     After, Arrow, DECLINED, Else, Expr, FallsOn, Lowering, NoHeading, REFUSED, ScriptEvent,
-    StepDef, Steps, Them, Vocabulary, Who, Why,
+    StepDef, Steps, Them, Vocabulary, Who, WhoAllAnywhere, WhoAnywhere, Why,
 };
 use crate::systems::area_instance::GoalTask;
 use crate::systems::area_instance::effect::CompleteGoal;
@@ -93,7 +93,7 @@ failing_steps! {
 pub struct FinishTaskStep {
     pub task: String,
     pub quest: Option<QuestId>,
-    pub who: Option<Who>,
+    pub who: Option<WhoAllAnywhere>,
 }
 
 impl StepDef for FinishTaskStep {
@@ -129,13 +129,13 @@ impl StepDef for FinishTaskStep {
 }
 
 plain_steps! {
-    DecideStep { quest: QuestId, path: String, who: Option<Who> } falls on Them => |step, cx| Decide {
+    DecideStep { quest: QuestId, path: String, who: Option<WhoAnywhere> } falls on Them => |step, cx| Decide {
         who: cx.who(&step.who),
         quest: step.quest,
         path: step.path.clone(),
         next: Arrow::default(),
     };
-    FailQuestStep { quest: QuestId, who: Option<Who> } falls on Them => |step, cx| FailQuest {
+    FailQuestStep { quest: QuestId, who: Option<WhoAnywhere> } falls on Them => |step, cx| FailQuest {
         who: cx.who(&step.who),
         quest: step.quest,
         next: Arrow::default(),
@@ -179,7 +179,7 @@ pub enum QuestStands {
 }
 
 asking_words! {
-    QuestWord { quest: QuestId, is: QuestStands } => |word, _cx, of| {
+    QuestWord { quest: QuestId, is: QuestStands } gives Boolean => |word, _cx, of| {
         let quest = word.quest;
         match word.is {
             QuestStands::Active => Expr::query(OnQuest { of, quest }),
@@ -187,12 +187,12 @@ asking_words! {
             QuestStands::Cooling => Expr::query(QuestCooling { of, quest }),
         }
     };
-    TaskDoneWord { quest: QuestId, task: String } => |word, _cx, of| Expr::query(TaskDone {
+    TaskDoneWord { quest: QuestId, task: String } gives Boolean => |word, _cx, of| Expr::query(TaskDone {
         of,
         quest: word.quest,
         task: word.task.clone(),
     });
-    ResetsInWord { quest: QuestId } => |word, _cx, of| Expr::query(QuestResetsIn {
+    ResetsInWord { quest: QuestId } gives Text => |word, _cx, of| Expr::query(QuestResetsIn {
         of,
         quest: word.quest,
     });

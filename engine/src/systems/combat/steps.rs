@@ -15,7 +15,8 @@ use super::query::{Hostile, InCombat};
 use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::{
-    After, Arrow, Expr, FallsOn, Formula, Lowering, Mixed, StepDef, Vocabulary, Who, read_mixed,
+    After, Arrow, Expr, FallsOn, Formula, Lowering, Mixed, NumberFormula, StepDef, Vocabulary,
+    WhoAllAnywhere, read_mixed,
 };
 use crate::systems::actor::steps::said;
 use crate::systems::stat::Vital;
@@ -87,10 +88,10 @@ pub struct DamageStep {
     #[schemars(transform = SchemaMark::Lacked.with("a type, or no type"))]
     pub r#type: Option<BlowType>,
     pub by_weapon: Option<bool>,
-    pub amount: Formula,
-    pub penetration: Option<Formula>,
-    pub to_shields: Option<Formula>,
-    pub who: Option<Who>,
+    pub amount: NumberFormula,
+    pub penetration: Option<NumberFormula>,
+    pub to_shields: Option<NumberFormula>,
+    pub who: Option<WhoAllAnywhere>,
 }
 
 impl StepDef for DamageStep {
@@ -129,14 +130,14 @@ impl StepDef for DamageStep {
 #[derive(Clone)]
 pub enum HealAmount {
     Full,
-    Points(Formula),
+    Points(NumberFormula),
 }
 
 const FULL: &str = "full";
 
 impl From<Formula> for HealAmount {
     fn from(formula: Formula) -> HealAmount {
-        HealAmount::Points(formula)
+        HealAmount::Points(formula.into())
     }
 }
 
@@ -173,7 +174,7 @@ impl JsonSchema for HealAmount {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let points = generator.subschema_for::<Formula>();
+        let points = generator.subschema_for::<NumberFormula>();
         json_schema!({ "anyOf": [{ "type": "string", "const": FULL }, points] })
     }
 }
@@ -184,7 +185,7 @@ impl JsonSchema for HealAmount {
 pub struct HealStep {
     pub restores: Option<Vital>,
     pub amount: HealAmount,
-    pub who: Option<Who>,
+    pub who: Option<WhoAllAnywhere>,
 }
 
 impl StepDef for HealStep {
@@ -218,12 +219,12 @@ pub enum BlowIs {
 const NO_BLOW: &str = "there is no blow here";
 
 asking_words! {
-    InCombatWord {} => |_word, _cx, of| Expr::query(InCombat { of });
-    HostileWord {} => |_word, cx, of| Expr::query(Hostile { actor: said(of) });
+    InCombatWord {} gives Boolean => |_word, _cx, of| Expr::query(InCombat { of });
+    HostileWord {} gives Boolean => |_word, cx, of| Expr::query(Hostile { actor: said(of) });
 }
 
 plain_words! {
-    BlowWord { is: BlowIs } => |word, cx| cx.told(
+    BlowWord { is: BlowIs } gives Boolean told as ["by_skill", "by_status", "broke_shield"] => |word, cx| cx.told(
         match word.is {
             BlowIs::Skill => "by_skill",
             BlowIs::Status => "by_status",
@@ -231,6 +232,6 @@ plain_words! {
         },
         NO_BLOW,
     );
-    HarmWord {} => |_word, cx| cx.told("amount", NO_BLOW);
-    AbsorbedWord {} => |_word, cx| cx.told("absorbed", NO_BLOW);
+    HarmWord {} gives Number told as ["amount"] => |_word, cx| cx.told("amount", NO_BLOW);
+    AbsorbedWord {} gives Number told as ["absorbed"] => |_word, cx| cx.told("absorbed", NO_BLOW);
 }

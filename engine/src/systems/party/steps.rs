@@ -9,5 +9,5 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 asking_words! {
-    InPartyWord {} => |_word, _cx, of| Expr::query(InParty { of });
+    InPartyWord {} gives Boolean => |_word, _cx, of| Expr::query(InParty { of });
 }

@@ -42,8 +42,8 @@ use crate::core::math::{ColorGradient, Rng};
 use crate::core::script::ChoiceReveal;
 use crate::core::script::condition::{self, CompiledCondition};
 use crate::core::script::{
-    Behaving, BehavingRow, Behaviour, Conditions, EventKind, Expr, Facts, Formula, Instances,
-    Owner, OwnerRow, RunnerKind, Scripts, check_reveals_unique,
+    Behaving, BehavingRow, Behaviour, Conditions, EventKind, Expr, Facts, Instances, Owner,
+    OwnerRow, RunnerKind, Scripts, YesNoFormula, check_reveals_unique,
 };
 use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -321,13 +321,13 @@ pub struct QuestDef {
     #[schemars(transform = SchemaMark::Blank.with("everyone"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
     /// Who may take it: *me* is the player, who is told what is missing.
     #[schemars(title = "Refused unless")]
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
     /// Put in their bag, and taken back if it is failed or abandoned.
     #[schemars(title = "Given at the start")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

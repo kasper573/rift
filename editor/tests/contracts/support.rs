@@ -25,7 +25,7 @@ use engine::core::units::Meters;
 use engine::core::work::{Work, WorkAtRest};
 use engine::systems::GameSettings;
 use engine::systems::area::scene::{SceneGroup, SceneNode};
-use engine::systems::area::steps::{Destination, SendToStep, Where};
+use engine::systems::area::steps::{Destination, SendToStep};
 use engine::systems::area::thing::Thing;
 use engine::systems::area::{AreaModule, AreaPlace};
 use engine::systems::area_instance::steps::EnterInstanceStep;
@@ -456,16 +456,16 @@ pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<
     let leads = |place: &AreaPlace| {
         let mut leads = None;
         place.behaviour().visit(&mut |step| {
-            let to = match step.downcast_ref::<SendToStep>() {
+            let spot = match step.downcast_ref::<SendToStep>() {
                 Some(sends) => match &sends.to {
-                    Destination::Where(to) => Some(to),
+                    Destination::Where(to) => to.spot(),
                     _ => None,
                 },
-                None => (step.downcast_ref::<EnterInstanceStep>()).map(|enters| &enters.to),
+                None => {
+                    (step.downcast_ref::<EnterInstanceStep>()).and_then(|enters| enters.to.spot())
+                }
             };
-            if let Some(Where::Spot(spot)) = to {
-                leads = leads.or(Some(spot.at));
-            }
+            leads = leads.or(spot.map(|spot| spot.at));
         });
         leads
     };

@@ -38,8 +38,8 @@ use crate::core::content::{
 use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    BehavingRow, Behaviour, EventKind, Facts, Formula, Instances, Owner, OwnerRow, RunnerKind,
-    Scripts,
+    BehavingRow, Behaviour, EventKind, Facts, Instances, Owner, OwnerRow, RunnerKind, Scripts,
+    YesNoFormula,
 };
 use crate::core::tick::Planner;
 use crate::core::time;
@@ -373,7 +373,7 @@ pub struct NpcSkill {
     /// When it may use the skill, where it uses whichever of its skills it can: the creature is
     /// *me*, and whoever it acts on *them*.
     #[schemars(transform = SchemaMark::Blank.with("whenever it can"))]
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
 }
 
 impl ContentFile for NpcDef {

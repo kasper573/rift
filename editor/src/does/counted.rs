@@ -2,6 +2,8 @@
 //! rows the things of a kind can hold, and each read and written where its page has it.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use engine::core::content::locate;
@@ -11,13 +13,18 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::resource::RESOURCE_RUNNER;
 use serde_json::{Map, Value};
+use ui::egui::{Id, Response, Ui};
+use ui::expression::{ExpressionField, ExpressionHelp, ExpressionLanguage};
+use ui::going_on::Ways;
 
 use super::boost::AmountUnit;
-use super::row::{self, COUNTED, Counted, Known, Said};
+use super::field::FieldLanguage;
+use super::row::{self, COUNTED, Counted, Said};
 use super::{
     BodyDef, Borne, ContentFile, Held, ItemDef, Owner, Rows, held, keyed, lists_of, menu, rows_of,
     shape_of,
 };
+use crate::expression::{self, Known, Names};
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
 use crate::rules;
@@ -338,10 +345,7 @@ impl CountedRow {
     ) -> Result<Value, String> {
         let before = self.amount(thing);
         let before = before.as_deref();
-        let unit = match self.held(thing) {
-            Some(body) => self.unit_of(body),
-            None => self.counted_in(),
-        };
+        let unit = self.unit_in(thing);
         let text = unit.map_or(text, |unit| unit.without_sign_unless_relative(text));
         let stood = before.and_then(Value::as_f64);
         if let Some(number) = number_typed(text, stood, false) {
@@ -349,7 +353,7 @@ impl CountedRow {
                 return Err("it holds no number to work on".to_owned());
             }
             return Ok(match unit {
-                Some(AmountUnit::Percent) => super::formula::number_value(number),
+                Some(AmountUnit::Percent) => expression::number_value(number),
                 _ => Value::from(number),
             });
         }
@@ -368,14 +372,81 @@ impl CountedRow {
             }
         }
         let things = |table: &str| project.names_of(table);
-        let names = super::formula::Names {
-            things: &things,
-            kept: None,
-            inputs: Vec::new(),
-            times: crate::day::times_of_the_game(project),
-            known: Known::BOTH,
-        };
+        let names = names_among(project, (root, schema), &things);
         super::field::read_line(project, text, &names)
+    }
+
+    /// The box what `thing` states there is typed over in, holding `typed`.
+    pub fn typed_over(
+        &self,
+        ui: &mut Ui,
+        project: &Project,
+        (root, schema): (&Value, &Value),
+        thing: &Value,
+        (id, typed, refused): (Id, &mut String, bool),
+    ) -> Response {
+        let things = |table: &str| project.names_of(table);
+        let names = names_among(project, (root, schema), &things);
+        let language = CellLanguage {
+            line: FieldLanguage {
+                names: &names,
+                unit: self.unit_in(thing),
+                of_several: true,
+                now: BTreeMap::new(),
+            },
+            reads: &|text| self.read(project, (root, schema), thing, text).is_ok(),
+        };
+        let takes = names.takes.as_ref();
+        let field = ExpressionField {
+            id,
+            hint: "",
+            help: ExpressionHelp {
+                about: super::field::about(takes),
+                takes: &super::field::kinds_taken(takes),
+            },
+            refused,
+            focus: false,
+        };
+        field.show(ui, typed, &language).line
+    }
+
+    /// What `thing` counts it in, or would.
+    fn unit_in(&self, thing: &Value) -> Option<AmountUnit> {
+        match self.held(thing) {
+            Some(body) => self.unit_of(body),
+            None => self.counted_in(),
+        }
+    }
+}
+
+/// What an amount of the shape `schema` is typed among in a table, where nothing tells what is
+/// known to it.
+fn names_among<'a>(
+    project: &Project,
+    (root, schema): (&Value, &Value),
+    things: &'a dyn Fn(&str) -> Vec<String>,
+) -> Names<'a> {
+    Names {
+        times: crate::day::times_of_the_game(project),
+        takes: schema::comes_to(root, schema),
+        ..Names::among(things)
+    }
+}
+
+/// How what is typed over an amount in a table reads: as its page has it, or as a word that can
+/// stand there.
+struct CellLanguage<'a> {
+    line: FieldLanguage<'a>,
+    reads: &'a dyn Fn(&str) -> bool,
+}
+
+impl ExpressionLanguage for CellLanguage<'_> {
+    fn wrong(&self, typed: &str) -> Option<Range<usize>> {
+        self.line.wrong(typed).filter(|_| !(self.reads)(typed))
+    }
+
+    fn ways(&self, typed: &str, caret: usize, all: bool) -> Ways {
+        self.line.ways(typed, caret, all)
     }
 }
 
@@ -441,7 +512,10 @@ impl Finding<'_> {
     fn happens(&self, word: &str) -> bool {
         menu::fresh_heading(word).is_some_and(|heading| {
             let mut owners = self.owners.iter();
-            owners.any(|owner| matches!(owner.answers(self.project, &heading), Some((true, _))))
+            owners.any(|owner| {
+                let answers = owner.answers(self.project, &heading);
+                answers.is_some_and(|answers| answers.here)
+            })
         })
     }
 
@@ -597,6 +671,7 @@ fn owners(table: &str, path: &[String]) -> Vec<Owner> {
         table: table.to_owned(),
         kind,
         borne: borne_by_all(table),
+        lands_on_several: None,
     };
     kinds.into_iter().map(owner).collect()
 }
@@ -612,6 +687,7 @@ fn lasting_heading(table: &str) -> &'static str {
         table: table.to_owned(),
         kind: None,
         borne: borne_by_all(table),
+        lands_on_several: None,
     };
     owner.lasting_heading()
 }

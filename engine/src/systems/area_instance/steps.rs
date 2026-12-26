@@ -5,7 +5,7 @@ use super::query::InInstance;
 use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::failing_steps;
-use crate::core::script::{Arrow, Expr, REFUSED, Vocabulary, Who, Why};
+use crate::core::script::{Arrow, Expr, PlaceInput, REFUSED, Vocabulary, Who, Why};
 use crate::systems::area::steps::Where;
 use crate::systems::reward::Reward;
 
@@ -18,9 +18,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 failing_steps! {
     EnterInstanceStep {
         #[schemars(transform = SchemaMark::Lacked.with("a place"))]
-        to: Where,
+        to: Where<PlaceInput>,
         #[schemars(transform = SchemaMark::Lacked.with("a place to come back to"))]
-        return_to: Where,
+        return_to: Where<PlaceInput>,
         reward: Option<Reward>,
         who: Option<Who>,
     } falls on Them
@@ -36,5 +36,5 @@ failing_steps! {
 }
 
 asking_words! {
-    InInstanceWord {} => |_word, _cx, of| Expr::query(InInstance { of });
+    InInstanceWord {} gives Boolean => |_word, _cx, of| Expr::query(InInstance { of });
 }

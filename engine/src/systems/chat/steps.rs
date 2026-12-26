@@ -3,7 +3,7 @@
 use super::{Heard, Say};
 use crate::core::content::SchemaMark;
 use crate::core::script::steps::{headings, plain_steps};
-use crate::core::script::{Arrow, Formula, Them, Vocabulary};
+use crate::core::script::{Arrow, NumberFormula, Them, Vocabulary};
 use crate::core::units::Meters;
 use crate::systems::area::script::OBJECT_RUNNER;
 use crate::systems::area::steps::only;
@@ -17,7 +17,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    CallOutStep { text: ScriptText, within: Option<Formula> }
+    CallOutStep { text: ScriptText, within: Option<NumberFormula> }
         only for [OBJECT_RUNNER, NPC_RUNNER]
         => |step, cx| {
         Say {

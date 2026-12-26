@@ -16,21 +16,25 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use engine::core::content::table_of;
+use engine::core::script::ValueType;
 use engine::systems::registry;
 use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Ui, Vec2};
+use ui::expression::{ExpressionField, ExpressionHelp};
+use ui::going_on::Way;
 use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridShown};
 use ui::input::{self, InputField};
 use ui::{controls, ends, face, field, form, menu, theme, words};
 
 use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
-use self::formula::Formula;
+use self::formula::{Formula, TableColumns};
 pub use self::rows::{SheetShown, SpreadsheetRow, sheet_of};
 use self::rows::{save_view, view_of};
 use self::typing::CellWrite;
 use crate::app::Editor;
 use crate::clipboard::Clipboard;
+use crate::expression::kind_of;
 use crate::forms::{self, FormCx, FormState};
 use crate::icons;
 use crate::keymap::EditorKey;
@@ -41,7 +45,7 @@ use crate::relative::is_relative;
 use crate::row_form::rows::hold_no_number;
 use crate::row_form::tune::SfxTuneField;
 use crate::rules;
-use crate::shown::{self, ShownCell, ShownTable};
+use crate::shown::{self, ShownCell, ShownFormula, ShownTable};
 use crate::tabs::EditorPage;
 use crate::user::{FilterTest, TableFilter, TableView};
 use crate::views::look_paste;
@@ -123,7 +127,7 @@ impl OpenedCell {
     }
 }
 
-/// A formula being typed, in the place of the one that stood `before`.
+/// An expression being typed, in the place of the one that stood `before`.
 struct FormulaDraft {
     before: Option<String>,
     text: String,
@@ -216,8 +220,9 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view:
                     .show(|ui| pick_columns(ui, sheet, view));
                 let mut told = [Some(columns.rect), None, None];
                 if plain {
-                    let work = controls::button(ui, "Work out…")
-                        .on_hover_text("A column worked out from the others by a formula");
+                    let work = controls::button(ui, "Expression column…").on_hover_text(
+                        "Worked out from the other columns of each row, and never written to the game",
+                    );
                     told[1] = Some(work.rect);
                     if work.clicked() {
                         begin_formula(editor, table, None);
@@ -308,7 +313,7 @@ fn begin_formula(editor: &mut Editor, table: &str, before: Option<String>) {
     });
 }
 
-/// The box a formula is typed in, while one is.
+/// The box the expression of a column is typed in, while one is.
 fn formula_box(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -322,15 +327,44 @@ fn formula_box(
     };
     let mut keeps = true;
     ui.horizontal(|ui| {
-        ui.label(face::secondary("Work out"));
-        let field = InputField::new(&mut draft.text)
-            .hint("Price / (Price + 50)")
-            .width(FORMULA_WIDTH.min(ui.available_width() - 90.0))
-            .show(ui);
+        ui.label(face::secondary("Expression"));
+        let columns = TableColumns(&sheet.columns);
+        let row = egui::vec2(
+            ui.available_width() - BESIDE_FORMULA,
+            controls::CONTROL_HEIGHT,
+        );
+        let field = ExpressionField {
+            id: ui.id().with("expression column"),
+            hint: "Price / (Price + 50)",
+            help: ExpressionHelp {
+                about: "Worked out for each row from its other columns. Type numbers and the names \
+                        of columns, joined by signs and brackets: Price / (Price + 50).",
+                takes: &[kind_of(ValueType::Number)],
+            },
+            refused: draft.refused.is_some(),
+            focus: !std::mem::replace(&mut draft.reached, true),
+        };
+        let down = egui::Layout::top_down(egui::Align::Min);
+        let field =
+            ui.allocate_ui_with_layout(row, down, |ui| field.show(ui, &mut draft.text, &columns));
+        let field = field.inner;
         shown::table(ui.ctx(), |shown| shown.formula = Some(field.rect));
-        if !std::mem::replace(&mut draft.reached, true) {
-            field.request_focus();
+        if shown::probed(ui.ctx()) {
+            let wrong = Formula::read(&draft.text, &sheet.columns).err();
+            let wrong = wrong.filter(|_| !draft.text.trim().is_empty());
+            let told = ShownFormula {
+                pointer: String::new(),
+                text: draft.text.clone(),
+                rect: field.rect,
+                help: field.help,
+                offers: field.offered.iter().map(Way::text).collect(),
+                result: None,
+                wrong: wrong.map(|wrong| (wrong.at.start, wrong.at.end, wrong.said)),
+                typing: field.line.has_focus(),
+            };
+            shown::formula(ui.ctx(), told);
         }
+        let field = field.line;
         if field.changed() {
             draft.refused = None;
         }
@@ -346,8 +380,8 @@ fn formula_box(
                     take_formula(view, draft.before.as_deref(), &formula.text);
                     keeps = false;
                 }
-                Err(reason) => {
-                    draft.refused = Some(reason);
+                Err(wrong) => {
+                    draft.refused = Some(wrong.said);
                     field.request_focus();
                 }
             }
@@ -362,7 +396,8 @@ fn formula_box(
     }
 }
 
-const FORMULA_WIDTH: f32 = 460.0;
+/// The room of what stands after the box: what takes it, and what leaves it.
+const BESIDE_FORMULA: f32 = 90.0;
 
 fn take_formula(view: &mut TableView, before: Option<&str>, text: &str) {
     let id = columns::formula_id(text);
@@ -1022,18 +1057,35 @@ fn typed_over(
     editor: &mut Editor,
     ui: &mut Ui,
     table: &str,
-    (_, _): (&SheetShown, &[SpreadsheetColumn]),
+    (sheet, picked): (&SheetShown, &[SpreadsheetColumn]),
     range: Option<GridRange>,
     shown: &GridShown,
 ) {
-    let state = editor.views.spreadsheet.view_or_default(table);
+    let Editor { views, project, .. } = editor;
+    let state = views.spreadsheet.view_or_default(table);
     let Some(typing) = &mut state.typing else {
         return;
     };
-    let Some(rect) = range.and_then(|range| shown.cell(range.from)) else {
+    let Some((range, rect)) = range.and_then(|range| Some((range, shown.cell(range.from)?))) else {
         return;
     };
-    let room = Rect::from_min_size(rect.min, Vec2::new(rect.width().max(TYPED), rect.height()));
+    let [row, column] = range.from;
+    let cell = sheet.rows.get(row).zip(picked.get(column));
+    let amount = cell.and_then(|(row, column)| match &column.source {
+        ColumnSource::Amount(counted) => Some((project.as_ref()?, row, column, counted)),
+        _ => None,
+    });
+    let least = if amount.is_some() {
+        TYPED_EXPRESSION
+    } else {
+        TYPED
+    };
+    let width = rect.width().max(least);
+    let past = (rect.left() + width + OPENED_CLEAR - ui.ctx().content_rect().right()).max(0.0);
+    let room = Rect::from_min_size(
+        rect.min - Vec2::new(past, 0.0),
+        Vec2::new(width, rect.height()),
+    );
     let id = egui::Id::new(("cell typed", table));
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Middle)
@@ -1042,10 +1094,15 @@ fn typed_over(
         .show(ui.ctx(), |ui| {
             ui.set_width(room.width());
             egui::Frame::new().fill(ui::ink::LIGHT).show(ui, |ui| {
-                InputField::new(&mut typing.text)
-                    .id(id)
-                    .width(room.width())
-                    .show(ui)
+                let Some((project, row, column, counted)) = amount else {
+                    return InputField::new(&mut typing.text)
+                        .id(id)
+                        .width(room.width())
+                        .show(ui);
+                };
+                let shape = (project.shapes.shape_of(table), &column.schema);
+                let typed = (id, &mut typing.text, typing.refused.is_some());
+                counted.typed_over(ui, project, shape, &row.value, typed)
             })
         });
     let field = area.inner.inner;
@@ -1080,6 +1137,8 @@ fn typed_over(
 }
 
 const TYPED: f32 = 90.0;
+/// The least room of an expression typed over a cell, whose sign and mark stand beside it.
+const TYPED_EXPRESSION: f32 = 280.0;
 
 /// The editor of the opened cell, under it.
 fn opened(

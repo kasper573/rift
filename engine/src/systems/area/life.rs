@@ -13,7 +13,7 @@ use super::{LaidModule, Resident, TerrainId};
 use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::geometry::boxed;
 use crate::core::math::Pos;
-use crate::core::script::{Expr, Formula, Steps};
+use crate::core::script::{Expr, Steps, YesNoFormula};
 use crate::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use crate::systems::actor::Pose;
 use crate::systems::area::prop::PropDef;
@@ -71,7 +71,7 @@ pub struct Life {
     #[schemars(transform = SchemaMark::Blank.with("for everyone"))]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
     /// The ground they live in. Without it, and without a place to stand, they live wherever the
     /// area has ground for them.
     #[schemars(with = "Vec<serial::PosRow>")]
@@ -312,7 +312,7 @@ impl Life {
     ) -> Vec<LaidModule> {
         let respawn = self.respawn.after(respawn);
         let Some(waves) = &self.waves else {
-            let shown = shown_when(content, self.when.as_ref(), pointer, cx);
+            let shown = shown_when(content, self.when.as_deref(), pointer, cx);
             return self.standing(shown, respawn).into_iter().collect();
         };
         let Some(spawner) = self.in_rounds(waves, respawn) else {

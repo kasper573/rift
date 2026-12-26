@@ -8,7 +8,8 @@ use super::query::{Memory, SetWithin};
 use super::{Forget, MemoryId, Remember};
 use crate::core::script::formula::asking_words;
 use crate::core::script::{
-    After, Arrow, Expr, FallsOn, Formula, Lowering, StepDef, Vocabulary, Who,
+    After, Arrow, ComesTo, Expr, FallsOn, Formula, Gives, Lowering, NumberFormula, StepDef,
+    Vocabulary, WhoAnywhere,
 };
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
@@ -24,8 +25,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 pub struct RememberStep {
     pub memory: MemoryId,
     /// *no* forgets it.
+    #[schemars(transform = ComesTo::held_by("memory").mark())]
     pub value: Option<Formula>,
-    pub who: Option<Who>,
+    pub who: Option<WhoAnywhere>,
 }
 
 impl StepDef for RememberStep {
@@ -47,7 +49,7 @@ impl StepDef for RememberStep {
                 &after,
             );
         }
-        let to = cx.formula_if(&self.value);
+        let to = self.value.as_ref().map(|value| cx.formula(value));
         let memory = self.memory;
         cx.effect(
             Remember {
@@ -62,11 +64,11 @@ impl StepDef for RememberStep {
 }
 
 asking_words! {
-    RemembersWord { memory: MemoryId } => |word, _cx, of| Expr::query(Memory {
+    RemembersWord { memory: MemoryId } gives (Gives::Held(super::Remembered::TYPES)) => |word, _cx, of| Expr::query(Memory {
         of,
         memory: word.memory,
     });
-    RememberedWithinWord { memory: MemoryId, seconds: Box<Formula> } => |word, cx, of| {
+    RememberedWithinWord { memory: MemoryId, seconds: Box<NumberFormula> } gives Boolean => |word, cx, of| {
         Expr::query(SetWithin {
             of,
             memory: word.memory,

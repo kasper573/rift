@@ -1,6 +1,8 @@
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use ui::colour;
 use ui::input::{NumberField, OptionalNumberField, SliderField};
+use ui::signature::{Parameter, Signature, ValueKind};
+use ui::suggest::{Suggestion, suggestions};
 
 struct Typing {
     ctx: Context,
@@ -242,6 +244,58 @@ fn a_number_field_that_widens_shows_numbers_longer_than_its_width_whole() {
         "the numbers stand whole in the field, before its unit: {numbers:?}, {unit:?} in {field:?}"
     );
     assert!(unit.right() <= field.right(), "{unit:?} in {field:?}");
+}
+
+/// What a word takes and gives is read off its signature, so none is cut off: one the window has no
+/// room for goes on over more lines.
+#[test]
+fn a_signature_is_listed_whole_in_a_window_narrower_than_it() {
+    let ctx = Context::default();
+    ui::apply(&ctx);
+    let kind = |name: &str| ValueKind {
+        name: name.to_owned(),
+        ink: ui::ink::AZURE,
+    };
+    let parameter = |name: &str| Parameter {
+        name: name.to_owned(),
+        kinds: ["characters", "creatures", "attackers"].map(kind).to_vec(),
+        optional: false,
+    };
+    let signature = Signature {
+        takes: ["among", "within", "beside"].map(parameter).to_vec(),
+        ..Signature::plain("nearest", Some(kind("actor")))
+    };
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0));
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        let input = RawInput {
+            screen_rect: Some(window),
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let listed = Suggestion {
+                text: "nearest",
+                detail: "The nearest of them",
+                muted: false,
+                drawn: Some(&signature),
+            };
+            let field = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 26.0));
+            suggestions(ui.ctx(), egui::Id::new("list"), field, "", &[listed], 0);
+        });
+        texts.clear();
+        for clipped in &output.shapes {
+            texts_of(&clipped.shape, &mut texts);
+        }
+    }
+    let rect_of = |text: &str| {
+        let found = texts.iter().find(|(drawn, _)| drawn == text);
+        found
+            .unwrap_or_else(|| panic!("{text:?} is drawn: {texts:?}"))
+            .1
+    };
+    let (whole, detail) = (rect_of(&signature.text()), rect_of("The nearest of them"));
+    assert!(window.contains_rect(whole), "{whole:?} in {window:?}");
+    assert!(whole.bottom() <= detail.top(), "{whole:?} over {detail:?}");
 }
 
 fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {

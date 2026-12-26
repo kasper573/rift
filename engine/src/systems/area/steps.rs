@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Deref;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::value::StrDeserializer;
@@ -25,8 +26,9 @@ use crate::core::math::Rgba;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, headings};
 use crate::core::script::{
-    After, Arrow, Expr, FallsOn, Fill, Formula, Lowering, Mixed, NoHeading, Opened, REFUSED,
-    RunnerKind, ScriptEvent, StepDef, Them, VariableType, Vocabulary, Who, Why, read_mixed,
+    After, Arrow, Expr, FallsOn, Fill, Formula, GroundFormula, Lowering, Mixed, NoHeading, Opened,
+    REFUSED, RunnerKind, ScriptEvent, StepDef, Them, VariableType, Vocabulary, WhoAnywhere,
+    WhoAnywhereOrPlaceInput, WhoOrSpot, Why, read_mixed,
 };
 use crate::core::vfx::{VfxDef, VfxId, VfxPart};
 use crate::systems::area_instance::effect::LeaveInstance;
@@ -63,25 +65,35 @@ pub struct NamedPlace {
 
 /// Where a step does something: a spot of an area, a place by its name, or what a formula gives.
 #[derive(Clone)]
-pub enum Where {
+pub enum Where<F> {
     Spot(Place),
     Named(NamedPlace),
-    Formula(Formula),
+    Formula(F),
 }
 
-impl From<Formula> for Where {
-    fn from(formula: Formula) -> Where {
-        Where::Formula(formula)
+impl<F> Where<F> {
+    /// The spot of an area it states, where it states one.
+    pub fn spot(&self) -> Option<Place> {
+        match self {
+            Where::Spot(spot) => Some(*spot),
+            Where::Named(_) | Where::Formula(_) => None,
+        }
+    }
+}
+
+impl<F: From<Formula>> From<Formula> for Where<F> {
+    fn from(formula: Formula) -> Where<F> {
+        Where::Formula(formula.into())
     }
 }
 
 const PLACE: &str = "place";
 
-impl<'de> Mixed<'de> for Where {
+impl<'de, F: From<Formula>> Mixed<'de> for Where<F> {
     const EXPECTING: &'static str = "a spot of an area, a place by its name, or a formula";
     const FIELDS: &'static [&'static str] = &["area", "x", "y", "storey", PLACE];
 
-    fn from_object<A: MapAccess<'de>>(map: Opened<A>) -> Result<Where, A::Error> {
+    fn from_object<A: MapAccess<'de>>(map: Opened<A>) -> Result<Where<F>, A::Error> {
         if map.first() == Some(PLACE) {
             map.whole().map(Where::Named)
         } else {
@@ -90,13 +102,13 @@ impl<'de> Mixed<'de> for Where {
     }
 }
 
-impl<'de> Deserialize<'de> for Where {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Where, D::Error> {
+impl<'de, F: From<Formula>> Deserialize<'de> for Where<F> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Where<F>, D::Error> {
         read_mixed(deserializer)
     }
 }
 
-impl Serialize for Where {
+impl<F: Serialize> Serialize for Where<F> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Where::Spot(place) => place.serialize(serializer),
@@ -106,20 +118,20 @@ impl Serialize for Where {
     }
 }
 
-impl JsonSchema for Where {
+impl<F: JsonSchema> JsonSchema for Where<F> {
     fn schema_name() -> Cow<'static, str> {
-        Cow::Borrowed("Where")
+        Cow::Owned(format!("Where_{}", F::schema_name()))
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let spot = Place::json_schema(generator);
         let named = generator.subschema_for::<NamedPlace>();
-        let formula = generator.subschema_for::<Formula>();
+        let formula = generator.subschema_for::<F>();
         json_schema!({ "anyOf": [spot, named, formula] })
     }
 }
 
-impl Where {
+impl<F: Deref<Target = Formula>> Where<F> {
     /// The place itself, for a step that takes nothing a formula works out.
     pub fn fixed(&self, cx: &mut Lowering) -> Fill<Place> {
         match self {
@@ -169,8 +181,8 @@ pub enum PlayParam {
 #[serde(deny_unknown_fields)]
 pub struct ShowStep {
     pub play: EffectPlay,
-    pub at: Option<Formula>,
-    pub from: Option<Formula>,
+    pub at: Option<GroundFormula>,
+    pub from: Option<WhoOrSpot>,
     pub wait: Option<bool>,
 }
 
@@ -211,7 +223,7 @@ impl StepDef for ShowStep {
 }
 
 failing_steps! {
-    PlaceStep { prop: PropId, at: Option<Formula> } falls on Them fails [(REFUSED, Why::Refused)]
+    PlaceStep { prop: PropId, at: Option<WhoOrSpot> } falls on Them fails [(REFUSED, Why::Refused)]
         => |step, cx| SpawnObject {
             prop: step.prop,
             at: cx.spot(&step.at),
@@ -223,7 +235,7 @@ failing_steps! {
 /// Where someone is sent.
 #[derive(Clone)]
 pub enum Destination {
-    Where(Where),
+    Where(Where<WhoAnywhereOrPlaceInput>),
     /// Where characters arrive.
     Arrival,
     /// Out of the instance they are in.
@@ -235,13 +247,13 @@ const WAY_OUT: &str = "way_out";
 
 impl From<Formula> for Destination {
     fn from(formula: Formula) -> Destination {
-        Destination::Where(Where::Formula(formula))
+        Destination::Where(formula.into())
     }
 }
 
 impl<'de> Mixed<'de> for Destination {
     const EXPECTING: &'static str = "a spot of an area, `arrival`, `way_out` or a formula";
-    const FIELDS: &'static [&'static str] = Where::FIELDS;
+    const FIELDS: &'static [&'static str] = <Where<WhoAnywhereOrPlaceInput>>::FIELDS;
 
     fn from_text<E: de::Error>(text: &str) -> Result<Destination, E> {
         match text {
@@ -278,7 +290,7 @@ impl JsonSchema for Destination {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let place = generator.subschema_for::<Where>();
+        let place = generator.subschema_for::<Where<WhoAnywhereOrPlaceInput>>();
         json_schema!({ "anyOf": [{ "type": "string", "enum": [ARRIVAL, WAY_OUT] }, place] })
     }
 }
@@ -289,7 +301,7 @@ impl JsonSchema for Destination {
 pub struct SendToStep {
     #[schemars(transform = SchemaMark::Lacked.with("a place"))]
     pub to: Destination,
-    pub who: Option<Who>,
+    pub who: Option<WhoAnywhere>,
 }
 
 impl StepDef for SendToStep {
@@ -417,20 +429,20 @@ impl JsonSchema for PlaceOrArea {
 }
 
 asking_words! {
-    InsideWord { place: PlaceOrArea } => |word, _cx, of| match &word.place {
+    InsideWord { place: PlaceOrArea } gives Boolean => |word, _cx, of| match &word.place {
         PlaceOrArea::Place(name) => Expr::query(Inside { of, object: name.clone() }),
         PlaceOrArea::Area(area) => Expr::query(InArea { of, area: *area }),
     };
-    KnowsAreaWord { area: AreaId } => |word, _cx, of| Expr::query(KnowsArea { of, area: word.area });
-    RainWord {} => |_word, _cx, of| Expr::query(Rain { of });
+    KnowsAreaWord { area: AreaId } gives Boolean => |word, _cx, of| Expr::query(KnowsArea { of, area: word.area });
+    RainWord {} gives Number shared true => |_word, _cx, of| Expr::query(Rain { of });
 }
 
 plain_words! {
-    DuringWord { time: TimeOfDayName } => |word, _cx| Expr::query(During { time: word.time.clone() });
-    TimeShareWord { time: TimeOfDayName } => |word, _cx| Expr::query(TimeShare {
+    DuringWord { time: TimeOfDayName } gives Boolean shared true => |word, _cx| Expr::query(During { time: word.time.clone() });
+    TimeShareWord { time: TimeOfDayName } gives Number shared true => |word, _cx| Expr::query(TimeShare {
         time: word.time.clone(),
     });
-    HourWord {} => |_word, _cx| Expr::query(Hour {});
-    WindWord {} => |_word, _cx| Expr::query(Wind {});
-    CloudsWord {} => |_word, _cx| Expr::query(Clouds {});
+    HourWord {} gives Number shared true => |_word, _cx| Expr::query(Hour {});
+    WindWord {} gives Number shared true => |_word, _cx| Expr::query(Wind {});
+    CloudsWord {} gives Number shared true => |_word, _cx| Expr::query(Clouds {});
 }

@@ -47,7 +47,7 @@ use crate::core::per_rank::PerRank;
 use crate::core::script::FlowCx;
 use crate::core::script::steps::behaving;
 use crate::core::script::{
-    BehavingRow, Behaviour, EventKind, Formula, OwnerRow, RunnerKind, Scripts, condition,
+    BehavingRow, Behaviour, EventKind, OwnerRow, RunnerKind, Scripts, YesNoFormula, condition,
     has_heading, routines_read,
 };
 use crate::core::text::LineText;
@@ -492,7 +492,7 @@ pub struct SkillDef {
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
     /// The categories of equipment of which its user must hold or wear any one to use it.
     #[schemars(transform = SchemaMark::Blank.with("anything in hand"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

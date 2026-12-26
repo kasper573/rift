@@ -9,8 +9,8 @@ use super::query::{ClearLine, OffsetPoint, PointAhead, PositionOf};
 use crate::core::content::{SchemaMark, serial};
 use crate::core::script::formula::plain_words;
 use crate::core::script::{
-    After, Arrow, Else, Expr, FallsOn, Formula, Lowering, StepDef, Steps, ValueType, Vocabulary,
-    Who, Why,
+    After, Arrow, Else, Expr, FallsOn, Formula, GroundFormula, Lowering, MovedFacingFormula,
+    MovedToFormula, NumberFormula, StepDef, Steps, ValueType, Vocabulary, WhoAll, Why,
 };
 use crate::core::units::{Degrees, Meters, MetersPerSec, Seconds};
 use crate::core::vfx::VfxId;
@@ -57,16 +57,16 @@ pub struct MoveTrail {
 #[serde(deny_unknown_fields)]
 pub struct MoveStep {
     #[schemars(transform = SchemaMark::Lacked.with("a place"))]
-    pub to: Formula,
+    pub to: MovedToFormula,
     #[schemars(transform = SchemaMark::Lacked.with("a way to move"))]
     pub by: MoveWay,
     pub up: Option<Meters>,
     pub down: Option<Meters>,
-    pub face: Option<Formula>,
+    pub face: Option<MovedFacingFormula>,
     pub trail: Option<MoveTrail>,
     pub wait: Option<bool>,
     pub then: Option<Steps>,
-    pub who: Option<Who>,
+    pub who: Option<WhoAll>,
     pub r#else: Option<Else>,
 }
 
@@ -135,16 +135,16 @@ fn where_is(cx: &Lowering, who: Expr) -> Expr {
 }
 
 plain_words! {
-    SpotWord { of: Box<Formula> } => |word, cx| {
+    SpotWord { of: Box<GroundFormula> } gives Point => |word, cx| {
         let of = cx.formula(&word.of);
         where_is(cx, of)
     };
     OffsetWord {
-        from: Box<Formula>,
-        toward: Option<Box<Formula>>,
-        by: Box<Formula>,
+        from: Box<GroundFormula>,
+        toward: Option<Box<GroundFormula>>,
+        by: Box<NumberFormula>,
         turned: Option<Degrees>,
-    } => |word, cx| {
+    } gives Point => |word, cx| {
         let from = cx.formula(&word.from);
         let by = Box::new(cx.formula(&word.by));
         match &word.toward {
@@ -162,7 +162,7 @@ plain_words! {
             }),
         }
     };
-    ClearLineWord { from: Box<Formula>, to: Box<Formula> } => |word, cx| Expr::query(ClearLine {
+    ClearLineWord { from: Box<GroundFormula>, to: Box<GroundFormula> } gives Boolean => |word, cx| Expr::query(ClearLine {
         from: Box::new(cx.formula(&word.from)),
         to: Box::new(cx.formula(&word.to)),
     });

@@ -49,7 +49,7 @@ use crate::core::content::{
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{
-    BehavingRow, EventKind, Facts, Formula, Instances, Owner, RunnerKind, condition,
+    BehavingRow, EventKind, Facts, Instances, Owner, RunnerKind, YesNoFormula, condition,
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
@@ -1002,7 +1002,7 @@ pub struct ItemDef {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
     /// Used, it uses this skill, at its first rank, whether its user learned the skill or not.
     #[schemars(transform = SchemaMark::Blank.with("no skill"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

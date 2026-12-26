@@ -25,7 +25,7 @@ pub struct Page {
     pub several: Option<ShownSeveral>,
     pub picker: Option<ShownPicker>,
     pub tree: Option<ShownSkillTree>,
-    /// The lines formulas are typed on that show.
+    /// The boxes expressions are typed in that show.
     pub formulas: Vec<ShownFormula>,
     /// What the page says its thing still needs.
     pub needs: Option<String>,
@@ -258,6 +258,8 @@ pub struct Sheet {
     pub shown: ShownTable,
     /// The names a paste asks about.
     pub asked: Vec<ShownPastedName>,
+    /// The boxes expressions are typed in that show.
+    pub formulas: Vec<ShownFormula>,
     pub drawn: Drawn,
 }
 
@@ -273,6 +275,7 @@ impl Sheet {
             table,
             shown: ShownTable::default(),
             asked: Vec::new(),
+            formulas: Vec::new(),
             drawn: Drawn::default(),
         };
         sheet.settle(editor);
@@ -288,6 +291,7 @@ impl Sheet {
         });
         self.shown = pass.table.unwrap_or_default();
         self.asked = pass.paste_asked.unwrap_or_default();
+        self.formulas = pass.formulas;
     }
 
     pub fn settle(&mut self, editor: &mut Editor) {
@@ -344,6 +348,11 @@ impl Sheet {
     pub fn mark(&mut self, editor: &mut Editor, row: &str, column: &str) {
         let (_, rect) = self.cell(row, column);
         self.click(editor, rect.center());
+    }
+
+    pub fn type_text(&mut self, editor: &mut Editor, text: &str) {
+        self.run(editor, vec![egui::Event::Text(text.to_owned())]);
+        self.settle(editor);
     }
 
     pub fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {

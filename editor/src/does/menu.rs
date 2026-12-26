@@ -9,9 +9,10 @@ use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Response, Ui};
 use ui::{face, form, input, menu, sheet, words};
 
-use super::row::{self, Group, Known, Piece, Said};
-use super::{Held, Owner, formula, held, keyed, names_here, shape_of};
+use super::row::{self, Group, Piece, Said};
+use super::{Held, Owner, held, keyed, names_here, shape_of};
 use crate::app::Editor;
+use crate::expression::{self, Known};
 use crate::forms::{self, FormAction, FormCx};
 use crate::keymap::EditorKey;
 use crate::rows;
@@ -217,7 +218,7 @@ pub(super) fn heading_lines(
         let shape = shape_of(cx.root, rows, said.word)?;
         let whole = heading_of(cx, shape, said.word);
         let answers = owner.answers(cx.project, &whole);
-        if matches!(answers, Some((false, _))) {
+        if answers.is_some_and(|answers| !answers.here) {
             return None;
         }
         let valueless = schema::properties(schema::non_null(cx.root, shape))
@@ -225,7 +226,9 @@ pub(super) fn heading_lines(
             .all(|(_, field)| matches!(held(cx.root, field), Held::Steps(_)));
         let there = valueless && has.iter().any(|word| *word == said.word);
         let about = match answers {
-            Some((_, false)) => "About nobody: its steps act on me.".to_owned(),
+            Some(answers) if !answers.about_someone => {
+                "About nobody: its steps act on me.".to_owned()
+            }
             _ if said.about.is_empty() => "About nobody: its steps act on me.".to_owned(),
             _ => format!("Them is {}.", said.about),
         };
@@ -497,9 +500,9 @@ fn fresh_on(cx: &FormCx, owner: &Owner, said: &Said) -> Option<Value> {
     let mut row = fresh(said)?;
     let (word, field, typed) = row::STARTS_ON_A_SKILL;
     if said.word == word && owner.table == SkillDef::TABLE {
-        let names = names_here(cx, true);
+        let names = names_here(cx, "");
         let body = row.get_mut(word).and_then(Value::as_object_mut);
-        if let (Some(body), Ok(value)) = (body, formula::read(typed, &names.as_names())) {
+        if let (Some(body), Ok(value)) = (body, expression::read(typed, &names.as_names(None))) {
             body.insert(field.to_owned(), value);
         }
     }

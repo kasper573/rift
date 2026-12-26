@@ -806,13 +806,15 @@ fn a_step_of_a_round_says_whom_or_where_it_is_for_and_outlasts_a_refusal() {
             "place a prop",
             "a prop and a spot",
             Some(("a spot", "fire")),
-            ("/place/at", "them", "there"),
+            ("there: point", "everyone("),
+            ("/place/at", "sought", "there"),
             json!({ "place": { "prop": fire, "at": there } }),
         ),
         (
             "remove a status",
             "someone it is for",
             None,
+            ("everyone(", "there: point"),
             (
                 "/remove/who",
                 everyone,
@@ -821,7 +823,7 @@ fn a_step_of_a_round_says_whom_or_where_it_is_for_and_outlasts_a_refusal() {
             json!({ "remove": { "who": round_there } }),
         ),
     ];
-    for (typed, lacks, picks, (at, refused, taken), written) in cases {
+    for (typed, lacks, picks, (fits, never), (at, refused, taken), written) in cases {
         let scratch = tempfile::tempdir().expect("scratch");
         let (mut editor, mut window) = a_round_open(&scratch, support::Window::tall());
         let list = "/when_cleared";
@@ -857,8 +859,16 @@ fn a_step_of_a_round_says_whom_or_where_it_is_for_and_outlasts_a_refusal() {
             "{typed} is only unfinished"
         );
         let before = scene_file(&mut editor, &scratch);
-        let offered = press_formula(&mut window, &mut editor, at).offers;
-        assert_eq!(offered, ["there", "everyone(characters, "], "{typed}");
+        press_formula(&mut window, &mut editor, at);
+        window.press(&mut editor, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let told = window.told(&mut editor).formulas;
+        let shown = told.iter().find(|shown| shown.pointer.ends_with(at));
+        let offered = &shown.expect("its box").offers;
+        let has = |name: &str| offered.iter().any(|offer| offer.starts_with(name));
+        assert!(has(fits), "{typed}: {offered:?}");
+        for unfit in [never, "me: ", "them: "] {
+            assert!(!has(unfit), "{typed} takes no {unfit}: {offered:?}");
+        }
 
         let why = type_formula(&mut window, &mut editor, at, refused);
         assert!(why.is_some(), "{typed}: {refused} is refused");
@@ -889,13 +899,13 @@ fn a_step_refused_as_it_is_first_written_stays_on_the_panel() {
     let before = scene_file(&mut editor, &scratch);
     add_step(&mut window, &mut editor, list, "place a prop");
     let at = "/place/at";
-    assert_eq!(type_formula(&mut window, &mut editor, at, "them"), None);
+    assert_eq!(type_formula(&mut window, &mut editor, at, "sought"), None);
     choose(&mut window, &mut editor);
     window.type_text(&mut editor, "fire");
     window.press(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
     assert!(
         support::refused(&mut editor).is_some(),
-        "nobody is them here"
+        "nothing is kept as sought"
     );
     assert_eq!(
         scene_file(&mut editor, &scratch),

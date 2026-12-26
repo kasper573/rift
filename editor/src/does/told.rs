@@ -5,8 +5,9 @@ use engine::core::script::{RoutineDef, RunnerKind};
 use serde_json::{Map, Value};
 use ui::words;
 
-use super::row::{self, Known, Said};
+use super::row::{self, Said};
 use super::{Held, Owner, Parts, Rows, held, keyed, outline, rows_of, shape_of};
+use crate::expression::Known;
 use crate::forms;
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -31,6 +32,7 @@ pub(crate) fn rows_told(
             table: table.to_owned(),
             kind: RunnerKind::named(table),
             borne: None,
+            lands_on_several: None,
         },
     };
     let told: Vec<String> = match schema::kind(root, schema::non_null(root, shape)) {
@@ -407,7 +409,7 @@ impl Telling<'_> {
 
     fn about_someone(&self, heading: &Value) -> bool {
         let answers = self.owner.answers(self.project, heading);
-        answers.is_none_or(|(_, about_someone)| about_someone)
+        answers.is_none_or(|answers| answers.about_someone)
     }
 }
 

@@ -334,6 +334,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                 pointer: formula.pointer,
                 text: formula.text,
                 rect: in_sight(ctx, formula.rect),
+                help: in_sight(ctx, formula.help),
                 typing: formula.typing,
                 offers: formula.offers,
                 result: formula.result,

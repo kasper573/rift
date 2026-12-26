@@ -10,8 +10,8 @@ use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::formula::plain_words;
 use crate::core::script::{
-    Compiler, Eval, Expr, FlowCx, Formula, Lowering, QueryDef, ScriptFault, Value, ValueType,
-    Vocabulary, WordDef,
+    Compiler, Eval, Expr, FlowCx, Gives, Lowering, NumberFormula, QueryDef, ScriptFault,
+    SpotFormula, Value, ValueType, Vocabulary, WhoAll, WordDef,
 };
 use crate::core::spatial::SpatialIndex;
 use crate::core::text::LineText;
@@ -530,7 +530,7 @@ impl QueryDef for CountOf {
 }
 
 plain_words! {
-    NearestWord { among: Among, npc: Option<NpcId>, within: Box<Formula> } => |word, cx| {
+    NearestWord { among: Among, npc: Option<NpcId>, within: Box<NumberFormula> } gives Actor => |word, cx| {
         around_whom(cx, None);
         Expr::query(Nearest {
             among: word.among,
@@ -541,9 +541,9 @@ plain_words! {
     EveryoneWord {
         among: Among,
         npc: Option<NpcId>,
-        within: Box<Formula>,
-        from: Option<Box<Formula>>,
-    } => |word, cx| Expr::query(Around {
+        within: Box<NumberFormula>,
+        from: Option<Box<SpotFormula>>,
+    } gives Actors => |word, cx| Expr::query(Around {
         among: word.among,
         npc: word.npc,
         within: Box::new(cx.formula(&word.within)),
@@ -553,7 +553,7 @@ plain_words! {
 
 /// Where what is asked for is looked for around: nowhere said, around the thing itself, which must
 /// have a body then.
-pub fn around_whom(cx: &mut Lowering, from: Option<&Formula>) -> Option<Box<Expr>> {
+pub fn around_whom(cx: &mut Lowering, from: Option<&SpotFormula>) -> Option<Box<Expr>> {
     match from {
         Some(from) => Some(Box::new(spot(cx, from))),
         None => {
@@ -573,7 +573,7 @@ pub fn around_whom(cx: &mut Lowering, from: Option<&Formula>) -> Option<Box<Expr
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CountWord {
-    pub of: Option<Box<Formula>>,
+    pub of: Option<Box<WhoAll>>,
     pub statuses: Option<StatusesMeant>,
 }
 
@@ -608,6 +608,10 @@ impl WordDef for CountWord {
             }
             _ => cx.wrong("one of two", "`of` or `statuses`"),
         }
+    }
+
+    fn gives() -> Gives {
+        Gives::Always(ValueType::Integer)
     }
 
     fn asks_someone() -> bool {

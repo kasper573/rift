@@ -3,12 +3,14 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use super::bind::ScriptSite;
+use super::comes_to::{Who, WholeFormula};
 use super::compile::OwnerRow;
 use super::dialogue::{Choice, DialogueNode, MAX_CHOICES, MAX_LINES};
-use super::formula::{Formula, Who, Why, WordDef};
+use super::formula::{Formula, Why, WordDef};
 use super::node::{
     Assignment, EndOf, MAX_CALL_DEPTH, MAX_NODES, MAX_TRIGGERS, Node, RunTopic, Target,
 };
@@ -40,6 +42,16 @@ pub enum Them {
     /// Whoever the flow is about.
     Subject,
     Someone(Expr),
+}
+
+impl Them {
+    /// Whether they may be several at once, as those a skill is aimed at are.
+    pub fn may_be_several(&self) -> bool {
+        match self {
+            Them::Someone(Expr::Query(query)) => query.static_type() == Some(ValueType::Actors),
+            Them::Nobody | Them::Subject | Them::Someone(_) => false,
+        }
+    }
 }
 
 /// What a feature knows of an owner that the lowering of its steps needs, by type.
@@ -825,7 +837,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// How many of something a step handles: one where it says nothing.
-    pub fn how_many(&mut self, count: &Option<Formula>) -> Expr {
+    pub fn how_many(&mut self, count: &Option<WholeFormula>) -> Expr {
         match count {
             None => Expr::Int(1),
             Some(count) => self.formula(count),
@@ -840,8 +852,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub fn formula_if(&mut self, formula: &Option<Formula>) -> Option<Expr> {
-        formula.as_ref().map(|formula| self.formula(formula))
+    pub fn formula_if<F: Deref<Target = Formula>>(&mut self, formula: &Option<F>) -> Option<Expr> {
+        formula.as_deref().map(|formula| self.formula(formula))
     }
 
     /// `test`, and what it comes to where only why a step failed decides it.
@@ -912,13 +924,13 @@ impl<'a> Lowering<'a> {
 
     /// Whom the step acts on, as an effect says it: nothing where that is whoever the flow is
     /// about. While `who` names nobody, that is whom the step says it falls on.
-    pub fn who(&mut self, who: &Option<Who>) -> Option<Expr> {
+    pub fn who<F: Deref<Target = Formula>>(&mut self, who: &Option<F>) -> Option<Expr> {
         let falls_on = self.falls_on();
         self.who_or(who, falls_on)
     }
 
     /// Whom the step acts on, always said.
-    pub fn someone(&mut self, who: &Option<Who>) -> Expr {
+    pub fn someone<F: Deref<Target = Formula>>(&mut self, who: &Option<F>) -> Expr {
         let falls_on = self.falls_on();
         self.someone_or(who, falls_on)
     }
@@ -929,22 +941,29 @@ impl<'a> Lowering<'a> {
 
     /// Whom something beside the step's own acts on or asks, as an effect says it, falling on
     /// `falls_on` while `who` names nobody.
-    pub fn who_or(&mut self, who: &Option<Who>, falls_on: FallsOn) -> Option<Expr> {
+    pub fn who_or<F: Deref<Target = Formula>>(
+        &mut self,
+        who: &Option<F>,
+        falls_on: FallsOn,
+    ) -> Option<Expr> {
         let who = self.someone_or(who, falls_on);
         (!self.is_subject(&who)).then_some(who)
     }
 
     /// Whom something beside the step's own acts on or asks, always said.
-    pub fn someone_or(&mut self, who: &Option<Who>, falls_on: FallsOn) -> Expr {
-        let who = who.as_ref().map(|who| &who.0);
-        self.said_or(who, falls_on, "someone it is for")
+    pub fn someone_or<F: Deref<Target = Formula>>(
+        &mut self,
+        who: &Option<F>,
+        falls_on: FallsOn,
+    ) -> Expr {
+        self.said_or(who.as_deref(), falls_on, "someone it is for")
     }
 
     /// Where the step does what it does, as an effect says it: nothing where that is by whoever
     /// the flow is about. While `at` says nowhere, that is by whom the step says it falls on.
-    pub fn spot(&mut self, at: &Option<Formula>) -> Option<Expr> {
+    pub fn spot<F: Deref<Target = Formula>>(&mut self, at: &Option<F>) -> Option<Expr> {
         let falls_on = self.falls_on();
-        let spot = self.said_or(at.as_ref(), falls_on, "a spot");
+        let spot = self.said_or(at.as_deref(), falls_on, "a spot");
         (!self.is_subject(&spot)).then_some(spot)
     }
 
@@ -967,7 +986,7 @@ impl<'a> Lowering<'a> {
     }
 
     pub(super) fn about(&mut self, who: &Who, word: &dyn WordDef) -> Expr {
-        let who = self.formula(&who.0);
+        let who = self.formula(who);
         self.within(|here| here.asked = Some(who), |cx| word.lower(cx))
     }
 
@@ -1364,13 +1383,6 @@ impl<'a> Lowering<'a> {
             };
         }
         let handed = match variable.ty {
-            VariableType::Integer => ValueType::Integer,
-            VariableType::Number => ValueType::Number,
-            VariableType::Boolean => ValueType::Boolean,
-            VariableType::Text => ValueType::Text,
-            VariableType::Place => ValueType::Point,
-            VariableType::LocalPlayer => ValueType::Actor,
-            VariableType::Condition => ValueType::Boolean,
             VariableType::GlobalPlayer => {
                 let lowered = self.formula(formula);
                 if !reads_kept(&lowered) {
@@ -1392,6 +1404,7 @@ impl<'a> Lowering<'a> {
                 );
                 return Given::Handed(ValueType::Text);
             }
+            ty => ty.value_type(),
         };
         match filling {
             Filling::Attached => Given::Formula(formula.clone()),
@@ -2107,18 +2120,7 @@ impl Lowering<'_> {
                     .or((event == MOVED).then_some(ValueType::Actor))
             }
             Expr::Var { var } => match self.scopes[draft.scope].inputs.get(var) {
-                Some(Given::Value { variable, .. }) => Some(match variable.ty {
-                    VariableType::Integer => ValueType::Integer,
-                    VariableType::Number => ValueType::Number,
-                    VariableType::Boolean | VariableType::Condition => ValueType::Boolean,
-                    VariableType::Place => ValueType::Point,
-                    VariableType::LocalPlayer => ValueType::Actor,
-                    VariableType::GlobalPlayer => ValueType::GlobalPlayer,
-                    VariableType::Text
-                    | VariableType::Name
-                    | VariableType::Row
-                    | VariableType::Audio => ValueType::Text,
-                }),
+                Some(Given::Value { variable, .. }) => Some(variable.ty.value_type()),
                 _ => None,
             },
             Expr::Query(query) => {

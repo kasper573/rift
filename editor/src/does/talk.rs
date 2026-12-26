@@ -15,10 +15,10 @@ use strum::VariantArray;
 use ui::controls::{self, KeyHint};
 use ui::egui::{self, Id, Rect, TextEdit, Ui};
 use ui::face::{self, Face};
+use ui::going_on::{GoingOn, Way, WayListed, Ways, caret_in};
 use ui::keys::KeyCap;
 use ui::{ink, input, list_row, words};
 
-use super::going_on::{GoingOn, Way, Ways, caret_in};
 use super::menu::{self, Opens};
 use super::outline::{self, Act, Outline};
 use super::row::{self, Said};
@@ -599,10 +599,10 @@ fn values_named(cx: &FormCx, typed: &str) -> Vec<NamedValue> {
     if !typed.contains('{') {
         return Vec::new();
     }
-    let here = super::names_here(cx, true);
-    let names = here.as_names();
+    let here = super::names_here(cx, "");
+    let names = here.as_names(None);
     let kept = names.kept.into_iter().flatten();
-    let kept = kept.map(|name| (name, "a value kept by a step"));
+    let kept = kept.map(|kept| (kept.name, "a value kept by a step"));
     let asked = names.inputs.into_iter();
     kept.chain(asked.map(|input| (input.name, "what was asked for")))
         .collect()
@@ -622,12 +622,12 @@ fn ways_on(ui: &Ui, id: Id, typed: &str, named: &[NamedValue]) -> Ways {
     let values = named.iter().map(|(name, means)| Way {
         means: (*means).to_owned(),
         types: format!("{{{name}}}"),
-        said: name.clone(),
+        listed: WayListed::Words(name.clone()),
     });
     let keys = InputAction::VARIANTS.iter().map(|action| {
         let word = <&'static str>::from(*action);
         Way {
-            said: word.to_owned(),
+            listed: WayListed::Words(word.to_owned()),
             means: "the key a player has for it".to_owned(),
             types: format!("<{KEY}>{word}</{KEY}>"),
         }
@@ -635,7 +635,7 @@ fn ways_on(ui: &Ui, id: Id, typed: &str, named: &[NamedValue]) -> Ways {
     let mut ways: Vec<Way> = Vec::new();
     for way in values.chain(keys) {
         let named = |other: &Way| other.types == way.types;
-        if way.said.to_lowercase().starts_with(&begun) && !ways.iter().any(named) {
+        if way.text().to_lowercase().starts_with(&begun) && !ways.iter().any(named) {
             ways.push(way);
         }
     }

@@ -14,7 +14,7 @@ use crate::core::content::over::{Over, OverError, said};
 use crate::core::content::{Content, ContentScope, RowCheck, SchemaMark, serial};
 use crate::core::math::Pos;
 use crate::core::script::steps::behaving;
-use crate::core::script::{Behaviour, Expr, Formula, condition};
+use crate::core::script::{Behaviour, Expr, Formula, YesNoFormula, condition};
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::interact::ThingUse;
 
@@ -78,7 +78,7 @@ pub struct Thing {
     #[schemars(transform = SchemaMark::Blank.with("always there"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
     /// What its use has of its own over its prop's.
     #[serde(
         default,
@@ -253,7 +253,7 @@ impl Thing {
                 yaw: self.turn,
                 scale: self.scale,
                 rise: self.lift,
-                shown: shown_when(content, self.when.as_ref(), pointer, cx),
+                shown: shown_when(content, self.when.as_deref(), pointer, cx),
                 behaviour,
                 does_its_own: self.does_its_own(),
             })

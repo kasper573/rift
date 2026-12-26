@@ -1,4 +1,5 @@
 pub mod bind;
+pub mod comes_to;
 pub mod compile;
 pub mod condition;
 pub mod dialogue;
@@ -26,6 +27,11 @@ pub use bind::{
     BehavingRow, Bind, Binder, Conditions, LoweredNode, LoweredOwners, ScriptSite, error_at_step,
     fault_problem, owner_label, owner_name, owner_site, saved_label, spawn_world_owners,
 };
+pub use comes_to::{
+    ComesTo, Gives, GroundFormula, InputsTaken, MovedFacingFormula, MovedToFormula, NumberFormula,
+    PlaceInput, SpotFormula, ThingInput, Who, WhoAll, WhoAllAnywhere, WhoAnywhere,
+    WhoAnywhereOrPlaceInput, WhoOrInput, WhoOrPlaceInput, WhoOrSpot, WholeFormula, YesNoFormula,
+};
 pub use compile::{
     Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, OwnerRow, Procedure, Reached,
     RowValue, Scripts, StepIndex, compile_lowered,
@@ -37,7 +43,7 @@ pub use dialogue::{
 pub use effect::{EffectDef, ScriptEffect};
 pub use event::{EventDef, EventKind, Run, ScriptEvent};
 pub use expr::{Expr, ExprKind};
-pub use formula::{Formula, Mixed, Named, Who, Why, WordDef, read_mixed};
+pub use formula::{Formula, Mixed, Named, Why, WordDef, read_mixed};
 pub use kinds::Opened;
 pub use lower::{
     After, Behaving, Facts, FallsOn, Heading, Lowered, Lowering, Me, StepFault, Them,
@@ -130,6 +136,21 @@ pub enum VariableType {
 impl VariableType {
     pub fn name(self) -> &'static str {
         self.into()
+    }
+
+    /// The type of what a formula that reads such an input gives.
+    pub fn value_type(self) -> ValueType {
+        match self {
+            VariableType::Integer => ValueType::Integer,
+            VariableType::Number => ValueType::Number,
+            VariableType::Boolean | VariableType::Condition => ValueType::Boolean,
+            VariableType::Place => ValueType::Point,
+            VariableType::LocalPlayer => ValueType::Actor,
+            VariableType::GlobalPlayer => ValueType::GlobalPlayer,
+            VariableType::Text | VariableType::Name | VariableType::Row | VariableType::Audio => {
+                ValueType::Text
+            }
+        }
     }
 }
 

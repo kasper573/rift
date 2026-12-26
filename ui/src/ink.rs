@@ -11,6 +11,8 @@ pub const INK2: Color32 = Color32::from_rgb(0x5E, 0x4A, 0x33);
 pub const INK3: Color32 = Color32::from_rgb(0x66, 0x56, 0x42);
 pub const RUBRIC: Color32 = Color32::from_rgb(0x8E, 0x1F, 0x14);
 pub const AZURE: Color32 = Color32::from_rgb(0x2D, 0x4E, 0x8C);
+/// The sign of a box an expression is typed in.
+pub const EXPRESSION: Color32 = Color32::from_rgb(0x4A, 0x93, 0xC8);
 pub const VERDIGRIS: Color32 = Color32::from_rgb(0x2E, 0x62, 0x45);
 pub const OCHRE: Color32 = Color32::from_rgb(0x7A, 0x52, 0x12);
 pub const GOLD: Color32 = Color32::from_rgb(0xB8, 0x91, 0x2C);

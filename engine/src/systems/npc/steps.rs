@@ -10,8 +10,8 @@ use super::{Attacked, CameNear, Defeated, DiedHere, NPC_RUNNER, NpcDef, NpcId};
 use crate::core::content::SchemaMark;
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
-    After, Arrow, Expr, Fill, Formula, Lowering, Named, REFUSED, RunnerKind, StepDef, Steps, Them,
-    VariableType, Vocabulary, Who, Why,
+    After, Arrow, Expr, Fill, Lowering, Named, NumberFormula, REFUSED, RunnerKind, StepDef, Steps,
+    Them, VariableType, Vocabulary, Who, WhoOrPlaceInput, WhoOrSpot, WholeFormula, Why,
 };
 use crate::core::units::Meters;
 use crate::systems::area::object::Who as Among;
@@ -39,7 +39,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 plain_steps! {
     FaceStep {
         #[schemars(transform = SchemaMark::Lacked.with("someone or a place to face"))]
-        toward: Where,
+        toward: Where<WhoOrSpot>,
         who: Option<Who>,
     } falls on Me => |step, cx| FaceToward {
         who: face_who(cx, &step.who),
@@ -53,7 +53,7 @@ plain_steps! {
         },
         next: Arrow::default(),
     };
-    WanderStep { within: Option<Formula>, priority: u8 } only for [NPC_RUNNER] => |step, cx| Wander {
+    WanderStep { within: Option<NumberFormula>, priority: u8 } only for [NPC_RUNNER] => |step, cx| Wander {
         leash: cx.formula_if(&step.within),
         priority: step.priority,
         next: Arrow::default(),
@@ -64,9 +64,9 @@ plain_steps! {
     };
     SpawnStep {
         npc: Named<NpcDef>,
-        count: Option<Formula>,
+        count: Option<WholeFormula>,
         spread: Meters,
-        at: Option<Where>,
+        at: Option<Where<WhoOrPlaceInput>>,
         seen_by: Option<SeenBy>,
     } => |step, cx| SpawnNpcs {
         npc: step.npc.lower(cx),
@@ -91,7 +91,7 @@ fn face_who(cx: &mut Lowering, who: &Option<Who>) -> Option<Expr> {
     (cx.owner_has_body() || !cx.is_subject(&turning)).then_some(turning)
 }
 
-fn near(cx: &mut Lowering, at: &Option<Where>) -> SpawnNear {
+fn near(cx: &mut Lowering, at: &Option<Where<WhoOrPlaceInput>>) -> SpawnNear {
     let who = match at {
         Some(Where::Spot(place)) => return SpawnNear::Place(Fill::Const(*place)),
         Some(Where::Formula(formula)) if cx.input_type(formula) == Some(VariableType::Place) => {
@@ -119,9 +119,9 @@ failing_steps! {
     };
     WalkToStep {
         #[schemars(transform = SchemaMark::Lacked.with("a place"))]
-        to: Where,
+        to: Where<Who>,
         #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
-        within: Formula,
+        within: NumberFormula,
         priority: u8,
     }
         only for [NPC_RUNNER]
@@ -147,9 +147,9 @@ failing_steps! {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttackStep {
-    pub target: Formula,
+    pub target: Who,
     #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
-    pub within: Formula,
+    pub within: NumberFormula,
     pub priority: u8,
     pub then: Option<Steps>,
     pub r#else: Option<Steps>,

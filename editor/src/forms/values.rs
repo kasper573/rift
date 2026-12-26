@@ -84,7 +84,7 @@ fn of_shape(
         return crate::does::handed(ui, cx, &takes, schema, value, path);
     }
     if crate::does::field::takes(cx.root, schema) {
-        return crate::does::field::any(ui, cx, schema, value, path);
+        return crate::does::field::any(ui, cx, field, value, path);
     }
     if SchemaMark::Line.is_on(schema) && (value.is_null() || value.is_string()) {
         let source = value.as_str().unwrap_or_default().to_owned();
@@ -373,17 +373,16 @@ pub(super) fn sides(root: &Value, field: &Value) -> bool {
     }
 }
 
-/// The room beside a field: three numbers side by side take all of its row, and in a narrow column
-/// so does what is chosen by its name, one or several.
+/// The room beside a field: three numbers side by side and an expression take all of its row, and in
+/// a narrow column so does what is chosen by its name, one or several, and again an expression.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
+    let is_expression = crate::does::field::typed_here(cx.root, schema);
     let spreads = schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2);
-    if spreads && cx.room == FieldRoom::Page {
-        FieldRoom::Spread
-    } else if cx.room == FieldRoom::Narrow && names_things(cx.root, field) {
-        FieldRoom::Named
-    } else {
-        cx.room
+    match cx.room {
+        FieldRoom::Page if spreads || is_expression => FieldRoom::Spread,
+        FieldRoom::Narrow if names_things(cx.root, field) || is_expression => FieldRoom::Named,
+        room => room,
     }
 }
 
@@ -454,21 +453,37 @@ pub(crate) fn boxed(
     path: &str,
     show: impl FnOnce(&mut Ui, &mut String) -> egui::Response,
 ) -> Option<String> {
+    kept_typed(ui, cx, id, held, path, |ui, draft, refused| {
+        let response = show(ui, draft);
+        if refused {
+            control::refuse(ui, response.rect.expand2(egui::vec2(9.0, 3.0)));
+        }
+        response
+    })
+}
+
+/// As [`boxed`], for a box that is told whether what it holds was refused and says so itself.
+pub(crate) fn kept_typed(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    id: egui::Id,
+    held: &str,
+    path: &str,
+    show: impl FnOnce(&mut Ui, &mut String, bool) -> egui::Response,
+) -> Option<String> {
     let refused = cx.state.typed.get(path).cloned();
     let shown = refused.as_deref().unwrap_or(held);
     let mut drawn = None;
     let ended = typed(ui, id, shown, |ui, draft| {
-        let response = show(ui, draft);
+        let response = show(ui, draft, refused.is_some());
         drawn = Some(response.clone());
         response
     });
     if refused.is_some()
         && let Some(drawn) = drawn
+        && cx.state.confirmed.take_if(|last| last == path).is_some()
     {
-        control::refuse(ui, drawn.rect.expand2(egui::vec2(9.0, 3.0)));
-        if cx.state.confirmed.take_if(|last| last == path).is_some() {
-            drawn.request_focus();
-        }
+        drawn.request_focus();
     }
     match ended {
         Typed::Cancelled => {

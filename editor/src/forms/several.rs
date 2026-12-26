@@ -466,7 +466,7 @@ fn mixed_words(
                 }
                 _ if one => "mixed".to_owned(),
                 _ if crate::does::holds_a_formula(cx.root, field.schema) => {
-                    format!("mixed · {different} different formulas")
+                    format!("mixed · {different} different expressions")
                 }
                 _ => format!("mixed · {different} {}", in_the_plural(field.name)),
             }

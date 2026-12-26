@@ -10,6 +10,7 @@ use engine::core::content::{
     Content, ContentFile, ContentScope, FileShape, fields_file, locate, with_content,
 };
 use engine::core::math::Pos;
+use engine::core::script::ComesTo;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::Place;
 use engine::systems::area::character_select;
@@ -323,6 +324,17 @@ pub(crate) fn step_of<'a>(root: &'a Value, field: &'a Value) -> Option<Cow<'a, V
     }
     let shapes = schema.get("anyOf")?.as_array()?;
     shapes.first().map(|one| bounded(field, resolve(root, one)))
+}
+
+/// What a formula in the field `schema` describes comes to, where it says: a field that takes a
+/// formula or something else says it of the formula.
+pub(crate) fn comes_to(root: &Value, schema: &Value) -> Option<ComesTo> {
+    let held = resolve(root, schema);
+    (ComesTo::on(schema).or_else(|| ComesTo::on(held))).or_else(|| {
+        alternatives(held)
+            .iter()
+            .find_map(|one| comes_to(root, one))
+    })
 }
 
 /// The number `held` describes, bounded and told as the field that holds it says.

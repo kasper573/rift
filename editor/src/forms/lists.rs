@@ -3,6 +3,7 @@
 
 use engine::core::content::serial::{self, TypeTag};
 use engine::core::content::{AssetKind, SchemaMark, locate};
+use engine::core::script::ComesTo;
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
 use ui::egui::{self, Id, Rect, Ui};
@@ -17,6 +18,7 @@ use super::{FormAction, FormChange, FormCx, Holding, choices, error_line, severa
 use crate::body_names::{self, NameChoice, NameKind};
 use crate::does::row::BOOSTS;
 use crate::does::{BoostAmount, holds_a_formula};
+use crate::expression;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::names::title_of_file;
@@ -1774,7 +1776,7 @@ pub(crate) fn entry_of(
         },
         refused: refused.as_deref(),
         width: values::width_of(cx.root, values),
-        room: cx.room,
+        room: values::room_of(cx, values),
     }
     .show(ui, |ui| changed |= value(ui, cx, values, &mut entry, path));
     cx.empty = None;
@@ -1846,6 +1848,9 @@ pub(super) fn given(
         let entry = held.get(&spec.name).unwrap_or(&Value::Null);
         let values = as_declared(cx.root, values, spec, entry);
         cx.begins = serial::json_of(&spec.default).ok();
+        cx.decided = (cx.begins.as_ref())
+            .and_then(expression::kind_of_value)
+            .map(|ty| ComesTo::one_of([ty]));
         changed |= entry_of(
             ui,
             cx,
@@ -1856,6 +1861,7 @@ pub(super) fn given(
             &at,
         );
         cx.begins = None;
+        cx.decided = None;
     }
     let stale: Vec<String> = held
         .keys()

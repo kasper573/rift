@@ -17,8 +17,8 @@ use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps};
 use crate::core::script::{
-    After, Arrow, CLOSED, Else, Expr, FallsOn, Formula, Lowering, RunnerKind, StepDef, Steps,
-    Vocabulary, Who, Why,
+    After, Arrow, CLOSED, Else, Expr, FallsOn, Lowering, RunnerKind, StepDef, Steps, Vocabulary,
+    Who, WhoAll, WhoOrInput, Why,
 };
 use crate::core::units::PlaybackRate;
 use crate::systems::actor::Action;
@@ -62,7 +62,7 @@ pub struct AnimateStep {
     pub rate: Option<PlaybackRate>,
     pub at_rest: Option<bool>,
     pub wait: Option<MoveWait>,
-    pub who: Option<Who>,
+    pub who: Option<WhoAll>,
     pub r#else: Option<Else>,
 }
 
@@ -135,7 +135,7 @@ impl StepDef for PoseStep {
             return cx.effect(effect, &after);
         }
         let effect = Animate {
-            who: cx.who(&None),
+            who: cx.who(&None::<Who>),
             motion: if ends {
                 Motion::End(self.pose)
             } else {
@@ -226,20 +226,20 @@ failing_steps! {
 }
 
 asking_words! {
-    IsNpcWord {} => |_word, cx, of| Expr::query(IsNpc { actor: said(of) });
-    WalkingWord {} => |_word, cx, of| Expr::query(Walking { actor: said(of) });
+    IsNpcWord {} gives Boolean => |_word, cx, of| Expr::query(IsNpc { actor: said(of) });
+    WalkingWord {} gives Boolean => |_word, cx, of| Expr::query(Walking { actor: said(of) });
 }
 
 plain_words! {
-    PresentWord { value: Box<Formula> } => |word, cx| match word.value.as_input() {
+    PresentWord { value: Box<WhoOrInput> } gives Boolean => |word, cx| match word.value.as_input() {
         Some(input) => cx.input_given(input),
         None => Expr::query(Present { actor: Box::new(cx.formula(&word.value)) }),
     };
-    DistanceWord { to: Box<Formula> } => |word, cx| Expr::query(Distance {
+    DistanceWord { to: Box<Who> } gives Number => |word, cx| Expr::query(Distance {
         actor: Box::new(cx.formula(&word.to)),
         from: if cx.owner_has_body() { None } else { Some(Box::new(cx.me())) },
     });
-    MyTargetWord {} => |_word, _cx| Expr::query(Target {});
+    MyTargetWord {} gives Actor => |_word, _cx| Expr::query(Target {});
 }
 
 /// Whom a word asks, for a query that always names them.

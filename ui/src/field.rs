@@ -58,8 +58,8 @@ pub enum FieldRoom {
     Spread,
     /// A narrow column: the mark alone beside the box, and the rest under the pointer.
     Narrow,
-    /// A narrow column, for a box whose value is a name: it takes a line of its own under the
-    /// label wherever the room beside the label would cut names short.
+    /// A narrow column, for a box whose value is a name or an expression: it takes a line of its own
+    /// under the label wherever the room beside the label would cut names short.
     Named,
 }
 

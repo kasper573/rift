@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use std::collections::BTreeMap;
 
+use super::comes_to::{NumberFormula, WholeFormula, YesNoFormula};
 use super::expr::Expr;
 use super::formula::Formula;
 use super::lower::{After, Lowering};
@@ -32,7 +33,7 @@ pub(super) fn steps(vocabulary: &mut Vocabulary) {
 #[serde(deny_unknown_fields)]
 struct IfStep {
     #[schemars(transform = SchemaMark::Lacked.with("a condition"))]
-    holds: Formula,
+    holds: YesNoFormula,
     then: Option<Steps>,
     r#else: Option<Steps>,
 }
@@ -112,8 +113,8 @@ impl StepDef for RandomStep {
 #[serde(deny_unknown_fields)]
 struct RepeatStep {
     r#do: Steps,
-    times: Option<Formula>,
-    r#while: Option<Formula>,
+    times: Option<WholeFormula>,
+    r#while: Option<YesNoFormula>,
 }
 
 impl StepDef for RepeatStep {
@@ -128,7 +129,7 @@ impl StepDef for RepeatStep {
                 after
             }
             (Some(times), None) => {
-                let at_most = match times {
+                let at_most = match &**times {
                     Formula::Whole(times) => u32::try_from(*times).unwrap_or(0),
                     _ => MAX_REPEAT,
                 };
@@ -178,7 +179,7 @@ impl StepDef for RepeatStep {
 struct WaitStep {
     /// 0 is a moment: one tick.
     #[schemars(transform = SchemaMark::Lacked.with("a time"))]
-    seconds: Formula,
+    seconds: NumberFormula,
 }
 
 impl StepDef for WaitStep {
@@ -245,6 +246,7 @@ impl StepDef for KeepStep {
         vec![KeptName {
             name: &self.name,
             for_good: self.for_good(),
+            value: Some(&self.value),
         }]
     }
 }
@@ -273,6 +275,7 @@ impl StepDef for RunStep {
             .map(|name| KeptName {
                 name,
                 for_good: false,
+                value: None,
             })
             .collect()
     }

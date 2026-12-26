@@ -1,5 +1,5 @@
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use bevy_ecs::prelude::*;
@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::bind::Binder;
+use super::comes_to::Gives;
 use super::event::Run;
 use super::formula::WordDef;
 use super::kinds::{Kinds, Slot};
@@ -40,8 +41,8 @@ pub struct Vocabulary {
     step_facts: HashMap<&'static str, StepFacts>,
     /// The kinds of owner each lasting row is for, by the word it is written with.
     row_owners: HashMap<&'static str, &'static [RunnerKind]>,
-    /// The words of formulas that ask something of someone.
-    asking: HashSet<&'static str>,
+    /// What each word of formulas says of itself apart from any formula, by its name.
+    word_facts: HashMap<&'static str, WordFacts>,
     taken: Vec<Taken>,
     people: Option<PeopleHost>,
     runners: Vec<(RunnerKind, RunnerSpec)>,
@@ -54,6 +55,14 @@ pub struct Vocabulary {
 struct StepFacts {
     owners: &'static [RunnerKind],
     falls_on: Option<FallsOn>,
+}
+
+struct WordFacts {
+    asks_someone: bool,
+    gives: Gives,
+    owners: &'static [RunnerKind],
+    told_as: &'static [&'static str],
+    is_shared: bool,
 }
 
 /// How scripts find the players of the game.
@@ -118,7 +127,7 @@ impl Vocabulary {
             words: Kinds::default(),
             step_facts: HashMap::new(),
             row_owners: HashMap::new(),
-            asking: HashSet::new(),
+            word_facts: HashMap::new(),
             taken: TAKEN_BY_ALL.to_vec(),
             people: None,
             runners: Vec::new(),
@@ -241,9 +250,14 @@ impl Vocabulary {
     where
         C: WordDef + Serialize + DeserializeOwned + JsonSchema,
     {
-        if C::asks_someone() {
-            self.asking.insert(name);
-        }
+        let facts = WordFacts {
+            asks_someone: C::asks_someone(),
+            gives: C::gives(),
+            owners: C::owners(),
+            told_as: C::told_as(),
+            is_shared: C::is_shared(),
+        };
+        self.word_facts.insert(name, facts);
         self.words.add::<C>(
             name,
             |held| Box::new(held),
@@ -404,7 +418,31 @@ impl Vocabulary {
 
     /// Whether the word of formulas written as `word` asks something of someone.
     pub fn asks_someone(&self, word: &str) -> bool {
-        self.asking.contains(word)
+        self.word_facts(word).asks_someone
+    }
+
+    pub fn gives(&self, word: &str) -> Gives {
+        self.word_facts(word).gives
+    }
+
+    /// The kinds of owner whose steps may read `word`; every kind when it names none.
+    pub fn word_owners(&self, word: &str) -> &'static [RunnerKind] {
+        self.word_facts(word).owners
+    }
+
+    /// The values a happening tells, one of which `word` is: it is nothing that is told when it
+    /// names none.
+    pub fn told_as(&self, word: &str) -> &'static [&'static str] {
+        self.word_facts(word).told_as
+    }
+
+    /// Whether every world of the game answers `word` alike, as a condition of the sky must be.
+    pub fn is_shared(&self, word: &str) -> bool {
+        self.word_facts(word).is_shared
+    }
+
+    fn word_facts(&self, word: &str) -> &WordFacts {
+        (self.word_facts.get(word)).unwrap_or_else(|| panic!("no word of formulas is {word}"))
     }
 
     fn step_facts(&self, word: &str) -> &StepFacts {

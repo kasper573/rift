@@ -9,6 +9,7 @@ pub mod deletion;
 pub mod doc;
 pub mod does;
 pub mod drops;
+pub mod expression;
 pub mod findings;
 pub mod forms;
 pub mod icons;

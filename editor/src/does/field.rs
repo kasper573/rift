@@ -1,21 +1,22 @@
-//! The box a formula is typed in: a line of words and names that says what it reads as, offers
-//! how to go on, marks the stretch that doesn't read, and is taken only once all of it does.
+//! The box an expression is typed in on a form: taken only once all of it reads and comes to what the
+//! field takes, with what it comes to beside it where that can be told.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::ops::Range;
 
 use engine::core::content::ContentFile;
-use engine::core::script::Formula;
+use engine::core::script::{ComesTo, Formula, ValueType};
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
-use ui::egui::text::{LayoutJob, TextFormat};
-use ui::egui::{self, Stroke, TextBuffer, TextEdit, Ui};
-use ui::{face, ink, input};
+use ui::egui::{Id, Ui};
+use ui::expression::{ExpressionField, ExpressionHelp, ExpressionLanguage};
+use ui::face;
+use ui::going_on::{Way, WayListed, Ways};
+use ui::signature::ValueKind;
 
-use super::boost::AmountUnit;
-use super::formula::{self, Names, Offer, Wrong};
-use super::going_on::{self, GoingOn, Way, Ways, caret_in};
-use super::{Held, boost, held, inputs_of, names_here, outline, ranks, row};
+use super::boost::{self, AmountUnit};
+use super::{Held, held, inputs_of, names_here, outline, ranks, row};
+use crate::expression::{self, Names, Offer, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::project::Project;
 use crate::relative::{is_relative, number_typed};
@@ -23,7 +24,7 @@ use crate::rules;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownFormula};
 
-/// Whether a value of the shape `shape` is typed on a formula's line.
+/// Whether a value of the shape `shape` is typed as an expression.
 pub(crate) fn typed_here(root: &Value, shape: &Value) -> bool {
     match held(root, shape) {
         Held::Formula => true,
@@ -65,7 +66,7 @@ fn picked(root: &Value, one: &Value) -> bool {
 }
 
 /// The control of `value` where its shape is a formula's, or a formula beside other things: a
-/// line to type it on, with what else it may be to pick beside it.
+/// box to type it in, with what else it may be to pick beside it.
 pub(crate) fn any(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -109,14 +110,14 @@ fn mixed(
         let one = schema::resolve(root, one);
         match schema::kind(root, one) {
             SchemaKind::Object => {
-                let on = value.is_object() && formula::word_of(value).is_none();
+                let on = value.is_object() && expression::word_of(value).is_none();
                 let said = schema::told_as(one).to_lowercase();
                 if ui.selectable_label(on, face::body(said)).clicked() && !on {
                     *value = schema::template(root, one, cx.nearby());
                     cx.state.accept(path);
                     changed = FormChange::at(path);
                 }
-                if value.is_object() && formula::word_of(value).is_none() {
+                if value.is_object() && expression::word_of(value).is_none() {
                     filled = Some(one);
                 }
             }
@@ -172,7 +173,7 @@ fn mixed(
                 };
                 if forms::reference_or_input(ui, cx, (table, &inputs), &mut picked, path) {
                     *value = if inputs.contains(&picked.as_str()) {
-                        formula::input_named(&picked)
+                        expression::input_named(&picked)
                     } else {
                         Value::String(picked)
                     };
@@ -186,6 +187,11 @@ fn mixed(
         changed |= forms::value(ui, cx, fields, value, path);
         return changed;
     }
+    // Where only an input that names a thing would do, it is picked with the things.
+    let typed = typed.filter(|shape| {
+        schema::comes_to(root, shape)
+            .is_none_or(|takes| takes.held_by.is_some() || !takes.types.is_empty())
+    });
     let Some(shape) = typed else {
         return changed;
     };
@@ -209,13 +215,8 @@ fn input_read(cx: &FormCx, value: &Value) -> Option<String> {
     formula.as_input().map(str::to_owned)
 }
 
-/// The line the formula `value` is typed on.
-pub(crate) fn line(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
-    line_in(ui, cx, None, value, path)
-}
-
-/// The formula `value`, of the shape `shape`, on its line, with what it is counted in beside it
-/// where that is said.
+/// The formula `value`, of the shape `shape`, in its box, with what it is counted in beside it where
+/// that is said.
 fn counted(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -223,120 +224,73 @@ fn counted(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
+    let takes = cx.decided.clone();
+    let takes = takes.or_else(|| schema::comes_to(cx.root, shape));
+    let takes = takes.filter(|takes| takes.held_by.is_none());
     match boost::unit_at(cx, shape, path) {
-        Some(unit) => boost::amount(ui, cx, unit, value, path),
-        None => line(ui, cx, value, path),
+        Some(unit) => boost::amount(ui, cx, (unit, takes), value, path),
+        None => line(ui, cx, (None, takes), value, path),
     }
 }
 
-/// The line the formula `value`, counted in `unit`, is typed on, which takes a percent sign after
-/// what is counted in percent.
-pub(super) fn line_in(
+/// The box the formula `value` is typed in, which `takes` what its field does something with. One
+/// counted in percent takes the sign after it.
+pub(super) fn line(
     ui: &mut Ui,
     cx: &mut FormCx,
-    unit: Option<AmountUnit>,
+    (unit, takes): (Option<AmountUnit>, Option<ComesTo>),
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    let here = names_here(cx, true);
-    let names = here.as_names();
+    let here = names_here(cx, path);
+    let names = here.as_names(takes);
     let held = match &*value {
         Value::Null => String::new(),
-        tree => formula::typed(tree, &names).unwrap_or_default(),
+        tree => expression::typed(tree, &names).unwrap_or_default(),
     };
-    let read =
-        |typed: &str| formula::read(unit.map_or(typed, |unit| unit.without_sign(typed)), &names);
     let id = ui.id().with(path).with("formula");
-    let asked = cx
+    let focus = cx
         .row_key
         .as_deref()
         .is_some_and(|key| outline::asked_for(ui, key, path));
-    let hint = cx
-        .said_while_empty()
-        .unwrap_or_else(|| "A number, or a formula".to_owned());
-    let box_id = id.with("box");
-    let now = worked_out_now(cx, path, &names, going_on::offered(ui, box_id));
-    let of_several = cx.several.is_some();
-    // Typed on several things at once, a number is taken as any other field of theirs takes one.
-    let number = |typed: &str| {
-        let signed = is_relative(typed) || typed.trim().starts_with('=');
-        let typed = unit.map_or(typed, |unit| unit.without_sign_unless_relative(typed));
-        number_typed(typed, Some(1.0), false).filter(|_| of_several && signed)
+    let kinds = kinds_taken(names.takes.as_ref());
+    let hint = cx.said_while_empty();
+    let hint = hint.unwrap_or_else(|| hint_of(names.takes.as_ref()).to_owned());
+    let language = FieldLanguage {
+        names: &names,
+        unit,
+        of_several: cx.several.is_some(),
+        now: worked_out_now(ui, cx, (id, path), &names),
     };
+    let wrong = !value.is_null() && cx.wrong_at(path).is_some();
     let mut told = None;
-    let typed = forms::boxed(ui, cx, id, &held, path, |ui, draft| {
-        let wrong_in = |draft: &str| {
-            let typed = !draft.trim().is_empty() && number(draft).is_none();
-            typed.then(|| read(draft).err()).flatten()
+    let typed = forms::kept_typed(ui, cx, id, &held, path, |ui, draft, refused| {
+        let field = ExpressionField {
+            id: id.with("box"),
+            hint: &hint,
+            help: ExpressionHelp {
+                about: about(names.takes.as_ref()),
+                takes: &kinds,
+            },
+            refused: refused || wrong,
+            focus,
         };
-        let wrong = wrong_in(draft);
-        let mark = wrong.as_ref().map(|wrong| wrong.at.clone());
-        let mut lay = |ui: &Ui, text: &dyn TextBuffer, wrap: f32| -> Arc<egui::Galley> {
-            let text = text.as_str();
-            let plain = TextFormat {
-                font_id: face::Face::Mono.id(13.0),
-                color: ink::INK,
-                ..TextFormat::default()
-            };
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = wrap;
-            job.keep_trailing_whitespace = true;
-            match &mark {
-                Some(at)
-                    if at.end <= text.len()
-                        && text.is_char_boundary(at.start)
-                        && text.is_char_boundary(at.end) =>
-                {
-                    let wrong = TextFormat {
-                        color: ink::RUBRIC,
-                        underline: Stroke::new(1.5, ink::RUBRIC),
-                        ..plain.clone()
-                    };
-                    job.append(&text[..at.start], 0.0, plain.clone());
-                    job.append(&text[at.clone()], 0.0, wrong);
-                    job.append(&text[at.end..], 0.0, plain);
-                }
-                _ => job.append(text, 0.0, plain),
-            }
-            ui.painter().layout_job(job)
-        };
-        let going_on = GoingOn::begin(ui, box_id);
-        let response = input::boxed(ui, None, |ui| {
-            let edit = input::unframed(TextEdit::singleline(draft))
-                .id(box_id)
-                .lock_focus(going_on.holds_keys())
-                .hint_text(face::small_faint(hint.as_str()))
-                .layouter(&mut lay);
-            ui.add(edit)
-        });
-        if asked {
-            response.request_focus();
-        }
-        let wrong = if response.changed() {
-            wrong_in(draft)
-        } else {
-            wrong
-        };
-        let caret = caret_in(ui, box_id, draft);
-        let whom = row::says_whom(path) && names.known.nobody() && draft.trim().is_empty();
-        let ways = if whom {
-            Ways::of(0..draft.len(), formula::whom_offers())
-        } else {
-            ways_on(draft, caret, &names, wrong.as_ref(), &now)
-        };
-        let offered = going_on.end(ui, &response, draft, &ways);
+        let shown = field.show(ui, draft, &language);
+        remember_offered(ui, id, &shown.offered);
         if shown::probed(ui.ctx()) {
             told = Some(ShownFormula {
                 pointer: path.to_owned(),
                 text: draft.clone(),
-                rect: response.rect,
-                offers: offered,
+                rect: shown.rect,
+                help: shown.help,
+                offers: shown.offered.iter().map(Way::text).collect(),
                 result: None,
-                wrong: wrong.map(|wrong| (wrong.at.start, wrong.at.end, said_wrong(&wrong))),
-                typing: response.has_focus(),
+                wrong: (language.wrong_in(draft))
+                    .map(|wrong| (wrong.at.start, wrong.at.end, said_wrong(&wrong))),
+                typing: shown.line.has_focus(),
             });
         }
-        response
+        shown.line
     });
     // A refused line stays in the box while `value` is still what it was typed over.
     let refused = cx.wrong_at(path).is_some();
@@ -357,7 +311,7 @@ pub(super) fn line_in(
         *value = Value::Null;
         return FormChange::at(path);
     }
-    if let Some(number) = number(&typed) {
+    if let Some(number) = language.number(&typed) {
         // What stood there and was left as it was reads as a change once it is below zero.
         if typed.trim() == held {
             cx.state.accept(path);
@@ -379,8 +333,7 @@ pub(super) fn line_in(
             }
         };
     }
-    let bare = unit.map_or(typed.as_str(), |unit| unit.without_sign(&typed));
-    match read_line(cx.project, bare, &names) {
+    match read_line(cx.project, language.bare(&typed), &names) {
         Ok(tree) => {
             cx.state.accept(path);
             *value = tree;
@@ -393,9 +346,123 @@ pub(super) fn line_in(
     }
 }
 
+/// How the line of a field reads: among the names of its page, counted in what its field is.
+pub(super) struct FieldLanguage<'a> {
+    pub names: &'a Names<'a>,
+    pub unit: Option<AmountUnit>,
+    /// Whether it is typed on several things at once.
+    pub of_several: bool,
+    /// What the ways to go on come to by themselves, by what each types, where that is known.
+    pub now: BTreeMap<String, String>,
+}
+
+impl FieldLanguage<'_> {
+    fn bare<'t>(&self, typed: &'t str) -> &'t str {
+        self.unit.map_or(typed, |unit| unit.without_sign(typed))
+    }
+
+    /// The number `typed` is for several things at once, taken as any other field of theirs takes
+    /// one.
+    fn number(&self, typed: &str) -> Option<f64> {
+        let signed = is_relative(typed) || typed.trim().starts_with('=');
+        let bare = |unit: AmountUnit| unit.without_sign_unless_relative(typed);
+        let typed = self.unit.map_or(typed, bare);
+        number_typed(typed, Some(1.0), false).filter(|_| self.of_several && signed)
+    }
+
+    fn wrong_in(&self, typed: &str) -> Option<Wrong> {
+        if typed.trim().is_empty() || self.number(typed).is_some() {
+            return None;
+        }
+        expression::read(self.bare(typed), self.names).err()
+    }
+
+    /// As a way to go on, with what it comes to where that is known.
+    fn way(&self, offer: Offer) -> Way {
+        let means = match self.now.get(&offer.types) {
+            Some(now) if offer.means.is_empty() => format!("= {now}"),
+            Some(now) => format!("{} = {now}", offer.means),
+            None => offer.means,
+        };
+        Way {
+            listed: WayListed::Signature(offer.signature),
+            means,
+            types: offer.types,
+        }
+    }
+}
+
+impl ExpressionLanguage for FieldLanguage<'_> {
+    fn wrong(&self, typed: &str) -> Option<Range<usize>> {
+        self.wrong_in(typed).map(|wrong| wrong.at)
+    }
+
+    /// The words and names that fit, or where none does the right word nearest to the wrong one.
+    fn ways(&self, typed: &str, caret: usize, all: bool) -> Ways {
+        let (stretch, offers) = expression::offers(typed, caret, self.names, all);
+        if !offers.is_empty() {
+            return Ways {
+                stretch,
+                heading: String::new(),
+                ways: offers.into_iter().map(|offer| self.way(offer)).collect(),
+            };
+        }
+        let wrong = self.wrong_in(typed);
+        let Some((wrong, nearest)) = wrong.and_then(|mut wrong| {
+            let nearest = wrong.nearest.take()?;
+            Some((wrong, nearest))
+        }) else {
+            return Ways::default();
+        };
+        let marked = &typed[wrong.at.clone()];
+        let begins = wrong.at.start + marked.len() - marked.trim_start().len();
+        Ways {
+            stretch: begins..begins + marked.trim().len(),
+            heading: format!("{}. Did you mean:", wrong.said),
+            ways: vec![Way {
+                listed: WayListed::Words(nearest.clone()),
+                means: String::new(),
+                types: nearest,
+            }],
+        }
+    }
+}
+
+/// The kinds of value a field takes that `takes` them: any, where it doesn't say.
+pub(super) fn kinds_taken(takes: Option<&ComesTo>) -> Vec<ValueKind> {
+    let types = takes.map_or(&[][..], |takes| &takes.types);
+    types.iter().map(|ty| kind_of(*ty)).collect()
+}
+
+fn takes_a(takes: Option<&ComesTo>, ty: ValueType) -> bool {
+    takes.is_none_or(|takes| takes.types.iter().any(|taken| taken.accepts(ty)))
+}
+
+fn hint_of(takes: Option<&ComesTo>) -> &'static str {
+    if takes_a(takes, ValueType::Integer) {
+        "A number, or an expression"
+    } else {
+        "An expression"
+    }
+}
+
+/// What an expression is, to whoever meets one for the first time in a field that `takes` this.
+pub(super) fn about(takes: Option<&ComesTo>) -> &'static str {
+    if takes_a(takes, ValueType::Integer) {
+        "An expression is a value the game works out as it plays. Type a number, a name from the \
+         list, or several joined by signs and brackets: (5 + 3) * 2."
+    } else if takes_a(takes, ValueType::Boolean) {
+        "An expression is a value the game works out as it plays. This one is a question answered \
+         with yes or no: hour >= 6 and hour < 18."
+    } else {
+        "An expression is a value the game works out as it plays. Type the name of what is meant, \
+         one from the list."
+    }
+}
+
 /// The formula `typed` is, as a file holds it, or why the game reads none in it.
 pub(super) fn read_line(project: &Project, typed: &str, names: &Names) -> Result<Value, String> {
-    let tree = formula::read(typed, names).map_err(|wrong| said_wrong(&wrong))?;
+    let tree = expression::read(typed, names).map_err(|wrong| said_wrong(&wrong))?;
     let reads = project.reader().from_json::<Formula>(&tree);
     reads.map(|_| tree).map_err(|error| error.to_string())
 }
@@ -413,21 +480,57 @@ fn strong_as_its_skill(ui: &mut Ui, cx: &FormCx, held: &str, path: &str) -> Opti
     pressed.then(|| typed.to_owned())
 }
 
-/// What each of the words `offered` comes to by itself, of those that come to something.
+fn offered_id(id: Id) -> Id {
+    id.with("offered")
+}
+
+/// Keeps what the box `id` lists for the next pass, where what each comes to is told.
+fn remember_offered(ui: &Ui, id: Id, offered: &[Way]) {
+    let whole = offered.iter().map(|way| way.types.clone());
+    let whole: Vec<String> = whole.filter(|typed| !typed.ends_with(['(', ' '])).collect();
+    ui.data_mut(|data| {
+        if whole.is_empty() {
+            data.remove::<Vec<String>>(offered_id(id));
+            data.remove::<WorkedOut>(offered_id(id));
+        } else {
+            data.insert_temp(offered_id(id), whole);
+        }
+    });
+}
+
+/// What each of the words `of` comes to by itself, of those that come to something.
+#[derive(Clone, Default)]
+struct WorkedOut {
+    of: Vec<String>,
+    now: BTreeMap<String, String>,
+}
+
+/// What each way to go on that the box `id` of the value at `path` lists comes to by itself: worked
+/// out once for as long as it lists the same.
 fn worked_out_now(
+    ui: &Ui,
     cx: &mut FormCx,
-    path: &str,
+    (id, path): (Id, &str),
     names: &Names,
-    offered: Vec<String>,
 ) -> BTreeMap<String, String> {
+    let offered: Option<Vec<String>> = ui.data(|data| data.get_temp(offered_id(id)));
+    let Some(offered) = offered else {
+        return BTreeMap::new();
+    };
+    let kept: Option<WorkedOut> = ui.data(|data| data.get_temp(offered_id(id)));
+    if let Some(kept) = kept.filter(|kept| kept.of == offered) {
+        return kept.now;
+    }
     let mut now = BTreeMap::new();
-    for word in offered {
-        let tree = formula::read(&word, names).ok();
+    for typed in &offered {
+        let tree = expression::read(typed, names).ok();
         if let Some(result) = tree.and_then(|tree| result_of(cx, path, &tree)) {
-            now.insert(word, result);
+            now.insert(typed.clone(), result);
         }
     }
-    now
+    let worked = WorkedOut { of: offered, now };
+    ui.data_mut(|data| data.insert_temp(offered_id(id), worked.clone()));
+    worked.now
 }
 
 /// What a formula comes to, where it is more than a number written out: at each rank on a
@@ -438,8 +541,8 @@ fn result_of(cx: &mut FormCx, path: &str, value: &Value) -> Option<String> {
     }
     let at_ranks = ranks::said_at_ranks(cx, &plain_pointer(path), value);
     at_ranks.or_else(|| {
-        let result = formula::worked_out(value, &|_| None)?;
-        Some(formula::result_typed(result))
+        let result = expression::worked_out(value, &|_| None)?;
+        Some(expression::result_typed(result))
     })
 }
 
@@ -447,44 +550,5 @@ fn said_wrong(wrong: &Wrong) -> String {
     match &wrong.nearest {
         Some(nearest) => format!("{}. Did you mean {nearest}?", wrong.said),
         None => wrong.said.clone(),
-    }
-}
-
-/// The ways to go on at `caret`, a byte of the line `draft`: the words and names that fit, each
-/// with what it comes to where `now` knows that, or, where none does, the right word nearest to
-/// the one that is wrong.
-fn ways_on(
-    draft: &str,
-    caret: usize,
-    names: &Names,
-    wrong: Option<&Wrong>,
-    now: &BTreeMap<String, String>,
-) -> Ways {
-    let (stretch, offers) = formula::offers(draft, caret, names);
-    if !offers.is_empty() {
-        let offers = offers.into_iter().map(|offer| Offer {
-            means: match now.get(&offer.text) {
-                Some(now) if offer.means.is_empty() => format!("= {now}"),
-                Some(now) => format!("{} = {now}", offer.means),
-                None => offer.means,
-            },
-            ..offer
-        });
-        return Ways::of(stretch, offers.collect());
-    }
-    let Some((wrong, nearest)) = wrong.and_then(|wrong| Some((wrong, wrong.nearest.clone()?)))
-    else {
-        return Ways::default();
-    };
-    let marked = &draft[wrong.at.clone()];
-    let begins = wrong.at.start + marked.len() - marked.trim_start().len();
-    Ways {
-        stretch: begins..begins + marked.trim().len(),
-        heading: format!("{}. Did you mean:", wrong.said),
-        ways: vec![Way {
-            said: nearest.clone(),
-            means: String::new(),
-            types: nearest,
-        }],
     }
 }

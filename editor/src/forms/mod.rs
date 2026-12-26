@@ -21,6 +21,7 @@ use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
     parent_of, table_of,
 };
+use engine::core::script::ComesTo;
 use engine::core::stage::card::StagedCard;
 use engine::systems::area::AreaModule;
 use schemars::JsonSchema;
@@ -45,11 +46,11 @@ pub(crate) use self::standing::{
 };
 pub(crate) use self::starts::StartsFrom;
 pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, PageTerms};
-pub(crate) use self::values::boxed;
 pub use self::values::metres;
+pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
 use crate::does::BoostAmount;
-use crate::does::row::Known;
+use crate::expression::Known;
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -96,8 +97,11 @@ pub struct FormCx<'a> {
     in_outline: bool,
     /// Whether what is drawn is a condition of the sky.
     pub(crate) of_the_sky: bool,
-    /// Who is known to the steps whose values are drawn.
-    pub(crate) known: Known,
+    /// What is known to the steps whose values are drawn, where they are some list's.
+    pub(crate) known: Option<Known>,
+    /// What the field being drawn takes of an expression, where not its type but another value
+    /// decides that.
+    pub(crate) decided: Option<ComesTo>,
     /// The amount of the boost whose fields are being drawn, where they are one's.
     pub(crate) boosts: Option<BoostAmount>,
     /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
@@ -235,7 +239,8 @@ impl<'a> FormCx<'a> {
             within: 0,
             in_outline: false,
             of_the_sky: false,
-            known: Known::BOTH,
+            known: None,
+            decided: None,
             boosts: None,
             follows: None,
             named: None,
@@ -1662,7 +1667,10 @@ fn row(
         room: values::room_of(cx, field.schema),
     }
     .show(ui, |ui| {
+        let decided = crate::does::decided(cx.project, cx.root, field.schema, object);
+        let around = std::mem::replace(&mut cx.decided, decided);
         changed = value(ui, cx, field.schema, &mut held, path);
+        cx.decided = around;
     });
     cx.empty = None;
     if changed.is_some() {

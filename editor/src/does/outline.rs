@@ -3,7 +3,7 @@
 //! place or another list, copied and taken away; a routine a thing shares is one row.
 
 use engine::core::content::{ContentFile, fields_file, locate, table_of};
-use engine::core::script::{Ask, RoutineDef, Scripts, Takes, VariableType};
+use engine::core::script::{Ask, RoutineDef, RunnerKind, Scripts, Takes, VariableType};
 use engine::systems::quest::QuestDef;
 use engine::systems::shop::OpensShop;
 use engine::systems::status::effects::Applies;
@@ -16,8 +16,9 @@ use ui::{controls, ends, face, field, ink, words};
 
 use super::boost::{self, BoostAmount};
 use super::menu::Opens;
-use super::row::{self, Known, Look, Piece};
+use super::row::{self, Look, Piece};
 use super::{Held, Owner, goes_on, held, keyed, menu, ranks, shape_of, talk};
+use crate::expression::Known;
 use crate::forms::{self, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::landing::{ComesInSight, PagePlace};
@@ -239,10 +240,14 @@ impl ListLook {
         }
     }
 
-    pub fn lasting() -> ListLook {
+    /// The rows of an owner of `kind` that last.
+    pub fn lasting(kind: Option<RunnerKind>) -> ListLook {
         ListLook {
             rows: RowsLook::Lasting,
-            known: Known::BOTH,
+            known: Known {
+                owner: kind,
+                ..Known::BOTH
+            },
             inside: false,
         }
     }
@@ -897,7 +902,7 @@ impl<'a> Outline<'a> {
             let line = (talk && word == row::SAYS).then_some((list, index));
             let of = (word.as_str(), said, follows, line);
             let top = ui.cursor().min;
-            let around = std::mem::replace(&mut cx.known, look.known);
+            let around = cx.known.replace(look.known);
             changed |= self.at_hand_fields(ui, cx, of, shape, body, &body_at, &lists);
             cx.known = around;
             let fields = Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().top()));
@@ -1886,8 +1891,9 @@ fn list_heading(ui: &mut Ui, heading: &str, fails: bool) -> bool {
 
 /// How wide the box that names a routine is at most, so that what it asks for stands beside it.
 const ROUTINE_WIDTH: f32 = 240.0;
-/// How wide the box of a value a routine asks for is at most.
-const INPUT_WIDTH: f32 = 160.0;
+/// How wide the box of an expression a routine asks for is at least, where it stands on a line with
+/// others.
+const LEAST_EXPRESSION: f32 = 240.0;
 
 /// The fields of a row of the routines a thing shares, `field` being the shape of their list:
 /// the one that names the routine, and the one this thing fills the routine's inputs in with
@@ -1962,11 +1968,11 @@ pub(super) fn asked(
             f32::INFINITY,
             egui::TextStyle::Body,
         );
-        let width = match ask.takes.table() {
+        let least = match ask.takes.table() {
             Some(_) => ROUTINE_WIDTH,
-            None => INPUT_WIDTH,
+            None => LEAST_EXPRESSION,
         };
-        let needs = label.size().x + ui.spacing().item_spacing.x + width;
+        let needs = label.size().x + ui.spacing().item_spacing.x + least;
         let begins_line = ui.cursor().left() <= ui.max_rect().left();
         if !begins_line && ui.available_size_before_wrap().x < needs {
             ui.end_row();
@@ -1981,8 +1987,17 @@ pub(super) fn asked(
             .unwrap_or(Value::Null);
         let edited = ui
             .scope(|ui| {
-                ui.set_max_width(width.min(ui.available_width()));
-                handed(ui, cx, &ask.takes, filled, &mut held, &input_at)
+                let width = ui.available_size_before_wrap().x;
+                ui.set_max_width(match ask.takes.table() {
+                    Some(_) => ROUTINE_WIDTH.min(width),
+                    None => width,
+                });
+                ui.vertical(|ui| {
+                    let edited = handed(ui, cx, &ask.takes, filled, &mut held, &input_at);
+                    forms::error_line(ui, cx, &input_at);
+                    edited
+                })
+                .inner
             })
             .inner;
         if edited.is_some()
@@ -2022,14 +2037,16 @@ pub(crate) fn handed(
         *value = Some(key).filter(|key| !key.is_empty()).into();
         return FormChange::at(path);
     }
-    ui.scope(|ui| {
-        ui.set_max_width(INPUT_WIDTH.min(ui.available_width()));
-        match takes.ty() {
-            VariableType::Place => super::field::any(ui, cx, filled, value, path),
-            _ => super::field::line(ui, cx, value, path),
+    let taken = Some(takes.ty().filled_with());
+    match takes.ty() {
+        VariableType::Place => {
+            let around = std::mem::replace(&mut cx.decided, taken);
+            let changed = super::field::any(ui, cx, filled, value, path);
+            cx.decided = around;
+            changed
         }
-    })
-    .inner
+        _ => super::field::line(ui, cx, (None, taken), value, path),
+    }
 }
 
 /// The routines a thing shares, each one row: which, with what this thing fills its inputs

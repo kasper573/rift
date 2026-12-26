@@ -802,7 +802,7 @@ impl EffectDef for FaceToward {
                 if !matches!(ty, ValueType::Actor | ValueType::Point) {
                     return Err(ScriptFault::new(
                         "wrong type",
-                        format!("one character or a point, not {}", ty.said()),
+                        format!("an actor or a point, not {}", ty.said()),
                     ));
                 }
                 Box::new(move |world, cx| match target(world, cx) {

@@ -26,6 +26,7 @@ use ui::{controls, face, ink, list_row, words};
 use super::outline::{Act, Outline};
 use super::{Parts, keyed, row};
 use crate::app::Editor;
+use crate::expression::Known;
 use crate::forms::{
     self, FormAction, FormChange, FormCx, LaidFields, LentValue, ListEdit, OfferedField, PageTerms,
     Standing,
@@ -182,7 +183,7 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
         let attacks = fights.iter().find_map(|(word, body)| {
             let said = row::step_said(word).filter(|_| *word == row::ATTACKS)?;
             let shape = super::shape_of(cx.root, steps?, word)?;
-            Some(row::lay(cx, said, shape, body, row::Known::BOTH).words())
+            Some(row::lay(cx, said, shape, body, Known::BOTH).words())
         });
         found.fighting.push(Fighting {
             name: forms::name_in(cx.project, RoutineDef::TABLE, &path),

@@ -15,6 +15,7 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
+use super::formula::Formula;
 use super::kinds::registered_row;
 use super::lower::{After, FallsOn, Heading, Lowering, Them};
 use super::routine::{Handed, RoutineDef, RoutineId};
@@ -211,11 +212,13 @@ pub struct SpokenLine<'s> {
     pub words: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct KeptName<'s> {
     pub name: &'s str,
     /// Whether the owner remembers it between its headings.
     pub for_good: bool,
+    /// What is kept, where the step itself says: a topic that is run says it in its own steps.
+    pub value: Option<&'s Formula>,
 }
 
 /// A heading: what happens for its steps to run, as the mechanic that tells of it declares it.

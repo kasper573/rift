@@ -4,7 +4,8 @@ use super::{Extracted, RESOURCE_RUNNER, RanOut, Resources, SetLeft};
 use crate::core::script::formula::plain_words;
 use crate::core::script::steps::{headings, plain_steps};
 use crate::core::script::{
-    Arrow, Expr, Formula, Named, NoHeading, ScriptEvent, Them, Vocabulary, Who,
+    Arrow, Expr, Named, NoHeading, NumberFormula, ScriptEvent, SpotFormula, Them, Vocabulary,
+    WhoAll, WholeFormula,
 };
 use crate::systems::area::PropDef;
 use crate::systems::item::ItemId;
@@ -18,7 +19,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    SetLeftStep { left: Formula, who: Who } => |step, cx| SetLeft {
+    SetLeftStep { left: WholeFormula, who: WhoAll } => |step, cx| SetLeft {
         who: cx.formula(&step.who.0),
         left: cx.formula(&step.left),
         next: Arrow::default(),
@@ -38,9 +39,9 @@ headings! {
 plain_words! {
     ResourcesWord {
         kind: Option<Named<PropDef>>,
-        within: Box<Formula>,
-        from: Option<Box<Formula>>,
-    } => |word, cx| Expr::query(Resources {
+        within: Box<NumberFormula>,
+        from: Option<Box<SpotFormula>>,
+    } gives Actors => |word, cx| Expr::query(Resources {
         resource: word.kind.as_ref().map(|kind| kind.lower(cx)),
         within: Box::new(cx.formula(&word.within)),
         from: crate::systems::roster::around_whom(cx, word.from.as_deref()),

@@ -286,12 +286,14 @@ pub struct ShownMenuRow {
     pub grey: Option<String>,
 }
 
-/// A line a formula is typed on.
+/// A box an expression is typed in.
 #[derive(Clone)]
 pub struct ShownFormula {
     pub pointer: String,
     pub text: String,
     pub rect: Rect,
+    /// The mark beside it that explains it.
+    pub help: Rect,
     /// What it offers to go on with, while it is typed in.
     pub offers: Vec<String>,
     /// What it comes to: at each rank on a skill's page, and elsewhere where it names nothing of

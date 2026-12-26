@@ -469,17 +469,14 @@ pub(crate) fn warp_destinations(
 ) -> Vec<(String, Pos<Meters>)> {
     let mut spots: Vec<Place> = Vec::new();
     does.visit(&mut |step| {
-        let to = match step.downcast_ref::<SendToStep>() {
-            Some(SendToStep {
-                to: Destination::Where(to),
-                ..
-            }) => Some(to),
-            Some(_) => None,
-            None => (step.downcast_ref::<EnterInstanceStep>()).map(|enters| &enters.to),
-        };
-        if let Some(Where::Spot(spot)) = to {
-            spots.push(*spot);
-        }
+        let sent = step.downcast_ref::<SendToStep>();
+        let sent = sent.and_then(|sends| match &sends.to {
+            Destination::Where(to) => to.spot(),
+            _ => None,
+        });
+        let enters = step.downcast_ref::<EnterInstanceStep>();
+        let entered = enters.and_then(|enters| enters.to.spot());
+        spots.extend(sent.or(entered));
     });
     let handed = (does.routines.iter()).flat_map(|used| used.with.values());
     spots.extend(handed.filter_map(|handed| match handed {

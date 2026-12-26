@@ -41,8 +41,8 @@ failing_steps! {
 }
 
 plain_words! {
-    OfferedWord { item: Option<ItemId> } => |word, cx| {
-        let of = cx.who_or(&None, FallsOn::Them).map(Box::new);
+    OfferedWord { item: Option<ItemId> } gives Integer => |word, cx| {
+        let of = cx.who_or(&None::<Who>, FallsOn::Them).map(Box::new);
         Expr::query(Offered { of, item: word.item })
     };
 }

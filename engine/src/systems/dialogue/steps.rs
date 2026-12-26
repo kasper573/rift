@@ -8,8 +8,8 @@ use super::text::ScriptText;
 use super::{Aside, ScriptLine, Speaker};
 use crate::core::content::SchemaMark;
 use crate::core::script::{
-    After, Arrow, Choice, ChoiceLabel, ChoiceReveal, DialogueCamera, DialogueLine, Formula,
-    Lowering, ScriptSite, SpokenLine, StepDef, Steps, Vocabulary,
+    After, Arrow, Choice, ChoiceLabel, ChoiceReveal, DialogueCamera, DialogueLine, Lowering,
+    ScriptSite, SpokenLine, StepDef, Steps, Vocabulary, YesNoFormula,
 };
 use crate::systems::actor::skeleton::GestureName;
 use crate::systems::area::script::OBJECT_RUNNER;
@@ -171,7 +171,7 @@ pub struct OfferedAnswer {
     /// What must hold for the player to pick it.
     #[schemars(title = "Shown when")]
     #[schemars(transform = SchemaMark::Blank.with("always"))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
     /// What the player sees of it before picking it: that it is there while locked, what it needs,
     /// costs or gains.
     #[schemars(title = "Shows")]

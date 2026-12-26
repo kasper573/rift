@@ -2,6 +2,7 @@
 //! of the stat of whoever the game is played as.
 
 use engine::core::content::{ContentFile, SchemaMark};
+use engine::core::script::ComesTo;
 use engine::field_name;
 use engine::systems::actor::BodyDef;
 use engine::systems::item::ItemDef;
@@ -15,10 +16,11 @@ use ui::egui::Ui;
 use ui::field::Choice;
 use ui::{controls, face, field, words};
 
-use super::field::line_in;
+use super::field::line;
 use super::ranks::{at_ranks, by_rank};
-use super::{Owner, formula, keyed, row};
+use super::{Owner, keyed, row};
 use crate::appears;
+use crate::expression;
 use crate::forms::{FormChange, FormCx, plain_pointer};
 use crate::play;
 use crate::relative::is_relative;
@@ -86,7 +88,7 @@ impl AmountUnit {
     pub fn said(self, stated: &Value) -> Value {
         match self {
             AmountUnit::Points => stated.clone(),
-            AmountUnit::Percent => formula::in_percent(stated),
+            AmountUnit::Percent => expression::in_percent(stated),
         }
     }
 
@@ -94,7 +96,7 @@ impl AmountUnit {
     pub fn stated(self, said: &Value) -> Value {
         match self {
             AmountUnit::Points => said.clone(),
-            AmountUnit::Percent => formula::as_share(said),
+            AmountUnit::Percent => expression::as_share(said),
         }
     }
 
@@ -236,7 +238,7 @@ pub(crate) fn in_words(root: &Value, (word, shape): (&str, &Value), body: &Value
 pub(super) fn amount(
     ui: &mut Ui,
     cx: &mut FormCx,
-    unit: AmountUnit,
+    (unit, takes): (AmountUnit, Option<ComesTo>),
     value: &mut Value,
     path: &str,
 ) -> FormChange {
@@ -246,7 +248,7 @@ pub(super) fn amount(
         let typed = ui.available_width() - UNIT_WIDTH - ui.spacing().item_spacing.x;
         ui.vertical(|ui| {
             ui.set_width(typed);
-            changed = line_in(ui, cx, Some(unit), &mut said, path);
+            changed = line(ui, cx, (Some(unit), takes), &mut said, path);
         });
         let boost = cx
             .boosts
@@ -292,7 +294,7 @@ pub(super) fn yours(cx: &mut FormCx, owner: &Owner, body: &Value, path: &str) ->
     let stat = stat_of(body)?.kind()?;
     let by = body.get(field_name!(BoostRow, by))?;
     let at = format!("{path}/{}", field_name!(BoostRow, by));
-    let amounts = match formula::worked_out(by, &|_| None) {
+    let amounts = match expression::worked_out(by, &|_| None) {
         Some(amount) => vec![amount],
         None => at_ranks(cx, &at, by)?,
     };

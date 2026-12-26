@@ -94,7 +94,7 @@ pub struct EditorSnapshot {
     pub menu: Option<EditorMenu>,
     /// The list a box of the page opened to pick what it names from, while one is open.
     pub picker: Option<EditorPicker>,
-    /// The lines formulas are typed on, on the page in front.
+    /// The boxes expressions are typed in, on the page in front.
     pub formulas: Vec<EditorFormulaLine>,
     /// The lines of a talk whose boxes show.
     pub talk_lines: Vec<EditorTalkLine>,
@@ -952,7 +952,7 @@ pub struct EditorAddRow {
     pub grey: Option<String>,
 }
 
-/// A line a formula is typed on.
+/// A box an expression is typed in.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorFormulaLine {
     pub pointer: String,
@@ -960,9 +960,12 @@ pub struct EditorFormulaLine {
     pub text: String,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+    /// The mark beside it that explains it.
+    #[schemars(with = "RectSchema")]
+    pub help: Rect<WindowPx>,
     /// Whether it has the keyboard.
     pub typing: bool,
-    /// The words and names it offers to go on with, while it is typed in.
+    /// The signatures of what it offers to go on with, while it is typed in.
     pub offers: Vec<String>,
     /// What it comes to: at each rank on a skill's page, and elsewhere where it names nothing of
     /// the game.

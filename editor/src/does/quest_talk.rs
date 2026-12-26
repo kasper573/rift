@@ -8,9 +8,9 @@ use engine::systems::npc::NpcDef;
 use engine::systems::quest::QuestDef;
 use serde_json::{Map, Value};
 
-use super::formula::{self, Names};
 use super::row;
 use super::{Held, Parts, held, keyed, shape_of};
+use crate::expression::{self, Names};
 use crate::project::{ContentEdit, Project};
 use crate::schema::{self, SchemaKind};
 
@@ -45,13 +45,7 @@ pub(crate) fn write(
         .ok_or("the creature doesn't read")?;
     let mut talks = Arc::unwrap_or_clone(talks);
     let things = |table: &str| project.names_of(table);
-    let names = Names {
-        things: &things,
-        kept: None,
-        inputs: Vec::new(),
-        times: Vec::new(),
-        known: row::Known::BOTH,
-    };
+    let names = Names::among(&things);
     let talked = TalkedQuest {
         path: quest,
         name: &read.name,
@@ -200,7 +194,7 @@ impl Making<'_> {
 
     fn stands(&self, quest: &TalkedQuest, how: &str) -> Option<Value> {
         let line = format!("quest(them, \"{}\") is {how}", quest.path);
-        formula::read(&line, self.names).ok()
+        expression::read(&line, self.names).ok()
     }
 
     /// `then` while `holds`, and `otherwise` while it doesn't.
@@ -266,7 +260,7 @@ impl Making<'_> {
                 }
                 Held::Formula if !asked => {
                     asked = true;
-                    answer.insert(name.clone(), formula::read(&not_done, self.names).ok()?);
+                    answer.insert(name.clone(), expression::read(&not_done, self.names).ok()?);
                 }
                 _ if schema::is_words(held_shape) => {
                     answer.insert(name.clone(), Value::String(quest.name.to_owned()));

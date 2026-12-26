@@ -10,10 +10,11 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
+use super::comes_to::{Gives, NumberFormula, ThingInput, Who, YesNoFormula};
 use super::kinds::{Opened, defined_once};
 use super::lower::Lowering;
 use super::vocabulary::Vocabulary;
-use super::{Expr, Fill};
+use super::{Expr, Fill, RunnerKind, ValueType};
 use crate::core::content::{ContentFile, ContentId};
 
 /// The field a word is named in.
@@ -22,6 +23,36 @@ const TYPE: &str = "type";
 /// A word of formulas, as the mechanic it asks about declares it.
 pub trait WordDef: dyn_clone::DynClone + Any + Send + Sync {
     fn lower(&self, cx: &mut Lowering) -> Expr;
+
+    fn gives() -> Gives
+    where
+        Self: Sized;
+
+    /// The kinds of owner whose steps may read it; every kind when it names none.
+    fn owners() -> &'static [RunnerKind]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    /// The values a happening tells, one of which it is: it is read only under a heading that
+    /// tells that one. It is nothing that is told when it names none.
+    fn told_as() -> &'static [&'static str]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    /// Whether every world of the game answers it alike, as a condition of the sky must be: asked
+    /// of *me* where it asks something of someone.
+    fn is_shared() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
 
     /// Whether it asks something of someone, whom `about` may name: so of a word only some forms
     /// of which do, which refuses the others in an `about` itself.
@@ -71,11 +102,6 @@ impl Word {
         &*self.0
     }
 }
-
-/// A formula that names someone, or several.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Who(pub Formula);
 
 impl Formula {
     pub fn word<C: WordDef>(word: C) -> Formula {
@@ -320,8 +346,8 @@ impl<Row: ContentFile> JsonSchema for Named<Row> {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let thing = generator.subschema_for::<ContentId<Row>>();
-        let formula = generator.subschema_for::<Formula>();
-        json_schema!({ "anyOf": [thing, formula] })
+        let input = generator.subschema_for::<ThingInput>();
+        json_schema!({ "anyOf": [thing, input] })
     }
 }
 
@@ -361,6 +387,10 @@ impl WordDef for Me {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.me()
     }
+
+    fn gives() -> Gives {
+        Gives::Always(ValueType::Actor)
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -371,6 +401,10 @@ impl WordDef for Them {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.them()
     }
+
+    fn gives() -> Gives {
+        Gives::Them
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -380,6 +414,10 @@ struct Each {}
 impl WordDef for Each {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.each()
+    }
+
+    fn gives() -> Gives {
+        Gives::Always(ValueType::Actor)
     }
 }
 
@@ -396,7 +434,7 @@ impl WordDef for About {
         let Formula::Word(value) = &*self.value else {
             return cx.wrong("asks of nobody", "a word that asks something of someone");
         };
-        if matches!(&self.who.0, Formula::Word(who) if who.downcast_ref::<Me>().is_some()) {
+        if self.who.is_me() {
             return cx.wrong(
                 "asks of nobody",
                 format!("`{}` alone, which asks of *me* already", value.name()),
@@ -410,6 +448,10 @@ impl WordDef for About {
         }
         cx.about(&self.who, value.def())
     }
+
+    fn gives() -> Gives {
+        Gives::Asked
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -422,6 +464,10 @@ impl WordDef for KeptWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.kept(&self.kept)
     }
+
+    fn gives() -> Gives {
+        Gives::Named
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -433,6 +479,10 @@ pub(super) struct InputWord {
 impl WordDef for InputWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.input(&self.input)
+    }
+
+    fn gives() -> Gives {
+        Gives::Named
     }
 }
 
@@ -460,11 +510,15 @@ impl WordDef for WhyWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         cx.why(self.is)
     }
+
+    fn gives() -> Gives {
+        Gives::Always(ValueType::Boolean)
+    }
 }
 
 /// Words that work one thing out of `of`.
 macro_rules! of_words {
-    ($($word:ident of $of:ty: |$cx:ident, $held:ident| $lowered:expr;)*) => {$(
+    ($($word:ident of $of:ty, gives $gives:ident: |$cx:ident, $held:ident| $lowered:expr;)*) => {$(
         #[derive(JsonSchema, Clone, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct $word {
@@ -476,25 +530,35 @@ macro_rules! of_words {
                 let $held = &self.of;
                 $lowered
             }
+
+            fn gives() -> Gives {
+                Gives::Always(ValueType::$gives)
+            }
+
+            fn is_shared() -> bool {
+                true
+            }
         }
     )*};
 }
 
 of_words! {
-    Round of Box<Formula>: |cx, of| Expr::Round { of: Box::new(cx.formula(of)) };
-    Not of Box<Formula>: |cx, of| Expr::Not { of: Box::new(cx.formula(of)) };
-    And of Vec<Formula>: |cx, of| Expr::All { of: of.iter().map(|part| cx.formula(part)).collect() };
-    Or of Vec<Formula>: |cx, of| Expr::Any { of: of.iter().map(|part| cx.formula(part)).collect() };
+    Round of Box<NumberFormula>, gives Integer: |cx, of| Expr::Round { of: Box::new(cx.formula(of)) };
+    Not of Box<YesNoFormula>, gives Boolean: |cx, of| Expr::Not { of: Box::new(cx.formula(of)) };
+    And of Vec<YesNoFormula>, gives Boolean: |cx, of| Expr::All { of: of.iter().map(|part| cx.formula(part)).collect() };
+    Or of Vec<YesNoFormula>, gives Boolean: |cx, of| Expr::Any { of: of.iter().map(|part| cx.formula(part)).collect() };
 }
+
+const HOLDS: Gives = Gives::Always(ValueType::Boolean);
 
 /// Words that compare `a` and `b`, or work a number out of them.
 macro_rules! pair_words {
-    ($($word:ident as $expr:ident;)*) => {$(
+    ($($word:ident of $of:ty, as $expr:ident, gives $gives:expr;)*) => {$(
         #[derive(JsonSchema, Clone, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct $word {
-            a: Box<Formula>,
-            b: Box<Formula>,
+            a: Box<$of>,
+            b: Box<$of>,
         }
 
         impl WordDef for $word {
@@ -504,29 +568,51 @@ macro_rules! pair_words {
                     b: Box::new(cx.formula(&self.b)),
                 }
             }
+
+            fn gives() -> Gives {
+                $gives
+            }
+
+            fn is_shared() -> bool {
+                true
+            }
         }
     )*};
 }
 
 pair_words! {
-    Smaller as Min;
-    Larger as Max;
-    Equal as Equal;
-    NotEqual as NotEqual;
-    Less as Less;
-    AtMost as AtMost;
-    More as More;
-    AtLeast as AtLeast;
-    Add as Add;
-    Subtract as Subtract;
-    Multiply as Multiply;
-    Divide as Divide;
+    Smaller of NumberFormula, as Min, gives Gives::Worked;
+    Larger of NumberFormula, as Max, gives Gives::Worked;
+    Equal of Formula, as Equal, gives HOLDS;
+    NotEqual of Formula, as NotEqual, gives HOLDS;
+    Less of NumberFormula, as Less, gives HOLDS;
+    AtMost of NumberFormula, as AtMost, gives HOLDS;
+    More of NumberFormula, as More, gives HOLDS;
+    AtLeast of NumberFormula, as AtLeast, gives HOLDS;
+    Add of NumberFormula, as Add, gives Gives::Worked;
+    Subtract of NumberFormula, as Subtract, gives Gives::Worked;
+    Multiply of NumberFormula, as Multiply, gives Gives::Worked;
+    Divide of NumberFormula, as Divide, gives Gives::Always(ValueType::Number);
 }
 
-/// Declares words that ask something of someone, whom `about` may name: what each holds, and what
-/// it asks of `of`, which is nothing where that is whoever the flow is about.
+/// What a word declared by [`asking_words`] or [`plain_words`] gives: always a value of one type, or
+/// what an expression in brackets says.
+macro_rules! gives {
+    (($gives:expr)) => {
+        $gives
+    };
+    ($ty:ident) => {
+        crate::core::script::Gives::Always(crate::core::script::ValueType::$ty)
+    };
+}
+
+/// Declares words that ask something of someone, whom `about` may name: what each holds, what it
+/// gives, whether every world answers it alike, and what it asks of `of`, which is nothing where
+/// that is whoever the flow is about.
 macro_rules! asking_words {
     ($($word:ident { $($field:ident: $ty:ty),* $(,)? }
+        gives $gives:tt
+        $(shared $shared:literal)?
         => |$held:ident, $cx:ident, $of:ident| $asks:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
         #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
@@ -542,6 +628,14 @@ macro_rules! asking_words {
                 $asks
             }
 
+            fn gives() -> crate::core::script::Gives {
+                crate::core::script::formula::gives!($gives)
+            }
+
+            $(fn is_shared() -> bool {
+                $shared
+            })?
+
             fn asks_someone() -> bool {
                 true
             }
@@ -549,9 +643,15 @@ macro_rules! asking_words {
     )*};
 }
 
-/// Declares words that ask of nobody: what each holds, and what it comes to.
+/// Declares words that ask of nobody: what each holds, what it gives, the owners it is for, the
+/// values a happening tells that it may be, whether every world answers it alike, and what it comes
+/// to.
 macro_rules! plain_words {
     ($($word:ident { $($field:ident: $ty:ty),* $(,)? }
+        gives $gives:tt
+        $(only for [$($owner:path),+])?
+        $(told as [$($told:literal),+])?
+        $(shared $shared:literal)?
         => |$held:ident, $cx:ident| $asks:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
         #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
@@ -565,8 +665,24 @@ macro_rules! plain_words {
                 let $held = self;
                 $asks
             }
+
+            fn gives() -> crate::core::script::Gives {
+                crate::core::script::formula::gives!($gives)
+            }
+
+            $(fn owners() -> &'static [crate::core::script::RunnerKind] {
+                &[$($owner),+]
+            })?
+
+            $(fn told_as() -> &'static [&'static str] {
+                &[$($told),+]
+            })?
+
+            $(fn is_shared() -> bool {
+                $shared
+            })?
         }
     )*};
 }
 
-pub(crate) use {asking_words, plain_words};
+pub(crate) use {asking_words, gives, plain_words};

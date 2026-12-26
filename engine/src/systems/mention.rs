@@ -421,7 +421,7 @@ impl<'w> SuggestedMention<'w> {
 }
 
 impl DrawnSuggestion for SuggestedMention<'_> {
-    fn width(&self) -> f32 {
+    fn width(&self, _: &Ui) -> f32 {
         self.width
     }
 

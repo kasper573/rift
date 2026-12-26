@@ -66,6 +66,14 @@ pub enum Remembered {
 }
 
 impl Remembered {
+    /// Every type of value a memory may be.
+    pub const TYPES: &'static [ValueType] = &[
+        ValueType::Boolean,
+        ValueType::Integer,
+        ValueType::Number,
+        ValueType::Text,
+    ];
+
     fn is_yes_no(&self) -> bool {
         *self == Remembered::YesNo
     }

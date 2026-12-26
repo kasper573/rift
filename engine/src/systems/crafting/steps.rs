@@ -11,7 +11,7 @@ use super::{
 };
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{headings, plain_steps};
-use crate::core::script::{Arrow, Expr, Them, Vocabulary, Who};
+use crate::core::script::{Arrow, Expr, Them, Vocabulary, Who, WhoAnywhere};
 use crate::systems::area::steps::only;
 use crate::systems::dialogue::text::ScriptText;
 use crate::systems::item::ItemId;
@@ -35,7 +35,7 @@ pub struct OpenedBook {
 }
 
 plain_steps! {
-    TeachRecipeStep { book: RecipeBookId, recipe: RecipeId, who: Option<Who> } falls on Them
+    TeachRecipeStep { book: RecipeBookId, recipe: RecipeId, who: Option<WhoAnywhere> } falls on Them
         => |step, cx| MasterRecipe {
             who: cx.who(&step.who),
             recipe: RecipeKey { book: step.book, recipe: step.recipe.clone() },
@@ -68,7 +68,7 @@ headings! {
 }
 
 asking_words! {
-    KnowsRecipeWord { book: RecipeBookId, recipe: RecipeId } => |word, _cx, of| {
+    KnowsRecipeWord { book: RecipeBookId, recipe: RecipeId } gives Boolean => |word, _cx, of| {
         Expr::query(MastersRecipe {
             of,
             recipe: RecipeKey { book: word.book, recipe: word.recipe.clone() },

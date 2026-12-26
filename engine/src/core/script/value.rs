@@ -70,6 +70,21 @@ impl ValueType {
         self.into()
     }
 
+    /// The type as the signature of what gives or takes such a value names it.
+    pub fn word(self) -> &'static str {
+        match self {
+            ValueType::Boolean => "bool",
+            ValueType::Integer => "int",
+            ValueType::Number => "number",
+            ValueType::Text => "text",
+            ValueType::Actor => "actor",
+            ValueType::Actors => "actors",
+            ValueType::GlobalPlayer => "player",
+            ValueType::Point => "point",
+            ValueType::Area => "area",
+        }
+    }
+
     /// What a designer is told such a value is.
     pub fn said(self) -> &'static str {
         match self {
@@ -77,8 +92,8 @@ impl ValueType {
             ValueType::Integer => "a whole number",
             ValueType::Number => "a number",
             ValueType::Text => "a text",
-            ValueType::Actor => "one character",
-            ValueType::Actors => "several characters",
+            ValueType::Actor => "an actor",
+            ValueType::Actors => "actors",
             ValueType::GlobalPlayer => "a player",
             ValueType::Point => "a point",
             ValueType::Area => "a stretch of ground",

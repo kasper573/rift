@@ -25,8 +25,8 @@ use crate::core::script::{
     Arrow, Behaving, BehavingRow, Behaviour, Bind, Compiler, Conditions, EffectCall, EffectDef,
     EventDef, EventKind, Expr, Facts, Formula, Handed, Instances, LoweredOwners, Me, NEXT, Owner,
     OwnerRow, Procedure, RunnerKind, RunnerSpec, ScriptFault, ScriptSite, Takes, VarValue,
-    Variable, VariableType, Vocabulary, compile_lowered, error_at_step, fault_problem,
-    lower_behaviour, owner_site,
+    Variable, VariableType, Vocabulary, YesNoFormula, compile_lowered, error_at_step,
+    fault_problem, lower_behaviour, owner_site,
 };
 use crate::core::text::LineText;
 use crate::core::time::WallClock;
@@ -91,7 +91,7 @@ pub struct TerminalCommandDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("anyone may"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
     /// Before the same character may send it again.
     #[schemars(title = "Wait between")]
     #[schemars(transform = SchemaMark::Part.with(true))]

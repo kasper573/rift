@@ -789,6 +789,36 @@ fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_
     assert_eq!(rows_shown(&sheet), ["cuirass", "greaves"]);
 }
 
+/// The expression of a column is typed as every other is: among the columns of numbers, which it
+/// lists by their signatures, and refused with why while it doesn't read.
+#[test]
+fn a_column_is_worked_out_by_an_expression_that_lists_the_other_columns() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(boosting(), &scratch);
+    show_only(&mut editor, "item", "while_active/boost/stat=armor");
+    let mut sheet = Sheet::of(&mut editor, "item");
+    let begin = |sheet: &mut Sheet, editor: &mut Editor| {
+        let adds = sheet.shown.work_out.expect("what adds a column");
+        sheet.click(editor, adds.center());
+    };
+    begin(&mut sheet, &mut editor);
+    sheet.type_text(&mut editor, "boost ar");
+    let offered = &sheet.formulas[0].offers;
+    assert_eq!(offered.first(), Some(&format!("{ARMOR}: number")));
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.type_text(&mut editor, " / 2");
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let half = sheet.cell(&path("item", "cuirass"), &format!("{ARMOR} / 2"));
+    assert_eq!(half.0, "10");
+
+    begin(&mut sheet, &mut editor);
+    sheet.type_text(&mut editor, "category * 2");
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let refused = sheet.formulas[0].wrong.as_ref().expect("it is refused");
+    assert_eq!((refused.0, refused.1), (0, "category".len()));
+    assert!(sheet.drawn.rect(&refused.2).is_some(), "{:?}", sheet.drawn);
+}
+
 #[test]
 fn a_step_under_a_heading_is_a_column_of_the_kinds_that_can_do_it() {
     let scratch = tempfile::tempdir().expect("scratch");

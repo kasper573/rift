@@ -39,6 +39,8 @@ pub enum SchemaMark {
     Clip,
     /// A colour.
     Color,
+    /// What a formula comes to where a field takes one, as `ComesTo` words it.
+    ComesTo,
     /// A condition a file states by itself: a formula asked of one character, who is its *me*.
     Condition,
     /// A whole number counting something.
@@ -180,6 +182,7 @@ impl SchemaMark {
             SchemaMark::Above
                 | SchemaMark::Blank
                 | SchemaMark::Called
+                | SchemaMark::ComesTo
                 | SchemaMark::Lacked
                 | SchemaMark::Least
                 | SchemaMark::Part

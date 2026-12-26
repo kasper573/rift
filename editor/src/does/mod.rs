@@ -5,8 +5,6 @@
 mod boost;
 pub(crate) mod counted;
 pub mod field;
-pub mod formula;
-mod going_on;
 mod kinds;
 mod menu;
 mod outline;
@@ -22,10 +20,10 @@ mod told;
 use std::collections::BTreeMap;
 
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, locate};
+use engine::core::content::{ContentFile, locate, table_of};
 use engine::core::script::{
-    Ask, Behaviour, Facts, Heading, Me, NoHeading, RoutineDef, RunnerKind, Them, Trigger,
-    Vocabulary,
+    Ask, Behaviour, ComesTo, Facts, Heading, Me, NoHeading, RoutineDef, RunnerKind, Them, Trigger,
+    ValueType, Vocabulary,
 };
 use engine::field;
 use engine::systems::actor::BodyDef;
@@ -33,11 +31,12 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AREA_RUNNER, AreaModuleKind, OBJECT_RUNNER};
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
 use engine::systems::item::{ItemDef, ItemSort};
+use engine::systems::memory::MemoryDef;
 use engine::systems::mount::MOUNT_RUNNER;
-use engine::systems::npc::NpcDef;
+use engine::systems::npc::{NPC_RUNNER, NpcDef};
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::RESOURCE_RUNNER;
-use engine::systems::skill::SkillDef;
+use engine::systems::skill::{SkillDef, Targeting};
 use engine::systems::status::StatusEffectDef;
 use serde_json::{Map, Value};
 use ui::egui::{self, Id, Ui};
@@ -45,16 +44,15 @@ use ui::glyph::Mark;
 use ui::{controls, face, list_row, sheet};
 
 pub(crate) use self::boost::{AmountUnit, BoostAmount, in_words, unit_at};
-use self::formula::InputName;
 pub(crate) use self::kinds::{barred, can_stand, heading_at, new_way_to_fight, taken_at, terms_of};
 pub(crate) use self::menu::{StepMade, new_thing_in_step};
 pub(crate) use self::outline::handed;
 use self::outline::{Act, Draft, DraftStands, ListLook, Outline};
 pub(crate) use self::ranks::RankUsers;
-use self::row::Known;
 pub(crate) use self::strength::StatusGivers;
 pub(crate) use self::told::{rows_told, topic_step};
 use crate::day;
+use crate::expression::{self, Comes, InputName, KeptHere, Known};
 use crate::forms::{self, AddedKind, FormChange, FormCx, FoundBy, ListEdit, plain_pointer};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -149,8 +147,7 @@ fn said_at(cx: &FormCx, value: &Value, at: &str) -> Option<String> {
     let under = step.match_indices('/').nth(2).map(|(end, _)| &step[..end]);
     let heading = under.and_then(|heading| value.pointer(heading));
     let answers = heading.and_then(|heading| owner.answers(cx.project, heading));
-    let them = answers.is_none_or(|(_, about_someone)| about_someone);
-    Some(row::lay(cx, row::step_said(word)?, shape, body, owner.knows(them)).words())
+    Some(row::lay(cx, row::step_said(word)?, shape, body, owner.knows(answers)).words())
 }
 
 /// Every amount a damage step under `value`, at `at` of its file, states.
@@ -389,6 +386,8 @@ pub(crate) struct Owner {
     pub kind: Option<RunnerKind>,
     /// How it is had, when it is an item.
     borne: Option<Borne>,
+    /// Whether it lands on several at once, when it is a skill the game has loaded.
+    lands_on_several: Option<bool>,
 }
 
 /// How whoever has an item has it, which its category decides.
@@ -436,6 +435,9 @@ impl Owner {
         Owner {
             kind: Owner::runs_as(cx, &table, path),
             borne: (table == ItemDef::TABLE).then(|| Borne::of(cx)),
+            lands_on_several: (table == SkillDef::TABLE)
+                .then(|| lands_on_several(cx))
+                .flatten(),
             table,
         }
     }
@@ -468,12 +470,20 @@ impl Owner {
         }
     }
 
-    /// Who is known to its steps under a heading that is about someone where `them`.
-    fn knows(&self, them: bool) -> Known {
+    /// What is known to its steps under a heading that `answers`: anything may be, where the heading
+    /// can't be read to tell.
+    fn knows(&self, answers: Option<HeadingAnswers>) -> Known {
         let me = self
             .kind
             .is_none_or(|kind| Vocabulary::get().spec(kind).me != Me::Nobody);
-        Known { me, them }
+        let answers = answers.unwrap_or(HeadingAnswers::ANYTHING);
+        Known {
+            me,
+            them: answers.about_someone,
+            several: answers.about_several,
+            owner: self.kind,
+            told: answers.tells,
+        }
     }
 
     fn heading_reads(&self, word: &str) -> Option<&'static str> {
@@ -562,23 +572,70 @@ impl Owner {
         }
     }
 
-    /// Whether a heading written as `heading` is one of this owner's, and whether it is about
-    /// someone: none where the heading can't be read to tell.
-    fn answers(&self, project: &Project, heading: &Value) -> Option<(bool, bool)> {
+    /// What a heading written as `heading` is to this owner: none where the heading can't be read to
+    /// tell.
+    fn answers(&self, project: &Project, heading: &Value) -> Option<HeadingAnswers> {
         let Some(kind) = self.kind else {
-            return Some((true, true));
+            return Some(HeadingAnswers::ANYTHING);
         };
         let read = read_by_itself(project, heading)?;
         let facts = Facts::default();
-        let here = !matches!(
-            read.event(&Heading {
-                owner: kind,
-                facts: &facts,
-            }),
-            Err(NoHeading::NotHere)
-        );
-        Some((here, !matches!(read.them(kind), Them::Nobody)))
+        let event = read.event(&Heading {
+            owner: kind,
+            facts: &facts,
+        });
+        let them = read.them(kind);
+        Some(HeadingAnswers {
+            here: !matches!(event, Err(NoHeading::NotHere)),
+            about_someone: !matches!(them, Them::Nobody),
+            about_several: if them.may_be_several() {
+                self.lands_on_several
+            } else {
+                Some(false)
+            },
+            tells: event.ok().map(|event| event.fields()),
+        })
     }
+}
+
+/// Whether the skill the form is of lands on several at once, as the game last loaded it.
+fn lands_on_several(cx: &FormCx) -> Option<bool> {
+    let content = cx.content.as_ref()?;
+    let skill = content.table::<SkillDef>().id_of(cx.row_key.as_deref()?)?;
+    let targeting = skill.targeting(content);
+    Some(!matches!(
+        targeting,
+        Targeting::User | Targeting::Single { .. }
+    ))
+}
+
+/// What a heading is to the owner it stands on.
+#[derive(Clone, Copy, Debug)]
+struct HeadingAnswers {
+    /// Whether it is one the owner can have.
+    here: bool,
+    about_someone: bool,
+    /// Whether it is about several at once, where that is known.
+    about_several: Option<bool>,
+    /// What is told of what happens, by name, where that is known.
+    tells: Option<&'static [(&'static str, ValueType)]>,
+}
+
+impl HeadingAnswers {
+    /// A heading of which nothing tells what it is about.
+    const ANYTHING: HeadingAnswers = HeadingAnswers {
+        here: true,
+        about_someone: true,
+        about_several: None,
+        tells: None,
+    };
+    /// No heading: steps that are done of themselves.
+    const NOBODY: HeadingAnswers = HeadingAnswers {
+        here: true,
+        about_someone: false,
+        about_several: Some(false),
+        tells: None,
+    };
 }
 
 /// The heading written as `heading` with none of its steps: when it happens and whom it is about
@@ -610,23 +667,35 @@ fn heading_reads(table: &str, word: &str) -> Option<&'static str> {
         .map(|(_, _, reads)| *reads)
 }
 
-/// What a formula on the page is typed among, the things of a kind named by `Things`.
-pub(crate) struct NamesHere<Things> {
+/// What an expression on the page is typed among, the things of a kind named by `Things` and what
+/// one of them holds told by `Holds`.
+pub(crate) struct NamesHere<Things, Holds> {
     things: Things,
-    kept: Option<Vec<String>>,
+    holds: Holds,
+    kept: Option<Vec<KeptHere>>,
     inputs: Vec<InputName>,
     times: Vec<String>,
     known: Known,
+    of_the_sky: bool,
 }
 
-impl<Things: Fn(&str) -> Vec<String>> NamesHere<Things> {
-    pub fn as_names(&self) -> formula::Names<'_> {
-        formula::Names {
+impl<Things, Holds> NamesHere<Things, Holds>
+where
+    Things: Fn(&str) -> Vec<String>,
+    Holds: Fn(&str, &str) -> Option<ValueType>,
+{
+    /// The names, for an expression of a field that takes `takes`: one that comes to anything,
+    /// where it doesn't say.
+    pub fn as_names(&self, takes: Option<ComesTo>) -> expression::Names<'_> {
+        expression::Names {
             things: &self.things,
+            holds: &self.holds,
             kept: self.kept.clone(),
             inputs: self.inputs.clone(),
             times: self.times.clone(),
             known: self.known,
+            of_the_sky: self.of_the_sky,
+            takes,
         }
     }
 }
@@ -638,41 +707,87 @@ pub(crate) fn holds_a_formula(root: &Value, shape: &Value) -> bool {
 
 /// The formula `value` as a line of a page has it, where every word of it is one a line knows.
 pub(crate) fn typed_as(project: &Project, value: &Value) -> Option<String> {
-    let names = formula::Names {
-        things: &|table| project.names_of(table),
-        kept: None,
-        inputs: Vec::new(),
-        times: Vec::new(),
-        known: Known::BOTH,
-    };
-    formula::typed(value, &names)
+    let things = |table: &str| project.names_of(table);
+    expression::typed(value, &expression::Names::among(&things))
 }
 
-/// The names a formula of the page `cx` draws is typed among: with those its lists keep and
-/// those typed for it where `known`, which reads the thing whole.
+/// The type of the value the thing of `table` files name by `key` holds, where it holds one.
+fn held_in(project: &Project, table: &str, key: &str) -> Option<ValueType> {
+    let memory = (table == MemoryDef::TABLE).then(|| project.read::<MemoryDef>(key).ok())??;
+    Some(memory.holds.value_type())
+}
+
+/// What the field of the shape `field` takes of an expression in the thing `around`, where another
+/// field of the thing decides: remembering takes what the memory holds.
+pub(crate) fn decided(
+    project: &Project,
+    root: &Value,
+    field: &Value,
+    around: &Map<String, Value>,
+) -> Option<ComesTo> {
+    let beside = schema::comes_to(root, field)?.held_by?;
+    let key = around.get(&beside)?.as_str()?;
+    let holds = held_in(project, table_of(key)?, key)?;
+    Some(ComesTo::one_of([holds]))
+}
+
+/// The names an expression at `path` of the page `cx` draws is typed among: with those the lists of
+/// the page keep and those typed for it.
 pub(crate) fn names_here<'a>(
     cx: &FormCx<'a>,
-    known: bool,
-) -> NamesHere<impl Fn(&str) -> Vec<String> + use<'a>> {
+    path: &str,
+) -> NamesHere<
+    impl Fn(&str) -> Vec<String> + use<'a>,
+    impl Fn(&str, &str) -> Option<ValueType> + use<'a>,
+> {
     let project = cx.project;
-    let (kept, inputs) = match (known, cx.row_key.as_deref()) {
+    let (kept, inputs) = match cx.row_key.as_deref() {
         // The sky is the same for everyone, so a condition of it has nothing kept to ask of.
         _ if cx.of_the_sky => (Some(Vec::new()), Vec::new()),
-        (true, Some(key)) => (kept_in(cx, key), inputs_of(cx)),
-        _ => (None, Vec::new()),
+        Some(key) => {
+            let inputs = inputs_of(cx);
+            (kept_in(cx, key, &inputs), inputs)
+        }
+        None => (None, Vec::new()),
     };
     NamesHere {
         things: move |table: &str| project.names_of(table),
+        holds: move |table: &str, key: &str| held_in(project, table, key),
         kept,
         inputs,
         times: day::times_of_the_game(project),
-        known: cx.known,
+        known: cx.known.unwrap_or_else(|| known_at(cx, path)),
+        of_the_sky: cx.of_the_sky,
     }
 }
 
-/// The names the lists of the thing at `key` keep, where what it does reads and stands in the
-/// file itself.
-fn kept_in(cx: &FormCx, key: &str) -> Option<Vec<String>> {
+/// What is known to the value at `path` where no list tells: in a list drawn apart from its page
+/// anything may be, while a condition a thing states by itself is asked of whoever it is about,
+/// who is its *me*.
+fn known_at(cx: &FormCx, path: &str) -> Known {
+    let kind = cx.row_table.as_deref().and_then(RunnerKind::named);
+    let whole = schema::of_type::<Behaviour>();
+    let does = schema::properties(schema::resolve(whole, whole));
+    let mut within = path.split('/');
+    if within.any(|part| does.iter().any(|(name, _)| name.as_str() == part)) {
+        return Known {
+            owner: kind,
+            ..Known::BOTH
+        };
+    }
+    Known {
+        me: true,
+        // What a creature states by itself it asks of whoever it acts on.
+        them: kind == Some(NPC_RUNNER),
+        several: Some(false),
+        owner: Some(kind.unwrap_or(RunnerKind::ANY)),
+        told: Some(&[]),
+    }
+}
+
+/// What the lists of the thing at `key` keep, where what it does reads and stands in the file
+/// itself, each with what it comes to beside those kept before it.
+fn kept_in(cx: &FormCx, key: &str, inputs: &[InputName]) -> Option<Vec<KeptHere>> {
     let laid = cx.project.laid_json(key)?;
     let whole = schema::of_type::<Behaviour>();
     let mut does = Map::new();
@@ -684,10 +799,29 @@ fn kept_in(cx: &FormCx, key: &str) -> Option<Vec<String>> {
     if does.is_empty() {
         return None;
     }
-    let read: Behaviour = cx.project.reader().from_json(&Value::Object(does)).ok()?;
-    let mut kept = Vec::new();
+    let project = cx.project;
+    let reader = project.reader();
+    let read: Behaviour = reader.from_json(&Value::Object(does)).ok()?;
+    let things = |table: &str| project.names_of(table);
+    let mut names = expression::Names {
+        holds: &|table, key| held_in(project, table, key),
+        kept: Some(Vec::new()),
+        inputs: inputs.to_vec(),
+        ..expression::Names::among(&things)
+    };
     let mut see = |step: &engine::core::script::Step| {
-        kept.extend(step.keeps().iter().map(|kept| kept.name.to_owned()));
+        for keeps in step.keeps() {
+            let held = keeps.value.and_then(|value| reader.to_json(value).ok());
+            let comes = held.map_or(Comes::Anything, |tree| names.comes(&tree));
+            let kept = names.kept.get_or_insert_default();
+            match kept.iter_mut().find(|kept| kept.name == keeps.name) {
+                Some(before) => before.comes = before.comes.clone().or(comes),
+                None => kept.push(KeptHere {
+                    name: keeps.name.to_owned(),
+                    comes,
+                }),
+            }
+        }
     };
     for heading in &read.does {
         heading.steps().visit(&mut see);
@@ -695,7 +829,7 @@ fn kept_in(cx: &FormCx, key: &str) -> Option<Vec<String>> {
     for steps in read.topics.values() {
         steps.visit(&mut see);
     }
-    Some(kept)
+    names.kept
 }
 
 /// What is typed or filled in for the thing of the page `cx` draws, each read by itself: a step of
@@ -912,7 +1046,7 @@ pub(crate) fn show(
             {
                 ui.label(face::small_faint(borne.lasting().1));
             }
-            let look = ListLook::lasting();
+            let look = ListLook::lasting(owner.kind);
             changed |= outline.list(ui, cx, rows, value.get_mut(name), &at, &look);
             waiting.bring(ui, CamePart::Lasting, top);
             if taken_off {
@@ -999,7 +1133,7 @@ fn own_lists(
         let taken_off = sheet::section_with(ui, &title, |ui| {
             controls::remove(ui, &format!("Remove {title} with its steps")).clicked()
         });
-        let look = ListLook::steps(false, owner.knows(false));
+        let look = ListLook::steps(false, owner.knows(Some(HeadingAnswers::NOBODY)));
         changed |= outline.list(ui, cx, rows, value.get_mut(*name), &at, &look);
         if taken_off {
             waiting.lists.retain(|waits| waits != name);
@@ -1238,16 +1372,14 @@ fn heading_shown(
     let Some(shape) = shape_of(root, rows, &word) else {
         return shown;
     };
-    let them = owner
-        .answers(cx.project, heading)
-        .is_none_or(|(_, about_someone)| about_someone);
+    let known = owner.knows(owner.answers(cx.project, heading));
     shown.needs = owner.needs(cx, heading, shape);
     let at = format!("{list_at}/{index}/{}", locate::escape(&word));
     let Some(body) = heading.get_mut(word.as_str()) else {
         return shown;
     };
     let said = row::heading_said(&word);
-    let title = heading_title(cx, owner, &word, (shape, body), them);
+    let title = heading_title(cx, owner, &word, (shape, body), known);
     let top = ui.cursor().min;
     let folds = format!("{}{}{at}", outline.key, outline.path);
     let open = cx.state.unfolded.contains(&folds) || shown.needs.is_some();
@@ -1279,7 +1411,9 @@ fn heading_shown(
         let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
         let body_path = format!("{}{at}", outline.path);
         let fields = schema::non_null(root, shape);
+        let around = cx.known.replace(known);
         let edited = forms::step_without(ui, cx, fields, body, &body_path, &hidden);
+        cx.known = around;
         if in_file {
             shown.changed |= edited;
         }
@@ -1288,9 +1422,9 @@ fn heading_shown(
         && !said.about.is_empty()
         && cx.room == ui::field::FieldRoom::Page
     {
-        let about = if them {
+        let about = if known.them {
             format!("Them is {}.", said.about)
-        } else if owner.knows(them).nobody() {
+        } else if known.nobody() {
             "It is about nobody: a step says whom or where it is for.".to_owned()
         } else {
             "It is about nobody: a step acts on me.".to_owned()
@@ -1305,7 +1439,7 @@ fn heading_shown(
             continue;
         };
         let list_pointer = format!("{at}/{}", locate::escape(list));
-        let look = ListLook::steps(menu::is_talk(&word), owner.knows(them));
+        let look = ListLook::steps(menu::is_talk(&word), known);
         if !in_file
             && body.get(list.as_str()).is_none()
             && let Some(body) = body.as_object_mut()
@@ -1328,13 +1462,12 @@ fn heading_title(
     owner: &Owner,
     word: &str,
     (shape, body): (&Value, &Value),
-    them: bool,
+    known: Known,
 ) -> String {
     let Some(said) = row::heading_said(word) else {
         return schema::title(word);
     };
     let reads = owner.heading_reads(word).unwrap_or(said.reads);
-    let known = owner.knows(them);
     row::lay(cx, &row::Said { reads, ..*said }, shape, body, known).words()
 }
 
@@ -1386,7 +1519,11 @@ fn topics(
         let list = value
             .get_mut(name)
             .and_then(|topics| topics.get_mut(topic.as_str()));
-        let look = ListLook::steps(true, Known::BOTH);
+        let known = Known {
+            owner: outline.owner.kind,
+            ..Known::BOTH
+        };
+        let look = ListLook::steps(true, known);
         changed |= outline.list(ui, cx, rows, list, &at, &look);
         match (waits, removed, renamed) {
             (true, true, _) => outline.waiting_topics.retain(|waiting| *waiting != topic),
@@ -1623,8 +1760,7 @@ fn headings_to_land_under<'a>(
     let landing = |heading: &Value, index: usize, fresh: bool| {
         let (word, body) = keyed(heading)?;
         let shape = shape_of(cx.root, rows, word)?;
-        let answers = owner.answers(cx.project, heading);
-        let them = answers.is_none_or(|(_, about_someone)| about_someone);
+        let known = owner.knows(owner.answers(cx.project, heading));
         let fields = schema::properties(schema::non_null(cx.root, shape));
         let (field, steps) =
             fields
@@ -1635,7 +1771,7 @@ fn headings_to_land_under<'a>(
                 })?;
         let at = list_at(name);
         Some(LandingHeading {
-            title: heading_title(cx, owner, word, (shape, body), them),
+            title: heading_title(cx, owner, word, (shape, body), known),
             list: format!(
                 "{at}/{index}/{}/{}",
                 locate::escape(word),
@@ -1652,7 +1788,8 @@ fn headings_to_land_under<'a>(
         let Some((word, body)) = keyed(&heading.row) else {
             continue;
         };
-        let about_someone = matches!(owner.answers(cx.project, &heading.row), Some((_, true)));
+        let answers = owner.answers(cx.project, &heading.row);
+        let about_someone = answers.is_some_and(|answers| answers.about_someone);
         let whole =
             shape_of(cx.root, rows, word).is_some_and(|shape| states_all(cx.root, shape, body));
         let fits = whole && (about_someone || word == row::USED);

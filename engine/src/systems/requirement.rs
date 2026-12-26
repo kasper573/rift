@@ -1,7 +1,7 @@
 use bevy_ecs::prelude::*;
 
 use crate::core::content::{Content, ContentNames};
-use crate::core::script::{Expr, Formula, QueryDef, ScriptQuery, Vocabulary, condition};
+use crate::core::script::{Expr, QueryDef, ScriptQuery, Vocabulary, YesNoFormula, condition};
 use crate::core::text::{LineText, SpanText};
 use crate::systems::GameSettings;
 use crate::systems::area::TimeOfDayName;
@@ -143,7 +143,7 @@ pub fn first_unmet<'a>(
 pub fn first_unmet_stated<'a>(
     world: &World,
     subject: Entity,
-    conditions: impl IntoIterator<Item = &'a Formula>,
+    conditions: impl IntoIterator<Item = &'a YesNoFormula>,
 ) -> Option<LineText> {
     let content = world.resource::<Content>();
     let stated = conditions.into_iter();

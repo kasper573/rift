@@ -18,8 +18,9 @@ use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, headings, plain_steps};
 use crate::core::script::{
-    After, Arrow, Else, Expr, FallsOn, Fill, Formula, Lowering, Mixed, Named, NoHeading, REFUSED,
-    ScriptEvent, StepDef, Steps, Them, TriggerDef, Vocabulary, Who, Why, read_mixed,
+    After, Arrow, Else, Expr, FallsOn, Fill, Formula, Lowering, Mixed, Named, NoHeading,
+    NumberFormula, REFUSED, ScriptEvent, StepDef, Steps, Them, TriggerDef, Vocabulary, Who,
+    WhoAnywhere, WholeFormula, Why, read_mixed,
 };
 use crate::systems::area::script::OBJECT_RUNNER;
 use crate::systems::area::steps::{Where, only};
@@ -123,15 +124,15 @@ impl Goods {
 }
 
 plain_steps! {
-    ShowItemStep { item: Named<ItemDef>, who: Option<Who> } falls on Them => |step, cx| ShowItem {
+    ShowItemStep { item: Named<ItemDef>, who: Option<WhoAnywhere> } falls on Them => |step, cx| ShowItem {
         who: cx.who(&step.who),
         item: step.item.lower(cx),
         next: Arrow::default(),
     };
     ClearLootStep {
         #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
-        within: Formula,
-        at: Option<Where>,
+        within: NumberFormula,
+        at: Option<Where<Who>>,
     } => |step, cx| ClearGroundItems {
         at: loot_spot(cx, &step.at),
         within: cx.formula(&step.within),
@@ -144,11 +145,11 @@ plain_steps! {
 #[serde(deny_unknown_fields)]
 pub struct TakenRow {
     pub item: Goods,
-    pub count: Option<Formula>,
+    pub count: Option<WholeFormula>,
 }
 
 failing_steps! {
-    TakeStep { items: Vec<TakenRow>, who: Option<Who> } falls on Them fails [(REFUSED, Why::Refused)]
+    TakeStep { items: Vec<TakenRow>, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
         => |step, cx| {
             if step.items.is_empty() {
                 cx.lacks("an item to take");
@@ -160,21 +161,21 @@ failing_steps! {
             }
             bag(who, take, Vec::new())
         };
-    GiveStep { item: Named<ItemDef>, count: Option<Formula>, who: Option<Who> } falls on Them
+    GiveStep { item: Named<ItemDef>, count: Option<WholeFormula>, who: Option<WhoAnywhere> } falls on Them
         fails [(REFUSED, Why::Refused)]
         => |step, cx| {
             let who = cx.who(&step.who);
             let given = ItemStackFill { item: step.item.lower(cx), count: cx.how_many(&step.count) };
             bag(who, Vec::new(), vec![given])
         };
-    PutOnStep { item: ItemId, who: Option<Who> } falls on Them fails [(REFUSED, Why::Refused)]
+    PutOnStep { item: ItemId, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
         => |step, cx| Equip {
             who: cx.who(&step.who),
             item: step.item,
             done: Arrow::default(),
             refused: Arrow::default(),
         };
-    TakeOffStep { item: ItemId, who: Option<Who> } falls on Them fails [(REFUSED, Why::Refused)]
+    TakeOffStep { item: ItemId, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
         => |step, cx| Unequip {
             who: cx.who(&step.who),
             item: step.item,
@@ -206,10 +207,10 @@ pub enum SeenBy {
 pub struct DropLootStep {
     pub items: Vec<ItemStack>,
     pub from_bag: Option<bool>,
-    pub at: Option<Where>,
+    pub at: Option<Where<Who>>,
     pub seen_by: Option<SeenBy>,
-    pub lasts: Option<Formula>,
-    pub who: Option<Who>,
+    pub lasts: Option<NumberFormula>,
+    pub who: Option<WhoAnywhere>,
     pub r#else: Option<Else>,
 }
 
@@ -273,7 +274,7 @@ impl StepDef for DropLootStep {
 }
 
 /// Where loot lies: at `at`, or by *me*.
-fn loot_spot(cx: &mut Lowering, at: &Option<Where>) -> Option<Spot> {
+fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
     let actor = match at {
         Some(Where::Spot(place)) => return Some(Spot::Place(*place)),
         Some(Where::Named(named)) => {
@@ -338,15 +339,15 @@ headings! {
 }
 
 asking_words! {
-    CarriesWord { item: ItemId } => |word, _cx, of| Expr::query(Holding { of, item: word.item });
-    WearsWord { item: ItemId } => |word, _cx, of| Expr::query(Equipped { of, item: word.item });
-    FreeSlotsWord {} => |_word, _cx, of| Expr::query(FreeSlots { of });
+    CarriesWord { item: ItemId } gives Integer => |word, _cx, of| Expr::query(Holding { of, item: word.item });
+    WearsWord { item: ItemId } gives Boolean => |word, _cx, of| Expr::query(Equipped { of, item: word.item });
+    FreeSlotsWord {} gives Integer => |_word, _cx, of| Expr::query(FreeSlots { of });
 }
 
 const NO_GOODS: &str = "nothing is traded, made, gathered or picked up here";
 
 plain_words! {
-    LootWord { item: ItemId, within: Box<Formula>, from: Option<Box<Formula>> } => |word, cx| {
+    LootWord { item: ItemId, within: Box<NumberFormula>, from: Option<Box<Who>> } gives Integer => |word, cx| {
         let from = word.from.as_ref().map(|from| cx.formula(from));
         let at = match from {
             Some(from) => Some(Box::new(from)),
@@ -355,6 +356,6 @@ plain_words! {
         };
         Expr::query(GroundItems { item: word.item, at, within: Box::new(cx.formula(&word.within)) })
     };
-    GoodsWord {} => |_word, cx| cx.told("item", NO_GOODS);
-    HowManyWord {} => |_word, cx| cx.told("count", NO_GOODS);
+    GoodsWord {} gives Integer told as ["item"] => |_word, cx| cx.told("item", NO_GOODS);
+    HowManyWord {} gives Integer told as ["count"] => |_word, cx| cx.told("count", NO_GOODS);
 }

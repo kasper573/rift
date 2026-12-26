@@ -4,7 +4,7 @@ use super::notice::{Notice, Notify};
 use super::{Audience, PlaySound};
 use crate::core::audio::playback::SfxDef;
 use crate::core::script::steps::plain_steps;
-use crate::core::script::{Arrow, Named, Vocabulary, Who};
+use crate::core::script::{Arrow, Named, Vocabulary, WhoAllAnywhere};
 use crate::systems::item::steps::SeenBy;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
@@ -14,7 +14,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    NotifyStep { notice: Notice, who: Option<Who> } falls on Them => |step, cx| Notify {
+    NotifyStep { notice: Notice, who: Option<WhoAllAnywhere> } falls on Them => |step, cx| Notify {
         who: cx.who(&step.who),
         notice: step.notice.lowered(cx),
         next: Arrow::default(),

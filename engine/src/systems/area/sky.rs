@@ -15,8 +15,8 @@ use super::{DayCycle, PLACED_RUNNERS, TimeOfDay, TimeOfDayName, Weather};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, nearest};
 use crate::core::script::condition::{self, unshared_read};
 use crate::core::script::{
-    Compiler, Eval, EventDef, EventKind, Expr, FlowCx, Formula, Instances, QueryDef, RunnerKind,
-    ScriptFault, Value, ValueType, Vocabulary,
+    ComesTo, Compiler, Eval, EventDef, EventKind, Expr, FlowCx, Formula, Instances, QueryDef,
+    RunnerKind, ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::core::script::{Scripts, owner_site};
 use crate::core::text::LineText;
@@ -32,6 +32,7 @@ use crate::systems::requirement::Describers;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(from = "Formula", into = "Formula")]
 #[schemars(transform = SchemaMark::SkyCondition.with(true))]
+#[schemars(transform = ComesTo::one_of([ValueType::Boolean, ValueType::Number]).mark())]
 pub struct SkyCondition {
     formula: Formula,
     /// The condition as it is written, which tells it from every other.

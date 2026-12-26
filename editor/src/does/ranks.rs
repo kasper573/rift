@@ -15,7 +15,7 @@ use engine::systems::launch::ServerDay;
 use engine::systems::skill::{Learned, Rank, SkillDef};
 use serde_json::Value;
 
-use super::formula;
+use crate::expression;
 use crate::forms::FormCx;
 use crate::stage::live::{self, SkillUserLevel};
 use crate::views::steps::run::{RunOwner, owner_row};
@@ -40,7 +40,7 @@ pub(super) fn said_at_ranks(cx: &mut FormCx, pointer: &str, tree: &Value) -> Opt
     let results = at_ranks(cx, pointer, tree)?;
     let said: Vec<String> = results
         .iter()
-        .map(|result| formula::result_typed(*result))
+        .map(|result| expression::result_typed(*result))
         .collect();
     let (said, ranks) = by_rank(&said)?;
     Some(match ranks {

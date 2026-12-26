@@ -2,7 +2,7 @@
 
 use super::{COMMAND_RUNNER, Invoked, ListCommands};
 use crate::core::script::steps::{headings, plain_steps};
-use crate::core::script::{Arrow, Them, Vocabulary, Who};
+use crate::core::script::{Arrow, Them, Vocabulary, WhoAnywhere};
 use crate::systems::area::steps::only;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
@@ -12,7 +12,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    ListCommandsStep { who: Option<Who> } falls on Them => |step, cx| ListCommands {
+    ListCommandsStep { who: Option<WhoAnywhere> } falls on Them => |step, cx| ListCommands {
         who: cx.who(&step.who),
         next: Arrow::default(),
     };

@@ -1,8 +1,11 @@
 //! What a thing does with skills, and what it asks of them.
 
+use std::str::FromStr;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
+use strum::EnumString;
 
 use super::query::{AimedPoint, SkillArea, SkillRank, SkillStatValue};
 use super::reset::{AskSkillReset, ResetSkills};
@@ -12,8 +15,8 @@ use crate::core::content::Content;
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps};
 use crate::core::script::{
-    After, Arrow, DECLINED, Expr, FallsOn, Formula, Lowering, Node, REFUSED, RunnerKind, StepDef,
-    Vocabulary, Who, Why,
+    After, Arrow, DECLINED, Expr, FallsOn, Gives, Lowering, Node, REFUSED, RunnerKind, StepDef,
+    ValueType, Vocabulary, Who, WhoOrSpot, Why, YesNoFormula,
 };
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::status::STATUS_EFFECT_RUNNER;
@@ -40,11 +43,11 @@ pub struct PreferredSkills(pub Vec<PreferredSkill>);
 pub struct PreferredSkill {
     pub skill: SkillId,
     /// When it may be used: always when nothing is said.
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
 }
 
 failing_steps! {
-    UseSkillStep { skill: SkillId, at: Option<Formula>, lent: Option<bool>, who: Option<Who> } falls on Me
+    UseSkillStep { skill: SkillId, at: Option<WhoOrSpot>, lent: Option<bool>, who: Option<Who> } falls on Me
         fails [(REFUSED, Why::Refused)]
         => |step, cx| {
             let who = cx.who(&step.who);
@@ -79,11 +82,11 @@ fn use_skill(who: Option<Expr>, skill: SkillId, at: Option<Expr>, lent: bool) ->
 
 /// What a skill is aimed at: at whom the step is about when nothing is said, and at nothing where
 /// the skill is aimed at whoever uses it.
-fn aimed_at(cx: &mut Lowering, skill: SkillId, at: &Option<Formula>) -> Option<Expr> {
+fn aimed_at(cx: &mut Lowering, skill: SkillId, at: &Option<WhoOrSpot>) -> Option<Expr> {
     match at {
         Some(at) => Some(cx.formula(at)),
         None if aims_at_user(cx.content(), skill) => None,
-        None => Some(cx.someone_or(&None, FallsOn::Them)),
+        None => Some(cx.someone_or(&None::<Who>, FallsOn::Them)),
     }
 }
 
@@ -116,7 +119,7 @@ impl StepDef for UseSkillsStep {
             if row.skill.is_passive(content) {
                 continue;
             }
-            let who = cx.who(&None);
+            let who = cx.who(&None::<Who>);
             let at = aimed_at(cx, row.skill, &None);
             let effect = use_skill(who, row.skill, at, false);
             let refused = vec![(REFUSED, cx.arrow_told(&next_choice))];
@@ -135,12 +138,13 @@ impl StepDef for UseSkillsStep {
 }
 
 asking_words! {
-    RankWord { skill: SkillId } => |word, _cx, of| Expr::query(SkillRank { of, skill: word.skill });
+    RankWord { skill: SkillId } gives Integer => |word, _cx, of| Expr::query(SkillRank { of, skill: word.skill });
 }
 
 /// The numbers a thing has of its own.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, EnumString)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum OwnNumber {
     Power,
     Rank,
@@ -151,8 +155,25 @@ pub enum OwnNumber {
     Mana,
 }
 
+/// What the number `own` gives on an owner of the kind `owner`, where it has it.
+fn own_gives(own: &str, owner: RunnerKind) -> Option<ValueType> {
+    match OwnNumber::from_str(own).ok()? {
+        OwnNumber::Power => Some(ValueType::Number),
+        _ if owner != SKILL_RUNNER => None,
+        OwnNumber::Rank => Some(ValueType::Integer),
+        OwnNumber::Range
+        | OwnNumber::Radius
+        | OwnNumber::Duration
+        | OwnNumber::Cooldown
+        | OwnNumber::Mana => Some(ValueType::Number),
+    }
+}
+
 plain_words! {
-    OwnWord { own: OwnNumber } => |word, cx| {
+    OwnWord { own: OwnNumber }
+        gives (Gives::ByWord(own_gives))
+        only for [SKILL_RUNNER, STATUS_EFFECT_RUNNER]
+        => |word, cx| {
         let owner = cx.owner();
         if owner.kind == STATUS_EFFECT_RUNNER && word.own == OwnNumber::Power {
             return Expr::query(StatusPower {});
@@ -172,7 +193,7 @@ plain_words! {
         };
         Expr::query(SkillStatValue { of: None, skill, stat })
     };
-    AimWord {} => |_word, _cx| Expr::query(AimedPoint {});
-    AreaWord {} => |_word, _cx| Expr::query(SkillArea {});
-    UnseenWord {} => |_word, cx| cx.told("concealed", "only a skill is used unseen");
+    AimWord {} gives Point only for [SKILL_RUNNER] => |_word, _cx| Expr::query(AimedPoint {});
+    AreaWord {} gives Area only for [SKILL_RUNNER] => |_word, _cx| Expr::query(SkillArea {});
+    UnseenWord {} gives Boolean told as ["concealed"] => |_word, cx| cx.told("concealed", "only a skill is used unseen");
 }

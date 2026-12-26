@@ -7,7 +7,8 @@ use serde_with::skip_serializing_none;
 use super::effects::{HoldShield, StripShield};
 use crate::core::content::SchemaMark;
 use crate::core::script::{
-    After, Arrow, FallsOn, Formula, Lowering, RowDef, ScriptEffect, StepDef, Vocabulary, Who,
+    After, Arrow, FallsOn, Lowering, NumberFormula, RowDef, ScriptEffect, StepDef, Vocabulary,
+    WhoAllAnywhere,
 };
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
@@ -21,9 +22,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 #[serde(deny_unknown_fields)]
 pub struct StripShieldStep {
     #[schemars(transform = SchemaMark::Share.with(true))]
-    pub share: Option<Formula>,
-    pub points: Option<Formula>,
-    pub who: Option<Who>,
+    pub share: Option<NumberFormula>,
+    pub points: Option<NumberFormula>,
+    pub who: Option<WhoAllAnywhere>,
 }
 
 impl StepDef for StripShieldStep {
@@ -55,7 +56,7 @@ impl StepDef for StripShieldStep {
 #[serde(deny_unknown_fields)]
 pub struct ShieldRow {
     #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
-    pub points: Formula,
+    pub points: NumberFormula,
     pub stays: Option<bool>,
 }
 

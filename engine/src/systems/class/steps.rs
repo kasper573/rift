@@ -4,7 +4,7 @@ use super::query::{IsClass, Level, SpentSkillPoints};
 use super::{ClassDef, ClassId, GrantXp, LeveledUp};
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{headings, plain_steps};
-use crate::core::script::{Arrow, Expr, Formula, Them, Vocabulary, Who};
+use crate::core::script::{Arrow, Expr, Them, Vocabulary, WhoAnywhere, WholeFormula};
 use crate::systems::area::script::AREA_RUNNER;
 use crate::systems::area::steps::only;
 
@@ -19,7 +19,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    GiveExperienceStep { amount: Formula, who: Option<Who> } falls on Them => |step, cx| GrantXp {
+    GiveExperienceStep { amount: WholeFormula, who: Option<WhoAnywhere> } falls on Them => |step, cx| GrantXp {
         who: cx.who(&step.who),
         xp: cx.formula(&step.amount),
         next: Arrow::default(),
@@ -33,7 +33,7 @@ headings! {
 }
 
 asking_words! {
-    LevelWord {} => |_word, _cx, of| Expr::query(Level { of });
-    IsClassWord { class: ClassId } => |word, _cx, of| Expr::query(IsClass { of, class: word.class });
-    SpentPointsWord {} => |_word, _cx, of| Expr::query(SpentSkillPoints { of });
+    LevelWord {} gives Integer => |_word, _cx, of| Expr::query(Level { of });
+    IsClassWord { class: ClassId } gives Boolean => |word, _cx, of| Expr::query(IsClass { of, class: word.class });
+    SpentPointsWord {} gives Integer => |_word, _cx, of| Expr::query(SpentSkillPoints { of });
 }

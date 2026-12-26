@@ -23,7 +23,7 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, serial,
 };
 use crate::core::script::DialogueCamera;
-use crate::core::script::Formula;
+use crate::core::script::YesNoFormula;
 use crate::core::script::steps::behaving;
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectDef, EffectStep, ScriptFault, Value,
@@ -235,7 +235,7 @@ pub struct ShopWare {
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
 }
 
 impl ShopWare {
@@ -267,7 +267,7 @@ pub struct ShopBuys {
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(title = "Available to")]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
 }
 
 /// A sort of items a shop buys any of, as players see items sorted.

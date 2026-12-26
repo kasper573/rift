@@ -4,13 +4,13 @@
 
 use std::collections::HashSet;
 
-use editor::does::formula::{self, InputName, Names};
-use editor::does::row::{self, Known};
+use editor::does::row;
 use editor::does::talk::{Line, LinePart};
+use editor::expression::{self, Comes, InputName, KeptHere, Names};
 use editor::landing::PagePlace;
 use editor::schema::{self, Nearby, SchemaKind};
 use editor::tabs::EditorPage;
-use engine::core::script::{Behaviour, Formula, Takes, Vocabulary};
+use engine::core::script::{Behaviour, ComesTo, Formula, Takes, ValueType, Vocabulary};
 use engine::core::text::{TextFx, TextInk};
 use serde_json::{Value, json};
 use testkit::{Game, path};
@@ -660,14 +660,8 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
         seconds.cloned().expect("the wait has its seconds")
     };
     let nothing = |_: &str| Vec::new();
-    let names = Names {
-        things: &nothing,
-        kept: None,
-        inputs: Vec::new(),
-        times: Vec::new(),
-        known: Known::BOTH,
-    };
-    let tree = |typed: &str| formula::read(typed, &names).expect("it reads");
+    let names = Names::among(&nothing);
+    let tree = |typed: &str| expression::read(typed, &names).expect("it reads");
     let type_over = |page: &mut Page, editor: &mut editor::app::Editor, typed: &str| {
         let at = line(page).rect.center();
         page.click(editor, at);
@@ -676,7 +670,10 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     };
 
     type_over(&mut page, &mut editor, "1 + lev");
-    assert_eq!(line(&page).offers, ["level(me)", "level(them)"]);
+    assert_eq!(line(&page).offers, ["level(who: actor): int"]);
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(line(&page).text, "1 + level(");
+    assert_eq!(line(&page).offers[..2], ["me: actor", "them: actor"]);
     page.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
     let taken = line(&page);
@@ -702,7 +699,7 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     let taken = line(&page);
     assert_eq!(
         (taken.text.as_str(), taken.typing),
-        ("level(me)", true),
+        ("level(", true),
         "the key that moves on takes the first offer"
     );
     page.press(&mut editor, Key::Escape, Modifiers::NONE);
@@ -714,16 +711,12 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
 
     type_over(&mut page, &mut editor, "them");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
-    page.settle(&mut editor);
-    editor.project.as_mut().expect("a game").settle();
-    editor.tell_of_load();
-    page.settle(&mut editor);
     let shown = line(&page);
-    assert_eq!(shown.text, "them", "what the game refuses stays");
+    assert_eq!(shown.text, "them", "what the field can't take stays");
     let kept = seconds(&page, &mut editor);
     assert!(alike(&kept, &tree("1 + level(them)")), "the file: {kept}");
-    let why = |text: &str| text.starts_with("wrong type");
-    assert!(page.drawn.any(why), "with why: {:?}", page.drawn);
+    let why = "A number goes here, not an actor";
+    assert!(page.drawn.rect(why).is_some(), "with why: {:?}", page.drawn);
     if !shown.typing {
         page.click(&mut editor, shown.rect.center());
     }
@@ -731,11 +724,31 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     assert_eq!(line(&page).text, "1 + level(them)", "until it is left");
 
     type_over(&mut page, &mut editor, "level(");
-    assert_eq!(line(&page).offers, ["me", "them"], "who it can ask of");
-    let them = page.drawn.at("them");
+    let them = page.drawn.at("them: actor");
     page.click(&mut editor, them);
     let taken = line(&page);
-    assert_eq!((taken.text.as_str(), taken.typing), ("level(them", true));
+    assert_eq!((taken.text.as_str(), taken.typing), ("level(them)", true));
+
+    type_over(&mut page, &mut editor, "");
+    page.press(&mut editor, Key::Backspace, Modifiers::NONE);
+    assert!(line(&page).offers.is_empty(), "nothing is asked for");
+    page.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    let every = line(&page).offers;
+    for (signature, fits) in [
+        ("level(who: actor): int", true),
+        ("hour: number", true),
+        ("me: actor", false),
+        ("in_combat(who: actor): bool", false),
+    ] {
+        let listed = every.iter().any(|offer| offer == signature);
+        assert_eq!(listed, fits, "{signature} where a number goes: {every:?}");
+    }
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    let closed = line(&page);
+    assert!(
+        closed.offers.is_empty() && closed.typing,
+        "the list alone is closed"
+    );
 
     type_over(&mut page, &mut editor, "levle(me) + 1");
     let mistaken = line(&page);
@@ -1007,8 +1020,8 @@ fn a_share_is_told_and_typed_in_percent() {
 }
 
 /// Whatever kind of thing an input names, a step that takes one of the kind lists the input before
-/// the game's own and takes its name typed, though the step lacks the thing until then; and the row
-/// beside it reads as its own file has it all the while, as does how a command is typed.
+/// the game's own, though the step lacks the thing until then; and the row beside it reads as its
+/// own file has it all the while, as does how a command is typed.
 #[test]
 fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
     let shows = json!({ "show_item": { "item": { "type": "input", "input": "shown" } } });
@@ -1087,23 +1100,9 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
             let steps = heading.values().next().expect("its steps");
             steps["do"][0][word].get(field).cloned()
         };
-        assert_eq!(
-            held(&mut editor, &page),
-            Some(what.clone()),
-            "{takes}: picked"
-        );
+        assert_eq!(held(&mut editor, &page), Some(what), "{takes}: picked");
         support::settled(&mut editor);
         reads_as_told(&page);
-
-        editor.undo();
-        page.settle(&mut editor);
-        assert_eq!(held(&mut editor, &page), None, "{takes}: lacking again");
-        let mut lines = page.formulas.iter();
-        let line = lines.rfind(|line| line.pointer.ends_with(&format!("/{word}/{field}")));
-        let line = line.expect("the line it is typed on").rect.center();
-        page.type_at(&mut editor, line, "what");
-        assert_eq!(held(&mut editor, &page), Some(what), "{takes}: typed");
-        support::settled(&mut editor);
     }
 }
 
@@ -1294,7 +1293,9 @@ fn every_row_reads_as_a_sentence_of_fields_its_kind_has() {
 /// wherever it names one, and for the words a fresh tree of which says nothing, one that does.
 fn sample(root: &Value, variant: &schema::SchemaVariant, nearby: Nearby) -> Value {
     let said = match variant.tag.as_str() {
-        "about" => Some(json!({ "type": "about", "who": "them", "value": { "type": "level" } })),
+        "about" => Some(
+            json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "level" } }),
+        ),
         "kept" => Some(json!({ "type": "kept", "kept": "target" })),
         "input" => Some(json!({ "type": "input", "input": "amount" })),
         "and" | "or" => Some(json!({ "type": variant.tag, "of": [true, false] })),
@@ -1306,6 +1307,14 @@ fn sample(root: &Value, variant: &schema::SchemaVariant, nearby: Nearby) -> Valu
     }
     let mut tree = schema::variant_template(root, variant, nearby);
     for (name, field) in schema::properties(variant.schema) {
+        if let Some(takes) = ComesTo::on(field).filter(|_| tree.get(name.as_str()).is_some()) {
+            tree[name.as_str()] = match takes.types.first() {
+                Some(ValueType::Boolean) => json!(true),
+                Some(ValueType::Integer | ValueType::Number) => json!(1),
+                _ => json!({ "type": "me" }),
+            };
+            continue;
+        }
         let held = schema::non_null(root, field);
         let listed = match schema::kind(root, held) {
             SchemaKind::Array(items) => schema::table_of(schema::non_null(root, items)),
@@ -1356,17 +1365,23 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         takes: Takes::named(takes).expect("something an input takes"),
     };
     let names = Names {
-        things: &things,
-        kept: Some(vec!["target".to_owned()]),
+        kept: Some(
+            ["target", "spot"]
+                .map(|name| KeptHere {
+                    name: name.to_owned(),
+                    comes: Comes::Anything,
+                })
+                .to_vec(),
+        ),
         inputs: [
             ("amount", "number"),
-            ("a_player", "player"),
+            ("a_player", "player_here"),
             ("a_prop", "prop"),
         ]
         .map(input)
         .to_vec(),
         times: vec!["Night".to_owned()],
-        known: Known::BOTH,
+        ..Names::among(&things)
     };
     let nearby = Nearby {
         files: &project.files,
@@ -1375,7 +1390,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
     };
     let root = schema::of_type::<Formula>();
     let words = schema::tagged_variants(root, root);
-    let typed: Vec<&str> = formula::words_typed().collect();
+    let typed: Vec<&str> = expression::words_typed().collect();
     let mut wrong = Vec::new();
     for word in Vocabulary::get().word_names() {
         if !typed.contains(&word) {
@@ -1387,11 +1402,11 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
             continue;
         };
         let tree = sample(root, variant, nearby);
-        let Some(line) = formula::typed(&tree, &names) else {
+        let Some(line) = expression::typed(&tree, &names) else {
             wrong.push(format!("{word} is typed as nothing: {tree}"));
             continue;
         };
-        match formula::read(&line, &names) {
+        match expression::read(&line, &names) {
             Ok(read) if alike(&read, &tree) => {}
             Ok(read) => wrong.push(format!("{word}: {line} reads as {read}, not {tree}")),
             Err(refused) => wrong.push(format!("{word}: {line} is refused, {}", refused.said)),
@@ -1407,10 +1422,11 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
             "{\"type\":\"*\",\"a\":{\"type\":\"+\",\"a\":1,\"b\":2},\"b\":3}",
         ),
         ("12", "12"),
+        ("spot", "{\"type\":\"kept\",\"kept\":\"spot\"}"),
         ("yes", "true"),
     ] {
         let tree: Value = serde_json::from_str(tree).expect("the tree reads");
-        match formula::read(line, &names) {
+        match expression::read(line, &names) {
             Ok(read) if alike(&read, &tree) => {}
             Ok(read) => wrong.push(format!("{line} reads as {read}, not {tree}")),
             Err(refused) => wrong.push(format!("{line} is refused, {}", refused.said)),
@@ -1421,7 +1437,7 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
         ("level >", ">"),
         ("2 * (3", "(3"),
     ] {
-        match formula::read(line, &names) {
+        match expression::read(line, &names) {
             Ok(read) => wrong.push(format!("{line} reads, as {read}")),
             Err(refused) if line[refused.at.clone()].trim() != stretch => wrong.push(format!(
                 "{line} is wrong at {:?}, not at {stretch:?}",
@@ -1430,17 +1446,17 @@ fn a_formula_typed_on_the_line_reads_back_as_the_same_tree_for_every_word() {
             Err(_) => {}
         }
     }
-    let (_, offers) = formula::offers("nig", 3, &names);
-    if !offers.iter().any(|offer| offer.text == "during(Night)") {
+    let (_, offers) = expression::offers("nig", 3, &names, false);
+    if !offers.iter().any(|offer| offer.types == "during(Night)") {
         wrong.push("a time of day begun is not offered".to_owned());
     }
     for (line, input) in [("resources(", "a_prop"), ("level(", "a_player")] {
-        let (_, offers) = formula::offers(line, line.len(), &names);
-        if !offers.iter().any(|offer| offer.text == input) {
+        let (_, offers) = expression::offers(line, line.len(), &names, false);
+        if !offers.iter().any(|offer| offer.signature.name == input) {
             wrong.push(format!("{input} is not offered after {line}: {offers:?}"));
         }
     }
-    let bare = formula::read("night", &names).err();
+    let bare = expression::read("night", &names).err();
     if bare.and_then(|wrong| wrong.nearest).as_deref() != Some("during(Night)") {
         wrong.push("a time of day by itself doesn't say how it is asked for".to_owned());
     }

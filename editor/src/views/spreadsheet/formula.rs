@@ -1,10 +1,17 @@
 //! A number worked out from the others of a row: columns by their titles, numbers, `+ - * /` and
 //! brackets.
 
+use std::ops::Range;
 use std::sync::Arc;
+
+use engine::core::script::ValueType;
+use ui::expression::ExpressionLanguage;
+use ui::going_on::{Way, WayListed, Ways};
+use ui::signature::Signature;
 
 use super::columns::{ColumnSource, SpreadsheetColumn};
 use super::rows::SpreadsheetRow;
+use crate::expression::kind_of;
 
 #[derive(Clone, Debug)]
 pub struct Formula {
@@ -20,10 +27,18 @@ enum Work {
     Of(Box<Work>, char, Box<Work>),
 }
 
+/// Why a text writes no formula, and the stretch of it that is wrong.
+#[derive(Clone, Debug)]
+pub struct Misread {
+    pub at: Range<usize>,
+    pub said: String,
+}
+
 impl Formula {
     /// The formula `text` writes over `columns`, or why it can't be read.
-    pub fn read(text: &str, columns: &[SpreadsheetColumn]) -> Result<Formula, String> {
+    pub fn read(text: &str, columns: &[SpreadsheetColumn]) -> Result<Formula, Misread> {
         let mut reading = Reading {
+            whole: text.trim_end(),
             left: text.trim(),
             columns,
         };
@@ -33,7 +48,7 @@ impl Formula {
                 text: text.trim().to_owned(),
                 works,
             }),
-            left => Err(format!("“{left}” can't stand there")),
+            left => Err(reading.wrong(left.len(), format!("“{left}” can't stand there"))),
         }
     }
 
@@ -41,6 +56,82 @@ impl Formula {
         work(&self.works, row).filter(|number| number.is_finite())
     }
 }
+
+/// The columns a formula of a table is typed among.
+pub struct TableColumns<'a>(pub &'a [SpreadsheetColumn]);
+
+impl ExpressionLanguage for TableColumns<'_> {
+    fn wrong(&self, typed: &str) -> Option<Range<usize>> {
+        let misread = Formula::read(typed, self.0).err()?;
+        (!typed.trim().is_empty()).then_some(misread.at)
+    }
+
+    /// The titles of the columns of numbers that go on with what is typed since the last sign, or
+    /// the signs where a value stands there.
+    fn ways(&self, typed: &str, caret: usize, all: bool) -> Ways {
+        let before = &typed[..caret];
+        let since = before.rfind(SIGNS).map_or(0, |at| {
+            at + before[at..].chars().next().map_or(0, char::len_utf8)
+        });
+        let begun = before[since..].trim_start();
+        let begins = caret - begun.len();
+        let is_whole = begun.is_empty() && before[..since].ends_with(')')
+            || !begun.is_empty() && Formula::read(begun, self.0).is_ok();
+        let number = || kind_of(ValueType::Number);
+        if is_whole {
+            let signs = SIGNS_OFFERED
+                .iter()
+                .filter(|_| all)
+                .map(|(sign, means)| Way {
+                    listed: WayListed::Signature(Signature::plain(*sign, Some(number()))),
+                    means: (*means).to_owned(),
+                    types: if before.ends_with(' ') {
+                        format!("{sign} ")
+                    } else {
+                        format!(" {sign} ")
+                    },
+                });
+            return Ways {
+                stretch: caret..caret,
+                heading: String::new(),
+                ways: signs.collect(),
+            };
+        }
+        if begun.is_empty() && !all {
+            return Ways::default();
+        }
+        let begun = begun.to_lowercase();
+        let goes_on = |title: &str| {
+            let ends = title.rsplit_once(" · ").map(|(_, end)| end);
+            std::iter::once(title)
+                .chain(ends)
+                .any(|name| name.to_lowercase().starts_with(&begun))
+        };
+        let columns = self.0.iter().filter(|column| {
+            let is_file = !matches!(column.source, ColumnSource::Formula(_));
+            column.numeric && is_file && goes_on(&column.title)
+        });
+        let ways = columns.map(|column| Way {
+            listed: WayListed::Signature(Signature::plain(column.title.clone(), Some(number()))),
+            means: column.about.clone().unwrap_or_default(),
+            types: column.title.clone(),
+        });
+        Ways {
+            stretch: begins..caret,
+            heading: String::new(),
+            ways: ways.collect(),
+        }
+    }
+}
+
+/// The signs a value begins after.
+const SIGNS: [char; 8] = ['+', '-', '−', '*', '×', '/', '(', ')'];
+const SIGNS_OFFERED: [(&str, &str); 4] = [
+    ("+", "Added"),
+    ("-", "Taken off"),
+    ("*", "Times"),
+    ("/", "Divided by"),
+];
 
 fn work(works: &Work, row: &SpreadsheetRow) -> Option<f64> {
     Some(match works {
@@ -59,12 +150,23 @@ fn work(works: &Work, row: &SpreadsheetRow) -> Option<f64> {
 }
 
 struct Reading<'t> {
+    /// All of it but the spaces it ends in.
+    whole: &'t str,
     left: &'t str,
     columns: &'t [SpreadsheetColumn],
 }
 
 impl Reading<'_> {
-    fn sum(&mut self) -> Result<Work, String> {
+    /// That the next `long` bytes are wrong, for the reason `said`.
+    fn wrong(&self, long: usize, said: impl Into<String>) -> Misread {
+        let begins = self.whole.len() - self.left.len();
+        Misread {
+            at: begins..begins + long,
+            said: said.into(),
+        }
+    }
+
+    fn sum(&mut self) -> Result<Work, Misread> {
         let mut made = self.product()?;
         while let Some(sign) = self.sign(&['+', '-', '−']) {
             made = Work::Of(Box::new(made), sign, Box::new(self.product()?));
@@ -72,7 +174,7 @@ impl Reading<'_> {
         Ok(made)
     }
 
-    fn product(&mut self) -> Result<Work, String> {
+    fn product(&mut self) -> Result<Work, Misread> {
         let mut made = self.one()?;
         while let Some(sign) = self.sign(&['*', '×', '/']) {
             made = Work::Of(Box::new(made), sign, Box::new(self.one()?));
@@ -94,12 +196,12 @@ impl Reading<'_> {
         })
     }
 
-    fn one(&mut self) -> Result<Work, String> {
+    fn one(&mut self) -> Result<Work, Misread> {
         if self.sign(&['(']).is_some() {
             let made = self.sum()?;
             return match self.sign(&[')']) {
                 Some(_) => Ok(made),
-                None => Err("a bracket is left open".to_owned()),
+                None => Err(self.wrong(0, "A bracket is left open")),
             };
         }
         if self.sign(&['-', '−']).is_some() {
@@ -113,7 +215,8 @@ impl Reading<'_> {
             .unwrap_or(self.left.len());
         if end > 0 {
             let number = self.left[..end].parse();
-            let number = number.map_err(|_| format!("“{}” is no number", &self.left[..end]))?;
+            let number = number
+                .map_err(|_| self.wrong(end, format!("“{}” is no number", &self.left[..end])))?;
             self.skip(end);
             return Ok(Work::Number(number));
         }
@@ -122,7 +225,7 @@ impl Reading<'_> {
 
     /// The column the text goes on with: the longest title that fits, as titles hold spaces, or the
     /// longest end of one where only one column has it, so nobody has to type what heads it.
-    fn field(&mut self) -> Result<Work, String> {
+    fn field(&mut self) -> Result<Work, Misread> {
         let begins = |title: &str| {
             let left = self.left.get(..title.len());
             left.is_some_and(|left| left.eq_ignore_ascii_case(title))
@@ -144,12 +247,16 @@ impl Reading<'_> {
             let named = self.left.split(['+', '*', '/', '(', ')']).next();
             let named = named.unwrap_or_default().trim();
             return Err(match named {
-                "" => "a number or the title of a column is missing".to_owned(),
-                named => format!("no column of numbers is called “{named}”"),
+                "" => self.wrong(0, "A number or the title of a column is missing"),
+                named => {
+                    let said = format!("No column of numbers is called “{named}”");
+                    self.wrong(named.len(), said)
+                }
             });
         };
         if let ColumnSource::Formula(_) = &found.source {
-            return Err(format!("“{}” is worked out itself", found.title));
+            let said = format!("“{}” is worked out itself", found.title);
+            return Err(self.wrong(typed.len(), said));
         }
         let typed = typed.len();
         let column = Work::Column(Arc::new(found.clone()));

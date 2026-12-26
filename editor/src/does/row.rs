@@ -8,7 +8,8 @@ use serde_json::Value;
 use ui::glyph::phosphor;
 
 use super::boost::AmountUnit;
-use super::{Held, formula, held};
+use super::{Held, held};
+use crate::expression::{self, Known};
 use crate::forms::{self, FormCx};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
@@ -1207,31 +1208,11 @@ fn words_of(pieces: &[Piece]) -> String {
     said.collect()
 }
 
-/// Who is known where a row stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Known {
-    /// Whether whoever does it has a body to act on.
-    pub me: bool,
-    /// Whether the heading the row stands under is about someone.
-    pub them: bool,
-}
-
-impl Known {
-    pub const BOTH: Known = Known {
-        me: true,
-        them: true,
-    };
-
-    pub fn nobody(self) -> bool {
-        !self.me && !self.them
-    }
-
-    /// Whom what falls on `falls_on` is about here: nobody where neither is known.
-    fn word(self, falls_on: FallsOn) -> Option<&'static str> {
-        match falls_on {
-            FallsOn::Them if self.them => Some("them"),
-            _ => self.me.then_some("me"),
-        }
+/// Whom what falls on `falls_on` is about where `known` is: nobody where neither is known.
+fn word_of(known: Known, falls_on: FallsOn) -> Option<&'static str> {
+    match falls_on {
+        FallsOn::Them if known.them => Some("them"),
+        _ => known.me.then_some("me"),
     }
 }
 
@@ -1252,12 +1233,6 @@ const FALLS_ON: &str = "@";
 const ITS_UNIT: &str = "unit";
 const NEEDED_BOX: &str = "[   ]";
 
-/// Whether the value at `path` says whom or where a step is for.
-pub fn says_whom(path: &str) -> bool {
-    let field = path.rsplit('/').next();
-    field.is_some_and(|field| [WHO_FIELD, AT_FIELD].contains(&field))
-}
-
 /// Lays the row `body` of the kind `said` out as its sentence, `shape` being what its type says
 /// it holds and `known` who is known where it stands.
 pub fn lay(cx: &FormCx, said: &Said, shape: &Value, body: &Value, known: Known) -> Laid {
@@ -1275,11 +1250,11 @@ pub(crate) fn lay_in(
     let vocabulary = Vocabulary::get();
     let is_step = vocabulary.step_names().any(|step| step == said.word);
     let falls_on = match is_step.then(|| vocabulary.falls_on(said.word)).flatten() {
-        Some(falls_on) => known.word(falls_on),
+        Some(falls_on) => word_of(known, falls_on),
         None => Some("me"),
     };
     let done_at = DONE_AT.iter().find(|(word, _)| *word == said.word);
-    let nowhere = is_step && done_at.is_some_and(|(_, by)| known.word(*by).is_none());
+    let nowhere = is_step && done_at.is_some_and(|(_, by)| word_of(known, *by).is_none());
     let mut laying = Laying {
         falls_on,
         nowhere,
@@ -1644,7 +1619,7 @@ impl<'a> Laying<'a> {
     fn said(&self, field: &str, shape: &Value, value: &Value) -> (String, Look) {
         let (project, root) = (self.project, self.root);
         let formula_typed = |value: &Value| {
-            super::typed_as(project, value).unwrap_or_else(|| "a formula".to_owned())
+            super::typed_as(project, value).unwrap_or_else(|| "an expression".to_owned())
         };
         let thing = |text: &str| {
             let table = schema::table_of(shape).or_else(|| {
@@ -1667,7 +1642,9 @@ impl<'a> Laying<'a> {
                 Some(name) => (name, Look::Thing),
                 None => (self.worded(field, text), Look::Plain),
             },
-            (Held::Mixed(_), value) if !value.is_object() || formula::word_of(value).is_some() => {
+            (Held::Mixed(_), value)
+                if !value.is_object() || expression::word_of(value).is_some() =>
+            {
                 (formula_typed(value), Look::Formula)
             }
             (_, Value::String(text)) => match thing(text) {
@@ -1681,7 +1658,7 @@ impl<'a> Laying<'a> {
                 if !held.is_empty()
                     && held
                         .values()
-                        .all(|one| !one.is_object() || formula::word_of(one).is_some())
+                        .all(|one| !one.is_object() || expression::word_of(one).is_some())
                     && matches!(schema::kind(root, shape), SchemaKind::Map(_)) =>
             {
                 (

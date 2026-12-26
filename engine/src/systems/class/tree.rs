@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ui::egui::{Pos2, Rect, Vec2};
 
 use crate::core::content::{Content, RowCheck, SchemaMark};
-use crate::core::script::{Formula, condition};
+use crate::core::script::{Formula, YesNoFormula, condition};
 use crate::core::text::LineText;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
@@ -42,7 +42,7 @@ pub struct SkillNode {
     pub after: Vec<LearnedFirst>,
     /// From which level it can be learned.
     pub level: Option<u32>,
-    pub requires: Option<Formula>,
+    pub requires: Option<YesNoFormula>,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,7 +75,7 @@ struct SkillNodeRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(transform = SchemaMark::Condition.with(true))]
-    requires: Option<Formula>,
+    requires: Option<YesNoFormula>,
     /// What saves know it by.
     #[schemars(transform = SchemaMark::Identity.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the name the skill's file was made by"))]
@@ -193,7 +193,7 @@ impl SkillTree {
             rank: first.rank,
         });
         let level = node.level.map(|level| AccessRequirement::Level { level });
-        let condition = node.requires.as_ref();
+        let condition = node.requires.as_deref();
         let condition = condition.map(|condition| AccessRequirement::Condition { condition });
         first.chain(level).chain(condition)
     }

@@ -21,7 +21,8 @@ use crate::core::script::formula::asking_words;
 use crate::core::script::steps::{headings, plain_steps};
 use crate::core::script::{
     After, Arrow, EventDef, Expr, FallsOn, Formula, Heading, Lowering, Mixed, Named, NoHeading,
-    RowDef, ScriptEffect, ScriptEvent, StepDef, Steps, Them, Vocabulary, Who, read_mixed,
+    NumberFormula, RowDef, ScriptEffect, ScriptEvent, StepDef, Steps, Them, Vocabulary,
+    WhoAllAnywhere, WholeFormula, YesNoFormula, read_mixed,
 };
 use crate::core::units::{Meters, Seconds};
 use crate::systems::area::steps::only;
@@ -89,7 +90,7 @@ fn meant(statuses: &Option<StatusesMeant>) -> StatusFilter {
 /// How long a status is given for.
 #[derive(Clone)]
 pub enum LastsFor {
-    Seconds(Formula),
+    Seconds(NumberFormula),
     UntilRemoved,
 }
 
@@ -97,7 +98,7 @@ const UNTIL_REMOVED: &str = "until_removed";
 
 impl From<Formula> for LastsFor {
     fn from(formula: Formula) -> LastsFor {
-        LastsFor::Seconds(formula)
+        LastsFor::Seconds(formula.into())
     }
 }
 
@@ -134,7 +135,7 @@ impl JsonSchema for LastsFor {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let seconds = generator.subschema_for::<Formula>();
+        let seconds = generator.subschema_for::<NumberFormula>();
         json_schema!({ "anyOf": [{ "type": "string", "const": UNTIL_REMOVED }, seconds] })
     }
 }
@@ -146,10 +147,10 @@ pub struct ApplyStep {
     pub status: Named<StatusEffectDef>,
     #[schemars(transform = SchemaMark::Lacked.with("a time"))]
     pub r#for: LastsFor,
-    pub power: Option<Formula>,
+    pub power: Option<NumberFormula>,
     pub then: Option<Steps>,
     pub r#else: Option<Steps>,
-    pub who: Option<Who>,
+    pub who: Option<WhoAllAnywhere>,
 }
 
 impl StepDef for ApplyStep {
@@ -191,8 +192,8 @@ impl StepDef for ApplyStep {
 plain_steps! {
     RemoveStep {
         statuses: Option<StatusesMeant>,
-        count: Option<Formula>,
-        who: Option<Who>,
+        count: Option<WholeFormula>,
+        who: Option<WhoAllAnywhere>,
     } falls on Them => |step, cx| RemoveStatus {
         who: cx.who(&step.who),
         statuses: meant(&step.statuses),
@@ -246,11 +247,11 @@ headings! {
 }
 
 asking_words! {
-    GiverWord { status: Option<StatusEffectId> } => |word, _cx, of| Expr::query(StatusSource {
+    GiverWord { status: Option<StatusEffectId> } gives Actor => |word, _cx, of| Expr::query(StatusSource {
         of,
         effect: word.status,
     });
-    HasStatusWord { statuses: StatusesMeant } => |word, _cx, of| Expr::query(HasStatus {
+    HasStatusWord { statuses: StatusesMeant } gives Boolean => |word, _cx, of| Expr::query(HasStatus {
         of,
         statuses: word.statuses.filter(),
     });
@@ -311,9 +312,9 @@ impl BoostedStat {
 pub struct BoostRow {
     pub stat: BoostedStat,
     #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
-    pub by: Formula,
+    pub by: NumberFormula,
     pub share: Option<bool>,
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
 }
 
 impl RowDef for BoostRow {
@@ -346,14 +347,14 @@ impl RowDef for BoostRow {
 #[derive(Clone)]
 pub enum ResistedShare {
     Immune,
-    Share(Formula),
+    Share(NumberFormula),
 }
 
 const IMMUNE: &str = "immune";
 
 impl From<Formula> for ResistedShare {
     fn from(formula: Formula) -> ResistedShare {
-        ResistedShare::Share(formula)
+        ResistedShare::Share(formula.into())
     }
 }
 
@@ -390,13 +391,13 @@ impl JsonSchema for ResistedShare {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let share = generator.subschema_for::<Formula>();
+        let share = generator.subschema_for::<NumberFormula>();
         json_schema!({ "anyOf": [{ "type": "string", "const": IMMUNE }, share] })
     }
 }
 
 /// Lowers a test judged on each blow, where *them* is whoever stands at the other end of it.
-fn on_blow(cx: &mut Lowering, when: &Option<Formula>, them: &str) -> Option<Expr> {
+fn on_blow(cx: &mut Lowering, when: &Option<YesNoFormula>, them: &str) -> Option<Expr> {
     let when = when.as_ref()?;
     let them = Expr::Event {
         event: them.to_owned(),
@@ -412,7 +413,7 @@ pub struct ResistRow {
     #[schemars(transform = SchemaMark::Lacked.with("a share"))]
     #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: ResistedShare,
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
     pub id: Option<String>,
 }
 
@@ -451,8 +452,8 @@ pub struct EmpowerRow {
     pub against: Option<EmpowerAgainst>,
     #[schemars(transform = SchemaMark::Lacked.with("a share"))]
     #[schemars(transform = SchemaMark::Share.with(true))]
-    pub by: Formula,
-    pub when: Option<Formula>,
+    pub by: NumberFormula,
+    pub when: Option<YesNoFormula>,
     pub id: Option<String>,
 }
 
@@ -481,7 +482,7 @@ impl RowDef for EmpowerRow {
 #[serde(deny_unknown_fields)]
 pub struct WardRow {
     pub statuses: Option<StatusesMeant>,
-    pub when: Option<Formula>,
+    pub when: Option<YesNoFormula>,
 }
 
 impl RowDef for WardRow {

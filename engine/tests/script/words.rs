@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::{ContentScope, with_content};
-use engine::core::script::{Ask, Facts, Formula, Node, Variable, VariableType, Vocabulary};
+use engine::core::script::{
+    Ask, Facts, Formula, Gives, Node, RunnerKind, ValueType, Variable, VariableType, Vocabulary,
+};
 use engine::core::text::{TextFx, TextInk};
 use engine::systems::dialogue::text::ScriptText;
 use engine::systems::messages::tags::TextRun;
@@ -11,8 +13,8 @@ use testkit::path;
 use crate::behaving::{content, each, lower};
 use crate::game::parse_in;
 
-/// What `word` comes to in the test of an `if` under `heading` of the kind of owner `kind`.
-fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> Value {
+/// What `word` asks under `heading` of the kind of owner `kind`, and the type of what it comes to.
+fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> (Value, ValueType) {
     let mut trigger = more.clone();
     // A shop is nobody itself.
     let someone = if kind == "shop" { "them" } else { "me" };
@@ -36,7 +38,8 @@ fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> Value {
     let (written, _) = with_content(ContentScope::of(content()), || {
         serde_json::to_value(&kept.expect("a value is kept").to)
     });
-    written.expect("an expression is written")
+    let comes_to = lowered[0].locals["found"];
+    (written.expect("an expression is written"), comes_to)
 }
 
 struct Says {
@@ -405,7 +408,7 @@ fn every_word_of_a_formula_asks_what_it_says_of_whom_it_names() {
         tag_names(&says.word, &mut asked);
     }
     each(vocabulary(), |says| {
-        let means = lowered(says.kind, says.heading, &says.more, &says.word);
+        let (means, comes_to) = lowered(says.kind, says.heading, &says.more, &says.word);
         assert_eq!(
             sorted(means),
             sorted(says.means),
@@ -413,12 +416,38 @@ fn every_word_of_a_formula_asks_what_it_says_of_whom_it_names() {
             says.word,
             says.kind
         );
+        assert!(
+            gives(&says.word, says.kind, comes_to),
+            "{} on a {} comes to {}",
+            says.word,
+            says.kind,
+            comes_to.said()
+        );
     });
     let known: BTreeSet<String> = Vocabulary::get().word_names().map(str::to_owned).collect();
     assert_eq!(
         known.difference(&asked).collect::<Vec<_>>(),
         Vec::<&String>::new()
     );
+}
+
+/// Whether the vocabulary says that `word` may give a value of the type `ty` on an owner of `kind`.
+fn gives(word: &Value, kind: &str, ty: ValueType) -> bool {
+    let Some(name) = word.get("type").and_then(Value::as_str) else {
+        return true;
+    };
+    match Vocabulary::get().gives(name) {
+        Gives::Always(always) => always == ty,
+        Gives::Worked => ValueType::Number.accepts(ty),
+        Gives::Asked => gives(&word["value"], kind, ty),
+        Gives::Them => ValueType::Actors.accepts(ty),
+        Gives::Held(types) => types.contains(&ty),
+        Gives::ByWord(of) => {
+            let own = word[name].as_str().expect("a word of its own");
+            of(own, RunnerKind::named(kind).expect("a kind of owner")) == Some(ty)
+        }
+        Gives::Named => true,
+    }
 }
 
 /// The words that are read only where a move, a wave's round or a failure stands, which the tests
@@ -438,7 +467,7 @@ fn every_formula_is_written_back_as_it_was_read() {
 #[test]
 fn a_distance_is_measured_from_whoever_the_steps_are_done_by() {
     let to = json!({ "type": "distance", "to": { "type": "them" } });
-    let of_item = lowered("item", "when_hit", &json!({}), &to);
+    let (of_item, _) = lowered("item", "when_hit", &json!({}), &to);
     let attacker = json!({ "type": "event", "event": "attacker" });
     assert_eq!(
         sorted(of_item),
