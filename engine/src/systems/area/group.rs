@@ -546,8 +546,6 @@ struct Laid<'a> {
     /// How long after they fell the game has what lives somewhere back.
     respawn: Option<Seconds>,
     flattening: Flattening,
-    /// How many places brought so far hold fog.
-    fogs: usize,
     errors: &'a mut Vec<FlattenError>,
 }
 
@@ -569,7 +567,6 @@ impl<'a> Laid<'a> {
             onto,
             respawn: (content.try_built::<GameSettings>()).map(|settings| settings.respawn),
             flattening: Flattening::default(),
-            fogs: 0,
             errors,
         }
     }
@@ -608,7 +605,6 @@ impl<'a> Laid<'a> {
                 laid.into_iter().for_each(one);
             }
             AreaModule::Place(place) => {
-                self.fogs += usize::from(place.fog.is_some());
                 place.lowered(self.onto.bounds).into_iter().for_each(one);
             }
             AreaModule::Building(building) => {
@@ -670,28 +666,16 @@ impl<'a> Laid<'a> {
         }];
         own.extend(copied.own.iter().cloned());
         self.check_named(group, def, &own[..1]);
-        let (start, fogs) = (self.flattening.modules.len(), self.fogs);
+        let start = self.flattening.modules.len();
         self.expand_nodes(copy, copied, (&def.children, ""), &own);
         let parts = &self.flattening.modules[start..];
-        let foggy = self.fogs > fogs;
         if parts.len() > MAX_PARTS {
             let found = format!("{} comes to {}", group.name(content), parts.len());
-            return self.refuse(
+            self.refuse(
                 copied.at.clone(),
                 "too many parts",
                 found,
                 format!("at most {MAX_PARTS} things in one copy"),
-            );
-        }
-        if foggy && copy.turn.quarter_turns().is_none() {
-            self.refuse(
-                copied.at.within("/turn"),
-                "not a quarter turn",
-                format!("{}°", copy.turn.0),
-                format!(
-                    "{} holds fog, which turns by quarter turns",
-                    group.name(content)
-                ),
             );
         }
     }

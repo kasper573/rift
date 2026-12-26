@@ -279,7 +279,7 @@ pub(super) fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Met
         LaidModule::Spawner(spawner) => spawner.within.bounds(),
         LaidModule::Population(lives) => lives.within.bounds(),
         LaidModule::Light(light) => Some(at(light.at)),
-        LaidModule::Fog(bank) => Some(bank.rect),
+        LaidModule::Fog(bank) => Some(bank.over.bounds()),
         LaidModule::Safe(ground) => Some(ground.bounds),
         LaidModule::Building(building) => Some(building.bounds()),
         LaidModule::Floor(floor) => Some(Rect::from_points(floor.outline.iter().copied())),

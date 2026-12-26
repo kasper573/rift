@@ -303,7 +303,7 @@ fn a_class_is_refused_where_its_levels_or_its_tree_lead_nowhere() {
         (
             "health at a level",
             json!({ "stats": { "health": 5.0 } }),
-            "starts with",
+            "not a character's",
         ),
         (
             "a skill taught twice",
@@ -621,8 +621,13 @@ fn the_settings_are_refused_where_players_could_not_start_or_trade() {
     for (case, fields, rule) in [
         (
             "no class to start as",
-            json!({ "player": { "classes": [], "stats": testkit::stats(30.0) } }),
+            json!({ "player": { "classes": [], "stats": testkit::character_stats(30.0) } }),
             "out of range",
+        ),
+        (
+            "health to start with",
+            json!({ "player": { "classes": [path("class", "hero")], "stats": testkit::stats(30.0) } }),
+            "not a character's",
         ),
         (
             "a currency that never changes hands",

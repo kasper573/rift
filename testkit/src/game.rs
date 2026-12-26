@@ -316,7 +316,7 @@ impl Game {
             .settings(json!({
                 "name": "Test",
                 "start": { "area": path("area", area), "x": x, "y": y },
-                "player": { "classes": [path("class", "hero")], "stats": stats(30.0) },
+                "player": { "classes": [path("class", "hero")], "stats": character_stats(30.0) },
             }))
     }
 
@@ -1212,9 +1212,16 @@ impl Map {
 /// A fighter's stats at full `health`: six damage a hit at 1.2 hits a second from a metre and a half
 /// away, walking four metres a second, working resources at their stated time and chances.
 pub fn stats(health: f32) -> Value {
+    let mut stats = character_stats(health);
+    stats["health"] = json!(health);
+    stats
+}
+
+/// What every character of a test's game has before its class adds to it: a fighter's [`stats`],
+/// as a character starts with all the health it has.
+pub fn character_stats(max_health: f32) -> Value {
     json!({
-        "health": health,
-        "max_health": health,
+        "max_health": max_health,
         "damage": 6.0,
         "attack_speed": 1.2,
         "attack_delay": 200.0,

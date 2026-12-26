@@ -3573,7 +3573,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             LaidModule::Object(object) => corner_outside(object.shape.bounds()),
             LaidModule::Prop(prop) => outside(prop.at),
             LaidModule::Strewn(strewn) => corner_outside(strewn.bounds()),
-            LaidModule::Fog(bank) => corner_outside(bank.rect),
+            LaidModule::Fog(bank) => corner_outside(bank.over.bounds()),
             LaidModule::Light(light) => outside(light.at),
             LaidModule::Resident(resident) => outside(resident.at),
             LaidModule::Spawner(spawner) => spawner

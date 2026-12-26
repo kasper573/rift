@@ -35,7 +35,7 @@ use crate::systems::shop::{Sale, ShopId, ShopLedger};
 use crate::systems::skill::{
     BasicAttack, Cooldowns, Hotbar, HotbarEntry, HotbarSlot, Learned, Rank, SkillId,
 };
-use crate::systems::stat::{self, StatKind, Stats};
+use crate::systems::stat::{self, Stats};
 use crate::systems::status::{
     CarriedStatus, CarriedStatuses, StatusBeat, StatusEffectId, StatusInstance, Statuses, Trait,
 };
@@ -162,8 +162,7 @@ impl CharacterSnapshot {
         CharacterSnapshot::of_class(content, name, def.first_class())
     }
 
-    /// A new character of `class`: in the class's look, with its starting items on and the mana it
-    /// starts with.
+    /// A new character of `class`: in the class's look, with its starting items on.
     pub fn of_class(content: &Content, name: &str, class: ClassId) -> CharacterSnapshot {
         let def = class.get(content);
         CharacterSnapshot {
@@ -175,11 +174,7 @@ impl CharacterSnapshot {
             recipe_masteries: SavedList::default(),
             hotbar: SavedList::default(),
             basic_attack: None,
-            stats: Stats(
-                (def.starting_mana.iter())
-                    .map(|&mana| (StatKind::Mana, mana))
-                    .collect(),
-            ),
+            stats: Stats::default(),
             bag: SavedList::default(),
             equipped: def.starting_items.iter().copied().collect(),
             known_areas: SavedList::default(),
@@ -711,7 +706,7 @@ pub fn materialize(
         now: taken,
         reset: clock.reset,
     };
-    let mut stats = def(content).stats.clone().filled();
+    let mut stats = Stats(def(content).stats.0.clone());
     stats.0.extend(&snapshot.stats.0);
     let mut discovered = Discovered::starting_in(start.area);
     for &known in snapshot.known_areas.iter() {

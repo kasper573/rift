@@ -436,6 +436,32 @@ impl StoodOn {
             .map(|(index, (_, deck))| (index, deck))
     }
 
+    /// The ground under every deck and climb laid here and not in `before`, or there and not here.
+    pub fn changes_from(&self, before: &StoodOn) -> Vec<Rect<Meters>> {
+        fn gone<T: PartialEq>(
+            from: &[(Rect<Meters>, T)],
+            to: &[(Rect<Meters>, T)],
+        ) -> Vec<Rect<Meters>> {
+            (from.iter())
+                .filter(|laid| !to.contains(laid))
+                .map(|(bounds, _)| *bounds)
+                .collect()
+        }
+        let mut changed = gone(&self.decks, &before.decks);
+        changed.extend(gone(&before.decks, &self.decks));
+        changed.extend(gone(&self.climbs, &before.climbs));
+        changed.extend(gone(&before.climbs, &self.climbs));
+        changed
+    }
+
+    /// Every climb reaching into `rect`.
+    pub fn climbs_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &ClimbLine> {
+        self.climbs
+            .iter()
+            .filter(move |(bounds, _)| bounds.intersects(&rect))
+            .map(|(_, climb)| climb)
+    }
+
     pub fn decks(&self) -> impl Iterator<Item = &Deck> {
         self.decks.iter().map(|(_, deck)| deck)
     }

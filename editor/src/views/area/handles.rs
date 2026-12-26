@@ -5,7 +5,7 @@
 //! the pointer.
 
 use engine::core::geometry::inside_outline;
-use engine::core::math::{Offset, Pos, Rect};
+use engine::core::math::{Offset, Pos};
 use engine::core::units::Meters;
 use engine::systems::area::AreaModule;
 use engine::systems::build::Lattice;
@@ -407,16 +407,9 @@ fn dragged(
     match handle {
         Handle::Point(index) => {
             let (mut points, _) = points_of(module, piece).ok_or("Nothing here has points")?;
-            let to = snap(to, fine);
-            if boxes_only(module) {
-                let across = points.get((index + 2) % 4).ok_or("The corner is gone")?;
-                points = draw::box_outline(Rect::from_points([*across, to]));
-            } else {
-                *points.get_mut(index).ok_or("The point is gone")? = to;
-            }
+            *points.get_mut(index).ok_or("The point is gone")? = snap(to, fine);
             set_points(&mut changed, piece, points);
         }
-        Handle::Add(_) if boxes_only(module) => return Err(FOG_TAKES_BOXES.to_owned()),
         Handle::Add(after) => {
             let (mut points, _) = points_of(module, piece).ok_or("Nothing here has points")?;
             if after >= points.len() {
@@ -456,13 +449,6 @@ fn dragged(
     }
     Ok(changed)
 }
-
-/// Whether the outline of `module` must stay a box, as fog's does.
-fn boxes_only(module: &AreaModule) -> bool {
-    matches!(module, AreaModule::Place(place) if place.fog.is_some())
-}
-
-const FOG_TAKES_BOXES: &str = "Fog takes boxes only";
 
 /// Makes the drag of `handle` of the module at `node`, from `from` to `to`, as one step.
 pub(super) fn finish(
@@ -509,10 +495,6 @@ pub(super) fn add_at(
     if after >= points.len() {
         return;
     }
-    if boxes_only(module) {
-        editor.warn(FOG_TAKES_BOXES);
-        return;
-    }
     let (from, to) = (points[after], points[(after + 1) % points.len()]);
     points.insert(after + 1, snap(from + (to - from) * 0.5, false));
     let mut changed = module.clone();
@@ -538,10 +520,6 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
     };
     if picked >= points.len() || is_steps(frame, &module) {
         return false;
-    }
-    if boxes_only(&module) {
-        editor.warn(FOG_TAKES_BOXES);
-        return true;
     }
     let least = if closed { 3 } else { 2 };
     if points.len() <= least {

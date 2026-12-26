@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use bevy::math::{DVec3, Vec2, Vec3};
+use bevy::math::{DVec2, DVec3, Vec2, Vec3};
 use serde::Serialize;
 
 use super::look::{CapLook, FacedWall, PostsLook, WallLook, WallPieces};
 use super::mesh::{BuiltModel, Face, Lay, Mesher, vertex};
-use super::stood::{BuiltKey, BuiltPiece, BuiltShape};
+use super::stood::{BuiltKey, BuiltMass, BuiltPiece, BuiltShape};
 use super::{Along, StandsAlong, WallCrest};
 use crate::core::carve::Opening;
 use crate::core::content::{Content, ContentScope, with_content};
@@ -408,43 +408,100 @@ impl LaidShape {
         }
         mesher.finish()
     }
-}
 
-/// The way to the left of one going along `way` over the ground, east and south.
-fn left(way: Vec2) -> Vec2 {
-    Vec2::new(-way.y, way.x)
-}
-
-fn level(at: Vec2, height: f32) -> Vec3 {
-    Vec3::new(at.x, height, at.y)
-}
-
-/// A wall along `line`, its body from `lo` to `hi` left of it: a face on either side, its top,
-/// an end wherever it stands free, and its coping.
-fn wall(mesher: &mut Mesher, look: &FacedWall, (lo, hi): (f32, f32), line: &[[f32; 4]]) {
-    let points: Vec<Vec2> = line
-        .iter()
-        .map(|point| Vec2::new(point[0], point[1]))
-        .collect();
-    let count = points.len();
-    if count < 2 {
-        return;
+    /// The walls and posts of the shape, each wall by the stretches of its line. What its slabs
+    /// and its steps lie over is told by the decks and climbs they are.
+    pub(super) fn masses(&self) -> Vec<BuiltMass> {
+        self.parts
+            .iter()
+            .flat_map(|part| match part {
+                LaidPart::Wall { look, across, line } => {
+                    let proud = look.cap.map_or(0.0, |cap| cap.proud.0 as f32);
+                    let (lo, hi) = (across[0] - proud, across[1] + proud);
+                    let course = WallLine::of(line);
+                    line.windows(2)
+                        .enumerate()
+                        .map(|(at, ends)| {
+                            let corner = |at: usize, off: f32| {
+                                (course.points[at] + course.mitre(at) * off).as_dvec2()
+                            };
+                            let ring = vec![
+                                corner(at, lo),
+                                corner(at + 1, lo),
+                                corner(at + 1, hi),
+                                corner(at, hi),
+                            ];
+                            BuiltMass {
+                                rings: vec![ring],
+                                low: ends[0][2].min(ends[1][2]),
+                                high: ends[0][3].max(ends[1][3]),
+                            }
+                        })
+                        .collect()
+                }
+                LaidPart::Post {
+                    thick,
+                    at,
+                    low,
+                    high,
+                    ..
+                } => {
+                    let half = f64::from(*thick) / 2.0;
+                    let corners = [(-half, -half), (half, -half), (half, half), (-half, half)];
+                    let at = Vec2::from_array(*at).as_dvec2();
+                    vec![BuiltMass {
+                        rings: vec![corners.map(|off| at + DVec2::from(off)).to_vec()],
+                        low: *low,
+                        high: *high,
+                    }]
+                }
+                LaidPart::Slab { .. } | LaidPart::Flight { .. } => Vec::new(),
+            })
+            .collect()
     }
-    let closed = count > 3 && points[0].distance(points[count - 1]) <= NO_LENGTH;
-    let ways: Vec<Vec2> = points
-        .windows(2)
-        .map(|ends| (ends[1] - ends[0]).normalize_or_zero())
-        .collect();
-    // Where the wall's corner lies off the line's, a metre left of the line.
-    let mitre = |at: usize| -> Vec2 {
+}
+
+/// The line a wall runs along: the way along each stretch of it, and whether it runs round to where
+/// it starts.
+struct WallLine {
+    points: Vec<Vec2>,
+    ways: Vec<Vec2>,
+    closed: bool,
+}
+
+impl WallLine {
+    fn of(line: &[[f32; 4]]) -> WallLine {
+        let points: Vec<Vec2> = line
+            .iter()
+            .map(|point| Vec2::new(point[0], point[1]))
+            .collect();
+        let closed = match points.as_slice() {
+            [first, _, _, .., last] => first.distance(*last) <= NO_LENGTH,
+            _ => false,
+        };
+        let ways = points
+            .windows(2)
+            .map(|ends| (ends[1] - ends[0]).normalize_or_zero())
+            .collect();
+        WallLine {
+            points,
+            ways,
+            closed,
+        }
+    }
+
+    /// Where the wall's corner lies off its line's at the point `at`, a metre left of the line.
+    fn mitre(&self, at: usize) -> Vec2 {
+        let WallLine { ways, closed, .. } = self;
+        let last = self.points.len() - 1;
         let before = match at {
-            0 if closed => Some(ways[count - 2]),
+            0 if *closed => Some(ways[last - 1]),
             0 => None,
             at => Some(ways[at - 1]),
         };
         let after = match at {
-            at if at < count - 1 => Some(ways[at]),
-            _ if closed => Some(ways[0]),
+            at if at < last => Some(ways[at]),
+            _ if *closed => Some(ways[0]),
             _ => None,
         };
         match (before, after) {
@@ -460,13 +517,37 @@ fn wall(mesher: &mut Mesher, look: &FacedWall, (lo, hi): (f32, f32), line: &[[f3
             (Some(way), None) | (None, Some(way)) => left(way),
             (None, None) => Vec2::ZERO,
         }
-    };
+    }
+}
+
+/// The way to the left of one going along `way` over the ground, east and south.
+fn left(way: Vec2) -> Vec2 {
+    Vec2::new(-way.y, way.x)
+}
+
+fn level(at: Vec2, height: f32) -> Vec3 {
+    Vec3::new(at.x, height, at.y)
+}
+
+/// A wall along `line`, its body from `lo` to `hi` left of it: a face on either side, its top,
+/// an end wherever it stands free, and its coping.
+fn wall(mesher: &mut Mesher, look: &FacedWall, (lo, hi): (f32, f32), line: &[[f32; 4]]) {
+    let course = WallLine::of(line);
+    let WallLine {
+        points,
+        ways,
+        closed,
+    } = &course;
+    let (count, closed) = (points.len(), *closed);
+    if count < 2 {
+        return;
+    }
     let tile = look.tile.0 as f32;
     let cap = look.cap;
     let mut walked = 0.0;
     for (at, way) in ways.iter().enumerate() {
         let (near, far) = (line[at], line[at + 1]);
-        let (near_out, far_out) = (mitre(at), mitre(at + 1));
+        let (near_out, far_out) = (course.mitre(at), course.mitre(at + 1));
         let corner = |point: Vec2, out: Vec2, across: f32| point + out * across;
         let length = points[at].distance(points[at + 1]);
         let (foot, top) = (near[2].min(far[2]), near[3].max(far[3]));

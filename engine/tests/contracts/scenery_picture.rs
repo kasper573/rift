@@ -43,8 +43,8 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{
-    BoxedNode, Game, Map, box_footprint, box_glb, boxes_glb, named_boxes_glb, path, pixels_png,
-    plain_png,
+    BoxedNode, Game, Map, box_footprint, box_glb, boxes_glb, cut_out_boxes_glb, named_boxes_glb,
+    path, pixels_png, plain_png,
 };
 
 use crate::gpu::Gpu;
@@ -123,6 +123,16 @@ const CORNER: Pos<Meters> = Pos::new(27.0, 29.0);
 const CORNER_BACK: f32 = 0.5;
 const CORNER_SIDE: f32 = 0.75;
 const CORNER_HIGH: f32 = 4.0;
+/// Where a hedge that fades stands, `HEDGE_SHEETS` walls one behind another `HEDGE_APART` metres
+/// apart, and a net that fades, which is cut out all over, each as wide as a wall and with the one
+/// the camera follows `BEHIND` metres behind it, south of all else of the field.
+const HEDGE: Pos<Meters> = Pos::new(24.0, 56.0);
+const NET: Pos<Meters> = Pos::new(9.0, 56.0);
+const HEDGE_SHEETS: u8 = 5;
+const HEDGE_APART: f32 = 0.3;
+/// How much redder than the bare field a net cut out all over may leave a pixel of the picture:
+/// what the picture's grain comes to.
+const RED_STRAY: f32 = 12.0;
 /// How far the camera pans each frame after the one it follows behind a wall, a walker's pace, and
 /// for how many frames, past what the picture's smoothing keeps of its earlier frames.
 const PAN_STEP: f64 = 0.05;
@@ -310,9 +320,10 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 /// level under their head, as the next step of a flight they climb. Nor does a wall with them on
 /// the eye's side of it, which hides nothing of them however near the eye it stands: the walls of
 /// the room they stand in, the one they walk along as the one behind their head. Toward the
-/// circle's edge the
-/// wall fades softly, and as evenly all round while the camera pans after the one it follows as
-/// while it holds still.
+/// circle's edge the wall fades softly, and as evenly all round while the camera pans after the one
+/// it follows as while it holds still. A hedge of many layers fades there as softly as a wall of
+/// one, and what is cut out of a prop's picture, as the card round a leaf, shows nothing there
+/// either.
 #[test]
 fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
     let gpu = crate::gpu::exclusive();
@@ -416,6 +427,13 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
         ("the deck stood on", DECK, DECK_HIGH, low, Seen::Underfoot),
         ("the step climbed to", STEP, 0.0, steep, Seen::Climbed),
         ("the room stood in", CORNER, 0.0, steep, Seen::InRoom),
+        (
+            "the net",
+            Pos::new(NET.x, NET.y - BEHIND),
+            0.0,
+            low,
+            Seen::CutOut,
+        ),
     ] {
         let foot = ORIGIN.world_point(followed, Meters(f64::from(floor)));
         let body = BodySpan {
@@ -478,6 +496,22 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
                         "out of the circle round the one followed, {what} shows whole {way} of \
                          them: {:?}",
                         shown(1.3, way)
+                    );
+                }
+            }
+            Seen::CutOut => {
+                let redness = |share: f32, way: Vec2| {
+                    let [r, g, b] =
+                        picture.around_pixel(center + way.normalize() * across * share, 1);
+                    r - (g + b) / 2.0
+                };
+                for way in [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y] {
+                    let bare = redness(1.3, way);
+                    let edge = redness(RIM_SPREAD, way);
+                    assert!(
+                        edge - bare < RED_STRAY,
+                        "{what}, cut out all over, shows nothing on the clearing's soft edge {way} \
+                         of the one followed: {edge} there, {bare} out of the circle"
                     );
                 }
             }
@@ -545,6 +579,7 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
     for (what, wall) in [
         ("the area's wall", WALL),
         ("the wall shown alone", SHOWN_WALL),
+        ("the hedge", HEDGE),
     ] {
         let body_at = |x: f64| {
             let foot = ORIGIN.world_point(Pos::new(x, wall.y - BEHIND), Meters(0.0));
@@ -678,8 +713,8 @@ fn a_scenery_takes_in_an_edit_drawing_each_wall_cut_as_it_was_until_it_stands_an
 /// in a circle round them; the end of a wall beside the way to them cleared on the side, east or
 /// west, the wall reaches out toward them on the picture; the end of a wall aside the way to
 /// them, whole on that side; a prop behind them, whole; a floor
-/// they stand on, whole before their feet; a step before them, whole; and the walls of a room
-/// they stand in, whole round them.
+/// they stand on, whole before their feet; a step before them, whole; the walls of a room they
+/// stand in, whole round them; and a prop before them cut out all over, nowhere.
 #[derive(Clone, Copy)]
 enum Seen {
     Round,
@@ -689,6 +724,7 @@ enum Seen {
     Underfoot,
     Climbed,
     InRoom,
+    CutOut,
 }
 
 /// A door bodies go through swings out of the way of one that comes to it, and shut again
@@ -1261,6 +1297,70 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
     );
 }
 
+/// Fog fills the ground of the place it lies in, whatever its shape: seen from above, a place of
+/// two boxes laid side by side round a corner lies under it from end to end, as thick where the
+/// boxes meet as elsewhere, and the ground the place bends round lies clear.
+#[test]
+fn fog_fills_the_shape_of_its_place_and_no_ground_round_it() {
+    let gpu = crate::gpu::exclusive();
+    let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
+    let eye = middle + Vec3::new(0.0, EYE_HEIGHT, EYE_BACK);
+    let bank = json!({
+        "type": "place",
+        "outlines": [
+            testkit::box_border([4.0, 4.0, 12.0, 24.0]),
+            testkit::box_border([16.0, 4.0, 12.0, 12.0]),
+        ],
+        "fog": { "sight": 26.0, "depth": 8.0, "edge": 1.0 },
+    });
+    let spots = [
+        (10.0, 22.0),
+        (10.0, 10.0),
+        (16.0, 10.0),
+        (22.0, 10.0),
+        (22.0, 22.0),
+        (2.0, 16.0),
+    ];
+    let seen = |modules: serde_json::Value| {
+        let mut staged = stage(&gpu, open(modules), eye, middle, plain_video());
+        let picture = staged.shoot();
+        spots.map(|(x, y)| picture.around(ORIGIN.world_point(Pos::new(x, y), Meters(0.0)), 3))
+    };
+    let clear = seen(json!([]));
+    let misty = seen(json!([bank]));
+    let veiled: Vec<f32> = clear
+        .iter()
+        .zip(&misty)
+        .map(|(clear, misty)| {
+            let off = clear
+                .iter()
+                .zip(misty)
+                .map(|(clear, misty)| (misty - clear).abs());
+            off.sum()
+        })
+        .collect();
+    let [one_end, bend, seam, other_end, notch, beside] = veiled[..] else {
+        panic!("a reading a spot");
+    };
+    for (place, fog) in [
+        ("one end", one_end),
+        ("the bend", bend),
+        ("the seam", seam),
+        ("the other end", other_end),
+    ] {
+        assert!(
+            fog > 0.7 * bend && fog > 30.0,
+            "fog lies as thick over {place} as over the rest of the place: {veiled:?}"
+        );
+    }
+    for (place, fog) in [
+        ("the ground the place bends round", notch),
+        ("the ground beside it", beside),
+    ] {
+        assert!(fog < 6.0, "{place} lies clear: {veiled:?}");
+    }
+}
+
 /// What a model marks as glowing shines with its own colour whatever light falls on it: its side
 /// in the shade is far brighter than the same side of a twin that doesn't glow, seen near and from
 /// so far that both are drawn as pictures of themselves, until the twin's file marks it as glowing
@@ -1653,8 +1753,22 @@ fn field() -> Game {
 /// it from a camera looking down over it.
 fn walls() -> Game {
     let row = ".".repeat(32);
-    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    let rows: Vec<&str> = (0..64).map(|_| row.as_str()).collect();
+    let sheet = Vec3::new(2.0 * WALL_HALF as f32, 10.0, 0.1);
+    let sheets: Vec<(Vec3, Vec3)> = (0..HEDGE_SHEETS)
+        .map(|nth| (Vec3::NEG_Z * HEDGE_APART * f32::from(nth), sheet))
+        .collect();
     Game::new()
+        .prop_of(
+            "hedge",
+            boxes_glb(&sheets, "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({ "footprint": [], "fade": true }),
+        )
+        .prop_of(
+            "net",
+            cut_out_boxes_glb(&sheets, "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({ "footprint": [], "fade": true }),
+        )
         .prop_of(
             "wall",
             box_glb(
@@ -1727,6 +1841,8 @@ fn walls() -> Game {
                 { "type": "thing", "prop": path("prop", "deck"), "at": { "x": DECK.x, "y": DECK.y } },
                 { "type": "thing", "prop": path("prop", "loft"), "at": { "x": LOFT.x, "y": LOFT.y } },
                 { "type": "thing", "prop": path("prop", "step"), "at": { "x": STEP.x, "y": STEP.y } },
+                { "type": "thing", "prop": path("prop", "hedge"), "at": { "x": HEDGE.x, "y": HEDGE.y } },
+                { "type": "thing", "prop": path("prop", "net"), "at": { "x": NET.x, "y": NET.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)

@@ -27,6 +27,7 @@ use bevy_platform::collections::{HashMap, HashSet};
 
 use crate::core::aged::{Ages, Kept};
 use crate::core::budget::{Held, Pool, Taken};
+use crate::core::geometry::nearest_on;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::units::{Bytes, GROUND_ORIGIN, MeterPos, Meters};
 
@@ -2058,12 +2059,5 @@ fn distance_to_rect(rect: Rect<Meters>, at: Pos<Meters>) -> f64 {
 }
 
 fn distance_to_segment(a: Pos<Meters>, b: Pos<Meters>, point: Pos<Meters>) -> f64 {
-    let along = b - a;
-    let length2 = along.square_length();
-    let nearest = if length2 < f64::EPSILON {
-        a
-    } else {
-        a + along * ((point - a).dot(along) / length2).clamp(0.0, 1.0)
-    };
-    nearest.distance(point).0
+    nearest_on(a, b, point).distance(point).0
 }

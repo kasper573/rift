@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{Chunk, InChunk};
 use crate::core::content::Content;
+use crate::core::geometry::nearest_on;
 use crate::core::interpolate::{
     Interpolate, InterpolatePlugin, Jumps, PlaybackSystems, RenderValueSystems,
 };
@@ -956,14 +957,7 @@ fn plan_on(
 }
 
 fn distance_to_segment(a: Pos<Meters>, b: Pos<Meters>, point: Pos<Meters>) -> Meters {
-    let along = b - a;
-    let length2 = along.square_length();
-    let nearest = if length2 < f64::EPSILON {
-        a
-    } else {
-        a + along * ((point - a).dot(along) / length2).clamp(0.0, 1.0)
-    };
-    nearest.distance(point)
+    nearest_on(a, b, point).distance(point)
 }
 
 fn airborne(world: &World, entity: Entity) -> bool {

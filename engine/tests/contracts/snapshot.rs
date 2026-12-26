@@ -744,25 +744,29 @@ fn serving(content: Content, area: &str) -> Sim {
 }
 
 #[test]
-fn a_new_character_has_the_mana_its_class_starts_it_with_up_to_the_most_it_holds() {
-    for (starts, has) in [(None, 20.0), (Some(5.0), 5.0), (Some(50.0), 20.0)] {
-        let content = Game::new()
-            .area("yard", &Map::open(9, 9), json!([]))
-            .hero("yard", 4.0, 4.0)
-            .edit_settings(|settings| settings["player"]["stats"]["max_mana"] = json!(20.0))
-            .edit("class", "hero", |hero| {
-                if let Some(mana) = starts {
-                    hero["starting_mana"] = json!(mana);
-                }
-            })
-            .load();
-        let mut sim = serving(content, "yard");
-        sim.plan(stat::SettleVitals::default());
-        let character = sim.sign_in(1, "Wynn", None);
-        sim.run(0.1);
-        let held = stat::current(&sim.world, character, Vital::Mana);
-        assert_eq!(held, has, "{starts:?}");
-    }
+fn a_new_character_has_all_the_health_and_mana_its_level_and_what_it_wears_give_it() {
+    let content = Game::new()
+        .area("yard", &Map::open(9, 9), json!([]))
+        .hero("yard", 4.0, 4.0)
+        .edit_settings(|settings| {
+            settings["player"]["stats"]["max_health"] = json!(30.0);
+            settings["player"]["stats"]["max_mana"] = json!(20.0);
+        })
+        .sword()
+        .edit("item", "sword", |sword| {
+            sword["while_active"] = json!([{ "boost": { "stat": "max_health", "by": 4.0 } }])
+        })
+        .edit("class", "hero", |hero| {
+            hero["stats"] = json!({ "max_health": 5.0, "max_mana": 3.0 });
+            hero["starting_items"] = json!([path("item", "sword")]);
+        })
+        .load();
+    let mut sim = serving(content, "yard");
+    sim.plan(stat::SettleVitals::default());
+    let character = sim.sign_in(1, "Wynn", None);
+    sim.run(0.1);
+    let held = Vital::BOTH.map(|vital| stat::current(&sim.world, character, vital));
+    assert_eq!(held, [39.0, 23.0]);
 }
 
 /// A character with every part of one filled. It names each field, so a part added to a

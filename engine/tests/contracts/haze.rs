@@ -2,9 +2,12 @@ use bevy::asset::AssetPlugin;
 use bevy::light::Atmosphere;
 use bevy::prelude::*;
 use bevy::transform::{TransformPlugin, TransformSystems};
+use engine::core::geometry::{GroundPiece, corners};
+use engine::core::math::{Pos, Rect};
 use engine::core::render::world::SIGHT_LENGTHS;
 use engine::core::render::world::air::{FlatAir, FlatAirPlugin};
-use engine::core::render::world::haze::{HazeBox, HazeSight};
+use engine::core::render::world::haze::{HazeBank, HazeBox, HazeShape, HazeSight};
+use engine::core::units::Meters;
 
 const FOV: f32 = std::f32::consts::FRAC_PI_3;
 const ASPECT: f32 = 16.0 / 9.0;
@@ -77,15 +80,31 @@ fn a_camera_looks_through_the_haze_its_rays_cross_and_no_other() {
 
     // A bank a hundred metres across each way from its middle, seen a hundred metres through
     // its thickest air, a third of it left ten metres up.
-    let bank = HazeBox {
-        low: Vec2::splat(-100.0),
-        high: Vec2::splat(100.0),
-        floor: 0.0,
-        fall: 10.0,
-        thickest: SIGHT_LENGTHS / 100.0,
-        edge: 0.0,
-        glow: Vec3::ZERO,
+    let over = |outlines: &[Vec<Pos<Meters>>], edge: f32| {
+        let pieces = GroundPiece::covered_by(outlines);
+        let [piece] = pieces.as_slice() else {
+            panic!("ground of one piece");
+        };
+        let corner = |at: Pos<Meters>| Vec2::new(at.x as f32, at.y as f32);
+        HazeBank {
+            within: HazeBox {
+                low: corner(piece.bounds().min()),
+                high: corner(piece.bounds().max()),
+                floor: 0.0,
+                fall: 10.0,
+                thickest: SIGHT_LENGTHS / 100.0,
+                edge,
+                glow: Vec3::ZERO,
+            },
+            shape: HazeShape::of(piece),
+        }
     };
+    let from_to = |low: (f64, f64), high: (f64, f64)| {
+        let ends = [Pos::new(low.0, low.1), Pos::new(high.0, high.1)];
+        corners(Rect::from_points(ends)).to_vec()
+    };
+    let whole = from_to((-100.0, -100.0), (100.0, 100.0));
+    let bank = over(std::slice::from_ref(&whole), 0.0);
     let level = bank.crossed(Vec3::ZERO, Vec3::X * 100.0);
     assert!(
         (level - SIGHT_LENGTHS).abs() < 0.01,
@@ -118,10 +137,29 @@ fn a_camera_looks_through_the_haze_its_rays_cross_and_no_other() {
         (into - SIGHT_LENGTHS).abs() < 0.01,
         "and through what lies between it and what it looks at inside: {into}"
     );
-    let soft = HazeBox { edge: 50.0, ..bank };
+    let soft = over(&[whole], 50.0);
     assert!(
         soft.crossed(beside, Vec3::X * 90.0) < bank.crossed(beside, Vec3::X * 90.0) / 5.0,
         "a bank thins out toward its sides"
+    );
+
+    // A bank bent round a corner, of two boxes laid side by side, its sides soft.
+    let bent = over(
+        &[
+            from_to((-100.0, -100.0), (0.0, 100.0)),
+            from_to((0.0, -100.0), (100.0, 0.0)),
+        ],
+        20.0,
+    );
+    let past_the_bend = bent.crossed(Vec3::new(30.0, 0.0, 90.0), Vec3::new(90.0, 0.0, 30.0));
+    assert_eq!(
+        past_the_bend, 0.0,
+        "a line over the ground the bank bends round crosses none of it"
+    );
+    let through = bent.crossed(Vec3::new(-50.0, 0.0, -50.0), Vec3::new(50.0, 0.0, -50.0));
+    assert!(
+        (through - SIGHT_LENGTHS).abs() < 0.01,
+        "and no gap shows where the pieces it is made of meet: {through}"
     );
 }
 

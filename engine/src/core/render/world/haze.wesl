@@ -40,6 +40,9 @@ struct FullscreenVertexOutput {
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var sky_picture: texture_2d<f32>;
 @group(0) @binding(4) var sky_sampler: sampler;
+// How far in from its sides each point of the box round a bank lies, in metres, a layer a bank.
+@group(0) @binding(5) var shapes: texture_2d_array<f32>;
+@group(0) @binding(6) var between: sampler;
 
 const TAU: f32 = 6.2831855;
 // The depth the sky is taken to lie at: far enough that a line of sight to it has left every
@@ -54,9 +57,10 @@ const ONWARD: f32 = 0.8;
 // span a good part of the sky.
 const SKY_LIFT: f32 = 0.3;
 const SKY_WIDELY: f32 = 4.5;
-// Where along a stretch a bank's sides are weighed, and how much each place counts.
-const WEIGHED_AT: array<f32, 4> = array<f32, 4>(0.0694318, 0.3300095, 0.6699905, 0.9305682);
-const WEIGHS: array<f32, 4> = array<f32, 4>(0.1739274, 0.3260726, 0.3260726, 0.1739274);
+// The stretches a line of sight's way over a bank is gone along in: as many as tell one side of
+// a bank from the next.
+const STRETCHES: u32 = 16u;
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if haze.count == 0u {
@@ -70,7 +74,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var crossed = 0.0;
     var shed = vec3<f32>(0.0);
     for (var index = 0u; index < haze.count; index++) {
-        let fog = fog_crossed(haze.boxes[index], eye, way);
+        let fog = fog_crossed(index, eye, way);
         crossed += fog;
         shed += haze.boxes[index].glow * fog;
     }
@@ -89,34 +93,79 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(light * view.exposure * cover, cover);
 }
 
-// The fog of `bank` between the eye and the end of `way`: thickest at the bank's floor, falling
-// to a third (by e) every `fall` metres up, summed along the way by the closed form of that
-// fall, and thinned toward the bank's sides.
-fn fog_crossed(bank: HazeBox, eye: vec3<f32>, way: vec3<f32>) -> f32 {
-    let across = span(eye.x, way.x, bank.low.x, bank.high.x);
-    let along = span(eye.z, way.z, bank.low.y, bank.high.y);
+// The fog of the `bank`th bank between the eye and the end of `way`. The way over the box round
+// the bank is gone along in stretches, each short enough for the line to sink and to near the
+// bank's sides evenly between its ends.
+fn fog_crossed(bank: u32, eye: vec3<f32>, way: vec3<f32>) -> f32 {
+    let air = haze.boxes[bank];
+    let across = span(eye.x, way.x, air.low.x, air.high.x);
+    let along = span(eye.z, way.z, air.low.y, air.high.y);
     let enter = max(max(across.x, along.x), 0.0);
     let leave = min(min(across.y, along.y), 1.0);
     if leave <= enter {
         return 0.0;
     }
-    let run = length(way) * (leave - enter);
+    var last = crossing(bank, air, eye + way * enter);
+    var crossed = 0.0;
+    for (var stretch = 1u; stretch <= STRETCHES; stretch++) {
+        let next = crossing(bank, air, eye + way * mix(enter, leave, f32(stretch) / f32(STRETCHES)));
+        crossed += thick_between(last.falls, next.falls) * sides_between(last.inward, next.inward, air.edge);
+        last = next;
+    }
+    return air.thickest * crossed * length(way) * (leave - enter) / f32(STRETCHES);
+}
+
+// Where a line of sight is on its way over a bank: how far in from the bank's sides, in metres, and
+// how many times over the bank's air has fallen to a third (by e) that high.
+struct Crossing {
+    inward: f32,
+    falls: f32,
+}
+
+fn crossing(bank: u32, air: HazeBox, at: vec3<f32>) -> Crossing {
+    let points = f32(textureDimensions(shapes).x);
+    let share = clamp((at.xz - air.low) / (air.high - air.low), vec2<f32>(0.0), vec2<f32>(1.0));
+    // The box's corners lie in the middle of the shape's outermost points.
+    let uv = (share * (points - 1.0) + 0.5) / points;
+    var out: Crossing;
+    out.inward = textureSampleLevel(shapes, between, uv, bank, 0.0).r;
     // Ground under the floor is taken to lie at it.
-    let entered = max(eye.y + way.y * enter - bank.floor, 0.0) / bank.fall;
-    let left = max(eye.y + way.y * leave - bank.floor, 0.0) / bank.fall;
+    out.falls = max(at.y - air.floor, 0.0) / air.fall;
+    return out;
+}
+
+// How thick the air stands from where it has fallen `entered` times to where it has `left`, of its
+// thickest, by the closed form of its fall.
+fn thick_between(entered: f32, left: f32) -> f32 {
     let rise = left - entered;
-    var thick = exp(-(entered + left) / 2.0);
     // A level line crosses air of one thickness, where the closed form divides by nothing.
     if abs(rise) > 1.0e-3 {
-        thick = (exp(-entered) - exp(-left)) / rise;
+        return (exp(-entered) - exp(-left)) / rise;
     }
-    var sides = 0.0;
-    for (var index = 0; index < 4; index++) {
-        let at = eye.xz + way.xz * mix(enter, leave, WEIGHED_AT[index]);
-        let inside = min(at - bank.low, bank.high - at) / max(bank.edge, 1.0e-3);
-        sides += WEIGHS[index] * clamp(inside.x, 0.0, 1.0) * clamp(inside.y, 0.0, 1.0);
+    return exp(-(entered + left) / 2.0);
+}
+
+// How thick a bank thinning over `thins` metres in from its sides stands between a point `a`
+// metres in from them and one `b` metres in, of how thick it stands in its middle.
+fn sides_between(a: f32, b: f32, thins: f32) -> f32 {
+    let edge = max(thins, 1.0e-3);
+    let low = min(a, b);
+    let high = max(a, b);
+    if low >= edge {
+        return 1.0;
     }
-    return bank.thickest * thick * run * sides;
+    if high <= 0.0 {
+        return 0.0;
+    }
+    if high - low < 1.0e-3 * edge {
+        return clamp(low / edge, 0.0, 1.0);
+    }
+    return (thinned_under(high, edge) - thinned_under(low, edge)) / (high - low);
+}
+
+fn thinned_under(inward: f32, edge: f32) -> f32 {
+    let thinned = clamp(inward, 0.0, edge);
+    return thinned * thinned / (2.0 * edge) + max(inward - edge, 0.0);
 }
 
 // The share of the way from `start`, going `step` along, that lies between `low` and `high`.

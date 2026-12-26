@@ -244,7 +244,7 @@ fn what_different_kinds_share_is_edited_as_one() {
 }
 
 #[test]
-fn a_place_that_is_no_box_says_why_it_takes_no_fog() {
+fn a_place_of_any_shape_takes_fog() {
     let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
     let slope = json!([corner(1.0, 1.0), corner(6.0, 1.0), corner(1.0, 6.0)]);
     let scene = json!([{ "type": "place", "safe": true, "outlines": [slope] }]);
@@ -260,9 +260,17 @@ fn a_place_that_is_no_box_says_why_it_takes_no_fog() {
     for events in support::click(opener) {
         frame(events);
     }
-    let offered = frame(Vec::new());
-    let barred = offered.any(|text| text.starts_with("Fog\nFog takes boxes only"));
-    assert!(barred, "{offered:?}");
+    frame(vec![egui::Event::Text("Fog".to_owned())]);
+    let offered = frame(Vec::new()).choice("Fog");
+    for events in support::click(offered) {
+        frame(events);
+    }
+    assert_eq!(support::refused(&mut editor), None);
+    let scene = support::scene(&editor, &area());
+    let Some(AreaModule::Place(place)) = scene[0].as_module() else {
+        panic!("the scene holds the place");
+    };
+    assert!(place.fog.is_some());
 }
 
 /// What is added to a thing whose kind has none of it is whole at once: the game takes it as it

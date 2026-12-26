@@ -27,6 +27,7 @@ use crate::core::ground::{
 };
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::render::world::gpu::arena::Housed;
+use crate::core::render::world::lids::StoodMass;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, LeftOut};
 use crate::systems::area::material::MaterialId;
@@ -894,6 +895,52 @@ pub struct BuiltPiece {
     pub housed: Housed,
 }
 
+impl BuiltPiece {
+    /// The ground under the box it fills.
+    pub fn ground(&self) -> Rect<Meters> {
+        let (low, high) = (self.shape.low.as_dvec3(), self.shape.high.as_dvec3());
+        let corners = [
+            (low.x, low.z),
+            (high.x, low.z),
+            (high.x, high.z),
+            (low.x, high.z),
+        ];
+        building::box_round(self.at, self.yaw, corners.into_iter().map(DVec2::from))
+    }
+
+    /// Whether `other` is built alike, on the same spot.
+    pub fn stands_as(&self, other: &BuiltPiece) -> bool {
+        self.shape.key == other.shape.key
+            && self.at == other.at
+            && self.yaw == other.yaw
+            && self.foot == other.foot
+    }
+
+    /// What of it stands solid on the ground, where it stands.
+    pub fn masses(&self, content: &Content) -> Vec<StoodMass> {
+        let stood = |mass: BuiltMass| StoodMass {
+            rings: (mass.rings.into_iter())
+                .map(|ring| {
+                    let corners = ring.into_iter();
+                    let placed = corners.map(|at| building::placed(self.at, self.yaw, at));
+                    placed.collect()
+                })
+                .collect(),
+            low: Meters(self.foot.0 + f64::from(mass.low)),
+            high: Meters(self.foot.0 + f64::from(mass.high)),
+        };
+        self.shape.masses(content).into_iter().map(stood).collect()
+    }
+}
+
+/// Something solid of a built shape, in the shape's own space: how low and how high it reaches, on
+/// the ground an odd number of `rings` go round.
+pub(super) struct BuiltMass {
+    pub rings: Vec<Vec<DVec2>>,
+    pub low: f32,
+    pub high: f32,
+}
+
 /// What tells a built shape from every other: a hash of all it is built from, the same for the
 /// same building of the same kinds wherever it stands and on whatever machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -950,6 +997,30 @@ impl BuiltShape {
                 }
             }
             BuiltOf::Laid(shape) => shape.model(),
+        }
+    }
+
+    /// What of the shape stands solid on the ground: a building's ground storey over all the ground
+    /// it is built on, and the walls and posts of what is laid.
+    fn masses(&self, content: &Content) -> Vec<BuiltMass> {
+        match &self.of {
+            BuiltOf::Building { building, piece: 0 } => {
+                let plan = BuildingPlan::of(content, building);
+                let out = storey::reach(&plan, 0);
+                (plan.shells(0).into_iter())
+                    .map(|shell| {
+                        let mut rings = vec![outline::moved_in(&shell.outer, -out)];
+                        rings.extend(shell.yards);
+                        BuiltMass {
+                            rings,
+                            low: self.low.y,
+                            high: self.high.y,
+                        }
+                    })
+                    .collect()
+            }
+            BuiltOf::Building { .. } => Vec::new(),
+            BuiltOf::Laid(shape) => shape.masses(),
         }
     }
 

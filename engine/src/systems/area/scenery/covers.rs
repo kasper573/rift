@@ -41,7 +41,8 @@ struct CoverLayer {
 }
 
 /// A piece of a cover strewing copies of a prop: the cover it belongs to, how it is spread, the
-/// prop, the most its prop's model measures across, and the material its copies are drawn with.
+/// prop, the most its prop's model measures any way, how far from its middle it reaches on the
+/// ground and how high it stands, and the material its copies are drawn with.
 #[derive(Clone)]
 pub(super) struct CopyPiece {
     pub cover: StrewnCover,
@@ -49,6 +50,8 @@ pub(super) struct CopyPiece {
     pub grown: Option<ClumpField>,
     pub prop: PropId,
     pub extent: Meters,
+    pub foot: Meters,
+    pub height: Meters,
     pub material: Handle<CoverMaterial>,
 }
 
@@ -117,9 +120,11 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         },
     };
     let measures = |prop: PropId| {
-        let bounds = prop.get(content).info(content)?.bounds;
+        let info = prop.get(content).info(content)?;
+        let bounds = info.bounds;
         Some((
             Meters(f64::from((bounds.max - bounds.min).max_element())),
+            Meters(f64::from(info.top.foot())),
             Meters(f64::from(bounds.max.y)),
         ))
     };
@@ -170,7 +175,7 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
             };
             match piece.shape {
                 PieceShape::Prop(prop) => {
-                    let Some((extent, height)) = measures(prop) else {
+                    let Some((extent, foot, height)) = measures(prop) else {
                         continue;
                     };
                     let strewn = StrewnPiece { spread, height };
@@ -183,6 +188,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
                         grown: piece.among.grown_by(ground.clumps, piece.clumps),
                         prop,
                         extent,
+                        foot,
+                        height,
                         material: material(world, Some(&strewn)),
                     });
                 }

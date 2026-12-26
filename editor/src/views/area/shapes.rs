@@ -56,7 +56,7 @@ pub fn laid_bounds(module: &LaidModule) -> Option<Rect<Meters>> {
         LaidModule::Prop(prop) => Some(cell_rect(prop.at)),
         LaidModule::Strewn(strewn) => Some(strewn.bounds()),
         LaidModule::Light(light) => Some(cell_rect(light.at)),
-        LaidModule::Fog(fog) => Some(fog.rect),
+        LaidModule::Fog(fog) => Some(fog.over.bounds()),
         LaidModule::Spawner(spawner) => spawner.within.bounds(),
         LaidModule::Population(lives) => lives.within.bounds(),
         LaidModule::Resident(resident) => Some(cell_rect(resident.at)),

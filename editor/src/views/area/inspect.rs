@@ -2,10 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use engine::core::content::{AssetKind, ContentFile, FolderReader, Over, SchemaMark, table_of};
-use engine::core::geometry::boxed;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Rect, Rng, Size};
-use engine::core::render::world::haze::MAX_HAZE_BOXES;
+use engine::core::render::world::haze::MAX_HAZE_BANKS;
 use engine::core::script::Behaviour;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
@@ -1566,9 +1565,10 @@ fn fog_extras(
             .find(|laid| laid.bank == *bank)
             .map(|laid| (laid, built))
     });
-    let floor = laid
-        .map(|(laid, built)| laid.floor(&built.heights, &built.liquid, (work, Handoff::AsDone)));
-    match floor.flatten() {
+    let lie =
+        laid.map(|(laid, built)| laid.lie(&built.heights, &built.liquid, (work, Handoff::AsDone)));
+    let working = matches!(lie, Some(None));
+    match lie.flatten().map(|lie| lie.floor) {
         Some(floor) => form::hint(
             ui,
             &format!(
@@ -1583,7 +1583,7 @@ fn fog_extras(
                 ui,
                 "How high its top stands is worked out from the lowest ground or liquid in it.",
             );
-            if floor.is_some() {
+            if working {
                 ui.ctx().request_repaint();
             }
         }
@@ -1594,20 +1594,12 @@ fn fog_extras(
             "Under the air the sky lights the fog; a glow of its own shows only under a dark sky.",
         );
     }
-    let mut banks = 0;
-    nodes::walk(&area.scene, &mut |_, node| {
-        if let SceneNode::Module(module) = node
-            && let AreaModule::Place(place) = module.as_ref()
-            && place.fog.is_some()
-        {
-            banks += place.outlines.len();
-        }
-    });
-    if banks + NEARLY_TOO_MANY >= MAX_HAZE_BOXES {
+    let banks = built.map_or(0, |(_, built)| built.fogs.len());
+    if banks + NEARLY_TOO_MANY >= MAX_HAZE_BANKS {
         controls::notice(
             ui,
             &format!(
-                "{banks} fog banks lie here; the picture draws the {MAX_HAZE_BOXES} nearest the eye"
+                "{banks} fog banks lie here; the picture draws the {MAX_HAZE_BANKS} nearest the eye"
             ),
         );
     }
@@ -1700,14 +1692,10 @@ fn offers(cx: &FormCx, module: &AreaModule, path: &str) -> PageTerms {
             (terms.barred_within)
                 .extend(roof.and_then(|roof| row_form::built::span_barred(&roof, &roofed)));
         }
-        AreaModule::Place(place) => {
+        AreaModule::Place(_) => {
             let fog = at(field!(AreaPlace, fog));
-            if (place.outlines.iter()).any(|outline| boxed(outline).is_none()) {
-                terms.barred_within.insert(fog, FOG_NEEDS_BOXES.to_owned());
-            } else {
-                let light = reader.to_json(&LIGHT_FOG).ok();
-                terms.begins.extend(light.map(|light| (fog, light)));
-            }
+            let light = reader.to_json(&LIGHT_FOG).ok();
+            terms.begins.extend(light.map(|light| (fog, light)));
         }
         _ => {}
     }
@@ -1730,8 +1718,6 @@ fn ground_under(cx: &FormCx, life: &Life) -> Option<LifeGround> {
 
 const ON_WATER: &str = "It lies on water, whichever liquid that is";
 const ON_GROUND: &str = "What it lives on is picked already";
-
-const FOG_NEEDS_BOXES: &str = "Fog takes boxes only, and this outline isn't one";
 
 /// The fields of `module` its panel leaves out: what the stage sets or another row of the panel,
 /// and what it can't have as it stands.
@@ -1772,7 +1758,7 @@ fn panel_hidden(module: &AreaModule, drawn: Drawn) -> Vec<&'static str> {
         AreaModule::Place(place) => {
             let whole = next.is_none() && place.outlines.is_empty();
             if whole {
-                hidden.extend(field_names!(AreaPlace, scatter, fog));
+                hidden.push(field_name!(AreaPlace, scatter));
             }
             if place.name.is_none() {
                 hidden.push(field_name!(AreaPlace, shows_name));

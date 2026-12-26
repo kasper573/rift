@@ -155,7 +155,7 @@ fn work_said(words: &ScreenMessages, content: &Content, area: AreaId, working: W
         words.awaiting_far_field().to_owned()
     } else if among(&[&scenery::GROWING_CANOPY, &scenery::CANOPY]) {
         words.awaiting_canopy().to_owned()
-    } else if among(&[&scenery::GROWING_GRASS]) {
+    } else if among(&[&scenery::GROWING_GRASS, &scenery::SOWING_GRASS]) {
         words.awaiting_grass().to_owned()
     } else if among(&[
         &scenery::DRAWING_SCENERY,

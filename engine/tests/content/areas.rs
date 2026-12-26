@@ -456,7 +456,12 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         .iter()
         .map(|laid| {
             let floor = laid.bank.floor(&meadow.heights, &meadow.liquid);
-            (laid.bank.rect, laid.bank.sight, laid.bank.depth, floor)
+            (
+                laid.bank.over.bounds(),
+                laid.bank.sight,
+                laid.bank.depth,
+                floor,
+            )
         })
         .collect();
     assert_eq!(
@@ -494,6 +499,35 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
             .expect("refused");
         assert!(rules(&report).contains(&rule), "{refused}: {report}");
         assert!(report.to_string().contains(told), "{refused}: {report}");
+    }
+
+    let box_at = |x: f64, y: f64| testkit::box_border([x, y, 4.0, 4.0]);
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let slope = json!([corner(2.0, 2.0), corner(10.0, 2.0), corner(2.0, 10.0)]);
+    let (inside, notch) = (Pos::new(3.0, 3.0), Pos::new(8.0, 8.0));
+    for (outlines, banks, notched) in [
+        (json!([slope]), 1, true),
+        (
+            json!([box_at(2.0, 2.0), box_at(6.0, 2.0), box_at(2.0, 6.0)]),
+            1,
+            true,
+        ),
+        (json!([box_at(2.0, 2.0), box_at(9.0, 9.0)]), 2, true),
+        (json!([]), 1, false),
+    ] {
+        let place = json!({
+            "type": "place", "outlines": outlines, "fog": { "sight": 60.0, "depth": 4.0 },
+        });
+        let content = game()
+            .area("meadow", &Map::open(16, 16), json!([place]))
+            .load();
+        let fogs = &area::load(&content, area_id(&content, "meadow")).fogs;
+        let foggy = |at: Pos<Meters>| fogs.iter().any(|laid| laid.bank.over.holds(at));
+        assert_eq!(
+            (fogs.len(), foggy(inside), foggy(notch)),
+            (banks, true, !notched),
+            "fog lies over a place of any shape, a bank to each piece that stands apart: {outlines}"
+        );
     }
 
     let under_dark = |bank: Value| {

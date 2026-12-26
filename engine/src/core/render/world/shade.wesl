@@ -95,6 +95,16 @@ fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     return out;
 }
 
+// Drops the pixel where a standard material's picture is cut out, and lights nothing.
+fn cut_out(in: VertexOutput, is_front: bool) {
+    let pbr_input = pbr_input_from_standard_material(in, is_front);
+    _ = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color
+    );
+}
+
 // A lit pixel fogged and finished the way every pixel of the world is.
 fn finished(pixel: Lit) -> vec4<f32> {
     return main_pass_post_lighting_processing(pixel.input, pixel.color);

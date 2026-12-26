@@ -17,6 +17,7 @@ mod plan;
 mod props;
 pub mod tree;
 
+mod lids;
 mod liquids;
 
 pub use instances::{CANOPY, PICKING, STANDING_LOTS};
@@ -80,7 +81,7 @@ use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
 use crate::core::render::world::gpu::draw::{GroundDraw, SheetOver};
 use crate::core::render::world::haze::{
-    Haze, HazeBox, HazeLight, HazeSight, HazeSky, MAX_HAZE_BOXES,
+    Haze, HazeBank, HazeLight, HazeSight, HazeSky, MAX_HAZE_BANKS,
 };
 use crate::core::render::world::lights::{self, Lamp};
 use crate::core::render::world::liquid;
@@ -566,6 +567,8 @@ struct Restand {
     /// Where each of the prop sources stood stands among those to stand, where it stands alike.
     moved: Vec<Option<u32>>,
     touched: Vec<Rect<Meters>>,
+    /// The ground something else lies over than before, which its covers grow round.
+    covered: Vec<Rect<Meters>>,
     liquids_changed: bool,
     lit_alike: bool,
 }
@@ -635,6 +638,13 @@ impl Restand {
                     .map(|taken| taken.inflate(EDGE_REACH.0, EDGE_REACH.0)),
             )
             .collect();
+        let covered = touched
+            .iter()
+            .copied()
+            .chain(area.snap_surfaces.changes_from(&before.snap_surfaces))
+            .chain(area.stood_on.changes_from(&before.stood_on))
+            .chain(area.built.changes_from(&before.built))
+            .collect();
         Some(Restand {
             liquids_changed: liquids(was, before) != liquids(content, area),
             lit_alike: area.lights == before.lights && area.acting == before.acting,
@@ -645,6 +655,7 @@ impl Restand {
             changed,
             moved,
             touched,
+            covered,
             earlier,
         })
     }
@@ -693,6 +704,10 @@ impl Restand {
             .sources_changed(&stood_content, area, &self.touched, |source| {
                 moved.get(source as usize).copied().flatten()
             });
+        streaming
+            .instances
+            .lids_changed(area.size.bounds(), &self.covered);
+        streaming.grass.ground_changed(&self.covered);
         if !self.lit_alike {
             for (_, stood) in streaming
                 .stood
@@ -870,6 +885,8 @@ pub static PLACING_PROPS: WorkKind = WorkKind::new("Placing props", WorkStep::St
 pub static SCATTERING: WorkKind = WorkKind::new("Scattering details", WorkStep::Standing);
 pub static FAR_FIELD: WorkKind = WorkKind::new("Standing the distance", WorkStep::Standing);
 pub static GROWING_CANOPY: WorkKind = WorkKind::new("Growing the canopy", WorkStep::Standing);
+/// A cell's grass sown.
+pub static SOWING_GRASS: WorkKind = WorkKind::new("Sowing grass", WorkStep::Standing);
 pub static GROWING_GRASS: WorkKind = WorkKind::new("Growing grass", WorkStep::Standing);
 pub static DRAWING_SCENERY: WorkKind = WorkKind::new("Drawing the scenery", WorkStep::Drawing);
 pub static SURROUNDINGS: WorkKind = WorkKind::new("Standing the surroundings", WorkStep::Refining);
@@ -1771,30 +1788,32 @@ pub fn light(
         let white = look.light.sun_lux / PI;
         let handoff = Handoff::of(world);
         let work = world.resource::<Work>().clone();
-        // Every bank is asked for its floor before any is found missing, so all of them are
-        // worked out at once.
-        let seen: Vec<Option<HazeBox>> = banks
+        // Every bank is asked how it lies before any is found missing, so all of them are worked
+        // out at once.
+        let seen: Vec<Option<HazeBank>> = banks
             .into_iter()
-            .take(MAX_HAZE_BOXES)
+            .take(MAX_HAZE_BANKS)
             .map(|(laid, share)| {
-                let floor = laid.floor(&area.heights, &area.liquid, (&work, handoff));
-                floor.map(|floor| laid.seen(floor, moist, rains, share, white, &origin))
+                let lie = laid.lie(&area.heights, &area.liquid, (&work, handoff));
+                lie.map(|lie| laid.seen(lie, moist, rains, share, white, &origin))
             })
             .collect();
-        // Until every bank's floor is worked out, the haze held stays, so a bank never blinks
+        // Until how every bank lies is worked out, the haze held stays, so a bank never blinks
         // out for the frames its ground takes to read.
-        let seen: Option<Vec<HazeBox>> = seen.into_iter().collect();
+        let seen: Option<Vec<HazeBank>> = seen.into_iter().collect();
         settled &= seen.is_some();
-        if let Some(boxes) = seen {
-            let boxes: Vec<HazeBox> = boxes
+        if let Some(banks) = seen {
+            let banks: Vec<HazeBank> = banks
                 .into_iter()
-                .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
+                .filter(|HazeBank { within, .. }| {
+                    sight.is_none_or(|sight| sight.crosses(within.low, within.high))
+                })
                 .collect();
             let picture = scenery
                 .sky_camera
                 .and_then(|sky_camera| picture_of(world, sky_camera));
-            let lights = fog_lights(landed, &boxes, eye);
-            hold(world, camera, Haze::new(lights, picture.is_some(), boxes));
+            let lights = fog_lights(landed, &banks, eye);
+            hold(world, camera, Haze::new(lights, picture.is_some(), banks));
             if let Some(picture) = picture {
                 hold(world, camera, HazeSky(picture));
             }
@@ -1900,8 +1919,9 @@ fn same_air(a: &FogVolume, b: &FogVolume) -> bool {
 
 /// The low air the sun's shafts show in round the eye standing over `at`: in the bank of fog the
 /// eye stands in, as thick as the bank lies under the sky now, as far round as the fog leaves what
-/// is seen clear, as moist as `moist` while it `rains` round the eye; no air outside every bank
-/// lying now, and none at all while the floor of the bank is still being worked out.
+/// is seen clear and as the eye stands in from the bank's sides, as moist as `moist` while it
+/// `rains` round the eye; no air outside every bank lying now, and none at all while how the bank
+/// lies is still being worked out.
 fn air_round(
     world: &World,
     area: &Area,
@@ -1915,7 +1935,7 @@ fn air_round(
     let Some((laid, share)) = area
         .fogs
         .iter()
-        .filter(|laid| laid.bank.rect.contains(at))
+        .filter(|laid| laid.bank.over.holds(at))
         .map(|laid| {
             (
                 laid,
@@ -1927,19 +1947,15 @@ fn air_round(
         return Some(clear());
     };
     let bank = &laid.bank;
-    let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS)).max(1.0);
-    let round = Rect::new(
-        Pos::new(at.x - reach, at.y - reach),
-        Size::new(reach * 2.0, reach * 2.0),
-    );
-    let Some(within) = bank.rect.intersection(&round) else {
-        return Some(clear());
-    };
+    let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS))
+        .max(1.0)
+        .min(bank.over.inward(at).0);
+    let round = Rect::new(at, Size::zero()).inflate(reach, reach);
     let work = world.resource::<Work>().clone();
-    let floor = laid.floor(&area.heights, &area.liquid, (&work, Handoff::of(world)))?;
+    let lie = laid.lie(&area.heights, &area.liquid, (&work, Handoff::of(world)))?;
     Some(sky::air(
-        within,
-        floor,
+        round,
+        lie.floor,
         bank.depth,
         bank.shafts.air(moist) * share,
         shape,
@@ -1948,15 +1964,15 @@ fn air_round(
 }
 
 /// The sun and the moon as the fog round `eye` throws their light onward: each as it has
-/// `landed`, less what the banks in `boxes` take of it on its way down to the eye.
-fn fog_lights(landed: Option<SkyLights>, boxes: &[HazeBox], eye: Vec3) -> [HazeLight; 2] {
+/// `landed`, less what `banks` take of it on its way down to the eye.
+fn fog_lights(landed: Option<SkyLights>, banks: &[HazeBank], eye: Vec3) -> [HazeLight; 2] {
     let mut lights = [HazeLight::default(); 2];
     for (slot, light) in lights
         .iter_mut()
         .zip(landed.iter().flat_map(SkyLights::all))
     {
         let toward = lights::toward(light.elevation, light.azimuth);
-        let crossed: f32 = boxes
+        let crossed: f32 = banks
             .iter()
             .map(|lying| lying.crossed(eye, eye + toward * BEYOND_FOG.0 as f32))
             .sum();

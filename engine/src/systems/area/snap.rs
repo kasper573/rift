@@ -17,6 +17,7 @@ use crate::core::content::gltf::ModelTop;
 use crate::core::ground::{Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
+use crate::core::render::world::lids::{StoodFace, StoodModel};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::Meters;
 use crate::systems::area::prop::{PropDef, PropId, PropPlacement, PropStance};
@@ -63,8 +64,6 @@ impl SnapSurfaces {
                 Some(Floor {
                     placed: placed.clone(),
                     top: model.top.clone(),
-                    low: model.bounds.min.xz(),
-                    high: model.bounds.max.xz(),
                 })
             })
             .collect();
@@ -118,6 +117,41 @@ impl SnapSurfaces {
         }
     }
 
+    /// Whether a prop of `prop` snaps to what lies under it, which nothing else then rests on.
+    pub fn snaps(&self, prop: PropId) -> bool {
+        self.snapping.contains_key(&prop)
+    }
+
+    /// The props reaching over `stretch` that a snapping prop may rest on, as they stand on the
+    /// ground of `heights` under the liquid of `liquid`.
+    pub fn floors_over(
+        &self,
+        (heights, liquid): (&Heightfield, &LiquidSurface),
+        stretch: Rect<Meters>,
+    ) -> impl Iterator<Item = StoodModel> {
+        (self.index.within(stretch)).map(move |index| {
+            let floor = &self.floors[index];
+            floor.stood(self.laid((heights, liquid), &floor.placed))
+        })
+    }
+
+    /// The ground under every prop something snapping may rest on that stands here and not in
+    /// `before`, or there and not here.
+    pub fn changes_from(&self, before: &SnapSurfaces) -> Vec<Rect<Meters>> {
+        let gone_from = |from: &SnapSurfaces, to: &SnapSurfaces| -> Vec<Rect<Meters>> {
+            (from.floors.iter())
+                .map(|floor| (floor, floor.ground()))
+                .filter(|(floor, ground)| {
+                    !(to.index.within(*ground)).any(|index| to.floors[index].placed == floor.placed)
+                })
+                .map(|(_, ground)| ground)
+                .collect()
+        };
+        let mut changed = gone_from(self, before);
+        changed.extend(gone_from(before, self));
+        changed
+    }
+
     /// How `placed` stands on the ground of `heights` under the liquid of `liquid`, both read no
     /// finer than `spacing`, as a view from far off shows it: its foot `rise` above the ground
     /// under its middle, or above the liquid's surface there for a prop afloat, whether it snaps
@@ -156,7 +190,11 @@ impl SnapSurfaces {
             .index
             .within(Rect::new(Pos::new(ground.x, ground.y), Default::default()))
             .map(|index| &self.floors[index])
-            .map(|floor| floor.faces_over(self.laid((heights, liquid), &floor.placed), ground))
+            .map(|floor| {
+                floor
+                    .stood(self.laid((heights, liquid), &floor.placed))
+                    .faces_over(DVec3::new(ground.x, 0.0, ground.y))
+            })
             .collect();
         let mut rest = foot.max(under);
         let mut risen = foot < under;
@@ -202,13 +240,6 @@ impl SnapSurfaces {
             None => heights.height_at(at),
         }
     }
-}
-
-/// Where a face of a prop's model crosses a line straight up through the prop as it stands in
-/// the area: how high over the area's ground level, and whether the face looks up.
-struct StoodFace {
-    height: f64,
-    looks_up: bool,
 }
 
 /// Where a foot at `at` comes out of the model whose faces cross the line up through it at `faces`,
@@ -262,46 +293,21 @@ fn slope_of(rests: &[DVec3]) -> Option<DVec2> {
 /// The ground a filed floor's cells span each way, in metres.
 const FILED_CELL: f64 = 8.0;
 
-/// A prop placed in an area that something snapping may rest on: where it stands, its model seen
-/// from above, and the corners of the ground its model covers, in the model's own metres.
+/// A prop placed in an area that something snapping may rest on: where it stands and its model seen
+/// from above.
 struct Floor {
     placed: PropPlacement,
     top: Arc<ModelTop>,
-    low: Vec2,
-    high: Vec2,
 }
 
 impl Floor {
     fn ground(&self) -> Rect<Meters> {
-        let standing = standing(&self.placed, Meters(0.0));
-        let corners = [
-            DVec3::new(f64::from(self.low.x), 0.0, f64::from(self.low.y)),
-            DVec3::new(f64::from(self.high.x), 0.0, f64::from(self.low.y)),
-            DVec3::new(f64::from(self.low.x), 0.0, f64::from(self.high.y)),
-            DVec3::new(f64::from(self.high.x), 0.0, f64::from(self.high.y)),
-        ]
-        .map(|corner| standing.transform_point3(corner).xz());
-        Rect::from_points(corners.into_iter().map(|at| Pos::new(at.x, at.y)))
+        self.stood(Meters(0.0)).ground()
     }
 
-    /// Where the model's faces cross the line straight up through the ground point `ground`,
-    /// lowest first, as the prop stands with its foot at `foot`.
-    fn faces_over(&self, foot: Meters, ground: DVec2) -> Vec<StoodFace> {
-        let standing = standing(&self.placed, foot);
-        let local = standing
-            .inverse()
-            .transform_point3(DVec3::new(ground.x, 0.0, ground.y))
-            .xz();
-        self.top
-            .faces_over(local.as_vec2())
-            .iter()
-            .map(|face| StoodFace {
-                height: standing
-                    .transform_point3(DVec3::new(local.x, f64::from(face.height), local.y))
-                    .y,
-                looks_up: face.looks_up,
-            })
-            .collect()
+    /// The prop's model as it stands with its foot at `foot`.
+    fn stood(&self, foot: Meters) -> StoodModel {
+        StoodModel::new(standing(&self.placed, foot), self.top.clone())
     }
 }
 

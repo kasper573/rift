@@ -270,7 +270,7 @@ impl LaidModule {
             LaidModule::Prop(prop) => Some(prop.at),
             LaidModule::Strewn(strewn) => Some(strewn.bounds().center()),
             LaidModule::Light(light) => Some(light.at),
-            LaidModule::Fog(bank) => Some(bank.rect.center()),
+            LaidModule::Fog(bank) => Some(bank.over.bounds().center()),
             LaidModule::Spawner(spawner) => spawner.within.bounds().map(|within| within.center()),
             LaidModule::Population(lives) => lives.within.bounds().map(|within| within.center()),
             LaidModule::Resident(resident) => Some(resident.at),

@@ -376,6 +376,7 @@ fn a_models_top_slopes_as_its_roof_does_and_ends_where_the_model_does() {
         .map(|corners| Triangle {
             corners,
             normals: None,
+            cut_out: false,
         })
         .collect();
     let top = ModelTop::of(&roof);

@@ -5,8 +5,8 @@ mod vital;
 pub mod widget;
 
 pub use vital::{
-    Immortal, SettleVitals, apply_damage, current, current_health, dead, drain, heal, is_dead,
-    max_health, most, refill, restore, revive, stands, whole,
+    Immortal, SettleVitals, apply_damage, begin_full, current, current_health, dead, drain, heal,
+    is_dead, max_health, most, refill, restore, revive, stands, whole,
 };
 
 use crate::core::content::{RowCheck, SchemaMark};
@@ -113,6 +113,12 @@ impl StatKind {
     /// shield, which only statuses hold.
     pub const fn is_own(self) -> bool {
         !matches!(self, StatKind::Shield)
+    }
+
+    /// Whether a character has the stat by its settings, its class and its level: every stat of
+    /// its own but the health and the mana it holds, which it starts with all of.
+    pub const fn is_of_character(self) -> bool {
+        self.is_own() && !matches!(self, StatKind::Health | StatKind::Mana)
     }
 
     pub const fn unit(self) -> Option<&'static str> {
@@ -249,16 +255,6 @@ impl Stats {
         }
     }
 
-    /// These, with as much of each vital as there is at the most where they state the most alone.
-    pub fn filled(mut self) -> Stats {
-        for vital in Vital::BOTH {
-            if let Some(most) = self.0.get(&vital.most()).copied() {
-                self.0.entry(vital.held()).or_insert(most);
-            }
-        }
-        self
-    }
-
     pub fn get(&self, kind: StatKind) -> f32 {
         self.0.get(&kind).copied().unwrap_or(0.0)
     }
@@ -268,11 +264,31 @@ impl Stats {
     }
 }
 
+/// What every character has of each stat before its class adds to it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(transparent)]
+#[schemars(transform = character_stats_schema)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct CharacterStats(pub BTreeMap<StatKind, f32>);
+
+impl CharacterStats {
+    /// Refuses, at `pointer` of a row, what no character has by being one.
+    pub fn check(&self, pointer: &str, check: &mut RowCheck) {
+        for &kind in self.0.keys() {
+            check_of_character(kind, format!("{pointer}/{}", kind.key()), check);
+        }
+    }
+
+    pub fn get(&self, kind: StatKind) -> f32 {
+        self.0.get(&kind).copied().unwrap_or(0.0)
+    }
+}
+
 /// What a character has more of each stat at each level, always the whole amount of it: in a file
 /// one number for every level, or a list with one a level.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(transparent)]
-#[schemars(transform = base_stats_schema)]
+#[schemars(transform = character_stats_schema)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LevelStats(pub BTreeMap<StatKind, PerRank<f32>>);
 
@@ -293,14 +309,7 @@ impl LevelStats {
     pub fn check(&self, pointer: &str, levels: usize, check: &mut RowCheck) {
         for (kind, amount) in &self.0 {
             let at = format!("{pointer}/{}", kind.key());
-            if matches!(kind, StatKind::Health | StatKind::Mana) || !kind.is_own() {
-                check.error(
-                    at.clone(),
-                    "starts with",
-                    kind.key(),
-                    "a stat levels raise: what one starts with, and shields, are no level's",
-                );
-            }
+            check_of_character(*kind, at.clone(), check);
             if let Some(told) = amount.told_apart().filter(|told| *told != levels) {
                 check.error(
                     at,
@@ -310,6 +319,18 @@ impl LevelStats {
                 );
             }
         }
+    }
+}
+
+fn check_of_character(kind: StatKind, at: String, check: &mut RowCheck) {
+    if !kind.is_of_character() {
+        check.error(
+            at,
+            "not a character's",
+            kind.key(),
+            "a stat a character has by its class and level: it starts with all its health and \
+             mana, and only statuses hold a shield",
+        );
     }
 }
 
@@ -435,17 +456,26 @@ impl Boosted {
     }
 }
 
-/// Marks each stat's unit and what it does, puts the stats in the order the map has them, and
-/// leaves out those nobody holds of their own. A stat unlisted is one its owner doesn't have, which
-/// is not to have none of it, so the schema says that the names are a map's keys rather than
-/// fields.
+/// The stats anyone may hold of their own.
 fn base_stats_schema(schema: &mut schemars::Schema) {
+    stats_schema(schema, StatKind::is_own);
+}
+
+/// The stats a character has by its settings, its class and its level.
+fn character_stats_schema(schema: &mut schemars::Schema) {
+    stats_schema(schema, StatKind::is_of_character);
+}
+
+/// Marks each stat's unit and what it does, puts the stats in the order the map has them, and
+/// leaves out those not `listed`. A stat unlisted is one its owner doesn't have, which is not to
+/// have none of it, so the schema says that the names are a map's keys rather than fields.
+fn stats_schema(schema: &mut schemars::Schema, listed: fn(StatKind) -> bool) {
     let Some(properties) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) else {
         return;
     };
     for &kind in StatKind::VARIANTS {
         let name = kind.key();
-        if !kind.is_own() {
+        if !listed(kind) {
             properties.remove(name);
             continue;
         }

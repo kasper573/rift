@@ -1,10 +1,12 @@
 use std::f64::consts::PI;
 
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3, Vec3Swizzles};
+use geo::orient::Direction;
+use geo::{LineString, Orient, Polygon, unary_union};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::SchemaMark;
+use crate::core::content::{SchemaMark, serial};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Degrees, MeterPos, Meters, Radians};
 
@@ -58,6 +60,141 @@ pub fn sides_crossing(outline: &[Pos<Meters>], y: f64) -> impl Iterator<Item = f
         .map(move |(previous, current)| {
             (previous.x - current.x) * (y - current.y) / (previous.y - current.y) + current.x
         })
+}
+
+/// The point of the stretch between `from` and `to` nearest `at`.
+pub fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
+    let along = to - from;
+    let length = along.square_length();
+    if length <= 0.0 {
+        return from;
+    }
+    from + along * ((at - from).dot(along) / length).clamp(0.0, 1.0)
+}
+
+/// How high a triangle of `corners` lies over the ground point `at`, none beside it or where it stands
+/// on edge. Of the triangles that meet along a side, one lies over each point of it.
+pub fn height_over(corners: [DVec3; 3], at: DVec2) -> Option<f64> {
+    let [a, b, c] = corners.map(|corner| corner.xz());
+    let area = (b - a).perp_dot(c - a);
+    if area == 0.0 {
+        return None;
+    }
+    let [on_a, on_b, on_c] = [(b, c), (c, a), (a, b)].map(|(from, to)| {
+        let off = off_side(from, to, at) * area.signum();
+        let way = (to - from) * area.signum();
+        let takes_its_side = way.y > 0.0 || (way.y == 0.0 && way.x < 0.0);
+        (off > 0.0 || (off == 0.0 && takes_its_side)).then_some(off)
+    });
+    let shares = DVec3::new(on_a?, on_b?, on_c?);
+    Some(shares.dot(DVec3::from(corners.map(|corner| corner.y))) / shares.element_sum())
+}
+
+/// How far `at` lies off the line from `from` to `to`, times how long that is, and to the very same
+/// number the other way off the line from `to` to `from`.
+fn off_side(from: DVec2, to: DVec2, at: DVec2) -> f64 {
+    let off = |from: DVec2, to: DVec2| (to - from).perp_dot(at - from);
+    if (from.x, from.y) < (to.x, to.y) {
+        off(from, to)
+    } else {
+        -off(to, from)
+    }
+}
+
+/// Whether the triangles `one` and `other` go through one another. Two lying in one plane don't.
+pub fn triangles_cross(one: [DVec3; 3], other: [DVec3; 3]) -> bool {
+    let sides = |[a, b, c]: [DVec3; 3]| [(a, b), (b, c), (c, a)];
+    sides(one).into_iter().any(|side| goes_through(side, other))
+        || sides(other).into_iter().any(|side| goes_through(side, one))
+}
+
+/// Whether the stretch from `from` to `to` goes through the triangle of `corners`.
+fn goes_through((from, to): (DVec3, DVec3), corners: [DVec3; 3]) -> bool {
+    let [a, b, c] = corners;
+    let normal = (b - a).cross(c - a);
+    let (before, after) = (normal.dot(from - a), normal.dot(to - a));
+    if before * after > 0.0 || before == after {
+        return false;
+    }
+    let way = to - from;
+    let [ab, bc, ca] = [(a, b), (b, c), (c, a)].map(|(p, q)| way.dot((p - from).cross(q - from)));
+    (ab >= 0.0 && bc >= 0.0 && ca >= 0.0) || (ab <= 0.0 && bc <= 0.0 && ca <= 0.0)
+}
+
+/// Ground all of one piece, of any shape: the border round it, and the edge of each hole in it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct GroundPiece {
+    #[serde(serialize_with = "serial::parts")]
+    rings: Vec<Vec<Pos<Meters>>>,
+}
+
+impl GroundPiece {
+    /// The pieces of ground `outlines` cover together, those that touch or lie over one another
+    /// as one.
+    pub fn covered_by(outlines: &[Vec<Pos<Meters>>]) -> Vec<GroundPiece> {
+        if let [only] = outlines {
+            return vec![GroundPiece {
+                rings: vec![only.clone()],
+            }];
+        }
+        let polygons: Vec<Polygon> = outlines
+            .iter()
+            .map(|outline| {
+                let border = outline.iter().map(|corner| (corner.x, corner.y)).collect();
+                Polygon::new(border, Vec::new()).orient(Direction::Default)
+            })
+            .collect();
+        unary_union(&polygons)
+            .into_iter()
+            .map(|piece| {
+                let (border, holes) = piece.into_inner();
+                let ring = |ring: LineString| {
+                    let mut corners: Vec<Pos<Meters>> = ring
+                        .into_iter()
+                        .map(|corner| Pos::new(corner.x, corner.y))
+                        .collect();
+                    corners.pop();
+                    corners
+                };
+                GroundPiece {
+                    rings: std::iter::once(border).chain(holes).map(ring).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The border round it, and then the edge of each hole in it.
+    pub fn rings(&self) -> &[Vec<Pos<Meters>>] {
+        &self.rings
+    }
+
+    pub fn bounds(&self) -> Rect<Meters> {
+        Rect::from_points(self.rings.iter().flatten().copied())
+    }
+
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        self.rings
+            .iter()
+            .filter(|ring| inside_outline(ring, at))
+            .count()
+            % 2
+            == 1
+    }
+
+    /// How far in from the nearest of its edges `at` lies: less than nothing outside it.
+    pub fn inward(&self, at: Pos<Meters>) -> Meters {
+        let nearest = self
+            .rings
+            .iter()
+            .flat_map(|ring| {
+                let next = ring.iter().cycle().skip(1);
+                ring.iter().zip(next)
+            })
+            .map(|(&from, &to)| at.distance(nearest_on(from, to, at)).0)
+            .fold(f64::INFINITY, f64::min);
+        Meters(if self.holds(at) { nearest } else { -nearest })
+    }
 }
 
 /// The corners of a rectangle, going round it.

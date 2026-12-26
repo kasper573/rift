@@ -18,17 +18,17 @@ mod talk;
 mod wait;
 
 pub use art::{
-    BoxedNode, box_glb, boxes_glb, glb, glb_naming_image, glb_of, glb_with_image_inside,
-    library_glb, named_boxes_glb, pixels_png, plain_png, png, pose_glb, rig, rig_glb, roof_glb,
-    skin_glb, skin_glb_at, wav, wav_over_full,
+    BoxedNode, box_glb, boxes_glb, cut_out_boxes_glb, glb, glb_naming_image, glb_of,
+    glb_with_image_inside, library_glb, named_boxes_glb, pixels_png, plain_png, png, pose_glb, rig,
+    rig_glb, roof_glb, skin_glb, skin_glb_at, wav, wav_over_full,
 };
 pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};
 pub use defaults::{look, speech, typing};
 pub use game::{
     APEX, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, STEP, TURF, WALK_PACE,
-    body_clips, box_border, box_footprint, letters, path, piece_file, round_footprint, stats,
-    still_liquid, strewn_over,
+    body_clips, box_border, box_footprint, character_stats, letters, path, piece_file,
+    round_footprint, stats, still_liquid, strewn_over,
 };
 pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved_as};

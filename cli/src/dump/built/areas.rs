@@ -253,7 +253,7 @@ struct Lived {
 
 #[derive(Serialize)]
 struct Fog {
-    over: Corners,
+    over: Vec<Vec<Point>>,
     sight: Exact,
     depth: Exact,
     edge: Exact,
@@ -728,7 +728,7 @@ impl From<&LivedGround> for Lived {
 impl Fog {
     fn of(content: &Content, bank: &area::FogBank) -> io::Result<Fog> {
         Ok(Fog {
-            over: bank.rect.into(),
+            over: bank.over.rings().iter().map(points).collect(),
             sight: bank.sight.into(),
             depth: bank.depth.into(),
             edge: bank.edge.into(),

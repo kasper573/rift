@@ -9,6 +9,7 @@
 //! make up for those dropped, as strewn copies are, and the player's grass setting thins them all.
 
 use std::any::TypeId;
+use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::material::MaterialProperties;
 use bevy::material::key::{ErasedMaterialKey, ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
-use bevy::math::Affine3A;
+use bevy::math::{Affine3A, DVec2, DVec3};
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology};
 use bevy::pbr::{
     MATERIAL_BIND_GROUP_INDEX, MaterialFragmentShader, MaterialPipeline, MaterialVertexShader,
@@ -62,6 +63,7 @@ use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::cover::CoverMaterial;
+use crate::core::render::world::lids::{CardShape, GroundLids, UprightCard};
 use crate::core::render::world::lod::GRAIN_PIXELS;
 use crate::core::units::{GROUND_ORIGIN, Meters};
 
@@ -259,26 +261,142 @@ impl GrassGround {
         }
     }
 
-    /// Where each row of the cell's blades of `piece` starts among them, and how many there are in
-    /// all, as the kernel lays them out.
-    pub fn rows(&self, piece: &GrassPiece) -> (Vec<u32>, u32) {
-        let salt = piece.salt();
-        let (first_column, first_row) = self.cell.first_pixel();
-        let mut starts = Vec::with_capacity(GRASS_CELL_PIXELS as usize);
-        let mut total = 0;
-        for row in 0..GRASS_CELL_PIXELS {
-            starts.push(total);
-            for column in 0..GRASS_CELL_PIXELS {
-                let painter = self.paint[(row * GRASS_CELL_PIXELS + column) as usize];
-                if painter == piece.terrain {
-                    let stream = grass_stream(salt, first_column + column, first_row + row);
-                    total += blades_of(stream, piece.per_pixel());
-                }
-            }
-        }
-        (starts, total)
+    /// The ground's height at `at`, east and south of the cell's corner, read between the samples
+    /// round it as the ground's own is.
+    fn height_at(&self, at: Vec2) -> f32 {
+        let sample = at * SAMPLES_PER_METER as f32;
+        let whole = sample.floor();
+        let t = sample - whole;
+        let local = whole.as_ivec2() + IVec2::ONE;
+        let height = |off: IVec2| {
+            let last = IVec2::splat(GRASS_HEIGHT_SIDE as i32 - 1);
+            let held = (local + off).clamp(IVec2::ZERO, last).as_uvec2();
+            self.heights[(held.y * GRASS_HEIGHT_SIDE + held.x) as usize]
+        };
+        let north = height(IVec2::ZERO).lerp(height(IVec2::X), t.x);
+        let south = height(IVec2::Y).lerp(height(IVec2::ONE), t.x);
+        north.lerp(south, t.y)
     }
 }
+
+/// A cell of ground sown with a piece's blades: where each of its rows starts among them, how many
+/// there are in all, and those that don't grow for standing up through what lies over the ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SownCell {
+    pub ground: GrassGround,
+    pub rows: Vec<u32>,
+    pub blades: u32,
+    /// Of each pixel's blades, by their places among them, those that don't grow: none at all
+    /// where every blade grows. A pixel grows no more than [`BLADES_A_PIXEL`].
+    pub held_down: Vec<u64>,
+}
+
+/// The most blades a pixel of paint grows, as a terrain may ask no more of a square metre.
+const BLADES_A_PIXEL: u32 = u64::BITS;
+
+impl SownCell {
+    /// The blades of `piece` `ground` grows under `lids`, as the kernel lays them out.
+    pub fn of(ground: GrassGround, piece: &GrassPiece, lids: &GroundLids) -> SownCell {
+        let salt = piece.salt();
+        let (first_column, first_row) = ground.cell.first_pixel();
+        let corner = ground.cell.bounds().origin;
+        let pixel = 1.0 / SAMPLES_PER_METER as f64;
+        let reach = f64::from(piece.shape.width * piece.size.1 / 2.0);
+        let open = lids
+            .over(ground.cell.bounds().inflate(reach, reach))
+            .is_empty();
+        let mut held_down: Vec<u64> = Vec::new();
+        if !open {
+            held_down.resize((GRASS_CELL_PIXELS * GRASS_CELL_PIXELS) as usize, 0);
+        }
+        let mut rows = Vec::with_capacity(GRASS_CELL_PIXELS as usize);
+        let mut blades = 0;
+        for row in 0..GRASS_CELL_PIXELS {
+            rows.push(blades);
+            for column in 0..GRASS_CELL_PIXELS {
+                let at = (row * GRASS_CELL_PIXELS + column) as usize;
+                if ground.paint[at] != piece.terrain {
+                    continue;
+                }
+                let stream = grass_stream(salt, first_column + column, first_row + row);
+                let grown = blades_of(stream, piece.per_pixel());
+                if open {
+                    blades += grown;
+                    continue;
+                }
+                let stretch = Rect::new(
+                    Pos::new(
+                        corner.x + f64::from(column) * pixel,
+                        corner.y + f64::from(row) * pixel,
+                    ),
+                    Size::new(pixel, pixel),
+                )
+                .inflate(reach, reach);
+                let over = lids.over(stretch);
+                if over.is_empty() {
+                    blades += grown;
+                    continue;
+                }
+                for blade in 0..grown.min(BLADES_A_PIXEL) {
+                    let sown = SownBlade::of(piece, stream, blade);
+                    let root = (Vec2::new(column as f32, row as f32) + sown.off) * pixel as f32;
+                    let stands = DVec2::new(corner.x, corner.y) + root.as_dvec2();
+                    let card = UprightCard {
+                        foot: DVec3::new(stands.x, f64::from(ground.height_at(root)), stands.y),
+                        half: (sown.across * piece.shape.width * sown.size / 2.0).as_dvec2(),
+                        tall: f64::from(piece.shape.height * sown.size),
+                        shape: CardShape::Blade,
+                    };
+                    if over.pierced_by(&card) {
+                        held_down[at] |= 1 << blade;
+                    }
+                }
+                blades += grown - held_down[at].count_ones();
+            }
+        }
+        if held_down.iter().all(|held| *held == 0) {
+            held_down.clear();
+        }
+        SownCell {
+            ground,
+            rows,
+            blades,
+            held_down,
+        }
+    }
+
+    /// How many bytes of it go to the GPU.
+    pub fn bytes(&self) -> usize {
+        self.ground.paint.len()
+            + size_of_val(self.ground.heights.as_slice())
+            + size_of_val(self.rows.as_slice())
+            + size_of_val(self.held_down.as_slice())
+    }
+}
+
+/// What a blade's draws make of it, as the kernel reads them: where in its pixel it stands, its
+/// size, and which way its base lies.
+struct SownBlade {
+    off: Vec2,
+    size: f32,
+    across: Vec2,
+}
+
+impl SownBlade {
+    /// The `blade`th blade of a pixel whose draws come from `stream`.
+    fn of(piece: &GrassPiece, stream: u32, blade: u32) -> SownBlade {
+        let draw = |which: u32| grass_random(stream, 1 + blade * BLADE_DRAWS + which);
+        let yaw = draw(2) * TAU;
+        SownBlade {
+            off: Vec2::new(draw(0), draw(1)),
+            size: piece.size.0.lerp(piece.size.1, draw(3)),
+            across: Vec2::new(yaw.cos(), -yaw.sin()),
+        }
+    }
+}
+
+/// How many draws each blade takes of its pixel's, after the one that says how many there are.
+const BLADE_DRAWS: u32 = 6;
 
 /// How many blades a pixel whose draws come from `stream` grows, where a pixel grows `wanted` on
 /// average: its whole part, and one more as often as its fraction says.
@@ -312,11 +430,10 @@ pub struct Blade {
     pub anchor: u32,
 }
 
-/// A cell whose blades the kernel lays out: its ground, where its rows start among its blades,
-/// where its first blade goes in the slab, and its corner's place among the terrain's anchors.
+/// A cell whose blades the kernel lays out: what is sown there, where its first blade goes in the
+/// slab, and its corner's place among the terrain's anchors.
 pub struct GrowingCell<'a> {
-    pub ground: &'a GrassGround,
-    pub rows: &'a [u32],
+    pub sown: &'a SownCell,
     pub first: u32,
     pub anchor: u32,
 }
@@ -334,37 +451,34 @@ pub struct GrassArena {
 }
 
 impl GrassArena {
-    /// Grows the blades of `pieces[piece]` over `ground`: what the render world must take in.
+    /// Grows the blades of `pieces[piece]` as `sown`: what the render world must take in.
     pub fn grow(
         &mut self,
         pieces: &[GrassPiece],
         piece: u32,
-        ground: Arc<GrassGround>,
+        sown: Arc<SownCell>,
     ) -> Option<GrassChange> {
         let held = pieces.get(piece as usize)?;
         self.spaces
             .resize_with(pieces.len(), || SlabSpace::new(Blade::BYTES));
-        let key = (piece, ground.cell);
+        let key = (piece, sown.ground.cell);
         if let Some(Some(block)) = self.cells.remove(&key) {
             self.spaces[piece as usize].free(block);
         }
-        let (rows, blades) = ground.rows(held);
-        if blades == 0 {
+        if sown.blades == 0 {
             self.cells.insert(key, None);
             return None;
         }
         let space = &mut self.spaces[piece as usize];
-        let block = space.alloc(u64::from(blades) * Blade::BYTES);
+        let block = space.alloc(u64::from(sown.blades) * Blade::BYTES);
         let first = (space.range(block)?.start / Blade::BYTES) as u32;
         self.cells.insert(key, Some(block));
         Some(GrassChange::Grown {
             piece,
             first,
-            blades,
-            rows: rows.into(),
             capacity: space.capacity(),
-            bounds: blade_bounds(&ground, held),
-            ground,
+            bounds: blade_bounds(&sown.ground, held),
+            sown,
         })
     }
 
@@ -406,10 +520,8 @@ pub enum GrassChange {
     Pieces(Arc<[GrassPiece]>),
     Grown {
         piece: u32,
-        ground: Arc<GrassGround>,
-        rows: Arc<[u32]>,
+        sown: Arc<SownCell>,
         first: u32,
-        blades: u32,
         capacity: u64,
         bounds: Aabb,
     },
@@ -524,13 +636,12 @@ fn corner_offset(cell: GrassCell, origin: Pos<Meters>) -> Vec3 {
     )
 }
 
-/// A cell whose blades the kernel is yet to lay out: its piece, its ground, where its rows start
-/// among its blades and where they go in the slab, which must hold `capacity` bytes, and its
-/// corner's place among the anchors.
+/// A cell whose blades the kernel is yet to lay out: its piece, what is sown there, where its
+/// blades go in the slab, which must hold `capacity` bytes, and its corner's place among the
+/// anchors.
 struct Growing {
     piece: u32,
-    ground: Arc<GrassGround>,
-    rows: Arc<[u32]>,
+    sown: Arc<SownCell>,
     first: u32,
     anchor: u32,
     capacity: u64,
@@ -564,29 +675,27 @@ fn extract_grass(mut main: ResMut<MainWorld>, mut arenas: ResMut<GrassArenas>) {
             }
             GrassChange::Grown {
                 piece,
-                ground,
-                rows,
+                sown,
                 first,
-                blades,
                 capacity,
                 bounds,
             } => {
-                let anchor = match grass.cells.get(&(piece, ground.cell)) {
+                let cell = sown.ground.cell;
+                let anchor = match grass.cells.get(&(piece, cell)) {
                     Some(held) => held.anchor,
                     None => grass.take_anchor(),
                 };
                 grass.cells.insert(
-                    (piece, ground.cell),
+                    (piece, cell),
                     GpuGrassCell {
-                        blades: first..first + blades,
+                        blades: first..first + sown.blades,
                         bounds,
                         anchor,
                     },
                 );
                 grass.growing.push(Growing {
                     piece,
-                    ground,
-                    rows,
+                    sown,
                     first,
                     anchor,
                     capacity,
@@ -677,14 +786,18 @@ struct KernelPiece {
     samples_per_metre: u32,
 }
 
-/// A cell as the kernel reads it: its first pixel, where its blades go in the slab and its
-/// corner's place among the terrain's anchors.
+/// A cell as the kernel reads it: its first pixel, where its blades go in the slab, its corner's
+/// place among the terrain's anchors, and where its pixels start among those that hold blades
+/// down, [`ALL_GROW`] where none does.
 #[derive(ShaderType, Clone, Copy, Debug, Default)]
 struct KernelCell {
     first: UVec2,
     blade: u32,
     anchor: u32,
+    held_down: u32,
 }
+
+const ALL_GROW: u32 = u32::MAX;
 
 impl GrassKernel {
     pub fn new(device: &RenderDevice) -> GrassKernel {
@@ -694,6 +807,7 @@ impl GrassKernel {
                 ShaderStages::COMPUTE,
                 (
                     uniform_buffer::<KernelPiece>(false),
+                    storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
@@ -722,8 +836,8 @@ impl GrassKernel {
         GrassKernel { pipeline, layout }
     }
 
-    /// Lays out the blades of `piece` over each of `cells`' grounds into `blades`, each cell's
-    /// rows starting where its own say among its blades, from the first it names.
+    /// Lays out the blades of `piece` sown in each of `cells` into `blades`, each cell's from the
+    /// first it names.
     pub fn grow(
         &self,
         device: &RenderDevice,
@@ -744,30 +858,41 @@ impl GrassKernel {
             samples_per_metre: SAMPLES_PER_METER,
         });
         uniform.write_buffer(device, queue);
-        let mut heads = StorageBuffer::from(
-            cells
-                .iter()
-                .map(|cell| {
-                    let (column, row) = cell.ground.cell.first_pixel();
-                    KernelCell {
-                        first: UVec2::new(column, row),
-                        blade: cell.first,
-                        anchor: cell.anchor,
-                    }
-                })
-                .collect::<Vec<_>>(),
-        );
+        let mut held_down: Vec<UVec2> = Vec::new();
+        let mut heads = Vec::new();
+        for cell in cells {
+            let (column, row) = cell.sown.ground.cell.first_pixel();
+            heads.push(KernelCell {
+                first: UVec2::new(column, row),
+                blade: cell.first,
+                anchor: cell.anchor,
+                held_down: if cell.sown.held_down.is_empty() {
+                    ALL_GROW
+                } else {
+                    held_down.len() as u32
+                },
+            });
+            let halves = |held: &u64| UVec2::new(*held as u32, (*held >> 32) as u32);
+            held_down.extend(cell.sown.held_down.iter().map(halves));
+        }
+        // A binding holds something, though every blade grows.
+        if held_down.is_empty() {
+            held_down.push(UVec2::ZERO);
+        }
+        let mut heads = StorageBuffer::from(heads);
+        let mut held_down = StorageBuffer::from(held_down);
         let mut rows = StorageBuffer::from(
             cells
                 .iter()
-                .flat_map(|cell| cell.rows.iter().copied())
+                .flat_map(|cell| cell.sown.rows.iter().copied())
                 .collect::<Vec<u32>>(),
         );
         let mut paint = StorageBuffer::from(
             cells
                 .iter()
                 .flat_map(|cell| {
-                    cell.ground
+                    cell.sown
+                        .ground
                         .paint
                         .as_chunks::<4>()
                         .0
@@ -779,18 +904,20 @@ impl GrassKernel {
         let mut heights = StorageBuffer::from(
             cells
                 .iter()
-                .flat_map(|cell| cell.ground.heights.iter().copied())
+                .flat_map(|cell| cell.sown.ground.heights.iter().copied())
                 .collect::<Vec<f32>>(),
         );
         heads.write_buffer(device, queue);
         rows.write_buffer(device, queue);
         paint.write_buffer(device, queue);
         heights.write_buffer(device, queue);
-        let (Some(heads), Some(rows), Some(paint), Some(heights)) = (
+        held_down.write_buffer(device, queue);
+        let (Some(heads), Some(rows), Some(paint), Some(heights), Some(held_down)) = (
             heads.binding(),
             rows.binding(),
             paint.binding(),
             heights.binding(),
+            held_down.binding(),
         ) else {
             return;
         };
@@ -806,6 +933,7 @@ impl GrassKernel {
                 rows,
                 paint,
                 heights,
+                held_down,
                 blades.as_entire_binding(),
             )),
         );
@@ -875,7 +1003,7 @@ fn grow_grass(
                 .filter(|growing| {
                     grass
                         .cells
-                        .get(&(index, growing.ground.cell))
+                        .get(&(index, growing.sown.ground.cell))
                         .is_some_and(|cell| cell.blades.start == growing.first)
                 })
                 .collect();
@@ -890,8 +1018,7 @@ fn grow_grass(
             let laid: Vec<GrowingCell> = cells
                 .iter()
                 .map(|growing| GrowingCell {
-                    ground: &growing.ground,
-                    rows: &growing.rows,
+                    sown: &growing.sown,
                     first: growing.first,
                     anchor: growing.anchor,
                 })

@@ -7,7 +7,7 @@ use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
-use engine::systems::area::{AreaModule, AreaModuleKind, LaidModule};
+use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -16,7 +16,7 @@ use ui::words;
 use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
 use super::draw::{self, CardInHand, Gesture, Refused};
-use super::kinds::{Armed, GroupCard, Kind, Shelf};
+use super::kinds::{Armed, Kind, Shelf};
 use super::liquid::Flood;
 use super::menu::{context_menu_at, show_menu};
 use super::select::{
@@ -24,7 +24,7 @@ use super::select::{
     selected_nodes, snapped_delta,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, Inside, lay, nodes, pins, placement, shapes};
+use super::{AreaDrag, AreaFrame, Inside, lay, nodes, pins, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -473,59 +473,54 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
 }
 
 /// A fog bank selected alone, shown where its numbers apply: its sight as a ring on the ground
-/// round the pointer, and its level top as the outline of the bank lifted to it.
+/// round the pointer, and its level top as the outline of each bank lifted to it.
 fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let selected = selected_nodes(editor, frame);
     let [node] = selected.as_slice() else {
         return;
     };
     let area = frame.area();
-    let lying = frame
-        .picture
-        .placed
-        .iter()
-        .find_map(|placed| match &placed.module {
-            LaidModule::Fog(bank) if placed.origin == *node => Some(bank),
+    let lying: Vec<&FogBank> = (frame.picture.placed.iter())
+        .filter(|placed| placed.origin == *node)
+        .filter_map(|placed| match &placed.module {
+            LaidModule::Fog(bank) => Some(bank),
             _ => None,
-        });
-    let Some(bank) = lying else {
+        })
+        .collect();
+    let [first, ..] = lying.as_slice() else {
         return;
     };
     let canvas = &frame.canvas;
     let ink = super::overlays::module_color(AreaModuleKind::Place);
-    let floor = area
-        .fogs
-        .iter()
-        .find(|laid| laid.bank == *bank)
-        .and_then(|laid| laid.floor(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone)));
-    match floor {
-        Some(floor) => {
-            let top = floor + bank.depth;
-            let corners = engine::core::geometry::corners(bank.rect)
-                .map(|corner| canvas.point(canvas.world_point(corner, top)));
-            ui::paint::dashed_line(
-                painter,
-                &[corners.as_slice(), &corners[..1]].concat(),
-                EStroke::new(1.0, ink),
-                6.0,
-                4.0,
-            );
-            frame.labels.chip(
-                corners[0],
-                format!("top {} m", crate::forms::metres(top.0)),
-                ink,
-            );
+    for bank in &lying {
+        let laid = area.fogs.iter().find(|laid| laid.bank == **bank);
+        let lie = laid.and_then(|laid| {
+            laid.lie(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone))
+        });
+        let Some(lie) = lie else {
+            painter.ctx().request_repaint();
+            continue;
+        };
+        let top = lie.floor + bank.depth;
+        for (index, ring) in bank.over.rings().iter().enumerate() {
+            let corners: Vec<egui::Pos2> = (ring.iter().chain(ring.first()))
+                .map(|&corner| canvas.point(canvas.world_point(corner, top)))
+                .collect();
+            ui::paint::dashed_line(painter, &corners, EStroke::new(1.0, ink), 6.0, 4.0);
+            if index == 0 {
+                let said = format!("top {} m", crate::forms::metres(top.0));
+                frame.labels.chip(corners[0], said, ink);
+            }
         }
-        None => painter.ctx().request_repaint(),
     }
     if let Some(pointer) = frame.pointer_ground {
         painter.add(egui::Shape::closed_line(
-            canvas.circle(pointer, bank.sight.0),
+            canvas.circle(pointer, first.sight.0),
             EStroke::new(1.5, ink),
         ));
         frame.labels.chip(
             canvas.to_screen(pointer) + Vec2::new(12.0, 10.0),
-            format!("sight {} m", crate::forms::metres(bank.sight.0)),
+            format!("sight {} m", crate::forms::metres(first.sight.0)),
             ink,
         );
     }
@@ -1026,27 +1021,15 @@ pub(super) fn pick_up_at(
 }
 
 /// Turns what is laid next by a step while a card is held, else the selection: things, copies
-/// and whoever stands at a spot by the step, anything else a quarter. A copy that brings fog
-/// turns by quarters too, as fog lies along the area's axes.
+/// and whoever stands at a spot by the step, anything else a quarter.
 fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
-    let stepped = |turn: Degrees, step: Degrees| {
-        let step = if clockwise { step.0 } else { -step.0 };
+    let by = |turn: Degrees| {
+        let step = if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 };
         Degrees((turn.0 + step).rem_euclid(360.0))
     };
-    let by = |turn: Degrees| stepped(turn, TURN_STEP);
-    let by_quarters = |turn: Degrees| stepped(turn, Degrees(90.0));
     let view = editor.views.area.view_mut(view_key);
     if view.draws() {
-        let foggy = (view.drawing.armed())
-            .and_then(|armed| frame.kind_of(armed))
-            .is_some_and(|kind| match kind {
-                Kind::Group(GroupCard::Saved { group, .. }) => {
-                    placement::brings_fog(&frame.content, &frame.reader, group)
-                }
-                _ => false,
-            });
-        let turn = view.drawing.set.turn;
-        view.drawing.set.turn = if foggy { by_quarters(turn) } else { by(turn) };
+        view.drawing.set.turn = by(view.drawing.set.turn);
         return;
     }
     let turned = selected_nodes(editor, frame);
@@ -1054,20 +1037,10 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
         return;
     }
     let (reader, names) = (frame.reader.clone(), frame.names.clone());
-    let foggy: Vec<&String> = (turned.iter())
-        .filter(|node| {
-            (frame.picture.placed.iter()).any(|placed| {
-                placed.origin == **node && matches!(placed.module, LaidModule::Fog(_))
-            })
-        })
-        .collect();
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &turned {
             match scene.module_mut(node)? {
                 AreaModule::Thing(thing) => thing.turn = by(thing.turn),
-                AreaModule::Group(copy) if foggy.contains(&node) => {
-                    copy.turn = by_quarters(copy.turn);
-                }
                 AreaModule::Group(copy) => copy.turn = by(copy.turn),
                 AreaModule::Life(life) if life.at.is_some() => life.facing = by(life.facing),
                 module => shapes::turn(module, clockwise),

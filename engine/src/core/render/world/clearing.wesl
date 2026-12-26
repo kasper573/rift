@@ -22,21 +22,24 @@ struct Clearing {
 
 // How much of the pixel `pixel` of a surface at `world` the clearing keeps, of a thing standing as
 // far `in_the_way` of the subject as `in_the_way` of `clearing.rs` judges: what `cleared_share`
-// takes of it, that far, dropping it where the pass doesn't draw that much of it. A thing standing
+// leaves of it, dropping it where the pass doesn't draw that much of it. A thing standing
 // aside clears none of itself, however near the subject it shows on the picture, and so shows no
 // cut where it hides nothing. The camera's picture draws its solid passes without any pixel the
 // clearing takes any of, so the world behind shows there whole, and then, blended over it, its veil
 // (`VEIL`): every pixel the clearing takes some but not all of, as translucent as the share it
-// takes. A blend is what keeps the clearing's soft edge even while the camera moves: the picture's
-// smoothing over the frames turns pixels dropped by a dither into a translucency only while it
-// holds still, and leaves them as blotches while it moves. A light's shadow map keeps every pixel.
+// takes, and of the surfaces lying over one another there the nearest alone (`VEIL_NEAREST`). A
+// tree is many leaves deep: blended one over another they would add up to a solid tree wherever
+// the clearing keeps a little of each, and show its far side over its near one. A blend is what
+// keeps the clearing's soft edge even while the camera moves: the picture's smoothing over the
+// frames turns pixels dropped by a dither into a translucency only while it holds still, and
+// leaves them as blotches while it moves. A light's shadow map keeps every pixel.
 fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing, in_the_way: f32) -> f32 {
     var share = 0.0;
     if PICTURE {
         let facing = normalize(cross(dpdxFine(world), dpdyFine(world)));
         if clearing.radius > 0.0 && in_the_way > 0.0 {
             let toward_eye = select(-facing, facing, dot(facing, view.world_position - world) >= 0.0);
-            share = in_the_way * cleared_share(pixel, world, toward_eye, clearing);
+            share = cleared_share(pixel, world, toward_eye, clearing, in_the_way);
         }
     }
     if VEIL {
@@ -50,9 +53,11 @@ fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing, in_the_way: 
 }
 
 // How much of the surface at `world`, showing at `pixel` and facing the eye along `facing`, the
-// clearing takes: all of it within a circle on the picture round the subject's middle, as wide
-// as the clearing's radius where the subject stands, softening out from `RIM` of the way to its
-// edge; and none of it outside. Only what stands before the subject, between it and the eye,
+// clearing takes of a thing standing `in_the_way` that far: all of it within a circle on the
+// picture round the subject's middle, as wide as the clearing's radius where the subject stands,
+// softening out from `RIM` of the way to its edge; and none of it outside. What clears only in part
+// clears within a circle that much smaller, rather than thinning over the whole of it: past its own
+// circle it stays solid, so it shows through the soft edge of whatever clears before it. Only what stands before the subject, between it and the eye,
 // clears: a surface level with the body beside it on the picture, or behind it, keeps whole, and
 // one coming before it clears in step, wholly once it stands as far before the body as the body
 // is girth. Nor does a surface with the body on its eye's side, which can hide none of it however
@@ -69,6 +74,7 @@ fn cleared_share(
     world: vec3<f32>,
     facing: vec3<f32>,
     clearing: Clearing,
+    in_the_way: f32,
 ) -> f32 {
     let eye = view.world_position;
     if eye.y > clearing.foot.y && world.y <= clearing.foot.y + UNDERFOOT {
@@ -81,8 +87,8 @@ fn cleared_share(
     let center = pixel_of(middle);
     let right = view.world_from_view[0].xyz;
     let reach = distance(pixel_of(middle + right * clearing.radius), center);
-    let spread = distance(pixel, center) / max(reach, 1e-6);
-    if spread >= 1.0 {
+    let off = distance(pixel, center);
+    if off >= reach * in_the_way {
         return 0.0;
     }
     let foot = pixel_of(clearing.foot);
@@ -95,8 +101,11 @@ fn cleared_share(
     let beside = mix(clearing.foot, clearing.top, along);
     let before = depth_of(beside) - clearing.girth - depth_of(world);
     let behind = -min(dot(facing, clearing.foot - world), dot(facing, clearing.top - world));
-    return (1.0 - smoothstep(RIM, 1.0, spread)) * in_step(before, clearing.girth)
-        * in_step(behind, clearing.girth);
+    let far = reach * in_the_way * in_step(before, clearing.girth) * in_step(behind, clearing.girth);
+    if off >= far {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(RIM, 1.0, off / far);
 }
 
 // How much a surface `past` the body's side of it by that far clears, for a body `girth` thick:
@@ -138,6 +147,13 @@ fn dither(pixel: vec2<f32>) -> f32 {
 const VEIL: bool = true;
 @else
 const VEIL: bool = false;
+
+// Whether the pass finds the nearest surface of the veil at each pixel, writing its depth alone,
+// for the veil then to be lit there and nowhere behind it.
+@if(CLEARING_VEIL_NEAREST)
+const VEIL_NEAREST: bool = true;
+@else
+const VEIL_NEAREST: bool = false;
 
 // Whether the pass draws a camera's picture rather than a light's shadow map: every picture of
 // the world writes its motion for its smoothing, and a shadow map writes none.

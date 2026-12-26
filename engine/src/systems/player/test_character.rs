@@ -336,7 +336,7 @@ impl TestCharacterDef {
                 })
                 .collect(),
             basic_attack: skill::first_flagged_grant(content, on.into_values()),
-            stats: self.stats.clone().filled(),
+            stats: self.stats.clone(),
             bag: (0..)
                 .zip(&self.bag)
                 .map(|(slot, stack)| BagEntry::of(slot, *stack))

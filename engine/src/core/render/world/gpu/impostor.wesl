@@ -26,7 +26,7 @@ import engine::core::render::world::shade::{caster_way, glow_of, lighting};
 import bevy_pbr::render::mesh_view_bindings::lights;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import engine::core::render::world::clearing::{VEIL, dither};
+import engine::core::render::world::clearing::{VEIL, VEIL_NEAREST, dither};
 import engine::core::render::world::variety::varied;
 import engine::core::render::world::gpu::instance::{
     Placement, clear_impostor, placement, prop_of, props, seed_of, shown_of, turned, variety_of,
@@ -261,6 +261,11 @@ struct LitOutput {
 fn fragment(in: ImpostorOutput) -> LitOutput {
     let found = surface(in);
     let clip = position_world_to_clip(found.world);
+    var out: LitOutput;
+    out.depth = clip.z / clip.w;
+    if VEIL_NEAREST {
+        return out;
+    }
     var input = pbr_input_new();
     input.material.flags |= STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
     input.material.base_color = vec4<f32>(varied(found.color.rgb, in.variety), 1.0);
@@ -268,13 +273,12 @@ fn fragment(in: ImpostorOutput) -> LitOutput {
     input.material.perceptual_roughness = 0.9;
     input.material.diffuse_transmission = in.translucency;
     input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT;
-    input.frag_coord = vec4<f32>(in.position.xy, clip.z / clip.w, in.position.w);
+    input.frag_coord = vec4<f32>(in.position.xy, out.depth, in.position.w);
     input.world_position = vec4<f32>(clear_of_its_shadow(found.world, in.radius_layers.x), 1.0);
     input.world_normal = found.normal;
     input.N = found.normal;
     input.is_orthographic = view.clip_from_view[3].w == 1.0;
     input.V = calculate_view(input.world_position, input.is_orthographic);
-    var out: LitOutput;
     var color = lighting(input);
     if found.glowing > 0.0 {
         color = vec4<f32>(mix(color.rgb, glow_of(input.material.base_color.rgb), found.glowing), color.a);
@@ -283,7 +287,6 @@ fn fragment(in: ImpostorOutput) -> LitOutput {
     if VEIL {
         out.color.a = found.kept;
     }
-    out.depth = clip.z / clip.w;
     return out;
 }
 

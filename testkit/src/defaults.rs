@@ -19,7 +19,7 @@ use engine::core::units::{Degrees, Meters, MetersPerSec, Radians, RadiansPerSec,
 use serde_json::{Value, json};
 
 use crate::HEIGHTS;
-use crate::game::{path, stats};
+use crate::game::{character_stats, path, stats};
 use crate::interface::mark;
 
 type Files = BTreeMap<String, Arc<[u8]>>;
@@ -229,7 +229,7 @@ fn settings(area: String, class: String) -> Value {
     "names": { "min": 2, "max": 16 },
     "player": {
         "classes": [class],
-        "stats": stats(30.0),
+        "stats": character_stats(30.0),
         "regen": { "seconds": 1.0, "health": 0.0, "mana": 0.0 },
     },
     "requests": { "card_shows": 20.0, "new_accounts_accept": "everyone" },

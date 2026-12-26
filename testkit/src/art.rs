@@ -82,6 +82,21 @@ pub fn boxes_glb(boxes: &[(Vec3, Vec3)], material: &str, color: [f32; 4]) -> Vec
     quads_glb(&quads, material, color)
 }
 
+/// The boxes [`boxes_glb`] makes, in a material whose picture is cut out all over, as the card a
+/// leaf is drawn on is cut out round the leaf: nothing of them shows.
+pub fn cut_out_boxes_glb(boxes: &[(Vec3, Vec3)], material: &str, color: [f32; 4]) -> Vec<u8> {
+    parts_glb(&[Part {
+        node: None,
+        quads: boxes
+            .iter()
+            .flat_map(|&(spot, size)| box_quads(spot, size))
+            .collect(),
+        material,
+        color,
+        cut_out: true,
+    }])
+}
+
 /// A glTF binary of a roof with no underside: one face `size` metres across and deep, `height`
 /// metres over its origin, looking up, in one material named `material` of the plain colour
 /// `color`.
@@ -146,6 +161,7 @@ pub fn named_boxes_glb(nodes: &[BoxedNode]) -> Vec<u8> {
                 .collect(),
             material: node.name,
             color: node.color,
+            cut_out: false,
         })
         .collect();
     parts_glb(&parts)
@@ -159,17 +175,19 @@ fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Ve
         quads: quads.to_vec(),
         material,
         color,
+        cut_out: false,
     }])
 }
 
 /// A node of a model: its name, if it has one, and its quads, each its normal and its corners
 /// wound about it, in one material named `material` of the plain colour `color`, whose alpha its
-/// vertices carry: under a half, it glows.
+/// vertices carry: under a half, it glows; and whether the material is cut out all over.
 struct Part<'a> {
     node: Option<&'a str>,
     quads: Vec<(Vec3, [Vec3; 4])>,
     material: &'a str,
     color: [f32; 4],
+    cut_out: bool,
 }
 
 /// A glTF binary of `parts`, each a node of the scene.
@@ -261,10 +279,16 @@ fn push_part(root: &mut json::Root, bin: &mut Vec<u8>, part: &Part) -> json::Ind
         None,
     );
     let [red, green, blue, _] = part.color;
+    let (alpha, alpha_mode) = if part.cut_out {
+        (0.0, json::material::AlphaMode::Mask)
+    } else {
+        (1.0, json::material::AlphaMode::Opaque)
+    };
     let material = root.push(json::Material {
         name: Some(part.material.to_owned()),
+        alpha_mode: Checked::Valid(alpha_mode),
         pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_factor: json::material::PbrBaseColorFactor([red, green, blue, 1.0]),
+            base_color_factor: json::material::PbrBaseColorFactor([red, green, blue, alpha]),
             metallic_factor: json::material::StrengthFactor(0.0),
             roughness_factor: json::material::StrengthFactor(1.0),
             ..Default::default()

@@ -175,7 +175,7 @@ impl ReadyCard {
             ReadyCard::PlaceName => "A place with a name players read",
             ReadyCard::SafeGround => "A place the wild keep out of",
             ReadyCard::Sound => "A place where a sound is heard",
-            ReadyCard::Fog => "A place where fog lies, as a box",
+            ReadyCard::Fog => "A place where fog lies",
             ReadyCard::Trigger => "A place that does something when someone enters",
             ReadyCard::Door => "A door here and its other end in another area",
             ReadyCard::Scatter => "A place strewn with props",

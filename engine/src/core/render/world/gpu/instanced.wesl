@@ -19,7 +19,7 @@ import bevy_pbr::render::pbr_prepass_functions;
 @if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
 import engine::core::render::world::prepass_write::prepass_output;
 @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
-import engine::core::render::world::shade::varied_lit_color;
+import engine::core::render::world::shade::{cut_out, varied_lit_color};
 @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
 import engine::core::render::world::gpu::instance::variety_of;
 @if(IMPOSTOR_BAKE)
@@ -31,7 +31,7 @@ import engine::core::render::world::shade::glows;
 @if(IMPOSTOR_BAKE)
 import engine::core::render::world::wear::worn;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import engine::core::render::world::clearing::VEIL;
+import engine::core::render::world::clearing::{VEIL, VEIL_NEAREST};
 import engine::core::render::world::gpu::instance::{clear_instance, placement, shown_of, turned, world_of};
 @if(PICK)
 import engine::core::render::world::gpu::instance::id_of;
@@ -138,6 +138,10 @@ fn vertex(in: Vertex) -> InstancedOutput {
 fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let kept = clear_instance(in.position.xy, in.world_position.xyz, in.shown);
     var out: FragmentOutput;
+    if VEIL_NEAREST {
+        cut_out(bevy_output(in), is_front);
+        return out;
+    }
     out.color = varied_lit_color(bevy_output(in), is_front, in.variety);
     if VEIL {
         out.color.a = kept;

@@ -374,15 +374,10 @@ fn drawn_copy(set: GroupCopy, gesture: &Gesture, cx: &DrawCx, name: String) -> L
                 ..life.clone()
             })
         }
-        AreaModule::Place(place) => {
-            if place.fog.is_some() && turn.quarter_turns().is_none() {
-                return Err(Refused::because("Fog takes boxes only"));
-            }
-            AreaModule::Place(AreaPlace {
-                outlines: vec![own],
-                ..place.clone()
-            })
-        }
+        AreaModule::Place(place) => AreaModule::Place(AreaPlace {
+            outlines: vec![own],
+            ..place.clone()
+        }),
         _ => return Err(unloaded()),
     };
     let scope = cx.reader.scope();
@@ -1265,9 +1260,6 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             .or_else(touched)
             .or_else(named)
             .ok_or_else(|| Refused::because("Nothing to add to"))?;
-        if place.fog.is_some() {
-            return Err(Refused::because("Fog takes boxes only"));
-        }
         let mut longer = place.clone();
         match joined {
             Some((at, outline)) => longer.outlines[at] = outline,
@@ -1303,9 +1295,6 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             if !touched {
                 continue;
             }
-            if place.fog.is_some() && !left.iter().all(|outline| is_box(outline)) {
-                return Err(Refused::because("Fog takes boxes only"));
-            }
             said.get_or_insert_with(|| called(place));
             changes.push(if left.is_empty() {
                 DrawnChange::Remove(pointer.to_owned())
@@ -1331,9 +1320,6 @@ fn place(laying: Laying, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let AreaModule::Place(mut set) = set_on(kind, cx)? else {
         return Err(unloaded());
     };
-    if set.fog.is_some() && !is_box(&piece) {
-        return Err(Refused::because("Fog takes boxes only"));
-    }
     let says = match (&mut set.scatter, laying) {
         (Some(scatter), Laying::Scatter) => {
             scatter.per_square_meter = cx.amount(kind).unwrap_or(0.5) as f32;
@@ -1364,11 +1350,6 @@ fn lays_name(lays: &Lays) -> Option<String> {
         DrawnChange::Add(AreaModule::Place(place)) => place.name.clone(),
         _ => None,
     })
-}
-
-/// Whether `outline` is a box along the area's axes.
-fn is_box(outline: &[Pos<Meters>]) -> bool {
-    engine::core::geometry::boxed(outline).is_some()
 }
 
 /// The house a card of the building `kind` is pictured as: as large as a click lays one, its door to

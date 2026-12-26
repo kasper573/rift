@@ -463,6 +463,7 @@ fn block(x: (f32, f32), height: (f32, f32)) -> Vec<Triangle> {
         .map(|corners| Triangle {
             corners,
             normals: None,
+            cut_out: false,
         })
         .collect()
 }
@@ -483,6 +484,7 @@ fn walls(low: (f32, f32), high: (f32, f32)) -> Vec<Triangle> {
         .map(|corners| Triangle {
             corners,
             normals: None,
+            cut_out: false,
         })
         .collect()
 }

@@ -12,6 +12,7 @@ pub mod decal;
 pub mod gpu;
 pub mod haze;
 pub mod layers;
+pub mod lids;
 pub mod lights;
 pub mod liquid;
 pub mod lod;

@@ -1,8 +1,9 @@
-use bevy::math::{DVec3, Vec3};
+use bevy::math::{DVec2, DVec3, Vec3};
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, StoodOn};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::WorldRay;
+use engine::core::render::world::lids::{CardShape, GroundLids, UprightCard};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, MeterSize, Meters, Storey};
@@ -564,7 +565,75 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
     );
 }
 
-/// The ways the faces of a model's plastered walls look, each once, and how high the walls reach.
+/// Nothing the ground grows stands up through what is built on it: neither in a house, its walls
+/// among it, nor in a wall laid by itself or the one that holds up the edge of a floor laid as
+/// ground, while what grows beside them stands.
+#[test]
+fn nothing_grows_up_through_what_is_built() {
+    let low = 0.3;
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let content = town(json!([
+        house(AT, 1),
+        {
+            "type": "wall", "wall": path("wall", "counter"),
+            "points": [corner(18.0, 6.0), corner(18.0, 12.0), corner(24.0, 12.0)],
+        },
+        {
+            "type": "floor", "floor": path("floor", "terrace"), "height": low,
+            "outline": [
+                corner(18.0, 18.0), corner(24.0, 18.0), corner(24.0, 24.0), corner(18.0, 24.0),
+            ],
+        },
+    ]))
+    .row(
+        "floor",
+        "terrace",
+        json!({ "edge": path("wall", "counter") }),
+    )
+    .load();
+    let area = standing(&content);
+    let bounds = area.size.bounds();
+    let masses = (area.built.over(bounds))
+        .flat_map(|piece| piece.masses(&content))
+        .collect();
+    let lids = GroundLids::of(Vec::new(), masses, StoodOn::default());
+    let stands_in = |x: f64, y: f64| {
+        let at = Pos::new(x, y);
+        let ground = area.heights.height_at(at).0;
+        let near = Rect::new(at, Size::zero()).inflate(1.0, 1.0);
+        lids.over(near).pierced_by(&UprightCard {
+            foot: DVec3::new(x, ground, y),
+            half: DVec2::ZERO,
+            tall: 0.5,
+            shape: CardShape::Blade,
+        })
+    };
+    for (what, inside, beside) in [
+        (
+            "the house's wall",
+            (AT.x + THICK / 2.0, AT.y + 1.0),
+            (AT.x - 0.1, AT.y + 1.0),
+        ),
+        ("the wall", (18.0, 9.0), (18.0 + THICK, 9.0)),
+        (
+            "the wall's corner",
+            (18.0, 12.0),
+            (18.0 - THICK, 12.0 + THICK),
+        ),
+        (
+            "the floor's edge",
+            (18.0 - THICK / 2.0, 21.0),
+            (18.0 - 1.5 * THICK, 21.0),
+        ),
+    ] {
+        assert!(stands_in(inside.0, inside.1), "nothing grows in {what}");
+        assert!(
+            !stands_in(beside.0, beside.1),
+            "what grows beside {what} stands"
+        );
+    }
+}
+
 /// A kind of building dresses each building of it as it says: what it strews along its shaded walls lies
 /// only before the walls that face away from where the sun stands at noon, within its reach of
 /// them, and what it strews by the door lies before the door. The same house is dressed alike
@@ -645,6 +714,7 @@ fn a_building_is_dressed_by_its_kind_along_its_shaded_walls_and_by_its_door() {
     assert_eq!(strewn(&skipped, "barrel"), barrels, "and no other");
 }
 
+/// The ways the faces of a model's plastered walls look, each once, and how high the walls reach.
 fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
     let plaster = content
         .by_path::<MaterialDef>(&path("material", "plaster"))

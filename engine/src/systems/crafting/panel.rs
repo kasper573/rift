@@ -44,6 +44,8 @@ const TRAY_ACROSS: u32 = 4;
 const ARROW: f32 = 28.0;
 const BUTTON_GAP: f32 = 10.0;
 const CROSS: f32 = 10.0;
+const CROSS_GAP: f32 = 4.0;
+const INGREDIENT_GAP: f32 = 8.0;
 const BAR: f32 = 6.0;
 const CHOICE_MARK: f32 = 12.0;
 
@@ -335,20 +337,20 @@ fn recipe_row(
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = INGREDIENT_GAP;
                     if let Some(risk) = &risk {
                         sheet::label(ui, TextRole::Small, risk, ink::RUBRIC);
-                        ui.add_space(4.0);
                     }
                     for (stack, lacking) in row.recipe.from.iter().zip(&row.lacking) {
                         if *lacking {
+                            ui.spacing_mut().item_spacing.x = CROSS_GAP;
                             let (cross, _) =
                                 ui.allocate_exact_size(Vec2::splat(CROSS), Sense::hover());
                             Mark::Cross.paint(ui.painter(), cross, ink::RUBRIC);
+                            ui.spacing_mut().item_spacing.x = INGREDIENT_GAP;
                         }
                         let look = TextLook::new(TextRole::Small.size(), ink::INK2);
                         inline::show_plain_line(ui, world, &stack.named(), look);
-                        ui.add_space(4.0);
                     }
                 });
             });

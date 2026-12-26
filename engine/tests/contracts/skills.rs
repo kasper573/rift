@@ -272,6 +272,7 @@ fn a_weapon_worn_mid_fight_carries_the_attack_on_with_its_own() {
     let wand = sim.slot_of(player, "wand");
     request(&mut sim, UseItemRequest { slot: wand });
     assert_eq!(basic_attack(&sim, player), Some(sim.id::<SkillDef>("zap")));
+    stat::drain(&mut sim.world, player, Vital::Mana, 2.0);
     let mana = stat::current(&sim.world, player, Vital::Mana);
     assert!(sim.run_until(5.0, |world| {
         stat::current(world, player, Vital::Mana) > mana
@@ -400,12 +401,12 @@ fn a_skill_needs_its_cost_in_items_and_in_mana_and_takes_both_on_use() {
     sim.give(player, "potion", 1);
     let slot = sim.slot_of(player, "potion");
     request(&mut sim, UseItemRequest { slot });
-    assert_eq!(mana(&sim), 6.0, "mana is restored up to its maximum");
+    assert_eq!(mana(&sim), 4.0, "mana is restored up to its maximum");
     use_skill(&mut sim, throw, SkillAim::Actor(dummy));
     assert!(sim.run_until(10.0, |world| {
         stat::effective(world, dummy, StatKind::Health) < struck
     }));
-    assert_eq!(mana(&sim), 2.0);
+    assert_eq!(mana(&sim), 0.0);
 }
 
 #[test]
@@ -552,7 +553,7 @@ fn a_reset_asks_first_and_gives_every_point_back() {
 #[test]
 fn two_uses_of_the_last_potion_in_one_tick_drink_it_once() {
     let (mut sim, player) = yard();
-    stat::drain(&mut sim.world, player, Vital::Mana, 6.0);
+    stat::drain(&mut sim.world, player, Vital::Mana, 4.0);
     sim.give(player, "sip", 1);
     let slot = sim.slot_of(player, "sip");
     let conn = sim.conn(1);
@@ -570,8 +571,7 @@ fn yard() -> (Sim, Entity) {
         .sword()
         .edit_settings(|settings| {
                     let hero = &mut settings["player"];
-            hero["stats"]["mana"] = json!(4.0);
-            hero["stats"]["max_mana"] = json!(6.0);
+            hero["stats"]["max_mana"] = json!(4.0);
         })
         .edit("class", "hero", |hero| {
             hero["xp"] = json!([0, 30]);

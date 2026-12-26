@@ -68,8 +68,8 @@ impl BodySpan {
 }
 
 /// How far the box from `low` to `high` stands in the way of the sight from `eye` of `body`, as
-/// the share of it that clears where it shows before the body: all of it while the box comes
-/// within the body's girth of a line from the eye to the body's middle line, hiding some of the
+/// the share of the clearing's circle it clears within where it shows before the body: all of
+/// it while the box comes within the body's girth of a line from the eye to the body's middle line, hiding some of the
 /// body, and none once it misses every such line by twice that, standing aside however near the
 /// body it shows on the picture. A body with no girth has the box all in its way or none. The
 /// culling kernel judges the props an area stands by the same rule (`cull.wgsl`), as near as the
@@ -104,7 +104,7 @@ pub struct ClearingAim {
 
 /// Aims the frame's clearing from the camera's rig, at the body it frames whole where there is
 /// one, else at the body it follows, else where it looks, while the subject shows on the picture.
-/// A host that shows the world through no rig aims the clearing itself.
+/// A host that shows the world through no [`WorldCamera`] aims the clearing itself.
 pub(crate) fn aim_clearing(
     mut clearing: ResMut<Clearing>,
     time: Res<Time>,
@@ -114,12 +114,11 @@ pub(crate) fn aim_clearing(
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<Entity, With<WorldCamera>>,
 ) {
-    let (Some(rig), Some(look)) = (rig, look) else {
+    let (Some(rig), Some(look), Ok(camera)) = (rig, look, camera.single()) else {
         return;
     };
     let aimed = (|| {
         let window = window.single().ok()?;
-        let camera = camera.single().ok()?;
         let body = framed.0.or(followed.0);
         let (target, span, girth) = match body {
             Some(body) => (
@@ -160,8 +159,8 @@ impl ClearingAim {
 }
 
 /// How a model shown alone clears out of the camera's way, as the kernel clears the props an
-/// area stands: how far it stands in the way of the subject, the share of what of it stands before
-/// them that clears (see [`in_the_way`]), and whether its box holds the eye, which leaves it out
+/// area stands: how far it stands in the way of the subject, the share of the circle round them it
+/// clears within (see [`in_the_way`]), and whether its box holds the eye, which leaves it out
 /// of the picture whole.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClearedAway {

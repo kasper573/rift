@@ -16,7 +16,7 @@ use crate::core::audio::output::AudioOutput;
 use crate::core::audio::playback::{Hush, Listener, PositionalAudio};
 use crate::core::audio::{Hearing, decibels};
 use crate::core::content::AudioRef;
-use crate::core::geometry::inside_outline;
+use crate::core::geometry::{inside_outline, nearest_on};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{Meters, Seconds};
 use crate::core::work::Work;
@@ -414,16 +414,6 @@ fn wanted_layers(
         layer.share /= channel_power[&layer.channel].max(1.0);
     }
     wanted
-}
-
-/// The point of the stretch between `from` and `to` nearest `at`.
-fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
-    let along = to - from;
-    let length = along.square_length();
-    if length <= 0.0 {
-        return from;
-    }
-    from + along * ((at - from).dot(along) / length).clamp(0.0, 1.0)
 }
 
 fn toward(from: f32, to: f32, step: f32) -> f32 {

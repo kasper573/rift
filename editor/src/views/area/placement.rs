@@ -9,7 +9,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::group::{self, Flattened, FlattenedOnto, GroupCopy, GroupDef, GroupId};
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{self, AreaDef, AreaId, AreaModule, LaidModule};
+use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
 use ui::egui::Stroke as EStroke;
 
 use super::nodes::StagedGroup;
@@ -329,17 +329,6 @@ pub fn change_for_every_copy(editor: &mut Editor, frame: &AreaSnapshot, node: &s
     if let Err(why) = done {
         editor.warn(why);
     }
-}
-
-/// Whether a copy of the saved group `group`, of the files `reader` reads, brings fog, at any
-/// depth: such a copy turns by quarters only.
-pub(super) fn brings_fog(content: &Content, reader: &FolderReader, group: GroupId) -> bool {
-    let Some(group) = (reader.path_of(group)).and_then(|path| content.by_path::<GroupDef>(path))
-    else {
-        return false;
-    };
-    let brought = group::flatten_group(content, group, Pos::origin(), &|_| true, &mut Vec::new());
-    (brought.modules.iter()).any(|placed| matches!(placed.module, LaidModule::Fog(_)))
 }
 
 /// The saved group `copy` is of, by its path, as its file reads now.

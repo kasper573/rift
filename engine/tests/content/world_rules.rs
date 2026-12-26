@@ -193,7 +193,6 @@ fn what_a_life_says_wrong_is_told_where_it_says_it() {
 fn what_a_place_says_wrong_is_told_where_it_says_it() {
     let all = json!([box_border([1.0, 1.0, 5.0, 5.0])]);
     let props = json!([path("prop", "pebble")]);
-    let fog = json!({ "sight": 40.0, "depth": 2.0 });
     let cases = [
         (
             json!({ "outlines": all }),
@@ -209,12 +208,6 @@ fn what_a_place_says_wrong_is_told_where_it_says_it() {
             json!({ "scatter": { "props": props, "per_square_meter": 0.2 } }),
             "/scatter",
             "Say where: scatter needs an outline.",
-        ),
-        (json!({ "fog": fog }), "/fog", "Fog takes boxes only."),
-        (
-            json!({ "outlines": [[{ "x": 1.0, "y": 1.0 }, { "x": 5.0, "y": 1.0 }, { "x": 3.0, "y": 5.0 }]], "fog": fog }),
-            "/fog",
-            "Fog takes boxes only.",
         ),
     ];
     for (place, field, sentence) in cases {

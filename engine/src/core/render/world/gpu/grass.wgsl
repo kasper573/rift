@@ -2,7 +2,7 @@
 // of its paint a thread. Each pixel its piece's terrain paints grows as many blades as its draws
 // say, each at its own place in the pixel, turned, sized and tinted by its draws, standing on
 // the ground's height there and leaning as the ground slopes; a row's blades go where its start
-// says, in the order of its pixels. A blade stands where it does east and south of its cell's
+// says, in the order of its pixels, those held down by what lies over the ground left out. A blade stands where it does east and south of its cell's
 // corner, so it keeps its precision however far out on the ground the cell lies.
 
 struct Piece {
@@ -18,6 +18,7 @@ struct Cell {
     first: vec2<u32>,
     blade: u32,
     anchor: u32,
+    held_down: u32,
 }
 
 struct Blade {
@@ -39,12 +40,16 @@ struct Blade {
 @group(0) @binding(3) var<storage, read> paint: array<u32>;
 // The ground's height at each sample round each cell, in metres.
 @group(0) @binding(4) var<storage, read> heights: array<f32>;
-@group(0) @binding(5) var<storage, read_write> blades: array<Blade>;
+// The blades of each pixel of the cells that don't grow, a bit a blade.
+@group(0) @binding(5) var<storage, read> held_down: array<vec2<u32>>;
+@group(0) @binding(6) var<storage, read_write> blades: array<Blade>;
 
 const CELL_PIXELS: u32 = 64u;
 const HEIGHT_SIDE: u32 = CELL_PIXELS + 3u;
 const BLADE_DRAWS: u32 = 6u;
 const TAU: f32 = 6.28318530718;
+// What a cell whose every blade grows holds in place of where its pixels start in `held_down`.
+const ALL_GROW: u32 = 0xffffffffu;
 
 @compute @workgroup_size(64)
 fn grow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
@@ -60,7 +65,14 @@ fn grow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
         let global = cell.first + vec2<u32>(column, row);
         let stream = pcg(pcg(global.x ^ piece.salt) ^ global.y);
         let count = u32(floor(piece.per_pixel)) + select(0u, 1u, random(stream, 0u) < fract(piece.per_pixel));
+        var held = vec2<u32>(0u);
+        if cell.held_down != ALL_GROW {
+            held = held_down[cell.held_down + row * CELL_PIXELS + column];
+        }
         for (var k = 0u; k < count; k++) {
+            if (held[k / 32u] & (1u << (k % 32u))) != 0u {
+                continue;
+            }
             let draw = 1u + k * BLADE_DRAWS;
             let x = (f32(column) + random(stream, draw)) * pixel;
             let z = (f32(row) + random(stream, draw + 1u)) * pixel;

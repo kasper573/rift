@@ -57,7 +57,7 @@ use crate::systems::movement::{self, HeardMove, Position, Spot};
 use crate::systems::quest::QuestLog;
 use crate::systems::shop::{self, ShopLedger};
 use crate::systems::skill::{BasicAttack, Cooldowns, Hotbar, Learned};
-use crate::systems::stat::{self, Immortal, Stats};
+use crate::systems::stat::{self, CharacterStats, Immortal, Stats};
 use crate::systems::status::Attempt;
 use crate::systems::status::{self, CarriedStatuses, Statuses};
 use crate::systems::visibility;
@@ -206,7 +206,7 @@ pub struct PlayerSettings {
     /// The classes a new character may take, in the order a player is offered them.
     pub classes: Vec<ClassId>,
     /// The base stats every character starts with, which their class adds to.
-    pub stats: Stats,
+    pub stats: CharacterStats,
     /// What characters regain on their own.
     pub regen: VitalRegen,
 }
@@ -220,7 +220,7 @@ impl PlayerSettings {
             16,
             "classes",
         );
-        self.stats.check_base(&format!("{pointer}/stats"), check);
+        self.stats.check(&format!("{pointer}/stats"), check);
         check.at_least(
             format!("{pointer}/regen/seconds"),
             self.regen.seconds.0,
@@ -657,6 +657,7 @@ pub fn join(world: &mut World) {
         };
         let at = StoreyPos::new(landing.at, landing.storey);
         let entity = place(world, played, zone, at, state);
+        stat::begin_full(world, entity);
         area::warp::arrived(world, entity, landing);
         spawned(world, entity);
     }

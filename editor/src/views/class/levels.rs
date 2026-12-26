@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use engine::field;
 use engine::systems::class::ClassDef;
 use engine::systems::player::test_character::TestCharacterDef;
-use engine::systems::stat::{StatKind, Stats};
+use engine::systems::stat::StatKind;
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::egui::{self, Ui};
@@ -201,7 +201,6 @@ fn add_stat(ui: &mut Ui, cx: &FormCx, taken: &[String]) -> Option<String> {
     let left: Vec<StatKind> = StatKind::VARIANTS
         .iter()
         .copied()
-        .filter(|kind| !matches!(kind, StatKind::Health | StatKind::Mana))
         .filter(|kind| !schema::property(stats, kind.key()).is_null())
         .filter(|kind| !taken.iter().any(|name| name == kind.key()))
         .collect();
@@ -241,10 +240,9 @@ fn comes_to(ui: &mut Ui, cx: &FormCx, class: &Map<String, Value>) {
         Some(played) => def.level_at(played.xp),
         None => def.xp.len() as u32,
     };
-    let base: &Stats = &settings.player.stats;
     let mut parts = Vec::new();
     for stat in def.stats.at(level) {
-        let whole = base.get(stat.kind) + stat.value;
+        let whole = settings.player.stats.get(stat.kind) + stat.value;
         let named = schema::title(stat.kind.key()).to_lowercase();
         parts.push(format!("{} {named}", shown(whole)));
     }

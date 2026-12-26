@@ -5,11 +5,12 @@
 //! The shot names its area, the lens the picture is taken through, its eye and target set above the
 //! ground beneath them, and each body standing on the ground in it: its model, where it stands, the
 //! spot it faces, the items in its hands, and the moment it holds of its stance's idle or of another
-//! clip it plays. A shot may stand at an hour of the day, and film the day turning from
-//! it: a picture a frame into the folder `out` names, `0000.png` on. It may hold the area's weather
-//! at a spell of its weather, part way through it, with its clouds drifted for a while and lightning
-//! striking at a frame; be drawn at any video settings; and arrive: stand the area for one lens,
-//! jump to its own, and film every frame as the area stands anew.
+//! clip it plays; the camera may follow one of them, as it follows a player's own. A shot may stand
+//! at an hour of the day, and film the day turning from it: a picture a frame into the folder `out`
+//! names, `0000.png` on. It may hold the area's weather at a spell of its weather, part way through
+//! it, with its clouds drifted for a while and lightning striking at a frame; be drawn at any video
+//! settings; and arrive: stand the area for one lens, jump to its own, and film every frame as the
+//! area stands anew.
 //!
 //! Every draw of chance on the client's side is seeded by the shot, and time stands still while the
 //! area loads and then steps a frame at a time, so the same shot draws the same picture twice.
@@ -40,13 +41,15 @@ use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::clouds::CloudDrift;
+use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 use engine::core::render::world::gpu::upload::Unwatched;
 use engine::core::render::world::sky::Daylight;
-use engine::core::render::{CameraFocus, CameraRig, Look};
+use engine::core::render::{CameraFocus, CameraRig, Look, ShownStoreys};
 use engine::core::time::{ServerClock, UnixMillis, real_uptime};
-use engine::core::units::{DayHours, Degrees, HourOfDay, Meters, Radians, Seconds};
+use engine::core::units::{DayHours, Degrees, HourOfDay, Meters, Radians, Seconds, StoreyPos};
 use engine::core::vfx::render::VfxRenderPlugin;
 use engine::systems::GameSettings;
+use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::ClipName;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::render::view_reach;
@@ -272,6 +275,10 @@ pub struct Standing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<ClipName>,
     pub moment: Seconds,
+    /// Whether the camera follows this body as it follows a player's own: what hides it clears
+    /// round it, and the building it stands in shows no more than the storey it is on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
 
 /// A point `height` above the ground at `x`, `y`, so a lens frames alike on any area's terrain.
@@ -823,6 +830,7 @@ fn set_up(
     world.insert_resource(CloudDrift::carried_for(shot.clouds_time));
     let stood = scenery::spawn(world, content, &picture.area, default());
     see(world, stood, &picture.area.heights, framed, shot);
+    follow(world, content, &picture.area, shot, camera);
     world.insert_resource(shot.hour.map_or(Daylight::Fixed, Daylight::Hour));
     let weather = &picture.area.weather;
     let spell = match &shot.spell {
@@ -884,6 +892,37 @@ fn see(
     );
 }
 
+/// Follows the body the shot has the camera follow, if any, as the client follows a player's own.
+fn follow(world: &mut World, content: &Content, area: &Area, shot: &Shot, camera: Entity) {
+    let Some(standing) = shot.bodies.iter().find(|standing| standing.followed) else {
+        return;
+    };
+    let at = standing.at.ground();
+    let body = content
+        .by_path::<BodyDef>(&standing.body)
+        .unwrap_or_else(|| panic!("no body {}", standing.body))
+        .get(content);
+    let foot = world
+        .resource::<RenderOrigin>()
+        .world_point(at, area.heights.height_at(at));
+    let half = Vec3::Y * body.hitbox.height.0 as f32 / 2.0;
+    let shown = ShownStoreys {
+        inside: area.seen_inside(StoreyPos::ground(at)),
+    };
+    let radius = world.resource::<Look>().clearing.radius;
+    world.insert_resource(Clearing(Some(ClearingAim {
+        camera,
+        target: foot + half,
+        span: half,
+        girth: body.hitbox.radius.0 as f32,
+        everything: false,
+        inside: shown.housed(),
+        step: 1.0,
+        radius,
+    })));
+    world.insert_resource(shown);
+}
+
 /// Jumps the camera from the view the area stood for to the shot's own.
 fn jump(world: &mut World, shot: &Shot, stood: &Stood) {
     let look = *world.resource::<Look>();
@@ -899,6 +938,8 @@ fn jump(world: &mut World, shot: &Shot, stood: &Stood) {
         .resource_mut::<CameraRig>()
         .look_at(&told, framed.target_ground, framed.target_height());
     see(world, stood.scenery, &stood.area.heights, framed, shot);
+    let content = world.resource::<Content>().clone();
+    follow(world, &content, &stood.area, shot, stood.camera);
 }
 
 /// Tells the world its sky at the shot's hour, so what follows the hour or the weather stands as

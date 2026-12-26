@@ -6,13 +6,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
+use bevy::math::{DVec2, DVec3, Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use gltf::json;
 use gltf::json::validation::{Checked, USize64};
 use serde_json::value::RawValue;
 
 use super::files::valid_name;
 use super::load::FileHash;
+use crate::core::geometry::{height_over, triangles_cross};
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters, Seconds};
 
@@ -219,24 +220,35 @@ pub struct MeshBounds {
 
 /// A model seen from straight above: how high the highest of it stands over each cell of a grid
 /// laid over the ground it covers, [`TOP_SIDE`] cells along its longer side, and nothing where
-/// none of it stands; and where each of its faces crosses the middle of each cell, which way up.
+/// none of it stands; and every face of it, found by the cells it lies over.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelTop {
     low: Vec2,
     cell: f32,
     columns: usize,
     heights: Vec<Option<f32>>,
-    /// The faces crossing every cell, lowest first, a cell's from its place in `faces_from` to
-    /// the next one's.
-    faces: Vec<FaceCrossing>,
-    faces_from: Vec<usize>,
+    corners: Vec<Vec3>,
+    faces: Vec<ModelFace>,
+    /// The faces some of which may lie over every cell, by their place among `faces`, the one
+    /// reaching lowest first, a cell's from its place in `filed_from` to the next one's.
+    filed: Vec<u32>,
+    filed_from: Vec<u32>,
+}
+
+/// A face of a model: its corners, by their place among the model's, whether it looks up, and
+/// whether its material is cut out where its picture is, as a leaf's card is round the leaf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ModelFace {
+    corners: [u32; 3],
+    looks_up: bool,
+    cut_out: bool,
 }
 
 /// Where a face of a model crosses a line straight up through it: how high in the model, and
 /// whether the face looks up, as a floor's does, or down, as a ceiling's does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceCrossing {
-    pub height: f32,
+    pub height: f64,
     pub looks_up: bool,
 }
 
@@ -259,22 +271,39 @@ impl ModelTop {
             cell,
             columns,
             heights: vec![None; columns * rows],
-            faces: Vec::new(),
-            faces_from: Vec::new(),
+            ..ModelTop::default()
         };
-        let mut faces = vec![Vec::new(); columns * rows];
+        let mut places: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut filed = vec![Vec::new(); columns * rows];
         for triangle in triangles {
-            let looks_up = looks_up(triangle);
             for corner in triangle.corners {
                 top.raise(top.cell_of(corner.xz()), corner.y);
             }
             let [a, b, c] = triangle.corners.map(|corner| corner.xz());
+            let from = top.cell_of(a.min(b).min(c));
+            let to = top.cell_of(a.max(b).max(c));
+            let face = top.faces.len() as u32;
+            for row in from.1..=to.1 {
+                for column in from.0..=to.0 {
+                    filed[row * columns + column].push(face);
+                }
+            }
+            top.faces.push(ModelFace {
+                corners: triangle.corners.map(|corner| {
+                    *places
+                        .entry(corner.to_array().map(f32::to_bits))
+                        .or_insert_with(|| {
+                            top.corners.push(corner);
+                            top.corners.len() as u32 - 1
+                        })
+                }),
+                looks_up: looks_up(triangle),
+                cut_out: triangle.cut_out,
+            });
             let area = (b - a).perp_dot(c - a);
             if area.abs() < f32::EPSILON {
                 continue;
             }
-            let from = top.cell_of(a.min(b).min(c));
-            let to = top.cell_of(a.max(b).max(c));
             for row in from.1..=to.1 {
                 for column in from.0..=to.0 {
                     let middle = low + (Vec2::new(column as f32, row as f32) + 0.5) * cell;
@@ -286,21 +315,51 @@ impl ModelTop {
                     let [at_a, at_b, at_c] = triangle.corners.map(|corner| corner.y);
                     let height = at_a + (at_b - at_a) * toward_b + (at_c - at_a) * toward_c;
                     top.raise((column, row), height);
-                    faces[row * columns + column].push(FaceCrossing { height, looks_up });
                 }
             }
         }
         // Every model of a game keeps its top for as long as the game is loaded: exactly as
         // much as it tells, with no room to spare.
-        top.faces.reserve_exact(faces.iter().map(Vec::len).sum());
-        top.faces_from.reserve_exact(faces.len() + 1);
-        for mut cell in faces {
-            cell.sort_by(|a, b| a.height.total_cmp(&b.height));
-            top.faces_from.push(top.faces.len());
-            top.faces.extend(cell);
+        top.corners.shrink_to_fit();
+        top.faces.shrink_to_fit();
+        top.filed.reserve_exact(filed.iter().map(Vec::len).sum());
+        top.filed_from.reserve_exact(filed.len() + 1);
+        for mut cell in filed {
+            cell.sort_by(|&a, &b| top.lowest(a).total_cmp(&top.lowest(b)));
+            top.filed_from.push(top.filed.len() as u32);
+            top.filed.extend(cell);
         }
-        top.faces_from.push(top.faces.len());
+        top.filed_from.push(top.filed.len() as u32);
         top
+    }
+
+    /// The corners of the ground the model covers, lowest first.
+    pub fn extent(&self) -> (Vec2, Vec2) {
+        let rows = self.heights.len().checked_div(self.columns).unwrap_or(0);
+        let cells = Vec2::new(self.columns as f32, rows as f32);
+        (self.low, self.low + cells * self.cell)
+    }
+
+    /// How far to any side of its middle the model reaches where it comes up out of the ground, or
+    /// where it is lowest when all of it hangs over the ground.
+    pub fn foot(&self) -> f32 {
+        let lowest = (self.corners.iter().map(|corner| corner.y)).fold(f32::INFINITY, f32::min);
+        let ground = lowest.max(0.0);
+        let sides = (self.faces.iter()).flat_map(|face| {
+            let [a, b, c] = face.corners.map(|corner| self.corners[corner as usize]);
+            [(a, b), (b, c), (c, a)]
+        });
+        sides
+            .filter(|(from, to)| from.y.min(to.y) <= ground && from.y.max(to.y) >= ground)
+            .flat_map(|(from, to)| {
+                if from.y == to.y {
+                    [from, to]
+                } else {
+                    [from.lerp(to, (ground - from.y) / (to.y - from.y)); 2]
+                }
+            })
+            .map(|out| out.xz().abs().max_element())
+            .fold(0.0, f32::max)
     }
 
     /// How high the model's top stands over `at` on its ground, or none where it covers none.
@@ -310,10 +369,61 @@ impl ModelTop {
 
     /// Where the model's faces cross the line straight up through `at` on its ground, lowest
     /// first.
-    pub fn faces_over(&self, at: Vec2) -> &[FaceCrossing] {
-        self.index_of(at).map_or(&[], |index| {
-            &self.faces[self.faces_from[index]..self.faces_from[index + 1]]
-        })
+    pub fn faces_over(&self, at: DVec2) -> Vec<FaceCrossing> {
+        let Some(cell) = self.index_of(at.as_vec2()) else {
+            return Vec::new();
+        };
+        let mut crossed: Vec<FaceCrossing> = (self.filed_at(cell).iter())
+            .filter_map(|&face| {
+                Some(FaceCrossing {
+                    height: height_over(self.corners_of(face), at)?,
+                    looks_up: self.faces[face as usize].looks_up,
+                })
+            })
+            .collect();
+        crossed.sort_by(|a, b| a.height.total_cmp(&b.height));
+        crossed
+    }
+
+    /// Whether the triangle `card`, in the model's own space, crosses a face of the model that
+    /// isn't cut out: what stands among leaves crosses their cards, and shows between them.
+    pub fn crossed_by(&self, card: [DVec3; 3]) -> bool {
+        let low = card.into_iter().fold(DVec3::INFINITY, DVec3::min);
+        let high = card.into_iter().fold(DVec3::NEG_INFINITY, DVec3::max);
+        let (from, to) = self.extent();
+        if self.faces.is_empty()
+            || high.xz().cmplt(from.as_dvec2()).any()
+            || low.xz().cmpgt(to.as_dvec2()).any()
+        {
+            return false;
+        }
+        let from = self.cell_of(low.xz().as_vec2());
+        let to = self.cell_of(high.xz().as_vec2());
+        (from.1..=to.1)
+            .flat_map(|row| (from.0..=to.0).map(move |column| row * self.columns + column))
+            .any(|cell| {
+                (self.filed_at(cell).iter())
+                    .take_while(|&&face| f64::from(self.lowest(face)) <= high.y)
+                    .filter(|&&face| !self.faces[face as usize].cut_out)
+                    .any(|&face| triangles_cross(card, self.corners_of(face)))
+            })
+    }
+
+    /// The faces filed under the cell at `cell`.
+    fn filed_at(&self, cell: usize) -> &[u32] {
+        &self.filed[self.filed_from[cell] as usize..self.filed_from[cell + 1] as usize]
+    }
+
+    fn corners_of(&self, face: u32) -> [DVec3; 3] {
+        (self.faces[face as usize].corners).map(|corner| self.corners[corner as usize].as_dvec3())
+    }
+
+    /// How low the face at `face` reaches.
+    fn lowest(&self, face: u32) -> f32 {
+        (self.faces[face as usize].corners)
+            .map(|corner| self.corners[corner as usize].y)
+            .into_iter()
+            .fold(f32::INFINITY, f32::min)
     }
 
     /// The middle of every cell some of the model stands over, on its ground.
@@ -1045,11 +1155,13 @@ fn keys_of<T>(
 }
 
 /// A triangle of a model as it stands in the scene, every node's transform applied: its corners,
-/// and the normals its file gives them when it gives any.
+/// the normals its file gives them when it gives any, and whether its material is cut out where its
+/// picture is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Triangle {
     pub corners: [Vec3; 3],
     pub normals: Option<[Vec3; 3]>,
+    pub cut_out: bool,
 }
 
 /// Every triangle of `bytes`, read from its buffers.
@@ -1633,6 +1745,7 @@ fn gather_triangles(node: &gltf::Node, parent: Mat4, blob: Option<&[u8]>, out: &
                 Some(indices) => indices.into_u32().map(|index| index as usize).collect(),
                 None => (0..positions.len()).collect(),
             };
+            let cut_out = primitive.material().alpha_mode() != gltf::material::AlphaMode::Opaque;
             for face in indices.as_chunks::<3>().0 {
                 let corner = |i: usize| positions.get(face[i]).copied();
                 let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) else {
@@ -1648,6 +1761,7 @@ fn gather_triangles(node: &gltf::Node, parent: Mat4, blob: Option<&[u8]>, out: &
                 out.push(Triangle {
                     corners: [a, b, c],
                     normals,
+                    cut_out,
                 });
             }
         }

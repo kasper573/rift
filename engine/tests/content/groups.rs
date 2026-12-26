@@ -59,10 +59,9 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
     );
 }
 
-/// A copy turns what it brings about its foot, by any angle; only one that brings fog, which is a
-/// box, is held to quarter turns.
+/// A copy turns what it brings about its foot, by any angle.
 #[test]
-fn a_copy_turns_all_it_brings_about_its_foot_and_one_that_brings_fog_by_quarter_turns_alone() {
+fn a_copy_turns_all_it_brings_about_its_foot() {
     let turned = |turn: f32| {
         let content = placing(
             with_rock().group(
@@ -131,21 +130,29 @@ fn a_copy_turns_all_it_brings_about_its_foot_and_one_that_brings_fog_by_quarter_
             json!([turned_copy("bank", 6.0, 4.0, 45.0)]),
         )
     };
-    let content = aslant(json!([rock_at_x(2.0)])).load();
-    let (at, yaw) = prop_at(&area::placed(&content, start(&content))[0].module);
+    let content = aslant(json!([
+        rock_at_x(2.0),
+        {
+            "type": "place",
+            "outlines": [testkit::box_border([0.0, 0.0, 2.0, 2.0])],
+            "fog": { "sight": 40.0, "depth": 4.0, "edge": 1.0 },
+        },
+    ]))
+    .load();
+    let placed = area::placed(&content, start(&content));
+    let (at, yaw) = prop_at(&placed[0].module);
     let aside = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
     assert!(
         (at - Pos::new(6.0 + aside, 4.0 + aside)).length() < 1e-6 && yaw == Degrees(45.0),
         "a rock two metres off is turned half a quarter about the foot: {at:?}, {yaw:?}"
     );
-    let foggy = aslant(json!([{
-        "type": "place",
-        "outlines": [testkit::box_border([0.0, 0.0, 2.0, 2.0])],
-        "fog": { "sight": 40.0, "depth": 4.0, "edge": 1.0 },
-    }]));
-    assert_eq!(
-        told(foggy, "not a quarter turn"),
-        [("start.area/scene.json".to_owned(), "/1/turn".to_owned())]
+    let LaidModule::Fog(bank) = &placed[1].module else {
+        panic!("not fog");
+    };
+    let (below, beside) = (Pos::new(6.0, 4.0 + aside), Pos::new(6.0 + aside, 4.5));
+    assert!(
+        bank.over.holds(below) && !bank.over.holds(beside),
+        "the fog lies in its box turned as the copy is"
     );
 }
 

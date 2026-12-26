@@ -263,12 +263,13 @@ pub fn scroll_pane<R>(
                 Pos2::new(inner.min.x, top),
                 Pos2::new(inner.max.x, f32::INFINITY),
             );
-            let made = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                    ui.set_width(inner.width());
-                    add(ui)
-                })
-                .inner;
+            // Something wider than the pane must not make the pane itself wider, or its bar would
+            // stand over what lies beside it: only the height of what it holds is given room.
+            let mut within = ui.new_child(egui::UiBuilder::new().max_rect(room));
+            within.set_width(inner.width());
+            let made = add(&mut within);
+            let held = Vec2::new(inner.width(), within.min_rect().height());
+            ui.advance_cursor_after_rect(Rect::from_min_size(room.min, held));
             ui.add_space(outer.max.y - inner.max.y);
             made
         })

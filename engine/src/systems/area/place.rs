@@ -14,7 +14,7 @@ use super::soundscape::{LaidSoundscape, SoundLoop, SoundOver};
 use super::terrain::MAX_SOUNDS;
 use super::{LaidModule, SafeGround};
 use crate::core::content::{RowCheck, SchemaMark, serial};
-use crate::core::geometry::{boxed, corners};
+use crate::core::geometry::{GroundPiece, boxed, corners};
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::script::Behaviour;
 use crate::core::script::steps::behaving;
@@ -106,13 +106,15 @@ impl ShowsName {
     }
 }
 
-/// Fog lying over a place's boxes, as deep as `depth` over the lowest ground in each.
+/// Fog lying over a place, whatever its shape: as deep as `depth` over the lowest ground in each
+/// piece of it that stands apart from the others.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaceFog {
     /// How far something still shows through its thickest air, looking level.
     pub sight: Meters,
-    /// How deep it lies over the lowest ground in each of the place's boxes.
+    /// How deep it lies over the lowest ground in the place, or in each of its pieces that stand
+    /// apart.
     pub depth: Meters,
     /// How far in from its sides it thins out.
     #[schemars(extend("default" = 0.0))]
@@ -142,9 +144,9 @@ pub struct PlaceFog {
 }
 
 impl PlaceFog {
-    fn over(&self, rect: Rect<Meters>) -> FogBank {
+    fn over(&self, over: GroundPiece) -> FogBank {
         FogBank {
-            rect,
+            over,
             sight: self.sight,
             depth: self.depth,
             edge: self.edge,
@@ -229,8 +231,8 @@ impl AreaPlace {
             }));
         }
         if let Some(fog) = &self.fog {
-            let boxes = self.outlines.iter().filter_map(|outline| boxed(outline));
-            laid.extend(boxes.map(|rect| LaidModule::Fog(fog.over(rect))));
+            let pieces = GroundPiece::covered_by(&outlines);
+            laid.extend((pieces.into_iter()).map(|piece| LaidModule::Fog(fog.over(piece))));
         }
         if let Some(scatter) = &self.scatter {
             laid.extend((self.outlines.iter().zip(0..)).map(|(outline, nth)| {
@@ -393,19 +395,7 @@ impl AreaPlace {
             sound.check(&at, (NEAREST_HEARD, FARTHEST_HEARD), cx);
         }
         if let Some(fog) = &self.fog {
-            let at = format!("{pointer}/fog");
-            fog.check(&at, cx);
-            let boxes = self.outlines.iter().all(|outline| {
-                boxed(outline).is_some_and(|rect| rect.size.width >= 0.5 && rect.size.height >= 0.5)
-            });
-            if self.outlines.is_empty() || !boxes {
-                cx.error(
-                    &at,
-                    "fog over no box",
-                    "a place that isn't made of boxes",
-                    "Fog takes boxes only.",
-                );
-            }
+            fog.check(&format!("{pointer}/fog"), cx);
         }
     }
 }

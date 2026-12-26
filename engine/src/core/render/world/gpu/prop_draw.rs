@@ -18,9 +18,7 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::core_pipeline::core_3d::{
-    AlphaMask3d, CORE_3D_DEPTH_FORMAT, Transparent3d, TransparentSortingInfo3d,
-};
+use bevy::core_pipeline::core_3d::{AlphaMask3d, CORE_3D_DEPTH_FORMAT, Transparent3d};
 use bevy::core_pipeline::prepass::{
     AlphaMask3dPrepass, OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey,
     prepass_target_descriptors,
@@ -52,8 +50,8 @@ use bevy::render::material_bind_groups::{
 use bevy::render::mesh::allocator::MeshSlabs;
 use bevy::render::render_phase::{
     AddRenderCommand, BinnedPhaseItem, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex,
-    PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, TrackedRenderPass,
-    ViewBinnedRenderPhases, ViewSortedRenderPhases,
+    PhaseItem, RenderCommand, RenderCommandResult, TrackedRenderPass, ViewBinnedRenderPhases,
+    ViewSortedRenderPhases,
 };
 use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, texture_2d_array, uniform_buffer,
@@ -85,7 +83,7 @@ use super::impostor::{
 };
 use super::kept::{self, KeptBindGroup, KeptBuffer};
 use crate::core::render::world::RenderProgress;
-use crate::core::render::world::veil::{VEIL_DEF, face_its_own_way};
+use crate::core::render::world::veil::{self, VeilRound};
 use crate::core::work::Work;
 
 pub struct PropDrawPlugin;
@@ -105,6 +103,7 @@ impl Plugin for PropDrawPlugin {
             .add_render_command::<AlphaMask3d, DrawLitProps>()
             .add_render_command::<AlphaMask3dPrepass, DrawPropDepth>()
             .add_render_command::<Shadow, DrawPropDepth>()
+            .add_render_command::<Transparent3d, DrawPropVeilNearest>()
             .add_render_command::<Transparent3d, DrawPropVeil>()
             .add_systems(RenderStartup, start.after(init_prepass_pipeline))
             .add_systems(
@@ -143,6 +142,13 @@ type DrawLitProps = (
     DrawProps<LitPass>,
 );
 
+/// Finds the nearest surface of the clearing's veil at each pixel.
+type DrawPropVeilNearest = (
+    SetMeshViewBindGroup<0>,
+    SetMeshViewBindingArrayBindGroup<1>,
+    DrawProps<VeilNearestPass>,
+);
+
 /// Lights the clearing's veil over a view's transparent pass, as the alpha-masked pass lights the
 /// props.
 type DrawPropVeil = (
@@ -174,14 +180,14 @@ pub(super) const MARKS_FORMAT: TextureFormat = TextureFormat::Rg8Unorm;
 pub(super) const MARK_SAMPLES: u32 = 4;
 
 /// The passes a part's material is drawn in: lit in a view's alpha-masked pass, its depth in a
-/// view's prepass or a light's shadow map, lit in the clearing's veil, baked into its model's
+/// view's prepass or a light's shadow map, in a round of the clearing's veil, baked into its model's
 /// impostor atlas, and for a view that singles instances out, its instances' ids over what the
 /// view shows and the marks of those it outlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PropPass {
     Lit,
     Depth,
-    Veil,
+    Veil(VeilRound),
     Bake,
     Ids,
     Marks,
@@ -731,13 +737,20 @@ impl Warmth {
         properties: &Arc<MaterialProperties>,
     ) {
         let lit = self.lit.iter().map(|&view| (view, PropPass::Lit));
-        let veil = self.lit.iter().map(|&view| (view, PropPass::Veil));
+        let veil = self.veil();
         let depth = self.depth.iter().map(|&view| (view, PropPass::Depth));
         for (view, pass) in lit.chain(depth).chain(veil) {
             if self.may_ask(pipeline.asked(view, pass, kind, properties)) {
                 pipeline.specialize(cache, view, pass, kind, properties);
             }
         }
+    }
+
+    /// Every round of the clearing's veil in every view that lights props.
+    fn veil(&self) -> impl Iterator<Item = (MeshPipelineKey, PropPass)> + '_ {
+        self.lit
+            .iter()
+            .flat_map(|&view| VeilRound::BOTH.map(|round| (view, PropPass::Veil(round))))
     }
 
     /// Whether a pipeline may be asked for now: one `asked` for already, which costs nothing to
@@ -753,7 +766,7 @@ impl Warmth {
     fn warm_impostors(&self, pipeline: &mut PropPipeline, cache: &PipelineCache) {
         for proxy in [false, true] {
             let lit = self.lit.iter().map(|&view| (view, PropPass::Lit));
-            let veil = self.lit.iter().map(|&view| (view, PropPass::Veil));
+            let veil = self.veil();
             let depth = self.depth.iter().map(|&view| (view, PropPass::Depth));
             for (view, pass) in lit.chain(depth).chain(veil) {
                 let asked = pipeline.impostors.built.contains_key(&(pass, view, proxy));
@@ -1016,7 +1029,7 @@ impl Workings<'_> {
                 if light && dressed.shadows.get(bucket.part as usize) != Some(&true) {
                     return None;
                 }
-                if pass == PropPass::Veil && !(dressed.fades || from.everything) {
+                if matches!(pass, PropPass::Veil(_)) && !(dressed.fades || from.everything) {
                     return None;
                 }
                 let material = dressed.materials.get(bucket.part as usize)?;
@@ -1243,8 +1256,7 @@ fn queue_shadows(
 }
 
 /// Queues the clearing's veil into the transparent pass of the view the frame clears round its
-/// subject: the parts of what clears, each scenery's sorted as standing where the subject does,
-/// as what clears stands round it.
+/// subject: the parts of what clears, in each round of the veil.
 fn queue_veil(
     mut queue: PropQueue,
     draws: Res<DrawFunctions<Transparent3d>>,
@@ -1256,7 +1268,10 @@ fn queue_veil(
     let Some(aim) = clearing.0 else {
         return;
     };
-    let draw_function = draws.read().id::<DrawPropVeil>();
+    let draw_function = |round: VeilRound| match round {
+        VeilRound::Nearest => draws.read().id::<DrawPropVeilNearest>(),
+        VeilRound::Lit => draws.read().id::<DrawPropVeil>(),
+    };
     for view in &views {
         let retained = view.retained_view_entity;
         if retained.main_entity.id() != aim.camera {
@@ -1265,22 +1280,11 @@ fn queue_veil(
         let (Some(phase), Some(&key)) = (phases.get_mut(&retained), keys.get(&retained)) else {
             continue;
         };
-        for (entity, main, pipeline) in
-            queue.drawn(retained, key, PropPass::Veil, false, aim.everything)
-        {
-            phase.add_transient(Transparent3d {
-                sorting_info: TransparentSortingInfo3d::Sorted {
-                    mesh_center: aim.target,
-                    depth_bias: 0.0,
-                },
-                distance: 0.0,
-                pipeline,
-                entity: (entity, main),
-                draw_function,
-                batch_range: 0..1,
-                extra_index: PhaseItemExtraIndex::None,
-                indexed: true,
-            });
+        for round in VeilRound::BOTH {
+            let pass = PropPass::Veil(round);
+            for (_, main, pipeline) in queue.drawn(retained, key, pass, false, aim.everything) {
+                phase.add_transient(round.item(main, (pipeline, draw_function(round)), true));
+            }
         }
     }
 }
@@ -1368,7 +1372,7 @@ impl PropPipeline {
         }
         let descriptor = match pass {
             PropPass::Lit => self.lit(view, kind, properties, Lighting::Picture),
-            PropPass::Veil => self.lit(view, kind, properties, Lighting::Veil),
+            PropPass::Veil(round) => self.lit(view, kind, properties, Lighting::Veil(round)),
             PropPass::Depth => self.depth(view, kind, properties),
             PropPass::Bake => self.bake(view, kind, properties),
             PropPass::Ids => self.ids(view, kind, properties),
@@ -1394,10 +1398,11 @@ impl PropPipeline {
         } else {
             Msaa::from_samples(view.msaa_samples())
         };
-        let alpha_mode = if lighting == Lighting::Veil {
-            AlphaMode::Blend
-        } else {
-            properties.alpha_mode
+        let alpha_key = match lighting {
+            Lighting::Veil(_) => alpha_mode_pipeline_key(AlphaMode::Blend, &msaa) | veil::CUT_OUT,
+            Lighting::Picture | Lighting::Bake => {
+                alpha_mode_pipeline_key(properties.alpha_mode, &msaa)
+            }
         };
         let mesh_key =
             view | MeshPipelineKey::from_primitive_topology_and_strip_index(
@@ -1406,7 +1411,7 @@ impl PropPipeline {
             ) | properties
                 .mesh_pipeline_key_bits
                 .downcast::<MeshPipelineKey>()
-                | alpha_mode_pipeline_key(alpha_mode, &msaa);
+                | alpha_key;
         let mut descriptor = self
             .material
             .mesh_pipeline
@@ -1420,10 +1425,8 @@ impl PropPipeline {
         if properties.bindless {
             defs.push("BINDLESS".into());
         }
-        match lighting {
-            Lighting::Picture => {}
-            Lighting::Veil => defs.push(VEIL_DEF.into()),
-            Lighting::Bake => defs.push("IMPOSTOR_BAKE".into()),
+        if bake {
+            defs.push("IMPOSTOR_BAKE".into());
         }
         if let Some(shader) = properties.get_shader(MaterialVertexShader) {
             descriptor.vertex.shader = shader;
@@ -1453,9 +1456,9 @@ impl PropPipeline {
                     shade_only_what_shows(&mut descriptor);
                 }
             }
-            Lighting::Veil => {
+            Lighting::Veil(round) => {
                 descriptor.label = Some("prop_veil".into());
-                face_its_own_way(&mut descriptor);
+                round.shape(&mut descriptor);
             }
             Lighting::Bake => descriptor.label = Some("prop_lit".into()),
         }
@@ -1612,8 +1615,8 @@ impl PropPipeline {
             return Some(id);
         }
         let descriptor = match pass {
-            PropPass::Lit => self.impostors_lit(view, proxy, false)?,
-            PropPass::Veil => self.impostors_lit(view, proxy, true)?,
+            PropPass::Lit => self.impostors_lit(view, proxy, None)?,
+            PropPass::Veil(round) => self.impostors_lit(view, proxy, Some(round))?,
             PropPass::Depth => self.impostors_depth(view, proxy),
             PropPass::Ids => self.impostors_ids(view, proxy),
             PropPass::Marks => self.impostors_marks(view, proxy),
@@ -1625,19 +1628,20 @@ impl PropPipeline {
     }
 
     /// The mesh pipeline's own lit descriptor, drawing the impostor stages with the instances
-    /// where a mesh's bindings would be and the atlas after; for the clearing's `veil`, blended.
+    /// where a mesh's bindings would be and the atlas after; for a round of the clearing's `veil`,
+    /// shaped for it.
     fn impostors_lit(
         &self,
         view: MeshPipelineKey,
         proxy: bool,
-        veil: bool,
+        veil: Option<VeilRound>,
     ) -> Option<RenderPipelineDescriptor> {
         let mut mesh_key =
             view | MeshPipelineKey::from_primitive_topology_and_strip_index(
                 PrimitiveTopology::TriangleList,
                 None,
             ) | MeshPipelineKey::MAY_DISCARD;
-        if veil {
+        if veil.is_some() {
             mesh_key |=
                 alpha_mode_pipeline_key(AlphaMode::Blend, &Msaa::from_samples(view.msaa_samples()));
         }
@@ -1648,10 +1652,6 @@ impl PropPipeline {
             .ok()?;
         let mut defs = shape_defs(proxy);
         defs.push("STANDARD_MATERIAL_DIFFUSE_TRANSMISSION".into());
-        if veil {
-            defs.push(VEIL_DEF.into());
-            face_its_own_way(&mut descriptor);
-        }
         descriptor.label = Some(if proxy { "proxy_lit" } else { "impostor_lit" }.into());
         descriptor.layout.truncate(INSTANCE_GROUP);
         descriptor.layout.push(self.instances.clone());
@@ -1663,6 +1663,9 @@ impl PropPipeline {
         fragment.shader = self.impostors.shader.clone();
         fragment.shader_defs.extend(defs);
         descriptor.primitive.cull_mode = None;
+        if let Some(round) = veil {
+            round.shape(&mut descriptor);
+        }
         Some(descriptor)
     }
 
@@ -1812,13 +1815,13 @@ fn shade_only_what_shows(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// How a lit pipeline of a part's material lights it: on the view's picture, in the clearing's
-/// veil, or baking its model's impostor, which draws on one sample and drops its bare pixels
+/// How a lit pipeline of a part's material lights it: on the view's picture, in a round of the
+/// clearing's veil, or baking its model's impostor, which draws on one sample and drops its bare pixels
 /// itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lighting {
     Picture,
-    Veil,
+    Veil(VeilRound),
     Bake,
 }
 
@@ -1878,6 +1881,7 @@ trait DrawnPass: Send + Sync + 'static {
 
 struct LitPass;
 struct DepthPass;
+struct VeilNearestPass;
 struct VeilPass;
 
 impl DrawnPass for LitPass {
@@ -1890,8 +1894,13 @@ impl DrawnPass for DepthPass {
     const LIT: bool = false;
 }
 
+impl DrawnPass for VeilNearestPass {
+    const PASS: PropPass = PropPass::Veil(VeilRound::Nearest);
+    const LIT: bool = true;
+}
+
 impl DrawnPass for VeilPass {
-    const PASS: PropPass = PropPass::Veil;
+    const PASS: PropPass = PropPass::Veil(VeilRound::Lit);
     const LIT: bool = true;
 }
 
@@ -1904,12 +1913,12 @@ impl<P: PhaseItem, D: DrawnPass> RenderCommand<P> for DrawProps<D> {
         SRes<RenderProgress>,
     );
     type ViewQuery = Read<ExtractedView>;
-    type ItemQuery = Read<MainEntity>;
+    type ItemQuery = ();
 
     fn render<'w>(
-        _: &P,
+        item: &P,
         view: ROQueryItem<'w, '_, Self::ViewQuery>,
-        scenery: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
         (bindings, culls, models, cache, progress): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
@@ -1920,9 +1929,7 @@ impl<P: PhaseItem, D: DrawnPass> RenderCommand<P> for DrawProps<D> {
             cache.into_inner(),
             progress.into_inner(),
         );
-        let Some(scenery) = scenery.map(MainEntity::id) else {
-            return RenderCommandResult::Skip;
-        };
+        let scenery = item.main_entity().id();
         let view = view.retained_view_entity;
         let (Some(parts), Some(instances), Some(culled), Some(vertices), Some(indices)) = (
             bindings.drawn.get(&(scenery, view, D::PASS)),

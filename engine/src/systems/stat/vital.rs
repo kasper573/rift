@@ -107,15 +107,39 @@ pub fn revive(world: &mut World, entity: Entity) {
     }
 }
 
+/// The vitals an entity began with all of, each with the maximum it began with, until its
+/// maximums stand as what it wears makes them.
+#[derive(Component, Clone, Debug)]
+struct Begun(Vec<(Vital, f32)>);
+
+/// Gives the entity all of each vital it says nothing of holding, as one new to the world does.
+pub fn begin_full(world: &mut World, entity: Entity) {
+    let unsaid = |vital: &Vital| {
+        (world.get::<Stats>(entity)).is_some_and(|stats| !stats.0.contains_key(&vital.held()))
+    };
+    let begun: Vec<(Vital, f32)> = (Vital::BOTH.into_iter().filter(unsaid))
+        .map(|vital| (vital, most(world, entity, vital)))
+        .collect();
+    if !begun.is_empty() {
+        if let Some(mut stats) = world.get_mut::<Stats>(entity) {
+            (stats.0).extend(begun.iter().map(|&(vital, most)| (vital.held(), most)));
+        }
+        // What it wears takes hold of its maximums only later in the tick.
+        world.entity_mut(entity).insert(Begun(begun));
+    }
+}
+
 /// Holds every actor's health and mana within their maximums: found on every core among the
 /// actors whose share of either could have risen past it, and held to the maximum as it stands
 /// when written, in the order the actors were found, so a boost that lands earlier in the same
 /// tick (gear taking hold on an arrival) is counted. A vital passes its maximum when it changes
-/// or when a trait comes or goes; what else feeds the maximum only ever raises it.
+/// or when a trait comes or goes; what else feeds the maximum only ever raises it. Who has just
+/// begun gains what the maximum has risen by since.
 #[derive(Default)]
 pub struct SettleVitals {
     living: Cached<Entity, MaximumMoved>,
     past: Vec<(Entity, Vital)>,
+    begun: Cached<Entity, With<Begun>>,
 }
 
 /// Actors whose health or mana, or the maximum of either, may have changed.
@@ -124,6 +148,7 @@ type MaximumMoved = Or<(Changed<Stats>, Changed<Traits>)>;
 impl Planner for SettleVitals {
     fn prepare(&mut self, world: &mut World) {
         self.living.ready(world);
+        self.begun.ready(world);
     }
 
     fn plan(&mut self, world: &World) {
@@ -141,6 +166,16 @@ impl Planner for SettleVitals {
     }
 
     fn apply(&mut self, world: &mut World) {
+        let begun: Vec<Entity> = self.begun.query(world).iter().collect();
+        for entity in begun {
+            let Some(Begun(vitals)) = world.entity_mut(entity).take::<Begun>() else {
+                continue;
+            };
+            for (vital, began) in vitals {
+                let gained = most(world, entity, vital) - began;
+                restore(world, entity, vital, gained.max(0.0));
+            }
+        }
         for (entity, vital) in self.past.drain(..) {
             if let Some(most) = past_most(world, entity, vital)
                 && let Some(mut stats) = world.get_mut::<Stats>(entity)

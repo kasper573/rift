@@ -9,7 +9,7 @@ use ui::face::Face;
 use ui::float::CoverPenalty;
 use ui::glyph::{CardKind, Icon, Mark, Weight};
 use ui::motion::{self, SheetClock};
-use ui::sheet::{Depth, Sheet};
+use ui::sheet::{self, Depth, Pane, Sheet};
 use ui::{controls, ink, panel};
 
 fn context() -> Context {
@@ -330,6 +330,37 @@ fn a_card_holding_more_than_it_has_room_for_scrolls_it_by_a_bar_inside_its_frame
         long.left() - long_frame.left(),
         short.left() - short_frame.left()
     );
+}
+
+#[test]
+fn a_pane_and_its_bar_stay_where_they_are_whatever_it_holds() {
+    let bar = |across: f32| {
+        let ctx = context();
+        let room = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0));
+        let mut bar = Rect::NOTHING;
+        // The bar comes in over the first frames the pane has more than it can show.
+        for frame in 0..60 {
+            let input = egui::RawInput {
+                time: Some(f64::from(frame) / 60.0),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let area = egui::ScrollArea::vertical();
+                sheet::scroll_pane(ui, Pane::bare(room), area, |ui| {
+                    ui.allocate_exact_size(Vec2::new(across, 400.0), egui::Sense::hover());
+                });
+            });
+            output.textures_delta.clear();
+            bar = (output.shapes.iter())
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .filter(|drawn| drawn.is_positive())
+                .fold(Rect::NOTHING, Rect::union);
+        }
+        bar
+    };
+    let fits = bar(150.0);
+    assert!(fits.is_positive(), "the pane has a bar");
+    assert_eq!(bar(260.0), fits);
 }
 
 #[test]

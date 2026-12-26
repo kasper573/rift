@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
 use bevy::gltf::{Gltf, GltfMaterial};
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
@@ -24,6 +24,7 @@ use bevy::tasks::futures::check_ready;
 use super::covers::CopyPiece;
 use super::expand::{self, ChunkSpan, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
+use super::lids::lids_over;
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
 use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
@@ -50,6 +51,7 @@ use crate::core::render::world::gpu::impostor::{
     LookFromAbove, WearBakeKey,
 };
 use crate::core::render::world::gpu::upload;
+use crate::core::render::world::lids::{CardShape, GroundLids, UprightCard};
 use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::render::world::material::{self, MaterialLook, WorldMaterial};
 use crate::core::render::{RenderOrigin, WorldPlace};
@@ -365,10 +367,16 @@ impl Instances {
     /// stands all the same once it is, and is worked out again: the ground changes while a brush
     /// is dragged, and what stands on it follows as fast as it can be worked out.
     pub(super) fn ground_changed(&mut self, ground: Rect<Meters>, changed: &[Rect<Meters>]) {
-        let touched = |lot: &Lot| {
-            let bounds = lot.bounds(ground);
-            changed.iter().any(|stretch| stretch.intersects(&bounds))
-        };
+        self.retouch(|lot| lot.over_any(ground, changed));
+    }
+
+    /// Works out anew the copies strewn on the stretches of `ground` in `changed`, something else
+    /// lying over it than before, as [`Instances::ground_changed`] does all that stands there.
+    pub(super) fn lids_changed(&mut self, ground: Rect<Meters>, changed: &[Rect<Meters>]) {
+        self.retouch(|lot| matches!(lot, Lot::Copies(..)) && lot.over_any(ground, changed));
+    }
+
+    fn retouch(&mut self, touched: impl Fn(&Lot) -> bool) {
         let retouched: Vec<u64> = self
             .expanding
             .iter()
@@ -416,6 +424,12 @@ impl Lot {
             Lot::Node(node) => node.bounds(ground),
             Lot::Copies(chunk, _) => chunk.bounds(ground),
         }
+    }
+
+    /// Whether the lot stands over any of `stretches` of `ground`.
+    fn over_any(self, ground: Rect<Meters>, stretches: &[Rect<Meters>]) -> bool {
+        let bounds = self.bounds(ground);
+        stretches.iter().any(|stretch| stretch.intersects(&bounds))
     }
 
     /// Whether `other` stands over the same ground as this lot, at whatever detail.
@@ -1037,11 +1051,7 @@ fn stand_lots(
                 newer
             }
         };
-        let shared = shared.get_or_insert_with(|| SharedGround {
-            heights: Arc::new(streaming.heights.clone()),
-            paint: Arc::new(streaming.paint.clone()),
-            liquid: Arc::new(streaming.liquid.clone()),
-        });
+        let shared = shared.get_or_insert_with(|| SharedGround::of(streaming));
         let task = expansion(
             streaming,
             (&plan.seen, &*shared),
@@ -1763,6 +1773,7 @@ fn expansion(
     (extents, budget): (Extents, TreeBudget),
 ) -> impl Future<Output = Expanded> + Send + 'static {
     let anchor = lot.bounds(ground).origin;
+    let content = streaming.content.clone();
     let area = streaming.area.clone();
     let filed = streaming.instances.filed.clone();
     let (heights, paint, liquid) = (
@@ -1801,6 +1812,14 @@ fn expansion(
                 let ground = Ground {
                     laid: area.laid_on(&heights, &paint, &liquid),
                     bounds: ground,
+                    lids: &|stretch| {
+                        lids_over(
+                            (&content, &area),
+                            &filed,
+                            (&heights, &paint, &liquid),
+                            stretch,
+                        )
+                    },
                 };
                 copies_expanded(&ground, &copies, rows, chunk, (lens, detail), anchor)
             }
@@ -1808,12 +1827,23 @@ fn expansion(
     }
 }
 
-/// The ground as it stands when lots are set expanding, shared by every lot set expanding then:
-/// each copy of the ground copies the whole table of its tiles.
-struct SharedGround {
-    heights: Arc<Heightfield>,
-    paint: Arc<PaintMap>,
-    liquid: Arc<LiquidSurface>,
+/// The ground as it stands when work on it is set out, shared by all the work set out then: each
+/// copy of the ground copies the whole table of its tiles.
+#[derive(Clone)]
+pub(super) struct SharedGround {
+    pub heights: Arc<Heightfield>,
+    pub paint: Arc<PaintMap>,
+    pub liquid: Arc<LiquidSurface>,
+}
+
+impl SharedGround {
+    pub(super) fn of(streaming: &Streaming) -> SharedGround {
+        SharedGround {
+            heights: Arc::new(streaming.heights.clone()),
+            paint: Arc::new(streaming.paint.clone()),
+            liquid: Arc::new(streaming.liquid.clone()),
+        }
+    }
 }
 
 /// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
@@ -1997,17 +2027,18 @@ fn stand_built(
     }
 }
 
-/// The ground copies are strewn over, and the bounds of all of it.
+/// The ground copies are strewn over, the bounds of all of it, and what lies over a stretch of it.
 struct Ground<'a> {
     laid: LaidGround<'a>,
     bounds: Rect<Meters>,
+    lids: &'a (dyn Fn(Rect<Meters>) -> GroundLids + Sync),
 }
 
 /// The copies the pieces of `copies` strew in `chunk` of `ground` as a view through `lens` shows
 /// them at `detail`, as the arena holds them where its `rows` place them: of a piece the view
 /// tells apart, every copy it strews short of those the GPU thins away there; of one it doesn't,
 /// as few as the grain leaves, each grown to cover as much; and nothing of a piece too small to
-/// show.
+/// show, nor of what would stand up through something lying over the ground.
 fn copies_expanded(
     ground: &Ground,
     copies: &[CopyPiece],
@@ -2021,12 +2052,28 @@ fn copies_expanded(
     let mut records = Vec::new();
     let mut drawn = HashSet::default();
     let shown = |piece: &CopyPiece| detail.distance().0 <= lens.shown_within(piece.largest()).0;
-    let laid: Vec<LaidChunk> = if copies.iter().any(shown) {
-        paint_chunks(bounds)
-            .map(|paint| LaidChunk::of(ground.laid, paint))
-            .collect()
+    let (laid, lids): (Vec<LaidChunk>, Option<GroundLids>) = if copies.iter().any(shown) {
+        let laid = paint_chunks(bounds).map(|paint| LaidChunk::of(ground.laid, paint));
+        (laid.collect(), Some((ground.lids)(bounds)))
     } else {
-        Vec::new()
+        (Vec::new(), None)
+    };
+    let grows = |piece: &CopyPiece, place: &Place| {
+        // A copy grown to stand for others lies no higher than the largest of its kind.
+        let scale = place.scale.min(piece.spread.size.1);
+        let aside = piece.foot.0 * f64::from(scale);
+        let reach = Rect::new(place.at, Size::zero()).inflate(aside, aside);
+        let over = lids.as_ref().map(|lids| lids.over(reach));
+        over.is_none_or(|over| {
+            ![DVec2::X, DVec2::Y].into_iter().any(|way| {
+                over.pierced_by(&UprightCard {
+                    foot: DVec3::new(place.at.x, place.height.0, place.at.y),
+                    half: way * aside,
+                    tall: piece.height.0 * f64::from(scale),
+                    shape: CardShape::Sheet,
+                })
+            })
+        })
     };
     for (index, piece) in copies.iter().enumerate() {
         let extent = piece.extent.0 as f32;
@@ -2046,6 +2093,7 @@ fn copies_expanded(
                 places
                     .iter()
                     .filter(|place| !told_apart || kept(place, extent, pixels_per_meter))
+                    .filter(|place| grows(piece, place))
                     .map(|place| copy_record(place, Drawn::Copy(index).id(rows), anchor)),
             );
         }

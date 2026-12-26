@@ -1,14 +1,20 @@
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use bevy::render::render_resource::{BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use engine::core::content::gltf::{ModelTop, Triangle};
+use engine::core::geometry::corners;
 use engine::core::ground::{
-    GroundSize, Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap, SAMPLES_PER_METER,
-    WarmthMap,
+    Deck, GroundSize, Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap,
+    SAMPLES_PER_METER, StoodOn, WarmthMap,
 };
-use engine::core::math::Pos;
+use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::render::WorldPlace;
 use engine::core::render::world::gpu::grass::{
-    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrowingCell,
+    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrowingCell, SownCell,
 };
+use engine::core::render::world::lids::{GroundLids, StoodMass, StoodModel};
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use testkit::HEIGHTS;
 
@@ -60,12 +66,13 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
         liquid: &liquid,
         made: &made,
     };
-    let grounds: Vec<GrassGround> = cells
-        .iter()
-        .map(|&cell| GrassGround::of(cell, laid))
-        .collect();
+    let open = GroundLids::of(Vec::new(), Vec::new(), StoodOn::default());
+    let grown_of = |piece: &GrassPiece| {
+        let sown = sown(&cells, laid, piece, &open);
+        grow(&device, &queue, &kernel, &sown, piece)
+    };
 
-    let grown = grow(&device, &queue, &kernel, &grounds, &piece(seed));
+    let grown = grown_of(&piece(seed));
     let (columns, rows) = SIZE.paint_pixels();
     let painted_pixels = (0..rows)
         .flat_map(|row| (0..columns).map(move |column| (column, row)))
@@ -142,15 +149,9 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
         "blades differ from one another in seed, tint, size and turn"
     );
 
-    let again = grow(&device, &queue, &kernel, &grounds, &piece(seed));
+    let again = grown_of(&piece(seed));
     assert_eq!(again.blades, grown.blades, "the same ground grows the same");
-    let scattered = grow(
-        &device,
-        &queue,
-        &kernel,
-        &grounds,
-        &piece(seed.wrapping_add(1)),
-    );
+    let scattered = grown_of(&piece(seed.wrapping_add(1)));
     assert_ne!(
         scattered
             .blades
@@ -164,6 +165,160 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
             .collect::<Vec<_>>(),
         "another seed scatters anew"
     );
+}
+
+/// No blade stands up through what lies low over the ground it grows on, a deck laid there or a
+/// model standing there, nor in a wall, while one that ends under it, and every blade beside it,
+/// in a yard walled round, right up to a tree's bark, among leaves or under what hangs higher than
+/// it reaches, grows as it would with nothing there.
+#[test]
+fn no_blade_stands_up_through_what_lies_over_the_ground() {
+    let gpu = crate::gpu::exclusive();
+    let (device, queue) = gpu.device();
+    let heights = Heightfield::flat(SIZE, HEIGHTS);
+    let paint = PaintMap::from_fn(SIZE, |_, _| GRASS);
+    let (warmth, made) = (WarmthMap::climates(SIZE), MadeTerrains::default());
+    let liquid = LiquidSurface::new(SIZE, HEIGHTS);
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        liquid: &liquid,
+        made: &made,
+    };
+    let stretch = |x: f64, y: f64| Rect::new(Pos::new(x, y), Size::new(8.0, 6.0));
+    let (low, among, high, slab, walled) = (
+        stretch(2.0, 2.0),
+        stretch(2.0, 12.0),
+        stretch(2.0, 22.0),
+        stretch(28.0, 12.0),
+        stretch(28.0, 22.0),
+    );
+    let yard = Rect::new(Pos::new(30.0, 24.0), Size::new(3.0, 2.0));
+    let ground = heights.height_at(slab.center()).0;
+    let deck =
+        |rect: Rect<Meters>, over: f64| Deck::level(corners(rect).to_vec(), Meters(ground + over));
+    let half = Vec3::new(4.0, 0.0, 3.0);
+    let [a, b, c, d] = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)]
+        .map(|(x, z)| half * Vec3::new(x, 0.0, z));
+    let model = ModelTop::of(&[[a, b, c], [a, c, d]].map(|corners| Triangle {
+        corners,
+        normals: None,
+        cut_out: false,
+    }));
+    let slab_at = WorldPlace::at(slab.center(), Meters(ground + 0.05));
+    let trunk = Rect::new(Pos::new(17.7, 9.7), Size::new(0.6, 0.6));
+    let tree_at = WorldPlace::at(trunk.center(), Meters(ground));
+    let lids = GroundLids::of(
+        vec![
+            StoodModel::placed(&slab_at, Arc::new(model)),
+            StoodModel::placed(&tree_at, Arc::new(tree(0.3, 5.0))),
+        ],
+        vec![StoodMass {
+            rings: [walled, yard].map(|ring| corners(ring).to_vec()).to_vec(),
+            low: Meters(ground - 0.1),
+            high: Meters(ground + 3.0),
+        }],
+        StoodOn::of(
+            vec![deck(low, 0.1), deck(among, 0.4), deck(high, 2.0)],
+            None,
+        ),
+    );
+    let kernel = GrassKernel::new(&device);
+    let piece = piece(testkit::drawn_seed());
+    let cells = [0, 1].map(|column| GrassCell { column, row: 0 });
+    let grown_under = |lids: &GroundLids| {
+        let sown = sown(&cells, laid, &piece, lids);
+        grow(&device, &queue, &kernel, &sown, &piece)
+    };
+
+    let open = grown_under(&GroundLids::of(Vec::new(), Vec::new(), StoodOn::default()));
+    let covered = grown_under(&lids);
+    assert!(
+        covered
+            .unfilled
+            .iter()
+            .all(|blade| *blade == Blade::default()),
+        "the main world makes room for exactly the blades that grow"
+    );
+    let at = |blade: &Blade| {
+        let corner = cells[blade.anchor as usize].bounds().origin;
+        Pos::new(
+            corner.x + f64::from(blade.root.x),
+            corner.y + f64::from(blade.root.z),
+        )
+    };
+    let tall = |blade: &Blade| f64::from(piece.shape.height * blade.size);
+    for blade in &covered.blades {
+        let at = at(blade);
+        assert!(
+            !walled.contains(at) || yard.contains(at),
+            "a blade stands in a wall at {at:?}"
+        );
+        let across = Offset::new(f64::from(blade.yaw.cos()), -f64::from(blade.yaw.sin()))
+            * f64::from(piece.shape.width * blade.size / 2.0);
+        assert_eq!(
+            trunk.contains(at + across),
+            trunk.contains(at - across),
+            "a blade stands through the bark of a tree at {at:?}"
+        );
+        let ends_under = |over: f64| tall(blade) <= over + ROUNDING;
+        assert!(
+            !low.contains(at) && !slab.contains(at) && (!among.contains(at) || ends_under(0.4)),
+            "a blade {} m tall stands up through what lies over {at:?}",
+            tall(blade)
+        );
+    }
+    // A blade at the edge of what lies over the ground may still reach under it.
+    let edge = 0.2;
+    let half_a_blade = f64::from(piece.shape.width * SIZES.1 / 2.0);
+    let in_the_bark = |at: Pos<Meters>| {
+        trunk.inflate(half_a_blade, half_a_blade).contains(at)
+            && !trunk.inflate(-half_a_blade, -half_a_blade).contains(at)
+    };
+    let clear = |blade: &&Blade| {
+        let at = at(blade);
+        let beside = [low, among, slab]
+            .iter()
+            .all(|over| !over.inflate(edge, edge).contains(at));
+        let off_the_wall =
+            !walled.inflate(edge, edge).contains(at) || yard.inflate(-edge, -edge).contains(at);
+        (beside && off_the_wall && !in_the_bark(at))
+            || (among.contains(at) && tall(blade) < 0.4 - ROUNDING)
+    };
+    let kept: Vec<&Blade> = open.blades.iter().filter(clear).collect();
+    assert!(kept.iter().any(|blade| high.contains(at(blade))));
+    assert!(kept.iter().any(|blade| among.contains(at(blade))));
+    assert!(kept.iter().any(|blade| yard.contains(at(blade))));
+    assert!(
+        kept.iter()
+            .any(|blade| trunk.inflate(0.1, 0.1).contains(at(blade)))
+    );
+    assert_eq!(
+        covered.blades.iter().filter(clear).collect::<Vec<_>>(),
+        kept
+    );
+}
+
+/// A tree seen from above: a square trunk reaching `bark` to every side, under leaves hanging lower
+/// than a blade stands for `leaves` to every side, each leaf cut out of its card.
+fn tree(bark: f32, leaves: f32) -> ModelTop {
+    let round = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+    let square = |reach: f32, up: f32| round.map(|(x, z)| Vec3::new(x * reach, up, z * reach));
+    let quad = |[a, b, c, d]: [Vec3; 4], cut_out: bool| {
+        [[a, b, c], [a, c, d]].map(|corners| Triangle {
+            corners,
+            normals: None,
+            cut_out,
+        })
+    };
+    let (foot, top) = (square(bark, -0.2), square(bark, 3.0));
+    let sides = (0..4).flat_map(|side| {
+        let next = (side + 1) % 4;
+        quad([foot[side], foot[next], top[next], top[side]], false)
+    });
+    let triangles: Vec<Triangle> = sides.chain(quad(square(leaves, 0.1), true)).collect();
+    ModelTop::of(&triangles)
 }
 
 fn piece(seed: u64) -> GrassPiece {
@@ -185,7 +340,20 @@ fn piece(seed: u64) -> GrassPiece {
     }
 }
 
-/// What the kernel laid out of `piece` over `grounds`, each cell's blades after the last's: the
+/// `piece` sown over each of `cells` of the ground `laid` lays, under `lids`.
+fn sown(
+    cells: &[GrassCell],
+    laid: LaidGround,
+    piece: &GrassPiece,
+    lids: &GroundLids,
+) -> Vec<SownCell> {
+    let ground = |&cell: &GrassCell| GrassGround::of(cell, laid);
+    (cells.iter().map(ground))
+        .map(|ground| SownCell::of(ground, piece, lids))
+        .collect()
+}
+
+/// What the kernel laid out of `piece` sown in some cells, each cell's blades after the last's: the
 /// blades the main world made room for, and what lies past them.
 struct Grown {
     blades: Vec<Blade>,
@@ -199,32 +367,29 @@ fn grow(
     device: &RenderDevice,
     queue: &RenderQueue,
     kernel: &GrassKernel,
-    grounds: &[GrassGround],
+    cells: &[SownCell],
     piece: &GrassPiece,
 ) -> Grown {
     let mut first = 0;
-    let mut laid = Vec::new();
-    for ground in grounds {
-        let (rows, blades) = ground.rows(piece);
-        laid.push((ground, rows, first));
-        first += blades;
-    }
+    let cells: Vec<GrowingCell> = cells
+        .iter()
+        .zip(0..)
+        .map(|(sown, anchor)| {
+            let growing = GrowingCell {
+                sown,
+                first,
+                anchor,
+            };
+            first += sown.blades;
+            growing
+        })
+        .collect();
     let buffer = device.create_buffer(&BufferDescriptor {
         label: Some("grown blades"),
         size: (u64::from(first) + PAST) * Blade::BYTES,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let cells: Vec<GrowingCell> = laid
-        .iter()
-        .enumerate()
-        .map(|(anchor, (ground, rows, first))| GrowingCell {
-            ground,
-            rows,
-            first: *first,
-            anchor: anchor as u32,
-        })
-        .collect();
     kernel.grow(device, queue, piece, &cells, &buffer);
     let mut blades = GrassKernel::read(device, queue, &buffer);
     let unfilled = blades.split_off(first as usize);

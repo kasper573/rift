@@ -523,7 +523,7 @@ fn terms_of(
         TestCharacterDef::TABLE => character::terms_of(project, value),
         ClassDef::TABLE => {
             let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
-            class::terms_of(project, value, own)
+            class::terms_of(value, own)
         }
         BuildingDef::TABLE => built::terms_of(project, key),
         _ => world::terms_of(table, laid)

@@ -3,8 +3,12 @@
 //! upward, each pixel fogged by how much of it the way from the eye to what it shows crosses,
 //! and lit by the sky it lies under.
 
+use std::sync::Arc;
+
 use super::gpu::kept::KeptBindGroup;
 use super::{SIGHT_LENGTHS, sky_picture};
+use crate::core::geometry::GroundPiece;
+use crate::core::math::Pos;
 use crate::core::units::Meters;
 use crate::core::work::Work;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
@@ -19,35 +23,74 @@ use bevy::render::extract_component::{
 };
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    sampler, texture_2d, texture_depth_2d, uniform_buffer,
+    sampler, texture_2d, texture_2d_array, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState,
-    PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
-    ShaderStages, ShaderType, TextureFormat, TextureSampleType,
+    BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode,
+    FragmentState, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDataOrder,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::sync_component::SyncComponent;
 use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{
     ExtractedView, ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset,
     ViewUniforms,
 };
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use half::f16;
 
-/// The most boxes of haze a camera looks through at once: the nearest of them.
-pub const MAX_HAZE_BOXES: usize = 32;
+/// The most banks of haze a camera looks through at once: the nearest of them.
+pub const MAX_HAZE_BANKS: usize = 32;
 
-/// The fog a camera sees the world through: lying in `boxes` (the first `count` of them), lit by
-/// `lights`, and by the sky's picture the camera holds as its [`HazeSky`] where it stands
-/// `under_sky`, 1 or 0.
-#[derive(Component, ExtractComponent, ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-#[extract_app(RenderApp)]
+/// The fog a camera sees the world through: lying in `banks`, lit by `lights`, and by the sky's
+/// picture the camera holds as its [`HazeSky`] where it stands `under_sky`.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct Haze {
-    pub lights: [HazeLight; 2],
-    pub boxes: [HazeBox; MAX_HAZE_BOXES],
-    pub count: u32,
-    pub under_sky: u32,
+    lights: [HazeLight; 2],
+    banks: Vec<HazeBank>,
+    under_sky: bool,
+}
+
+/// A camera's haze as its shader reads it: `banks`, the first `count` of them, each over the
+/// ground its layer of the [`HazeShapes`] tells, and `under_sky` 1 or 0.
+#[derive(Component, ShaderType, Clone, Copy, Debug, Default)]
+pub struct HazeUniform {
+    lights: [HazeLight; 2],
+    boxes: [HazeBox; MAX_HAZE_BANKS],
+    count: u32,
+    under_sky: u32,
+}
+
+/// The shapes of the banks of a camera's haze, in their order.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct HazeShapes(Vec<HazeShape>);
+
+impl SyncComponent<RenderApp> for Haze {
+    type Target = (HazeUniform, HazeShapes);
+}
+
+impl ExtractComponent<RenderApp> for Haze {
+    type QueryData = &'static Haze;
+    type QueryFilter = ();
+    type Out = (HazeUniform, HazeShapes);
+
+    fn extract_component(haze: &Haze) -> Option<Self::Out> {
+        let mut uniform = HazeUniform {
+            lights: haze.lights,
+            count: haze.banks.len() as u32,
+            under_sky: u32::from(haze.under_sky),
+            ..HazeUniform::default()
+        };
+        for (slot, bank) in uniform.boxes.iter_mut().zip(&haze.banks) {
+            *slot = bank.within;
+        }
+        let shapes = haze.banks.iter().map(|bank| bank.shape.clone()).collect();
+        Some((uniform, HazeShapes(shapes)))
+    }
 }
 
 /// A light the fog throws onward: the unit way toward it, and what it sheds on the fog round
@@ -63,10 +106,17 @@ pub struct HazeLight {
 #[extract_app(RenderApp)]
 pub struct HazeSky(pub Handle<Image>);
 
-/// A bank of fog over the rect from `low` to `high` (x east, y south): `thickest` at `floor`,
-/// for every metre looked through it there, falling to a third of that (by e) every `fall`
-/// metres up, thinning out over `edge` metres at its sides, and shedding `glow` of its own, in
-/// candela per square metre.
+/// A bank of fog: the air of it, and the ground it lies over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HazeBank {
+    pub within: HazeBox,
+    pub shape: HazeShape,
+}
+
+/// The air of a bank of fog whose ground lies between `low` and `high` (x east, y south):
+/// `thickest` at `floor`, for every metre looked through it there, falling to a third of that (by
+/// e) every `fall` metres up, thinning out over `edge` metres in from its sides, and shedding
+/// `glow` of its own, in candela per square metre.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub struct HazeBox {
     pub low: Vec2,
@@ -78,79 +128,162 @@ pub struct HazeBox {
     pub glow: Vec3,
 }
 
+/// The ground a bank lies over, whatever its shape: how many metres in from its sides each point
+/// of a grid from the lowest to the highest corner of the box round it lies, less than nothing
+/// outside it. Read between its points it tells a straight side exactly, however coarse it is.
+#[derive(Clone, Debug)]
+pub struct HazeShape(Arc<[f32]>);
+
+impl PartialEq for HazeShape {
+    fn eq(&self, other: &HazeShape) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The points along each side of a bank's shape: as many as show a bend in its side.
+const SHAPE_SIDE: u32 = 128;
+
+impl HazeShape {
+    pub fn of(ground: &GroundPiece) -> HazeShape {
+        let bounds = ground.bounds();
+        let along = |index: u32| f64::from(index) / f64::from(SHAPE_SIDE - 1);
+        HazeShape(
+            (0..SHAPE_SIDE)
+                .flat_map(|row| (0..SHAPE_SIDE).map(move |column| (column, row)))
+                .map(|(column, row)| {
+                    let at = Pos::new(
+                        bounds.origin.x + bounds.size.width * along(column),
+                        bounds.origin.y + bounds.size.height * along(row),
+                    );
+                    ground.inward(at).0 as f32
+                })
+                .collect(),
+        )
+    }
+
+    /// How far in from the sides the point `share` of the way over the box round it lies.
+    fn inward(&self, share: Vec2) -> f32 {
+        let last = SHAPE_SIDE - 1;
+        let at = share.clamp(Vec2::ZERO, Vec2::ONE) * last as f32;
+        let low = at.floor().as_uvec2().min(UVec2::splat(last - 1));
+        let t = at - low.as_vec2();
+        let held = |column: u32, row: u32| self.0[(row * SHAPE_SIDE + column) as usize];
+        let north = held(low.x, low.y).lerp(held(low.x + 1, low.y), t.x);
+        let south = held(low.x, low.y + 1).lerp(held(low.x + 1, low.y + 1), t.x);
+        north.lerp(south, t.y)
+    }
+}
+
 impl Haze {
-    /// Fog lying in `boxes`, the first [`MAX_HAZE_BOXES`] of them taken, lit by `lights` and,
+    /// Fog lying in `banks`, the first [`MAX_HAZE_BANKS`] of them taken, lit by `lights` and,
     /// when `under_sky`, by the sky's picture.
     pub fn new(
         lights: [HazeLight; 2],
         under_sky: bool,
-        boxes: impl IntoIterator<Item = HazeBox>,
+        banks: impl IntoIterator<Item = HazeBank>,
     ) -> Haze {
-        let mut haze = Haze {
+        Haze {
             lights,
-            under_sky: u32::from(under_sky),
-            ..Haze::default()
-        };
-        for (slot, haze_box) in haze.boxes.iter_mut().zip(boxes) {
-            *slot = haze_box;
-            haze.count += 1;
+            banks: banks.into_iter().take(MAX_HAZE_BANKS).collect(),
+            under_sky,
         }
-        haze
     }
 
     /// How far a thing still shows through the fog standing at `at`, looking level: nothing
     /// where no bank lies over `at`.
     pub fn sight_at(&self, at: Vec3) -> Option<Meters> {
-        let thick: f32 = self.boxes[..self.count as usize]
-            .iter()
-            .map(|bank| bank.thick_at(at))
-            .sum();
+        let thick: f32 = self.banks.iter().map(|bank| bank.thick_at(at)).sum();
         (thick > 0.0).then(|| Meters(f64::from(SIGHT_LENGTHS / thick)))
     }
 }
 
-impl HazeBox {
+impl HazeBank {
     /// How much of the bank's fog a line of sight from `eye` to `point` crosses: lengths of it,
-    /// each of which leaves 1/e of what is seen through it.
+    /// each of which leaves 1/e of what is seen through it. Its way over the box round the bank
+    /// is gone along in [`STRETCHES`], between whose ends the line sinks and nears the bank's
+    /// sides evenly.
     pub fn crossed(&self, eye: Vec3, point: Vec3) -> f32 {
+        let air = &self.within;
         let way = point - eye;
-        let across = span(eye.x, way.x, self.low.x, self.high.x);
-        let along = span(eye.z, way.z, self.low.y, self.high.y);
+        let across = span(eye.x, way.x, air.low.x, air.high.x);
+        let along = span(eye.z, way.z, air.low.y, air.high.y);
         let enter = across.0.max(along.0).max(0.0);
         let leave = across.1.min(along.1).min(1.0);
         if leave <= enter {
             return 0.0;
         }
-        let run = way.length() * (leave - enter);
-        let from = (eye.y + way.y * enter - self.floor).max(0.0) / self.fall;
-        let to = (eye.y + way.y * leave - self.floor).max(0.0) / self.fall;
-        let rise = to - from;
-        let thick = if rise.abs() > 1.0e-3 {
-            ((-from).exp() - (-to).exp()) / rise
-        } else {
-            (-(from + to) / 2.0).exp()
+        let run = way.length() * (leave - enter) / STRETCHES as f32;
+        let at = |stretch: u32| {
+            let at = eye + way * enter.lerp(leave, stretch as f32 / STRETCHES as f32);
+            (self.inward_at(at.xz()), self.falls_at(at.y))
         };
-        let sides: f32 = WEIGHED_AT
-            .iter()
-            .zip(WEIGHS)
-            .map(|(at, weighs)| {
-                let at = eye.xz() + way.xz() * (enter + (leave - enter) * at);
-                weighs * self.sides_at(at)
+        let crossed: f32 = (0..STRETCHES)
+            .map(|stretch| {
+                let ((from_in, from_up), (to_in, to_up)) = (at(stretch), at(stretch + 1));
+                thick_between(from_up, to_up) * sides_between(from_in, to_in, air.edge)
             })
             .sum();
-        self.thickest * thick * run * sides
+        air.thickest * crossed * run
     }
 
     /// How thick the bank's fog stands at `at`: lengths of it to the metre.
     fn thick_at(&self, at: Vec3) -> f32 {
-        let up = (at.y - self.floor).max(0.0) / self.fall;
-        self.thickest * (-up).exp() * self.sides_at(at.xz())
+        let (low, high) = (self.within.low, self.within.high);
+        if at.xz() != at.xz().clamp(low, high) {
+            return 0.0;
+        }
+        let inward = self.inward_at(at.xz());
+        let sides = sides_between(inward, inward, self.within.edge);
+        self.within.thickest * (-self.falls_at(at.y)).exp() * sides
     }
 
-    fn sides_at(&self, at: Vec2) -> f32 {
-        let inside = (at - self.low).min(self.high - at) / self.edge.max(1.0e-3);
-        inside.x.clamp(0.0, 1.0) * inside.y.clamp(0.0, 1.0)
+    fn inward_at(&self, at: Vec2) -> f32 {
+        let (low, high) = (self.within.low, self.within.high);
+        self.shape.inward((at - low) / (high - low))
     }
+
+    /// How many times over the bank's air has fallen to a third at `height`. Ground under the
+    /// floor is taken to lie at it.
+    fn falls_at(&self, height: f32) -> f32 {
+        (height - self.within.floor).max(0.0) / self.within.fall
+    }
+}
+
+/// The stretches a line of sight's way over a bank is gone along in: as many as tell one side of a
+/// bank from the next.
+const STRETCHES: u32 = 16;
+
+/// How thick the air stands from where it has fallen `from` times to where it has `to`, of its
+/// thickest.
+fn thick_between(from: f32, to: f32) -> f32 {
+    let rise = to - from;
+    // A level line crosses air of one thickness, where the closed form divides by nothing.
+    if rise.abs() > 1.0e-3 {
+        ((-from).exp() - (-to).exp()) / rise
+    } else {
+        (-(from + to) / 2.0).exp()
+    }
+}
+
+/// How thick a bank thinning over `edge` metres in from its sides stands between a point `from`
+/// metres in from them and one `to` metres in, of how thick it stands in its middle.
+fn sides_between(from: f32, to: f32, edge: f32) -> f32 {
+    let edge = edge.max(1.0e-3);
+    let (low, high) = (from.min(to), from.max(to));
+    if low >= edge {
+        return 1.0;
+    }
+    if high <= 0.0 {
+        return 0.0;
+    }
+    if high - low < 1.0e-3 * edge {
+        return (low / edge).clamp(0.0, 1.0);
+    }
+    let under = |inward: f32| {
+        let thinned = inward.clamp(0.0, edge);
+        thinned * thinned / (2.0 * edge) + (inward - edge).max(0.0)
+    };
+    (under(high) - under(low)) / (high - low)
 }
 
 /// The shares of the way from `start`, going `step` along, at which it enters and leaves the
@@ -167,15 +300,10 @@ fn span(start: f32, step: f32, low: f32, high: f32) -> (f32, f32) {
     (a.min(b), a.max(b))
 }
 
-/// Where along a stretch a bank's sides are weighed, and how much each place counts: Gauss's
-/// four points.
-const WEIGHED_AT: [f32; 4] = [0.069_431_8, 0.330_009_5, 0.669_990_5, 0.930_568_2];
-const WEIGHS: [f32; 4] = [0.173_927_4, 0.326_072_6, 0.326_072_6, 0.173_927_4];
-
 /// Where a camera's rays run over the ground before they meet it: from under its eye, between
 /// the two ways its outermost rays run, or every way when it looks straight down or up, and as
 /// far as a ray of its runs before it has sunk to the lowest the ground lies, or any distance
-/// when one runs level or upward. A box of haze none of them crosses hazes nothing the camera
+/// when one runs level or upward. A bank of haze none of them crosses hazes nothing the camera
 /// sees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HazeSight {
@@ -266,7 +394,7 @@ impl Plugin for HazePlugin {
         app.add_plugins((
             ExtractComponentPlugin::<Haze>::default(),
             ExtractComponentPlugin::<HazeSky>::default(),
-            UniformComponentPlugin::<Haze>::default(),
+            UniformComponentPlugin::<HazeUniform>::default(),
         ));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -293,20 +421,22 @@ impl Plugin for HazePlugin {
 #[derive(Resource)]
 struct HazePipeline {
     layout: BindGroupLayoutDescriptor,
+    /// What the shapes of banks are read by, between their points.
+    between: Sampler,
     shader: Handle<Shader>,
 }
 
 #[derive(Component, Clone, Copy)]
 struct HazePipelineId(CachedRenderPipelineId);
 
-type HazedCamera = (With<Haze>, With<ExtractedCamera>);
+type HazedCamera = (With<HazeUniform>, With<ExtractedCamera>);
 
 type HazedView = (
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static ViewUniformOffset,
-    &'static Haze,
-    &'static DynamicUniformIndex<Haze>,
+    &'static HazeUniform,
+    &'static DynamicUniformIndex<HazeUniform>,
     &'static HazePipelineId,
     &'static HazeBinding,
 );
@@ -314,19 +444,26 @@ type HazedView = (
 type HazeBound = (
     Entity,
     &'static ViewDepthStencilTexture,
+    &'static HazeShapes,
     Option<&'static HazeSky>,
     Option<&'static mut HazeBinding>,
 );
 
-/// What a hazed view's haze is drawn with: the views' and the hazes' uniforms, its depth, and the
-/// sky's picture.
+/// What a hazed view's haze is drawn with: the views' and the hazes' uniforms, its depth, the
+/// shapes of its banks, and the sky's picture.
 #[derive(Component, Default)]
 struct HazeBinding {
+    shapes: Option<(HazeShapes, TextureView)>,
     sky: sky_picture::EverySize,
     group: Option<KeptBindGroup>,
 }
 
-fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>, work: Res<Work>) {
+fn start_pipeline(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    assets: Res<AssetServer>,
+    work: Res<Work>,
+) {
     commands.insert_resource(HazePipeline {
         layout: BindGroupLayoutDescriptor::new(
             "haze_bind_group_layout",
@@ -334,13 +471,21 @@ fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>, work: Res<Wo
                 ShaderStages::FRAGMENT,
                 (
                     uniform_buffer::<ViewUniform>(true),
-                    uniform_buffer::<Haze>(true),
+                    uniform_buffer::<HazeUniform>(true),
                     texture_depth_2d(),
                     texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
                     sampler(SamplerBindingType::Filtering),
                 ),
             ),
         ),
+        between: device.create_sampler(&SamplerDescriptor {
+            label: Some("haze_shapes"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..default()
+        }),
         shader: crate::embedded_asset_handle!(work, assets.as_ref(), "haze.wesl"),
     });
 }
@@ -381,10 +526,10 @@ fn queue_pipelines(
 #[allow(clippy::too_many_arguments)]
 fn bind_haze(
     mut commands: Commands,
-    device: Res<RenderDevice>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     pipeline: Option<Res<HazePipeline>>,
     cache: Res<PipelineCache>,
-    (view_uniforms, hazes): (Res<ViewUniforms>, Res<ComponentUniforms<Haze>>),
+    (view_uniforms, hazes): (Res<ViewUniforms>, Res<ComponentUniforms<HazeUniform>>),
     (images, fallback): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
     mut views: Query<HazeBound, HazedCamera>,
 ) {
@@ -396,7 +541,7 @@ fn bind_haze(
         return;
     };
     let layout = cache.get_bind_group_layout(&pipeline.layout);
-    for (entity, depth, sky, kept) in &mut views {
+    for (entity, depth, shapes, sky, kept) in &mut views {
         let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
             continue;
         };
@@ -410,6 +555,14 @@ fn bind_haze(
             Some(picture) => (binding.sky.of(picture), &picture.sampler),
             None => (&fallback.d2.texture_view, &fallback.d2.sampler),
         };
+        let shapes = match &binding.shapes {
+            Some((held, view)) if held == shapes => view.clone(),
+            _ => {
+                let view = shapes.stacked(&device, &queue);
+                binding.shapes = Some((shapes.clone(), view.clone()));
+                view
+            }
+        };
         binding.group = Some(KeptBindGroup::kept_or_made(
             binding.group.take(),
             &device,
@@ -421,11 +574,52 @@ fn bind_haze(
                 depth_view,
                 sky_view,
                 sky_sampler,
+                &shapes,
+                &pipeline.between,
             )),
         ));
         if let Some(made) = made {
             commands.entity(entity).insert(made);
         }
+    }
+}
+
+impl HazeShapes {
+    /// The shapes on the GPU, a layer each.
+    fn stacked(&self, device: &RenderDevice, queue: &RenderQueue) -> TextureView {
+        let points = (SHAPE_SIDE * SHAPE_SIDE) as usize;
+        let mut bytes: Vec<u8> = self
+            .0
+            .iter()
+            .flat_map(|shape| shape.0.iter())
+            .flat_map(|inward| f16::from_f32(*inward).to_le_bytes())
+            .collect();
+        // A texture has a layer, though no bank lies.
+        let layers = self.0.len().max(1);
+        bytes.resize(layers * points * size_of::<f16>(), 0);
+        let texture = device.create_texture_with_data(
+            queue,
+            &TextureDescriptor {
+                label: Some("haze_shapes"),
+                size: Extent3d {
+                    width: SHAPE_SIDE,
+                    height: SHAPE_SIDE,
+                    depth_or_array_layers: layers as u32,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R16Float,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            &bytes,
+        );
+        texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        })
     }
 }
 
