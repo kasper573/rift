@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use petgraph::algo::dominators::simple_fast;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use super::{DiagramJoin, DiagramKey, DiagramNode, DiagramNodeLook, DiagramWire};
+use super::{
+    DiagramDotPlace, DiagramEnd, DiagramJoin, DiagramKey, DiagramNode, DiagramNodeLook, DiagramWire,
+};
 
 /// A wire between two nodes that are both there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +15,8 @@ pub(super) struct Lead {
     pub from: usize,
     pub dot: usize,
     pub to: usize,
+    /// The entry it hands a value to, none for one that only leads on.
+    pub entry: Option<usize>,
     pub wire: usize,
     pub back: bool,
 }
@@ -32,12 +36,28 @@ impl<'a, N: DiagramKey> Wiring<'a, N> {
             .collect();
         let mut leads: Vec<Lead> = (wires.iter().enumerate())
             .filter_map(|(index, wire)| {
-                let from = *place.get(&wire.from.node)?;
-                let dots = &nodes[from].dots;
+                let DiagramJoin {
+                    from: leaves,
+                    to: end,
+                } = &wire.join;
+                let from = *place.get(&leaves.node)?;
+                let mut dots = nodes[from].dots.iter();
+                let dot = dots.position(|dot| dot.key == leaves.dot)?;
+                let to = *place.get(end.node())?;
+                let hands_value = nodes[from].dots[dot].place == DiagramDotPlace::Value;
+                let entry = match end {
+                    DiagramEnd::Node(_) if !hands_value => None,
+                    DiagramEnd::Entry(_, entry) if hands_value => {
+                        let mut entries = nodes[to].entries.iter();
+                        Some(entries.position(|own| own.key == *entry)?)
+                    }
+                    _ => return None,
+                };
                 Some(Lead {
                     from,
-                    dot: dots.iter().position(|dot| dot.key == wire.from.dot)?,
-                    to: *place.get(&wire.to)?,
+                    dot,
+                    to,
+                    entry,
                     wire: index,
                     back: false,
                 })
@@ -54,16 +74,42 @@ impl<'a, N: DiagramKey> Wiring<'a, N> {
         self.place.get(key).copied()
     }
 
-    pub fn out_of(&self, node: usize) -> impl Iterator<Item = &Lead> {
-        self.leads.iter().filter(move |lead| lead.from == node)
+    /// The leads the diagram goes on by, without those that hand a value on.
+    pub fn ways(&self) -> impl Iterator<Item = &Lead> {
+        self.leads.iter().filter(|lead| lead.entry.is_none())
     }
 
-    pub fn into(&self, node: usize) -> impl Iterator<Item = &Lead> {
-        self.leads.iter().filter(move |lead| lead.to == node)
+    fn out_of(&self, node: usize) -> impl Iterator<Item = &Lead> {
+        self.ways().filter(move |lead| lead.from == node)
     }
 
-    pub fn of_dot(&self, node: usize, dot: usize) -> Option<&Lead> {
-        self.out_of(node).find(|lead| lead.dot == dot)
+    fn into(&self, node: usize) -> impl Iterator<Item = &Lead> {
+        self.ways().filter(move |lead| lead.to == node)
+    }
+
+    pub fn of_dot(&self, node: usize, dot: usize) -> impl Iterator<Item = &Lead> {
+        let own = move |lead: &&Lead| lead.from == node && lead.dot == dot;
+        self.leads.iter().filter(own)
+    }
+
+    pub fn of_entry(&self, node: usize, entry: usize) -> impl Iterator<Item = &Lead> {
+        let own = move |lead: &&Lead| lead.to == node && lead.entry == Some(entry);
+        self.leads.iter().filter(own)
+    }
+
+    /// The next wire, or the one before, of those that hand on the same value as `lead` or arrive
+    /// where it does.
+    pub fn beside(&self, lead: &Lead, before: bool) -> Option<&Lead> {
+        let kin = |other: &&Lead| {
+            let same_value = other.from == lead.from && other.dot == lead.dot;
+            let same_entry = other.to == lead.to && other.entry == lead.entry;
+            other.entry.is_some() && (same_value || same_entry)
+        };
+        if before {
+            (self.leads.iter().filter(kin)).rfind(|other| other.wire < lead.wire)
+        } else {
+            (self.leads.iter().filter(kin)).find(|other| other.wire > lead.wire)
+        }
     }
 
     pub fn passes_through(&self, node: usize) -> bool {
@@ -96,10 +142,10 @@ impl<'a, N: DiagramKey> Wiring<'a, N> {
             let joins = !gone.contains(&to) && to != lead.from;
             joins.then(|| DiagramJoin {
                 from: nodes[lead.from].dot_of(lead.dot),
-                to: nodes[to].key.clone(),
+                to: DiagramEnd::Node(nodes[to].key.clone()),
             })
         };
-        self.leads.iter().filter(cut).filter_map(joined).collect()
+        self.ways().filter(cut).filter_map(joined).collect()
     }
 }
 
@@ -108,9 +154,10 @@ impl<'a, N: DiagramKey> Wiring<'a, N> {
 /// of the rest.
 fn mark_ways_back(starts: &[bool], leads: &mut [Lead]) {
     let count = starts.len();
+    let ways = || leads.iter().filter(|lead| lead.entry.is_none());
     let mut next: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut led_into = vec![false; count];
-    for lead in leads.iter() {
+    for lead in ways() {
         next[lead.from].push(lead.to);
         led_into[lead.to] = true;
     }
@@ -138,11 +185,11 @@ fn mark_ways_back(starts: &[bool], leads: &mut [Lead]) {
         }
     }
     let together = |lead: &Lead| round_of[lead.from] == round_of[lead.to];
-    for lead in leads.iter().filter(|lead| together(lead)) {
+    for lead in ways().filter(|lead| together(lead)) {
         graph.add_edge(places[lead.from], places[lead.to], ());
     }
     let passed = simple_fast(&graph, root);
-    for lead in leads {
+    for lead in leads.iter_mut().filter(|lead| lead.entry.is_none()) {
         lead.back = together(lead)
             && passed
                 .dominators(places[lead.from])

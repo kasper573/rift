@@ -6,7 +6,8 @@ use egui::{EventFilter, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec
 use super::view::{Asked, DiagramView, SeeBy};
 use super::wiring::{Lead, Wiring};
 use super::{
-    DiagramAct, DiagramAdd, DiagramDotOf, DiagramKey, DiagramPicked, HEAD, Laid, NodeDiagram, STEP,
+    DiagramAct, DiagramAdd, DiagramDotOf, DiagramDotPlace, DiagramJoin, DiagramKey, DiagramPicked,
+    HEAD, Laid, NodeDiagram, STEP,
 };
 use crate::{keys, menu};
 
@@ -19,6 +20,7 @@ pub(super) enum FocusPlace {
     Ground,
     Node(usize),
     Dot(usize, usize),
+    Entry(usize, usize),
     Wire(Lead),
     Bend(Lead, usize),
     /// A field in a node, and the dot of the row it stands on.
@@ -45,14 +47,19 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                     return Some(FocusPlace::Dot(index, dot));
                 }
             }
+            for entry in 0..node.entries.len() {
+                if id == self.entry_id(&node.entry_of(entry)) {
+                    return Some(FocusPlace::Entry(index, entry));
+                }
+            }
         }
         if let Some(lead) = self.picked_wire(wiring) {
-            let from = &self.wires[lead.wire].from;
-            if id == self.wire_id(from) {
+            let join = &self.wires[lead.wire].join;
+            if id == self.wire_id(join) {
                 return Some(FocusPlace::Wire(*lead));
             }
             let bends = self.path(laid, &super::Live::default(), lead).corners.len();
-            let bend = (0..bends).find(|bend| id == self.bend_id(from, *bend));
+            let bend = (0..bends).find(|bend| id == self.bend_id(join, *bend));
             if let Some(bend) = bend {
                 return Some(FocusPlace::Bend(*lead, bend));
             }
@@ -64,7 +71,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let at = field.rect.center();
         let node = self.node_at(laid, at)?;
         let down = at.y - laid.nodes[node].rect.top();
-        let beside = laid.nodes[node].dots.iter();
+        let beside = laid.nodes[node].parts.dots.iter();
         let beside = beside.filter(|dot| dot.row.span() > 0.0 && dot.row.contains(down));
         let dot = beside.last().and_then(|dot| {
             let mut dots = self.nodes[node].dots.iter();
@@ -84,6 +91,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let place = self.focus_place(ui, wiring, laid);
         let nothing_has_keys = ui.memory(|memory| memory.focused().is_none());
         if nothing_has_keys
+            && view.renaming.is_none()
             && ui.input(|input| keys::pressed(input, keys::CANCEL))
             && let Some(node) = view.inside.take()
         {
@@ -107,13 +115,22 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let way_on = match place {
             FocusPlace::Node(node) => self.way_on(node).map(|dot| (node, dot)),
             FocusPlace::Dot(node, dot) | FocusPlace::Inside(node, Some(dot)) => Some((node, dot)),
+            FocusPlace::Wire(lead) => Some((lead.from, lead.dot)),
             _ => None,
+        };
+        let hands_value = |(node, dot): &(usize, usize)| {
+            self.nodes[*node].dots[*dot].place == DiagramDotPlace::Value
         };
         if let Some((node, dot)) = way_on
             && taken(ui, Modifiers::COMMAND, Key::ArrowRight)
         {
-            match wiring.of_dot(node, dot) {
-                Some(lead) => view.go_to(self.nodes[lead.to].key.clone()),
+            let along = match place {
+                FocusPlace::Wire(lead) => Some(lead.to),
+                _ => wiring.of_dot(node, dot).next().map(|lead| lead.to),
+            };
+            match along {
+                Some(to) => view.go_to(self.nodes[to].key.clone()),
+                None if hands_value(&(node, dot)) => {}
                 None => acts.push(self.asked_beside(view, laid, (node, dot), None)),
             }
         }
@@ -139,7 +156,8 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             FocusPlace::Dot(node, dot) => {
                 self.dot_keys(ui, wiring, laid, (node, dot), acts);
             }
-            FocusPlace::Wire(lead) => self.wire_keys(ui, laid, lead, acts),
+            FocusPlace::Entry(node, entry) => self.entry_keys(ui, wiring, (node, entry), acts),
+            FocusPlace::Wire(lead) => self.wire_keys(ui, wiring, laid, lead, acts),
             FocusPlace::Bend(lead, bend) => self.bend_keys(ui, laid, lead, bend, acts),
             FocusPlace::Inside(..) => {}
         }
@@ -147,10 +165,10 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             FocusPlace::Inside(node, None) => self.way_on(node).map(|dot| (node, dot)),
             _ => way_on,
         };
-        if let Some((node, dot)) = asks
+        if let Some((node, dot)) = asks.filter(|asks| !hands_value(asks))
             && taken(ui, Modifiers::COMMAND, Key::Slash)
         {
-            let before = wiring.of_dot(node, dot).map(|lead| lead.to);
+            let before = wiring.of_dot(node, dot).next().map(|lead| lead.to);
             acts.push(self.asked_beside(view, laid, (node, dot), before));
         }
     }
@@ -261,7 +279,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let to_node = || give_keys(ui, self.node_id(&own.key));
         match arrow(ui, Modifiers::NONE) {
             Some(way) if way.y != 0.0 => {
-                let shown = &laid.nodes[node].dots;
+                let shown = &laid.nodes[node].parts.dots;
                 let at = shown
                     .iter()
                     .position(|shown| shown.key == own.dots[dot].key);
@@ -282,19 +300,78 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         if taken(ui, Modifiers::NONE, Key::Escape) {
             to_node();
         }
-        let from = own.dot_of(dot);
-        let wired = wiring.of_dot(node, dot).is_some();
-        if taken(ui, Modifiers::NONE, Key::Enter) && wired {
-            give_keys(ui, self.wire_id(&from));
-            acts.push(DiagramAct::Pick(DiagramPicked::Wire(from.clone())));
+        self.keys_of_wires(ui, wiring.of_dot(node, dot), acts);
+    }
+
+    fn entry_keys(
+        &self,
+        ui: &Ui,
+        wiring: &Wiring<N>,
+        (node, entry): (usize, usize),
+        acts: &mut Vec<DiagramAct<N, D>>,
+    ) {
+        let own = &self.nodes[node];
+        let to_node = || give_keys(ui, self.node_id(&own.key));
+        match arrow(ui, Modifiers::NONE) {
+            Some(way) if way.y != 0.0 => {
+                let next = entry.checked_add_signed(way.y as isize);
+                if let Some(next) = next.filter(|next| *next < own.entries.len()) {
+                    give_keys(ui, self.entry_id(&own.entry_of(next)));
+                }
+            }
+            Some(way) if way.x > 0.0 => to_node(),
+            _ => {}
         }
-        if delete(ui) && wired {
-            acts.push(DiagramAct::Unjoin(from));
+        if taken(ui, Modifiers::NONE, Key::Escape) {
+            to_node();
+        }
+        if taken(ui, Modifiers::NONE, Key::F2) {
+            acts.push(own.renamed(&own.entries[entry]));
+        }
+        self.keys_of_wires(ui, wiring.of_entry(node, entry), acts);
+    }
+
+    /// `Enter` goes on to the first of the wires at a dot or an entry, and `Delete` removes the one
+    /// there, where no other could be meant.
+    fn keys_of_wires<'w>(
+        &self,
+        ui: &Ui,
+        mut leads: impl Iterator<Item = &'w Lead>,
+        acts: &mut Vec<DiagramAct<N, D>>,
+    ) {
+        let Some(first) = leads.next() else {
+            return;
+        };
+        let join = &self.wires[first.wire].join;
+        if taken(ui, Modifiers::NONE, Key::Enter) {
+            self.to_wire(ui, join, acts);
+        }
+        if leads.next().is_none() && delete(ui) {
+            acts.push(DiagramAct::Unjoin(join.clone()));
         }
     }
 
-    fn wire_keys(&self, ui: &Ui, laid: &Laid<D>, lead: Lead, acts: &mut Vec<DiagramAct<N, D>>) {
-        let from = &self.wires[lead.wire].from;
+    fn to_wire(&self, ui: &Ui, join: &DiagramJoin<N, D>, acts: &mut Vec<DiagramAct<N, D>>) {
+        give_keys(ui, self.wire_id(join));
+        acts.push(DiagramAct::Pick(DiagramPicked::Wire(join.clone())));
+    }
+
+    fn wire_keys(
+        &self,
+        ui: &Ui,
+        wiring: &Wiring<N>,
+        laid: &Laid<D>,
+        lead: Lead,
+        acts: &mut Vec<DiagramAct<N, D>>,
+    ) {
+        let join = &self.wires[lead.wire].join;
+        if let Some(way) = arrow(ui, Modifiers::NONE)
+            && way.y != 0.0
+            && let Some(next) = wiring.beside(&lead, way.y < 0.0)
+        {
+            self.to_wire(ui, &self.wires[next.wire].join, acts);
+            return;
+        }
         if let Some(way) = arrow(ui, Modifiers::ALT) {
             let path = self.path(laid, &super::Live::default(), &lead);
             let middle = path.middle();
@@ -305,18 +382,18 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             };
             let mut bends = path.corners;
             bends.insert(index, (middle + way * STEP).round());
-            give_keys(ui, self.bend_id(from, index));
+            give_keys(ui, self.bend_id(join, index));
             acts.push(DiagramAct::Bend {
-                from: from.clone(),
+                wire: join.clone(),
                 bends,
             });
         }
         if taken(ui, Modifiers::NONE, Key::Escape) {
-            self.back_to_dot(ui, from, acts);
+            self.back_to_dot(ui, &join.from, acts);
         }
         if delete(ui) {
-            acts.push(DiagramAct::Unjoin(from.clone()));
-            self.back_to_dot(ui, from, acts);
+            acts.push(DiagramAct::Unjoin(join.clone()));
+            self.back_to_dot(ui, &join.from, acts);
         }
     }
 
@@ -334,20 +411,20 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         bend: usize,
         acts: &mut Vec<DiagramAct<N, D>>,
     ) {
-        let from = &self.wires[lead.wire].from;
+        let join = &self.wires[lead.wire].join;
         let mut bends = self.path(laid, &super::Live::default(), &lead).corners;
         if let Some(way) = arrow(ui, Modifiers::ALT) {
             bends[bend] += way * STEP;
             acts.push(DiagramAct::Bend {
-                from: from.clone(),
+                wire: join.clone(),
                 bends,
             });
         } else if delete(ui) {
-            acts.push(self.unbent(from, &bends, bend));
-            give_keys(ui, self.wire_id(from));
+            acts.push(self.unbent(join, &bends, bend));
+            give_keys(ui, self.wire_id(join));
         }
         if taken(ui, Modifiers::NONE, Key::Escape) {
-            give_keys(ui, self.wire_id(from));
+            give_keys(ui, self.wire_id(join));
         }
     }
 

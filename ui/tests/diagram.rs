@@ -5,9 +5,10 @@ use egui::{
     TouchPhase, UiBuilder, Vec2,
 };
 use ui::diagram::{
-    DiagramAct, DiagramAdd, DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows,
-    DiagramFrame, DiagramJoin, DiagramLayout, DiagramNode, DiagramNodeLook, DiagramPart,
-    DiagramPicked, DiagramShown, DiagramView, DiagramWire, NodeDiagram, WAY_BACK, WAY_ON,
+    DiagramAct, DiagramAdd, DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows, DiagramEnd,
+    DiagramEntry, DiagramFrame, DiagramJoin, DiagramLayout, DiagramNode, DiagramNodeLook,
+    DiagramPart, DiagramPicked, DiagramPlaying, DiagramShown, DiagramTaker, DiagramView,
+    DiagramWire, NodeDiagram, WAY_BACK, WAY_OF_VALUE, WAY_ON,
 };
 use ui::input::InputField;
 
@@ -15,6 +16,7 @@ type Act = DiagramAct<&'static str, &'static str>;
 type Dot = DiagramDotOf<&'static str, &'static str>;
 type Picked = DiagramPicked<&'static str, &'static str>;
 type Wire = DiagramWire<&'static str, &'static str>;
+type Join = DiagramJoin<&'static str, &'static str>;
 
 const SCREEN: Vec2 = Vec2::new(1200.0, 800.0);
 const WIDE: f32 = 160.0;
@@ -29,6 +31,9 @@ struct Step {
     look: DiagramNodeLook,
     words: &'static str,
     ways: &'static [&'static str],
+    /// The values it hands on, and those it reads.
+    gives: &'static [&'static str],
+    reads: &'static [&'static str],
     typed: String,
 }
 
@@ -41,6 +46,12 @@ struct Page {
     wires: Vec<Wire>,
     picked: Picked,
     adding: Option<DiagramAdd<&'static str, &'static str>>,
+    playing: Option<DiagramPlaying<&'static str, &'static str>>,
+    /// The entry that is being renamed, and what is typed for its name.
+    renaming: Option<(&'static str, &'static str)>,
+    renamed: String,
+    /// The one step that takes no value.
+    refuses: &'static str,
     view: DiagramView<&'static str, &'static str>,
     /// What a screen reader is told of each widget, and where it is.
     said: Vec<(String, Role, Rect)>,
@@ -64,6 +75,8 @@ impl Page {
             look: DiagramNodeLook::Step,
             words: "",
             ways: &[],
+            gives: &[],
+            reads: &[],
             typed: String::new(),
         });
         let mut page = Page {
@@ -74,6 +87,10 @@ impl Page {
             wires: wires.iter().map(|(from, to)| wire(from, to)).collect(),
             picked: Picked::default(),
             adding: None,
+            playing: None,
+            renaming: None,
+            renamed: String::new(),
+            refuses: "",
             view: DiagramView::default(),
             said: Vec::new(),
             scrolled: Vec2::ZERO,
@@ -91,6 +108,19 @@ impl Page {
 
     fn with_ways(mut self, key: &str, ways: &'static [&'static str]) -> Page {
         self.step(key).ways = ways;
+        self.rest();
+        self
+    }
+
+    /// `from` hands on `values`, each to an entry of the same name in every one of `to`.
+    fn handing(mut self, from: &'static str, values: Values, to: &[&'static str]) -> Page {
+        self.step(from).gives = values;
+        for reader in to {
+            self.step(reader).reads = values;
+            for value in values {
+                self.join(value_join(from, value, reader));
+            }
+        }
         self.rest();
         self
     }
@@ -113,7 +143,16 @@ impl Page {
             ..RawInput::default()
         };
         let mut steps = self.steps.clone();
-        let nodes: Vec<DiagramNode<&str, &str>> = self.steps.iter().map(node).collect();
+        let renaming = self.renaming;
+        let nodes: Vec<DiagramNode<&str, &str>> =
+            (self.steps.iter().map(|step| node(step, renaming))).collect();
+        let refuses = self.refuses;
+        let takes = |_: &Dot, taker: &DiagramTaker<&str, &str>| {
+            let (DiagramTaker::Entry(node, _) | DiagramTaker::Place(node, _)) = taker;
+            **node != refuses
+        };
+        let mut done_naming = false;
+        let mut acts = Vec::new();
         let mut shown = None;
         let mut output = self.ctx.clone().run_ui(input, |ui| {
             ui.ctx().set_transform_layer(ui.layer_id(), self.lifted);
@@ -127,22 +166,33 @@ impl Page {
                 wires: &self.wires,
                 picked: &self.picked,
                 adding: self.adding.as_ref(),
+                takes: &takes,
+                playing: self.playing.as_ref(),
                 find_hint: FIND,
             };
-            shown = Some(
-                diagram.show(&mut ui, &mut self.view, |ui, part| match part {
-                    DiagramPart::Body(key, rows) => {
-                        let step = steps.iter_mut().find(|step| step.key == *key);
-                        let step = step.expect("a step that is there");
-                        for way in step.ways {
-                            let field = InputField::new(&mut step.typed);
-                            rows.beside(way, field.show(ui).rect);
-                        }
+            let mut drawn = diagram.show(&mut ui, &mut self.view, |ui, part| match part {
+                DiagramPart::Body(key, rows) => {
+                    let step = steps.iter_mut().find(|step| step.key == *key);
+                    let step = step.expect("a step that is there");
+                    for way in step.ways {
+                        let field = InputField::new(&mut step.typed);
+                        let field = field.show(ui).rect;
+                        rows.beside(way, field);
+                        rows.place(way, field);
                     }
-                    DiagramPart::Head(_) | DiagramPart::Tools => {}
-                }),
-            );
+                }
+                DiagramPart::Name(..) => {
+                    let field = InputField::new(&mut self.renamed).show(ui);
+                    done_naming |= field.lost_focus();
+                }
+                DiagramPart::Head(_) | DiagramPart::Tools => {}
+            });
+            acts.append(&mut drawn.acts);
+            shown = Some(drawn);
         });
+        if done_naming {
+            self.renaming = None;
+        }
         output.textures_delta.clear();
         if let Some(update) = output.platform_output.accesskit_update {
             let said = update.nodes.into_iter().filter_map(|(_, node)| {
@@ -157,7 +207,8 @@ impl Page {
             self.said = said.collect();
         }
         self.steps = steps;
-        let shown = shown.expect("the diagram drawn");
+        let mut shown = shown.expect("the diagram drawn");
+        shown.acts = acts;
         for act in &shown.acts {
             self.does(act.clone());
         }
@@ -171,13 +222,17 @@ impl Page {
                 for (key, at) in layout.nodes {
                     self.step(key).at = at;
                 }
-                for (from, bends) in layout.bends {
-                    self.bend(from, bends);
+                for (wire, bends) in layout.bends {
+                    self.bend(&wire, bends);
                 }
             }
             DiagramAct::Join(join) => self.join(join),
-            DiagramAct::Unjoin(from) => self.wires.retain(|wire| wire.from != from),
-            DiagramAct::Bend { from, bends } => self.bend(from, bends),
+            DiagramAct::Unjoin(join) => self.wires.retain(|wire| wire.join != join),
+            DiagramAct::Bend { wire, bends } => self.bend(&wire, bends),
+            DiagramAct::Hand { from, node, place } => {
+                self.step(node).typed = format!("{} in {place}", from.dot);
+            }
+            DiagramAct::Rename { node, entry } => self.renaming = Some((node, entry)),
             DiagramAct::Add(add) => self.adding = Some(add),
             DiagramAct::Insert { node, at, joins } => {
                 self.step(node).at = at;
@@ -186,23 +241,25 @@ impl Page {
             DiagramAct::Remove { nodes, joins } => {
                 joins.into_iter().for_each(|join| self.join(join));
                 self.steps.retain(|step| !nodes.contains(&step.key));
-                self.wires
-                    .retain(|wire| !nodes.contains(&wire.to) && !nodes.contains(&wire.from.node));
+                self.wires.retain(|Wire { join, .. }| {
+                    !nodes.contains(join.to.node()) && !nodes.contains(&join.from.node)
+                });
             }
         }
     }
 
-    fn join(&mut self, DiagramJoin { from, to }: DiagramJoin<&'static str, &'static str>) {
-        self.wires.retain(|wire| wire.from != from);
+    fn join(&mut self, join: Join) {
+        if let DiagramEnd::Node(_) = join.to {
+            self.wires.retain(|wire| wire.join.from != join.from);
+        }
         self.wires.push(Wire {
-            from,
-            to,
+            join,
             bends: Vec::new(),
         });
     }
 
-    fn bend(&mut self, from: Dot, bends: Vec<Pos2>) {
-        let wire = self.wires.iter_mut().find(|wire| wire.from == from);
+    fn bend(&mut self, join: &Join, bends: Vec<Pos2>) {
+        let wire = self.wires.iter_mut().find(|wire| wire.join == *join);
         wire.expect("a wire that is there").bends = bends;
     }
 
@@ -234,7 +291,10 @@ impl Page {
     /// The points of the wire from `node` on screen.
     fn line(&mut self, node: &str) -> Vec<Pos2> {
         let shown = self.rest();
-        let wire = shown.wires.into_iter().find(|wire| wire.from.node == node);
+        let wire = shown
+            .wires
+            .into_iter()
+            .find(|wire| wire.join.from.node == node);
         wire.unwrap_or_else(|| panic!("a wire leads from {node}"))
             .points
     }
@@ -330,17 +390,32 @@ impl Page {
         }
     }
 
-    /// What leads to what, in order.
+    /// The readers of the values of `node`, in order.
+    fn readers(&self, node: &str) -> Vec<&'static str> {
+        let value = |wire: &&Wire| {
+            wire.join.from.node == node && matches!(wire.join.to, DiagramEnd::Entry(..))
+        };
+        let values = self.wires.iter().filter(value);
+        values.map(|wire| *wire.join.to.node()).collect()
+    }
+
+    /// What goes on to what, in order, without the values that are handed on.
     fn wiring(&self) -> Vec<(&'static str, &'static str)> {
-        let mut wiring: Vec<_> = (self.wires.iter())
-            .map(|wire| (wire.from.node, wire.to))
+        let leads_on = |wire: &&Wire| matches!(wire.join.to, DiagramEnd::Node(_));
+        let mut wiring: Vec<_> = (self.wires.iter().filter(leads_on))
+            .map(|wire| (wire.join.from.node, *wire.join.to.node()))
             .collect();
         wiring.sort_unstable();
         wiring
     }
 }
 
-fn node(step: &Step) -> DiagramNode<'static, &'static str, &'static str> {
+type Values = &'static [&'static str];
+
+fn node(
+    step: &Step,
+    renaming: Option<(&str, &str)>,
+) -> DiagramNode<'static, &'static str, &'static str> {
     let mut dots: Vec<DiagramDot<&str>> = (step.ways.iter())
         .map(|way| DiagramDot {
             key: *way,
@@ -363,6 +438,17 @@ fn node(step: &Step) -> DiagramNode<'static, &'static str, &'static str> {
             shows: DiagramDotShows::PickedOrWired,
         });
     }
+    dots.extend(step.gives.iter().map(|value| DiagramDot {
+        key: *value,
+        name: value,
+        place: DiagramDotPlace::Value,
+        shows: DiagramDotShows::Always,
+    }));
+    let entries = step.reads.iter().map(|value| DiagramEntry {
+        key: *value,
+        name: value,
+        renaming: renaming == Some((step.key, value)),
+    });
     DiagramNode {
         key: step.key,
         at: step.at,
@@ -371,6 +457,7 @@ fn node(step: &Step) -> DiagramNode<'static, &'static str, &'static str> {
         kind: step.key,
         words: step.words,
         dots,
+        entries: entries.collect(),
     }
 }
 
@@ -387,11 +474,25 @@ fn from(node: &'static str) -> Dot {
     DiagramDotOf { node, dot: "then" }
 }
 
+fn join(from_node: &'static str, to: &'static str) -> Join {
+    DiagramJoin {
+        from: from(from_node),
+        to: DiagramEnd::Node(to),
+    }
+}
+
 fn wire(from_node: &'static str, to: &'static str) -> Wire {
     Wire {
-        from: from(from_node),
-        to,
+        join: join(from_node, to),
         bends: Vec::new(),
+    }
+}
+
+/// The value of `node` that arrives in `to` by its own name.
+fn value_join(node: &'static str, value: &'static str, to: &'static str) -> Join {
+    DiagramJoin {
+        from: DiagramDotOf { node, dot: value },
+        to: DiagramEnd::Entry(to, value),
     }
 }
 
@@ -502,15 +603,22 @@ fn a_wire_that_leads_back_is_red_and_every_other_blue() {
         let steps: Vec<_> = (steps.iter().enumerate())
             .map(|(index, key)| (*key, index as f32 * 200.0, index as f32 * 40.0))
             .collect();
-        let mut page = Page::new(&steps, wires).starting("start").starting("other");
+        let mut page = Page::new(&steps, wires)
+            .starting("start")
+            .starting("other")
+            .handing("c", &["who"], &["a", "b"]);
         for wire in page.rest().wires {
-            let leads = (wire.from.node, wire.to);
+            if let DiagramEnd::Entry(..) = wire.join.to {
+                assert_eq!(wire.stroke.color, WAY_OF_VALUE, "{what}: a value");
+                continue;
+            }
+            let leads = (wire.join.from.node, *wire.join.to.node());
             let color = if back.contains(&leads) {
                 WAY_BACK
             } else {
                 WAY_ON
             };
-            assert_eq!(wire.color, color, "{what}: {leads:?}");
+            assert_eq!(wire.stroke.color, color, "{what}: {leads:?}");
         }
     }
 }
@@ -527,7 +635,7 @@ fn a_dot_that_is_seldom_needed_shows_while_its_node_is_picked_or_it_leads_somewh
     let at = page.node("a").center();
     page.click(at);
     assert!(shows(&mut page), "picked");
-    page.wires[0].from.dot = "if unable";
+    page.wires[0].join.from.dot = "if unable";
     page.click(EMPTY);
     assert_eq!(page.picked, Picked::default());
     assert!(shows(&mut page), "wired");
@@ -728,7 +836,7 @@ fn removing_nodes_joins_what_one_wire_led_into_and_one_out_of() {
         let steps: Vec<_> = (steps.iter().enumerate())
             .map(|(index, key)| (*key, index as f32 * 220.0, 0.0))
             .collect();
-        let mut page = Page::new(&steps, wires);
+        let mut page = Page::new(&steps, wires).handing("a", &["who"], &["b", "c", "d"]);
         let at = page.node(gone[0]).center();
         page.click(at);
         page.picked = nodes(gone);
@@ -758,8 +866,8 @@ fn a_wire_is_led_by_dragging_its_dot() {
         let to = page.node(onto).left_center() + Vec2::new(30.0, 0.0);
         page.drag(dot, to);
         let mut wires = page.wires.iter();
-        let led = wires.find(|wire| wire.from.node == node);
-        assert_eq!(led.map(|wire| wire.to), leads_to, "{what}");
+        let led = wires.find(|wire| wire.join.from.node == node);
+        assert_eq!(led.map(|wire| *wire.join.to.node()), leads_to, "{what}");
     }
     let dot = page.dot("b", "then");
     page.hold(dot, EMPTY);
@@ -775,7 +883,7 @@ fn a_wire_is_picked_bent_straightened_and_removed_by_the_mouse() {
     let line = page.line("a");
     let middle = line[0].lerp(line[1], 0.5);
     page.click(middle);
-    assert_eq!(page.picked, DiagramPicked::Wire(from("a")));
+    assert_eq!(page.picked, DiagramPicked::Wire(join("a", "b")));
 
     page.drag(middle, middle + Vec2::new(0.0, 150.0));
     let [bend] = page.wires[0].bends[..] else {
@@ -819,7 +927,7 @@ fn a_wire_is_reached_bent_and_removed_by_the_keys() {
     page.click(at);
     page.plain(Key::Tab);
     page.plain(Key::Enter);
-    assert_eq!(page.picked, DiagramPicked::Wire(from("a")));
+    assert_eq!(page.picked, DiagramPicked::Wire(join("a", "b")));
 
     page.key(Key::ArrowDown, Modifiers::ALT);
     page.key(Key::ArrowDown, Modifiers::ALT);
@@ -848,7 +956,7 @@ fn a_wire_is_reached_bent_and_removed_by_the_keys() {
 #[test]
 fn the_keys_go_into_the_fields_of_a_node_and_out_again() {
     let mut page = chain().with_ways("a", &["one", "two"]);
-    page.wires[0].from.dot = "two";
+    page.wires[0].join.from.dot = "two";
     let at = page.grip("a");
     page.click(at);
     page.plain(Key::Enter);
@@ -872,7 +980,7 @@ fn the_keys_go_into_the_fields_of_a_node_and_out_again() {
     );
 
     let mut page = chain().with_ways("a", &["one", "two"]);
-    page.wires[0].from.dot = "two";
+    page.wires[0].join.from.dot = "two";
     let two = page.dot("a", "two") - Vec2::new(60.0, 0.0);
     page.click(two);
     assert_eq!(
@@ -886,6 +994,239 @@ fn the_keys_go_into_the_fields_of_a_node_and_out_again() {
         nodes(&["b"]),
         "on from the row the keys were in"
     );
+}
+
+#[test]
+fn a_value_is_handed_by_dragging_its_dot_to_whatever_takes_it() {
+    let steps = [
+        ("a", 0.0, 0.0),
+        ("b", 300.0, 0.0),
+        ("c", 600.0, 0.0),
+        ("d", 0.0, 200.0),
+    ];
+    let mut page = Page::new(&steps, &[]).with_ways("b", &["whom"]);
+    page.step("a").gives = &["who"];
+    page.step("d").gives = &["who"];
+    page.step("b").reads = &["who"];
+    page.step("c").reads = &["who"];
+    page.refuses = "c";
+    let entry = |page: &mut Page, node| {
+        let shown = page.rest();
+        let mut entries = shown.entries.into_iter();
+        let own = entries.find(|(entry, _)| *entry.node() == node);
+        own.expect("an entry").1 + Vec2::new(20.0, 0.0)
+    };
+    let field = page.dot("b", "whom") - Vec2::new(60.0, 0.0);
+    let (taken, refused) = (entry(&mut page, "b"), entry(&mut page, "c"));
+    let beside = page.node("b").left_top() + Vec2::new(60.0, 10.0);
+    let who = DiagramDotOf {
+        node: "a",
+        dot: "who",
+    };
+    let hand = DiagramAct::Hand {
+        from: who.clone(),
+        node: "b",
+        place: "whom",
+    };
+    let join = |node| DiagramAct::Join(value_join(node, "who", "b"));
+    let cases = [
+        ("onto an entry", "a", taken, Some(join("a"))),
+        ("onto an entry it leads to", "a", taken, None),
+        (
+            "onto an entry another leads to",
+            "d",
+            taken,
+            Some(join("d")),
+        ),
+        ("onto a field", "a", field, Some(hand)),
+        ("onto an entry that refuses it", "a", refused, None),
+        ("onto a node beside what takes it", "a", beside, None),
+        ("onto empty room", "a", EMPTY, None),
+    ];
+    for (what, node, onto, does) in cases {
+        let dot = page.dot(node, "who");
+        page.hold(dot, onto);
+        assert_eq!(page.view.handing().map(|dot| dot.node), Some(node));
+        let mut acts = page.let_go(onto);
+        acts.retain(|act| !matches!(act, DiagramAct::Pick(_)));
+        assert_eq!(acts, Vec::from_iter(does), "{what}");
+    }
+    assert_eq!(page.view.handing(), None);
+    assert_eq!(
+        (page.readers("a"), page.readers("d")),
+        (vec!["b"], vec!["b"])
+    );
+}
+
+#[test]
+fn one_of_many_wires_of_a_value_is_picked_bent_and_removed() {
+    let many = || {
+        let steps = [
+            ("a", 0.0, 0.0),
+            ("b", 500.0, 0.0),
+            ("c", 500.0, 150.0),
+            ("d", 500.0, 300.0),
+        ];
+        Page::new(&steps, &[("a", "b")]).handing("a", &["who"], &["b", "c", "d"])
+    };
+    let to = |reader| DiagramPicked::Wire(value_join("a", "who", reader));
+
+    let mut page = many();
+    let shown = page.rest();
+    let wire = (shown.wires.iter()).find(|wire| wire.join == value_join("a", "who", "d"));
+    let near_its_end = wire.expect("a wire").points.iter().rev().nth(3);
+    let at = *near_its_end.expect("a line");
+    page.click(at);
+    assert_eq!(page.picked, to("d"));
+    page.drag(at, at + Vec2::new(-60.0, 40.0));
+    let bent: Vec<usize> = page.wires.iter().map(|wire| wire.bends.len()).collect();
+    assert_eq!(bent, [0, 0, 0, 1]);
+    page.plain(Key::Delete);
+    page.plain(Key::Delete);
+    assert_eq!(page.readers("a"), ["b", "c"]);
+
+    let mut page = many();
+    let at = page.node("a").center();
+    page.click(at);
+    page.plain(Key::Tab);
+    page.plain(Key::ArrowDown);
+    page.plain(Key::ArrowDown);
+    page.plain(Key::Delete);
+    assert_eq!(page.wires.len(), 4, "which of them isn't said");
+    page.plain(Key::Enter);
+    assert_eq!(page.picked, to("b"));
+    page.plain(Key::ArrowDown);
+    assert_eq!(page.picked, to("c"));
+    page.key(Key::ArrowDown, Modifiers::ALT);
+    let bent: Vec<usize> = page.wires.iter().map(|wire| wire.bends.len()).collect();
+    assert_eq!(bent, [0, 0, 1, 0]);
+    page.plain(Key::Escape);
+    page.plain(Key::Delete);
+    assert_eq!(page.readers("a"), ["b", "d"]);
+    assert_eq!(page.wiring(), [("a", "b")], "what goes on stays as it is");
+}
+
+#[test]
+fn an_entry_is_renamed_by_a_click_on_its_name_or_by_a_key() {
+    let mut page = chain().handing("a", &["who"], &["b"]);
+    let renamed = DiagramAct::Rename {
+        node: "b",
+        entry: "who",
+    };
+    let shown = page.rest();
+    let name = shown.entries[0].1 + Vec2::new(25.0, 0.0);
+    assert!(page.click(name).contains(&renamed));
+    page.types("x");
+    assert_eq!(page.renamed, "x", "the keys go into the field for it");
+    for key in [Key::Enter, Key::Escape] {
+        page.plain(key);
+        assert_eq!(page.renaming, None);
+        let acts = page.plain(Key::F2);
+        assert_eq!(acts, std::slice::from_ref(&renamed), "and back after");
+        page.types("y");
+    }
+    assert_eq!(page.renamed, "xyy");
+}
+
+#[test]
+fn what_runs_and_the_wires_walked_are_marked_however_small_it_is_seen() {
+    let mut page = chain().handing("a", &["who"], &["c"]);
+    let wide = |page: &mut Page| -> Vec<f32> {
+        let shown = page.rest();
+        let zoom = page.view.zoom().0;
+        let wires = shown.wires.iter();
+        wires.map(|wire| wire.stroke.width * zoom).collect()
+    };
+    let running = |page: &Page| -> Vec<String> {
+        let said = page.said.iter().map(|(said, ..)| said.clone());
+        said.filter(|said| said.ends_with("running")).collect()
+    };
+    for frame in [DiagramFrame::AsTall { most: 500.0 }, DiagramFrame::Whole] {
+        page.frame = frame;
+        for far in [520.0, 6000.0] {
+            page.step("c").at.x = far;
+            page.view.fit();
+            page.playing = None;
+            let still = wide(&mut page);
+            assert_eq!(running(&page), Vec::<String>::new());
+            page.playing = Some(DiagramPlaying {
+                running: Some("b"),
+                walked: vec![join("a", "b"), value_join("a", "who", "c")],
+            });
+            let now = wide(&mut page);
+            assert_eq!(running(&page), ["b , running"]);
+            assert_eq!(now[1], still[1], "one not walked yet");
+            for walked in [0, 2] {
+                assert!(now[walked] >= 1.5_f32.max(still[walked] * 1.5), "{now:?}");
+            }
+        }
+    }
+}
+
+/// Tidied up, the wires of one value are a trunk that branches: two of them share their way from
+/// the dot until one leaves, and never meet again.
+#[test]
+fn tidying_up_makes_one_trunk_of_the_wires_of_a_value() {
+    let steps = [
+        ("talked", 0.0, 0.0),
+        ("one", 0.0, 0.0),
+        ("two", 0.0, 0.0),
+        ("three", 0.0, 0.0),
+        ("four", 0.0, 0.0),
+        ("five", 0.0, 0.0),
+        ("six", 0.0, 0.0),
+    ];
+    let wires = [
+        ("talked", "one"),
+        ("one", "two"),
+        ("two", "three"),
+        ("three", "four"),
+    ];
+    let mut page = Page::new(&steps, &wires).starting("talked");
+    for (from, dot, to) in [("one", "if unable", "five"), ("two", "if unable", "six")] {
+        page.join(DiagramJoin {
+            from: DiagramDotOf { node: from, dot },
+            to: DiagramEnd::Node(to),
+        });
+    }
+    let readers = ["one", "two", "three", "four", "five", "six"];
+    let mut page = page.handing("talked", &["who"], &readers);
+    page.click_on("Tidy up");
+    page.click_on("Fit");
+    let shown = page.rest();
+    let values: Vec<_> = (shown.wires.iter())
+        .filter(|wire| wire.stroke.color == WAY_OF_VALUE && wire.points.len() < 12)
+        .collect();
+    assert!(values.len() >= 4, "those further off are led round");
+    let along = |points: &[Pos2]| -> Vec<Pos2> {
+        let stretches = points.windows(2);
+        let each = |pair: &[Pos2]| {
+            let (from, to) = (pair[0], pair[1]);
+            (0..50).map(move |share| from.lerp(to, share as f32 / 50.0))
+        };
+        stretches.flat_map(each).collect()
+    };
+    for (index, wire) in values.iter().enumerate() {
+        for other in &values[index + 1..] {
+            let on_other = |at: &Pos2| {
+                let mut stretches = other.points.windows(2);
+                stretches.any(|pair| {
+                    let room = Rect::from_two_pos(pair[0], pair[1]);
+                    room.expand(1.0).contains(*at)
+                })
+            };
+            let shared: Vec<bool> = along(&wire.points).iter().map(on_other).collect();
+            let leaves = shared.iter().position(|shared| !shared);
+            let leaves = leaves.expect("each goes its own way in the end");
+            assert!(leaves > 0, "{:?} and {:?}", wire.join, other.join);
+            assert!(
+                shared[leaves..].iter().all(|shared| !shared),
+                "{:?} and {:?} meet again",
+                wire.join,
+                other.join
+            );
+        }
+    }
 }
 
 /// Tidied up, no node lies over another, each stands right of those that lead on to it, and no
@@ -921,11 +1262,14 @@ fn tidying_up_lays_nodes_apart_and_wires_round_them() {
     ];
     page.wires = (leads.iter())
         .map(|(node, dot, to)| Wire {
-            from: DiagramDotOf { node, dot },
-            to,
+            join: DiagramJoin {
+                from: DiagramDotOf { node, dot },
+                to: DiagramEnd::Node(to),
+            },
             bends: Vec::new(),
         })
         .collect();
+    let mut page = page.handing("talked", &["who"], &["greet", "menu", "two", "deeper"]);
     page.click_on("Tidy up");
     page.click_on("Fit");
     let shown = page.rest();
@@ -939,13 +1283,12 @@ fn tidying_up_lays_nodes_apart_and_wires_round_them() {
         nodes.find(|(node, _)| *node == key).expect("a node").1
     };
     for wire in &shown.wires {
-        let (source, target) = (rect(wire.from.node), rect(wire.to));
-        if wire.color == WAY_ON {
+        let (source, target) = (rect(wire.join.from.node), rect(wire.join.to.node()));
+        if wire.stroke.color == WAY_ON {
             assert!(
                 source.right() < target.left(),
-                "{} stands right of {}",
-                wire.to,
-                wire.from.node
+                "{:?} leads right",
+                wire.join
             );
         }
         for pair in wire.points.windows(2) {
@@ -955,9 +1298,8 @@ fn tidying_up_lays_nodes_apart_and_wires_round_them() {
                 let through = nodes.find(|(_, rect)| rect.shrink(1.0).contains(at));
                 assert!(
                     through.is_none(),
-                    "the wire from {} to {} runs through {through:?}",
-                    wire.from.node,
-                    wire.to
+                    "{:?} runs through {through:?}",
+                    wire.join
                 );
             }
         }
@@ -1055,6 +1397,13 @@ fn a_frame_is_as_tall_as_its_diagram_up_to_the_most_it_may_be() {
     assert_eq!(higher - lower, 100.0);
     assert!(under > 0.0, "the lowest node is in it");
     assert_eq!(tall(900.0).0, 500.0);
+
+    page.step("c").at.y = 200.0;
+    page.view = DiagramView::default();
+    let at_first = page.frame(Vec::new(), Modifiers::NONE);
+    let later = page.rest();
+    assert_eq!(at_first.rect, later.rect, "from the first frame it shows");
+    assert_eq!(at_first.nodes, later.nodes);
 }
 
 #[test]

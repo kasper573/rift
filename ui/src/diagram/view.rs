@@ -4,7 +4,7 @@ use egui::emath::{GuiRounding as _, TSTransform};
 use egui::{Id, LayerId, Pos2, Rangef, Rect, Ui, Vec2};
 
 use super::gesture::Held;
-use super::{DiagramDotOf, DiagramKey};
+use super::{DiagramDotOf, DiagramJoin, DiagramKey};
 
 /// Where the diagram's left top corner lies in its frame at first, under the tools.
 pub(super) const HOME: Vec2 = Vec2::new(16.0, 48.0);
@@ -37,12 +37,14 @@ pub struct DiagramView<N, D> {
     pub(super) overview: Option<TSTransform>,
     pub(super) drawn: HashMap<N, NodeDrawn<D>>,
     pub(super) held: Option<Held<N, D>>,
-    pub(super) pointed_wire: Option<DiagramDotOf<N, D>>,
+    pub(super) pointed_wire: Option<DiagramJoin<N, D>>,
     pub(super) menu_on_wire: bool,
     /// What takes the keys once everything is drawn.
     pub(super) keys_go_to: Option<Id>,
     /// The node whose fields have the keys.
     pub(super) inside: Option<N>,
+    /// The entry whose name the caller draws a field in place of.
+    pub(super) renaming: Option<(N, D)>,
     pub(super) asked: Vec<Asked<N>>,
     pub(super) entering: Option<N>,
     pub(super) find: Find,
@@ -52,9 +54,34 @@ pub struct DiagramView<N, D> {
 #[derive(Clone)]
 pub(super) struct NodeDrawn<D> {
     pub size: Vec2,
-    pub dots: Vec<DotDrawn<D>>,
+    pub parts: NodeParts<D>,
     /// How it came out when it was last drawn unpicked, which is how it stands most of the time.
     pub at_rest: Option<Box<NodeDrawn<D>>>,
+}
+
+/// What a node drew that wires and values are led to and from, by how it lies from the node's left
+/// top corner.
+#[derive(Clone)]
+pub(super) struct NodeParts<D> {
+    pub dots: Vec<DotDrawn<D>>,
+    pub entries: Vec<EntryDrawn<D>>,
+    pub places: Vec<(D, Rect)>,
+}
+
+impl<D> Default for NodeParts<D> {
+    fn default() -> Self {
+        NodeParts {
+            dots: Vec::new(),
+            entries: Vec::new(),
+            places: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EntryDrawn<D> {
+    pub key: D,
+    pub row: Rect,
 }
 
 #[derive(Clone)]
@@ -107,6 +134,7 @@ impl<N, D> Default for DiagramView<N, D> {
             menu_on_wire: false,
             keys_go_to: None,
             inside: None,
+            renaming: None,
             asked: Vec::new(),
             entering: None,
             find: Find::default(),
@@ -136,8 +164,21 @@ impl<N: DiagramKey, D: DiagramKey> DiagramView<N, D> {
         self.entering = Some(node);
     }
 
+    /// Brings `node` into view and leaves the keys where they are.
+    pub fn show_node(&mut self, node: N) {
+        self.asked.push(Asked::See(node, SeeBy::Least));
+    }
+
     pub fn zoom(&self) -> DiagramZoom {
         self.zoom
+    }
+
+    /// The dot whose value is being dragged.
+    pub fn handing(&self) -> Option<&DiagramDotOf<N, D>> {
+        match &self.held {
+            Some(Held::Value { from }) => Some(from),
+            _ => None,
+        }
     }
 
     pub(super) fn go_home(&mut self) {

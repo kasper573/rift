@@ -230,8 +230,13 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             Stroke::new(1.0, ink::INK),
             StrokeKind::Inside,
         );
-        for node in &laid.nodes {
-            painter.rect_filled(shown * node.rect, 0.5, ink::wash(ink::INK2, 0.6));
+        for (node, laid) in self.nodes.iter().zip(&laid.nodes) {
+            let fill = if self.is_running(&node.key) {
+                ink::RUBRIC
+            } else {
+                ink::wash(ink::INK2, 0.6)
+            };
+            painter.rect_filled(shown * laid.rect, 0.5, fill);
         }
         painter.rect_stroke(
             (shown * in_view).intersect(rect.shrink(1.0)),
