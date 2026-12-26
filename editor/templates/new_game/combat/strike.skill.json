@@ -5,26 +5,40 @@
     "attack"
   ],
   "basic_attack": true,
-  "does": [
-    {
+  "script": {
+    "nodes": {
       "when_used": {
-        "do": [
-          {
-            "animate": {
-              "move": "attack"
-            }
+        "when_used": {},
+        "to": {
+          "next": "animate"
+        }
+      },
+      "animate": {
+        "animate": {
+          "move": "attack"
+        },
+        "to": {
+          "next": "damage"
+        }
+      },
+      "damage": {
+        "damage": {
+          "type": "slashing",
+          "amount": {
+            "type": "stat",
+            "stat": "damage"
           },
-          {
-            "damage": {
-              "type": "slashing",
-              "amount": {
-                "type": "stat",
-                "stat": "damage"
-              }
-            }
+          "who": {
+            "type": "value",
+            "value": "target"
           }
-        ]
+        },
+        "reads": {
+          "target": {
+            "when_used": "target"
+          }
+        }
       }
     }
-  ]
+  }
 }

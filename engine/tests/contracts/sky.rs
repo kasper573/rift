@@ -13,7 +13,7 @@ use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::visibility::present;
 use engine::systems::{GameSettings, actor, held_ground, npc, spawner};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, dialogue as says, path};
+use testkit::{Game, Map, Sim, chain, dialogue as says, path, script};
 
 #[test]
 fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() {
@@ -297,10 +297,7 @@ fn hills(times: Value) -> Sim {
             40.0,
             if night {
                 json!({
-                    "does": [{ "when_talked_to": {
-                        "reach": 3.0,
-                        "do": says("Fresh bread.", json!([{ "label": "Good day." }])),
-                    } }],
+                    "script": chain(json!({ "when_talked_to": { "reach": 3.0 } }), json!([says("Fresh bread.", json!([{ "label": "Good day." }]))])),
                     "away": [
                         { "time": "Dawn" },
                         {
@@ -353,14 +350,22 @@ fn hills(times: Value) -> Sim {
             "keeper",
             40.0,
             if night {
-                json!({ "does": [
-                    { "when_time": { "time": "Night", "do": [
-                        { "apply": { "status": path("status_effect", "lit"), "for": "until_removed" } },
-                    ] } },
-                    { "when_time": { "time": "Dawn", "do": [
-                        { "remove": { "statuses": { "status": path("status_effect", "lit") } } },
-                    ] } },
-                ] })
+                json!({ "script": script(json!({
+                    "when_time": { "when_time": { "time": "Night" }, "to": { "next": "apply" } },
+                    "when_time_2": {
+                        "when_time": { "time": "Dawn" },
+                        "to": { "next": "remove" },
+                    },
+                    "apply": { "apply": {
+                        "status": path("status_effect", "lit"),
+                        "for": "until_removed",
+                        "who": { "type": "creature" },
+                    } },
+                    "remove": { "remove": {
+                        "statuses": { "status": path("status_effect", "lit") },
+                        "who": { "type": "creature" },
+                    } },
+                })) })
             } else {
                 json!({})
             },

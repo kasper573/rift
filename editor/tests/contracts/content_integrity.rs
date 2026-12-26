@@ -17,7 +17,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use engine::systems::skill::SkillDef;
 use serde_json::{Value, json};
-use testkit::{Game, box_footprint, path, png};
+use testkit::{Game, box_footprint, chain, path, png};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::page::{Page, Sheet, file_of};
@@ -57,7 +57,9 @@ fn camp() -> Game {
         .row(
             "command",
             "roll_call",
-            json!({ "does": [{ "when_sent": { "do": [{ "list_commands": {} }] } }] }),
+            json!({ "script": chain(json!({ "when_sent": {} }), json!([
+                { "list_commands": { "who": { "type": "sender" } } },
+            ])) }),
         )
 }
 

@@ -9,7 +9,7 @@ use crate::core::script::EventDef;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::class;
 use crate::systems::item::ITEM_RUNNER;
@@ -317,13 +317,13 @@ pub struct QuestDef {
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub reveal: Vec<ChoiceReveal>,
-    /// Who sees the quest at all: *me* is the player.
+    /// Who sees the quest at all, asked of the player.
     #[schemars(title = "Hidden until")]
     #[schemars(transform = SchemaMark::Blank.with("everyone"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<YesNoFormula>,
-    /// Who may take it: *me* is the player, who is told what is missing.
+    /// Who may take it, asked of the player, who is told what is missing.
     #[schemars(title = "Refused unless")]
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[schemars(transform = SchemaMark::Part.with(true))]

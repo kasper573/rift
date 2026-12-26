@@ -11,7 +11,7 @@ use engine::core::content::{default_file, fields_file};
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::EditorSaved;
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, chain, path, told};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
@@ -283,12 +283,10 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
             let calls = json!({
                 "type": "place",
                 "name": "call",
-                "does": [{ "when_entered": { "first": true, "do": [
-                    { "notify": { "notice": {
-                        "text": "Hear ye!",
-                        "as": { "speech": { "by": crier } },
-                    } } },
-                ] } }],
+                "script": chain(json!({ "when_entered": { "first": true } }), json!([{ "notify": {
+                    "notice": { "text": "Hear ye!", "as": { "speech": { "by": crier } } },
+                    "who": told("visitor"),
+                } }])),
             });
             scene.as_array_mut().expect("a scene").push(calls);
         });

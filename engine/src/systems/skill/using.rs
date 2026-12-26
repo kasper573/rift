@@ -34,7 +34,6 @@ use crate::systems::messages;
 use crate::systems::mount;
 use crate::systems::movement::displace::{self, DisplaceWay, Displaces};
 use crate::systems::movement::{self, Berths};
-use crate::systems::notification::Audience;
 use crate::systems::npc;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, player_requests};
@@ -680,7 +679,7 @@ fn begin(world: &mut World, user: Entity, skill: SkillId, rank: Rank, target: Re
         actor::face_toward(world, user, toward);
     }
     if let Some(sfx) = def.sound {
-        notification::play_sound(world, Some(user), Some(user), sfx, Audience::Everyone);
+        notification::play_sound(world, user, sfx);
     }
     let site = match (
         skill.shape_at(&content, rank),
@@ -744,7 +743,7 @@ fn perform(world: &mut World, user: Entity, skill: SkillId, rank: Rank, target: 
         .entity_mut(user)
         .insert(playing::LastAction { at: now });
     if let Some(sfx) = def.sound.filter(|_| def.use_time.is_none()) {
-        notification::play_sound(world, Some(user), Some(user), sfx, Audience::Everyone);
+        notification::play_sound(world, user, sfx);
     }
     let concealed = traits::conceals(world, user);
     visibility::reveal(world, user);
@@ -767,9 +766,6 @@ impl EffectDef for UseSkill {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let skill = self.skill;

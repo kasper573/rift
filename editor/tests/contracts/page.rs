@@ -4,8 +4,8 @@
 use editor::app::Editor;
 use editor::row_form;
 use editor::shown::{
-    self, ShownField, ShownFormula, ShownPastedName, ShownPicker, ShownPreview, ShownSeveral,
-    ShownSkillTree, ShownTable, ShownThing,
+    self, ShownField, ShownFormula, ShownPastedName, ShownPicker, ShownPreview, ShownScriptNode,
+    ShownSeveral, ShownSkillTree, ShownTable, ShownThing,
 };
 use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
@@ -89,12 +89,6 @@ impl Page {
         };
         page.settle(editor);
         page
-    }
-
-    /// Leaves the page for that of the thing `name` of the same kind, in the same tab.
-    pub fn turn_to(&mut self, editor: &mut Editor, name: &str) {
-        self.keys = vec![path(self.table, name)];
-        self.settle(editor);
     }
 
     /// Where what has the keys stands.
@@ -269,6 +263,16 @@ impl Page {
         assert_eq!(found.is_some(), self.has_problems, "{:?}", self.drawn);
         found.map_or_else(String::new, |found| found.under_its_name())
     }
+}
+
+/// The node written with `word` of the script the page of `thing` shows, the first of them.
+pub fn node<'t>(thing: &'t ShownThing, word: &str) -> &'t ShownScriptNode {
+    let mut nodes = thing.scripts.iter().flat_map(|script| &script.nodes);
+    nodes.find(|node| node.kind == word).unwrap_or_else(|| {
+        let scripts = thing.scripts.iter().flat_map(|script| &script.nodes);
+        let said: Vec<&str> = scripts.map(|node| node.said.as_str()).collect();
+        panic!("no {word} among {said:?}")
+    })
 }
 
 /// The table of a kind.

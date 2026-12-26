@@ -14,7 +14,7 @@ use engine::systems::shop::{
 };
 use engine::systems::{held_ground, window};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path, said};
+use testkit::{Game, Map, Sim, chain, dialogue, leads, path, said, script, told};
 
 #[test]
 fn a_keeper_or_an_object_opens_its_shop_and_buying_trades_the_price_for_the_goods_or_changes_nothing()
@@ -243,10 +243,10 @@ fn market() -> Sim {
                     "name": "box",
                     "at": { "x": 7.0, "y": 10.0 }, "use": { "title": "Honesty box", "reach": 1.5 },
                     "prop": path("prop", "box"),
-                    "does": [{ "when_used": { "do": [
-                        { "say": { "text": "Pay what's written.", "by": "narrator" } },
-                        { "open_shop": { "shop": "box.shop.json" } },
-                    ] } }],
+                    "script": chain(json!({ "when_used": {} }), json!([
+                        { "dialogue": { "text": "Pay what's written.", "by": "narrator" } },
+                        { "open_shop": { "shop": "box.shop.json", "who": told("user") } },
+                    ])),
                 },
             ]),
         )
@@ -284,14 +284,20 @@ fn market() -> Sim {
                         "restock": 600.0,
                     },
                 ],
-                "does": [
-                    { "when_traded": { "do": [remark("A fine choice.")] } },
-                    { "when_traded": { "deal": "sells", "do": [remark("It'll do.")] } },
-                    { "when_traded": {
-                        "deal": "cant_afford",
-                        "do": [remark("Come back when your purse is heavier.")],
-                    } },
-                ],
+                "script": script(json!({
+                    "when_traded": { "when_traded": {}, "to": { "next": "remark" } },
+                    "when_traded_2": {
+                        "when_traded": { "deal": "sells" },
+                        "to": { "next": "remark_2" },
+                    },
+                    "when_traded_3": {
+                        "when_traded": { "deal": "cant_afford" },
+                        "to": { "next": "remark_3" },
+                    },
+                    "remark": remark("A fine choice."),
+                    "remark_2": remark("It'll do."),
+                    "remark_3": remark("Come back when your purse is heavier."),
+                })),
             }),
         )
         .row(
@@ -361,21 +367,20 @@ fn market() -> Sim {
 
 /// A keeper who, asked `ask`, opens `shop`.
 fn keeper(ask: &str, shop: &str) -> Value {
-    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-        said("Welcome."),
-        { "choose": [
-            { "label": ask, "do": [
-                said("Take your time."),
-                { "open_shop": { "shop": path("shop", shop) } },
-            ] },
-            { "label": "Goodbye." },
-        ] },
-    ] } }] })
+    json!({ "script": script(json!({
+        "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "welcome" } },
+        "welcome": dialogue(
+            "Welcome.",
+            json!([{ "label": ask, "to": "time" }, { "label": "Goodbye." }]),
+        ),
+        "time": leads(said("Take your time."), json!({ "next": "open" })),
+        "open": { "open_shop": { "shop": path("shop", shop), "who": told("player") } },
+    })) })
 }
 
 /// A line the merchant says beside their open shop.
 fn remark(text: &str) -> Value {
-    json!({ "say": { "text": text, "by": "merchant.npc.json" } })
+    json!({ "dialogue": { "text": text, "by": "merchant.npc.json" } })
 }
 
 fn browse(sim: &mut Sim, client: u32, keeper: &str) -> ShopView {

@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use engine::core::content::{SchemaMark, name_of};
-use engine::core::script::{ComesTo, Gives, ValueType, Vocabulary};
+use engine::core::script::{ComesTo, Gives, ValueType, Vocabulary, WordForm};
 use serde_json::Value;
 use ui::egui::Color32;
 use ui::ink;
@@ -12,9 +12,9 @@ use ui::signature::{Parameter, Signature, ValueKind};
 
 use super::comes::Comes;
 use super::read::WHO;
-use super::words::{Form, IS, NO, SHAPES, Shape, Words, YES, asks_someone, said_as};
+use super::words::{IS, NO, Shape, Words, YES, asks_someone, spaced};
 use super::write::{during, name_typed, thing_typed};
-use super::{InputName, Names, read};
+use super::{Itself, Names, ValueHere, ValueIs, read};
 use crate::lists::one_of_kind;
 use crate::schema::{self, SchemaKind};
 
@@ -79,10 +79,10 @@ impl Offer {
 enum Place {
     /// An expression that comes to what it takes: to anything, where it doesn't say.
     Value(Option<ComesTo>),
-    /// A thing of a kind, or where it says so an input that names one.
+    /// A thing of a kind, or where it says so a value that names one.
     Thing {
         table: String,
-        or_input: bool,
+        or_value: bool,
     },
     /// One of the words a field is one of, each as it is typed.
     Said(Vec<String>),
@@ -129,6 +129,8 @@ struct Bracket<'l> {
     /// Which of the values between its commas the place stands in, and where that one begins.
     nth: usize,
     begins: usize,
+    /// Where the first of them ends, once another follows it.
+    first_ends: Option<usize>,
 }
 
 impl<'l> Around<'l> {
@@ -144,6 +146,7 @@ impl<'l> Around<'l> {
                     opens: at,
                     nth: 0,
                     begins: at + 1,
+                    first_ends: None,
                 }),
                 ')' => {
                     brackets.pop();
@@ -152,6 +155,7 @@ impl<'l> Around<'l> {
                     if let Some(within) = brackets.last_mut() {
                         within.nth += 1;
                         within.begins = at + 1;
+                        within.first_ends.get_or_insert(at);
                     }
                 }
                 _ => {}
@@ -170,6 +174,12 @@ impl<'l> Around<'l> {
     fn value(&self) -> &'l str {
         let begins = self.brackets.last().map_or(0, |within| within.begins);
         &self.before[begins..]
+    }
+
+    /// The first of the values in the innermost bracket, once another follows it.
+    fn first(&self) -> Option<&'l str> {
+        let within = self.brackets.last()?;
+        Some(&self.before[within.opens + 1..within.first_ends?])
     }
 
     fn in_a_call(&self) -> bool {
@@ -270,35 +280,40 @@ impl Offering<'_> {
             let place = outside.map_or(Place::Free, |outside| self.place(&outside));
             return (place, value);
         }
-        self.parameter(within, value)
+        self.parameter(within, around.first(), value)
     }
 
     /// What a value in the brackets of a word fills: by its place among them, or by the name it goes
     /// by.
-    fn parameter<'l>(&self, within: &Bracket, value: &'l str) -> (Place, &'l str) {
+    fn parameter<'l>(
+        &self,
+        within: &Bracket,
+        first: Option<&str>,
+        value: &'l str,
+    ) -> (Place, &'l str) {
         let word = within.word;
-        let whom = (Place::Value(self.words.comes_to("about", WHO)), value);
+        let whom = || (self.of_whom(), value);
         if self.words.by_field(word, true).is_some() {
-            return (if within.nth == 0 { whom.0 } else { Place::Free }, value);
+            return if within.nth == 0 {
+                whom()
+            } else {
+                (Place::Free, value)
+            };
         }
         let Some(shape) = self.words.shape(word) else {
             return (Place::Free, value);
         };
-        let asks = asks_someone(word);
+        let asks = asks_someone(word) && self.names.itself != Itself::Unsaid;
         let (takes, keyed): (&[&str], &[&str]) = match shape.form {
-            Form::Call { takes, keyed } => (takes, keyed),
-            Form::Is { takes, .. } => (takes, &[]),
-            Form::Count { of, statuses } => {
-                if within.nth == 0 {
-                    // Those that are counted, or the one whose statuses are.
-                    return (Place::Value(self.words.comes_to(word, of)), value);
-                }
-                return self.of_field(word, statuses, within.nth - 1, value);
+            WordForm::Call { takes, keyed } => (takes, keyed),
+            WordForm::CallIs { takes, .. } => (takes, &[]),
+            WordForm::CallOfOne { of, takes } => {
+                return self.of_one(word, (of, takes), (within.nth, first), value);
             }
             _ => return (Place::Free, value),
         };
         if asks && within.nth == 0 {
-            return whom;
+            return whom();
         }
         let nth = within.nth - usize::from(asks);
         let named = takes.iter().chain(keyed).find_map(|field| {
@@ -321,6 +336,43 @@ impl Offering<'_> {
                 (Place::Named(named.collect()), value)
             }
         }
+    }
+
+    /// What the `nth` value of a word asked of one of the fields `of` fills, `first` being the first
+    /// of its values once there is another.
+    fn of_one<'l>(
+        &self,
+        word: &str,
+        (of, takes): (&[&str], &[&str]),
+        (nth, first): (usize, Option<&str>),
+        value: &'l str,
+    ) -> (Place, &'l str) {
+        let is_block = |field: &&&str| self.words.is_block(word, field);
+        let (Some(plain), Some(block)) = (
+            of.iter().find(|field| !is_block(field)),
+            of.iter().find(is_block),
+        ) else {
+            return (Place::Free, value);
+        };
+        let Some(first) = first else {
+            // What is asked itself, or the one it is asked of.
+            let mut taken = self.words.comes_to(word, plain).unwrap_or_default();
+            taken.types.push(ValueType::Actor);
+            return (Place::Value(Some(taken)), value);
+        };
+        if self.comes(first).fits(&[ValueType::Actor]) {
+            return self.of_field(word, block, nth - 1, value);
+        }
+        match takes.get(nth - 1) {
+            Some(field) => self.of_field(word, field, 0, value),
+            None => (Place::Free, value),
+        }
+    }
+
+    fn of_whom(&self) -> Place {
+        Place::Value(
+            (self.words.about()).and_then(|(about, who, _)| self.words.comes_to(about, who)),
+        )
     }
 
     /// What the `nth` value of the field `field` of `word` fills.
@@ -363,7 +415,7 @@ impl Offering<'_> {
         if let Some(table) = schema::table_of(shape) {
             return Place::Thing {
                 table: table.to_owned(),
-                or_input: false,
+                or_value: false,
             };
         }
         if SchemaMark::TimeOfDay.is_on(shape) {
@@ -377,7 +429,7 @@ impl Offering<'_> {
                 let table = among.iter().find_map(|one| schema::table_of(one));
                 table.map_or(Place::Free, |table| Place::Thing {
                     table: table.to_owned(),
-                    or_input: self.words.may_be_worked_out(shape),
+                    or_value: self.words.may_be_worked_out(shape),
                 })
             }
             _ => Place::Free,
@@ -433,8 +485,7 @@ impl Offering<'_> {
     /// What `value` comes to by itself.
     fn comes(&self, value: &str) -> Comes {
         let alone = Names {
-            kept: self.names.kept.clone(),
-            inputs: self.names.inputs.clone(),
+            values: self.names.values.clone(),
             times: Vec::new(),
             takes: None,
             ..*self.names
@@ -451,27 +502,32 @@ impl Offering<'_> {
             }
             None => last_word(subject),
         };
-        let shape = self.words.shape(word)?;
-        self.answers(shape).map(Place::Said)
+        if let Some(value) = self.names.value(word) {
+            let ValueIs::Said(said) = &value.is else {
+                return None;
+            };
+            return Some(Place::Said(said.iter().map(|said| spaced(said)).collect()));
+        }
+        self.answers(self.words.shape(word)?).map(Place::Said)
     }
 
     /// What `shape` can be said to be, where it is such a word.
     fn answers(&self, shape: &Shape) -> Option<Vec<String>> {
-        let Form::Is { is, .. } = shape.form else {
+        let WordForm::CallIs { is, .. } = shape.form else {
             return None;
         };
         let said = self.words.said(shape.word, is);
-        Some(said.iter().map(|held| said_as(shape.word, held)).collect())
+        Some(said.iter().map(|held| shape.said_as(held)).collect())
     }
 
     /// Everything that can stand at `place`. A few things are only told apart by what is `begun`.
     fn at(&self, place: &Place, begun: &str) -> Vec<Offer> {
         match place {
             Place::Value(takes) => self.values(takes.as_ref()),
-            Place::Thing { table, or_input } => {
-                let inputs = self.names.inputs.iter();
-                let inputs = inputs.filter(|input| *or_input && input.names_one_of(table));
-                let inputs = inputs.map(|input| input_offer(input, table_kind(table)));
+            Place::Thing { table, or_value } => {
+                let values = self.names.values.iter().flatten();
+                let values = values.filter(|value| *or_value && value.names_one_of(table));
+                let values = values.map(|value| value_offer(value, table_kind(table)));
                 let keys = (self.names.things)(table);
                 // How a thing is typed hangs on every other of its kind, so only those that can
                 // be offered are asked.
@@ -480,7 +536,7 @@ impl Offering<'_> {
                     let typed = thing_typed(self.names, table, key);
                     plain(typed, table_kind(table), "")
                 });
-                inputs.chain(things).collect()
+                values.chain(things).collect()
             }
             Place::Said(words) => {
                 let words = words.iter().map(|word| plain(word.clone(), None, ""));
@@ -534,8 +590,8 @@ impl Offering<'_> {
         let compared = [ValueType::Number, ValueType::Text];
         let fits = |value: &Valued| {
             let taken_input = value
-                .input
-                .is_some_and(|input| input.is_taken(taken.inputs));
+                .named
+                .is_some_and(|named| named.is_taken(taken.inputs));
             taken_input || value.comes.fits(&taken.types)
         };
         let (fitting, others): (Vec<Valued>, Vec<Valued>) = every.into_iter().partition(fits);
@@ -550,25 +606,33 @@ impl Offering<'_> {
     fn every_value(&self) -> Vec<Valued<'_>> {
         let names = self.names;
         let mut every: Vec<Valued> = Vec::new();
-        for input in &names.inputs {
-            let kind = match input.takes.table() {
-                Some(table) => table_kind(table),
-                None => kind_of(input.takes.ty().value_type()),
+        for value in names.values.iter().flatten() {
+            let (comes, offer) = match &value.is {
+                ValueIs::Said(said) => {
+                    let said: Vec<String> = said.iter().map(|said| spaced(said)).collect();
+                    let mut offer = value_offer(value, kind_of(ValueType::Boolean));
+                    offer.signature.then = format!(" {IS} {}", said.join(" | "));
+                    offer.types = format!("{} {IS} ", value.name);
+                    (Comes::to(ValueType::Boolean), offer)
+                }
+                ValueIs::Of(comes) => (comes.clone(), value_offer(value, comes_kind(comes))),
+                ValueIs::Input(input) => {
+                    let kind = match input.table.as_deref() {
+                        Some(table) => table_kind(table),
+                        None => kind_of(input.ty.value_type()),
+                    };
+                    (value.comes(), value_offer(value, kind))
+                }
             };
             every.push(Valued {
-                comes: input.comes(),
-                offer: input_offer(input, kind),
-                input: Some(input),
+                comes,
+                offer,
+                named: Some(value),
             });
         }
-        for kept in names.kept.iter().flatten() {
-            let offer = plain(kept.name.clone(), comes_kind(&kept.comes), "Kept above");
-            every.push(Valued::of(kept.comes.clone(), offer));
-        }
-        for shape in SHAPES {
-            let is_named = names.keeps(shape.word)
-                || (names.inputs.iter()).any(|input| input.name == shape.word);
-            let hidden = is_named && matches!(shape.form, Form::Bare);
+        for shape in self.words.all() {
+            let is_named = names.value(shape.word).is_some();
+            let hidden = is_named && matches!(shape.form, WordForm::Bare);
             if !hidden && names.keeps_out(shape.word).is_none() {
                 self.words_of(shape, &mut every);
             }
@@ -583,11 +647,10 @@ impl Offering<'_> {
         let word = shape.word;
         let comes = match Vocabulary::get().gives(word) {
             Gives::Always(ty) => Comes::to(ty),
-            Gives::Them => self.names.them_comes(),
             Gives::Worked => Comes::To(vec![ValueType::Integer, ValueType::Number]),
             Gives::Held(types) => Comes::To(types.to_vec()),
             Gives::ByWord(_) => {
-                let Form::Own { field } = shape.form else {
+                let WordForm::OwnWordOfField { field } = shape.form else {
                     return;
                 };
                 for said in self.words.said(word, field) {
@@ -600,7 +663,7 @@ impl Offering<'_> {
                 }
                 return;
             }
-            Gives::Asked | Gives::Named => return,
+            Gives::Asked | Gives::Wired => return,
         };
         let gives = comes_kind(&comes);
         let mut offer = |name: &str, takes: Vec<Parameter>, then: String, means: &str| {
@@ -623,43 +686,50 @@ impl Offering<'_> {
             every.push(Valued::of(comes.clone(), offer));
         };
         match shape.form {
-            Form::Bare => offer(word, Vec::new(), String::new(), shape.means),
-            Form::Not { of } => {
+            WordForm::Bare => offer(word, Vec::new(), String::new(), shape.means),
+            WordForm::Before { of, .. } => {
                 let of = self.parameters(word, of, false);
                 offer(word, of, String::new(), shape.means);
             }
-            Form::Stat { field } => {
+            WordForm::WordOfField { field } => {
                 for said in self.words.said(word, field) {
-                    offer(&said, vec![self.whom()], String::new(), "");
+                    offer(&said, self.whom().into_iter().collect(), String::new(), "");
                 }
             }
-            Form::Call { takes, keyed } => {
+            WordForm::Call { takes, keyed } => {
                 let taken = self.taken(word, takes, keyed);
                 offer(word, taken, String::new(), shape.means);
             }
-            Form::Is { takes, .. } => {
+            WordForm::CallIs { takes, .. } => {
                 let answers = self.answers(shape).unwrap_or_default().join(" | ");
                 let taken = self.taken(word, takes, &[]);
                 offer(word, taken, format!(" {IS} {answers}"), shape.means);
             }
-            Form::Count { of, statuses } => {
-                let those = self.parameters(word, of, false);
-                offer(word, those, String::new(), "How many there are");
-                let mut carried = vec![self.whom()];
-                carried.extend(self.parameters(word, statuses, false));
-                offer(word, carried, String::new(), "How many statuses they carry");
+            WordForm::CallOfOne { of, takes } => {
+                for field in of {
+                    let is_block = self.words.is_block(word, field);
+                    let whom = self.whom().filter(|_| is_block);
+                    let mut taken: Vec<Parameter> = whom.into_iter().collect();
+                    taken.extend(self.parameters(word, field, false));
+                    if !is_block {
+                        let after = takes.iter();
+                        taken.extend(after.flat_map(|after| self.parameters(word, after, true)));
+                    }
+                    offer(word, taken, String::new(), shape.means);
+                }
             }
-            Form::Own { .. }
-            | Form::Named { .. }
-            | Form::About { .. }
-            | Form::Sign { .. }
-            | Form::Joined { .. } => {}
+            WordForm::OwnWordOfField { .. }
+            | WordForm::ValueName { .. }
+            | WordForm::ValueIs { .. }
+            | WordForm::About { .. }
+            | WordForm::Sign { .. }
+            | WordForm::Joined { .. } => {}
         }
     }
 
     /// What the brackets of `word` take, in order.
     fn taken(&self, word: &str, takes: &[&str], keyed: &[&str]) -> Vec<Parameter> {
-        let whom = asks_someone(word).then(|| self.whom());
+        let whom = self.whom().filter(|_| asks_someone(word));
         let placed = (takes.iter())
             .flat_map(|field| self.parameters(word, field, !self.words.needed(word, field)));
         let named = keyed
@@ -668,12 +738,15 @@ impl Offering<'_> {
         whom.into_iter().chain(placed).chain(named).collect()
     }
 
-    fn whom(&self) -> Parameter {
-        Parameter {
+    /// The one a word asks of, where its brackets say whom.
+    fn whom(&self) -> Option<Parameter> {
+        let (about, who, _) = self.words.about()?;
+        let said = self.names.itself != Itself::Unsaid;
+        said.then(|| Parameter {
             name: WHO.to_owned(),
-            kinds: self.kinds(WHO, self.words.field("about", WHO)),
+            kinds: self.kinds(who, self.words.field(about, who)),
             optional: false,
-        }
+        })
     }
 
     /// The field `field` of `word` as its brackets take it: each field of its own, where it holds
@@ -747,8 +820,9 @@ impl Offering<'_> {
         let form = self.words.shape(word).map(|shape| shape.form);
         let more = match form {
             _ if is_stat => false,
-            Some(Form::Call { takes, .. } | Form::Is { takes, .. }) => {
-                let asks = usize::from(asks_someone(word));
+            Some(WordForm::Call { takes, .. } | WordForm::CallIs { takes, .. }) => {
+                let says_whom = self.names.itself != Itself::Unsaid;
+                let asks = usize::from(asks_someone(word) && says_whom);
                 let after = (within.nth + 1).saturating_sub(asks);
                 takes
                     .iter()
@@ -759,7 +833,7 @@ impl Offering<'_> {
         };
         match (more, form) {
             (true, _) => ", ".to_owned(),
-            (false, Some(Form::Is { .. })) => format!(") {IS} "),
+            (false, Some(WordForm::CallIs { .. })) => format!(") {IS} "),
             (false, _) => ")".to_owned(),
         }
     }
@@ -769,8 +843,8 @@ impl Offering<'_> {
 struct Valued<'a> {
     comes: Comes,
     offer: Offer,
-    /// The input it reads, where it is one.
-    input: Option<&'a InputName>,
+    /// The value it reads by its name, where it is that.
+    named: Option<&'a ValueHere>,
 }
 
 impl Valued<'_> {
@@ -778,7 +852,7 @@ impl Valued<'_> {
         Valued {
             comes,
             offer,
-            input: None,
+            named: None,
         }
     }
 }
@@ -798,8 +872,8 @@ fn signs(left: &Comes, taken: Option<&ComesTo>) -> Vec<Offer> {
         "==" | "!=" => tests,
         _ => is_test && tests,
     };
-    let of_signs = SHAPES.iter().filter(|shape| {
-        matches!(shape.form, Form::Sign { .. } | Form::Joined { .. }) && fits(shape.word)
+    let of_signs = Words::get().all().iter().filter(|shape| {
+        matches!(shape.form, WordForm::Sign { .. } | WordForm::Joined { .. }) && fits(shape.word)
     });
     of_signs
         .map(|shape| {
@@ -829,8 +903,12 @@ fn plain(name: String, kind: impl Into<Option<ValueKind>>, means: &str) -> Offer
     }
 }
 
-fn input_offer(input: &InputName, kind: ValueKind) -> Offer {
-    plain(input.name.clone(), kind, "What was typed or filled in")
+fn value_offer(value: &ValueHere, kind: ValueKind) -> Offer {
+    let means = match value.is {
+        ValueIs::Input(_) => "What was typed or filled in",
+        ValueIs::Of(_) | ValueIs::Said(_) => "",
+    };
+    plain(value.name.clone(), kind, means)
 }
 
 /// The name a value goes by in brackets, and what stands after it, where one begins with a name.
@@ -879,6 +957,7 @@ pub fn kind_of(ty: ValueType) -> ValueKind {
         ValueType::GlobalPlayer => Color32::from_rgb(0x4A, 0x3C, 0x9C),
         ValueType::Point => ink::VERDIGRIS,
         ValueType::Area => Color32::from_rgb(0x5C, 0x67, 0x14),
+        ValueType::Offer => Color32::from_rgb(0x7A, 0x4B, 0x2A),
     };
     ValueKind {
         name: ty.word().to_owned(),

@@ -24,14 +24,13 @@ use crate::core::content::over::{OverError, fields_of, laid_over, lays_of};
 use crate::core::content::{ContentScope, RowCheck, serial};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect};
-use crate::core::script::{Behaviour, Expr};
+use crate::core::script::{Behaviour, Expr, Script};
 use crate::core::units::{Degrees, Meters, Seconds, Storey, StoreyPos};
 use crate::systems::actor::Pose;
 use crate::systems::build::{Building, Climb, Floor, LaidBuilding, WallRun};
 use crate::systems::npc::NpcId;
 use crate::systems::population::Lives;
 use crate::systems::region::RegionDef;
-use crate::systems::spawner::RoundSteps;
 use crate::systems::spawner::Spawner;
 use crate::systems::way::Way;
 
@@ -249,8 +248,8 @@ pub enum LaidModule {
     Resident(Resident),
     /// What the area does, said on a place that is all of it.
     Does(Behaviour),
-    /// What the area does as each round of the life laid right before this turns.
-    Rounds(Vec<RoundSteps>),
+    /// What the area does as the rounds of the life laid right before this turn.
+    Rounds(Script),
     Region(RegionDef),
     Safe(SafeGround),
     Heard(LaidSoundscape),

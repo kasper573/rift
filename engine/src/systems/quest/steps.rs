@@ -9,27 +9,103 @@ use super::query::{OnQuest, QuestCooling, QuestDone, QuestResetsIn, TaskDone};
 use super::{Accepted, Completed, Failed, QUEST_RUNNER, QuestDef, QuestId};
 use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
-use crate::core::script::steps::{failing_steps, headings, plain_steps};
+use crate::core::script::steps::{plain_steps, triggers};
 use crate::core::script::{
-    After, Arrow, DECLINED, Else, Expr, FallsOn, Lowering, NoHeading, REFUSED, ScriptEvent,
-    StepDef, Steps, Them, Vocabulary, Who, WhoAllAnywhere, WhoAnywhere, Why,
+    ACCEPTED, Arrow, DECLINED, Dot, Entry, Expr, Failure, HandedOn, Hands, IF_UNABLE, Lowering,
+    REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner, StepDef, StepGroup, Vocabulary, Who,
+    WhoAllAnywhere, WhoAnywhere, Why, WordForm, WordSays,
 };
 use crate::systems::area_instance::GoalTask;
 use crate::systems::area_instance::effect::CompleteGoal;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<OfferQuestStep>("offer_quest")
-        .step::<HandInStep>("hand_in")
-        .step::<FinishTaskStep>("finish_task")
-        .step::<DecideStep>("decide")
-        .step::<FailQuestStep>("fail_quest")
-        .trigger::<WhenQuest>("when_quest")
-        .word::<QuestWord>("quest")
-        .word::<TaskDoneWord>("task_done")
-        .word::<ResetsInWord>("resets_in")
+        .step::<OfferQuestStep>(
+            "offer_quest",
+            StepGroup::Quests,
+            Says::new(
+                "Offer a quest",
+                "Shows the quest's card, with Accept and Decline.",
+                "*offer* {quest} to *{who}*;;<?asks the quest's card, with Accept and Decline>",
+            ),
+        )
+        .step::<HandInStep>(
+            "hand_in",
+            StepGroup::Quests,
+            Says::new(
+                "Hand in a quest",
+                "Takes the quest back and gives its reward.",
+                "*hand in* {quest} for *{who}*",
+            ),
+        )
+        .step::<FinishTaskStep>(
+            "finish_task",
+            StepGroup::Quests,
+            Says::new(
+                "Finish a task",
+                "Counts a task of a quest as done.",
+                "*finish task* {task}< of {quest}>< for {who}>",
+            ),
+        )
+        .step::<DecideStep>(
+            "decide",
+            StepGroup::Quests,
+            Says::new(
+                "Decide",
+                "Takes one of the ways a quest can go.",
+                "*decide* {quest}: {path} for *{who}*",
+            ),
+        )
+        .step::<FailQuestStep>(
+            "fail_quest",
+            StepGroup::Quests,
+            Says::new(
+                "Fail a quest",
+                "Someone fails the quest.",
+                "*fail* {quest} for *{who}*",
+            ),
+        )
+        .trigger::<WhenQuest>(
+            "when_quest",
+            Says::new(
+                "When the quest turns",
+                "A player accepts, completes or fails the quest.",
+                "When {turns}",
+            ),
+        )
+        .word::<QuestWord>(
+            "quest",
+            WordSays::new(
+                WordForm::CallIs {
+                    takes: &["quest"],
+                    is: "is",
+                    said: &[("active", "on it"), ("cooling", "done for today")],
+                },
+                "Where someone stands with a quest",
+            ),
+        )
+        .word::<TaskDoneWord>(
+            "task_done",
+            WordSays::new(
+                WordForm::call(&["quest", "task"]),
+                "Whether someone did a task of a quest",
+            ),
+        )
+        .word::<ResetsInWord>(
+            "resets_in",
+            WordSays::new(
+                WordForm::call(&["quest"]),
+                "How long until someone can do a quest again",
+            ),
+        )
         .takes::<QuestDef>("quest");
 }
+
+/// The dots of a quest handed in: it was, or its player put that off.
+pub const HANDED_IN: &str = "handed_in";
+pub const NOT_YET: &str = "not_yet";
+
+const UNABLE: &[Failure] = &[(REFUSED, Why::Refused)];
 
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -37,19 +113,39 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 pub struct OfferQuestStep {
     pub quest: QuestId,
     pub asks: Option<bool>,
-    pub who: Option<Who>,
-    pub r#else: Option<Else>,
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: Who,
+}
+
+impl OfferQuestStep {
+    fn asks(&self) -> bool {
+        self.asks.unwrap_or(true)
+    }
 }
 
 impl StepDef for OfferQuestStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
+    fn dots() -> &'static [Dot] {
+        &[
+            Dot::Always(ACCEPTED),
+            Dot::Sometimes(DECLINED),
+            Dot::Always(IF_UNABLE),
+        ]
     }
 
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let who = cx.who(&self.who);
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        vec![HandedOn::why(UNABLE).always()]
+    }
+
+    fn has_dot(&self, _dot: &str, _owner: RunnerKind) -> bool {
+        self.asks()
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let who = cx.whom(&self.who);
         let quest = self.quest;
-        if self.asks.unwrap_or(true) {
+        let accepted = cx.out(ACCEPTED);
+        let unable = cx.unable(Why::Refused);
+        if self.asks() {
             let effect = OfferQuest {
                 who,
                 quest,
@@ -57,8 +153,9 @@ impl StepDef for OfferQuestStep {
                 declined: Arrow::default(),
                 refused: Arrow::default(),
             };
-            let failures = [(DECLINED, Why::Declined), (REFUSED, Why::Refused)];
-            cx.failing(effect, &after, &self.r#else, &failures)
+            let declined = cx.out(DECLINED);
+            let answers = vec![(DECLINED, declined), (REFUSED, unable)];
+            cx.answering(effect, accepted, answers)
         } else {
             let effect = AcceptQuest {
                 who,
@@ -66,25 +163,46 @@ impl StepDef for OfferQuestStep {
                 done: Arrow::default(),
                 refused: Arrow::default(),
             };
-            cx.failing(effect, &after, &self.r#else, &[(REFUSED, Why::Refused)])
+            cx.answering(effect, accepted, vec![(REFUSED, unable)])
         }
-    }
-
-    fn lists(&self) -> Vec<&Steps> {
-        Else::lists(&self.r#else)
     }
 }
 
-failing_steps! {
-    HandInStep { quest: QuestId, who: Option<Who> } falls on Them
-        fails [(REFUSED, Why::Refused), (CANCELLED, Why::Declined)]
-        => |step, cx| TurnIn {
-            who: cx.who(&step.who),
-            quest: step.quest,
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandInStep {
+    pub quest: QuestId,
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: Who,
+}
+
+impl StepDef for HandInStep {
+    fn dots() -> &'static [Dot] {
+        &[
+            Dot::Always(HANDED_IN),
+            Dot::Always(NOT_YET),
+            Dot::Always(IF_UNABLE),
+        ]
+    }
+
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        vec![HandedOn::why(UNABLE).always()]
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let effect = TurnIn {
+            who: cx.whom(&self.who),
+            quest: self.quest,
             done: Arrow::default(),
             refused: Arrow::default(),
             cancelled: Arrow::default(),
         };
+        let handed_in = cx.out(HANDED_IN);
+        let not_yet = cx.out(NOT_YET);
+        let unable = cx.unable(Why::Refused);
+        let answers = vec![(REFUSED, unable), (CANCELLED, not_yet)];
+        cx.answering(effect, handed_in, answers)
+    }
 }
 
 #[skip_serializing_none]
@@ -97,46 +215,52 @@ pub struct FinishTaskStep {
 }
 
 impl StepDef for FinishTaskStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
+    fn lower(&self, cx: &mut Lowering) -> Entry {
         let task = self.task.clone();
         let next = Arrow::default();
-        match self.quest {
-            Some(quest) => {
-                let who = cx.who(&self.who);
-                cx.effect(
-                    CompleteTask {
-                        who,
-                        quest,
-                        task,
-                        next,
-                    },
-                    &after,
-                )
+        match (self.quest, &self.who) {
+            (Some(quest), Some(who)) => {
+                let who = cx.whom(who);
+                cx.effect(CompleteTask {
+                    who,
+                    quest,
+                    task,
+                    next,
+                })
             }
-            None => {
-                if self.who.is_some() {
+            (Some(_), None) => {
+                cx.lacks("someone whose quest it is");
+                Entry::Through(next)
+            }
+            (None, who) => {
+                if who.is_some() {
                     cx.fault("wrong type", "a goal of the instance is everyone's");
                 }
                 let task = GoalTask(task);
-                cx.effect(CompleteGoal { task, next }, &after)
+                cx.effect(CompleteGoal { task, next })
             }
         }
     }
 }
 
 plain_steps! {
-    DecideStep { quest: QuestId, path: String, who: Option<WhoAnywhere> } falls on Them => |step, cx| Decide {
-        who: cx.who(&step.who),
+    DecideStep {
+        quest: QuestId,
+        path: String,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } => |step, cx| Decide {
+        who: cx.whom(&step.who),
         quest: step.quest,
         path: step.path.clone(),
         next: Arrow::default(),
     };
-    FailQuestStep { quest: QuestId, who: Option<WhoAnywhere> } falls on Them => |step, cx| FailQuest {
-        who: cx.who(&step.who),
+    FailQuestStep {
+        quest: QuestId,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } => |step, cx| FailQuest {
+        who: cx.whom(&step.who),
         quest: step.quest,
         next: Arrow::default(),
     };
@@ -151,22 +275,18 @@ pub enum QuestTurn {
     Failed,
 }
 
-headings! {
+triggers! {
     WhenQuest {
         #[schemars(transform = SchemaMark::Lacked.with("a turn of the quest"))]
         turns: QuestTurn,
     }
-        them |_owner| Them::Subject;
-        answers |held, at| {
-            if at.owner != QUEST_RUNNER {
-                return Err(NoHeading::NotHere);
-            }
-            Ok(match held.turns {
-                QuestTurn::Accepted => ScriptEvent::new(Accepted {}),
-                QuestTurn::Completed => ScriptEvent::new(Completed {}),
-                QuestTurn::Failed => ScriptEvent::new(Failed {}),
-            })
-        };
+        of &[QUEST_RUNNER],
+        answers |held, _owner| Ok(match held.turns {
+            QuestTurn::Accepted => ScriptEvent::new(Accepted {}),
+            QuestTurn::Completed => ScriptEvent::new(Completed {}),
+            QuestTurn::Failed => ScriptEvent::new(Failed {}),
+        }),
+        hands on |_owner| vec![HandedOn::subject("player").always()];
 }
 
 /// How a quest stands with someone.

@@ -10,7 +10,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use engine::systems::stat::StatKind;
 use serde_json::{Map, Value, json};
-use testkit::{GEAR, Game, path};
+use testkit::{GEAR, Game, chain, path};
 
 use crate::support::game;
 
@@ -34,9 +34,9 @@ fn wolves(follower: Value) -> Game {
                 "stats": { "damage": 4.0, "armor": 7.0 },
                 "held": [path("item", "sword")],
                 "climbs": true,
-                "does": [{ "when_started": { "do": [
+                "script": chain(json!({ "when_started": {} }), json!([
                     { "set_attitude": { "attitude": "hostile" } },
-                ] } }],
+                ])),
             }),
         )
         .row("npc", "dire_wolf", dire)
@@ -54,7 +54,7 @@ fn dire_wolf(follower: Value) -> NpcDef {
 fn a_thing_starts_from_its_types_default_then_its_base_and_says_only_what_differs() {
     let dire = dire_wolf(json!({ "name": "Dire wolf", "stats": { "damage": 9.0 } }));
     assert_eq!(dire.name, "Dire wolf");
-    assert_eq!(dire.does.len(), 1, "from the wolf");
+    assert!(dire.script.is_some(), "from the wolf");
     assert!(dire.climbs, "from the wolf");
     assert_eq!(dire.held.len(), 1, "from the wolf");
     assert_eq!(dire.leash.0, 8.0, "from the default npc");
@@ -67,6 +67,11 @@ fn a_thing_starts_from_its_types_default_then_its_base_and_says_only_what_differ
 
     let armed = dire_wolf(json!({ "held": [path("item", "club")] }));
     assert_eq!(armed.held.len(), 1, "a list is laid whole");
+
+    let calm = chain(json!({ "when_attacked": {} }), json!([]));
+    let calm = dire_wolf(json!({ "script": calm }));
+    let script = calm.script.expect("its own script");
+    assert_eq!(script.nodes.len(), 1, "a script is laid whole");
 
     let bare = dire_wolf(json!({
         "held": null, "climbs": null, "stats": { "armor": null, "gathering_speed": null },

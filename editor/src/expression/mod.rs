@@ -1,4 +1,4 @@
-//! An expression as one typed line: `damage(me) * power`. The line is read into the tree a file
+//! An expression as one typed line: `damage(user) * power`. The line is read into the tree a file
 //! holds and written back from it, a word that asks of someone naming them in brackets, and what
 //! can stand at its caret is offered as it is typed.
 
@@ -14,12 +14,14 @@ use std::ops::Range;
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::ContentFile;
-use engine::core::script::{ComesTo, RunnerKind, Takes, ValueType, VariableType};
+use engine::core::script::{
+    ComesTo, HandedKind, HandedOn, RunnerKind, SHARER, Stands, ValueType, Variable, VariableType,
+    Vocabulary,
+};
 use serde_json::Value;
 
 pub use self::comes::Comes;
 pub use self::offers::{Offer, kind_of, offers};
-pub use self::words::words_typed;
 pub(crate) use self::work::{as_share, in_percent, number_value, result_typed};
 pub use self::work::{word_of, worked_out};
 
@@ -30,13 +32,14 @@ pub struct Names<'a> {
     /// The type of the value a thing of a kind holds, by the kind and what files name it by: a
     /// memory's.
     pub holds: &'a dyn Fn(&str, &str) -> Option<ValueType>,
-    /// What is kept where the line stands, when that is known: any name passes while not.
-    pub kept: Option<Vec<KeptHere>>,
-    /// What is typed or filled in for whatever the line belongs to.
-    pub inputs: Vec<InputName>,
+    /// The values that are read by a name where the line stands, when those are known: any name
+    /// passes while not.
+    pub values: Option<Vec<ValueHere>>,
     /// The game's times of day.
     pub times: Vec<String>,
-    pub known: Known,
+    /// What the line belongs to, where that is known.
+    pub owner: Option<RunnerKind>,
+    pub itself: Itself,
     /// Whether it is a condition of the sky, which is the same for everyone.
     pub of_the_sky: bool,
     /// What whatever holds the line takes: anything, where it doesn't say.
@@ -49,65 +52,93 @@ impl<'a> Names<'a> {
         Names {
             things,
             holds: &|_, _| None,
-            kept: None,
-            inputs: Vec::new(),
+            values: None,
             times: Vec::new(),
-            known: Known::BOTH,
+            owner: None,
+            itself: Itself::of(None),
             of_the_sky: false,
             takes: None,
         }
     }
 }
 
-/// Who and what is known where a line stands.
+/// How the one a line belongs to is named in the brackets of a word that asks something of them.
+/// The file names nobody there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Known {
-    /// Whether whoever does it has a body to act on.
-    pub me: bool,
-    /// Whether what happens there is about someone.
-    pub them: bool,
-    /// Whether it is about several at once, rather than one, where that is known.
-    pub several: Option<bool>,
-    /// What does it, where that is known.
-    pub owner: Option<RunnerKind>,
-    /// What is told of what happens, by name, where that is known.
-    pub told: Option<&'static [(&'static str, ValueType)]>,
+pub enum Itself {
+    /// By this word.
+    Named(&'static str),
+    /// Not at all, there being nobody else it could be asked of.
+    Unsaid,
+    /// There is nobody to ask: every such word says of whom.
+    Nobody,
 }
 
-impl Known {
-    pub const BOTH: Known = Known {
-        me: true,
-        them: true,
-        several: None,
-        owner: None,
-        told: None,
-    };
+impl Itself {
+    /// How the one a script of an `owner` belongs to is named in it: a routine's, where nothing
+    /// tells of what kind that is.
+    pub fn of(owner: Option<RunnerKind>) -> Itself {
+        let Some(owner) = owner else {
+            return Itself::Named(SHARER);
+        };
+        let vocabulary = Vocabulary::get();
+        match vocabulary.owner_word(owner) {
+            Some(word) => Itself::Named(word),
+            None if vocabulary.spec(owner).stands == Stands::Nowhere => Itself::Nobody,
+            None => Itself::Unsaid,
+        }
+    }
 
-    pub fn nobody(self) -> bool {
-        !self.me && !self.them
+    /// The word it goes by.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Itself::Named(word) => Some(word),
+            Itself::Unsaid | Itself::Nobody => None,
+        }
     }
 }
 
-/// A value kept where a line stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeptHere {
+/// A value that is read by a name where a line stands.
+#[derive(Clone)]
+pub struct ValueHere {
     pub name: String,
-    pub comes: Comes,
+    pub is: ValueIs,
 }
 
-/// An input of a command or a routine, as its steps read it.
-#[derive(Clone, Debug)]
-pub struct InputName {
-    pub name: String,
-    pub takes: Takes,
+#[derive(Clone)]
+pub enum ValueIs {
+    Of(Comes),
+    /// Asked whether it is one of these words.
+    Said(Vec<String>),
+    /// What is typed or filled in for whatever the line belongs to.
+    Input(Variable),
 }
 
-impl InputName {
-    /// Whether it is filled with a thing of `table`, and so stands wherever a step takes one.
+impl ValueHere {
+    /// What `handed` is where it is read, unless it is only told by the formula it was kept by.
+    pub(crate) fn of(handed: HandedOn) -> Option<ValueHere> {
+        let is = match handed.kind {
+            HandedKind::Value(ty) => ValueIs::Of(Comes::to(ty)),
+            HandedKind::Said(words) => {
+                ValueIs::Said(words.into_iter().map(str::to_owned).collect())
+            }
+            HandedKind::Input(takes) => ValueIs::Input(takes),
+            HandedKind::Kept(_) => return None,
+        };
+        Some(ValueHere {
+            name: handed.name.into_owned(),
+            is,
+        })
+    }
+
+    /// Whether it names a thing of `table`, and so stands wherever a step takes one.
     pub fn names_one_of(&self, table: &str) -> bool {
-        match self.takes.ty() {
+        let ValueIs::Input(input) = &self.is else {
+            return false;
+        };
+        match input.ty {
             VariableType::Audio => table == SfxDef::TABLE,
-            _ => self.takes.table() == Some(table),
+            _ => input.table.as_deref() == Some(table),
         }
     }
 }
@@ -140,10 +171,9 @@ pub(crate) fn kind_of_value(value: &Value) -> Option<ValueType> {
     }
 }
 
-/// The tree that reads the input `name` and nothing else.
-pub(crate) fn input_named(name: &str) -> Value {
-    let words = words::Words::get();
-    words.named(words::INPUT, name).unwrap_or_default()
+/// The tree that reads the value `name` and nothing else.
+pub(crate) fn value_named(name: &str) -> Value {
+    words::Words::get().named(name).unwrap_or_default()
 }
 
 /// The line `tree` is typed as, where every word of it is one the line knows.

@@ -1,4 +1,4 @@
-//! What a thing does, played on its page: a talk gone through with the game's own keys, a row at
+//! What a thing does, played on its page: a talk gone through with the game's own keys, a node at
 //! a time and from the top again, with nothing written by it.
 
 use editor::app::Editor;
@@ -6,7 +6,7 @@ use editor::shown::{self, ShownPlayer};
 use editor::views::npc;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap};
 use serde_json::json;
-use testkit::{Game, path};
+use testkit::{Game, leads, path, script};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Drawn, Frames};
@@ -83,26 +83,28 @@ impl Played {
         Some((talk.speaker.as_str(), talk.line.as_str(), answers))
     }
 
-    /// The row the play is at, by its place in the talk's list.
-    fn row(&self) -> Option<&str> {
+    /// The node the play is at, by its key.
+    fn node(&self) -> Option<&str> {
         let at = self.player.at.as_deref()?;
-        at.strip_prefix("/does/0/when_talked_to/do/")
+        at.strip_prefix("/script/nodes/")
     }
 }
 
 #[test]
-fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing() {
+fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let good = json!({ "say": { "text": "<danger>Good</danger><pause>2</pause>." } });
-    let steps = json!([
-        { "say": { "text": "One." } },
-        { "say": { "text": "Two." } },
-        { "choose": [
-            { "label": "Yes", "do": [{ "if": { "holds": true, "then": [good] } }] },
-            { "label": "No", "do": [{ "say": { "text": "Bad." } }] },
-        ] },
-    ]);
-    let talks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
+    let says = |text: &str| json!({ "dialogue": { "text": text } });
+    let talks = json!({ "script": script(json!({
+        "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "one" } },
+        "one": leads(says("One."), json!({ "next": "two" })),
+        "two": { "dialogue": { "text": "Two.", "answers": [
+            { "label": "Yes", "to": "sure" },
+            { "label": "No", "to": "bad" },
+        ] } },
+        "sure": { "if": { "holds": true }, "to": { "yes": "good" } },
+        "good": says("<danger>Good</danger><pause>2</pause>."),
+        "bad": says("Bad."),
+    })) });
     let key = |key: &str| -> InputBinding {
         serde_json::from_value(json!({ "type": "key", "key": key })).expect("a key")
     };
@@ -122,7 +124,7 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
     played.press(&mut editor, Key::F8, Modifiers::NONE);
     assert_eq!(played.buttons()[0], "Stop", "the play is on");
     assert_eq!(played.said(), Some(("bram", "One.", vec![])));
-    assert_eq!(played.row(), Some("0/say"));
+    assert_eq!(played.node(), Some("one"));
     let has_keys = |played: &Played| {
         let talk = played.player.conversation.as_ref();
         talk.is_some_and(|talk| talk.has_keys)
@@ -135,11 +137,11 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
         Some(("bram", "Two.", vec!["Yes", "No"])),
         "the answers show with the last line"
     );
-    assert_eq!(played.row(), Some("1/say"), "the row of the line on show");
+    assert_eq!(played.node(), Some("two"), "the node of the line on show");
 
     played.game_key(&mut editor, InputAction::Choice2);
     assert_eq!(played.said(), Some(("bram", "Bad.", vec![])));
-    assert_eq!(played.row(), Some("2/choose/1/do/0/say"));
+    assert_eq!(played.node(), Some("bad"));
 
     played.game_key(&mut editor, InputAction::Advance);
     assert_eq!(played.said(), None, "the talk is over after its last line");
@@ -151,7 +153,7 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
     assert_eq!(
         played.said(),
         Some(("bram", "Two.", vec!["Yes", "No"])),
-        "a step goes one row on"
+        "a step goes one node on"
     );
     assert!(
         has_keys(&played),
@@ -197,13 +199,13 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_row_by_row_and_writes_nothing(
 #[test]
 fn a_talk_with_someone_hostile_is_told_to_be_one_nobody_has() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let talks = json!({ "does": [
-        { "when_started": { "do": [
-            { "set_attitude": { "attitude": "hostile" } },
-            { "wait": { "seconds": 600.0 } },
-        ] } },
-        { "when_talked_to": { "do": [{ "say": { "text": "One." } }] } },
-    ] });
+    let talks = json!({ "script": script(json!({
+        "when_started": { "when_started": {}, "to": { "next": "set_attitude" } },
+        "when_talked_to": { "when_talked_to": {}, "to": { "next": "dialogue" } },
+        "set_attitude": { "set_attitude": { "attitude": "hostile" }, "to": { "next": "wait" } },
+        "wait": { "wait": { "seconds": 600.0 } },
+        "dialogue": { "dialogue": { "text": "One." } },
+    })) });
     let game = support::game_from(Game::new()).npc("bram", 8.0, talks);
     let mut editor = support::open(game, &scratch);
     let mut played = Played::of(&mut editor, path("npc", "bram"));

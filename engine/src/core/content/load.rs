@@ -38,6 +38,7 @@ use super::report::{
     Weight, article,
 };
 use super::rows::{ListedNames, Worded, read_references, read_rules, rules_json, rules_shape};
+use super::stated_once::TWICE;
 use super::table::{Content, ContentBuilder, ContentFile, NamedContent, ReadRow, Table};
 use super::version::ContentVersion;
 use crate::core::timeline;
@@ -3279,14 +3280,20 @@ pub(super) fn shape_error(file: &str, error: &ParseError, index: &JsonIndex) -> 
             ),
         };
     }
-    let (line, column) = index
-        .position(&pointer)
-        .unwrap_or((inner.line().max(1), inner.column().max(1)));
-    let at = ErrorPlace::Json {
-        line,
-        column,
-        pointer: pointer.clone(),
-    };
+    let again = index
+        .repeated()
+        .filter(|_| message.ends_with(TWICE))
+        .map(IndexedValue::place);
+    let at = again.unwrap_or_else(|| {
+        let (line, column) = index
+            .position(&pointer)
+            .unwrap_or((inner.line().max(1), inner.column().max(1)));
+        ErrorPlace::Json {
+            line,
+            column,
+            pointer: pointer.clone(),
+        }
+    });
     LoadError {
         file: file.to_owned(),
         at,
@@ -3312,6 +3319,9 @@ fn message_of(error: &serde_json::Error) -> String {
 }
 
 fn classify_shape(message: &str) -> ContentProblem {
+    if let Some(name) = message.strip_suffix(TWICE) {
+        return ContentProblem::new("stated twice", name, "each name once");
+    }
     if let Some(rest) = message.strip_prefix("missing field `") {
         let field = rest.trim_end_matches('`');
         return ContentProblem::new(

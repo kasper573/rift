@@ -1,13 +1,16 @@
 //! The play of what the thing on a page does: started by a key or a press, gone through a step at
-//! a time, the row it is at lit in the outline and what is said shown as the game would show it.
+//! a time, the node it is at lit in the script and what is said shown as the game would show it.
+
+use std::collections::HashMap;
 
 use engine::core::content::{ContentFile, fields_file, table_of};
-use engine::core::script::{RoutineDef, Scripts};
+use engine::core::script::{Behaviour, NEXT, RoutineDef, Scripts, WrittenNode, written_nodes};
+use engine::field;
 use serde_json::Value;
 use ui::egui::{Id, Rect, Ui};
 use ui::{controls, form, sheet};
 
-use super::keyed;
+use super::script::{node_at, node_of};
 use crate::app::Editor;
 use crate::forms::PageHeading;
 use crate::keymap::EditorKey;
@@ -34,8 +37,8 @@ impl PlayerPlace {
     }
 }
 
-/// The row a play of the thing at `key` is at, as a pointer into its file.
-pub(crate) fn running_row(ui: &Ui, key: &str) -> Option<String> {
+/// The node a play of the thing at `key` is at, as a pointer into its file.
+pub(crate) fn running_node(ui: &Ui, key: &str) -> Option<String> {
     ui.data(|data| data.get_temp(running_id(key)))
 }
 
@@ -128,7 +131,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         .as_ref()
         .and_then(|project| project.laid_json(key));
     let file = shared.as_deref().unwrap_or(&owner.file);
-    let at = play.and_then(|play| row_of(file, play, laid.as_deref()));
+    let at = play.and_then(|play| at_node(file, play, laid.as_deref()));
     shown::player(ui.ctx(), |player| player.at = at.clone());
     ui.data_mut(|data| match at {
         Some(at) => {
@@ -153,23 +156,21 @@ fn caret_id() -> Id {
     Id::new("caret before a play")
 }
 
-/// The row of `file`, which says what `owner` does, the `play` is at: the step it came to last,
-/// and in a conversation the line on show, which its box may hold with the lines said after it.
-fn row_of(file: &str, play: &StepsRun, laid: Option<&Value>) -> Option<String> {
+/// The node of `file`, which says what is played, the `play` is at: that of the step it came to
+/// last, and in a conversation that of the line on show, which its box may hold with the lines
+/// said before it.
+fn at_node(file: &str, play: &StepsRun, laid: Option<&Value>) -> Option<String> {
     if !play.plays() {
         return None;
     }
-    let last = play.row_in(Some(file))?;
-    let Some((line, _)) = play.line_on_show() else {
-        return Some(last);
-    };
-    // The lines of one box are steps that follow each other: the box begins at the first.
+    let last = play.node_in(Some(file))?;
     let on_show = || {
-        let (first, word) = last.rsplit_once('/')?;
-        let (list, index) = first.rsplit_once('/')?;
-        let row = format!("{list}/{}", index.parse::<usize>().ok()? + line);
-        let step = laid?.pointer(&row).and_then(keyed)?;
-        (step.0 == word).then(|| format!("{row}/{word}"))
+        let (line, _) = play.line_on_show()?;
+        let (thing, first) = node_of(&last)?;
+        let script = laid?.pointer(&format!("{thing}{}", field!(Behaviour, script)))?;
+        let nodes: HashMap<&str, WrittenNode> = written_nodes(script).collect();
+        let said = (0..line).try_fold(first.as_str(), |at, _| nodes.get(at)?.to(NEXT))?;
+        Some(node_at(thing, said))
     };
-    on_show().or(Some(last))
+    on_show().or_else(|| Some(last.clone()))
 }

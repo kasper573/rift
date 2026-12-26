@@ -77,12 +77,12 @@ impl ScriptText {
         &self.values
     }
 
-    /// The words as a step says them: each value they name is one kept there, or an input.
+    /// The words as a step says them: each value they name is one the node saying them reads.
     pub fn lowered(&self, cx: &mut Lowering) -> ScriptText {
         let values = (self.text.arguments().into_iter())
             .map(|(name, _)| {
                 let value = self.values.get(&name).cloned();
-                let value = value.unwrap_or_else(|| cx.named(&name));
+                let value = value.unwrap_or_else(|| cx.value(&name));
                 (name, value)
             })
             .collect();

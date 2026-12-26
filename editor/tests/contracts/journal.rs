@@ -11,7 +11,7 @@ use editor::views::area::nodes::{self, SceneTree};
 use engine::core::content::{SETTINGS_FILE, fields_file};
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
-use testkit::path;
+use testkit::{chain, path};
 
 use crate::support::{self, bytes_under};
 
@@ -131,63 +131,69 @@ fn a_step_names_the_field_it_changed_as_its_page_does_and_a_list_as_one() {
     );
 }
 
-/// A step that changed what a thing does is told by the rows it changed, each as its page says it.
+/// A step that changed the script of a thing is told by the nodes it changed, each as its page says
+/// it, and by where they lead.
 #[test]
-fn a_step_of_what_a_thing_does_is_told_by_the_rows_it_changed() {
+fn a_step_of_a_script_is_told_by_the_nodes_it_changed() {
     let scratch = tempfile::tempdir().expect("scratch");
     support::game()
         .npc("bram", 8.0, json!({}))
         .write_to(&scratch.path().join("game"));
     let mut editor = support::start(&scratch);
-    let say = |text: &str| json!({ "say": { "text": text } });
+    let hello = |text: &str, answers: Value| match answers {
+        Value::Null => json!({ "dialogue": { "text": text } }),
+        answers => json!({ "dialogue": { "text": text, "answers": answers } }),
+    };
     let wait = |seconds: u32| json!({ "wait": { "seconds": seconds } });
-    let twice = |steps: Value| json!({ "repeat": { "times": 2, "do": steps } });
-    let ends = |choose: Value| json!({ "choose": choose });
-    for steps in [
-        json!([say("Hello.")]),
-        json!([say("Hello."), ends(json!([{ "label": "Bye" }]))]),
-        json!([say("Hello."), ends(json!([{ "label": "So long" }]))]),
-        json!([say("Hello.")]),
-        json!([say("Hello."), wait(1)]),
-        json!([say("Hello, you."), wait(1)]),
-        json!([wait(1), say("Hello, you.")]),
-        json!([wait(3), say("Hello, you.")]),
-        json!([wait(3), say("Hello, you."), twice(json!([wait(5)]))]),
-        json!([wait(3), say("Hello, you."), twice(json!([wait(6)]))]),
-        json!([wait(3), twice(json!([wait(6), say("Hello, you.")]))]),
-        json!([twice(json!([wait(6), say("Hello, you.")]))]),
+    let talks = |steps: Value| chain(json!({ "when_talked_to": { "reach": 2.0 } }), steps);
+    let says = |text: &str| hello(text, Value::Null);
+    let mut named = talks(json!([wait(3), says("Hello, you.")]));
+    named["nodes"]["wait"]["name"] = json!("Takes its time");
+    let mut twice = named.clone();
+    twice["nodes"]["dialogue"]["to"] = json!({ "next": "repeat" });
+    twice["nodes"]["repeat"] = json!({ "repeat": { "times": 2 }, "to": { "after": "wait" } });
+    for script in [
+        talks(json!([says("Hello.")])),
+        talks(json!([hello("Hello.", json!([{ "label": "Bye" }]))])),
+        talks(json!([hello("Hello.", json!([{ "label": "So long" }]))])),
+        talks(json!([says("Hello.")])),
+        talks(json!([says("Hello."), wait(1)])),
+        talks(json!([says("Hello, you."), wait(1)])),
+        talks(json!([wait(1), says("Hello, you.")])),
+        talks(json!([wait(3), says("Hello, you.")])),
+        named,
+        twice,
+        talks(json!([wait(3)])),
+        talks(json!([
+            wait(3),
+            says("One."),
+            says("Two."),
+            says("Three."),
+            says("Four.")
+        ])),
+        talks(json!([wait(3)])),
     ] {
         set(&mut editor, &path("npc", "bram"), |bram| {
-            bram["does"] = json!([{ "when_talked_to": { "reach": 2.0, "do": steps } }]);
-        });
-    }
-    for topics in [
-        json!({ "news": [say("None.")] }),
-        json!({ "news": [say("Some.")] }),
-        json!({ "rumours": [say("Some.")] }),
-    ] {
-        set(&mut editor, &path("npc", "bram"), |bram| {
-            bram["topics"] = topics;
+            bram["script"] = script;
         });
     }
     assert_eq!(
         words(&editor),
         [
-            "bram · When talked to added",
-            "bram · answers added",
-            "bram · › “Bye” → › “So long”",
-            "bram · answers removed",
+            "bram · When talked to added and “Hello.” added",
+            "bram · “Bye” added",
+            "bram · “Bye” → “So long”",
+            "bram · “So long” removed",
             "bram · wait 1 s added",
             "bram · “Hello.” → “Hello, you.”",
-            "bram · “Hello, you.” moved",
+            "bram · When talked to leads to wait 1 s, wait 1 s leads to “Hello, you.” \
+             and “Hello, you.” ends",
             "bram · wait 1 s → wait 3 s",
+            "bram · wait 3 s · name",
             "bram · repeat 2 times added",
-            "bram · wait 5 s → wait 6 s",
-            "bram · “Hello, you.” moved",
-            "bram · wait 3 s removed",
-            "bram · # news added",
-            "bram · “None.” → “Some.”",
-            "bram · # news renamed to # rumours",
+            "bram · “Hello, you.” removed, repeat 2 times removed and wait 3 s · name",
+            "bram · 4 nodes added",
+            "bram · 4 nodes removed",
         ]
     );
 }

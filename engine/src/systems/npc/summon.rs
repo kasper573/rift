@@ -26,7 +26,7 @@ use crate::systems::messages;
 use crate::systems::movement::{self, standing};
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::npc::{NpcDef, NpcId};
-use crate::systems::player::{ClientId, PlayedBy};
+use crate::systems::player::ClientId;
 use crate::systems::stat;
 use crate::systems::visibility::Presence;
 
@@ -48,7 +48,9 @@ pub struct SpawnNpcs {
     #[schemars(extend("default" = 1.5))]
     pub spread: Meters,
     pub near: SpawnNear,
-    pub shown: ShownFor,
+    /// The one player who sees them, and whom they leave with: everyone without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_by: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -65,13 +67,6 @@ pub enum SpawnNear {
     Named(String),
     /// Whoever a formula gives.
     Actor(Expr),
-}
-
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShownFor {
-    Subject,
-    Everyone,
 }
 
 /// Removes an npc that spawn_npcs made, or an object that spawn_object made.
@@ -128,7 +123,7 @@ impl EffectDef for SetAttitude {
 
 impl EffectDef for SpawnNpcs {
     fn needs_subject(&self) -> bool {
-        matches!(self.near, SpawnNear::Subject) || self.shown == ShownFor::Subject
+        matches!(self.near, SpawnNear::Subject)
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -144,16 +139,14 @@ impl EffectDef for SpawnNpcs {
             SpawnNear::Named(place) => Around::Named(place.clone()),
             SpawnNear::Actor(actor) => Around::Actor(cx.expr(actor, ValueType::Actor)?),
         };
-        let (spread, shown) = (self.spread, self.shown);
+        let spread = self.spread;
+        let seen_by = cx.opt_expr(self.seen_by.as_ref(), ValueType::Actor)?;
         Ok(Box::new(move |world, _, cx| {
-            let only_for = match shown {
-                ShownFor::Subject => cx
-                    .subject
-                    .and_then(|subject| world.get::<PlayedBy>(subject))
-                    .map(|owner| owner.client),
-                ShownFor::Everyone => None,
+            let (with, only_for) = match effects::there_for(world, cx, seen_by.as_ref()) {
+                effects::ThereFor::Everyone => (None, None),
+                effects::ThereFor::One(player, client) => (Some(player), Some(client)),
+                effects::ThereFor::Nobody => return EffectStep::Done,
             };
-            let with = cx.subject.filter(|_| shown == ShownFor::Subject);
             let beside = |who: Option<Entity>| {
                 let who = who?;
                 standing(world, who).zip(world.get::<AreaTag>(who).map(|tag| tag.area))
@@ -192,9 +185,6 @@ impl EffectDef for Despawn {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let refused = self.refused.clone();

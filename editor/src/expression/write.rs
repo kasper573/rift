@@ -1,10 +1,11 @@
 //! How a tree is typed as a line.
 
 use engine::core::content::name_of;
+use engine::core::script::WordForm;
 use serde_json::{Map, Value};
 
 use super::Names;
-use super::words::{Form, IS, LOOSEST, NO, NOT, Words, YES, asks_someone, said_as};
+use super::words::{IS, LOOSEST, NO, Words, YES, asks_someone, spaced};
 use crate::schema::{self, SchemaKind};
 
 /// That it is the time of day `time`, as it is typed.
@@ -72,35 +73,32 @@ impl Writing<'_> {
         line: &mut String,
     ) -> Option<()> {
         let shape = self.words.shape(word)?;
-        let whom = |line: &mut String| match who {
-            Some(who) => self.write(who, LOOSEST, line),
-            None => {
-                line.push_str("me");
-                Some(())
-            }
-        };
+        let text = |field: &str| held.get(field)?.as_str();
         match shape.form {
-            Form::Bare => line.push_str(word),
-            Form::Named { field } => line.push_str(held.get(field)?.as_str()?),
-            Form::Own { field } => line.push_str(held.get(field)?.as_str()?),
-            Form::Stat { field } => {
-                line.push_str(held.get(field)?.as_str()?);
-                line.push('(');
-                whom(line)?;
-                line.push(')');
+            WordForm::Bare => line.push_str(word),
+            WordForm::ValueName { value: field } | WordForm::OwnWordOfField { field } => {
+                line.push_str(text(field)?);
             }
-            Form::About { who, value } => {
+            WordForm::ValueIs { value, is } => {
+                line.push_str(&format!("{} {IS} {}", text(value)?, spaced(text(is)?)));
+            }
+            WordForm::WordOfField { field } => {
+                line.push_str(text(field)?);
+                line.push_str(&format!("({})", self.whom(who)?.unwrap_or_default()));
+            }
+            WordForm::About { who, value } => {
                 let asked = held.get(value)?.as_object()?;
                 let of = asked.get(&self.words.tag)?.as_str()?;
                 self.write_word(of, asked, Some(held.get(who)?), around, line)?;
             }
-            Form::Not { of } => {
-                let open = around > NOT;
-                line.push_str(if open { "(not " } else { "not " });
-                self.write(held.get(of)?, NOT, line)?;
+            WordForm::Before { binds, of } => {
+                let open = around > binds;
+                line.push_str(if open { "(" } else { "" });
+                line.push_str(&format!("{word} "));
+                self.write(held.get(of)?, binds, line)?;
                 line.push_str(if open { ")" } else { "" });
             }
-            Form::Joined { binds, of } => {
+            WordForm::Joined { binds, of } => {
                 let open = around > binds;
                 line.push_str(if open { "(" } else { "" });
                 for (place, one) in held.get(of)?.as_array()?.iter().enumerate() {
@@ -111,7 +109,7 @@ impl Writing<'_> {
                 }
                 line.push_str(if open { ")" } else { "" });
             }
-            Form::Sign { binds, a, b } => {
+            WordForm::Sign { binds, a, b } => {
                 let open = around > binds;
                 line.push_str(if open { "(" } else { "" });
                 self.write(held.get(a)?, binds, line)?;
@@ -119,33 +117,39 @@ impl Writing<'_> {
                 self.write(held.get(b)?, binds + 1, line)?;
                 line.push_str(if open { ")" } else { "" });
             }
-            Form::Count { of, statuses } => {
-                line.push_str(word);
-                line.push('(');
-                match held.get(of) {
-                    Some(counted) => self.write(counted, LOOSEST, line)?,
-                    None => {
-                        whom(line)?;
-                        for said in self.block_said(word, statuses, held.get(statuses)?)? {
-                            line.push_str(&format!(", {said}"));
-                        }
-                    }
+            WordForm::CallOfOne { of, takes } => {
+                let field = of.iter().find(|field| held.contains_key(**field))?;
+                let first = held.get(*field)?;
+                let mut said = Vec::new();
+                if self.words.is_block(word, field) {
+                    said.extend(self.whom(who)?);
+                    said.extend(self.block_said(word, field, first)?);
+                } else {
+                    said.push(self.held(self.words.field(word, field), first)?);
                 }
-                line.push(')');
+                said.extend(self.fields_said(word, (takes, &[]), held)?);
+                line.push_str(&format!("{word}({})", said.join(", ")));
             }
-            Form::Call { takes, keyed } => {
+            WordForm::Call { takes, keyed } => {
                 self.write_call(word, held, (takes, keyed), who, line)?;
             }
-            Form::Is { takes, is } => {
-                if asks_someone(word) || !takes.is_empty() {
-                    self.write_call(word, held, (takes, &[]), who, line)?;
-                } else {
-                    line.push_str(word);
-                }
-                line.push_str(&format!(" {IS} {}", said_as(word, held.get(is)?.as_str()?)));
+            WordForm::CallIs { takes, is, .. } => {
+                self.write_call(word, held, (takes, &[]), who, line)?;
+                line.push_str(&format!(" {IS} {}", shape.said_as(text(is)?)));
             }
         }
         Some(())
+    }
+
+    /// Whom a word asks of, as its brackets say it: nothing where nobody has to be named. `who` is
+    /// the one it names, where it is another than whoever the line belongs to.
+    fn whom(&self, who: Option<&Value>) -> Option<Option<String>> {
+        let Some(who) = who else {
+            return Some(self.names.itself.word().map(str::to_owned));
+        };
+        let mut whom = String::new();
+        self.write(who, LOOSEST, &mut whom)?;
+        Some(Some(whom))
     }
 
     fn write_call(
@@ -160,36 +164,42 @@ impl Writing<'_> {
         let asks = asks_someone(word);
         let mut said: Vec<String> = Vec::new();
         if asks {
-            let mut whom = String::new();
-            match who {
-                Some(who) => self.write(who, LOOSEST, &mut whom)?,
-                None => whom.push_str("me"),
-            }
-            said.push(whom);
+            said.extend(self.whom(who)?);
         }
         if let [only] = takes
-            && let Some(block @ Value::Object(_)) = held.get(*only)
-            && schema::table_of(self.words.field(word, only)).is_none()
-            && block.get(&self.words.tag).is_none()
+            && let Some(block) = held.get(*only)
+            && self.words.is_block(word, only)
         {
             said.extend(self.block_said(word, only, block)?);
         } else {
-            for field in takes {
-                if let Some(value) = held.get(*field) {
-                    said.push(self.held(self.words.field(word, field), value)?);
-                }
-            }
-            for field in keyed {
-                if let Some(value) = held.get(*field) {
-                    let value = self.held(self.words.field(word, field), value)?;
-                    said.push(format!("{field} {value}"));
-                }
-            }
+            said.extend(self.fields_said(word, (takes, keyed), held)?);
         }
-        if asks || !said.is_empty() {
+        if !said.is_empty() {
             line.push_str(&format!("({})", said.join(", ")));
         }
         Some(())
+    }
+
+    /// The fields `word` takes in its brackets: those of `takes` by place, the `keyed` by name.
+    fn fields_said(
+        &self,
+        word: &str,
+        (takes, keyed): (&[&str], &[&str]),
+        held: &Map<String, Value>,
+    ) -> Option<Vec<String>> {
+        let mut said = Vec::new();
+        for field in takes {
+            if let Some(value) = held.get(*field) {
+                said.push(self.held(self.words.field(word, field), value)?);
+            }
+        }
+        for field in keyed {
+            if let Some(value) = held.get(*field) {
+                let value = self.held(self.words.field(word, field), value)?;
+                said.push(format!("{field} {value}"));
+            }
+        }
+        Some(said)
     }
 
     /// The fields of a block as they stand in brackets: the first by place, the others by name.

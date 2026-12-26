@@ -31,7 +31,7 @@ use engine::systems::status::{
 };
 use engine::systems::visibility::ClientSight;
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, script, told};
 
 #[test]
 fn a_status_holds_its_boost_until_its_time_runs_out_and_applying_it_again_refreshes_it() {
@@ -514,14 +514,16 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
     let smite = |field: &'static str, value: Value| {
         move |game: Game| game.edit("skill", "smite", |skill| skill[field] = value)
     };
-    let used = |step: Value| smite("does", json!([{ "when_used": { "do": [step] } }]));
+    let used = |step: Value| smite("script", chain(json!({ "when_used": {} }), json!([step])));
     let passive = |row: Value| smite("while_active", json!([row]));
     let settings = |at: &'static str, field: &'static str, to: f32| {
         move |game: Game| game.edit_settings(|settings| settings[at][field] = json!(to))
     };
     let resist = json!({ "resist": { "by": 0.5 } });
     let way = |by: Value| json!({ "move": { "to": { "type": "aim" }, "by": by } });
-    let blow = json!({ "damage": { "type": "none", "amount": 5.0, "penetration": -1.0 } });
+    let blow = json!({ "damage": {
+        "type": "none", "amount": 5.0, "penetration": -1.0, "who": told("targets"),
+    } });
     type Mistake<'a> = Box<dyn FnOnce(Game) -> Game + 'a>;
     let cases: Vec<(&str, &str, Mistake<'_>)> = vec![
         (
@@ -539,15 +541,12 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             }),
         ),
         (
-            "a trait held from the start by what a later step works out",
-            "held before the flow",
+            "a trait held from the start by a number drawn by chance",
+            "drawn anew each time",
             Box::new(|game: Game| {
                 game.edit("status_effect", "kindling", |status| {
-                    status["does"] = json!([{ "when_started": { "do": [
-                        { "keep": { "name": "share", "value": 0.5, "for_good": true } },
-                    ] } }]);
-                    status["while_active"] =
-                        json!([{ "resist": { "by": { "type": "kept", "kept": "share" } } }]);
+                    let drawn = json!({ "type": "random", "a": 0, "b": 1 });
+                    status["while_active"] = json!([{ "resist": { "by": drawn } }]);
                 })
             }),
         ),
@@ -640,7 +639,9 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a strip of more than every shield",
             "share out of range",
-            Box::new(used(json!({ "strip_shield": { "share": 1.5 } }))),
+            Box::new(used(
+                json!({ "strip_shield": { "share": 1.5, "who": told("targets") } }),
+            )),
         ),
         (
             "shields gained less than none",
@@ -653,7 +654,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             "a blow that lands softer on shields",
             "weaker on shields",
             Box::new(used(
-                json!({ "damage": { "type": "none", "amount": 5.0, "to_shields": -1.0 } }),
+                json!({ "damage": { "type": "none", "amount": 5.0, "to_shields": -1.0, "who": told("targets") } }),
             )),
         ),
         (
@@ -689,7 +690,9 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
                     "name": "post",
                     "at": { "x": 2.0, "y": 2.0 },
                     "use": {},
-                    "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }],
+                    "script": chain(json!({ "when_started": {} }), json!([
+                        { "wait": { "seconds": 1 } },
+                    ])),
                 }]),
             )
             .hero("yard", 4.0, 4.0)
@@ -710,13 +713,13 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
                     "target": "spot",
                     "range": 6.0,
                     "points": [1],
-                    "does": [{ "when_used": { "do": wait } }],
+                    "script": chain(json!({ "when_used": {} }), wait.clone()),
                 }),
             )
             .npc(
                 "guard",
                 10.0,
-                json!({ "does": [{ "when_started": { "do": wait } }] }),
+                json!({ "script": chain(json!({ "when_started": {} }), wait) }),
             );
         let report = mistaken(game).try_load().err();
         let rules: Vec<&str> = report
@@ -744,13 +747,13 @@ fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
                 "target": "spot",
                 "range": 6.0,
                 "points": [1],
-                "does": [{ "when_used": { "do": steps } }],
+                "script": chain(json!({ "when_used": {} }), steps),
             }),
         )
     };
     let crushing = path("damage_types", "crushing");
     let blow = |more: Value| {
-        let mut blow = json!({ "type": crushing, "amount": 5.0 });
+        let mut blow = json!({ "type": crushing, "amount": 5.0, "who": told("targets") });
         for (key, value) in more.as_object().expect("fields") {
             blow[key] = value.clone();
         }
@@ -789,7 +792,7 @@ fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
     let game = used(
         game,
         "breaker",
-        json!([blow(json!({})), { "strip_shield": { "share": 0.1 } }]),
+        json!([blow(json!({})), { "strip_shield": { "share": 0.1, "who": told("targets") } }]),
     );
     let content = game.load();
     let status = |name: &str| -> Vec<String> {
@@ -871,7 +874,7 @@ fn clinic() -> (Sim, Entity) {
                 "debuff",
                 json!({
                     "effect": { "effect": "poison_bubbles.effect.json" },
-                    "does": [every(2.0, "damage")],
+                    "script": every(2.0, "damage"),
                 }),
             ),
         )
@@ -881,7 +884,7 @@ fn clinic() -> (Sim, Entity) {
                 "buff",
                 json!({
                     "effect": { "effect": "holy_motes.effect.json" },
-                    "does": [every(2.0, "heal")],
+                    "script": every(2.0, "heal"),
                 }),
             ),
         )
@@ -891,7 +894,7 @@ fn clinic() -> (Sim, Entity) {
                 "debuff",
                 json!({
                     "effect": { "effect": "embers.effect.json" },
-                    "does": [every(1.0, "damage")],
+                    "script": every(1.0, "damage"),
                 }),
             ),
         )
@@ -953,28 +956,44 @@ fn clinic() -> (Sim, Entity) {
         .asset("icons/status.png", testkit::png(1, 1))
         .item(
             "antidote",
-            usable(json!([{ "remove": { "statuses": { "harmful": true } } }])),
+            usable(json!([{ "remove": { "statuses": { "harmful": true }, "who": { "type": "user" } } }])),
         )
         .item(
             "venom_cure",
             usable(json!([
-                { "remove": { "statuses": { "kinds": [path("status_types", "venom")] } } },
+                { "remove": {
+                    "statuses": { "kinds": [path("status_types", "venom")] },
+                    "who": { "type": "user" },
+                } },
             ])),
         )
         .item(
             "sponge",
-            usable(json!([{ "remove": { "statuses": { "harmful": true }, "count": 1 } }])),
+            usable(json!([{ "remove": { "statuses": { "harmful": true }, "count": 1, "who": { "type": "user" } } }])),
         )
         .item(
             "frost_vial",
-            usable(json!([{ "apply": {
-                "status": "frozen.status_effect.json",
-                "for": "until_removed",
-                "else": [{ "apply": {
-                    "status": "sanctified.status_effect.json",
-                    "for": "until_removed",
-                } }],
-            } }])),
+            json!({
+                "category": "material",
+                "stack": 5,
+                "used_up": true,
+                "script": script(json!({
+                    "when_used": { "when_used": {}, "to": { "next": "freeze" } },
+                    "freeze": {
+                        "apply": {
+                            "status": "frozen.status_effect.json",
+                            "for": "until_removed",
+                            "who": { "type": "user" },
+                        },
+                        "to": { "if_unable": "sanctify" },
+                    },
+                    "sanctify": { "apply": {
+                        "status": "sanctified.status_effect.json",
+                        "for": "until_removed",
+                        "who": { "type": "user" },
+                    } },
+                })),
+            }),
         )
         .item(
             "bog_water",
@@ -982,6 +1001,7 @@ fn clinic() -> (Sim, Entity) {
                 "status": "poisoned.status_effect.json",
                 "power": 2.0,
                 "for": 12.0,
+                "who": { "type": "user" },
             } }])),
         )
         .item(
@@ -1044,14 +1064,15 @@ fn clinic() -> (Sim, Entity) {
                 "area": { "circle": { "radius": 2.0 } },
                 "points": [1],
                 "power": 1.0,
-                "does": [{ "when_used": { "do": [
+                "script": chain(json!({ "when_used": {} }), json!([
                     { "animate": { "move": "attack" } },
                     { "apply": {
                         "status": "burning.status_effect.json",
                         "power": 1.0,
                         "for": 6.0,
+                        "who": told("targets"),
                     } },
-                ] } }],
+                ])),
             }),
         )
         .npc("dummy", 100.0, json!({}))
@@ -1139,11 +1160,12 @@ fn boost_by_power() -> Value {
 
 fn every(seconds: f32, act: &str) -> Value {
     let amount = json!({ "type": "own", "own": "power" });
+    let bearer = json!({ "type": "bearer" });
     let step = match act {
-        "damage" => json!({ "damage": { "type": "none", "amount": amount } }),
-        _ => json!({ "heal": { "amount": amount } }),
+        "damage" => json!({ "damage": { "type": "none", "amount": amount, "who": bearer } }),
+        _ => json!({ "heal": { "amount": amount, "who": bearer } }),
     };
-    json!({ "every": { "seconds": seconds, "do": [step] } })
+    chain(json!({ "every": { "seconds": seconds } }), json!([step]))
 }
 
 /// A consumable one of which goes with each use, doing `steps`.
@@ -1152,7 +1174,7 @@ fn usable(steps: Value) -> Value {
         "category": "material",
         "stack": 5,
         "used_up": true,
-        "does": [{ "when_used": { "do": steps } }],
+        "script": chain(json!({ "when_used": {} }), steps),
     })
 }
 
@@ -1170,18 +1192,19 @@ fn sharing(stat: &str, by: f32) -> Value {
 
 /// A status that puts `status` on its bearer as they use a skill of the type `kind`.
 fn listening(kind: &str, status: &str) -> Value {
-    json!({ "does": [{ "when_using_skill": {
-        "skills": [path("skill_types", kind)],
-        "do": [{ "apply": { "status": status, "for": "until_removed" } }],
-    } }] })
+    json!({ "script": chain(json!({ "when_using_skill": { "skills": [path("skill_types", kind)] } }), json!([
+        { "apply": { "status": status, "for": "until_removed", "who": { "type": "bearer" } } },
+    ])) })
 }
 
 /// A creature hostile from the start, which only ever stands about.
 fn resting() -> Value {
-    json!({ "does": [{ "when_started": { "do": [
-        { "set_attitude": { "attitude": "hostile" } },
-        { "repeat": { "do": [{ "wait": { "seconds": 0 } }] } },
-    ] } }] })
+    json!({ "script": script(json!({
+        "when_started": { "when_started": {}, "to": { "next": "set_attitude" } },
+        "set_attitude": { "set_attitude": { "attitude": "hostile" }, "to": { "next": "repeat" } },
+        "repeat": { "repeat": {}, "to": { "each_time": "wait" } },
+        "wait": { "wait": { "seconds": 0 }, "to": { "next": "repeat" } },
+    })) })
 }
 
 fn use_item(sim: &mut Sim, player: Entity, key: &str) {

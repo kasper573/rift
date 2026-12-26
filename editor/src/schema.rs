@@ -197,17 +197,25 @@ pub fn keyed_row<'a>(
     held.find(|(name, _)| *name == word)
 }
 
-/// The one of `alternatives` that is an object of the one field `value` holds: a row that says
-/// what it is by its one key is of that kind whatever it still lacks.
+/// The one of `alternatives` that is told by the one field it can't be without, which `value`
+/// holds: what says by it what it is is of that kind whatever it still lacks. Every other field of
+/// `value` is one it has.
 fn said_by_key<'a>(
     root: &'a Value,
     alternatives: &[&'a Value],
     value: &Value,
 ) -> Option<&'a Value> {
-    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
-    let word = fields.keys().next()?;
-    let mut kinds = alternatives.iter().copied().map(|kind| resolve(root, kind));
-    kinds.find(|kind| only_field(kind).is_some_and(|(name, _)| name == word))
+    let fields = value.as_object().filter(|fields| !fields.is_empty())?;
+    let is_said = |kind: &&'a Value| {
+        let [word] = required(kind)[..] else {
+            return false;
+        };
+        let has = |field: &String| !property(kind, field).is_null();
+        fields.contains_key(word) && fields.keys().all(has)
+    };
+    let kinds = alternatives.iter().copied().map(|kind| resolve(root, kind));
+    let mut said = kinds.filter(is_said);
+    said.next().filter(|_| said.next().is_none())
 }
 
 /// What an optional schema holds when it holds something: the one alternative beside null, its

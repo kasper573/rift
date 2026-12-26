@@ -14,14 +14,15 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::DialogueCamera;
 use crate::core::script::{
-    Answer, Arrow, CLOSED, Compiler, DONE, EffectDef, EffectStep, REFUSED, ScriptFault, ValueType,
+    Answer, Arrow, CLOSED, Compiler, DONE, EffectDef, EffectStep, REFUSED, ScriptFault, Value,
+    ValueType,
 };
-use crate::core::script::{EffectCall, Expr, FlowKey, Instances};
+use crate::core::script::{EffectCall, Expr, FlowKey, Instances, PutForward};
 use crate::core::text::LineText;
 use crate::systems::aim as effects;
 use crate::systems::dialogue;
 use crate::systems::dialogue::text::ScriptText;
-use crate::systems::item::{self, Inventory, ItemStack};
+use crate::systems::item::{self, Inventory, ItemId, ItemStack};
 use crate::systems::messages::{self, messages};
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::player_requests;
@@ -54,8 +55,8 @@ pub fn register(app: &mut App) {
 }
 
 /// Shows `slots` empty item slots until what was placed in them is submitted or the prompt is
-/// left. What was submitted is its subject's offer, which conditions read with `offered`; nothing
-/// leaves the bag until `take_offer` takes it.
+/// left, which it is at once where it can't be shown. What was submitted is told as the flow goes
+/// on; nothing leaves the bag until `take_offer` takes it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ItemPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,9 +79,6 @@ impl EffectDef for ItemPrompt {
         self.who.is_none()
     }
     crate::outputs!(SUBMITTED => submitted, CLOSED => closed);
-    fn fails(&self) -> &'static [&'static str] {
-        &[CLOSED]
-    }
     fn pauses(&self) -> bool {
         true
     }
@@ -100,7 +98,7 @@ impl EffectDef for ItemPrompt {
         let camera = cx.camera();
         Ok(Box::new(move |world, flow, cx| {
             let Some(player) = effects::aimed_character(world, cx, &who) else {
-                return EffectStep::Done;
+                return EffectStep::Output(CLOSED);
             };
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let asked = Asked {
@@ -113,7 +111,7 @@ impl EffectDef for ItemPrompt {
             if open(world, player, flow, asked, PromptKind::Offer) {
                 EffectStep::Pause
             } else {
-                EffectStep::Done
+                EffectStep::Output(CLOSED)
             }
         }))
     }
@@ -122,12 +120,10 @@ impl EffectDef for ItemPrompt {
     }
 }
 
-/// Takes from the bag what its subject last submitted to a prompt, all of it or nothing.
+/// Takes what was offered from the bag of whoever offered it, all of it or nothing.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct TakeOffer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub who: Option<Expr>,
+    pub offered: Expr,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub done: Arrow,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -136,17 +132,14 @@ pub struct TakeOffer {
 
 impl EffectDef for TakeOffer {
     fn needs_subject(&self) -> bool {
-        self.who.is_none()
+        false
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let who = effects::aim(cx, &self.who)?;
+        let offered = cx.expr(&self.offered, ValueType::Offer)?;
         let refused = self.refused.clone();
         Ok(Box::new(move |world, _, cx| {
-            let Some(player) = effects::aimed_character(world, cx, &who) else {
+            let Value::Offer(Some(offer)) = offered(world, cx) else {
                 let said = LineText::from(
                     messages::of(world.resource::<Content>())
                         .prompt
@@ -154,7 +147,10 @@ impl EffectDef for TakeOffer {
                 );
                 return effects::refuse(world, cx, &refused, said);
             };
-            match take_offer(world, player) {
+            let items: Vec<ItemStack> = (offer.things.iter())
+                .map(|(thing, count)| ItemStack::new(ItemId::new(*thing), *count))
+                .collect();
+            match item::effects::exchange(world, offer.by, &items, &[]) {
                 Ok(()) => EffectStep::Done,
                 Err(why) => effects::refuse(world, cx, &refused, why),
             }
@@ -191,20 +187,6 @@ pub enum PromptRequest {
     },
 }
 
-/// What a character last submitted to a prompt.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
-pub struct Offer(pub Vec<ItemStack>);
-
-impl Offer {
-    /// How many of `item` were offered, or how many items in all without one.
-    pub fn count(&self, item: Option<crate::systems::item::ItemId>) -> u32 {
-        self.0
-            .iter()
-            .filter(|stack| item.is_none_or(|item| stack.item == item))
-            .fold(0, |total, stack| total.saturating_add(stack.count))
-    }
-}
-
 /// What an effect asks a prompt to show.
 pub struct Asked {
     pub title: String,
@@ -232,8 +214,8 @@ pub fn check_slots(slots: u32) -> Result<(), ScriptFault> {
     Ok(())
 }
 
-/// Opens a prompt of `asked` for `player` in the conversation `flow` holds, forgetting what they
-/// offered before; false when no conversation can hold it.
+/// Opens a prompt of `asked` for `player` in the conversation `flow` holds; false when no
+/// conversation can hold it.
 pub fn open(
     world: &mut World,
     player: Entity,
@@ -266,7 +248,6 @@ pub fn open(
             slots: asked.slots,
             kind,
         },
-        Offer::default(),
     ));
     true
 }
@@ -312,10 +293,13 @@ pub fn requests(world: &mut World) {
             }
         };
         close(world, player);
-        world.entity_mut(player).insert(Offer(offer));
+        let offer = PutForward {
+            by: player,
+            things: offer.iter().map(|of| (of.item.raw(), of.count)).collect(),
+        };
         world
             .resource_mut::<Instances>()
-            .answer(flow, Answer::Output(SUBMITTED));
+            .answer(flow, Answer::Told(SUBMITTED, Value::Offer(Some(offer))));
         Ok(())
     });
 }
@@ -352,13 +336,6 @@ pub fn close(world: &mut World, player: Entity) {
     world
         .entity_mut(player)
         .remove::<(PromptSession, PromptView)>();
-}
-
-fn take_offer(world: &mut World, player: Entity) -> Result<(), LineText> {
-    let offer = world.get::<Offer>(player).cloned().unwrap_or_default();
-    item::effects::exchange(world, player, &offer.0, &[])?;
-    world.entity_mut(player).insert(Offer::default());
-    Ok(())
 }
 
 /// A script that may open a prompt.

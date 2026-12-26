@@ -5,14 +5,27 @@ use super::query::InInstance;
 use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
 use crate::core::script::steps::failing_steps;
-use crate::core::script::{Arrow, Expr, PlaceInput, REFUSED, Vocabulary, Who, Why};
+use crate::core::script::{
+    Arrow, Expr, PlaceInput, REFUSED, Says, StepGroup, Vocabulary, Who, Why, WordForm, WordSays,
+};
 use crate::systems::area::steps::Where;
 use crate::systems::reward::Reward;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<EnterInstanceStep>("enter_instance")
-        .word::<InInstanceWord>("in_instance");
+        .step::<EnterInstanceStep>(
+            "enter_instance",
+            StepGroup::World,
+            Says::new(
+                "Enter an instance",
+                "Takes someone into an area of their own.",
+                "*enter an instance*: *{who}* to {to}, back to {return_to}",
+            ),
+        )
+        .word::<InInstanceWord>(
+            "in_instance",
+            WordSays::new(WordForm::call(&[]), "Whether someone is in an instance"),
+        );
 }
 
 failing_steps! {
@@ -22,11 +35,12 @@ failing_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("a place to come back to"))]
         return_to: Where<PlaceInput>,
         reward: Option<Reward>,
-        who: Option<Who>,
-    } falls on Them
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: Who,
+    }
         fails [(REFUSED, Why::Refused)]
         => |step, cx| EnterInstance {
-            who: cx.who(&step.who),
+            who: cx.whom(&step.who),
             to: step.to.fixed(cx),
             rewards: step.reward.clone().unwrap_or_default(),
             return_to: step.return_to.fixed(cx),

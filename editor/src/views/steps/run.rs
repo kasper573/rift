@@ -9,8 +9,9 @@ use engine::core::content::{Content, ContentScope, FolderReader, fields_file};
 use engine::core::math::Pos;
 use engine::core::script::compile::{Procedure, Step};
 use engine::core::script::{
-    EventKind, FlowKey, FlowSteering, FlowTrace, Instances, LoweredOwners, Owner, OwnerRow, Pause,
-    Reach, RunnerKind, Scripts, TraceStep, Value as ScriptValue, ValueType,
+    EventKind, FlowKey, FlowSteering, FlowTrace, Instances, Lowered, LoweredOwners, Node, Owner,
+    OwnerRow, Pause, Reach, RunnerKind, ScriptSite, Scripts, TraceStep, Value as ScriptValue,
+    ValueType,
 };
 use engine::core::text::{self, StyledLine, TextLook, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
@@ -46,6 +47,7 @@ use ui::{controls, draft, form, theme};
 
 use super::session::PlayAsk;
 use crate::app::Editor;
+use crate::does;
 use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::reaches::{item_reach, quest_reach};
@@ -120,7 +122,7 @@ pub struct StepsRun {
     conn: Entity,
     cursor: MessageCursor<ToClient<NotificationSent>>,
     traced: usize,
-    pub visited: Vec<String>,
+    visited: Vec<TraceStep>,
     /// What the game told whoever plays, the first first.
     pub notices: Vec<String>,
     pub state: StepsRunState,
@@ -133,7 +135,7 @@ pub struct StepsRun {
     typing: Option<LineTyping>,
     /// Whether the conversation on show was given the keys.
     has_keys: bool,
-    /// Whether it goes a row at a time.
+    /// Whether it goes a step at a time.
     stepped: bool,
     /// Whether it went on for as long as a play is run ahead without coming to a pause.
     endless: bool,
@@ -481,7 +483,8 @@ const ANSWER_KEYS: [InputAction; 9] = [
     InputAction::Choice9,
 ];
 
-/// An event a thing answers, by the engine's name of it and by its heading on the thing's page.
+/// An event a thing answers, by the engine's name of it and by what the trigger that does is
+/// called.
 struct PlayedEvent {
     name: String,
     title: String,
@@ -496,48 +499,34 @@ fn events_of(
     let content = editor.project.as_ref().and_then(|p| p.content.as_ref());
     let lowered = content.map(|content| content.built::<LoweredOwners>());
     let lowered = lowered.map_or(&[][..], |lowered| lowered.of(owner.row));
-    // A thing's headings were lowered one by one, each to the procedure at its place.
-    let headings = (lowered.len() == procedures.len()).then_some(lowered);
+    // A thing's triggers were lowered one by one, each to the procedure at its place.
+    let triggers = (lowered.len() == procedures.len()).then_some(lowered);
     let mut events: Vec<PlayedEvent> = Vec::new();
     for (index, procedure) in procedures.iter().enumerate() {
-        let written_in = |file: &str| {
-            let sites = headings.map(|headings| headings[index].sites.values());
-            sites.is_some_and(|mut sites| sites.any(|site| site.file == file))
-        };
+        let sites = triggers.map(|triggers| &triggers[index].sites);
+        let written_in =
+            |file: &str| sites.is_some_and(|sites| sites.values().any(|site| site.file == file));
         if shared.is_some_and(|file| !written_in(file)) {
             continue;
         }
-        let heading = headings
-            .and_then(|headings| {
-                let pointers = headings[index].sites.values().map(|site| &site.pointer);
-                let stated = pointers.filter(|pointer| !pointer.is_empty());
-                stated.min_by_key(|pointer| pointer.len())
-            })
-            .and_then(|pointer| heading_word(pointer));
-        for (_, event) in &procedure.entries {
+        for (at, event) in &procedure.entries {
             let name = event.kind().name().to_owned();
-            if events.iter().all(|known| known.name != name) {
-                let title = crate::schema::title(heading.unwrap_or(&name));
-                events.push(PlayedEvent { name, title });
+            if events.iter().any(|known| known.name == name) {
+                continue;
             }
+            let site = sites.and_then(|sites| sites.get(procedure.name(*at)));
+            let trigger = site.and_then(|site| does::row::says(site.pointer.rsplit('/').next()?));
+            let title = trigger.map_or_else(
+                || crate::schema::title(&name),
+                |trigger| trigger.name.to_owned(),
+            );
+            events.push(PlayedEvent { name, title });
         }
     }
     events
 }
 
-/// The word of the heading whose first step stands at `pointer`: the field of its thing the steps
-/// stand in, or the row of the list of what the thing does that holds them.
-fn heading_word(pointer: &str) -> Option<&str> {
-    let mut parts = pointer.split('/').skip(1);
-    let (first, second, third) = (parts.next()?, parts.next(), parts.next());
-    let in_a_list = second.is_some_and(|second| second.parse::<usize>().is_ok());
-    match third {
-        Some(third) if in_a_list && third.parse::<usize>().is_err() => Some(third),
-        _ => Some(first),
-    }
-}
-
-/// What a play starts from, a row each: the heading played where the thing has several, who
+/// What a play starts from, a row each: the trigger played where the thing has several, who
 /// plays, the hour, and where they stand with quests, memories and what they hold.
 fn starts_from(
     editor: &mut Editor,
@@ -852,7 +841,7 @@ fn play_word(standing: QuestStanding) -> &'static str {
     }
 }
 
-/// Plays `owner` from its start as `setup` has it, a row at a time when `stepped`.
+/// Plays `owner` from its start as `setup` has it, a step at a time when `stepped`.
 fn start(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup, stepped: bool) {
     match start_run(editor, owner, setup) {
         Ok(mut run) => {
@@ -1240,7 +1229,7 @@ impl StepsRun {
         }
     }
 
-    /// Goes one row on: to the next line of a conversation, past a wait, or to the next step.
+    /// Goes one step on: to the next line of a conversation, past a wait, or to the next node.
     fn step_on(&mut self) {
         self.set_step(true);
         match self.state {
@@ -1249,14 +1238,14 @@ impl StepsRun {
                 self.skip_wait();
                 self.read();
             }
-            _ => self.go_a_row(),
+            _ => self.go_a_node(),
         }
     }
 
-    /// Goes on until it comes to another row than the one it is at, or to where it waits on the
+    /// Goes on until it comes to another node than the one it is at, or to where it waits on the
     /// game's time or on whoever plays.
-    fn go_a_row(&mut self) {
-        let from = self.row_in(None);
+    fn go_a_node(&mut self) {
+        let from = self.node_in(None);
         for _ in 0..MAX_TICKS {
             self.tick();
             self.read();
@@ -1264,22 +1253,23 @@ impl StepsRun {
                 self.state,
                 StepsRunState::Running | StepsRunState::Stepping | StepsRunState::Paused { .. }
             );
-            if self.row_in(None) != from || !goes {
+            if self.node_in(None) != from || !goes {
                 break;
             }
         }
     }
 
-    /// The step it came to last, by where it is written: the last in `file` where one is named.
-    pub(crate) fn row_in(&self, file: Option<&str>) -> Option<String> {
+    /// The node of the last step it came to, by where it is written: of the last in `file` where
+    /// one is named.
+    pub(crate) fn node_in(&self, file: Option<&str>) -> Option<String> {
         let content = self.world.resource::<Content>();
         let lowered = content.built::<LoweredOwners>().of(self.of.row);
-        let row = |node: &String| {
-            let site = lowered.iter().find_map(|lowered| lowered.sites.get(node))?;
-            let here = file.is_none_or(|file| site.file == file) && is_step(&site.pointer);
-            here.then(|| site.pointer.clone())
+        let node = |step: &TraceStep| {
+            let site = lowered.iter().find_map(|lowered| site_of(lowered, step))?;
+            let here = file.is_none_or(|file| site.file == file);
+            here.then(|| does::step_at(&site.pointer)).flatten()
         };
-        self.visited.iter().rev().find_map(row)
+        self.visited.iter().rev().find_map(node)
     }
 
     /// Whether whoever plays a skill is still on the way to using it: set out for it, or
@@ -1305,10 +1295,10 @@ impl StepsRun {
         }
     }
 
-    /// Goes on after something was done in it: a row when it is stepped, else as far as it goes.
+    /// Goes on after something was done in it: a step when it is stepped, else as far as it goes.
     fn resume(&mut self) {
         if self.stepped {
-            self.go_a_row();
+            self.go_a_node();
         } else {
             self.go();
         }
@@ -1391,9 +1381,12 @@ impl StepsRun {
             trace.steps[self.traced.min(trace.steps.len())..].to_vec()
         };
         self.traced += steps.len();
-        for step in steps.iter().filter(|step| step.key.owner == self.owner) {
+        for step in steps
+            .into_iter()
+            .filter(|step| step.key.owner == self.owner)
+        {
             self.flow = Some(step.key);
-            self.visited.push(step.node.to_owned());
+            self.visited.push(step);
         }
         let notices: Vec<String> = {
             let messages = self
@@ -1443,7 +1436,7 @@ impl StepsRun {
                 Some(Pause::Step { .. }) => StepsRunState::Stepping,
                 Some(Pause::Dialogue) => StepsRunState::Dialogue,
                 Some(Pause::Effect { .. }) => StepsRunState::Paused {
-                    what: self.visited.last().cloned().unwrap_or_default(),
+                    what: (self.visited.last()).map_or_else(String::new, |step| step.node.clone()),
                 },
                 None if live == 0 && !self.uses_skill() => StepsRunState::Ended,
                 None => StepsRunState::Running,
@@ -1452,10 +1445,15 @@ impl StepsRun {
     }
 }
 
-/// Whether `pointer` is where a step is written: in a list, at its place there, by its word.
-fn is_step(pointer: &str) -> bool {
-    let mut parts = pointer.rsplit('/');
-    let (word, place, list) = (parts.next(), parts.next(), parts.next());
-    let numbered = |part: Option<&str>| part.is_some_and(|part| part.parse::<usize>().is_ok());
-    list.is_some() && numbered(place) && !numbered(word) && !numbered(list)
+/// Where the node that `step` came to is written, among those of `lowered` and of the parts of
+/// routines it runs.
+fn site_of<'l>(lowered: &'l Lowered, step: &TraceStep) -> Option<&'l ScriptSite> {
+    let own = lowered.sites.get(&step.node);
+    own.filter(|_| lowered.label == step.procedure).or_else(|| {
+        let mut nodes = lowered.nodes.values();
+        nodes.find_map(|node| match node {
+            Node::RunPart(part) => site_of(&part.callee, step),
+            _ => None,
+        })
+    })
 }

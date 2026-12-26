@@ -10,7 +10,8 @@ use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use serde_json::{Value, json};
 use testkit::{
-    BoxedNode, Game, Map, ROCK, TURF, body_clips, glb_of, named_boxes_glb, path, png, rig, roof_glb,
+    BoxedNode, Game, Map, ROCK, TURF, body_clips, chain, glb_of, named_boxes_glb, path, png, rig,
+    roof_glb, told,
 };
 
 use crate::support::game;
@@ -116,6 +117,64 @@ fn named(report: &LoadReport) -> Vec<(&str, ErrorPlace, &str, Option<&str>)> {
             )
         })
         .collect()
+}
+
+/// What two edits brought together both state would lose what the earlier says with nobody told.
+#[test]
+fn a_name_stated_twice_is_refused_where_it_is_stated_again() {
+    let routine = |nodes: &str| {
+        let text = format!(r#"{{ "script": {{ "nodes": {{ {nodes} }} }} }}"#);
+        game().file("shared.routine.json", text)
+    };
+    let told = |rest: &str| {
+        let wait = r#""wait": { "seconds": 1 }"#;
+        routine(&format!(
+            r#""begins": {{ "when_run": {{}}, "to": {{ "next": "waits" }} }},
+               "waits": {{ {wait}, {rest} }}"#
+        ))
+    };
+    let scene = r#"[{ "type": "place", "name": "yard", "name": "field" }]"#;
+    let cases = [
+        (
+            routine(r#""begins": { "when_run": {} }, "begins": { "when_run": {} }"#),
+            "shared.routine.json",
+            "/script/nodes/begins",
+        ),
+        (
+            told(r#""reads": { "who": { "begins": "a" }, "who": { "begins": "b" } }"#),
+            "shared.routine.json",
+            "/script/nodes/waits/reads/who",
+        ),
+        (
+            told(r#""to": { "next": "waits", "next": "begins" }"#),
+            "shared.routine.json",
+            "/script/nodes/waits/to/next",
+        ),
+        (
+            game().area("cove", &Map::open(8, 8), json!([])).part(
+                "area",
+                "cove",
+                "scene.json",
+                scene,
+            ),
+            "cove.area/scene.json",
+            "/0/name",
+        ),
+        (
+            game().file(
+                "tint.shader.wgsl",
+                format!(
+                    "/* {{ \"reach\": 1.0, \"reach\": 2.0 }} */\n{}",
+                    Stage::EFFECT.spec().blank
+                ),
+            ),
+            "tint.shader.wgsl",
+            "/reach",
+        ),
+    ];
+    for (game, file, at) in cases {
+        refused(game, file, "stated twice", at);
+    }
 }
 
 #[test]
@@ -759,7 +818,10 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         );
     }
 
-    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": [testkit::said("Grr.")] } }]);
+    let talks = chain(
+        json!({ "when_talked_to": { "reach": 2.0 } }),
+        json!([testkit::said("Grr.")]),
+    );
     let night_notice = json!({ "time": "Night", "notice": "Gone home." });
     let own_sign =
         json!({ "time": "Night", "notice": "Gone home.", "sign": path("prop", "board") });
@@ -771,7 +833,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             None,
         ),
         (json!({ "away": [night_notice] }), true, None),
-        (json!({ "does": talks, "away": [own_sign] }), false, None),
+        (json!({ "script": talks, "away": [own_sign] }), false, None),
         (
             json!({ "away": [{ "time": "Nite" }] }),
             false,
@@ -783,7 +845,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             Some("listed twice"),
         ),
         (
-            json!({ "does": talks, "away": [night_notice] }),
+            json!({ "script": talks, "away": [night_notice] }),
             false,
             Some("no sign"),
         ),
@@ -824,18 +886,20 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
 
 #[test]
 fn a_file_that_did_not_load_is_reported_alone() {
-    let dressing = json!({ "does": [{ "when_started": { "do": [
+    let dressing = json!({ "script": chain(json!({ "when_started": {} }), json!([
         { "change_look": { "look": { "body": path("body", "giant") } } },
-    ] } }] });
+    ])) });
     let keeping = json!({
         "name": 3,
-        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            { "open_shop": { "shop": path("shop", "wares") } },
-        ] } }],
+        "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([
+            { "open_shop": { "shop": path("shop", "wares"), "who": told("player") } },
+        ])),
     });
     let round = json!({ "who": [{ "what": path("npc", "leech") }], "count": 1 });
-    let mut last = round.clone();
-    last["when_cleared"] = json!([{ "wake": { "life": "reward" } }]);
+    let wakes = chain(
+        json!({ "when_round_cleared": {} }),
+        json!([{ "wake": { "life": "reward" } }]),
+    );
     let cases: [(&str, Game, &str); 7] = [
         (
             "an area hearing the rounds of a life it places, the first class naming a skill",
@@ -855,7 +919,12 @@ fn a_file_that_did_not_load_is_reported_alone() {
                     "vault",
                     &Map::open(20, 20),
                     json!([
-                        { "type": "life", "name": "waves", "waves": { "rounds": [last] } },
+                        {
+                            "type": "life",
+                            "name": "waves",
+                            "waves": { "rounds": [round] },
+                            "script": wakes,
+                        },
                         {
                             "type": "life",
                             "name": "reward",
@@ -885,7 +954,9 @@ fn a_file_that_did_not_load_is_reported_alone() {
             game()
                 .routine(
                     "broken",
-                    json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] }),
+                    json!({ "script": chain(json!({ "when_started": {} }), json!([
+                        { "no_such_step": {} },
+                    ])) }),
                 )
                 .npc(
                     "guard",
@@ -958,12 +1029,12 @@ fn a_file_that_did_not_load_is_reported_alone() {
 #[test]
 fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
     let paying = |mail: bool| {
-        let gift = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            { "give": { "item": path("item", "ore") } },
-        ] } }] });
-        let taking = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            { "take": { "items": [{ "item": path("item", "ore") }] } },
-        ] } }] });
+        let gift = json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([
+            { "give": { "item": path("item", "ore"), "who": told("player") } },
+        ])) });
+        let taking = json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([
+            { "take": { "items": [{ "item": path("item", "ore") }], "who": told("player") } },
+        ])) });
         let errand = json!({
             "name": "Errand", "category": "Errands", "blurb": "Errand",
             "goals": [{ "bring": { "item": path("item", "ore") } }],
@@ -1047,16 +1118,17 @@ fn a_vfx_is_played_filling_only_the_parameters_its_row_declares_as_they_are_decl
     let by_a_script = shine().npc(
         "glinter",
         10.0,
-        json!({ "does": [{ "when_started": { "do": [
-            { "show": { "play": { "effect": path("effect", "shine"), "params": { "tint": 0.5 } } } },
-        ] } }] }),
+        json!({ "script": chain(json!({ "when_started": {} }), json!([{ "show": {
+            "play": { "effect": path("effect", "shine"), "params": { "tint": 0.5 } },
+            "at": { "type": "creature" },
+        } }])) }),
     );
     let cases = [
         (
             by_a_script,
             "glinter.npc.json",
             "wrong parameter kind",
-            "/does/0/when_started/do/0/show",
+            "/script/nodes/show/show",
         ),
         (
             undeclared,
@@ -1183,16 +1255,6 @@ fn a_vfx_shader_is_held_to_its_source_its_parameters_and_the_layers_that_fill_th
         "unknown shader parameter",
         "/layers/0/params/glow",
     );
-
-    let twice = format!(
-        "/*{{\"params\": {{\n  \"amount\": {{\"default\": true}},\n  \"amount\": {{\"default\": false}}\n}}}}*/\n{blank}"
-    );
-    let report = Game::new()
-        .file(file, twice)
-        .try_load()
-        .err()
-        .expect("refused");
-    assert!(report.to_string().contains("amount"), "{report}");
 
     let fields = json!({ "params": { "amount": number } });
     let broken = Game::new().shader_with(

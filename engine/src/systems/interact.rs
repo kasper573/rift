@@ -10,16 +10,14 @@ use strum::IntoStaticStr;
 use crate::core::content::id::nearest;
 use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
 use crate::core::render::Pointed;
-use crate::core::script::Them;
-use crate::core::script::steps::headings;
+use crate::core::script::steps::triggers;
 use crate::core::script::{
-    EventDef, EventKind, Instances, Procedure, RunnerKind, ScriptEvent, Vocabulary,
+    EventDef, EventKind, HandedOn, Instances, Procedure, RunnerKind, Says, ScriptEvent, Vocabulary,
 };
 use crate::core::script::{Scripts, owner_site};
 use crate::core::units::Meters;
 use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::area::script::owner_of;
-use crate::systems::area::steps::only;
 use crate::systems::attention::{AttentionId, AttentionMark, Marks};
 use crate::systems::combat::Attitude;
 use crate::systems::interface::CursorShape;
@@ -358,7 +356,7 @@ impl EventDef for Interacted {
     }
 }
 
-headings! {
+triggers! {
     WhenTalkedTo {
         verb: Option<Verb>,
         reach: Option<Meters>,
@@ -366,19 +364,27 @@ headings! {
         marks: Vec<MarkWord>,
         news: Option<bool>,
     }
-        them |_owner| Them::Subject;
-        answers |held, at| only(at.owner, &[NPC_RUNNER], Interacted {
+        of &[NPC_RUNNER],
+        answers |held, _owner| Ok(ScriptEvent::new(Interacted {
             verb: held.verb,
             reach: held.reach,
             marks: held.marks.clone(),
             news: held.news.unwrap_or(false),
-        });
+        })),
+        hands on |_owner| vec![HandedOn::subject("player").always()];
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .event::<Interacted>("interacted")
-        .trigger::<WhenTalkedTo>("when_talked_to");
+        .trigger::<WhenTalkedTo>(
+            "when_talked_to",
+            Says::new(
+                "When talked to",
+                "A player talks to the creature.",
+                "When talked to",
+            ),
+        );
 }
 
 /// A thing is used as its own use says, so a script of one that answers says none of it, and one no
@@ -400,7 +406,7 @@ pub fn check_used(loading: &mut Loading) {
                 ContentProblem::new(
                     "a use said twice",
                     heard.label.to_owned(),
-                    "a heading that leaves the verb, the reach and the marks to the thing's own use",
+                    "a trigger that leaves the verb, the reach and the marks to the thing's own use",
                 ),
             );
         }

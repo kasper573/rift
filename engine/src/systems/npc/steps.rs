@@ -1,38 +1,116 @@
-//! What creatures do, how they come and go, and the headings about them.
-
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
+//! What creatures do, how they come and go, and the triggers about them.
 
 use super::body::{Attack, FaceTarget, FaceToward, Outcome, WalkTarget, WalkTo, Wander};
-use super::summon::{Despawn, SetAttitude, ShownFor, SpawnNear, SpawnNpcs};
+use super::summon::{Despawn, SetAttitude, SpawnNear, SpawnNpcs};
 use super::{Attacked, CameNear, Defeated, DiedHere, NPC_RUNNER, NpcDef, NpcId};
 use crate::core::content::SchemaMark;
-use crate::core::script::steps::{failing_steps, headings, plain_steps};
+use crate::core::script::formula::owner_words;
+use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
-    After, Arrow, Expr, Fill, Lowering, Named, NumberFormula, REFUSED, RunnerKind, StepDef, Steps,
-    Them, VariableType, Vocabulary, Who, WhoOrPlaceInput, WhoOrSpot, WholeFormula, Why,
+    Arrow, Expr, Fill, HandedOn, Lowering, Named, NumberFormula, REFUSED, Says, ScriptEvent,
+    StepGroup, VariableType, Vocabulary, Who, WhoOrPlaceInput, WhoOrSpot, WholeFormula, Why,
+    WordForm, WordSays,
 };
 use crate::core::units::Meters;
 use crate::systems::area::object::Who as Among;
 use crate::systems::area::script::AREA_RUNNER;
-use crate::systems::area::steps::{Where, only};
+use crate::systems::area::steps::Where;
 use crate::systems::combat::Attitude;
-use crate::systems::item::steps::SeenBy;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<FaceStep>("face")
-        .step::<AttackStep>("attack")
-        .step::<WalkToStep>("walk_to")
-        .step::<WanderStep>("wander")
-        .step::<SetAttitudeStep>("set_attitude")
-        .step::<SpawnStep>("spawn")
-        .step::<DespawnStep>("despawn")
-        .trigger::<WhenNear>("when_near")
-        .trigger::<WhenAttacked>("when_attacked")
-        .trigger::<WhenDefeated>("when_defeated")
-        .trigger::<WhenDied>("when_died")
+        .step::<FaceStep>(
+            "face",
+            StepGroup::Body,
+            Says::new(
+                "Face",
+                "Turns someone toward a spot or someone.",
+                "*face {who|@}* toward {toward}",
+            ),
+        )
+        .step::<AttackStep>(
+            "attack",
+            StepGroup::Fight,
+            Says::new(
+                "Attack",
+                "Goes after someone until they fall or get away.",
+                "*attack* {target} within {within:m}, priority {priority}",
+            ),
+        )
+        .step::<WalkToStep>(
+            "walk_to",
+            StepGroup::World,
+            Says::new(
+                "Walk to",
+                "Walks to a spot or someone.",
+                "*walk to* {to} within {within:m}, priority {priority}",
+            ),
+        )
+        .step::<WanderStep>(
+            "wander",
+            StepGroup::World,
+            Says::new(
+                "Wander",
+                "Strolls about where it lives.",
+                "*wander*< within {within:m}>, priority {priority}",
+            ),
+        )
+        .step::<SetAttitudeStep>(
+            "set_attitude",
+            StepGroup::Fight,
+            Says::new(
+                "Become friendly or hostile",
+                "Changes how the creature stands to players.",
+                "*become* {attitude}",
+            ),
+        )
+        .step::<SpawnStep>(
+            "spawn",
+            StepGroup::World,
+            Says::new(
+                "Spawn",
+                "Brings creatures into the world.",
+                "*spawn* <{count} >{npc} at {at|@}, spread over {spread:m}<, seen by {seen_by} alone>",
+            ),
+        )
+        .step::<DespawnStep>(
+            "despawn",
+            StepGroup::World,
+            Says::new(
+                "Despawn",
+                "Takes someone out of the world.",
+                "*despawn {who}*",
+            ),
+        )
+        .trigger::<WhenNear>(
+            "when_near",
+            Says::new(
+                "When someone comes near",
+                "Someone comes within a distance.",
+                "When someone comes near · within {within:m}< · {who}>< · {npc}>",
+            ),
+        )
+        .trigger::<WhenAttacked>(
+            "when_attacked",
+            Says::new(
+                "When attacked",
+                "Someone attacks the creature.",
+                "When attacked",
+            ),
+        )
+        .trigger::<WhenDefeated>(
+            "when_defeated",
+            Says::new("When defeated", "The creature falls.", "When defeated"),
+        )
+        .trigger::<WhenDied>(
+            "when_died",
+            Says::new(
+                "When someone falls",
+                "Someone falls in the area.",
+                "When someone falls< · {who}>",
+            ),
+        )
+        .word::<CreatureWord>("creature", WordSays::new(WordForm::Bare, "The creature itself"))
         .takes::<NpcDef>("npc");
 }
 
@@ -41,7 +119,7 @@ plain_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("someone or a place to face"))]
         toward: Where<WhoOrSpot>,
         who: Option<Who>,
-    } falls on Me => |step, cx| FaceToward {
+    } => |step, cx| FaceToward {
         who: face_who(cx, &step.who),
         toward: match &step.toward {
             Where::Spot(place) => FaceTarget::Place(*place),
@@ -67,16 +145,14 @@ plain_steps! {
         count: Option<WholeFormula>,
         spread: Meters,
         at: Option<Where<WhoOrPlaceInput>>,
-        seen_by: Option<SeenBy>,
+        #[schemars(transform = SchemaMark::Blank.with("everyone"))]
+        seen_by: Option<Who>,
     } => |step, cx| SpawnNpcs {
         npc: step.npc.lower(cx),
         count: cx.how_many(&step.count),
         spread: step.spread,
         near: near(cx, &step.at),
-        shown: match step.seen_by.unwrap_or(SeenBy::Everyone) {
-            SeenBy::Everyone => ShownFor::Everyone,
-            SeenBy::Them => ShownFor::Subject,
-        },
+        seen_by: cx.formula_if(&step.seen_by),
         next: Arrow::default(),
     };
 }
@@ -87,7 +163,7 @@ fn face_who(cx: &mut Lowering, who: &Option<Who>) -> Option<Expr> {
     if who.is_none() && cx.owner().kind == NPC_RUNNER {
         return None;
     }
-    let turning = cx.someone(who);
+    let turning = cx.someone_or_itself(who);
     (cx.owner_has_body() || !cx.is_subject(&turning)).then_some(turning)
 }
 
@@ -100,7 +176,7 @@ fn near(cx: &mut Lowering, at: &Option<Where<WhoOrPlaceInput>>) -> SpawnNear {
         }
         Some(Where::Named(named)) => return SpawnNear::Named(named.place.clone()),
         Some(Where::Formula(formula)) => cx.formula(formula),
-        None => cx.me_or("a spot"),
+        None => cx.itself_or("a spot"),
     };
     if cx.is_subject(&who) {
         SpawnNear::Subject
@@ -112,8 +188,11 @@ fn near(cx: &mut Lowering, at: &Option<Where<WhoOrPlaceInput>>) -> SpawnNear {
 }
 
 failing_steps! {
-    DespawnStep { who: Option<Who> } falls on Them fails [(REFUSED, Why::Refused)] => |step, cx| Despawn {
-        who: cx.who(&step.who),
+    DespawnStep {
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: Who,
+    } fails [(REFUSED, Why::Refused)] => |step, cx| Despawn {
+        who: cx.whom(&step.who),
         done: Arrow::default(),
         refused: Arrow::default(),
     };
@@ -141,59 +220,28 @@ failing_steps! {
             blocked: Arrow::default(),
             interrupted: Arrow::default(),
         };
-}
-
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttackStep {
-    pub target: Who,
-    #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
-    pub within: NumberFormula,
-    pub priority: u8,
-    pub then: Option<Steps>,
-    pub r#else: Option<Steps>,
-}
-
-impl StepDef for AttackStep {
-    fn owners() -> &'static [RunnerKind] {
-        &[NPC_RUNNER]
+    AttackStep {
+        target: Who,
+        #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
+        within: NumberFormula,
+        priority: u8,
     }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let effect = Attack {
-            target: cx.formula(&self.target),
-            within: cx.formula(&self.within),
-            priority: self.priority,
+        only for [NPC_RUNNER]
+        fails [
+            (Outcome::Lost.name(), Why::Lost),
+            (Outcome::Interrupted.name(), Why::CalledAway)
+        ]
+        => |step, cx| Attack {
+            target: cx.formula(&step.target),
+            within: cx.formula(&step.within),
+            priority: step.priority,
             defeated: Arrow::default(),
             lost: Arrow::default(),
             interrupted: Arrow::default(),
         };
-        let fell = match &self.then {
-            Some(steps) => cx.list("then", 0, steps, after.clone()),
-            None => after.clone(),
-        };
-        let outcomes = [
-            (Outcome::Lost.name(), Why::Lost),
-            (Outcome::Interrupted.name(), Why::CalledAway),
-        ];
-        let got_away = match &self.r#else {
-            Some(steps) => cx.answer_each(steps, &outcomes, &after),
-            None => outcomes.map(|(output, _)| (output, after.clone())).to_vec(),
-        };
-        let answers = got_away
-            .into_iter()
-            .map(|(output, entry)| (output, cx.arrow(&entry)))
-            .collect();
-        cx.answering(effect, &fell, answers)
-    }
-
-    fn lists(&self) -> Vec<&Steps> {
-        self.then.iter().chain(&self.r#else).collect()
-    }
 }
 
-headings! {
+triggers! {
     WhenNear {
         #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
         within: Meters,
@@ -201,22 +249,30 @@ headings! {
         npc: Option<NpcId>,
         fliers: Option<bool>,
     }
-        them |_owner| Them::Subject;
-        answers |held, at| only(at.owner, &[NPC_RUNNER], CameNear {
+        of &[NPC_RUNNER],
+        answers |held, _owner| Ok(ScriptEvent::new(CameNear {
             within: held.within,
             by: held.who.unwrap_or(Among::Characters),
             fliers: held.fliers.unwrap_or(true),
             npc: held.npc,
-        });
+        })),
+        hands on |_owner| vec![HandedOn::subject("approacher").always()];
     WhenAttacked {}
-        them |_owner| Them::Subject;
-        answers |_held, at| only(at.owner, &[NPC_RUNNER], Attacked {});
+        of &[NPC_RUNNER],
+        answers |_held, _owner| Ok(ScriptEvent::new(Attacked {})),
+        hands on |_owner| vec![HandedOn::subject("attacker").always()];
     WhenDefeated {}
-        them |_owner| Them::Subject;
-        answers |_held, at| only(at.owner, &[NPC_RUNNER], Defeated {});
+        of &[NPC_RUNNER],
+        answers |_held, _owner| Ok(ScriptEvent::new(Defeated {})),
+        hands on |_owner| vec![HandedOn::subject("victor").always()];
     WhenDied { who: Option<Among> }
-        them |_owner| Them::Subject;
-        answers |held, at| only(at.owner, &[AREA_RUNNER], DiedHere {
+        of &[AREA_RUNNER],
+        answers |held, _owner| Ok(ScriptEvent::new(DiedHere {
             by: held.who.unwrap_or(Among::Characters),
-        });
+        })),
+        hands on |_owner| vec![HandedOn::subject("fallen").always()];
+}
+
+owner_words! {
+    CreatureWord for [NPC_RUNNER];
 }

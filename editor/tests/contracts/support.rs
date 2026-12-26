@@ -21,6 +21,7 @@ use engine::core::content::files::without_extension;
 use engine::core::content::over::Over;
 use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
+use engine::core::script::NodeDoes;
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkAtRest};
 use engine::systems::GameSettings;
@@ -455,8 +456,12 @@ pub fn scene(editor: &Editor, bundle: &str) -> Vec<SceneNode> {
 /// outlines, and where it sends them.
 pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<Pos<Meters>>) {
     let leads = |place: &AreaPlace| {
-        let mut leads = None;
-        place.behaviour().visit(&mut |step| {
+        let nodes = place.script.iter().flat_map(|script| script.nodes.values());
+        let steps = nodes.filter_map(|node| match &node.does {
+            NodeDoes::Step(step) => Some(step),
+            NodeDoes::Trigger(_) => None,
+        });
+        let mut spots = steps.filter_map(|step| {
             let spot = match step.downcast_ref::<SendToStep>() {
                 Some(sends) => match &sends.to {
                     Destination::Where(to) => to.spot(),
@@ -466,9 +471,9 @@ pub fn door_of(editor: &Editor, bundle: &str) -> (Vec<Vec<Pos<Meters>>>, Option<
                     (step.downcast_ref::<EnterInstanceStep>()).and_then(|enters| enters.to.spot())
                 }
             };
-            leads = leads.or(spot.map(|spot| spot.at));
+            Some(spot?.at)
         });
-        leads
+        spots.next()
     };
     let modules = editor::views::area::nodes::modules(&scene(editor, bundle));
     let doors: Vec<&AreaPlace> = modules

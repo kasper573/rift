@@ -138,7 +138,7 @@ pub fn plain(kind: &Kind, content: &Content) -> Option<AreaModule> {
                 ..AreaPlace::default()
             },
             PlaceCard::Trigger => AreaPlace {
-                does: vec![Heading::Enters.trigger()],
+                script: Some(Heading::Enters.script()),
                 ..AreaPlace::default()
             },
             PlaceCard::Sound => AreaPlace::default(),

@@ -240,7 +240,6 @@ fn tell(ui: &Ui, cx: &mut FormCx, path: &str, names: &[String], shown: &counted:
             remove: Some(*cross),
             ..RowMarks::default()
         },
-        step: None,
     });
     let heading = path.rsplit('/').next().unwrap_or_default();
     shown::list(

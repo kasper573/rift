@@ -8,7 +8,7 @@ use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position};
 use engine::systems::npc;
 use serde_json::json;
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 /// Where the place's two pieces lie: one behind a wall nobody gets through, one in the open whose
 /// north-east half is cut away.
@@ -81,9 +81,10 @@ fn yard() -> Sim {
                     [{ "x": 11.0, "y": 2.0 }, { "x": 14.0, "y": 2.0 }, { "x": 14.0, "y": 4.0 }, { "x": 11.0, "y": 4.0 }],
                     [{ "x": 1.0, "y": 6.0 }, { "x": 5.0, "y": 9.5 }, { "x": 1.0, "y": 9.5 }],
                 ],
-                "does": [{ "when_entered": { "who": "characters", "do": [
-                    { "remember": { "memory": path("memories", "found") } },
-                ] } }],
+                "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "remember": {
+                    "memory": path("memories", "found"),
+                    "who": told("visitor"),
+                } }])),
             }]),
         )
         .hero("yard", 7.0, 2.0)

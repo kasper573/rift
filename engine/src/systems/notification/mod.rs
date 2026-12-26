@@ -34,7 +34,9 @@ use crate::core::content::ImageRef;
 use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::script::EffectCall;
-use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
+use crate::core::script::{
+    Arrow, Compiler, EffectDef, EffectStep, Expr, NEXT, ScriptFault, Value, ValueType,
+};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock, shown_now};
 use crate::core::units::{Meters, Seconds};
@@ -360,43 +362,18 @@ pub struct SoundPlayed {
     pub sounds: UnixMillis,
 }
 
-pub fn play_sound(
-    world: &mut World,
-    owner: Option<Entity>,
-    subject: Option<Entity>,
-    sfx: SfxId,
-    audience: Audience,
-) {
+/// Sounds `sfx` where `source` is, for everyone who sees it.
+pub fn play_sound(world: &mut World, source: Entity, sfx: SfxId) {
     let now = world.resource::<WallClock>().now;
-    play_sound_at(world, owner, subject, sfx, audience, now);
+    play_sound_at(world, source, sfx, now);
 }
 
 /// [`play_sound`], sounding at `sounds`: the moment of the script that plays it.
-pub fn play_sound_at(
-    world: &mut World,
-    owner: Option<Entity>,
-    subject: Option<Entity>,
-    sfx: SfxId,
-    audience: Audience,
-    sounds: UnixMillis,
-) {
-    let source = owner.or(subject);
-    let at = source.and_then(|source| position(world, source));
+pub fn play_sound_at(world: &mut World, source: Entity, sfx: SfxId, sounds: UnixMillis) {
+    let at = position(world, source);
     let played = SoundPlayed { sfx, at, sounds };
-    match audience {
-        Audience::Everyone => {
-            let Some(source) = source else {
-                return;
-            };
-            for client in visibility::seen_by(world, source) {
-                visibility::send_to(world, client, played);
-            }
-        }
-        Audience::Subject => {
-            if let Some(subject) = subject {
-                visibility::send_private(world, subject, played);
-            }
-        }
+    for client in visibility::seen_by(world, source) {
+        visibility::send_to(world, client, played);
     }
 }
 
@@ -573,20 +550,14 @@ messages! {
     }
 }
 
-#[derive(JsonSchema, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Audience {
-    Everyone,
-    Subject,
-}
-
 /// Plays a sound at the owner or the subject.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaySound {
     pub sfx: Fill<SfxId>,
-    #[serde(rename = "for")]
-    pub audience: Audience,
+    /// The one player who hears it: everyone near without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_by: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -599,15 +570,28 @@ impl ReachDef for Plays {}
 
 impl EffectDef for PlaySound {
     fn needs_subject(&self) -> bool {
-        self.audience == Audience::Subject
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let sfx = cx.audio(&self.sfx)?;
-        let audience = self.audience;
+        let heard_by = cx.opt_expr(self.heard_by.as_ref(), ValueType::Actor)?;
         Ok(Box::new(move |world, _, cx| {
             let sounds = cx.moment(world);
-            play_sound_at(world, cx.owner, cx.subject, sfx, audience, sounds);
+            let source = cx.owner.or(cx.subject);
+            match &heard_by {
+                Some(who) => {
+                    if let Value::Actor(Some(who)) = who(world, cx) {
+                        let at = source.and_then(|source| position(world, source));
+                        visibility::send_private(world, who, SoundPlayed { sfx, at, sounds });
+                    }
+                }
+                None => {
+                    if let Some(source) = source {
+                        play_sound_at(world, source, sfx, sounds);
+                    }
+                }
+            }
             EffectStep::Done
         }))
     }

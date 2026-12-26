@@ -4,19 +4,19 @@ use std::str::FromStr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
 use strum::EnumString;
 
 use super::query::{AimedPoint, SkillArea, SkillRank, SkillStatValue};
 use super::reset::{AskSkillReset, ResetSkills};
 use super::using::UseSkill;
 use super::{SKILL_RUNNER, SkillDef, SkillId, SkillStat, SkillTarget};
-use crate::core::content::Content;
+use crate::core::content::{Content, SchemaMark};
 use crate::core::script::formula::{asking_words, plain_words};
 use crate::core::script::steps::{failing_steps, plain_steps};
 use crate::core::script::{
-    After, Arrow, DECLINED, Expr, FallsOn, Gives, Lowering, Node, REFUSED, RunnerKind, StepDef,
-    ValueType, Vocabulary, Who, WhoOrSpot, Why, YesNoFormula,
+    ACCEPTED, Arrow, DECLINED, Dot, Entry, Expr, Failure, Gives, HandedOn, Hands, Lowering, NEXT,
+    Node, REFUSED, RunnerKind, Says, ScriptOwner, StepDef, StepGroup, ValueType, Vocabulary, Who,
+    WhoOrSpot, Why, WordForm, WordSays, YesNoFormula,
 };
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::status::STATUS_EFFECT_RUNNER;
@@ -24,15 +24,61 @@ use crate::systems::status::query::StatusPower;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<UseSkillStep>("use_skill")
-        .step::<UseSkillsStep>("use_skills")
-        .step::<AskSkillResetStep>("ask_skill_reset")
-        .step::<ResetSkillsStep>("reset_skills")
-        .word::<RankWord>("rank")
-        .word::<OwnWord>("own")
-        .word::<AimWord>("aim")
-        .word::<AreaWord>("area")
-        .word::<UnseenWord>("unseen")
+        .step::<UseSkillStep>(
+            "use_skill",
+            StepGroup::Fight,
+            Says::new(
+                "Use a skill",
+                "Has someone use a skill.",
+                "*{who|@} uses* {skill}< at {at}><?lent , without knowing it>",
+            ),
+        )
+        .step::<UseSkillsStep>(
+            "use_skills",
+            StepGroup::Fight,
+            Says::new(
+                "Use its skills",
+                "Uses the first of the creature's skills that can be used.",
+                "*use its skills* on {on}",
+            ),
+        )
+        .step::<AskSkillResetStep>(
+            "ask_skill_reset",
+            StepGroup::Open,
+            Says::new(
+                "Ask to reset skills",
+                "Asks someone whether to take their skill points back.",
+                "*ask {who} to reset skills*",
+            ),
+        )
+        .step::<ResetSkillsStep>(
+            "reset_skills",
+            StepGroup::Open,
+            Says::new(
+                "Reset skills",
+                "Gives someone their skill points back.",
+                "*reset skills* of *{who}*",
+            ),
+        )
+        .word::<RankWord>(
+            "rank",
+            WordSays::new(WordForm::call(&["skill"]), "Someone's rank in a skill"),
+        )
+        .word::<OwnWord>(
+            "own",
+            WordSays::new(
+                WordForm::OwnWordOfField { field: "own" },
+                "The thing's own number at its rank",
+            ),
+        )
+        .word::<AimWord>(
+            "aim",
+            WordSays::new(WordForm::Bare, "The spot the skill is aimed at"),
+        )
+        .word::<AreaWord>(
+            "area",
+            WordSays::new(WordForm::Bare, "The skill's area as it is laid"),
+        )
         .takes::<SkillDef>("skill");
 }
 
@@ -46,27 +92,65 @@ pub struct PreferredSkill {
     pub when: Option<YesNoFormula>,
 }
 
+impl PreferredSkills {
+    /// What the condition of a skill is told: whom the skill would be used on, which `on` names.
+    pub fn told(on: Expr) -> Vec<HandedOn> {
+        vec![HandedOn::worked("target", ValueType::Actor, move |_| {
+            on.clone()
+        })]
+    }
+}
+
 failing_steps! {
-    UseSkillStep { skill: SkillId, at: Option<WhoOrSpot>, lent: Option<bool>, who: Option<Who> } falls on Me
+    UseSkillStep { skill: SkillId, at: Option<WhoOrSpot>, lent: Option<bool>, who: Option<Who> }
         fails [(REFUSED, Why::Refused)]
         => |step, cx| {
-            let who = cx.who(&step.who);
-            let at = aimed_at(cx, step.skill, &step.at);
+            let who = cx.whom_or_itself(&step.who);
+            let at = match &step.at {
+                Some(at) => Some(cx.formula(at)),
+                None => {
+                    if !aims_at_user(cx.content(), step.skill) {
+                        cx.lacks("someone or a spot to use it at");
+                    }
+                    None
+                }
+            };
             use_skill(who, step.skill, at, step.lent.unwrap_or(false))
-        };
-    AskSkillResetStep { who: Option<Who> } falls on Them fails [(DECLINED, Why::Declined)]
-        => |step, cx| AskSkillReset {
-            who: cx.who(&step.who),
-            accepted: Arrow::default(),
-            declined: Arrow::default(),
         };
 }
 
 plain_steps! {
-    ResetSkillsStep { who: Option<Who> } falls on Them => |step, cx| ResetSkills {
-        who: cx.who(&step.who),
+    ResetSkillsStep {
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: Who,
+    } => |step, cx| ResetSkills {
+        who: cx.whom(&step.who),
         done: Arrow::default(),
     };
+}
+
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSkillResetStep {
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: Who,
+}
+
+impl StepDef for AskSkillResetStep {
+    fn dots() -> &'static [Dot] {
+        &[Dot::Always(ACCEPTED), Dot::Always(DECLINED)]
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let effect = AskSkillReset {
+            who: cx.whom(&self.who),
+            accepted: Arrow::default(),
+            declined: Arrow::default(),
+        };
+        let accepted = cx.out(ACCEPTED);
+        let declined = cx.out(DECLINED);
+        cx.answering(effect, accepted, vec![(DECLINED, declined)])
+    }
 }
 
 fn use_skill(who: Option<Expr>, skill: SkillId, at: Option<Expr>, lent: bool) -> UseSkill {
@@ -80,60 +164,62 @@ fn use_skill(who: Option<Expr>, skill: SkillId, at: Option<Expr>, lent: bool) ->
     }
 }
 
-/// What a skill is aimed at: at whom the step is about when nothing is said, and at nothing where
-/// the skill is aimed at whoever uses it.
-fn aimed_at(cx: &mut Lowering, skill: SkillId, at: &Option<WhoOrSpot>) -> Option<Expr> {
-    match at {
-        Some(at) => Some(cx.formula(at)),
-        None if aims_at_user(cx.content(), skill) => None,
-        None => Some(cx.someone_or(&None::<Who>, FallsOn::Them)),
-    }
-}
-
 fn aims_at_user(content: &Content, skill: SkillId) -> bool {
     skill.get(content).target == SkillTarget::User
 }
 
 /// Uses the first of the creature's skills that can be used.
-#[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct UseSkillsStep {}
+pub struct UseSkillsStep {
+    #[schemars(transform = SchemaMark::Lacked.with("someone to use them on"))]
+    pub on: Who,
+}
+
+impl UseSkillsStep {
+    const FAILS: &'static [Failure] = &[(REFUSED, Why::Refused)];
+}
 
 impl StepDef for UseSkillsStep {
     fn owners() -> &'static [RunnerKind] {
         &[NPC_RUNNER]
     }
 
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Me)
+    fn dots() -> &'static [Dot] {
+        Dot::ON_OR_UNABLE
     }
 
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        vec![HandedOn::why(Self::FAILS).always()]
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let on = cx.formula(&self.on);
+        let mut unused = Entry::Through(cx.unable(Why::Refused));
         let Some(PreferredSkills(skills)) = cx.fact() else {
-            return after;
+            return unused;
         };
         let content = cx.content();
-        let mut next_choice = after.clone();
         for row in skills.iter().rev() {
             if row.skill.is_passive(content) {
                 continue;
             }
-            let who = cx.who(&None::<Who>);
-            let at = aimed_at(cx, row.skill, &None);
+            let who = cx.whom_or_itself(&None::<Who>);
+            let at = (!aims_at_user(content, row.skill)).then(|| on.clone());
             let effect = use_skill(who, row.skill, at, false);
-            let refused = vec![(REFUSED, cx.arrow_told(&next_choice))];
-            let used = cx.answering(effect, &after, refused);
-            next_choice = match &row.when {
+            let next = cx.out(NEXT);
+            let used = cx.answering(effect, next, vec![(REFUSED, unused.arrow())]);
+            unused = match &row.when {
                 Some(when) => {
-                    let test = cx.formula(when);
-                    let (yes, no) = (cx.arrow(&used), cx.arrow(&next_choice));
+                    let told = PreferredSkills::told(on.clone());
+                    let test = cx.telling(told, |cx| cx.formula(when));
+                    let (yes, no) = (used.arrow(), unused.arrow());
                     cx.emit(Node::If { test, yes, no })
                 }
                 None => used,
             };
         }
-        next_choice
+        unused
     }
 }
 
@@ -195,5 +281,4 @@ plain_words! {
     };
     AimWord {} gives Point only for [SKILL_RUNNER] => |_word, _cx| Expr::query(AimedPoint {});
     AreaWord {} gives Area only for [SKILL_RUNNER] => |_word, _cx| Expr::query(SkillArea {});
-    UnseenWord {} gives Boolean told as ["concealed"] => |_word, cx| cx.told("concealed", "only a skill is used unseen");
 }

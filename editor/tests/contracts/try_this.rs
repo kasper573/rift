@@ -273,7 +273,7 @@ fn a_page_offers_to_try_its_thing_or_says_why_it_cannot_be() {
         ("shop", "furs", None),
         ("recipe_book", "furs", None),
         ("npc", "dire_wolf", Some("It stands nowhere yet")),
-        ("npc", "toad", Some("It waits for rain(me) >= 0.3")),
+        ("npc", "toad", Some("It waits for rain >= 0.3")),
         ("npc", "ghost", Some("It is away at every time of day")),
         ("skill", "forgotten", Some("Nothing teaches it yet")),
     ] {

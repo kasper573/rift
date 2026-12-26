@@ -8,7 +8,7 @@ use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::{actor, reach, skill, stat};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, hunting, path};
+use testkit::{Game, Map, Sim, hunting, path, script};
 
 const LAIR: Pos<Meters> = Pos::new(1.0, 4.0);
 const DOORSTEP: Pos<Meters> = Pos::new(4.0, 4.0);
@@ -137,10 +137,12 @@ fn border(modules: Value) -> Sim {
         .npc(
             "wanderer",
             25.0,
-            json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
-                { "wander": { "priority": 1 } },
-                { "wait": { "seconds": 0 } },
-            ] } }] } }] }),
+            json!({ "script": script(json!({
+                "when_started": { "when_started": {}, "to": { "next": "repeat" } },
+                "repeat": { "repeat": {}, "to": { "each_time": "wander" } },
+                "wander": { "wander": { "priority": 1 }, "to": { "next": "wait" } },
+                "wait": { "wait": { "seconds": 0 }, "to": { "next": "repeat" } },
+            })) }),
         )
         .npc("hunter", 1_000.0, hunting(8.0))
         .edit("npc", "hunter", |hunter| {

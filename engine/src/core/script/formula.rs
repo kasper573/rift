@@ -10,9 +10,10 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
-use super::comes_to::{Gives, NumberFormula, ThingInput, Who, YesNoFormula};
+use super::comes_to::{Gives, NumberFormula, ThingInput, Who, WholeFormula, YesNoFormula};
 use super::kinds::{Opened, defined_once};
 use super::lower::Lowering;
+use super::says::{WordForm, WordSays, binds};
 use super::vocabulary::Vocabulary;
 use super::{Expr, Fill, RunnerKind, ValueType};
 use crate::core::content::{ContentFile, ContentId};
@@ -36,18 +37,17 @@ pub trait WordDef: dyn_clone::DynClone + Any + Send + Sync {
         &[]
     }
 
-    /// The values a happening tells, one of which it is: it is read only under a heading that
-    /// tells that one. It is nothing that is told when it names none.
-    fn told_as() -> &'static [&'static str]
+    /// Whether every world of the game answers it alike, as a condition of the sky must be: asked
+    /// of its owner where it asks something of someone.
+    fn is_shared() -> bool
     where
         Self: Sized,
     {
-        &[]
+        false
     }
 
-    /// Whether every world of the game answers it alike, as a condition of the sky must be: asked
-    /// of *me* where it asks something of someone.
-    fn is_shared() -> bool
+    /// Whether it names the owner of the script itself.
+    fn names_owner() -> bool
     where
         Self: Sized,
     {
@@ -108,19 +108,21 @@ impl Formula {
         Formula::Word(Word::new(word))
     }
 
-    /// The input the formula reads, when it is nothing else.
-    pub fn as_input(&self) -> Option<&str> {
-        match self {
-            Formula::Word(word) => word
-                .downcast_ref::<InputWord>()
-                .map(|word| word.input.as_str()),
-            _ => None,
-        }
+    /// What a node before the one that says it hands on, by the name that one reads it by.
+    pub fn value(name: &str) -> Formula {
+        Formula::word(ValueWord {
+            value: name.to_owned(),
+        })
     }
 
-    /// Whether it is *me* and nothing else.
-    pub fn is_me(&self) -> bool {
-        matches!(self, Formula::Word(word) if word.downcast_ref::<Me>().is_some())
+    /// The name the formula reads a value by, when it is nothing else.
+    pub fn as_value(&self) -> Option<&str> {
+        match self {
+            Formula::Word(word) => word
+                .downcast_ref::<ValueWord>()
+                .map(|word| word.value.as_str()),
+            _ => None,
+        }
     }
 
     /// The number the formula is, when it is one as it stands.
@@ -353,58 +355,88 @@ impl<Row: ContentFile> JsonSchema for Named<Row> {
 
 /// Registers the words that ask nothing of the game.
 pub(super) fn words(vocabulary: &mut Vocabulary) {
+    const OF: &str = "of";
+    let pair = |binds, means| WordSays::new(WordForm::sign(binds), means);
+    let of_two = |means| WordSays::new(WordForm::call(&["a", "b"]), means);
     vocabulary
-        .word::<Me>("me")
-        .word::<Them>("them")
-        .word::<Each>("each")
-        .word::<About>("about")
-        .word::<KeptWord>("kept")
-        .word::<InputWord>("input")
-        .word::<WhyWord>("why")
-        .word::<Round>("round")
-        .word::<Not>("not")
-        .word::<And>("and")
-        .word::<Or>("or")
-        .word::<Smaller>("min")
-        .word::<Larger>("max")
-        .word::<Equal>("==")
-        .word::<NotEqual>("!=")
-        .word::<Less>("<")
-        .word::<AtMost>("<=")
-        .word::<More>(">")
-        .word::<AtLeast>(">=")
-        .word::<Add>("+")
-        .word::<Subtract>("-")
-        .word::<Multiply>("*")
-        .word::<Divide>("/");
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Me {}
-
-impl WordDef for Me {
-    fn lower(&self, cx: &mut Lowering) -> Expr {
-        cx.me()
-    }
-
-    fn gives() -> Gives {
-        Gives::Always(ValueType::Actor)
-    }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Them {}
-
-impl WordDef for Them {
-    fn lower(&self, cx: &mut Lowering) -> Expr {
-        cx.them()
-    }
-
-    fn gives() -> Gives {
-        Gives::Them
-    }
+        .word::<Each>("each", WordSays::new(WordForm::Bare, "The one being moved"))
+        .word::<About>(
+            "about",
+            WordSays::new(
+                WordForm::About {
+                    who: "who",
+                    value: "value",
+                },
+                "What a word gives, asked of someone",
+            ),
+        )
+        .word::<ValueWord>(
+            "value",
+            WordSays::new(
+                WordForm::ValueName { value: "value" },
+                "What a node before this one hands on",
+            ),
+        )
+        .word::<IsWord>(
+            "is",
+            WordSays::new(
+                WordForm::ValueIs {
+                    value: "value",
+                    is: "is",
+                },
+                "Whether what a node before this one hands on is that",
+            ),
+        )
+        .word::<RandomWord>(
+            "random",
+            of_two("A whole number from one to the other, by chance"),
+        )
+        .word::<Round>(
+            "round",
+            WordSays::new(WordForm::call(&[OF]), "The nearest whole number"),
+        )
+        .word::<Not>(
+            "not",
+            WordSays::new(
+                WordForm::Before {
+                    binds: binds::NOT,
+                    of: OF,
+                },
+                "Holds when what follows doesn't",
+            ),
+        )
+        .word::<And>(
+            "and",
+            WordSays::new(
+                WordForm::Joined {
+                    binds: binds::AND,
+                    of: OF,
+                },
+                "Both hold",
+            ),
+        )
+        .word::<Or>(
+            "or",
+            WordSays::new(
+                WordForm::Joined {
+                    binds: binds::OR,
+                    of: OF,
+                },
+                "Either holds",
+            ),
+        )
+        .word::<Smaller>("min", of_two("The smaller of two"))
+        .word::<Larger>("max", of_two("The larger of two"))
+        .word::<Equal>("==", pair(binds::COMPARED, "Equal"))
+        .word::<NotEqual>("!=", pair(binds::COMPARED, "Not equal"))
+        .word::<Less>("<", pair(binds::COMPARED, "Less than"))
+        .word::<AtMost>("<=", pair(binds::COMPARED, "At most"))
+        .word::<More>(">", pair(binds::COMPARED, "More than"))
+        .word::<AtLeast>(">=", pair(binds::COMPARED, "At least"))
+        .word::<Add>("+", pair(binds::SUMMED, "Added"))
+        .word::<Subtract>("-", pair(binds::SUMMED, "Taken off"))
+        .word::<Multiply>("*", pair(binds::MULTIPLIED, "Times"))
+        .word::<Divide>("/", pair(binds::MULTIPLIED, "Divided by"));
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -421,7 +453,7 @@ impl WordDef for Each {
     }
 }
 
-/// Asks `value` of someone else than *me*.
+/// Asks `value` of someone else than the owner of the script.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct About {
@@ -434,12 +466,6 @@ impl WordDef for About {
         let Formula::Word(value) = &*self.value else {
             return cx.wrong("asks of nobody", "a word that asks something of someone");
         };
-        if self.who.is_me() {
-            return cx.wrong(
-                "asks of nobody",
-                format!("`{}` alone, which asks of *me* already", value.name()),
-            );
-        }
         if !Vocabulary::get().asks_someone(value.name()) {
             return cx.wrong(
                 "asks of nobody",
@@ -454,65 +480,75 @@ impl WordDef for About {
     }
 }
 
+/// What a node before the one it stands in hands on, by the name the node reads it by.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KeptWord {
-    kept: String,
+pub(super) struct ValueWord {
+    value: String,
 }
 
-impl WordDef for KeptWord {
+impl WordDef for ValueWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
-        cx.kept(&self.kept)
+        cx.value(&self.value)
     }
 
     fn gives() -> Gives {
-        Gives::Named
+        Gives::Wired
     }
 }
 
+/// Whether what a node before the one it stands in hands on can be said to be `is`.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct InputWord {
-    input: String,
+struct IsWord {
+    value: String,
+    is: String,
 }
 
-impl WordDef for InputWord {
+impl WordDef for IsWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
-        cx.input(&self.input)
+        cx.value_is(&self.value, &self.is)
     }
 
     fn gives() -> Gives {
-        Gives::Named
+        HOLDS
     }
 }
 
-/// Why a step failed, as the steps in its `else` tell its failures apart.
-#[derive(
-    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr,
-)]
-#[serde(rename_all = "snake_case")]
+/// Why a step was unable to do what it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum Why {
-    Declined,
     Refused,
     Blocked,
     Lost,
     CalledAway,
 }
 
+/// A whole number from `a` to `b`, each as likely.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WhyWord {
-    is: Why,
+struct RandomWord {
+    a: Box<WholeFormula>,
+    b: Box<WholeFormula>,
 }
 
-impl WordDef for WhyWord {
+impl WordDef for RandomWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
-        cx.why(self.is)
+        if !cx.is_asked_once() {
+            return cx.wrong(
+                "drawn anew each time",
+                "a number by chance is drawn as a step is done: this is asked again and again",
+            );
+        }
+        Expr::Random {
+            a: Box::new(cx.formula(&self.a)),
+            b: Box::new(cx.formula(&self.b)),
+        }
     }
 
     fn gives() -> Gives {
-        Gives::Always(ValueType::Boolean)
+        Gives::Always(ValueType::Integer)
     }
 }
 
@@ -643,14 +679,12 @@ macro_rules! asking_words {
     )*};
 }
 
-/// Declares words that ask of nobody: what each holds, what it gives, the owners it is for, the
-/// values a happening tells that it may be, whether every world answers it alike, and what it comes
-/// to.
+/// Declares words that ask of nobody: what each holds, what it gives, the owners it is for, whether
+/// every world answers it alike, and what it comes to.
 macro_rules! plain_words {
     ($($word:ident { $($field:ident: $ty:ty),* $(,)? }
         gives $gives:tt
         $(only for [$($owner:path),+])?
-        $(told as [$($told:literal),+])?
         $(shared $shared:literal)?
         => |$held:ident, $cx:ident| $asks:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
@@ -674,10 +708,6 @@ macro_rules! plain_words {
                 &[$($owner),+]
             })?
 
-            $(fn told_as() -> &'static [&'static str] {
-                &[$($told),+]
-            })?
-
             $(fn is_shared() -> bool {
                 $shared
             })?
@@ -685,4 +715,31 @@ macro_rules! plain_words {
     )*};
 }
 
-pub(crate) use {asking_words, gives, plain_words};
+/// Declares the words that name the one a script belongs to, each for its kinds of owner.
+macro_rules! owner_words {
+    ($($word:ident for [$($owner:path),+];)*) => {$(
+        #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $word {}
+
+        impl crate::core::script::WordDef for $word {
+            fn lower(&self, cx: &mut crate::core::script::Lowering) -> crate::core::script::Expr {
+                cx.itself()
+            }
+
+            fn gives() -> crate::core::script::Gives {
+                crate::core::script::Gives::Always(crate::core::script::ValueType::Actor)
+            }
+
+            fn owners() -> &'static [crate::core::script::RunnerKind] {
+                &[$($owner),+]
+            }
+
+            fn names_owner() -> bool {
+                true
+            }
+        }
+    )*};
+}
+
+pub(crate) use {asking_words, gives, owner_words, plain_words};

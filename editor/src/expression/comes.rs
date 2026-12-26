@@ -1,13 +1,15 @@
 //! What trees come to, as far as their words, the names on them and where they stand tell: by what
 //! the engine says each word gives and each field takes.
 
-use engine::core::script::{ComesTo, Gives, InputsTaken, ValueType, VariableType, Vocabulary};
+use engine::core::script::{
+    ComesTo, Gives, InputsTaken, ValueType, Variable, VariableType, Vocabulary, WordForm,
+};
 use serde_json::{Map, Value};
 use ui::words::join_or;
 
 use super::read::one;
-use super::words::{EACH, Form, INPUT, ME, THEM, Words};
-use super::{InputName, Names};
+use super::words::{EACH, Words};
+use super::{Names, ValueHere, ValueIs};
 use crate::schema;
 
 /// What a value may come to: one of some types, or anything while nothing tells.
@@ -99,17 +101,21 @@ impl Names<'_> {
         let shape = words.shape(word)?;
         Some(match Vocabulary::get().gives(word) {
             Gives::Always(ty) => Comes::to(ty),
-            Gives::Them => self.them_comes(),
             Gives::Asked => match shape.form {
-                Form::About { value, .. } => self.comes(held.get(value)?),
+                WordForm::About { value, .. } => self.comes(held.get(value)?),
                 _ => return None,
             },
-            Gives::Named => match shape.form {
-                Form::Named { field } => self.named_comes(word, held.get(field)?.as_str()?),
+            Gives::Wired => match shape.form {
+                WordForm::ValueName { value } => {
+                    let named = self.value(held.get(value)?.as_str()?);
+                    named.map_or(Comes::Anything, ValueHere::comes)
+                }
                 _ => return None,
             },
             Gives::ByWord(_) => match shape.form {
-                Form::Own { field } => Comes::To(self.own(word, held.get(field)?.as_str()?)),
+                WordForm::OwnWordOfField { field } => {
+                    Comes::To(self.own(word, held.get(field)?.as_str()?))
+                }
                 _ => return None,
             },
             Gives::Held(types) => {
@@ -125,8 +131,8 @@ impl Names<'_> {
             }
             Gives::Worked => {
                 let (a, b) = match shape.form {
-                    Form::Sign { a, b, .. } => (a, b),
-                    Form::Call { takes: [a, b], .. } => (*a, *b),
+                    WordForm::Sign { a, b, .. } => (a, b),
+                    WordForm::Call { takes: [a, b], .. } => (*a, *b),
                     _ => return None,
                 };
                 let whole = Comes::to(ValueType::Integer);
@@ -141,28 +147,12 @@ impl Names<'_> {
         })
     }
 
-    fn named_comes(&self, word: &str, name: &str) -> Comes {
-        if word == INPUT {
-            let input = self.inputs.iter().find(|input| input.name == name);
-            return input.map_or(Comes::Anything, InputName::comes);
-        }
-        let mut kept = self.kept.iter().flatten();
-        let kept = kept.find(|kept| kept.name == name);
-        kept.map_or(Comes::Anything, |kept| kept.comes.clone())
-    }
-
-    /// Whether a value is known to be kept as `name`.
-    pub(super) fn keeps(&self, name: &str) -> bool {
-        self.kept.iter().flatten().any(|kept| kept.name == name)
-    }
-
-    /// Whoever *them* is: one or several, or either where nothing tells.
-    pub(super) fn them_comes(&self) -> Comes {
-        match self.known.several {
-            Some(true) => Comes::to(ValueType::Actors),
-            Some(false) => Comes::to(ValueType::Actor),
-            None => Comes::To(vec![ValueType::Actor, ValueType::Actors]),
-        }
+    /// The value read by the name `name`, where one is known to be.
+    pub(super) fn value(&self, name: &str) -> Option<&ValueHere> {
+        self.values
+            .iter()
+            .flatten()
+            .find(|value| value.name == name)
     }
 
     /// What the number `name`, which `word` reads of the thing's own, may come to: nothing where
@@ -172,7 +162,7 @@ impl Names<'_> {
         let Gives::ByWord(gives) = vocabulary.gives(word) else {
             return Vec::new();
         };
-        let owners = match &self.known.owner {
+        let owners = match &self.owner {
             Some(owner) => std::slice::from_ref(owner),
             None => vocabulary.word_owners(word),
         };
@@ -190,72 +180,68 @@ impl Names<'_> {
         if wanted.held_by.is_some() || comes.fits(&wanted.types) {
             return true;
         }
-        let input = self.input_read(tree);
-        input.is_some_and(|input| input.is_taken(wanted.inputs))
+        let read = self.value_read(tree);
+        read.is_some_and(|value| value.is_taken(wanted.inputs))
     }
 
-    /// The input `tree` reads, where it is that and nothing else.
-    fn input_read(&self, tree: &Value) -> Option<&InputName> {
+    /// The value `tree` reads, where it is that and nothing else.
+    fn value_read(&self, tree: &Value) -> Option<&ValueHere> {
         let words = Words::get();
-        let Form::Named { field } = words.shape(INPUT)?.form else {
+        let held = tree.as_object()?;
+        let shape = words.shape(held.get(&words.tag)?.as_str()?)?;
+        let WordForm::ValueName { value } = shape.form else {
             return None;
         };
-        let held = tree.as_object()?;
-        let is_input = held.get(&words.tag)?.as_str() == Some(INPUT);
-        let name = held.get(field).filter(|_| is_input)?.as_str()?;
-        self.inputs.iter().find(|input| input.name == name)
+        self.value(held.get(value)?.as_str()?)
     }
 
     /// Why `word` can't be read where the line stands, where it can't.
     pub(super) fn keeps_out(&self, word: &str) -> Option<String> {
         let vocabulary = Vocabulary::get();
-        // What the sky is asked of someone is asked of *me* alone, which says nothing of who.
-        if self.of_the_sky && word != ME && !vocabulary.is_shared(word) {
+        if self.of_the_sky && !vocabulary.is_shared(word) {
             return Some(
                 "The sky is the same for everyone: ask about the hour, a time of day or the weather"
                     .to_owned(),
             );
         }
-        let missing = match word {
-            ME if !self.known.me => Some("Nobody is known to do it here"),
-            THEM if !self.known.them => Some("Nobody else is known here"),
-            EACH if self.takes.as_ref().is_some_and(|takes| !takes.each) => {
-                Some("Nobody is being moved here")
-            }
-            _ => None,
-        };
-        if missing.is_some() {
-            return missing.map(str::to_owned);
+        if word == EACH && self.takes.as_ref().is_some_and(|takes| !takes.each) {
+            return Some("Nobody is being moved here".to_owned());
         }
         let owners = vocabulary.word_owners(word);
-        let owner = self.known.owner.filter(|_| !owners.is_empty());
-        if owner.is_some_and(|owner| !owners.contains(&owner)) {
-            let owners: Vec<String> = owners.iter().map(|owner| one(owner.name())).collect();
-            return Some(format!("Only {} has it", join_or(&owners)));
+        let owner = self.owner.filter(|_| !owners.is_empty())?;
+        if owners.contains(&owner) {
+            return None;
         }
-        let told_as = vocabulary.told_as(word);
-        let told = self.known.told.filter(|_| !told_as.is_empty())?;
-        let tells = told.iter().any(|(name, _)| told_as.contains(name));
-        (!tells).then(|| "Nothing that happens here tells it".to_owned())
+        let owners: Vec<String> = owners.iter().map(|owner| one(owner.name())).collect();
+        Some(format!("Only {} has it", join_or(&owners)))
     }
 }
 
-impl InputName {
+impl ValueHere {
     pub(super) fn comes(&self) -> Comes {
-        Comes::to(self.takes.ty().value_type())
+        match &self.is {
+            ValueIs::Of(comes) => comes.clone(),
+            ValueIs::Said(_) => Comes::Anything,
+            ValueIs::Input(input) => Comes::to(input.ty.value_type()),
+        }
     }
 
-    /// Whether it is one of those `taken` beside the inputs filled with a value that fits.
+    /// Whether it is an input and one of those `taken` beside those filled with a value that fits.
     pub(super) fn is_taken(&self, taken: InputsTaken) -> bool {
+        let ValueIs::Input(input) = &self.is else {
+            return false;
+        };
         match taken {
             InputsTaken::NoMore => false,
             InputsTaken::Any => true,
-            InputsTaken::Places => self.takes.ty() == VariableType::Place,
-            InputsTaken::Things => {
-                self.takes.table().is_some() || self.takes.ty() == VariableType::Audio
-            }
+            InputsTaken::Places => input.ty == VariableType::Place,
+            InputsTaken::Things => names_a_thing(input),
         }
     }
+}
+
+fn names_a_thing(input: &Variable) -> bool {
+    input.table.is_some() || input.ty == VariableType::Audio
 }
 
 impl Words {

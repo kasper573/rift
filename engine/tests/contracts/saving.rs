@@ -34,7 +34,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::worlds::{self, AboveWorlds};
 use engine::systems::{GameSettings, combat};
 use serde_json::json;
-use testkit::{Game, Map, Sim, saved_bag};
+use testkit::{Game, Map, Sim, chain, saved_bag, told};
 
 use crate::saves::{Saves, checkpoint, confer};
 
@@ -768,7 +768,9 @@ fn game(forest: Option<&Map>) -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 1.0, "who": told("target") } },
+                ])),
             }),
         );
     match forest {

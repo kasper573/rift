@@ -17,7 +17,7 @@ use ui::signature::ValueKind;
 use ui::words;
 
 use super::boost::{self, AmountUnit};
-use super::{Held, held, inputs_of, names_here, outline, ranks, row};
+use super::{Held, held, names_here, ranks, row};
 use crate::expression::{self, Names, Offer, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::lists;
@@ -155,7 +155,7 @@ fn mixed(
     if let [(_, only)] = &kinds[..] {
         return own_box(ui, cx, only, value, path);
     }
-    let held = kinds.iter().position(|(_, kind)| is_of(cx, kind, value));
+    let held = (kinds.iter()).position(|(_, kind)| is_of(cx, kind, value, path));
     // One picked with nothing to begin as waits for what is typed or picked in its box.
     let waits = ui.id().with(path).with("kind picked");
     let waiting: Option<(usize, Value)> = ui.data(|data| data.get_temp(waits));
@@ -229,17 +229,17 @@ fn own_box(
         MixedKind::Fields(fields) => forms::value(ui, cx, fields, value, path),
         MixedKind::Formula(shape) => counted(ui, cx, shape, value, path),
         MixedKind::Thing(table) => {
-            let inputs = inputs_naming(cx, table);
-            let read = input_read(cx, value);
+            let handed = values_naming(cx, table, path);
+            let read = value_read(cx, value);
             let mut picked = read
                 .or_else(|| value.as_str().map(str::to_owned))
                 .unwrap_or_default();
-            let listed: Vec<&str> = inputs.iter().map(String::as_str).collect();
+            let listed: Vec<&str> = handed.iter().map(String::as_str).collect();
             if !forms::reference_or_input(ui, cx, (table, &listed), &mut picked, path) {
                 return FormChange::default();
             }
-            *value = if inputs.contains(&picked) {
-                expression::input_named(&picked)
+            *value = if handed.contains(&picked) {
+                expression::value_named(&picked)
             } else {
                 Value::String(picked)
             };
@@ -249,13 +249,14 @@ fn own_box(
     }
 }
 
-/// Whether `value` is of the kind `kind`: anything a formula's box is left with is a formula.
-fn is_of(cx: &FormCx, kind: &MixedKind, value: &Value) -> bool {
+/// Whether `value`, which stands at `path`, is of the kind `kind`: anything a formula's box is left
+/// with is a formula.
+fn is_of(cx: &FormCx, kind: &MixedKind, value: &Value, path: &str) -> bool {
     match kind {
         MixedKind::Word(word) => value == word,
         MixedKind::Fields(_) => value.is_object() && expression::word_of(value).is_none(),
-        MixedKind::Thing(table) => match (value.as_str(), input_read(cx, value)) {
-            (_, Some(read)) => inputs_naming(cx, table).contains(&read),
+        MixedKind::Thing(table) => match (value.as_str(), value_read(cx, value)) {
+            (_, Some(read)) => values_naming(cx, table, path).contains(&read),
             (Some(named), None) => match engine::core::content::table_of(named) {
                 Some(of) => of == *table,
                 None => rules::lists(table),
@@ -282,18 +283,18 @@ fn begins_as(cx: &FormCx, kind: &MixedKind) -> Option<Value> {
     }
 }
 
-/// The inputs of the page that name a thing of `table`.
-fn inputs_naming(cx: &FormCx, table: &str) -> Vec<String> {
-    let inputs = inputs_of(cx);
-    let naming = inputs.iter().filter(|input| input.names_one_of(table));
-    naming.map(|input| input.name.clone()).collect()
+/// The values handed on to what stands at `path` that name a thing of `table`.
+fn values_naming(cx: &FormCx, table: &str, path: &str) -> Vec<String> {
+    let handed = names_here(cx, path).values.unwrap_or_default();
+    let naming = handed.iter().filter(|value| value.names_one_of(table));
+    naming.map(|value| value.name.clone()).collect()
 }
 
-/// The name of the input `value` reads, where it is that and nothing else.
-fn input_read(cx: &FormCx, value: &Value) -> Option<String> {
+/// The name `value` reads what is handed on to it by, where it is that and nothing else.
+fn value_read(cx: &FormCx, value: &Value) -> Option<String> {
     let formula = value.is_object().then(|| cx.project.reader());
     let formula: Formula = formula?.from_json(value).ok()?;
-    formula.as_input().map(str::to_owned)
+    formula.as_value().map(str::to_owned)
 }
 
 /// The formula `value`, of the shape `shape`, in its box, with what it is counted in beside it where
@@ -330,11 +331,7 @@ pub(super) fn line(
         tree => expression::typed(tree, &names).unwrap_or_default(),
     };
     let id = ui.id().with(path).with("formula");
-    let asked = cx
-        .row_key
-        .as_deref()
-        .is_some_and(|key| outline::asked_for(ui, key, path));
-    let focus = cx.takes_wait(path) || asked;
+    let focus = cx.takes_wait(path);
     let kinds = kinds_taken(names.takes.as_ref());
     let hint = cx.said_while_empty();
     let hint = hint.unwrap_or_else(|| hint_of(names.takes.as_ref()).to_owned());

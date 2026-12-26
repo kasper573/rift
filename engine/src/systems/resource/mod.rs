@@ -38,7 +38,6 @@ use crate::systems::messages::{self, messages};
 use crate::systems::mount;
 use crate::systems::movement::{self, Bodies, Position, Spot, Spots, position};
 use crate::systems::notification;
-use crate::systems::notification::Audience;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::player_requests;
 use crate::systems::reach::{self, Pursuit, ReachAct, ReachTarget};
@@ -680,7 +679,7 @@ fn run_out(
 ) {
     let work = harvest(content, def).map(|harvest| harvest.work.get(content));
     if let Some(sound) = work.and_then(|work| work.ran_out_sound) {
-        notification::play_sound(world, Some(resource), by, sound, Audience::Everyone);
+        notification::play_sound(world, resource, sound);
     }
     raise(world, def, EventKind::of::<RanOut>(), by, None);
     world.despawn(resource);

@@ -26,7 +26,7 @@ use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
-use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, path, round_footprint};
+use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, chain, path, round_footprint, told};
 
 const TAKES: f32 = 2.0;
 /// How wide a vein stands round its middle, where it takes room.
@@ -524,15 +524,14 @@ fn deposits() -> Sim {
                     { "name": "left", "takes": "whole_number" },
                     { "name": "at", "takes": "place" },
                 ],
-                "does": [{ "when_sent": { "do": [{ "set_left": {
-                    "who": {
-                        "type": "resources",
-                        "kind": { "type": "input", "input": "resource" },
-                        "within": 1.0,
-                        "from": { "type": "input", "input": "at" },
-                    },
-                    "left": { "type": "input", "input": "left" },
-                } }] } }],
+                "script": chain(json!({ "when_sent": {} }), json!([
+                    { "set_left": {
+                        "who": {
+                            "type": "resources", "kind": told("resource"), "within": 1.0, "from": told("at"),
+                        },
+                        "left": told("left"),
+                    } },
+                ])),
             }),
         )
         .load();

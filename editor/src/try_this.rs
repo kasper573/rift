@@ -29,6 +29,7 @@ use ui::{controls, face};
 
 use crate::app::Editor;
 use crate::does;
+use crate::expression::Itself;
 use crate::keymap::EditorKey;
 use crate::messages::MessageAction;
 use crate::play;
@@ -83,7 +84,8 @@ impl CantTry {
             CantTry::Away { who } => format!("{who} is away at every time of day"),
             CantTry::Awaits { who, when } => {
                 let written = project.reader().to_json(when).ok();
-                let typed = written.and_then(|written| does::typed_as(project, &written));
+                let typed =
+                    written.and_then(|written| does::typed_as(project, &written, Itself::Unsaid));
                 let when = typed.unwrap_or_else(|| "a sky that doesn't read".to_owned());
                 format!("{who} waits for {when}")
             }

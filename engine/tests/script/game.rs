@@ -16,7 +16,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, skill};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 /// The rows every script under test names, loaded once a process.
 pub fn content() -> &'static Content {
@@ -113,13 +113,14 @@ pub fn game() -> Game {
         .npc(
             "bat",
             30.0,
-            json!({ "does": [{ "when_started": { "do": [
-                { "set_attitude": { "attitude": "hostile" } },
-                { "repeat": { "do": [
-                    { "wander": { "priority": 1 } },
-                    { "wait": { "seconds": 1 } },
-                ] } },
-            ] } }] }),
+            json!({ "script": { "nodes": {
+                "when_started": { "when_started": {}, "to": { "next": "turn_hostile" } },
+                "turn_hostile": {
+                    "set_attitude": { "attitude": "hostile" }, "to": { "next": "wander" },
+                },
+                "wander": { "wander": { "priority": 1 }, "to": { "next": "wait" } },
+                "wait": { "wait": { "seconds": 1 }, "to": { "next": "wander" } },
+            } } }),
         )
         .npc("brawler", 30.0, fighter("brawls"))
         .edit("npc", "fighter", striking)
@@ -142,9 +143,9 @@ pub fn game() -> Game {
             "map",
             json!({
                 "category": "material",
-                "does": [{ "when_used": { "do": [
-                    { "notify": { "notice": gulls() } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "notify": { "notice": gulls(), "who": { "type": "user" } } },
+                ])),
             }),
         )
         .memory("bribed", "never")
@@ -156,6 +157,15 @@ pub fn game() -> Game {
                 "name": "Guarded",
                 "icon": "icons/status.png",
                 "description": "Guarded.",
+                "kind": "buff",
+            }),
+        )
+        .status(
+            "blessed",
+            json!({
+                "name": "Blessed",
+                "icon": "icons/status.png",
+                "description": "Blessed.",
                 "kind": "buff",
             }),
         )
@@ -217,24 +227,35 @@ pub fn game() -> Game {
 
 /// A temperament that fights the nearest of `among` within its aggro, and roams while none is.
 fn fights_nearest(among: &str) -> Value {
-    let target = json!({ "type": "kept", "kept": "target" });
-    let aggro = json!({ "type": "input", "input": "aggro" });
     json!({
         "asks": { "aggro": {} },
-        "does": [{ "when_started": { "do": [
-            { "set_attitude": { "attitude": "hostile" } },
-            { "repeat": { "do": [
-                { "keep": {
+        "script": { "nodes": {
+            "when_started": { "when_started": {}, "to": { "next": "turn_hostile" } },
+            "turn_hostile": { "set_attitude": { "attitude": "hostile" }, "to": { "next": "look" } },
+            "look": {
+                "keep": {
                     "name": "target",
-                    "value": { "type": "nearest", "among": among, "within": aggro },
-                } },
-                { "if": {
-                    "holds": { "type": "present", "value": target },
-                    "then": [{ "attack": { "target": target, "within": aggro, "priority": 5 } }],
-                    "else": [{ "wander": { "priority": 1 } }, { "wait": { "seconds": 0 } }],
-                } },
-            ] } },
-        ] } }],
+                    "value": { "type": "nearest", "among": among, "within": told("aggro") },
+                },
+                "reads": { "aggro": { "when_started": "aggro" } },
+                "to": { "next": "found" },
+            },
+            "found": {
+                "if": { "holds": { "type": "present", "value": told("target") } },
+                "reads": { "target": { "look": "target" } },
+                "to": { "yes": "attack", "no": "wander" },
+            },
+            "attack": {
+                "attack": { "target": told("target"), "within": told("aggro"), "priority": 5 },
+                "reads": {
+                    "aggro": { "when_started": "aggro" },
+                    "target": { "look": "target" },
+                },
+                "to": { "next": "look", "if_unable": "look" },
+            },
+            "wander": { "wander": { "priority": 1 }, "to": { "next": "wait" } },
+            "wait": { "wait": { "seconds": 0 }, "to": { "next": "look" } },
+        } },
     })
 }
 

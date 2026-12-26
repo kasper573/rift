@@ -9,19 +9,52 @@ use super::{
     CraftSource, ItemCrafted, MasterRecipe, OpenCrafting, RECIPE_BOOK_RUNNER, RecipeBookDef,
     RecipeBookId, RecipeId, RecipeKey,
 };
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::asking_words;
-use crate::core::script::steps::{headings, plain_steps};
-use crate::core::script::{Arrow, Expr, Them, Vocabulary, Who, WhoAnywhere};
-use crate::systems::area::steps::only;
+use crate::core::script::steps::{plain_steps, triggers};
+use crate::core::script::{
+    Arrow, Expr, HandedOn, Says, ScriptEvent, StepGroup, Vocabulary, Who, WhoAnywhere, WordForm,
+    WordSays,
+};
 use crate::systems::dialogue::text::ScriptText;
 use crate::systems::item::ItemId;
+use crate::systems::item::steps::goods;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<TeachRecipeStep>("teach_recipe")
-        .step::<OpenCraftingStep>("open_crafting")
-        .trigger::<WhenCrafted>("when_crafted")
-        .word::<KnowsRecipeWord>("knows_recipe")
+        .step::<TeachRecipeStep>(
+            "teach_recipe",
+            StepGroup::Goods,
+            Says::new(
+                "Teach a recipe",
+                "Someone knows the recipe from then on.",
+                "*teach {who}* {recipe} of {book}",
+            ),
+        )
+        .step::<OpenCraftingStep>(
+            "open_crafting",
+            StepGroup::Open,
+            Says::new(
+                "Open crafting",
+                "Opens a window of recipes to make.",
+                "*open crafting* {title} for *{who}*",
+            ),
+        )
+        .trigger::<WhenCrafted>(
+            "when_crafted",
+            Says::new(
+                "When crafted",
+                "Something of the book is made.",
+                "When crafted< · {item}>",
+            ),
+        )
+        .word::<KnowsRecipeWord>(
+            "knows_recipe",
+            WordSays::new(
+                WordForm::call(&["book", "recipe"]),
+                "Whether someone knows a recipe",
+            ),
+        )
         .takes::<RecipeBookDef>("recipe_book");
 }
 
@@ -35,9 +68,14 @@ pub struct OpenedBook {
 }
 
 plain_steps! {
-    TeachRecipeStep { book: RecipeBookId, recipe: RecipeId, who: Option<WhoAnywhere> } falls on Them
+    TeachRecipeStep {
+        book: RecipeBookId,
+        recipe: RecipeId,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    }
         => |step, cx| MasterRecipe {
-            who: cx.who(&step.who),
+            who: cx.whom(&step.who),
             recipe: RecipeKey { book: step.book, recipe: step.recipe.clone() },
             next: Arrow::default(),
         };
@@ -45,14 +83,15 @@ plain_steps! {
         title: String,
         text: Option<ScriptText>,
         books: Vec<OpenedBook>,
-        who: Option<Who>,
-    } falls on Them => |step, cx| {
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: Who,
+    } => |step, cx| {
         let from = step.books.iter().map(|opened| match &opened.items {
             None => CraftSource::Book { book: opened.book },
             Some(items) => CraftSource::Subset { book: opened.book, items: items.clone() },
         });
         OpenCrafting {
-            who: cx.who(&step.who),
+            who: cx.whom(&step.who),
             title: step.title.clone(),
             text: step.text.as_ref().map(|text| text.lowered(cx)),
             from: from.collect(),
@@ -61,10 +100,11 @@ plain_steps! {
     };
 }
 
-headings! {
+triggers! {
     WhenCrafted { item: Option<ItemId> }
-        them |_owner| Them::Subject;
-        answers |held, at| only(at.owner, &[RECIPE_BOOK_RUNNER], ItemCrafted { item: held.item });
+        of &[RECIPE_BOOK_RUNNER],
+        answers |held, _owner| Ok(ScriptEvent::new(ItemCrafted { item: held.item })),
+        hands on |_owner| goods("crafter").map(HandedOn::always).into();
 }
 
 asking_words! {

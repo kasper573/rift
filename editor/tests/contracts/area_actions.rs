@@ -4,7 +4,7 @@ use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::shown::{ShownFormula, ShownList, ShownListRow};
+use editor::shown::{ShownList, ShownListRow};
 use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::area::area_places::{self, Way};
 use editor::views::area::automatic::{self, Worked};
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use ui::egui;
 
 use crate::support::{self, Frames, area, key};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, chain, path, script, told};
 
 fn barn_door() -> Value {
     json!({
@@ -472,9 +472,10 @@ fn an_arrival_is_called_by_what_its_area_is_called_not_its_path() {
         "type": "place",
         "name": "door",
         "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
-        "does": [{ "when_entered": { "who": "characters", "do": [
-            { "send_to": { "to": { "area": area(), "x": 1.0, "y": 1.0 } } },
-        ] } }],
+        "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "send_to": {
+            "to": { "area": area(), "x": 1.0, "y": 1.0 },
+            "who": told("visitor"),
+        } }])),
     }]);
     let game = support::game().area("hall", &testkit::Map::open(4, 4), door);
     let editor = support::open(game, &scratch);
@@ -498,9 +499,10 @@ fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
             "type": "place",
             "name": "door",
             "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
-            "does": [{ "when_entered": { "who": "characters", "do": [
-                { "send_to": { "to": { "area": to, "x": 3.5, "y": 3.5 } } },
-            ] } }],
+            "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "send_to": {
+                "to": { "area": to, "x": 3.5, "y": 3.5 },
+                "who": told("visitor"),
+            } }])),
         }])
     };
     let copy = |group: &str, at: f64| {
@@ -533,37 +535,57 @@ fn the_ways_in_and_out_of_an_area_hold_the_doors_its_copies_bring() {
     assert_eq!(area_places::ways_out(&snapshot), [way("/1")]);
 }
 
-/// What a thing or a place does is read and added to on its card in the panel, in one place.
+/// What a thing, a place or a life does is read on its card in the panel, in one place.
 #[test]
-fn what_a_thing_and_a_place_do_stands_once_on_their_cards() {
+fn what_is_placed_does_stands_once_on_its_card() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let does = |heading: &str| json!([{ heading: { "do": [{ "wait": { "seconds": 1 } }] } }]);
+    let waits = |trigger: &str| {
+        chain(
+            json!({ trigger: {} }),
+            json!([{ "wait": { "seconds": 1 } }]),
+        )
+    };
     let bell = json!({
         "type": "thing",
         "name": "bell",
         "at": { "x": 4.0, "y": 4.0 }, "use": {},
-        "does": does("when_used"),
+        "script": waits("when_used"),
     });
     let yard = json!({
         "type": "place",
         "name": "yard",
         "outlines": [[{ "x": 1.0, "y": 1.0 }, { "x": 3.0, "y": 1.0 }, { "x": 3.0, "y": 3.0 }]],
-        "does": does("when_entered"),
+        "script": waits("when_entered"),
     });
-    let game = support::game().edit_scene(support::AREA, |scene| {
-        *scene = json!([bell, yard]);
+    let pack = json!({
+        "type": "life",
+        "name": "pack",
+        "waves": { "rounds": [{ "who": [{ "what": path("npc", "wolf") }] }] },
+        "script": waits("when_round_cleared"),
     });
+    let game = support::game()
+        .npc("wolf", 8.0, json!({}))
+        .edit_scene(support::AREA, |scene| {
+            *scene = json!([bell, yard, pack]);
+        });
     let mut editor = support::open(game, &scratch);
     editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
     let mut window = support::Window::tall();
     window.frame(&mut editor, Vec::new());
     support::shown(&mut editor, &area());
-    for (node, heading) in [("/0", "When used"), ("/1", "When entered")] {
+    for (node, trigger) in [
+        ("/0", "When used"),
+        ("/1", "When entered"),
+        ("/2", "When round"),
+    ] {
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
         let drawn = window.frame(&mut editor, Vec::new());
-        let times = |text: &str| drawn.0.iter().filter(|(shown, _)| shown == text).count();
-        assert_eq!(times("What it does"), 1, "{node}: {drawn:?}");
-        assert_eq!(times(heading), 1, "{node}: {drawn:?}");
+        let times = |text: &str| {
+            let shown = drawn.0.iter().filter(|(shown, _)| shown.starts_with(text));
+            shown.count()
+        };
+        assert_eq!(times("Script"), 1, "{node}: {drawn:?}");
+        assert_eq!(times(trigger), 1, "{node}: {drawn:?}");
     }
 }
 
@@ -575,16 +597,7 @@ fn stand(window: &mut support::Window, editor: &mut Editor) -> support::Drawn {
     })
 }
 
-/// Presses the box of the panel that waits for a thing.
-fn choose(window: &mut support::Window, editor: &mut Editor) {
-    let drawn = stand(window, editor);
-    let mut boxes = drawn.0.iter();
-    let waits = boxes.rfind(|(text, _)| text == "Choose…");
-    let (_, rect) = waits.unwrap_or_else(|| panic!("a box waits for a thing: {drawn:?}"));
-    window.click_at(editor, rect.center(), egui::PointerButton::Primary);
-}
-
-/// The one list of steps the panel shows whose place ends in `list`.
+/// The one list the panel shows whose place ends in `list`.
 fn list_shown(window: &mut support::Window, editor: &mut Editor, list: &str) -> ShownList {
     stand(window, editor);
     let told = window.told(editor);
@@ -596,144 +609,21 @@ fn list_shown(window: &mut support::Window, editor: &mut Editor, list: &str) -> 
     found.unwrap_or_else(|| panic!("{list} shows among {places:?}"))
 }
 
-/// Adds the step the menu finds for `typed` to the list whose place ends in `list`.
-fn add_step(window: &mut support::Window, editor: &mut Editor, list: &str, typed: &str) {
-    let add = list_shown(window, editor, list).add;
-    let add = add.expect("the list ends in what adds a step").center();
-    window.click_at(editor, add, egui::PointerButton::Primary);
-    window.type_text(editor, typed);
-    window.press(editor, egui::Key::Enter, egui::Modifiers::NONE);
-    support::files(editor);
-}
-
-/// What each row of the list whose place ends in `list` says it lacks.
-fn lacking(window: &mut support::Window, editor: &mut Editor, list: &str) -> Vec<Option<String>> {
-    let rows = list_shown(window, editor, list).rows.into_iter();
-    rows.map(|row| row.step.and_then(|step| step.lacks))
-        .collect()
-}
-
-/// A step that is of another thing of the game stands on the panel saying so until that thing is
-/// picked, and is written with it.
-#[test]
-fn a_step_of_a_thing_not_picked_yet_waits_on_the_panel_and_is_written_once_it_is() {
-    let bell = json!({
-        "type": "thing", "name": "bell", "at": { "x": 4.0, "y": 4.0 }, "use": {},
-        "does": [{ "when_used": { "do": [{ "wait": { "seconds": 1 } }] } }],
-    });
-    let (coin, spark) = (path("item", "coin"), path("effect", "spark"));
-    for (typed, lacks, picked, written) in [
-        (
-            "drop loot",
-            "an item",
-            "coin",
-            json!({ "drop_loot": { "items": [{ "item": coin }] } }),
-        ),
-        (
-            "show an effect",
-            "an effect",
-            "spark",
-            json!({ "show": { "play": { "effect": spark } } }),
-        ),
-        (
-            "give an item",
-            "an item",
-            "coin",
-            json!({ "give": { "item": coin } }),
-        ),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let game = support::game()
-            .item("coin", json!({}))
-            .vfx("spark")
-            .edit_scene(support::AREA, |scene| *scene = json!([bell]));
-        let mut editor = support::open(game, &scratch);
-        editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
-        editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
-        let mut window = support::Window::tall();
-        support::shown(&mut editor, &area());
-        let list = "/when_used/do";
-        let before = scene_file(&mut editor, &scratch);
-
-        add_step(&mut window, &mut editor, list, typed);
-        assert_eq!(
-            lacking(&mut window, &mut editor, list),
-            [None, Some(lacks.to_owned())],
-            "{typed}"
-        );
-        assert_eq!(scene_file(&mut editor, &scratch), before, "{typed} waits");
-
-        choose(&mut window, &mut editor);
-        window.type_text(&mut editor, picked);
-        window.press(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
-        assert_eq!(support::refused(&mut editor), None, "{typed}");
-        assert_eq!(lacking(&mut window, &mut editor, list), [None, None]);
-        let scene = scene_file(&mut editor, &scratch);
-        let step = scene.pointer("/0/does/0/when_used/do/1");
-        assert_eq!(step, Some(&written), "{typed}");
-    }
-}
-
-/// The formula box of the panel whose place ends in `at`, pressed.
-fn press_formula(window: &mut support::Window, editor: &mut Editor, at: &str) -> ShownFormula {
-    let find = |window: &mut support::Window, editor: &mut Editor| {
-        stand(window, editor);
-        let told = window.told(editor);
-        let mut boxes = told.formulas.into_iter();
-        let found = boxes.find(|shown| shown.pointer.ends_with(at));
-        found.unwrap_or_else(|| panic!("a box for {at}"))
-    };
-    let shown = find(window, editor).rect.center();
-    window.click_at(editor, shown, egui::PointerButton::Primary);
-    find(window, editor)
-}
-
-/// Types `typed` over the formula whose place ends in `at`: why the game refused it, where it did.
-fn type_formula(
-    window: &mut support::Window,
-    editor: &mut Editor,
-    at: &str,
-    typed: &str,
-) -> Option<String> {
-    press_formula(window, editor, at);
-    window.press(editor, egui::Key::A, egui::Modifiers::COMMAND);
-    window.type_text(editor, typed);
-    window.press(editor, egui::Key::Enter, egui::Modifiers::NONE);
-    let refused = support::refused(editor);
-    stand(window, editor);
-    refused
-}
-
-/// The panel of a life whose one round, which is open, wakes the life as it is cleared.
-fn a_round_open(
-    scratch: &tempfile::TempDir,
-    mut window: support::Window,
-) -> (Editor, support::Window) {
-    let round = json!({
-        "who": [{ "what": path("npc", "wolf") }],
-        "when_cleared": [{ "wake": { "life": "pack" } }],
-    });
-    let life = json!({ "type": "life", "name": "pack", "waves": { "rounds": [round] } });
-    let game = support::game()
-        .npc("wolf", 10.0, json!({}))
-        .prop("fire", json!([]))
-        .edit_scene(support::AREA, |scene| *scene = json!([life]));
-    let mut editor = support::open(game, scratch);
-    editor.open_page(EditorPage::for_row(AreaDef::TABLE, &area()));
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
-    support::shown(&mut editor, &area());
-    stand(&mut window, &mut editor);
-    window.click(&mut editor, "Round 1");
-    (editor, window)
-}
-
 /// The rounds of a life, one standing or the next one to be laid, are told to a probe as the rows
-/// of any list: each goes where its header is dragged, and its cross takes it off.
+/// of any list: each goes where its header is dragged, and its cross takes it off. What the life
+/// does as one of them is cleared stays with it, and goes with it.
 #[test]
 fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
     let round = |count: u32| json!({ "who": [{ "what": path("npc", "wolf") }], "count": count });
+    let cleared = |round: u32, to: &str| json!({ "when_round_cleared": { "round": round }, "to": { "next": to } });
+    let wait = json!({ "seconds": 1 });
     let life = json!({
         "type": "life", "name": "pack", "waves": { "rounds": [round(2), round(3), round(4)] },
+        "script": script(json!({
+            "of_two": cleared(1, "for_all"), "of_three": cleared(2, "for_all"),
+            "of_four": cleared(3, "its_own"),
+            "its_own": { "wait": wait, "to": { "next": "for_all" } }, "for_all": { "wait": wait },
+        })),
     });
     let game = support::game()
         .npc("wolf", 10.0, json!({}))
@@ -751,6 +641,16 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
         let rounds = rounds.expect("the rounds").iter();
         rounds.map(|round| round["count"].clone()).collect()
     };
+    let told = |editor: &mut Editor| -> Vec<(String, Option<u64>)> {
+        let scene = scene_file(editor, &scratch);
+        let nodes = scene.pointer("/0/script/nodes").and_then(Value::as_object);
+        let round = |node: &Value| node["when_round_cleared"]["round"].as_u64();
+        let nodes = nodes.expect("its script").iter();
+        nodes
+            .map(|(key, node)| (key.clone(), round(node)))
+            .collect()
+    };
+    let of = |key: &str, round: Option<u64>| (key.to_owned(), round);
 
     let rows = list_shown(&mut window, &mut editor, list).rows;
     let from = rows[0]
@@ -762,6 +662,16 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
         window.frame(&mut editor, events);
     }
     assert_eq!(counts(&mut editor), [3, 4, 2]);
+    assert_eq!(
+        told(&mut editor),
+        [
+            of("of_two", Some(3)),
+            of("of_three", Some(1)),
+            of("of_four", Some(2)),
+            of("its_own", None),
+            of("for_all", None),
+        ]
+    );
     let step = |editor: &Editor| {
         let steps = editor.project.as_ref().expect("a project").history.steps();
         steps.last().expect("a step").words.clone()
@@ -772,6 +682,15 @@ fn a_round_goes_where_its_header_is_dragged_and_its_cross_takes_it_off() {
     let cross = rows[1].marks.remove.expect("a round has its cross");
     window.click_at(&mut editor, cross.center(), egui::PointerButton::Primary);
     assert_eq!(counts(&mut editor), [3, 2]);
+    assert_eq!(
+        told(&mut editor),
+        [
+            of("of_two", Some(2)),
+            of("of_three", Some(1)),
+            of("for_all", None)
+        ],
+        "what the one gone alone began went with it"
+    );
     assert_eq!(step(&editor), "wolf living · Round 2 removed");
     window.click(&mut editor, "In order");
     window.click(&mut editor, "At random");
@@ -829,138 +748,6 @@ fn what_becomes_of_a_creature_once_it_is_gone_is_picked_and_its_time_typed_besid
     let time = respawn(&mut editor).expect("a time to begin with");
     assert!(time.is_number(), "{time}");
 }
-
-/// Nobody is known where a round is cleared: a step added there says from the start that it needs
-/// someone or a spot, its box offers those a round has, and what the game refuses of it is taken
-/// back alone, the step staying as it stood.
-#[test]
-fn a_step_of_a_round_says_whom_or_where_it_is_for_and_outlasts_a_refusal() {
-    let everyone = "everyone(characters, 60)";
-    let fire = path("prop", "fire");
-    let there = json!({ "type": "there" });
-    let round_there = json!({
-        "type": "everyone", "among": "characters", "within": 60, "from": there,
-    });
-    let cases = [
-        (
-            "place a prop",
-            "a prop and a spot",
-            Some(("a spot", "fire")),
-            ("there: point", "everyone("),
-            ("/place/at", "sought", "there"),
-            json!({ "place": { "prop": fire, "at": there } }),
-        ),
-        (
-            "remove a status",
-            "someone it is for",
-            None,
-            ("everyone(", "there: point"),
-            (
-                "/remove/who",
-                everyone,
-                "everyone(characters, 60, from there)",
-            ),
-            json!({ "remove": { "who": round_there } }),
-        ),
-    ];
-    for (typed, lacks, picks, (fits, never), (at, refused, taken), written) in cases {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let (mut editor, mut window) = a_round_open(&scratch, support::Window::tall());
-        let list = "/when_cleared";
-
-        add_step(&mut window, &mut editor, list, typed);
-        assert_eq!(
-            lacking(&mut window, &mut editor, list),
-            [None, Some(lacks.to_owned())]
-        );
-        let drawn = stand(&mut window, &mut editor);
-        assert!(
-            !drawn.any(|text| text.contains("missing field")),
-            "{drawn:?}"
-        );
-        let first = typed.split(' ').next().expect("a word");
-        let sentence = drawn.0.iter().filter(|(text, _)| text.starts_with(first));
-        let sentence = sentence.map(|(_, rect)| rect.bottom()).reduce(f32::min);
-        let needs = drawn.rect(&format!("needs {lacks}")).expect("it says so");
-        assert!(
-            sentence.is_some_and(|bottom| bottom <= needs.top()),
-            "{typed}: what it lacks stands under its words, which have the width: {drawn:?}"
-        );
-        let mut still = lacks;
-        if let Some((left, picked)) = picks {
-            choose(&mut window, &mut editor);
-            window.type_text(&mut editor, picked);
-            window.press(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
-            still = left;
-        }
-        assert_eq!(
-            support::refused(&mut editor),
-            None,
-            "{typed} is only unfinished"
-        );
-        let before = scene_file(&mut editor, &scratch);
-        press_formula(&mut window, &mut editor, at);
-        window.press(&mut editor, egui::Key::ArrowDown, egui::Modifiers::NONE);
-        let told = window.told(&mut editor).formulas;
-        let shown = told.iter().find(|shown| shown.pointer.ends_with(at));
-        let offered = &shown.expect("its box").offers;
-        let has = |name: &str| offered.iter().any(|offer| offer.starts_with(name));
-        assert!(has(fits), "{typed}: {offered:?}");
-        for unfit in [never, "me: ", "them: "] {
-            assert!(!has(unfit), "{typed} takes no {unfit}: {offered:?}");
-        }
-
-        let why = type_formula(&mut window, &mut editor, at, refused);
-        assert!(why.is_some(), "{typed}: {refused} is refused");
-        assert_eq!(scene_file(&mut editor, &scratch), before, "{typed} stays");
-        assert_eq!(
-            lacking(&mut window, &mut editor, list),
-            [None, Some(still.to_owned())]
-        );
-
-        assert_eq!(
-            type_formula(&mut window, &mut editor, at, taken),
-            None,
-            "{typed}"
-        );
-        assert_eq!(lacking(&mut window, &mut editor, list), [None, None]);
-        let scene = scene_file(&mut editor, &scratch);
-        let step = scene.pointer("/0/waves/rounds/0/when_cleared/1");
-        assert_eq!(step, Some(&written), "{typed}");
-    }
-}
-
-/// A step the file never held stands on the panel after the game refused it, as it was.
-#[test]
-fn a_step_refused_as_it_is_first_written_stays_on_the_panel() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let (mut editor, mut window) = a_round_open(&scratch, support::Window::tall());
-    let list = "/when_cleared";
-    let before = scene_file(&mut editor, &scratch);
-    add_step(&mut window, &mut editor, list, "place a prop");
-    let at = "/place/at";
-    assert_eq!(type_formula(&mut window, &mut editor, at, "sought"), None);
-    choose(&mut window, &mut editor);
-    window.type_text(&mut editor, "fire");
-    window.press(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
-    assert!(
-        support::refused(&mut editor).is_some(),
-        "nothing is kept as sought"
-    );
-    assert_eq!(
-        scene_file(&mut editor, &scratch),
-        before,
-        "nothing is written"
-    );
-    assert_eq!(lacking(&mut window, &mut editor, list), [None, None]);
-
-    assert_eq!(type_formula(&mut window, &mut editor, at, "there"), None);
-    let scene = scene_file(&mut editor, &scratch);
-    let place = json!({ "place": { "prop": path("prop", "fire"), "at": { "type": "there" } } });
-    let step = scene.pointer("/0/waves/rounds/0/when_cleared/1");
-    assert_eq!(step, Some(&place));
-}
-
 /// The scene of the start area as its file on disk holds it once all is written.
 fn scene_file(editor: &mut Editor, scratch: &tempfile::TempDir) -> Value {
     support::written(editor);

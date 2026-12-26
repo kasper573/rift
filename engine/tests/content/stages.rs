@@ -1,7 +1,7 @@
 use engine::core::content::{ErrorPlace, SETTINGS, default_file};
 use engine::systems::area::stages::COVER;
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, chain, path, told};
 
 use crate::support::game;
 
@@ -12,9 +12,7 @@ fn playing(layer: Value, from: Option<Value>, at: Option<Value>) -> Game {
     if let Some(from) = from {
         show["from"] = from;
     }
-    if let Some(at) = at {
-        show["at"] = at;
-    }
+    show["at"] = at.unwrap_or_else(|| told("targets"));
     game()
         .shader("glare")
         .row("effect", "glow", json!({ "lasts": 0.5, "layers": [layer] }))
@@ -29,7 +27,7 @@ fn playing(layer: Value, from: Option<Value>, at: Option<Value>) -> Game {
                 "range": 4.0,
                 "area": { "circle": { "radius": 0.5 } },
                 "points": [1],
-                "does": [{ "when_used": { "do": [{ "show": show }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "show": show }])),
             }),
         )
 }
@@ -78,7 +76,7 @@ fn sphere() -> Value {
 #[test]
 fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its_stage() {
     let place: Option<Value> = None;
-    let along = Some(json!({ "type": "me" }));
+    let along = Some(json!({ "type": "user" }));
     let aimed = Some(json!({ "type": "aim" }));
     let surface = json!({ "type": "surface" });
     let coat = drawn(json!({ "type": "body" }), None);

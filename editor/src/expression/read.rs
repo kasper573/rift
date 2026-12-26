@@ -5,15 +5,15 @@
 use std::ops::Range;
 
 use engine::core::content::name_of;
-use engine::core::script::ComesTo;
+use engine::core::script::{ComesTo, ValueType, WordForm};
 use serde_json::{Map, Value};
 
 use super::comes::{Comes, takes_said};
 use super::parse::{Arg, At, Typed};
-use super::words::{Form, INPUT, KEPT, NO, Words, YES, asks_someone, said_as};
+use super::words::{NO, Shape, Words, YES, asks_someone, spaced};
 use super::work::number_value;
 use super::write::during;
-use super::{Names, Wrong};
+use super::{Itself, Names, ValueIs, Wrong};
 use crate::schema::{self, SchemaKind};
 
 pub(super) struct Reading<'a> {
@@ -68,22 +68,29 @@ impl Reading<'_> {
             Typed::Group(inner) => self.tree(inner),
             Typed::Minus(of) => match self.field_of("-", MINUS_OF, of)? {
                 Value::Number(number) => Ok(number_value(-number.as_f64().unwrap_or_default())),
-                other => Ok(self.signed("-", number_value(0.0), other)),
+                other => match self.words.shape("-").map(|minus| minus.form) {
+                    Some(WordForm::Sign { a, b, .. }) => {
+                        Ok((self.words).tree("-", [(a, number_value(0.0)), (b, other)]))
+                    }
+                    _ => Err(wrong(&typed.at, "- can't be said here")),
+                },
             },
             Typed::Not(of) => {
-                let Some(Form::Not { of: field }) = self.words.shape("not").map(|not| not.form)
-                else {
+                let not = self.words.shape("not").map(|not| not.form);
+                let Some(WordForm::Before { of: field, .. }) = not else {
                     return Err(wrong(&typed.at, "not can't be said here"));
                 };
-                Ok(self.word("not", [(field, self.field_of("not", field, of)?)]))
+                Ok(self
+                    .words
+                    .tree("not", [(field, self.field_of("not", field, of)?)]))
             }
             Typed::Pair(sign, a, b) => match self.words.shape(sign).map(|shape| shape.form) {
-                Some(Form::Joined { of, .. }) => {
+                Some(WordForm::Joined { of, .. }) => {
                     let mut joined = Vec::new();
                     self.joined((sign, of), typed, &mut joined)?;
-                    Ok(self.word(sign, [(of, Value::Array(joined))]))
+                    Ok(self.words.tree(sign, [(of, Value::Array(joined))]))
                 }
-                Some(Form::Sign {
+                Some(WordForm::Sign {
                     a: first,
                     b: second,
                     ..
@@ -101,7 +108,7 @@ impl Reading<'_> {
                         );
                         return Err(wrong(b_at, said));
                     }
-                    Ok(self.word(sign, [(first, a), (second, b)]))
+                    Ok(self.words.tree(sign, [(first, a), (second, b)]))
                 }
                 _ => Err(wrong(&typed.at, format!("{sign} can't be said here"))),
             },
@@ -128,36 +135,10 @@ impl Reading<'_> {
         Ok(())
     }
 
-    fn word<const N: usize>(&self, word: &str, fields: [(&str, Value); N]) -> Value {
-        let mut held = Map::new();
-        held.insert(self.words.tag.clone(), Value::String(word.to_owned()));
-        for (field, value) in fields {
-            held.insert(field.to_owned(), value);
-        }
-        Value::Object(held)
-    }
-
-    fn signed(&self, sign: &str, a: Value, b: Value) -> Value {
-        match self.words.shape(sign).map(|shape| shape.form) {
-            Some(Form::Sign {
-                a: first,
-                b: second,
-                ..
-            }) => self.word(sign, [(first, a), (second, b)]),
-            _ => Value::Null,
-        }
-    }
-
     fn unknown(&self, name: &str, at: &Range<usize>) -> Wrong {
         let mut known = self.words.every_typed();
-        known.extend(
-            self.names
-                .kept
-                .iter()
-                .flatten()
-                .map(|kept| kept.name.clone()),
-        );
-        known.extend(self.names.inputs.iter().map(|input| input.name.clone()));
+        let values = self.names.values.iter().flatten();
+        known.extend(values.map(|value| value.name.clone()));
         let time = nearest(name, self.names.times.iter().map(String::as_str));
         let nearest = (time.map(|time| during(&time)))
             .or_else(|| nearest(name, known.iter().map(String::as_str)));
@@ -172,63 +153,67 @@ impl Reading<'_> {
         if name == YES || name == NO {
             return Ok(Value::Bool(name == YES));
         }
-        let named = |word: &str| {
-            let held = self.words.named(word, name);
-            held.ok_or_else(|| self.unknown(name, at))
+        let named = || {
+            let tree = self.words.named(name);
+            tree.ok_or_else(|| self.unknown(name, at))
         };
         // Whoever made a page named its values, not the words, so a name of theirs is read first.
-        if self.names.inputs.iter().any(|input| input.name == name) {
-            return named(INPUT);
-        }
-        if self.names.keeps(name) {
-            return named(KEPT);
+        if let Some(value) = self.names.value(name) {
+            return match &value.is {
+                ValueIs::Said(said) => {
+                    let said: Vec<String> = said.iter().map(|said| spaced(said)).collect();
+                    let said = said.join(", ");
+                    Err(wrong(at, format!("Say which: {name} is {said}")))
+                }
+                ValueIs::Of(_) | ValueIs::Input(_) => named(),
+            };
         }
         self.stands(name, at)?;
         let own = self.words.by_field(name, false);
         if let Some((shape, field)) = own
             && !self.names.own(shape.word, name).is_empty()
         {
-            return Ok(self.word(shape.word, [(field, Value::String(name.to_owned()))]));
+            return Ok(self.words.tree(shape.word, [(field, name.into())]));
         }
         match self.words.shape(name).map(|shape| shape.form) {
-            Some(Form::Bare) => return Ok(self.word(name, [])),
-            Some(Form::Call { takes, .. })
-                if !asks_someone(name)
-                    && !takes.iter().any(|field| self.words.needed(name, field)) =>
+            Some(WordForm::Bare) => return Ok(self.words.tree(name, [])),
+            Some(WordForm::Call { .. } | WordForm::CallOfOne { .. })
+                if asks_someone(name) && self.names.itself != Itself::Unsaid =>
             {
-                return Ok(self.word(name, []));
+                return Err(self.of_whom(name, at));
             }
-            Some(Form::Call { .. }) if asks_someone(name) => {
-                return Err(wrong(at, format!("Say whose: {name}(me)")));
+            Some(WordForm::Call { takes, .. }) => {
+                if takes.iter().any(|field| self.words.needed(name, field)) {
+                    let said = format!("{name} takes values in brackets: {name}(…)");
+                    return Err(wrong(at, said));
+                }
+                return Ok(self.words.tree(name, []));
             }
-            Some(Form::Count { .. }) => {
-                return Err(wrong(at, format!("Say whose: {name}(me)")));
-            }
-            Some(Form::Call { .. }) => {
-                return Err(wrong(
-                    at,
-                    format!("{name} takes values in brackets: {name}(…)"),
-                ));
-            }
-            Some(Form::Is { .. }) => {
-                let said = self.said_words(name);
-                return Err(wrong(
-                    at,
-                    format!("Say which: {name} is {}", said.join(", ")),
-                ));
+            Some(WordForm::CallIs { .. }) => {
+                let said = self.said_words(name).join(", ");
+                return Err(wrong(at, format!("Say which: {name}(…) is {said}")));
             }
             _ => {}
         }
         if own.is_some() {
             return Err(wrong(at, format!("It has no {name} of its own")));
         }
-        if self.words.by_field(name, true).is_some() {
-            return Err(wrong(at, format!("Say whose: {name}(me)")));
+        if let Some((shape, field)) = self.words.by_field(name, true) {
+            return match self.names.itself {
+                Itself::Unsaid => Ok(self.words.tree(shape.word, [(field, name.into())])),
+                _ => Err(self.of_whom(name, at)),
+            };
         }
-        match &self.names.kept {
+        match &self.names.values {
             Some(_) => Err(self.unknown(name, at)),
-            None => named(KEPT),
+            None => named(),
         }
+    }
+
+    /// That `word`, which asks something of someone, names nobody.
+    fn of_whom(&self, word: &str, at: &Range<usize>) -> Wrong {
+        let whom = self.names.itself.word().unwrap_or("…");
+        wrong(at, format!("Say whose: {word}({whom})"))
     }
 
     /// A word typed with brackets, and what it `is` where it is such a word.
@@ -242,43 +227,33 @@ impl Reading<'_> {
         let word = name.node.as_str();
         self.stands(word, &name.at)?;
         if let Some((shape, field)) = self.words.by_field(word, true) {
-            let [who] = args else {
-                return Err(wrong(at, format!("Say whose alone: {word}(me)")));
-            };
-            let asked = self.word(shape.word, [(field, Value::String(word.to_owned()))]);
-            return Ok(self.about(self.whom(&who.value)?, asked));
+            let (who, rest) = self.whom(word, args, at)?;
+            if !rest.is_empty() {
+                let whom = self.names.itself.word().unwrap_or("…");
+                return Err(wrong(at, format!("Say whose alone: {word}({whom})")));
+            }
+            let asked = self.words.tree(shape.word, [(field, word.into())]);
+            return Ok(self.about(who, asked));
         }
         let Some(shape) = self.words.shape(word) else {
             return Err(self.unknown(word, &name.at));
         };
         let (takes, keyed): (&[&str], &[&str]) = match shape.form {
-            Form::Call { takes, keyed } => (takes, keyed),
-            Form::Is { .. } if is.is_none() => {
+            WordForm::Call { takes, keyed } => (takes, keyed),
+            WordForm::CallIs { .. } if is.is_none() => {
                 let said = self.said_words(word).join(", ");
                 return Err(wrong(at, format!("Say which: {word}(…) is {said}")));
             }
-            Form::Is { takes, .. } => (takes, &[]),
-            Form::Count { of, statuses } => {
-                return match args {
-                    [one] if one.key.is_none() => {
-                        Ok(self.word(word, [(of, self.field_of(word, of, &one.value)?)]))
-                    }
-                    [who, rest @ ..] if !rest.is_empty() => {
-                        let block = self.block(word, statuses, rest, at)?;
-                        let asked = self.word(word, [(statuses, block)]);
-                        Ok(self.about(self.whom(&who.value)?, asked))
-                    }
-                    _ => Err(wrong(at, "count(those), or count(me, a status)")),
-                };
+            WordForm::CallIs { takes, .. } => (takes, &[]),
+            WordForm::CallOfOne { of, takes } => {
+                return self.call_of_one(shape, (of, takes), args, at);
             }
             _ => return Err(wrong(&name.at, format!("{word} takes no brackets"))),
         };
-        let (who, args) = match (asks_someone(word), args) {
-            (false, args) => (None, args),
-            (true, [who, rest @ ..]) if who.key.as_ref().is_none_or(|key| key.node == WHO) => {
-                (Some(&who.value), rest)
-            }
-            (true, _) => return Err(wrong(at, format!("Say whose: {word}(me)"))),
+        let (who, args) = if asks_someone(word) {
+            self.whom(word, args, at)?
+        } else {
+            (None, args)
         };
         let mut held = Map::new();
         held.insert(self.words.tag.clone(), Value::String(word.to_owned()));
@@ -292,10 +267,60 @@ impl Reading<'_> {
         if let Some((field, said)) = is {
             held.insert(field.to_owned(), said);
         }
-        let asked = Value::Object(held);
-        match who {
-            Some(who) => Ok(self.about(self.whom(who)?, asked)),
-            None => Ok(asked),
+        Ok(self.about(who, Value::Object(held)))
+    }
+
+    /// A word that is asked of what one of the fields `of` says: of someone, where that holds fields
+    /// of its own.
+    fn call_of_one(
+        &self,
+        shape: &Shape,
+        (of, takes): (&[&'static str], &[&'static str]),
+        args: &[Arg],
+        at: &Range<usize>,
+    ) -> Result<Value, Wrong> {
+        let word = shape.word;
+        let mut held = Map::new();
+        held.insert(self.words.tag.clone(), Value::String(word.to_owned()));
+        let asked_of_someone = of.iter().find(|field| self.words.is_block(word, field));
+        if let Some(field) = asked_of_someone
+            && self.tells_whom(args)
+        {
+            let (who, rest) = self.whom(word, args, at)?;
+            held.insert((*field).to_owned(), self.block(word, field, rest, at)?);
+            return Ok(self.about(who, Value::Object(held)));
+        }
+        let plain = of.iter().find(|field| !self.words.is_block(word, field));
+        let ([first, rest @ ..], Some(field)) = (args, plain) else {
+            return Err(wrong(
+                at,
+                format!("{word} takes values in brackets: {word}(…)"),
+            ));
+        };
+        let value = self.field_of(word, field, &first.value)?;
+        held.insert((*field).to_owned(), value);
+        self.fill(word, (takes, &[]), rest, at, &mut held)?;
+        Ok(Value::Object(held))
+    }
+
+    /// Whether `args` name someone and then what is asked of them, rather than what is asked itself.
+    fn tells_whom(&self, args: &[Arg]) -> bool {
+        let [first, _, ..] = args else {
+            return false;
+        };
+        let named = self.is_itself(&first.value);
+        let someone = [ValueType::Actor];
+        named
+            || (self.tree(&first.value)).is_ok_and(|first| self.names.comes(&first).fits(&someone))
+    }
+
+    /// Whether `typed` is the word whoever the line belongs to goes by.
+    fn is_itself(&self, typed: &At<Typed>) -> bool {
+        match &typed.node {
+            Typed::Name(name) => {
+                self.names.itself.word() == Some(name) && self.names.value(name).is_none()
+            }
+            _ => false,
         }
     }
 
@@ -477,12 +502,29 @@ impl Reading<'_> {
         })
     }
 
-    /// Whom a word asks of.
-    fn whom(&self, typed: &At<Typed>) -> Result<Value, Wrong> {
-        let who = self.words.shape("about").map(|about| about.form);
-        match who {
-            Some(Form::About { who, .. }) => self.field_of("about", who, typed),
-            _ => self.value(typed, None),
+    /// Whom the brackets of `word` say it asks of, none where that is whoever the line belongs to,
+    /// and what stands there after.
+    fn whom<'t>(
+        &self,
+        word: &str,
+        args: &'t [Arg],
+        at: &Range<usize>,
+    ) -> Result<(Option<Value>, &'t [Arg]), Wrong> {
+        if self.names.itself == Itself::Unsaid {
+            return Ok((None, args));
+        }
+        match args {
+            [who, rest @ ..] if who.key.as_ref().is_none_or(|key| key.node == WHO) => {
+                if self.is_itself(&who.value) {
+                    return Ok((None, rest));
+                }
+                let who = match self.words.about() {
+                    Some((about, field, _)) => self.field_of(about, field, &who.value)?,
+                    None => self.value(&who.value, None)?,
+                };
+                Ok((Some(who), rest))
+            }
+            _ => Err(self.of_whom(word, at)),
         }
     }
 
@@ -499,61 +541,90 @@ impl Reading<'_> {
         }
     }
 
-    fn about(&self, who: Value, asked: Value) -> Value {
-        let me = self.word("me", []);
-        match self.words.shape("about").map(|about| about.form) {
-            Some(Form::About { who: whom, value }) if who != me => {
-                self.word("about", [(whom, who), (value, asked)])
+    /// What is `asked`, of `who` where that is another than whoever the line belongs to.
+    fn about(&self, who: Option<Value>, asked: Value) -> Value {
+        match (who, self.words.about()) {
+            (Some(who), Some((about, whom, value))) => {
+                self.words.tree(about, [(whom, who), (value, asked)])
             }
             _ => asked,
         }
     }
 
     fn said_words(&self, word: &str) -> Vec<String> {
-        let Some(Form::Is { is, .. }) = self.words.shape(word).map(|shape| shape.form) else {
+        let Some(shape) = self.words.shape(word) else {
+            return Vec::new();
+        };
+        let WordForm::CallIs { is, .. } = shape.form else {
             return Vec::new();
         };
         let said = self.words.said(word, is);
-        said.iter().map(|held| said_as(word, held)).collect()
+        said.iter().map(|held| shape.said_as(held)).collect()
     }
 
     fn is(&self, subject: &At<Typed>, said: &At<String>) -> Result<Value, Wrong> {
-        let (name, args): (&str, &[Arg]) = match &subject.node {
-            Typed::Name(name) => (name.as_str(), &[]),
-            Typed::Call(name, args) => (name.node.as_str(), args.as_slice()),
+        let (name, args) = match &subject.node {
+            Typed::Name(name) => return self.value_is(name, &subject.at, said),
+            Typed::Call(name, args) => (name, args.as_slice()),
             _ => {
                 return Err(wrong(
                     &said.at,
-                    "Only a quest, a blow or why says what it is",
+                    "Only a quest and some values say what they are",
                 ));
             }
         };
-        let Some(Form::Is { is, .. }) = self.words.shape(name).map(|shape| shape.form) else {
-            return Err(wrong(&said.at, format!("{name} can't say what it is")));
+        let word = name.node.as_str();
+        let Some((shape, field)) = self.words.shape(word).and_then(|shape| match shape.form {
+            WordForm::CallIs { is, .. } => Some((shape, is)),
+            _ => None,
+        }) else {
+            return Err(wrong(&said.at, format!("{word} can't say what it is")));
         };
-        let held = self.words.said(name, is);
-        let Some(found) = held
-            .iter()
-            .find(|held| said_as(name, held) == said.node || **held == said.node.replace(' ', "_"))
-        else {
-            let said_words = self.said_words(name);
-            return Err(Wrong {
-                at: said.at.clone(),
-                said: format!("{name} is {}", said_words.join(", ")),
-                nearest: nearest(&said.node, said_words.iter().map(String::as_str)),
-            });
+        let words = self.words.said(word, field);
+        let found = self.said_among(word, said, &words, |held| shape.said_as(held))?;
+        self.call(name, args, &subject.at, Some((field, found.into())))
+    }
+
+    /// Whether the value `name`, which can be asked what it is, is what is `said`.
+    fn value_is(&self, name: &str, at: &Range<usize>, said: &At<String>) -> Result<Value, Wrong> {
+        let found = match (
+            self.names.value(name).map(|value| &value.is),
+            &self.names.values,
+        ) {
+            (Some(ValueIs::Said(words)), _) => self.said_among(name, said, words, spaced)?,
+            (None, None) => said.node.replace(' ', "_"),
+            (None, Some(_)) if self.words.shape(name).is_some() => {
+                return Err(self
+                    .bare(name, at)
+                    .err()
+                    .unwrap_or_else(|| wrong(&said.at, format!("{name} can't say what it is"))));
+            }
+            (None, Some(_)) => return Err(self.unknown(name, at)),
+            (Some(_), _) => return Err(wrong(&said.at, format!("{name} can't say what it is"))),
         };
-        let is = (is, Value::String(found.clone()));
-        match &subject.node {
-            Typed::Call(called, _) => self.call(called, args, &subject.at, Some(is)),
-            _ if asks_someone(name) => {
-                Err(wrong(&subject.at, format!("Say whose: {name}(them, …)")))
-            }
-            _ => {
-                self.stands(name, &subject.at)?;
-                Ok(self.word(name, [is]))
-            }
+        let tree = self.words.said_to_be(name, &found);
+        tree.ok_or_else(|| self.unknown(name, at))
+    }
+
+    /// Which of `words`, each typed as `typed` has it, `name` is said to be.
+    fn said_among(
+        &self,
+        name: &str,
+        said: &At<String>,
+        words: &[String],
+        typed: impl Fn(&str) -> String,
+    ) -> Result<String, Wrong> {
+        let is_said =
+            |held: &&String| typed(held) == said.node || **held == said.node.replace(' ', "_");
+        if let Some(found) = words.iter().find(is_said) {
+            return Ok(found.clone());
         }
+        let words: Vec<String> = words.iter().map(|held| typed(held)).collect();
+        Err(Wrong {
+            at: said.at.clone(),
+            said: format!("{name} is {}", words.join(", ")),
+            nearest: nearest(&said.node, words.iter().map(String::as_str)),
+        })
     }
 }
 

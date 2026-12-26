@@ -74,7 +74,7 @@ impl<T: Copy> Within<T> {
     }
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Rng(oorandom::Rand32);
 
 impl Rng {
@@ -119,6 +119,20 @@ impl Rng {
 
     pub fn rand_range(&mut self, range: Range<u32>) -> u32 {
         self.0.rand_range(range)
+    }
+
+    /// A whole number from the lower of `a` and `b` to the higher, each as likely.
+    pub fn whole_between(&mut self, a: i64, b: i64) -> i64 {
+        let above = match u32::try_from(a.abs_diff(b)) {
+            Ok(span) if span < u32::MAX => u64::from(self.rand_range(0..span + 1)),
+            _ => {
+                let drawn = (u64::from(self.0.rand_u32()) << 32) | u64::from(self.0.rand_u32());
+                a.abs_diff(b)
+                    .checked_add(1)
+                    .map_or(drawn, |many| drawn % many)
+            }
+        };
+        a.min(b).wrapping_add_unsigned(above)
     }
 }
 

@@ -7,10 +7,10 @@ use engine::core::content::{
 use engine::core::script::RoutineDef;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaDef;
-use engine::systems::npc::NpcDef;
+use engine::systems::npc::{NpcDef, NpcId};
 use engine::systems::quest::{NEVER_OFFERED, NEVER_TURNED_IN, QuestDef};
 use serde_json::{Value, json};
-use testkit::{Game, Map, path, png};
+use testkit::{Game, Map, chain, path, png};
 
 use crate::support::game;
 
@@ -131,7 +131,8 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
 /// without the thing, and what names the thing without the line that does.
 #[test]
 fn a_game_is_read_without_a_thing_something_is_wrong_with_to_be_mended() {
-    let broken = json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] });
+    let broken =
+        json!({ "script": chain(json!({ "when_started": {} }), json!([{ "no_such_step": {} }])) });
     let runs = json!({ "routines": [{ "routine": path("routine", "broken") }] });
     let guarded = game().routine("broken", broken).npc("guard", 10.0, runs);
     let refused = load_making(
@@ -235,11 +236,14 @@ fn a_game_that_lacks_a_value_is_not_played() {
         let round = json!({
             "who": [{ "what": path("npc", "hermit") }],
             "count": 1,
-            "when_cleared": [{ "wake": { "life": "waves" } }],
         });
+        let wakes = chain(
+            json!({ "when_round_cleared": {} }),
+            json!([{ "wake": { "life": "waves" } }]),
+        );
         let stands = json!([
             { "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } },
-            { "type": "life", "name": "waves", "waves": { "rounds": [round] } },
+            { "type": "life", "name": "waves", "waves": { "rounds": [round] }, "script": wakes },
         ]);
         let game = Game::new()
             .area("start", &Map::of(&["........"; 8]), stands)
@@ -302,9 +306,11 @@ fn made(game: &Game, earlier: Option<Content>) -> Content {
 #[test]
 fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_made() {
     let hunted = |bear: Option<Value>| {
-        let asks = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            { "offer_quest": { "quest": path("quest", "hunt"), "asks": false } },
-        ] } }] });
+        let asks = json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([{ "offer_quest": {
+            "quest": path("quest", "hunt"),
+            "asks": false,
+            "who": testkit::told("player"),
+        } }])) });
         let mut second = json!({ "count": 1 });
         let game = match bear {
             Some(bear) => {
@@ -351,105 +357,109 @@ fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_m
         let warden = made
             .by_path::<NpcDef>(&path("npc", "warden"))
             .expect("the warden");
-        let offers = warden.get(&made).behaviour().does.len();
-        assert_eq!(offers, 1, "{case}: who offers it");
+        assert_eq!(nodes_of(&made, warden), 2, "{case}: who offers it");
     }
 }
 
-/// A step half written is a gap of its file as a goal half written is: the game is made without
-/// the least that holds it, the file names what it still needs, and nobody plays the game until
-/// it is written.
+/// A node half written is a gap of its file as a goal half written is: the game is made without
+/// the least that holds it and the wires that lead there, the file names what it still needs, and
+/// nobody plays the game until it is written.
 #[test]
-fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
-    let talks = |steps: Value| json!({ "when_talked_to": { "reach": 2.0, "do": steps } });
-    let whole = json!({ "wait": { "seconds": 1 } });
-    let step = |lacking: Value| json!({ "does": [talks(json!([whole, lacking]))] });
-    let at = |rest: &str| format!("/does/0/when_talked_to/do/1{rest}");
+fn a_node_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
+    let player = || testkit::told("player");
+    let beside = |key: &str, lacking: Value| {
+        let mut nodes = json!({
+            "talks": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "waits" } },
+            "waits": { "wait": { "seconds": 1 } },
+        });
+        nodes[key] = lacking;
+        nodes
+    };
+    let after = |lacking: Value| {
+        let mut nodes = beside("lacking", lacking);
+        nodes["waits"]["to"] = json!({ "next": "lacking" });
+        nodes
+    };
     let cases = [
         (
             "a step without a value its kind can't be without",
-            step(json!({ "heal": {} })),
-            at("/heal/amount"),
-            1,
+            after(json!({ "heal": { "who": player() } })),
+            "/heal/amount",
+            2,
         ),
         (
             "an if without what it asks",
-            step(json!({ "if": { "then": [{ "wait": { "seconds": 1 } }] } })),
-            at("/if/holds"),
-            1,
-        ),
-        (
-            "an if without what it asks, done where the step before it fails",
-            step(json!({ "take": {
-                "items": [{ "item": path("item", "pelt") }],
-                "else": [{ "if": {} }],
-            } })),
-            at("/take/else/0/if/holds"),
+            after(json!({ "if": {} })),
+            "/if/holds",
             2,
         ),
         (
             "a line without its words",
-            step(json!({ "say": { "text": "" } })),
-            at("/say"),
-            1,
+            after(json!({ "dialogue": { "text": "", "by": "narrator" } })),
+            "/dialogue",
+            2,
         ),
         (
             "an answer without its words",
-            json!({ "does": [talks(json!([
-                { "say": { "text": "Well?" } },
-                { "choose": [{ "label": "" }] },
-            ]))] }),
-            at("/choose"),
-            1,
+            after(testkit::dialogue("Well?", json!([{ "label": "" }]))),
+            "/dialogue/answers/0",
+            3,
         ),
         (
-            "a repeat without a step",
-            step(json!({ "repeat": { "do": [] } })),
-            at("/repeat"),
-            1,
+            "a repeat that leads to no step",
+            after(json!({ "repeat": {} })),
+            "/repeat",
+            2,
         ),
         (
             "damage without its type",
-            step(json!({ "damage": { "amount": 1.0 } })),
-            at("/damage"),
-            1,
+            after(json!({ "damage": { "amount": 1.0, "who": player() } })),
+            "/damage",
+            2,
         ),
         (
-            "a heading without what it can't be without",
-            json!({ "does": [
-                talks(json!([whole])),
-                { "when_told": { "within": 4.0, "do": [whole] } },
-            ] }),
-            "/does/1/when_told/words".to_owned(),
-            1,
+            "a trigger without what it can't be without",
+            beside(
+                "lacking",
+                json!({ "when_told": { "within": 4.0 }, "to": { "next": "waits" } }),
+            ),
+            "/when_told/words",
+            2,
         ),
         (
-            "a heading without what its kind of thing needs of it",
-            json!({ "does": [
-                talks(json!([whole])),
-                { "when_entered": { "do": [whole] } },
-            ] }),
-            "/does/1/when_entered".to_owned(),
-            1,
+            "a trigger without what its kind of thing needs of it",
+            beside(
+                "lacking",
+                json!({ "when_entered": {}, "to": { "next": "waits" } }),
+            ),
+            "/when_entered",
+            2,
+        ),
+        (
+            "a step no wire leads to",
+            beside("lacking", json!({ "wait": { "seconds": 1 } })),
+            "",
+            2,
+        ),
+        (
+            "a value read of no node",
+            after(json!({
+                "heal": { "amount": "full", "who": player() }, "reads": { "player": {} },
+            })),
+            "/reads/player",
+            2,
         ),
     ];
-    for (case, does, pointer, left) in cases {
-        let game = game().resource("pelt", 1).npc("warden", 5.0, does);
-        let made = load_making(
-            game.registry(),
-            Arc::new(game.folder()),
-            version::build(),
-            "the game did not load",
-            LoadPurpose::Check,
-            None,
-            |_| None,
-        )
-        .unwrap_or_else(|report| panic!("{case}: {report}"));
+    for (case, nodes, lacking, left) in cases {
+        let does = json!({ "script": testkit::script(nodes) });
+        let game = game().npc("warden", 5.0, does);
+        let made = made(&game, None);
         let gaps: Vec<(&str, &str, &str)> = made
             .gaps()
             .iter()
             .map(|gap| (gap.file.as_str(), gap.at.pointer(), gap.problem.rule))
             .collect();
+        let pointer = format!("/script/nodes/lacking{lacking}");
         assert_eq!(
             gaps,
             [("warden.npc.json", pointer.as_str(), "needed")],
@@ -458,9 +468,7 @@ fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
         let warden = made
             .by_path::<NpcDef>(&path("npc", "warden"))
             .unwrap_or_else(|| panic!("{case}: the warden is read"));
-        let does = warden.get(&made).behaviour().does;
-        let steps: usize = does.iter().map(|heading| heading.steps().len()).sum();
-        assert_eq!((does.len(), steps), (1, left), "{case}: less what lacks");
+        assert_eq!(nodes_of(&made, warden), left, "{case}: less what lacks");
 
         let refused = refused(game);
         let rules: Vec<&str> = (refused.errors.iter())
@@ -468,6 +476,11 @@ fn a_step_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             .collect();
         assert_eq!(rules, ["needed"], "{case}: nobody plays it");
     }
+}
+
+fn nodes_of(content: &Content, npc: NpcId) -> usize {
+    let script = npc.get(content).behaviour().script;
+    script.map_or(0, |script| script.nodes.len())
 }
 
 #[test]

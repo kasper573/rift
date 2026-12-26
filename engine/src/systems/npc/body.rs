@@ -2,7 +2,6 @@ use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum::IntoStaticStr;
 
 use crate::core::content::Content;
 use crate::core::math::{Pos, Rect, Rng, Size};
@@ -11,7 +10,7 @@ use crate::core::script::{
     Answer, Arrow, Compiler, EffectDef, EffectStep, Eval, FlowCx, ScriptFault, Value, ValueType,
 };
 use crate::core::script::{
-    EffectCall, EffectLook, Expr, FlowKey, Instances, Reach, ReachDef, RunnerKind, Vocabulary,
+    EffectCall, EffectLook, Expr, FlowKey, Instances, NEXT, Reach, ReachDef, RunnerKind, Vocabulary,
 };
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
@@ -60,8 +59,7 @@ pub enum Act {
     Attack { target: Entity, within: Meters },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Next,
     Arrived,
@@ -72,8 +70,15 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub fn name(self) -> &'static str {
-        self.into()
+    pub const fn name(self) -> &'static str {
+        match self {
+            Outcome::Next => NEXT,
+            Outcome::Arrived => "arrived",
+            Outcome::Blocked => "blocked",
+            Outcome::Defeated => "defeated",
+            Outcome::Lost => "lost",
+            Outcome::Interrupted => "interrupted",
+        }
     }
 }
 
@@ -700,9 +705,6 @@ impl EffectDef for WalkTo {
         false
     }
     crate::outputs!(Outcome::Arrived.name() => arrived, Outcome::Blocked.name() => blocked, Outcome::Interrupted.name() => interrupted);
-    fn fails(&self) -> &'static [&'static str] {
-        &["blocked", "interrupted"]
-    }
     fn pauses(&self) -> bool {
         true
     }

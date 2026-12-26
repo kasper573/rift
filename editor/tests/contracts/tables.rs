@@ -9,7 +9,7 @@ use engine::core::content::fields_file;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use testkit::{GEAR, Game, path};
+use testkit::{GEAR, Game, chain, path, told};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::page::{Page, Sheet, file_of};
@@ -669,10 +669,10 @@ fn a_row_of_what_a_thing_does_is_a_column_that_gives_it_changes_it_and_takes_it_
         "the number stays as it reads"
     );
     sheet.mark(&mut editor, &cape, ARMOR);
-    sheet.type_over(&mut editor, "level(me) * 2", Key::Enter);
+    sheet.type_over(&mut editor, "level(user) * 2", Key::Enter);
     let formula = held(&mut editor, &cape)[0]["boost"]["by"].clone();
     assert!(formula.is_object(), "{formula}");
-    assert_eq!(sheet.cell(&cape, ARMOR).0, "level(me) * 2");
+    assert_eq!(sheet.cell(&cape, ARMOR).0, "level(user) * 2");
     sheet.type_over(&mut editor, "25%", Key::Enter);
     assert_eq!(held(&mut editor, &cape)[0]["boost"]["by"], 0.25);
     for _ in 0..3 {
@@ -823,15 +823,15 @@ fn a_column_is_worked_out_by_an_expression_that_lists_the_other_columns() {
 }
 
 #[test]
-fn a_step_under_a_heading_is_a_column_of_the_kinds_that_can_do_it() {
+fn a_step_after_a_trigger_is_a_column_of_the_kinds_that_can_do_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let damage = |amount: f64| json!({ "damage": { "type": "none", "amount": amount } });
+    let damage = |amount: f64| json!({ "damage": { "type": "none", "amount": amount, "who": told("target") } });
     let skill = |steps: Value| {
         json!({
             "name": "Strike",
             "icon": "icons/hero.png",
             "points": [1],
-            "does": [{ "when_used": { "do": steps } }],
+            "script": chain(json!({ "when_used": {} }), steps),
         })
     };
     let game = support::game()
@@ -852,9 +852,9 @@ fn a_step_under_a_heading_is_a_column_of_the_kinds_that_can_do_it() {
     sheet.type_over(&mut editor, "+50%", Key::Enter);
     let amounts = |editor: &mut Editor, skill: &str| -> Vec<Value> {
         let file = file_of(editor, skill);
-        let steps = file["does"][0]["when_used"]["do"].as_array().cloned();
-        let steps = steps.unwrap_or_default().into_iter();
-        steps.map(|step| step["damage"]["amount"].clone()).collect()
+        let nodes = file["script"]["nodes"].as_object().expect("its nodes");
+        let blows = nodes.values().filter_map(|node| node.get("damage"));
+        blows.map(|blow| blow["amount"].clone()).collect()
     };
     assert_eq!(amounts(&mut editor, &strike), [7.5]);
     assert_eq!(amounts(&mut editor, &twice), [6.0, 6.0]);

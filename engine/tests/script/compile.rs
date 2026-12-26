@@ -16,7 +16,7 @@ use engine::systems::quest::{Completes, Decides};
 use engine::systems::shop::OpensShop;
 use engine::systems::shop::ShopDef;
 use serde_json::{Value, json};
-use testkit::{Declared, path};
+use testkit::{Declared, chain, path, told};
 
 use crate::behaving::{compiled, content, refused};
 use crate::game::{gulls, parse, sails};
@@ -29,21 +29,38 @@ fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if(
     let honesty_box = id::<ShopDef>("box");
     let place = Place::ground(id::<AreaDef>("forest"), Pos::new(3.0, 18.0));
 
-    let toll = talked_to(json!([
-        { "say": { "text": "Pay or go.", "by": "narrator" } },
-        { "choose": [
-            { "label": "Pay.", "do": [
-                { "take": { "items": [{ "item": path("item", "gold"), "count": 5 }] } },
-                { "give": { "item": path("item", "pass") } },
-                { "send_to": { "to": { "area": path("area", "forest"), "x": 3.0, "y": 18.0 } } },
-            ] },
-            { "label": "Go.", "do": [
-                { "wait": { "seconds": 1 } },
-                { "remember": { "memory": path("memories", "bribed") } },
-                { "open_shop": { "shop": path("shop", "box") } },
-            ] },
-        ] },
-    ]));
+    let player = told("player");
+    let toll = json!({ "script": { "nodes": {
+        "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "ask" } },
+        "ask": { "dialogue": { "text": "Pay or go.", "by": "narrator", "answers": [
+            { "label": "Pay.", "to": "take" },
+            { "label": "Go.", "to": "wait" },
+        ] } },
+        "take": {
+            "take": { "items": [{ "item": path("item", "gold"), "count": 5 }], "who": player },
+            "reads": { "player": { "when_talked_to": "player" } },
+            "to": { "next": "give" },
+        },
+        "give": {
+            "give": { "item": path("item", "pass"), "who": player },
+            "reads": { "player": { "when_talked_to": "player" } },
+            "to": { "next": "send" },
+        },
+        "send": {
+            "send_to": { "to": { "area": path("area", "forest"), "x": 3.0, "y": 18.0 }, "who": player },
+            "reads": { "player": { "when_talked_to": "player" } },
+        },
+        "wait": { "wait": { "seconds": 1 }, "to": { "next": "remember" } },
+        "remember": {
+            "remember": { "memory": path("memories", "bribed"), "who": player },
+            "reads": { "player": { "when_talked_to": "player" } },
+            "to": { "next": "open" },
+        },
+        "open": {
+            "open_shop": { "shop": path("shop", "box"), "who": player },
+            "reads": { "player": { "when_talked_to": "player" } },
+        },
+    } } });
     let procedures = compiled(content(), "npc", toll).expect("compiles");
     let may_do = &procedures[0].may_do;
 
@@ -61,7 +78,7 @@ fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if(
 
     {
         let decides = talked_to(json!([
-            { "decide": { "quest": path("quest", "plea"), "path": "Keep them" } },
+            { "decide": { "quest": path("quest", "plea"), "path": "Keep them", "who": player } },
         ]));
         let procedures = compiled(content(), "npc", decides).expect("compiles");
         let reaches = &procedures[0].may_do.reaches;
@@ -76,11 +93,21 @@ fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if(
         );
     }
     {
-        let either = json!({ "does": [{ "when_entered": { "do": [{ "if": {
-            "holds": { "type": "not", "of": true },
-            "then": [{ "notify": { "notice": gulls() } }],
-            "else": [{ "notify": { "notice": sails() } }],
-        } }] } }] });
+        let notify = |notice: Value| {
+            json!({
+                "notify": { "notice": notice, "who": told("visitor") },
+                "reads": { "visitor": { "when_entered": "visitor" } },
+            })
+        };
+        let either = json!({ "script": { "nodes": {
+            "when_entered": { "when_entered": {}, "to": { "next": "if" } },
+            "if": {
+                "if": { "holds": { "type": "not", "of": true } },
+                "to": { "yes": "gulls", "no": "sails" },
+            },
+            "gulls": notify(gulls()),
+            "sails": notify(sails()),
+        } } });
         let procedures = compiled(content(), "area", either).expect("compiles");
 
         let reaches = &procedures[0].may_do.reaches;
@@ -122,8 +149,10 @@ fn steps_that_name_what_is_not_there_are_refused_naming_why() {
     let no_such_task = json!({ "quest": path("quest", "x_marks"), "task": "no_such_task" });
     let mut asked = no_such_task.clone();
     asked["type"] = json!("task_done");
+    let mut finishes = no_such_task.clone();
+    finishes["who"] = told("player");
     for (what, steps) in [
-        ("a step", json!([{ "finish_task": no_such_task }])),
+        ("a step", json!([{ "finish_task": finishes }])),
         (
             "a word",
             json!([{ "keep": { "name": "found", "value": asked } }]),
@@ -136,9 +165,9 @@ fn steps_that_name_what_is_not_there_are_refused_naming_why() {
         );
     }
 
-    let counted = |heading: &str| {
-        let steps = json!([{ "keep": { "name": "found", "value": { "type": "how_many" } } }]);
-        json!({ "does": [{ heading: { "do": steps } }] })
+    let counted = |trigger: &str| {
+        let steps = json!([{ "keep": { "name": "found", "value": told("how_many") } }]);
+        json!({ "script": chain(json!({ trigger: {} }), steps) })
     };
     assert_eq!(
         refused(content(), "shop", counted("when_traded")),
@@ -147,13 +176,15 @@ fn steps_that_name_what_is_not_there_are_refused_naming_why() {
     );
     let refused = refused(content(), "object", counted("when_started"));
     assert!(
-        refused.iter().any(|why| why.contains("unknown field")),
+        refused
+            .iter()
+            .any(|why| why.contains("hands on nothing, not `how_many`")),
         "nothing is counted as a thing starts: {refused:?}"
     );
 }
 
 fn talked_to(steps: Value) -> Value {
-    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
+    json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), steps) })
 }
 
 fn id<Row: ContentFile>(key: &str) -> ContentId<Row> {

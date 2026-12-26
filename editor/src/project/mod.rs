@@ -565,7 +565,6 @@ pub struct Project {
     unverified: Option<Unverified>,
     checked: Option<Checked>,
     refused: Option<RefusedEdit>,
-    taken_back: u64,
     /// The revision of the files whose load to be worked on is being held to every rule, while
     /// it is.
     verifying: Option<u64>,
@@ -736,7 +735,6 @@ impl Project {
             moved_since_load: Vec::new(),
             typed: typed::TypedFiles::default(),
             unverified: None,
-            taken_back: 0,
             checked: None,
             refused: None,
             verifying: None,
@@ -1047,7 +1045,6 @@ impl Project {
                 Some(before) => {
                     self.files = before.files;
                     self.history = before.history;
-                    self.taken_back += 1;
                     self.refused = Some(RefusedEdit {
                         label: match before.later {
                             0 => before.label,
@@ -1101,16 +1098,6 @@ impl Project {
         self.loading()
             && (edit.changes.iter().any(|change| change.bytes.is_none())
                 || !self.filled_folders(&edit.changes).is_empty())
-    }
-
-    /// Whether an edit made still waits for a load to tell whether the folder loads with it.
-    pub(crate) fn awaits_load(&self) -> bool {
-        self.unverified.is_some()
-    }
-
-    /// How many times a load has taken edits back since the folder was opened.
-    pub(crate) fn taken_back(&self) -> u64 {
-        self.taken_back
     }
 
     /// The edit the last load took back, once: what the folder didn't load for after it.

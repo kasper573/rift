@@ -9,18 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
-use crate::core::content::Content;
+use crate::core::content::{Content, SchemaMark};
 use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
-use crate::core::script::RunnerKind;
-use crate::core::script::formula::plain_words;
 use crate::core::script::steps::plain_steps;
 use crate::core::script::{
-    After, Expr, Heading, Lowering, NoHeading, Node, Steps, Trigger, TriggerDef,
-};
-use crate::core::script::{
-    Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, Instances, NEXT,
-    ScriptEvent, ScriptFault, Value, ValueType, Vocabulary,
+    Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, HandedOn, Hands,
+    Instances, NEXT, NoTrigger, RunnerKind, Says, ScriptEvent, ScriptFault, ScriptOwner, StepGroup,
+    Trigger, TriggerDef, Value, ValueType, Vocabulary,
 };
 use crate::core::time;
 use crate::core::units::StoreyPos;
@@ -31,7 +27,6 @@ use crate::systems::area::group::CopyKey;
 use crate::systems::area::meant;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
-use crate::systems::area::steps::only;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
     self, Area, AreaId, AreaWalk, LaidModule, Resident, TimeOfDayName, Wild,
@@ -943,7 +938,7 @@ fn tell<E: RoundEvent>(world: &mut World, at: SpawnerAt, spawner: &Spawner, popu
             move |event: &ScriptEvent| {
                 event
                     .downcast_ref::<E>()
-                    .is_some_and(|event| event.life() == at)
+                    .is_some_and(|event| event.is_of(at, population as u32 + 1))
             },
         );
     }
@@ -1551,11 +1546,13 @@ fn turn_of(spawners: &SpawnerEntries, at: SpawnerAt) -> u32 {
 
 /// What a round's event hands its script: the round it concerns, numbered from 1 in the order its
 /// life lists them, and the middle of where the life lives.
-const ROUND_FIELDS: &[(&str, ValueType)] =
-    &[("round", ValueType::Integer), ("at", ValueType::Point)];
+const ROUND_FIELDS: &[(&str, ValueType)] = &[(ROUND, ValueType::Integer), ("at", ValueType::Point)];
+
+const ROUND: &str = "round";
 
 trait RoundEvent: EventDef {
-    fn life(&self) -> SpawnerAt;
+    /// Whether it is told of the round `round` of `life`, counted from 1.
+    fn is_of(&self, life: SpawnerAt, round: u32) -> bool;
 }
 
 macro_rules! round_events {
@@ -1564,6 +1561,8 @@ macro_rules! round_events {
         #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
         pub struct $name {
             pub life: SpawnerAt,
+            /// The round it is told of, counted from 1: any where it names none.
+            pub round: Option<u32>,
         }
 
         impl EventDef for $name {
@@ -1581,8 +1580,8 @@ macro_rules! round_events {
         }
 
         impl RoundEvent for $name {
-            fn life(&self) -> SpawnerAt {
-                self.life
+            fn is_of(&self, life: SpawnerAt, round: u32) -> bool {
+                self.life == life && self.round.is_none_or(|told| told == round)
             }
         }
     )*};
@@ -1602,99 +1601,86 @@ plain_steps! {
     };
 }
 
-plain_words! {
-    ThereWord {} gives Point told as ["at"] => |_word, cx| cx.told("at", "nothing was cleared here");
-}
-
-/// What the area does as a round of a life begins, or as the last of it falls.
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RoundSteps {
-    pub when_started: Option<Steps>,
-    pub when_cleared: Option<Steps>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RoundTurn {
-    Started,
-    Cleared,
-}
-
-/// One of the two lists of a round, as a heading of the whole area.
-#[derive(Clone)]
-struct RoundHeading {
-    life: SpawnerAt,
-    /// Which of the life's rounds, from 1.
-    round: u32,
-    turn: RoundTurn,
-    steps: Steps,
-}
-
-impl RoundSteps {
-    pub fn is_empty(&self) -> bool {
-        self.when_started.is_none() && self.when_cleared.is_none()
-    }
-
-    /// The headings of the area that `round`, counted from 1, of its life kept at `life` comes
-    /// to.
-    pub fn headings(&self, life: SpawnerAt, round: u32) -> Vec<Trigger> {
-        [
-            (RoundTurn::Started, &self.when_started),
-            (RoundTurn::Cleared, &self.when_cleared),
-        ]
-        .into_iter()
-        .filter_map(|(turn, steps)| {
-            Some(Trigger::new(RoundHeading {
-                life,
-                round,
-                turn,
-                steps: steps.clone()?,
-            }))
-        })
-        .collect()
-    }
-}
-
-impl TriggerDef for RoundHeading {
-    fn steps(&self) -> &Steps {
-        &self.steps
-    }
-
-    fn event(&self, heading: &Heading) -> Result<ScriptEvent, NoHeading> {
-        let life = self.life;
-        match self.turn {
-            RoundTurn::Started => only(heading.owner, &[AREA_RUNNER], RoundStarted { life }),
-            RoundTurn::Cleared => only(heading.owner, &[AREA_RUNNER], RoundCleared { life }),
+/// Declares the triggers of the rounds of a life, whose script alone has them.
+macro_rules! round_triggers {
+    ($($trigger:ident answers $event:ident;)*) => {$(
+        #[skip_serializing_none]
+        #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $trigger {
+            #[schemars(transform = SchemaMark::Blank.with("any round"))]
+            pub round: Option<u32>,
         }
-    }
 
-    fn field(&self) -> Option<&'static str> {
-        Some(match self.turn {
-            RoundTurn::Started => "when_started",
-            RoundTurn::Cleared => "when_cleared",
-        })
-    }
+        impl TriggerDef for $trigger {
+            fn owners() -> &'static [RunnerKind] {
+                &[AREA_RUNNER]
+            }
 
-    fn before(&self, cx: &mut Lowering, steps: After) -> After {
-        let yes = cx.arrow(&steps);
-        cx.emit(Node::If {
-            test: Expr::Equal {
-                a: Box::new(Expr::Event {
-                    event: "round".to_owned(),
-                }),
-                b: Box::new(Expr::Int(i64::from(self.round))),
-            },
-            yes,
-            no: Arrow::default(),
-        })
-    }
+            fn is_of(owner: &ScriptOwner) -> bool {
+                owner.facts.get::<SpawnerAt>().is_some()
+            }
+
+            fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+                vec![
+                    HandedOn::told("place", "at", ValueType::Point).always(),
+                    HandedOn::told("round", ROUND, ValueType::Integer).always(),
+                ]
+            }
+
+            fn event(&self, owner: &ScriptOwner) -> Result<ScriptEvent, NoTrigger> {
+                let life = owner.facts.get::<SpawnerAt>();
+                let life = *life.ok_or(NoTrigger::Needs("a life"))?;
+                Ok(ScriptEvent::new($event {
+                    life,
+                    round: self.round,
+                }))
+            }
+        }
+    )*};
+}
+
+round_triggers! {
+    WhenRoundStarted answers RoundStarted;
+    WhenRoundCleared answers RoundCleared;
+}
+
+/// The round of its life that `trigger` names, counted from 1: none for one of any round, or of
+/// something else.
+pub fn round_named(trigger: &Trigger) -> Option<u32> {
+    let started = trigger.downcast_ref::<WhenRoundStarted>();
+    let cleared = trigger.downcast_ref::<WhenRoundCleared>();
+    let named = started.map(|started| started.round);
+    named.or(cleared.map(|cleared| cleared.round))?
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<WakeStep>("wake")
-        .word::<ThereWord>("there")
+        .step::<WakeStep>(
+            "wake",
+            StepGroup::World,
+            Says::new(
+                "Wake a life",
+                "Has a life of the area come.",
+                "*wake* {life}",
+            ),
+        )
+        .trigger::<WhenRoundStarted>(
+            "when_round_started",
+            Says::new(
+                "When a round begins",
+                "A round of the life comes.",
+                "When round {round|any} begins",
+            ),
+        )
+        .trigger::<WhenRoundCleared>(
+            "when_round_cleared",
+            Says::new(
+                "When a round is cleared",
+                "The last of a round falls.",
+                "When round {round|any} is cleared",
+            ),
+        )
         .effect::<WakeLife>("wake_life")
         .event::<RoundStarted>("round_started")
         .event::<RoundCleared>("round_cleared");

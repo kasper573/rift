@@ -617,32 +617,50 @@ character can remember. A row goes by its `word`, unique in its table, and that 
 other file names it by. The rarities stand from the most common to the rarest. A row players keep
 something of states as its `id` what they know it by, once its word is another.
 
-What a thing does stands in its own file, under headings that say when: `when_used`, `when_talked_to`,
-`when_hit`, `every` so many seconds, and so on, each with the list of steps it then does in order. A
-step is one thing done (`damage`, `give`, `say`, `move`), and some hold lists of their own: `if` with
-what to do then and else, `repeat`, `random`, the answers of a `choose`. A step that can fail says in
-its `else` what happens then, and without one the list ends there. What holds for as long as the thing
-lasts (a boost, a ward, a shield) is no step but a row of `while_active`. A list several places lead to
-is a topic, named under `topics` and gone to by name. Where a step takes a number or someone it takes a
-formula: a number as it stands, or what the game is asked as the step is done, in which *me* is whoever
-the thing is or belongs to and *them* whoever the heading is about.
+What a thing does stands in its own file as its `script`: nodes, each under a key of its own, that lead
+to each other. A trigger says when the script begins (`when_used`, `when_talked_to`, `when_hit`, `every`
+so many seconds, and so on), and a script has as many as it needs. A step is one thing done (`damage`,
+`give`, `dialogue`, `move`). `to` names the node each of a node's ways out leads to: `next` as it is done,
+`if_unable` where a step can fail, `yes` and `no` of an `if`, each answer of a `dialogue`. Any number of
+ways may lead to the same node, and the script ends at one that leads nowhere. What holds for as long as
+the thing lasts (a boost, a ward, a shield) is no step but a row of `while_active`.
+
+Where a step takes a number or someone it takes a formula: a number as it stands, or what the game is
+asked as the step is done. The thing itself goes by a word of its kind: `creature`, the `user` of an item
+or a skill, the `bearer` of a status, the `sender` of a command. What a trigger or a step learns it hands
+on as a value, such as who was hit and how hard: `reads` names the values a node reads, each with the
+node that hands it on and what that one calls it, and its formulas read them by those names. A node reads
+only what every way there has handed on, and the load says where one doesn't.
 
 ```json
 {
-  "does": [
-    { "when_used": { "do": [
-      { "animate": { "move": "attack" } },
-      { "damage": { "type": "slashing", "amount": { "type": "stat", "stat": "damage" } } }
-    ] } }
-  ]
+  "script": {
+    "nodes": {
+      "when_used": { "when_used": {}, "to": { "next": "swing" } },
+      "swing": { "animate": { "move": "attack" }, "to": { "next": "damage" } },
+      "damage": {
+        "damage": {
+          "who": { "type": "value", "value": "target" },
+          "type": "slashing",
+          "amount": { "type": "stat", "stat": "damage" }
+        },
+        "reads": { "target": { "when_used": "target" } }
+      }
+    }
+  }
 }
 ```
 
-What several things do alike is a routine, a file of its own (`<name>.routine.json`) holding the same
-headings, rows and topics, and what it `asks` of whoever uses it. A thing names the routines it uses
-under `routines`, each with what it fills in. A creature's `skills` list what it can do in the order it
-prefers them, each with `when` it may be used, and the step `use_skills` uses the first that can be.
-A mistake in a step is told at the step: the file, the heading, the step by its place and the value.
+A script's `layout` holds where each node stands on its diagram and how the wires are bent, by the nodes'
+keys. The game never reads it.
+
+What several things do alike is a routine, a file of its own (`<name>.routine.json`) holding a script and
+rows of its own, and what it `asks` of whoever uses it, which its triggers hand on. A thing names the
+routines it uses under `routines`, each with what it fills in. A routine may also be a part of a script:
+the step `run` goes through it from its `when_run` and then goes on, unless a step of the part can't be
+done and leads nowhere for it, which ends the whole script. A creature's `skills` list what it can do in
+the order it prefers them, each with `when` it may be used, and the step `use_skills` uses the first that
+can be. A mistake in a script is told at its node: the file, the node by its key and the value.
 
 A content deploy needs no client build: the server restarts on the new folder, and players reconnect,
 sync the changed files and rejoin.

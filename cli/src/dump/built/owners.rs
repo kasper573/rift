@@ -10,7 +10,7 @@ use engine::core::content::serial::json_of;
 use engine::core::script::lasting::in_line;
 use engine::core::script::{
     Arrow, BehavingRow, Choice, DialogueCamera, DialogueLine, DialogueNode, Exit, Lowered,
-    LoweredOwners, Node, OwnerRow, RunTopic, ScriptEffect, ScriptEvent, Scripts, Target, ValueType,
+    LoweredOwners, Node, OwnerRow, RunPart, ScriptEffect, ScriptEvent, Scripts, Target, ValueType,
     VarValue, Variable, VariableType,
 };
 use engine::core::text::TextFx;
@@ -217,10 +217,11 @@ enum Doing {
     Set {
         values: Vec<Assigned>,
     },
-    /// A topic done as part of the list, and what the list hands it and keeps of it.
-    RunTopic {
+    /// A part of a routine done on the way, what it is handed, and what of it is kept, each by its
+    /// name there and the name it is kept by.
+    RunPart {
         hands: Vec<Handed>,
-        keeps: Vec<String>,
+        keeps: Vec<(String, String)>,
         does: Vec<Trigger>,
     },
     Dialogue(Talk),
@@ -469,7 +470,7 @@ impl<'c> Book<'c> {
         })
     }
 
-    /// What `row` does by the steps it says, the inputs `open` left for whoever runs them to
+    /// What `row` does by the script it has, the inputs `open` left for whoever runs them to
     /// fill.
     fn owned(&mut self, row: OwnerRow, open: &BTreeSet<String>) -> io::Result<Owned> {
         self.told.insert(row);
@@ -550,7 +551,7 @@ fn filled(
     Ok(values)
 }
 
-/// Nodes as one of their owners runs them: those its steps were lowered to, or those the engine
+/// Nodes as one of their owners runs them: those its script was lowered to, or those the engine
 /// wrote for it.
 struct Reading<'b, 'c> {
     book: &'b Book<'c>,
@@ -562,7 +563,7 @@ struct Reading<'b, 'c> {
     values: HashMap<String, Value>,
     /// The inputs whoever runs the nodes has yet to fill.
     open: BTreeSet<String>,
-    /// What the nodes were lowered with, where steps were.
+    /// What the nodes were lowered with, where a script was.
     lowered: Option<&'b Lowered>,
 }
 
@@ -633,7 +634,6 @@ impl Reading<'_, '_> {
 
     /// What `event` sets off from `next`, passing over the nodes `lifted` out of it.
     fn trigger(&self, event: &ScriptEvent, next: &Arrow, lifted: &[&str]) -> io::Result<Trigger> {
-        // An arrow to an end is told as a script's arrow nobody drew was: as none.
         let past = |arrow: &Arrow| -> Option<String> {
             let mut to = arrow.to()?;
             while lifted.contains(&to) {
@@ -644,7 +644,7 @@ impl Reading<'_, '_> {
                     .into_iter()
                     .find_map(|(_, arrow)| arrow.to())?;
             }
-            (!matches!(self.nodes.get(to), Some(Node::End { .. }))).then(|| to.to_owned())
+            Some(to.to_owned())
         };
         let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
         let mut order: Vec<(&Node, String)> = Vec::new();
@@ -703,24 +703,18 @@ impl Reading<'_, '_> {
                     self.path
                 )));
             }
-            Node::End { .. } => {
-                return Err(io::Error::other(format!(
-                    "{} goes on to the end {name:?}",
-                    self.path
-                )));
-            }
-            Node::RunTopic(RunTopic {
+            Node::RunPart(RunPart {
                 callee,
                 hands,
                 keeps,
                 ..
             }) => {
-                let topic = self.book.lowered(callee, &self.open)?;
-                let mut does = (topic.events())
-                    .map(|(_, event, next)| topic.trigger(event, next, &[]))
+                let part = self.book.lowered(callee, &self.open)?;
+                let mut does = (part.events())
+                    .map(|(_, event, next)| part.trigger(event, next, &[]))
                     .collect::<io::Result<Vec<_>>>()?;
                 sort_written(&mut does)?;
-                Doing::RunTopic {
+                Doing::RunPart {
                     hands: hands
                         .iter()
                         .map(|(name, value)| {

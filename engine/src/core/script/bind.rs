@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::behaviour::{Behaviour, Script};
 use super::compile::{Compiler, OwnerRow, Procedure, Scripts, compile_lowered, compile_nodes};
 use super::formula::Formula;
-use super::lower::{Behaving, Facts, Lowered, Me, StepFault, Them, lower_behaviour, lower_formula};
-use super::steps::Behaviour;
+use super::handed::HandedOn;
+use super::lower::{Behaving, Facts, Lowered, Stands, StepFault, lower_behaviour, lower_formula};
+use super::routine::RoutineDef;
 use super::vocabulary::Vocabulary;
 use super::{Expr, Instances, Node, Owner, RunnerKind, ScriptError, ValueType, Variable};
 use crate::core::content::{
@@ -20,7 +22,7 @@ pub trait BehavingRow: ContentFile {
 
     fn behaviour(&self) -> Behaviour;
 
-    /// What its own fields tell the lowering of its steps.
+    /// What its own fields tell the lowering of its script.
     fn facts(&self, _content: &Content, _id: ContentId<Self>) -> Facts {
         Facts::default()
     }
@@ -59,6 +61,9 @@ impl<'a> Behaving<'a> {
     }
 }
 
+/// What a value wire that nothing reads should have been.
+const UNREAD: &str = "a value something the node says reads, or no wire";
+
 /// Where a script is written: the file and the place in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScriptSite {
@@ -78,8 +83,8 @@ pub struct Bind {
     refused: Vec<(ScriptSite, ContentProblem)>,
 }
 
-/// What the steps of every owner that says what it does in steps were lowered to as the game
-/// loaded: its rows and each of its headings, in the order it holds them.
+/// What the script of every owner that has one was lowered to as the game loaded: its rows, and
+/// what each of its triggers leads to, in the order they are written in.
 #[derive(Resource, Clone, Default)]
 pub struct LoweredOwners(Arc<HashMap<OwnerRow, Vec<Arc<Lowered>>>>);
 
@@ -88,9 +93,9 @@ impl LoweredOwners {
         self.0.get(&row).map_or(&[], Vec::as_slice)
     }
 
-    /// Every node the steps of the game were lowered to, those of the topics they run among them,
-    /// in the order of the files they are written in. A step several owners do, as things do what
-    /// their prop does, is there once.
+    /// Every node the scripts of the game were lowered to, those of the parts they run among them,
+    /// in the order of the files they are written in. A node of a script several owners share, as
+    /// things do what their prop does, is there once.
     pub fn nodes(&self) -> Vec<LoweredNode<'_>> {
         let mut todo: Vec<&Arc<Lowered>> = self.0.values().flatten().collect();
         let mut seen = HashSet::new();
@@ -100,7 +105,7 @@ impl LoweredOwners {
                 continue;
             }
             for (name, node) in &lowered.nodes {
-                if let Node::RunTopic(run) = node {
+                if let Node::RunPart(run) = node {
                     todo.push(&run.callee);
                 }
                 nodes.push(LoweredNode {
@@ -117,18 +122,18 @@ impl LoweredOwners {
     }
 }
 
-/// A node the steps of an owner were lowered to.
+/// A node the script of an owner was lowered to.
 pub struct LoweredNode<'l> {
     /// What errors call its owner.
     pub label: &'l str,
     name: &'l str,
     pub node: &'l Node,
-    /// The step it comes from.
+    /// The node of the file it comes from.
     pub site: Option<&'l ScriptSite>,
 }
 
-/// The conditions things state by themselves in a field of their own, apart from any list: each
-/// a formula where *me* is whoever it is asked of, lowered as the game loads.
+/// The conditions things state by themselves in a field of their own, apart from any script: each
+/// a formula asked of whoever stands for the thing, lowered as the game loads.
 #[derive(Resource, Clone, Default)]
 pub struct Conditions(Arc<HashMap<(OwnerRow, &'static str), Expr>>);
 
@@ -140,11 +145,11 @@ impl Conditions {
 }
 
 impl Bind {
-    /// Lowers the condition the thing `behaving` states in its field `field`, asked of whoever is
-    /// its *me*, apart from what the thing does. Tells whether it can be asked.
+    /// Lowers the condition the thing `behaving` states in its field `field`, asked of whoever
+    /// stands for it, apart from what the thing does. Tells whether it can be asked.
     pub fn judge(&mut self, behaving: &Behaving, field: &'static str, condition: &Formula) -> bool {
         let pointer = format!("/{field}");
-        let lowered = lower_formula(behaving, &pointer, condition, Me::Subject, Them::Nobody);
+        let lowered = lower_formula(behaving, &pointer, condition, Stands::AsSubject, Vec::new());
         let asked = self.asked(
             behaving,
             &pointer,
@@ -157,16 +162,17 @@ impl Bind {
         judged
     }
 
-    /// Holds a condition at `pointer` in the file of `behaving`, whose *me* is the thing itself
-    /// and whose *them* whoever it acts on, to what a condition can be there, where no list may
-    /// read it. Tells whether it can be asked.
+    /// Holds a condition at `pointer` in the file of `behaving`, a thing with a body of its own that
+    /// is told `told` there, to what a condition can be, where no script may read it. Tells whether
+    /// it can be asked.
     pub fn check_condition(
         &mut self,
         behaving: &Behaving,
         pointer: &str,
         condition: &Formula,
+        told: Vec<HandedOn>,
     ) -> bool {
-        let lowered = lower_formula(behaving, pointer, condition, Me::Owner, Them::Subject);
+        let lowered = lower_formula(behaving, pointer, condition, Stands::AsItself, told);
         let compiler = Compiler::of_owner(behaving.content, behaving.row);
         self.asked(behaving, pointer, lowered, compiler).is_some()
     }
@@ -205,35 +211,54 @@ impl Bind {
         }));
     }
 
-    /// Lowers and compiles what `behaving` does. Tells whether it all compiled: a thing whose
-    /// steps don't has failed, so the rules about what it does leave it to its own errors.
-    pub fn behave(&mut self, behaving: &Behaving, behaviour: &Behaviour) -> bool {
+    /// Lowers what `behaving` does, unless something of it is refused, which is told.
+    pub fn lower(
+        &mut self,
+        behaving: &Behaving,
+        behaviour: &Behaviour,
+    ) -> Option<Vec<Arc<Lowered>>> {
+        self.check_layout(&behaving.label, &behaving.site, behaviour.script.as_ref());
         if behaviour.is_empty() {
-            return true;
+            return Some(Vec::new());
         }
         let lowered = match lower_behaviour(behaving, behaviour) {
             Ok(lowered) => lowered,
             Err(faults) => {
                 self.fault(behaving, faults);
-                return false;
+                return None;
             }
+        };
+        for of_trigger in &lowered {
+            for site in &of_trigger.unread {
+                let problem = ContentProblem::new("never read", &of_trigger.label, UNREAD).flaw();
+                self.refuse(site.clone(), problem);
+            }
+        }
+        Some(lowered)
+    }
+
+    /// Lowers and compiles what `behaving` does. Tells whether it all compiled: a thing whose
+    /// script doesn't has failed, so the rules about what it does leave it to its own errors.
+    pub fn behave(&mut self, behaving: &Behaving, behaviour: &Behaviour) -> bool {
+        let Some(lowered) = self.lower(behaving, behaviour) else {
+            return false;
         };
         let told = BTreeMap::new();
         let mut procedures = Vec::new();
         let mut compiled = true;
-        for heading in &lowered {
+        for of_trigger in &lowered {
             match compile_lowered(
                 behaving.content,
                 behaving.row,
                 &behaving.label,
-                heading,
+                of_trigger,
                 &told,
             ) {
                 Ok(procedure) => procedures.push(procedure),
                 Err(error) => {
                     compiled = false;
                     self.refused
-                        .push(error_at_step(&behaving.site, heading, error));
+                        .push(error_at_step(&behaving.site, of_trigger, error));
                 }
             }
         }
@@ -244,14 +269,32 @@ impl Bind {
         compiled
     }
 
-    /// Keeps what the steps of `row` were lowered to, for whoever compiles or reads them later.
+    /// Keeps what the script of `row` was lowered to, for whoever compiles or reads them later.
     pub fn keep_lowered(&mut self, row: OwnerRow, lowered: Vec<Arc<Lowered>>) {
         self.lowered.entry(row).or_default().extend(lowered);
     }
 
-    /// Refuses what is written at `site`.
+    /// Tells of what is wrong with what is written at `site`, once however many things share it.
     pub fn refuse(&mut self, site: ScriptSite, problem: ContentProblem) {
-        self.refused.push((site, problem));
+        let told = (site, problem);
+        if !self.refused.contains(&told) {
+            self.refused.push(told);
+        }
+    }
+
+    /// Tells where the layout of `script`, which `site` holds, is of nothing the script has.
+    fn check_layout(&mut self, label: &str, site: &ScriptSite, script: Option<&Script>) {
+        for stray in script.into_iter().flat_map(Script::stray_layout) {
+            let site = ScriptSite {
+                file: site.file.clone(),
+                pointer: format!("{}/script{stray}", site.pointer),
+            };
+            let expected = "the layout of a node or a wire the script has";
+            self.refuse(
+                site,
+                ContentProblem::new("stray layout", label, expected).flaw(),
+            );
+        }
     }
 
     /// Compiles `nodes` the engine wrote for `row` itself, which a file at `site` stands for in
@@ -335,6 +378,14 @@ pub fn content(registry: &mut ContentRegistry) {
 fn build_all(loading: &mut Loading) {
     let content = loading.content();
     let mut bind = Bind::default();
+    for (id, routine) in loading.rows::<RoutineDef>(&content) {
+        let path = id.path(&content);
+        let site = ScriptSite {
+            file: fields_file(path),
+            pointer: String::new(),
+        };
+        bind.check_layout(path, &site, routine.script.as_ref());
+    }
     for binder in Vocabulary::get().binders() {
         binder(loading, &content, &mut bind);
     }
@@ -356,15 +407,15 @@ pub fn fault_problem(label: &str, fault: &StepFault) -> ContentProblem {
     }
 }
 
-/// What the compiler refuses of a heading, at the step or the row it was lowered from.
+/// What the compiler refuses of what a trigger leads to, at the node or the row it was lowered from.
 pub fn error_at_step(
     owner: &ScriptSite,
-    heading: &Lowered,
+    of_trigger: &Lowered,
     error: ScriptError,
 ) -> (ScriptSite, ContentProblem) {
     let of_node = |node: &String| {
-        let row = || heading.rows.iter().find(|row| row.name == *node);
-        heading
+        let row = || of_trigger.rows.iter().find(|row| row.name == *node);
+        of_trigger
             .sites
             .get(node)
             .or_else(|| row().map(|row| &row.site))

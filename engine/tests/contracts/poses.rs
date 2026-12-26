@@ -9,7 +9,7 @@ use engine::systems::emote::{self, EmoteRequest, EmoteRow};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, body_clips, path};
+use testkit::{Game, Map, Sim, body_clips, chain, path};
 
 #[test]
 fn a_script_sits_a_body_down_and_stands_it_up_through_the_clips_it_names() {
@@ -225,10 +225,10 @@ fn game(placed: &str, pose: &str) -> Game {
         .npc(
             "guard",
             30.0,
-            json!({ "does": [{ "when_started": { "do": [
+            json!({ "script": chain(json!({ "when_started": {} }), json!([
                 { "pose": { "pose": pose, "wait": true } },
                 { "change_look": { "holds": [path("item", "sword")] } },
-            ] } }] }),
+            ])) }),
         )
         .body_of("guard", &clips, json!({}))
         .plays("guard", sits.clone())

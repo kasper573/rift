@@ -1,8 +1,6 @@
 //! A prop standing in an area, with what this one has for itself: its place and size, the floor it
 //! stands on, a light, a use, hours it is there, and what it does.
 
-use std::collections::BTreeMap;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +11,7 @@ use super::prop::{MAX_RISE, MAX_SCALE, MIN_SCALE, PropDef, PropId, PropLight, Pr
 use crate::core::content::over::{Over, OverError, said};
 use crate::core::content::{Content, ContentScope, RowCheck, SchemaMark, serial};
 use crate::core::math::Pos;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaviour, Expr, Formula, YesNoFormula, condition};
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::interact::ThingUse;
@@ -72,7 +70,7 @@ pub struct Thing {
     #[schemars(transform = SchemaMark::Blank.with("its prop's"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub light: Option<Over<PropLight>>,
-    /// Whom it is there for, and when: *me* is the player. Nobody sees or meets it while it
+    /// Whom it is there for, and when, asked of the player. Nobody sees or meets it while it
     /// doesn't hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("always there"))]
@@ -130,8 +128,7 @@ impl Thing {
             when: None,
             used: None,
             while_active: Vec::new(),
-            does: Vec::new(),
-            topics: BTreeMap::new(),
+            script: None,
             routines: Vec::new(),
             heard_as: None,
         }

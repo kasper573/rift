@@ -9,7 +9,9 @@ use engine::core::content::files::with_fields;
 use engine::core::content::{FileHash, FileShape, RULES_FILE, fields_file, shape_of};
 use engine::core::units::Seconds;
 use serde_json::{Value, json};
-use testkit::{APEX, CLIP, Game, Map, body_clips, path, plain_png, rig, skin_glb, strewn_over};
+use testkit::{
+    APEX, CLIP, Game, Map, body_clips, chain, path, plain_png, rig, script, skin_glb, strewn_over,
+};
 use walkdir::WalkDir;
 
 #[test]
@@ -42,7 +44,7 @@ fn a_change_to_a_game_shows_in_its_place_alone() {
         (
             "two rows of a list swapped",
             game().edit("routine", "doubt", |doubt| {
-                let rows = &mut doubt["topics"]["doubt"][0]["if"]["holds"]["of"];
+                let rows = &mut doubt["script"]["nodes"]["if"]["if"]["holds"]["of"];
                 rows.as_array_mut().expect("a list").swap(0, 1);
             }),
             names([definition("routine", "doubt")]),
@@ -149,19 +151,27 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
         json!({
             "asks": {},
             "while_active": [],
-            "does": [],
-            "topics": { "leap": [{ "move": {
-                "to": { "type": "aim" },
-                "by": { "air": { "seconds": 0.55, "arc": 2.4 } },
-                "up": null,
-                "down": null,
-                "face": null,
-                "trail": null,
-                "wait": null,
-                "then": null,
-                "who": null,
-                "else": null,
-            } }] },
+            "script": {
+                "nodes": {
+                    "when_run": {
+                        "name": null,
+                        "when_run": {},
+                        "reads": {},
+                        "to": { "next": "move" },
+                    },
+                    "move": { "name": null, "reads": {}, "to": {}, "move": {
+                        "to": { "type": "aim" },
+                        "by": { "air": { "seconds": 0.55, "arc": 2.4 } },
+                        "up": null,
+                        "down": null,
+                        "face": null,
+                        "trail": null,
+                        "wait": null,
+                        "who": null,
+                    } },
+                },
+                "layout": {},
+            },
         })
     );
 }
@@ -511,14 +521,17 @@ fn ground_taken_on_one_lattice_is_never_taken_for_that_of_another() {
 
 #[test]
 fn what_an_owner_does_is_told_alike_whichever_routines_hold_its_steps() {
-    let helper = json!({ "topics": { "help": [{ "wait": { "seconds": 1 } }] } });
+    let helper = json!({ "script": chain(
+        json!({ "when_run": {} }),
+        json!([{ "wait": { "seconds": 1 } }]),
+    ) });
     let two_skills = |strikes: &str, lunges: &str| {
         let mut lunge = json!(null);
         game()
             .edit("skill", "strike", |strike| {
-                strike["does"] = running(strikes, "help");
+                strike["script"] = running(strikes);
                 lunge = strike.clone();
-                lunge["does"] = running(lunges, "help");
+                lunge["script"] = running(lunges);
             })
             .row("skill", "lunge", lunge)
     };
@@ -588,7 +601,7 @@ impl Yard {
             .whole()
             .sword()
             .edit("skill", "strike", |strike| {
-                strike["does"] = running("leap", "leap");
+                strike["script"] = running("leap");
             })
             .routine("leap", leap(self.arc))
     }
@@ -596,16 +609,17 @@ impl Yard {
 
 /// What a skill that leaps where it is aimed, `arc` metres high, runs.
 fn leap(arc: f64) -> Value {
-    json!({ "topics": { "leap": [{ "move": {
+    let leaps = json!({ "move": {
         "to": { "type": "aim" },
         "by": { "air": { "seconds": 0.55, "arc": arc } },
-    } }] } })
+    } });
+    json!({ "script": chain(json!({ "when_run": {} }), json!([leaps])) })
 }
 
-/// What a skill's file says it does to run `topic` of the routine named `routine` when used.
-fn running(routine: &str, topic: &str) -> Value {
-    let run = json!({ "routine": path("routine", routine), "topic": topic });
-    json!([{ "when_used": { "do": [{ "run": run }] } }])
+/// The script of a skill that runs the part of the routine named `routine` when used.
+fn running(routine: &str) -> Value {
+    let run = json!({ "routine": path("routine", routine), "part": "when_run" });
+    chain(json!({ "when_used": {} }), json!([{ "run": run }]))
 }
 
 /// Where the dump of a game keeps what is built of the content at `path`.
@@ -631,10 +645,14 @@ fn game() -> Game {
         .routine("leap", leap(2.4))
         .routine(
             "doubt",
-            json!({ "topics": { "doubt": [{ "if": {
-                "holds": { "type": "or", "of": [true, false] },
-                "then": [{ "wait": { "seconds": 1 } }],
-            } }] } }),
+            json!({ "script": script(json!({
+                "when_run": { "when_run": {}, "to": { "next": "if" } },
+                "if": {
+                    "if": { "holds": { "type": "or", "of": [true, false] } },
+                    "to": { "yes": "wait" },
+                },
+                "wait": { "wait": { "seconds": 1 } },
+            })) }),
         )
 }
 

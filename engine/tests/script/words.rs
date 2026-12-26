@@ -2,24 +2,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::{ContentScope, with_content};
 use engine::core::script::{
-    Ask, Facts, Formula, Gives, Node, RunnerKind, ValueType, Variable, VariableType, Vocabulary,
+    Ask, Facts, Formula, Gives, Node, RunnerKind, Target, ValueType, Variable, VariableType,
+    Vocabulary,
 };
 use engine::core::text::{TextFx, TextInk};
 use engine::systems::dialogue::text::ScriptText;
 use engine::systems::messages::tags::TextRun;
 use serde_json::{Value, json};
-use testkit::path;
+use testkit::{chain, path, told};
 
 use crate::behaving::{content, each, lower};
 use crate::game::parse_in;
 
-/// What `word` asks under `heading` of the kind of owner `kind`, and the type of what it comes to.
-fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> (Value, ValueType) {
-    let mut trigger = more.clone();
-    // A shop is nobody itself.
-    let someone = if kind == "shop" { "them" } else { "me" };
-    trigger["do"] = json!([
-        { "keep": { "name": "target", "value": { "type": someone } } },
+/// What `word` asks of a thing of the kind `kind` as `trigger` begins its script, and the type of
+/// what it comes to.
+fn lowered(kind: &str, trigger: &Value, word: &Value) -> (Value, ValueType) {
+    let steps = json!([
+        { "keep": { "name": "kept", "value": 7 } },
         { "keep": { "name": "found", "value": word } },
     ]);
     let input = Variable {
@@ -28,11 +27,13 @@ fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> (Value, Val
         default: None,
     };
     let inputs = BTreeMap::from([("fee".to_owned(), input)]);
-    let behaviour = json!({ "does": [{ heading: trigger }] });
+    let behaviour = json!({ "script": chain(trigger.clone(), steps) });
     let lowered = lower(content(), kind, behaviour, Facts::default(), inputs)
         .unwrap_or_else(|faults| panic!("{word} on a {kind}: {faults:#?}"));
     let kept = lowered[0].nodes.values().find_map(|node| match node {
-        Node::Set { values, .. } => values.last().cloned(),
+        Node::Set { values, .. } => values
+            .iter()
+            .find(|value| value.target == Target::Local("found".to_owned())),
         _ => None,
     });
     let (written, _) = with_content(ContentScope::of(content()), || {
@@ -44,26 +45,24 @@ fn lowered(kind: &str, heading: &str, more: &Value, word: &Value) -> (Value, Val
 
 struct Says {
     kind: &'static str,
-    heading: &'static str,
-    more: Value,
+    trigger: Value,
     word: Value,
     means: Value,
 }
 
-fn says(kind: &'static str, heading: &'static str, word: Value, means: Value) -> Says {
+fn says(kind: &'static str, trigger: &str, word: Value, means: Value) -> Says {
     Says {
         kind,
-        heading,
-        more: json!({}),
+        trigger: json!({ trigger: {} }),
         word,
         means,
     }
 }
 
-/// On a creature that is talked to: *me* is the creature, *them* who talks.
+/// Of a creature that is talked to.
 fn of_npc(word: Value, means: Value) -> Says {
     Says {
-        more: json!({ "reach": 2.0 }),
+        trigger: json!({ "when_talked_to": { "reach": 2.0 } }),
         ..says("npc", "when_talked_to", word, means)
     }
 }
@@ -83,21 +82,21 @@ fn asks_alike(word: &str, query: &str, more: Value) -> [Says; 2] {
         }
         value
     };
-    let them = json!({ "type": "about", "who": { "type": "them" }, "value": tagged(word, None) });
+    let theirs = json!({ "type": "about", "who": told("player"), "value": tagged(word, None) });
     [
         of_npc(
             tagged(word, None),
             tagged(query, Some(("of", json!({ "type": "owner" })))),
         ),
-        of_npc(them, tagged(query, None)),
+        of_npc(theirs, tagged(query, None)),
     ]
 }
 
 fn asks_actor(word: &str) -> [Says; 2] {
     let asked = json!({ "type": word });
     let of = |who: &str| json!({ "type": word, "actor": { "type": who } });
-    let them = json!({ "type": "about", "who": { "type": "them" }, "value": asked });
-    [of_npc(asked, of("owner")), of_npc(them, of("subject"))]
+    let theirs = json!({ "type": "about", "who": told("player"), "value": asked });
+    [of_npc(asked, of("owner")), of_npc(theirs, of("subject"))]
 }
 
 fn vocabulary() -> Vec<Says> {
@@ -106,8 +105,8 @@ fn vocabulary() -> Vec<Says> {
     let guarded = path("status_effect", "guarded");
     let bribed = path("memories", "bribed");
     let strike = path("skill", "strike");
-    let me = json!({ "type": "me" });
-    let them = json!({ "type": "them" });
+    let creature = json!({ "type": "creature" });
+    let player = told("player");
     let owner = json!({ "type": "owner" });
     let subject = json!({ "type": "subject" });
     let pair = |word: &str, means: &str| {
@@ -120,7 +119,7 @@ fn vocabulary() -> Vec<Says> {
         says(
             "status_effect",
             "when_hit",
-            json!({ "type": "blow", "is": is }),
+            json!({ "type": "is", "value": "blow", "is": is }),
             json!({ "type": "event", "event": tells }),
         )
     };
@@ -133,20 +132,44 @@ fn vocabulary() -> Vec<Says> {
     let mut all = vec![
         of_npc(json!(6), json!(6)),
         of_npc(json!("north"), json!("north")),
-        of_npc(me.clone(), owner.clone()),
-        of_npc(them.clone(), subject.clone()),
-        of_skill(me.clone(), subject.clone()),
-        of_skill(them.clone(), json!({ "type": "skill_targets" })),
+        of_npc(creature.clone(), owner.clone()),
+        of_npc(player.clone(), subject.clone()),
+        of_skill(json!({ "type": "user" }), subject.clone()),
+        of_skill(told("targets"), json!({ "type": "skill_targets" })),
+        says(
+            "status_effect",
+            "when_ended",
+            json!({ "type": "bearer" }),
+            subject.clone(),
+        ),
+        says(
+            "mount",
+            "when_ended",
+            json!({ "type": "rider" }),
+            subject.clone(),
+        ),
+        says(
+            "command",
+            "when_sent",
+            json!({ "type": "sender" }),
+            subject.clone(),
+        ),
+        says(
+            "object",
+            "when_used",
+            json!({ "type": "thing" }),
+            owner.clone(),
+        ),
         says(
             "item",
             "when_hit",
-            them.clone(),
+            told("attacker"),
             json!({ "type": "event", "event": "attacker" }),
         ),
         says(
             "item",
             "when_hitting",
-            them.clone(),
+            told("target"),
             json!({ "type": "event", "event": "target" }),
         ),
         of_npc(json!({ "type": "my_target" }), json!({ "type": "target" })),
@@ -155,7 +178,7 @@ fn vocabulary() -> Vec<Says> {
             json!({ "type": "nearest", "among": "characters", "within": 8 }),
         ),
         of_npc(
-            json!({ "type": "everyone", "among": "npcs", "within": 5, "from": them }),
+            json!({ "type": "everyone", "among": "npcs", "within": 5, "from": player }),
             json!({ "type": "around", "among": "npcs", "within": 5, "from": { "type": "position" } }),
         ),
         of_npc(
@@ -165,15 +188,15 @@ fn vocabulary() -> Vec<Says> {
         of_skill(json!({ "type": "aim" }), json!({ "type": "aimed_point" })),
         of_skill(json!({ "type": "area" }), json!({ "type": "skill_area" })),
         of_npc(
-            json!({ "type": "spot", "of": me }),
+            json!({ "type": "spot", "of": creature }),
             json!({ "type": "position", "of": owner }),
         ),
         of_npc(
-            json!({ "type": "offset", "from": them, "toward": me, "by": -1.15 }),
+            json!({ "type": "offset", "from": player, "toward": creature, "by": -1.15 }),
             json!({ "type": "offset", "from": subject, "toward": owner, "by": -1.15 }),
         ),
         of_npc(
-            json!({ "type": "offset", "from": me, "by": 2, "turned": 90.0 }),
+            json!({ "type": "offset", "from": creature, "by": 2, "turned": 90.0 }),
             json!({ "type": "ahead_of", "of": owner, "by": 2, "turned": 90.0 }),
         ),
         of_skill(
@@ -187,31 +210,27 @@ fn vocabulary() -> Vec<Says> {
             json!({ "type": "status_power" }),
         ),
         of_npc(
-            json!({ "type": "distance", "to": them }),
+            json!({ "type": "distance", "to": player }),
             json!({ "type": "distance", "actor": subject }),
         ),
+        of_npc(told("kept"), json!({ "type": "local", "local": "kept" })),
+        says("command", "when_sent", told("fee"), json!({ "var": "fee" })),
         of_npc(
-            json!({ "type": "offered", "item": gold }),
-            json!({ "type": "offered", "item": gold }),
+            json!({ "type": "random", "a": 1, "b": 6 }),
+            json!({ "type": "random", "a": 1, "b": 6 }),
         ),
         of_npc(
-            json!({ "type": "kept", "kept": "target" }),
-            json!({ "type": "local", "local": "target" }),
-        ),
-        of_npc(
-            json!({ "type": "input", "input": "fee" }),
-            json!({ "var": "fee" }),
-        ),
-        of_npc(
-            json!({ "type": "present", "value": them }),
+            json!({ "type": "present", "value": player }),
             json!({ "type": "present", "actor": subject }),
         ),
-        of_npc(
-            json!({ "type": "present", "value": { "type": "input", "input": "fee" } }),
+        says(
+            "command",
+            "when_sent",
+            json!({ "type": "present", "value": told("fee") }),
             json!({ "type": "given", "var": "fee" }),
         ),
         of_npc(
-            json!({ "type": "clear_line", "from": me, "to": them }),
+            json!({ "type": "clear_line", "from": creature, "to": player }),
             json!({ "type": "clear_line", "from": owner, "to": subject }),
         ),
         of_npc(
@@ -223,7 +242,7 @@ fn vocabulary() -> Vec<Says> {
             json!({ "type": "time_share", "time": "Night" }),
         ),
         of_skill(
-            json!({ "type": "unseen" }),
+            told("unseen"),
             json!({ "type": "event", "event": "concealed" }),
         ),
         blow("skill", "by_skill"),
@@ -232,25 +251,25 @@ fn vocabulary() -> Vec<Says> {
         says(
             "item",
             "when_hit",
-            json!({ "type": "harm" }),
+            told("harm"),
             json!({ "type": "event", "event": "amount" }),
         ),
         says(
             "item",
             "when_hit",
-            json!({ "type": "absorbed" }),
+            told("absorbed"),
             json!({ "type": "event", "event": "absorbed" }),
         ),
         says(
             "shop",
             "when_traded",
-            json!({ "type": "goods" }),
+            told("goods"),
             json!({ "type": "event", "event": "item" }),
         ),
         says(
             "shop",
             "when_traded",
-            json!({ "type": "how_many" }),
+            told("how_many"),
             json!({ "type": "event", "event": "count" }),
         ),
         of_npc(
@@ -361,7 +380,7 @@ fn vocabulary() -> Vec<Says> {
         ("cooling", "quest_cooling"),
     ] {
         all.push(of_npc(
-            json!({ "type": "about", "who": them, "value": { "type": "quest", "quest": x_marks, "is": is } }),
+            json!({ "type": "about", "who": player, "value": { "type": "quest", "quest": x_marks, "is": is } }),
             json!({ "type": query, "quest": x_marks }),
         ));
     }
@@ -408,7 +427,7 @@ fn every_word_of_a_formula_asks_what_it_says_of_whom_it_names() {
         tag_names(&says.word, &mut asked);
     }
     each(vocabulary(), |says| {
-        let (means, comes_to) = lowered(says.kind, says.heading, &says.more, &says.word);
+        let (means, comes_to) = lowered(says.kind, &says.trigger, &says.word);
         assert_eq!(
             sorted(means),
             sorted(says.means),
@@ -440,19 +459,17 @@ fn gives(word: &Value, kind: &str, ty: ValueType) -> bool {
         Gives::Always(always) => always == ty,
         Gives::Worked => ValueType::Number.accepts(ty),
         Gives::Asked => gives(&word["value"], kind, ty),
-        Gives::Them => ValueType::Actors.accepts(ty),
         Gives::Held(types) => types.contains(&ty),
         Gives::ByWord(of) => {
             let own = word[name].as_str().expect("a word of its own");
             of(own, RunnerKind::named(kind).expect("a kind of owner")) == Some(ty)
         }
-        Gives::Named => true,
+        Gives::Wired => true,
     }
 }
 
-/// The words that are read only where a move, a wave's round or a failure stands, which the tests
-/// of those read.
-const ELSEWHERE: [&str; 3] = ["each", "there", "why"];
+/// The word that is read only where a move stands, which the tests of it read.
+const ELSEWHERE: [&str; 1] = ["each"];
 
 #[test]
 fn every_formula_is_written_back_as_it_was_read() {
@@ -466,8 +483,8 @@ fn every_formula_is_written_back_as_it_was_read() {
 
 #[test]
 fn a_distance_is_measured_from_whoever_the_steps_are_done_by() {
-    let to = json!({ "type": "distance", "to": { "type": "them" } });
-    let (of_item, _) = lowered("item", "when_hit", &json!({}), &to);
+    let to = json!({ "type": "distance", "to": told("attacker") });
+    let (of_item, _) = lowered("item", &json!({ "when_hit": {} }), &to);
     let attacker = json!({ "type": "event", "event": "attacker" });
     assert_eq!(
         sorted(of_item),
@@ -477,30 +494,30 @@ fn a_distance_is_measured_from_whoever_the_steps_are_done_by() {
 
 #[test]
 fn a_word_that_asks_of_nobody_there_is_refused() {
-    let level = json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "level" } });
-    let hour = json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "hour" } });
-    let refused = |kind: &str, heading: &str, word: &Value| {
+    let about =
+        |word: &str| json!({ "type": "about", "who": told("attacker"), "value": { "type": word } });
+    let refused = |kind: &str, trigger: &str, word: Value| {
         let steps = json!([{ "keep": { "name": "found", "value": word } }]);
-        let behaviour = json!({ "does": [{ heading: { "do": steps } }] });
-        lower(
-            content(),
-            kind,
-            behaviour,
-            Facts::default(),
-            BTreeMap::new(),
-        )
-        .is_err()
+        let script = json!({ "script": chain(json!({ trigger: {} }), steps) });
+        lower(content(), kind, script, Facts::default(), BTreeMap::new()).is_err()
     };
     assert!(
-        refused("item", "when_started", &level),
+        refused("item", "when_started", about("level")),
         "nobody else is there as it is put on"
     );
-    assert!(!refused("item", "when_hit", &level));
+    assert!(!refused("item", "when_hit", about("level")));
     assert!(
-        refused("shop", "when_traded", &json!({ "type": "level" })),
+        refused("shop", "when_traded", json!({ "type": "level" })),
         "a shop has no body"
     );
-    assert!(refused("item", "when_hit", &hour), "the hour is nobody's");
+    assert!(
+        refused("item", "when_hit", json!({ "type": "creature" })),
+        "an item is no creature"
+    );
+    assert!(
+        refused("item", "when_hit", about("hour")),
+        "the hour is nobody's"
+    );
 }
 
 /// The vocabulary tells which words ask something of someone, so whoever writes a formula knows
@@ -522,10 +539,20 @@ fn the_vocabulary_tells_which_words_ask_of_someone() {
         if Vocabulary::get().asks_someone(word) {
             return;
         }
-        let theirs = json!({ "type": "about", "who": { "type": "them" }, "value": says.word });
-        let mut trigger = says.more.clone();
-        trigger["do"] = json!([{ "keep": { "name": "found", "value": theirs } }]);
-        let behaviour = json!({ "does": [{ says.heading: trigger }] });
+        let whose = |word: &str| json!({ "type": word });
+        let whose = match says.kind {
+            "npc" => whose("creature"),
+            "skill" | "item" => whose("user"),
+            "status_effect" => whose("bearer"),
+            "mount" => whose("rider"),
+            "command" => whose("sender"),
+            "object" => whose("thing"),
+            // A shop is nobody itself.
+            _ => told("customer"),
+        };
+        let theirs = json!({ "type": "about", "who": whose, "value": says.word });
+        let steps = json!([{ "keep": { "name": "found", "value": theirs } }]);
+        let behaviour = json!({ "script": chain(says.trigger, steps) });
         let faults = lower(
             content(),
             says.kind,

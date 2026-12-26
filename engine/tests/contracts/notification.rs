@@ -27,7 +27,7 @@ use engine::systems::quest::{self, QuestDef};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, belongings, chat, class, stat};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, dialogue, path};
+use testkit::{Game, Map, Sim, chain, dialogue, path, script, told};
 
 const BESIDE_PIER: Pos<Meters> = Pos::new(8.0, 6.0);
 const ON_PIER: Pos<Meters> = Pos::new(10.0, 6.0);
@@ -409,9 +409,9 @@ fn game() -> Content {
         json!({
             "type": "place",
             "name": "intro",
-            "does": [{ "when_entered": { "first": true, "do": [
-                { "notify": { "notice": arrival(title) } },
-            ] } }],
+            "script": chain(json!({ "when_entered": { "first": true } }), json!([
+                { "notify": { "notice": arrival(title), "who": told("visitor") } },
+            ])),
         })
     };
     let island_modules = json!([
@@ -421,17 +421,26 @@ fn game() -> Content {
             "type": "place",
             "name": "pier",
             "outlines": [testkit::box_border([9.5, 5.5, 2.0, 2.0])],
-            "does": [{ "when_entered": { "do": [
-                { "if": {
-                    "holds": { "type": "about", "who": { "type": "them" }, "value": {
-                        "type": "remembered_within", "memory": "heard_gulls", "seconds": 600,
+            "script": script(json!({
+                "when_entered": { "when_entered": {}, "to": { "next": "if" } },
+                "if": {
+                    "if": { "holds": {
+                        "type": "about",
+                        "who": told("visitor"),
+                        "value": {
+                            "type": "remembered_within",
+                            "memory": "heard_gulls",
+                            "seconds": 600,
+                        },
                     } },
-                    "else": [
-                        { "remember": { "memory": "heard_gulls" } },
-                        { "notify": { "notice": gulls() } },
-                    ],
-                } },
-            ] } }],
+                    "to": { "no": "remember" },
+                },
+                "remember": {
+                    "remember": { "memory": "heard_gulls", "who": told("visitor") },
+                    "to": { "next": "notify" },
+                },
+                "notify": { "notify": { "notice": gulls(), "who": told("visitor") } },
+            })),
         },
     ]);
     Game::new()
@@ -445,15 +454,14 @@ fn game() -> Content {
         .npc(
             "talker",
             40.0,
-            json!({ "does": [
-                { "when_talked_to": {
-                    "reach": 3.0,
-                    "do": dialogue("Fine weather.", json!([{ "label": "Goodbye." }])),
-                } },
-                { "when_told": { "words": ["well met"], "within": 4.0, "do": [
-                    { "notify": { "notice": greeting() } },
-                ] } },
-            ] }),
+            json!({ "script": script(json!({
+                "when_talked_to": { "when_talked_to": { "reach": 3.0 }, "to": { "next": "weather" } },
+                "weather": dialogue("Fine weather.", json!([{ "label": "Goodbye." }])),
+                "when_told": {
+                    "when_told": { "words": ["well met"], "within": 4.0 }, "to": { "next": "greet" },
+                },
+                "greet": { "notify": { "notice": greeting(), "who": told("speaker") } },
+            })) }),
         )
         .letters("low")
         .npc(
@@ -461,23 +469,50 @@ fn game() -> Content {
             40.0,
             json!({
                 "voice": { "letters": testkit::letters("low") },
-                "does": [{ "when_near": { "within": 8.0, "who": "characters", "fliers": true, "do": [
-                    { "if": {
-                        "holds": { "type": "and", "of": [
-                            { "type": "about", "who": { "type": "them" }, "value": {
-                                "type": "quest", "quest": "tusks.quest.json", "is": "active",
-                            } },
-                            { "type": "not", "of": { "type": "about", "who": { "type": "them" }, "value": {
-                                "type": "remembered_within", "memory": "taunted", "seconds": 120,
-                            } } },
-                        ] },
-                        "then": [
-                            { "remember": { "memory": "taunted" } },
-                            { "notify": { "notice": challenge(None) } },
-                            { "notify": { "notice": threat(None) } },
-                        ],
-                    } },
-                ] } }],
+                "script": script(json!({
+                    "when_near": {
+                        "when_near": { "within": 8.0, "who": "characters", "fliers": true },
+                        "to": { "next": "if" },
+                    },
+                    "if": {
+                        "if": { "holds": {
+                            "type": "and",
+                            "of": [
+                                {
+                                    "type": "about",
+                                    "who": told("approacher"),
+                                    "value": {
+                                        "type": "quest",
+                                        "quest": "tusks.quest.json",
+                                        "is": "active",
+                                    },
+                                },
+                                {
+                                    "type": "not",
+                                    "of": {
+                                        "type": "about",
+                                        "who": told("approacher"),
+                                        "value": {
+                                            "type": "remembered_within",
+                                            "memory": "taunted",
+                                            "seconds": 120,
+                                        },
+                                    },
+                                },
+                            ],
+                        } },
+                        "to": { "yes": "remember" },
+                    },
+                    "remember": {
+                        "remember": { "memory": "taunted", "who": told("approacher") },
+                        "to": { "next": "notify" },
+                    },
+                    "notify": {
+                        "notify": { "notice": challenge(None), "who": told("approacher") },
+                        "to": { "next": "notify_2" },
+                    },
+                    "notify_2": { "notify": { "notice": threat(None), "who": told("approacher") } },
+                })),
             }),
         )
         .npc("dummy", 40.0, json!({}))
@@ -497,7 +532,8 @@ fn game() -> Content {
             "ring",
             json!({ "category": "material", "rarity": path("rarities", "fine") }),
         )
-        .quest("tusks",
+        .quest(
+            "tusks",
             json!({
                 "name": "Tusks",
                 "category": "Errands",
@@ -506,7 +542,8 @@ fn game() -> Content {
                 "hand_over": "Here are your tusks.",
             }),
         )
-        .status("guarded",
+        .status(
+            "guarded",
             json!({
                 "name": "Guarded",
                 "icon": "icons/status.png",
@@ -515,7 +552,8 @@ fn game() -> Content {
                 "pop_colour": [90, 160, 255],
             }),
         )
-        .status("kindled",
+        .status(
+            "kindled",
             json!({ "name": "Kindled", "icon": "icons/status.png", "kind": "buff" }),
         )
         .asset("icons/status.png", testkit::png(1, 1))

@@ -7,7 +7,7 @@ use engine::systems::held_ground;
 use engine::systems::movement;
 use engine::systems::npc;
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, body_clips, path};
+use testkit::{Game, Map, Sim, body_clips, chain, path};
 
 #[test]
 fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
@@ -146,7 +146,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
 #[test]
 fn a_step_asking_for_a_gesture_no_body_plays_is_refused() {
     let bowing = json!({ "animate": { "gesture": "bow" } });
-    let said_bowing = json!({ "say": { "text": "Welcome.", "gesture": "bow" } });
+    let said_bowing = json!({ "dialogue": { "text": "Welcome.", "gesture": "bow" } });
     for (asks, bow) in [("an animation", bowing), ("a line", said_bowing)] {
         let report = game(json!([bow])).try_load().err().expect("refused");
         let rules: Vec<&str> = report
@@ -168,7 +168,7 @@ fn game(steps: Value) -> Game {
     let wakes = if steps.as_array().is_some_and(Vec::is_empty) {
         json!({})
     } else {
-        json!({ "does": [{ "when_started": { "do": steps } }] })
+        json!({ "script": chain(json!({ "when_started": {} }), steps) })
     };
     let clips: Vec<(&str, Seconds)> = body_clips()
         .into_iter()

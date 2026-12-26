@@ -17,8 +17,8 @@ pub use traits::{Attempt, Ban, ConditionId, Exemption, HeldTrait, Share, Trait, 
 use std::borrow::Cow;
 
 use self::aspect::Activated;
-use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
+use crate::core::script::Stands;
 use crate::core::script::Vocabulary;
 use bevy_app::App;
 use bevy_ecs::entity::{EntityMapper, MapEntities};
@@ -33,7 +33,7 @@ use crate::core::content::{
     Content, ContentFile, ContentId, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::Rgb;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{BehavingRow, Behaviour, RunnerKind};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
@@ -74,6 +74,7 @@ pub fn check_vfx(loading: &mut Loading) {
 }
 
 behaving! {
+lasts "While it lasts";
 /// A state an actor or an object of an area carries for a while or until it is taken off: the row
 /// says how it looks and sounds coming, staying and going, and what it does while it holds.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -651,7 +652,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             STATUS_EFFECT_RUNNER,
             RunnerSpec::named_row::<StatusEffectDef>()
                 .starting_with_world()
-                .acting_as(Me::Subject)
+                .standing(Stands::AsSubject)
                 .lasting_from::<Activated>(),
         )
         .binder(|loading, content, bind| bind.behave_table::<StatusEffectDef>(loading, content))

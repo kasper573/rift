@@ -10,7 +10,7 @@ use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::spawner::{self, Spawned};
 use engine::systems::{GameSettings, actor, area, combat, held_ground, sleep, stat};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 const COUNT: usize = 40;
 const WAIT: f32 = 20.0;
@@ -337,9 +337,8 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
     let round =
         |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
     let game = |more: Value, after_the_last: Value| {
-        let mut last = round("boar", 1);
-        last["when_cleared"] = after_the_last;
-        let mut waves = json!({ "pause": DELAY, "rounds": [round("wolf", 2), last] });
+        let cleared = json!({ "when_round_cleared": { "round": 2 } });
+        let mut waves = json!({ "pause": DELAY, "rounds": [round("wolf", 2), round("boar", 1)] });
         waves
             .as_object_mut()
             .expect("the rounds")
@@ -348,7 +347,12 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
             "vault",
             &Map::open(20, 20),
             json!([
-                { "type": "life", "name": "waves", "waves": waves },
+                {
+                    "type": "life",
+                    "name": "waves",
+                    "waves": waves,
+                    "script": chain(cleared, after_the_last),
+                },
                 {
                     "type": "life",
                     "name": "reward",
@@ -405,7 +409,7 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
         "a life whose rounds don't come again is spent"
     );
 
-    let mut sim = served(game(json!({ "again": true }), Value::Null), "vault", NOON);
+    let mut sim = served(game(json!({ "again": true }), json!([])), "vault", NOON);
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
@@ -430,13 +434,10 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
     let round =
         |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
     let rewarded = json!({ "waits": true, "again": true, "rounds": [round("hawk", 1)] });
-    let paying = |npc: &str, count: u32| {
-        let mut paying = round(npc, count);
-        paying["when_cleared"] = json!([
-            { "place": { "prop": path("prop", "chest"), "at": { "type": "there" } } },
-        ]);
-        paying
-    };
+    let pays = chain(
+        json!({ "when_round_cleared": {} }),
+        json!([{ "place": { "prop": path("prop", "chest"), "at": told("place") } }]),
+    );
     let game = beasts(Game::new().area(
         "vault",
         &Map::open(20, 20),
@@ -445,7 +446,8 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
                 "type": "life",
                 "name": "waves",
                 "outline": testkit::box_border([2.0, 2.0, 16.0, 16.0]),
-                "waves": { "pause": 60.0, "rounds": [paying("wolf", 2), paying("boar", 1)] },
+                "waves": { "pause": 60.0, "rounds": [round("wolf", 2), round("boar", 1)] },
+                "script": pays,
             },
             { "type": "life", "name": "reward", "waves": rewarded },
         ]),

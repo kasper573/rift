@@ -52,8 +52,7 @@ pub(crate) use self::terms::{EntryTerms, LentValue, OfferedField, PageTerms};
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
-use crate::does::BoostAmount;
-use crate::expression::Known;
+use crate::does::{BoostAmount, PageScript};
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -94,13 +93,12 @@ pub struct FormCx<'a> {
     pub(crate) in_a_cell: bool,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
-    /// Whether the fields being drawn are those of a step or a heading, which an outline draws
-    /// the lists of.
-    in_outline: bool,
+    /// Whether the fields being drawn are those of a node of a script.
+    in_node: bool,
     /// Whether what is drawn is a condition of the sky.
     pub(crate) of_the_sky: bool,
-    /// What is known to the steps whose values are drawn, where they are some list's.
-    pub(crate) known: Option<Known>,
+    /// The script whose nodes are being drawn.
+    pub(crate) script: Option<Arc<PageScript>>,
     /// What the field being drawn takes of an expression, where not its type but another value
     /// decides that.
     pub(crate) decided: Option<ComesTo>,
@@ -141,11 +139,16 @@ impl<'a> FormCx<'a> {
         }
     }
 
+    /// Has the row just added at `row` land open.
+    pub(crate) fn open_added(&mut self, row: &str) {
+        let key = self.row_key.as_deref().unwrap_or_default();
+        self.state.followed.open_added(key, row);
+    }
+
     /// Has the row just added at `row` land open, with the list of the thing it waits for open at
     /// its box `waits`: a row that is of a thing is not left closed and empty.
     pub(crate) fn open_waiting(&mut self, row: &str, waits: String) {
-        let key = self.row_key.as_deref().unwrap_or_default();
-        self.state.followed.open_added(key, row);
+        self.open_added(row);
         self.state.waits = self.row_key.clone().map(|thing| (thing, waits));
     }
 
@@ -207,6 +210,20 @@ impl<'a> FormCx<'a> {
         (place.file == ours).then(|| within.to_owned())
     }
 
+    /// Brings what the pages of its kind begin with onto the page of a thing just made, as it is
+    /// first drawn, and of one still being named, which has no file yet: left empty, it is gone the
+    /// next time the page is opened.
+    fn begin_page(&mut self) {
+        let made = match &self.row_key {
+            Some(key) => self.state.just_made.remove(key),
+            None => true,
+        };
+        let begins = crate::does::begins_with(self.row_table.as_deref());
+        if let Some(at) = begins.filter(|_| made && self.is_page && self.several.is_none()) {
+            self.state.brought.insert(self.folds_at(at));
+        }
+    }
+
     /// Says what the next field drawn says while it is empty.
     pub(crate) fn says_while_empty(&mut self, words: Option<String>) {
         self.empty = words;
@@ -251,9 +268,9 @@ impl<'a> FormCx<'a> {
             terms: Arc::default(),
             in_a_cell: false,
             within: 0,
-            in_outline: false,
+            in_node: false,
             of_the_sky: false,
-            known: None,
+            script: None,
             decided: None,
             boosts: None,
             follows: None,
@@ -325,16 +342,6 @@ impl<'a> FormCx<'a> {
     pub(crate) fn places(&mut self, module: &AreaModule, path: &str) {
         let written = self.project.reader().to_json(module).ok();
         self.placed = written.map(|written| (path.to_owned(), written));
-    }
-
-    /// Whether the form is the page of a thing just made, as it is first drawn, or of one still
-    /// being named, which has no file yet.
-    pub(crate) fn begins_page(&mut self) -> bool {
-        let made = match &self.row_key {
-            Some(key) => self.state.just_made.remove(key),
-            None => true,
-        };
-        made && self.is_page && self.several.is_none()
     }
 
     /// Whether a probe is told of what the form draws: a page, or the panel of what stands in a
@@ -425,7 +432,7 @@ impl<'a> FormCx<'a> {
         path.matches('/').count() == 1
     }
 
-    fn folds_at(&self, path: &str) -> String {
+    pub(crate) fn folds_at(&self, path: &str) -> String {
         format!("{}{path}", self.row_key.as_deref().unwrap_or_default())
     }
 
@@ -506,14 +513,12 @@ pub struct FormState {
     made_last: Option<MadeLast>,
     /// The fields brought onto the page in front though the thing states none of its own yet.
     brought: HashSet<String>,
-    /// The things just made whose pages are yet to be drawn, by their paths.
+    /// The things made whose pages haven't been drawn yet.
     just_made: HashSet<String>,
     /// Whether the page in front is asked to open what its thing can be based on.
     pub(crate) base_asked: bool,
     /// The things used last in each kind's picker, the latest first.
     pub(crate) last_used: LastUsed,
-    /// A step a page asked for with a thing made for it, until the list it goes into adds it.
-    pub(crate) step_made: Option<crate::does::StepMade>,
     /// Who the formulas of the skills shown were worked out for.
     pub(crate) at_ranks: crate::does::RankUsers,
     /// What those who give the statuses shown do by them.
@@ -521,6 +526,7 @@ pub struct FormState {
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
+    script: Option<OfFiles<(String, String, u64), Arc<PageScript>>>,
     terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
 }
 
@@ -589,7 +595,7 @@ impl FormState {
         self.brought.clear();
     }
 
-    /// Has the page of the thing just made at `path` begin with the headings its kind begins with.
+    /// Has the page of the thing just made at `path` begin with what its kind's pages do.
     pub(crate) fn begins(&mut self, path: &str) {
         self.just_made.insert(path.to_owned());
     }
@@ -752,6 +758,19 @@ impl FormState {
         OfFiles::at(&mut self.terms, revision, of, |_| Arc::new(make(project)))
     }
 
+    /// The script of the thing at a place of the page of `key`, `of` being the two, worked out as
+    /// `laid` is and again once the game has loaded.
+    pub(crate) fn script(
+        &mut self,
+        project: &Project,
+        (key, path): (&str, &str),
+        make: impl FnOnce(&Project) -> PageScript,
+    ) -> Arc<PageScript> {
+        let of = (key.to_owned(), path.to_owned(), project.generation);
+        let revision = project.files.revision();
+        OfFiles::at(&mut self.script, revision, of, |_| Arc::new(make(project)))
+    }
+
     /// What the things at `paths` hold together, worked out as `laid` is.
     pub(crate) fn several(
         &mut self,
@@ -765,7 +784,7 @@ impl FormState {
         })
     }
 
-    fn turn(&mut self, folds: &str, open: bool) {
+    pub(crate) fn turn(&mut self, folds: &str, open: bool) {
         if open {
             self.unfolded.remove(folds);
             self.folded.insert(folds.to_owned());
@@ -821,16 +840,6 @@ pub enum FormAction {
         table: &'static str,
         pointer: Option<&'static str>,
         values: Vec<String>,
-    },
-    /// Makes a thing of `table` called `name`, and adds `row` to the list at `list` as its row
-    /// `at`, with the new thing named at `names_at` of the row.
-    NewThingInStep {
-        table: String,
-        name: String,
-        list: String,
-        at: usize,
-        row: Value,
-        names_at: String,
     },
     /// Makes a routine a creature fights by, and has the creature share it in place of the
     /// routines at `out` of its list at `list`, with `uses` after it.
@@ -958,27 +967,31 @@ pub(crate) fn offer_parts(
         .id(ui.id().with(path).with("add"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(ADDS_WIDTH)
-        .show(|ui| picked = adds(ui, absent, &[]));
-    let part = picked.and_then(Added::part);
-    add_part(ui, cx, &button, absent, part, value)
+        .show(|ui| picked = adds(ui, absent));
+    add_part(ui, cx, &button, absent, picked, value)
 }
 
-/// The fields of `value`, a step or a heading of an outline, as `object_without` draws them: the
-/// lists it holds are the outline's to draw.
-pub(crate) fn step_without(
+/// The fields of `value`, what a node of a script says, as `object_without` draws them, to read
+/// and not to change.
+pub(crate) fn shown_fields(
     ui: &mut Ui,
     cx: &mut FormCx,
     schema: &Value,
     value: &mut Value,
     path: &str,
-    hidden: &[&str],
-) -> FormChange {
-    let around = std::mem::replace(&mut cx.in_outline, true);
+) {
+    let schema = schema::non_null(cx.root, schema);
+    if !matches!(schema::kind(cx.root, schema), SchemaKind::Object) {
+        return;
+    }
+    let around = std::mem::replace(&mut cx.in_node, true);
     cx.within += 1;
-    let changed = object_without(ui, cx, schema, value, path, hidden);
+    ui.add_enabled_ui(false, |ui| {
+        let mut left_alone = FormChange::default();
+        fields(ui, cx, schema, value, path, &[], &mut left_alone);
+    });
     cx.within -= 1;
-    cx.in_outline = around;
-    changed
+    cx.in_node = around;
 }
 
 /// How `value`, of the shape `schema`, reads in a few words.
@@ -1040,9 +1053,10 @@ pub(crate) fn fields(
     }
     let required = schema::required(schema);
     let tag = schema::tag_of(schema).map(|(tag, _)| tag);
-    let does = match cx.several {
-        None if !cx.in_outline => crate::does::fields_shown(cx.root, schema),
-        _ => Vec::new(),
+    let does = if cx.in_node {
+        Vec::new()
+    } else {
+        crate::does::fields_shown(cx, schema, value, path)
     };
     let mut listed: Vec<(FieldOf, Holding)> = schema::properties(schema)
         .into_iter()
@@ -1051,6 +1065,7 @@ pub(crate) fn fields(
                 && !hidden.contains(&name.as_str())
                 && !does.contains(&name.as_str())
                 && !SchemaMark::Identity.is_on(field)
+                && !SchemaMark::Wire.is_on(field)
                 && !cx.terms.apart.contains(&format!("{path}/{name}"))
                 && !cx
                     .boosts
@@ -1072,6 +1087,7 @@ pub(crate) fn fields(
         Arc::default()
     };
     if path.is_empty() {
+        cx.begin_page();
         listed.retain(|(field, _)| !terms.hidden.contains(field.name));
         listed.sort_by_key(|(field, _)| (terms.place(field.name), !field.essential(cx.root)));
     }
@@ -1096,7 +1112,7 @@ pub(crate) fn fields(
                 && matches!(stands, Standing::Inherited { .. })
                 && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
                 && !cx.state.brought.contains(&cx.folds_at(&at));
-            let waited_for = cx.in_outline
+            let waited_for = cx.in_node
                 && field.required
                 && *holding == Holding::List
                 && SchemaMark::Lacked.is_on(field.schema);
@@ -1149,7 +1165,7 @@ pub(crate) fn fields(
                 Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
                 _ => card(ui, cx, schema, (*field, *holding), &stands, object, &at),
             };
-            *changed |= crate::does::under_field(ui, cx, schema, value, &at);
+            *changed |= crate::does::under_field(ui, cx, value, &at);
         }
     }
     for offered in &terms.offered {
@@ -1173,7 +1189,7 @@ pub(crate) fn fields(
     absent.sort_by_key(|part| terms.offered_at(&part.name));
     *changed |= choices::flattened(ui, cx, schema, value, path);
     let elsewhere = does.iter().any(|name| hidden.contains(name));
-    if !does.is_empty() && !elsewhere {
+    if !does.is_empty() && !elsewhere && cx.several.is_none() {
         *changed |= crate::does::show(ui, cx, schema, value, path);
     }
     absent
@@ -1257,6 +1273,12 @@ impl Holding {
     }
 }
 
+/// What `field` is called for a thing of whose fields `terms` tells.
+fn called(terms: &PageTerms, field: FieldOf) -> String {
+    let called = terms.called.get(field.name);
+    called.map_or_else(|| field.label(), |called| (*called).to_owned())
+}
+
 /// `fresh`, what a thing begins with at `path`, with each value its kind's default file has there.
 fn over_default(cx: &FormCx, mut fresh: Value, path: &str) -> Value {
     let Some(fields) = fresh.as_object_mut().filter(|fields| !fields.is_empty()) else {
@@ -1313,7 +1335,7 @@ fn absent_part(
         || fresh.as_array().is_some_and(Vec::is_empty);
     AbsentPart {
         name: field.name.to_owned(),
-        title: schema::label(field.name, field.schema),
+        title: called(terms, field),
         fresh,
         others: schema::words_of(cx.root, held)
             .into_iter()
@@ -1452,69 +1474,11 @@ fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Valu
     FormChange::at(&absent.path)
 }
 
-/// Something besides its parts a thing can be given: a heading of what it does.
-pub(crate) struct AddedKind {
-    pub title: String,
-    pub about: String,
-    pub found: FoundBy,
-}
-
-/// What finds a line among those that can be added.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FoundBy {
-    /// It is listed from the start.
-    Listed,
-    /// It is listed only once it is typed for, by what it is called or by this word.
-    Typed(String),
-}
-
-impl FoundBy {
-    /// How near a line called `name` is to `typed`, the nearest least: nothing where it isn't found.
-    fn nearness(&self, name: &str, typed: &str) -> Option<usize> {
-        let near = |name: &str| {
-            let name = name.to_lowercase();
-            if name == typed {
-                Some(0)
-            } else if name.starts_with(typed) {
-                Some(1)
-            } else {
-                name.contains(typed).then_some(2)
-            }
-        };
-        let nearest = near(name);
-        match self {
-            FoundBy::Listed => nearest,
-            FoundBy::Typed(_) if typed.chars().count() < LEAST_TYPED => None,
-            FoundBy::Typed(word) => nearest.into_iter().chain(near(word)).min(),
-        }
-    }
-}
-
-/// How many letters have to be typed before the rows and steps that hold them are listed.
-const LEAST_TYPED: usize = 2;
-
-/// What was picked to add, by its place among those offered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Added {
-    Part(usize),
-    Kind(usize),
-}
-
-impl Added {
-    /// Which of the parts offered it is, when it is one.
-    pub(crate) fn part(self) -> Option<usize> {
-        match self {
-            Added::Part(index) => Some(index),
-            Added::Kind(_) => None,
-        }
-    }
-}
-
 pub(crate) const ADDS_WIDTH: f32 = 320.0;
 
-/// What can be added, found by typing: the `parts` the thing hasn't, and the `kinds` it can take.
-/// What is nearest to what is typed stands first.
-pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Option<Added> {
+/// Which of `parts`, what the thing hasn't, is picked to be added, found by typing: what is nearest
+/// to what is typed stands first.
+pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart]) -> Option<usize> {
     use crate::keymap::EditorKey;
     use ui::draft::{clear_draft, draft_of, set_draft};
 
@@ -1530,58 +1494,24 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     input::default_focus(ui, &search);
     let typed = typed.trim().to_lowercase();
     let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
-    let mut first = None;
     let mut picked = None;
+    let mut lines: Vec<(usize, &str, usize)> = (parts.iter().enumerate())
+        .filter_map(|(index, part)| {
+            Some((index, part.title.as_str(), nearness(&part.title, &typed)?))
+        })
+        .collect();
+    if !typed.is_empty() {
+        lines.sort_by_key(|(.., nearness)| *nearness);
+    }
+    let first = lines.first().map(|(index, ..)| *index);
     menu::list(ADDS_HEIGHT).show(ui, |ui| {
-        let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
-            let nearness = FoundBy::Listed.nearness(&part.title, &typed)?;
-            Some((Added::Part(index), &part.title, "", nearness))
-        });
-        let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
-            let nearness = kind.found.nearness(&kind.title, &typed)?;
-            // What stands under a heading of its own says which.
-            let under = match kind.found {
-                FoundBy::Listed => "",
-                FoundBy::Typed(_) => kind.about.as_str(),
-            };
-            Some((Added::Kind(index), &kind.title, under, nearness))
-        });
-        let mut told: [(&str, Vec<_>); 2] = [
-            ("What it has", part_lines.collect()),
-            ("What it does", kind_lines.collect()),
-        ];
-        if !typed.is_empty() {
-            for (_, lines) in &mut told {
-                lines.sort_by_key(|(.., nearness)| *nearness);
-            }
-            told.sort_by_key(|(_, lines)| {
-                let nearest = lines.first().map(|(.., nearness)| *nearness);
-                nearest.unwrap_or(usize::MAX)
-            });
-        }
-        let lines = told.iter().flat_map(|(_, lines)| lines);
-        let nearest = lines.map(|(.., nearness)| *nearness).min();
-        let mut any = false;
-        for (heading, lines) in told {
-            if lines.is_empty() {
-                continue;
-            }
-            any = true;
-            if !kinds.is_empty() {
-                sheet::section(ui, heading);
-            }
-            for (added, title, under, nearness) in lines {
-                let lit = first.is_none() && Some(nearness) == nearest;
-                if lit {
-                    first = Some(added);
-                }
-                let lit = lit && !typed.is_empty();
-                if menu::line(ui, title, under, lit).clicked() {
-                    picked = Some(added);
-                }
+        for (index, title, _) in &lines {
+            let lit = first == Some(*index) && !typed.is_empty();
+            if menu::line(ui, title, "", lit).clicked() {
+                picked = Some(*index);
             }
         }
-        if !any {
+        if lines.is_empty() {
             form::hint(ui, "Nothing of that name can be added");
         }
     });
@@ -1593,6 +1523,18 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
         ui.close();
     }
     picked
+}
+
+/// How near `title` is to `typed`, the nearest least: nothing where it isn't found.
+fn nearness(title: &str, typed: &str) -> Option<usize> {
+    let title = title.to_lowercase();
+    if title == typed {
+        Some(0)
+    } else if title.starts_with(typed) {
+        Some(1)
+    } else {
+        title.contains(typed).then_some(2)
+    }
 }
 
 const ADDS_HEIGHT: f32 = 380.0;
@@ -1977,7 +1919,11 @@ fn card_with(
     path: &str,
     body: impl FnOnce(&mut Ui, &mut FormCx, &mut Map<String, Value>, &mut Value) -> FormChange,
 ) -> FormChange {
-    let title = field.label();
+    let title = if cx.is_at_top(path) {
+        called(&cx.terms, field)
+    } else {
+        field.label()
+    };
     let held_schema = schema::non_null(cx.root, field.schema);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let folds = cx.folds_at(path);

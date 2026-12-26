@@ -85,6 +85,11 @@ pub enum Expr {
         a: Box<Expr>,
         b: Box<Expr>,
     },
+    /// A whole number from `a` to `b`, each as likely, drawn from the dice of the flow.
+    Random {
+        a: Box<Expr>,
+        b: Box<Expr>,
+    },
     /// Whether the variable `var` holds a value: one a command line left out holds none.
     Given {
         var: String,
@@ -142,6 +147,7 @@ impl Expr {
             ExprKind::Divide => Expr::Divide { a, b },
             ExprKind::Min => Expr::Min { a, b },
             ExprKind::Max => Expr::Max { a, b },
+            ExprKind::Random => Expr::Random { a, b },
             _ => return None,
         })
     }
@@ -161,7 +167,8 @@ impl Expr {
             | Expr::Multiply { a, b }
             | Expr::Divide { a, b }
             | Expr::Min { a, b }
-            | Expr::Max { a, b } => vec![a, b],
+            | Expr::Max { a, b }
+            | Expr::Random { a, b } => vec![a, b],
             _ => Vec::new(),
         }
     }

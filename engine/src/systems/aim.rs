@@ -32,6 +32,28 @@ pub fn aimed_all(world: &World, cx: &FlowCx, who: &Eval) -> Vec<Entity> {
     actors(world, cx, who)
 }
 
+/// Whom something is there for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThereFor {
+    Everyone,
+    /// This player alone, whom that client plays.
+    One(Entity, ClientId),
+    Nobody,
+}
+
+/// Whom something meant for `who` alone is there for: everyone where that isn't said, and nobody
+/// where it comes to no player.
+pub fn there_for(world: &World, cx: &FlowCx, who: Option<&Eval>) -> ThereFor {
+    let Some(who) = who else {
+        return ThereFor::Everyone;
+    };
+    let Value::Actor(Some(player)) = who(world, cx) else {
+        return ThereFor::Nobody;
+    };
+    let played = world.get::<PlayedBy>(player);
+    played.map_or(ThereFor::Nobody, |by| ThereFor::One(player, by.client))
+}
+
 /// Who an effect acts on: someone in this world, a player whose character stands in another, or
 /// nobody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

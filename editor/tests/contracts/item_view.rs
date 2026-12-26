@@ -7,10 +7,9 @@ use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::{CARD_SIZE, ICON_SIZE, ItemDef, Wear};
 use serde_json::json;
 use testkit::{GEAR, path};
-use ui::egui::{self, Key, Modifiers};
+use ui::egui;
 
 use crate::page::Page;
-use crate::script_actions::add_step;
 use crate::support::{self, Frames, click};
 
 const POTION: &str = "potion";
@@ -102,108 +101,58 @@ fn a_thing_nothing_says_the_grip_of_is_offered_that_of_one_like_it() {
     );
 }
 
-/// The rows an item has while it is had are headed by how that is, which its category says, and
-/// what is worn is never used: using it puts it on.
+/// What lasts while an item is had is headed by how that is, which its category says.
 #[test]
-fn an_items_rows_are_headed_by_whether_it_is_worn_or_carried() {
+fn what_lasts_with_an_item_is_headed_by_whether_it_is_worn_or_carried() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .equipment("blade", json!({}))
         .item("key", json!({ "category": "material" }));
     let mut editor = support::open(game, &scratch);
     rows::new_file(&mut editor, "item", "Fresh").expect("made");
-    for (item, heading, about, used) in [
-        ("blade", "While equipped", None, false),
-        ("key", "While carried", None, true),
-        (
-            "fresh",
-            "While equipped or carried",
-            Some("Pick a category: it decides which."),
-            true,
-        ),
+    for (item, heading) in [
+        ("blade", "While equipped"),
+        ("key", "While carried"),
+        ("fresh", "While equipped or carried"),
     ] {
         let mut page = Page::of(&mut editor, "item", item);
-        page.add(&mut editor, heading);
-        for said in [Some(heading), about].into_iter().flatten() {
-            assert!(page.drawn.rect(said).is_some(), "{item}: {:?}", page.drawn);
+        if page.drawn.rect(heading).is_none() {
+            page.add(&mut editor, heading);
         }
-        page.click_on(&mut editor, "When…");
-        let offered = page.drawn.any(|text| text.starts_with("When used"));
-        assert_eq!(offered, used, "{item}: {:?}", page.drawn);
+        assert!(
+            page.drawn.rect(heading).is_some(),
+            "{item}: {:?}",
+            page.drawn
+        );
     }
 }
 
-/// A heading that was given no step is gone once its page is left, and one with a step stays.
+/// A boost says what it makes of the number of whoever the game is played as, in points or in
+/// percent of it.
 #[test]
-fn a_heading_left_empty_is_gone_when_its_page_is_come_back_to() {
+fn a_boost_says_what_it_makes_of_yours_in_points_or_percent() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .item("key", json!({ "category": "material" }))
-        .item("rope", json!({ "category": "material" }));
-    let mut editor = support::open(game, &scratch);
-    let mut page = Page::of(&mut editor, "item", "key");
-    page.add(&mut editor, "While carried");
-    for heading in ["used", "hit"] {
-        page.click_on(&mut editor, "When…");
-        page.type_text(&mut editor, &format!("when {heading}"));
-        page.press(&mut editor, Key::Enter, Modifiers::NONE);
-    }
-    add_step(&mut page, &mut editor, "/when_hit/do", "wait");
-    let stands = |page: &Page| {
-        let headings = ["While carried", "When used", "When hit"];
-        headings.map(|heading| page.drawn.rect(heading).is_some())
-    };
-    assert_eq!(stands(&page), [true, true, true], "{:?}", page.drawn);
-    page.turn_to(&mut editor, "rope");
-    page.turn_to(&mut editor, "key");
-    assert_eq!(stands(&page), [false, false, true], "{:?}", page.drawn);
-}
-
-/// What adds a part finds the rows and the steps of what a thing does too, each with the heading
-/// it lands under, and a boost says what it makes of the number of whoever the game is played as,
-/// in points or in percent of it.
-#[test]
-fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_percent() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().equipment("blade", json!({}));
+    let boosts = json!([{ "boost": { "stat": "damage", "by": 4 } }]);
+    let game = support::game().equipment("blade", json!({ "while_active": boosts }));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "item", "blade");
-    page.click_on(&mut editor, "Add");
-    page.type_text(&mut editor, "damage");
-    let place = |text: &str| page.drawn.0.iter().position(|(drawn, _)| drawn == text);
-    let boost = place("Boost damage\nGoes under While equipped");
-    let step = place("Damage\nGoes under When hitting");
-    let part = page.drawn.0.iter();
-    let part = part
-        .into_iter()
-        .position(|(drawn, _)| drawn.starts_with("Damage type"));
-    assert!(
-        boost.is_some() && boost < step && step < part,
-        "{:?}",
-        page.drawn
-    );
-    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let boost = |page: &Page| {
+        let mut rows = page.thing.lists.iter().flat_map(|list| &list.rows);
+        let boost = rows.find(|row| row.pointer == "/while_active/0");
+        boost.expect("the boost").clone()
+    };
+    let row = boost(&page).rect.center();
+    page.click(&mut editor, row);
 
     let by = "/while_active/0/boost/by";
-    page.click(&mut editor, page.field(by).rect.center());
-    page.type_text(&mut editor, "4");
-    page.press(&mut editor, Key::Enter, Modifiers::NONE);
     let row = |page: &Page| {
-        let rows = page.thing.lists.iter().flat_map(|list| &list.rows);
-        let boosts = rows.filter(|row| row.pointer == "/while_active/0");
-        let mut said = boosts.map(|row| {
-            let beside = &row.step.as_ref().expect("a row of what it does").beside;
-            let yours = beside
-                .strip_prefix("yours: ")
-                .expect("what it makes of yours");
-            let (before, after) = yours.split_once(" → ").expect("before and after");
-            let number = |text: &str| text.parse::<f32>().expect("a number");
-            (row.said.clone(), number(before), number(after))
-        });
-        said.next().expect("the boost")
+        let mut drawn = page.drawn.0.iter();
+        let yours = drawn.find_map(|(text, _)| text.strip_prefix("yours: "));
+        let yours = yours.unwrap_or_else(|| panic!("what it makes of yours: {:?}", page.drawn));
+        let (before, after) = yours.split_once(" → ").expect("before and after");
+        let number = |text: &str| text.parse::<f32>().expect("a number");
+        (boost(page).said, number(before), number(after))
     };
-    support::settled(&mut editor);
-    page.settle(&mut editor);
     let (said, before, after) = row(&page);
     assert_eq!((said.as_str(), after - before), ("boost damage by 4", 4.0));
 
@@ -224,15 +173,41 @@ fn a_boost_is_found_by_its_stat_and_says_what_it_makes_of_yours_in_points_or_per
     assert_eq!(said, "boost damage by 50 percent");
     assert_eq!(after, before * 1.5);
 
-    page.type_in(&mut editor, by, "2 * damage(me)");
+    page.type_in(&mut editor, by, "2 * damage(user)");
     let typed = |page: &Page| page.formulas.first().map(|line| line.text.clone());
     let stated = page.file(&mut editor)["while_active"][0]["boost"]["by"].clone();
-    assert_eq!(typed(&page).as_deref(), Some("2 * damage(me)"), "{stated}");
+    assert!(stated.is_object(), "it is worked out: {stated}");
+    assert_eq!(
+        typed(&page).as_deref(),
+        Some("2 * damage(user)"),
+        "{stated}"
+    );
     page.click_on(&mut editor, "percent");
     let points = page.drawn.choice("points");
     page.click(&mut editor, points);
     let boost = page.file(&mut editor)["while_active"][0]["boost"].clone();
     assert!(boost.get("share").is_none(), "{boost}");
     assert_ne!(boost["by"], stated, "a share is a hundredth of it");
-    assert_eq!(typed(&page).as_deref(), Some("2 * damage(me)"), "{boost}");
+    assert_eq!(typed(&page).as_deref(), Some("2 * damage(user)"), "{boost}");
+}
+
+/// What lasts while a thing is had is a list of its own: a row added to it stands open, a boost
+/// until it is made one of another kind.
+#[test]
+fn a_row_added_to_what_lasts_stands_open_and_becomes_the_kind_picked_in_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let boosts = json!([{ "boost": { "stat": "damage", "by": 4 } }]);
+    let game = support::game().equipment("blade", json!({ "while_active": boosts }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "item", "blade");
+
+    page.add_to(&mut editor, "/while_active");
+    page.click_on(&mut editor, "Boost a stat");
+    let resist = page.drawn.choice("Resist damage");
+    page.click(&mut editor, resist);
+    page.type_in(&mut editor, "/while_active/1/resist/by", "25");
+
+    let rows = page.file(&mut editor)["while_active"].clone();
+    assert_eq!(rows[0], boosts[0], "{rows}");
+    assert_eq!(rows[1]["resist"]["by"], json!(0.25), "{rows}");
 }

@@ -4,13 +4,13 @@ pub mod steps;
 pub mod summon;
 
 pub use absence::{AbsenceSign, AbsenceSpan, AbsenceSpanAt};
-pub use summon::{Despawn, SetAttitude, ShownFor, SpawnNear, SpawnNpcs, Summoned, dismiss, summon};
+pub use summon::{Despawn, SetAttitude, SpawnNear, SpawnNpcs, Summoned, dismiss, summon};
 
 use crate::core::script::EventDef;
-use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
+use crate::core::script::Stands;
 use crate::core::script::Vocabulary;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::Started;
 use crate::systems::area::object::Who;
@@ -296,6 +296,7 @@ struct Approached {
 }
 
 behaving! {
+lasts "While alive";
 /// A creature or a person: its strength, its look, what it does and what it drops.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,8 +369,8 @@ pub struct NpcSkill {
     #[schemars(extend("default" = 1))]
     #[serde(default = "Rank::first", skip_serializing_if = "Rank::is_first")]
     pub rank: Rank,
-    /// When it may use the skill, where it uses whichever of its skills it can: the creature is
-    /// *me*, and whoever it acts on *them*.
+    /// When it may use the skill, where it uses whichever of its skills it can: asked of the
+    /// creature, and of the target it would use it on.
     #[schemars(transform = SchemaMark::Blank.with("whenever it can"))]
     pub when: Option<YesNoFormula>,
 }
@@ -903,7 +904,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .runner(
             NPC_RUNNER,
             RunnerSpec::named_row::<NpcDef>()
-                .acting_as(Me::Owner)
+                .standing(Stands::AsItself)
                 .lasting_from::<Started>(),
         )
         .binder(absence::bind)

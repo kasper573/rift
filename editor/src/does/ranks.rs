@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::{Entity, World};
 use engine::core::content::{Content, ContentFile};
 use engine::core::script::{
-    Behaving, Facts, Formula, Me, ScriptSite, Them, ValueType, condition, lower_formula,
+    Behaving, Facts, Formula, ScriptSite, Stands, ValueType, condition, lower_formula,
 };
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::systems::GameSettings;
@@ -171,7 +171,8 @@ impl SkillUser {
             inputs: BTreeMap::new(),
             facts: Facts::default(),
         };
-        let asked = lower_formula(&behaving, pointer, formula, Me::Subject, Them::Nobody).ok()?;
+        let handed = Vec::new();
+        let asked = lower_formula(&behaving, pointer, formula, Stands::AsSubject, handed).ok()?;
         let mut results = Vec::new();
         for rank in self.ranks(content) {
             self.learn(rank);

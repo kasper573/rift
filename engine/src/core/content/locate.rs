@@ -82,13 +82,11 @@ impl JsonIndex {
         })
     }
 
-    /// Every key an object states again after an earlier one of its name.
-    pub fn repeated(&self) -> Vec<IndexedValue> {
+    /// The first key an object states again after an earlier one of its name.
+    pub(super) fn repeated(&self) -> Option<&IndexedValue> {
         let mut seen = std::collections::HashSet::new();
-        let keys = self.values().iter().filter(|value| value.key);
-        keys.filter(|key| !seen.insert(&key.pointer))
-            .cloned()
-            .collect()
+        let mut keys = self.values().iter().filter(|value| value.key);
+        keys.find(|key| !seen.insert(&key.pointer))
     }
 
     // Text that isn't JSON indexes nothing: its parse error carries a place of its own.

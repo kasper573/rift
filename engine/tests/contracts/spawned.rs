@@ -16,7 +16,7 @@ use engine::systems::skill::{self, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground};
 use serde_json::json;
-use testkit::{Game, Map, Sim, box_glb, path};
+use testkit::{Game, Map, Sim, box_glb, chain, path, script};
 
 /// How many metres the moor is across: a few stretches of its field of rain.
 const MOOR: usize = 384;
@@ -229,9 +229,9 @@ fn moor() -> Sim {
                 "area": { "circle": { "radius": 0.5 } },
                 "points": [1],
                 "uses_up": [{ "item": path("item", "kit"), "count": 1 }],
-                "does": [{ "when_used": { "do": [
+                "script": chain(json!({ "when_used": {} }), json!([
                     { "place": { "prop": path("prop", "fire"), "at": { "type": "aim" } } },
-                ] } }],
+                ])),
             }),
         )
         .row(
@@ -240,28 +240,37 @@ fn moor() -> Sim {
             json!({
                 "based_on": path("prop", "logs"),
                 "use": { "title": "Fire", "reach": 3.0 },
-                "does": [{ "when_used": { "do": [{ "go_to": { "topic": "tend" } }] } }],
-                "topics": { "tend": [
-                    { "say": { "text": "A ring of logs.", "by": "narrator" } },
-                    { "choose": [
-                        { "label": "Light it.", "do": [
-                            { "apply": {
-                                "status": path("status_effect", "burning"),
-                                "for": "until_removed",
-                                "who": { "type": "me" },
-                            } },
-                            { "go_to": { "topic": "tend" } },
-                        ] },
-                        { "label": "Put it out.", "do": [
-                            { "remove": {
-                                "statuses": { "status": path("status_effect", "burning") },
-                                "who": { "type": "me" },
-                            } },
-                            { "go_to": { "topic": "tend" } },
-                        ] },
-                        { "label": "Kick it apart.", "do": [{ "despawn": { "who": { "type": "me" } } }] },
-                    ] },
-                ] },
+                "script": script(json!({
+                    "when_used": { "when_used": {}, "to": { "next": "tend" } },
+                    "tend": {
+                        "dialogue": {
+                            "text": "A ring of logs.",
+                            "by": "narrator",
+                            "answers": [
+                                { "label": "Light it.", "to": "apply" },
+                                { "label": "Put it out.", "to": "remove" },
+                                { "label": "Kick it apart.", "to": "despawn" },
+                            ],
+                        },
+                        "name": "tend",
+                    },
+                    "apply": {
+                        "apply": {
+                            "status": path("status_effect", "burning"),
+                            "for": "until_removed",
+                            "who": { "type": "thing" },
+                        },
+                        "to": { "if_unable": "tend", "next": "tend" },
+                    },
+                    "remove": {
+                        "remove": {
+                            "statuses": { "status": path("status_effect", "burning") },
+                            "who": { "type": "thing" },
+                        },
+                        "to": { "next": "tend" },
+                    },
+                    "despawn": { "despawn": { "who": { "type": "thing" } } },
+                })),
             }),
         )
         .status("burning",
@@ -269,14 +278,17 @@ fn moor() -> Sim {
                 "name": "Burning",
                 "icon": "icons/fire.png",
                 "kind": "buff",
-                "does": [{ "every": { "seconds": 1.0, "do": [
-                    { "if": {
-                        "holds": { "type": ">=", "a": { "type": "rain" }, "b": 0.5 },
-                        "then": [{ "remove": {
-                            "statuses": { "status": path("status_effect", "burning") },
-                        } }],
+                "script": script(json!({
+                    "every": { "every": { "seconds": 1.0 }, "to": { "next": "if" } },
+                    "if": {
+                        "if": { "holds": { "type": ">=", "a": { "type": "rain" }, "b": 0.5 } },
+                        "to": { "yes": "remove" },
+                    },
+                    "remove": { "remove": {
+                        "statuses": { "status": path("status_effect", "burning") },
+                        "who": { "type": "bearer" },
                     } },
-                ] } }],
+                })),
             }),
         )
         .sfx("ui_refuse")

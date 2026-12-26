@@ -110,9 +110,6 @@ impl EffectDef for OfferQuest {
         self.who.is_none()
     }
     crate::outputs!(ACCEPTED => accepted, DECLINED => declined, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[DECLINED, REFUSED]
-    }
     fn pauses(&self) -> bool {
         true
     }
@@ -158,9 +155,6 @@ impl EffectDef for AcceptQuest {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (quest, refused) = (self.quest, self.refused.clone());
@@ -194,9 +188,6 @@ impl EffectDef for TurnIn {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused, CANCELLED => cancelled);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED, CANCELLED]
-    }
     fn pauses(&self) -> bool {
         true
     }

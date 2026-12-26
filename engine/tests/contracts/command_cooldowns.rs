@@ -14,7 +14,7 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::{actor, chat, combat, command, movement, skill, stat};
 use serde_json::json;
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path};
 
 const SPAWN: Pos<Meters> = Pos::new(2.0, 2.0);
 const AFIELD: Pos<Meters> = Pos::new(9.0, 9.0);
@@ -133,7 +133,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
 /// A camp to stray from, a dummy to fight, and two commands that send their sender home by a
 /// skill nobody knows: `/home` at any time, and `/rest` out of combat, every ten minutes.
 fn game() -> Game {
-    let sent = |step: serde_json::Value| json!([{ "when_sent": { "do": [step] } }]);
+    let sent = |step: serde_json::Value| chain(json!({ "when_sent": {} }), json!([step]));
     let homeward = sent(json!({
         "use_skill": { "skill": path("skill", "homeward"), "lent": true },
     }));
@@ -153,17 +153,17 @@ fn game() -> Game {
                 "icon": "icons/skill.png",
                 "target": "self",
                 "points": [0],
-                "does": [{ "when_used": { "do": [
-                    { "send_to": { "to": "arrival", "who": { "type": "me" } } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "send_to": { "to": "arrival", "who": { "type": "user" } } },
+                ])),
             }),
         )
-        .row("command", "home", json!({ "does": homeward.clone() }))
+        .row("command", "home", json!({ "script": homeward.clone() }))
         .row(
             "command",
             "rest",
             json!({
-                "does": homeward,
+                "script": homeward,
                 "requires": { "type": "not", "of": { "type": "in_combat" } },
                 "cooldown": 600.0,
             }),
@@ -171,7 +171,7 @@ fn game() -> Game {
         .row(
             "command",
             "commands",
-            json!({ "does": sent(json!({ "list_commands": {} })) }),
+            json!({ "script": sent(json!({ "list_commands": { "who": { "type": "sender" } } })) }),
         )
 }
 

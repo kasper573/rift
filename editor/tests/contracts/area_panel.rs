@@ -13,7 +13,7 @@ use editor::views::area::{inspect, view_key};
 use engine::core::ground::GroundSize;
 use engine::core::math::Pos;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{AreaDef, AreaModule, TimeOfDayName};
+use engine::systems::area::{AreaDef, AreaModule, AreaPlace, TimeOfDayName};
 use ui::egui;
 
 use crate::support::{self, Frames, Window, area};
@@ -163,17 +163,21 @@ fn when_makes_the_place_that_is_the_whole_area_with_its_heading_in_one_undo() {
             });
         let mut editor = support::open(game, &scratch);
         let before = files(&mut editor, &scratch);
+        let triggers = |place: &AreaPlace| {
+            let script = place.script.as_ref();
+            script.map_or(0, |script| script.triggers().count())
+        };
         assert!(area_places::whole_place(&editor, &area()).is_none());
 
         area_places::add_when(&mut editor, &area(), &heading).expect("adds");
         support::settled(&mut editor);
         let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
-        assert_eq!(place.does.len(), 1, "{heading:?}");
+        assert_eq!(triggers(&place), 1, "{heading:?}");
 
         area_places::add_when(&mut editor, &area(), &heading).expect("adds");
         support::settled(&mut editor);
         let (_, place) = area_places::whole_place(&editor, &area()).expect("a place");
-        assert_eq!(place.does.len(), 1, "a heading is answered once");
+        assert_eq!(triggers(&place), 1, "it begins once by each");
 
         editor.undo();
         assert_eq!(

@@ -1,6 +1,7 @@
 //! A value that is one of several shapes: which of them, and that shape's own fields.
 
-use serde_json::Value;
+use engine::core::content::locate;
+use serde_json::{Map, Value};
 use ui::controls;
 use ui::egui::{self, Ui};
 use ui::field::{Choice, FieldRow, FieldState, kinds_width};
@@ -52,7 +53,7 @@ pub(super) fn pick_with_body(
                 let Some(variant) = schema::variant_of(&variants, value) else {
                     return FormChange::default();
                 };
-                own_fields(ui, cx, variant, value, path)
+                own_fields(ui, cx, Own::of(variant), value, path)
             }
             _ => body(ui, cx, schema, value, path),
         }
@@ -68,7 +69,7 @@ pub(super) fn stand_beside(cx: &FormCx, schema: &Value, value: &Value) -> bool {
     let schema = schema::non_null(cx.root, schema);
     match schema::kind(cx.root, schema) {
         SchemaKind::Union(variants) => match schema::variant_of(&variants, value) {
-            Some(variant) => few_fields(cx.root, variant),
+            Some(variant) => few_fields(cx.root, Own::of(variant)),
             None => true,
         },
         SchemaKind::Choice(among) => {
@@ -83,11 +84,32 @@ pub(super) fn stand_beside(cx: &FormCx, schema: &Value, value: &Value) -> bool {
     }
 }
 
-fn few_fields(root: &Value, variant: &SchemaVariant) -> bool {
-    if geometry_of(variant.schema).is_some() {
+/// The fields a kind brings with it.
+#[derive(Clone, Copy)]
+struct Own<'a> {
+    of: &'a Value,
+    /// The field among them that says the kind.
+    tag: Option<&'a str>,
+}
+
+impl<'a> Own<'a> {
+    fn of(variant: &'a SchemaVariant) -> Own<'a> {
+        Own {
+            of: variant.schema,
+            tag: Some(variant.field.as_str()),
+        }
+    }
+
+    fn cells(self, root: &Value) -> Vec<Cell<'a>> {
+        cells::cells_of(root, self.of, self.tag.as_slice())
+    }
+}
+
+fn few_fields(root: &Value, own: Own) -> bool {
+    if geometry_of(own.of).is_some() {
         return true;
     }
-    let cells = cells::cells_of(root, variant.schema, &[variant.field.as_str()]);
+    let cells = own.cells(root);
     let plain = |cell: &Cell| match cell {
         Cell::Field((_, field)) => cells::is_plain(root, field),
         Cell::Counted { .. } => true,
@@ -95,15 +117,9 @@ fn few_fields(root: &Value, variant: &SchemaVariant) -> bool {
     cells.len() <= BESIDE && cells.iter().all(plain)
 }
 
-/// The fields `variant` brings with it on one line.
-fn own_fields(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    variant: &SchemaVariant,
-    value: &mut Value,
-    path: &str,
-) -> FormChange {
-    if let Some(kind) = geometry_of(variant.schema) {
+/// The fields of `own` on one line.
+fn own_fields(ui: &mut Ui, cx: &mut FormCx, own: Own, value: &mut Value, path: &str) -> FormChange {
+    if let Some(kind) = geometry_of(own.of) {
         return ui
             .scope(|ui| {
                 ui.set_max_width(ui.available_width().min(GEOMETRY));
@@ -111,10 +127,10 @@ fn own_fields(
             })
             .inner;
     }
-    let cells = cells::cells_of(cx.root, variant.schema, &[variant.field.as_str()]);
+    let cells = own.cells(cx.root);
     let room = CellRoom::shared(cx.root, &cells, ui.available_width());
-    let changed = cells::labelled(ui, cx, (variant.schema, &cells, room), value, path);
-    cells::wrong(ui, cx, (variant.schema, &cells), value, path);
+    let changed = cells::labelled(ui, cx, (own.of, &cells, room), value, path);
+    cells::wrong(ui, cx, (own.of, &cells), value, path);
     changed
 }
 
@@ -234,6 +250,64 @@ pub(super) fn variant_body(
     }
 }
 
+/// The row `value` of a list of rows, each a `row` that says what it is by its one key: which kind
+/// it is, picked among those that can stand at `path`, and that kind's own fields. None for a row
+/// of anything else.
+pub(super) fn keyed(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    row: &Value,
+    value: &mut Value,
+    path: &str,
+) -> Option<FormChange> {
+    let (word, _) = schema::keyed_row(cx.root, row, value)?;
+    let kinds = schema::alternatives(schema::non_null(cx.root, row)).iter();
+    let kinds = kinds.filter_map(|kind| schema::only_field(schema::resolve(cx.root, kind)));
+    let kinds: Vec<(&String, &Value)> = kinds
+        .filter(|(kind, _)| *kind == word || crate::does::can_last(cx, path, kind))
+        .collect();
+    let titles: Vec<String> = (kinds.iter())
+        .map(|(kind, _)| match crate::does::lasting(kind) {
+            Some(says) => says.name.to_owned(),
+            None => schema::title(kind),
+        })
+        .collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .map(|title| Choice { title, about: None })
+        .collect();
+    let picked = kinds.iter().position(|(kind, _)| *kind == word);
+    let (_, held) = kinds[picked?];
+    let own = Own {
+        of: schema::non_null(cx.root, held),
+        tag: None,
+    };
+    let beside = !own.cells(cx.root).is_empty() && few_fields(cx.root, own);
+    let at = format!("{path}/{}", locate::escape(word));
+    let body = word.clone();
+    let mut changed = FormChange::default();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let width = kinds_width(titles.iter().map(String::as_str));
+        if let Some(index) = one_of(ui, cx, &choices, picked, path, width) {
+            let (kind, held) = kinds[index];
+            let lasts = crate::does::lasting(kind).and_then(|_| crate::does::row::fresh(kind));
+            *value = lasts.unwrap_or_else(|| {
+                let begins = schema::template(cx.root, held, cx.nearby());
+                Value::Object(Map::from_iter([(kind.clone(), begins)]))
+            });
+            changed = FormChange::at(path);
+        } else if let Some(body) = value.get_mut(body.as_str()).filter(|_| beside) {
+            changed = own_fields(ui, cx, own, body, &at);
+        }
+    });
+    if !beside && let Some(body) = value.get_mut(body.as_str()) {
+        ui.add_space(2.0);
+        changed |= self::value(ui, cx, held, body, &at);
+    }
+    Some(changed)
+}
+
 /// The union flattened into an object of `schema`: which variant it is, on a row that swaps the
 /// fields of the one before for those of the one picked, and the picked one's fields.
 pub(super) fn flattened(
@@ -251,7 +325,7 @@ pub(super) fn flattened(
     let mut changed = FormChange::default();
     let mut own = FormChange::default();
     let current = schema::variant_of(&variants, value);
-    let beside = current.filter(|variant| few_fields(cx.root, variant));
+    let beside = current.map(Own::of).filter(|own| few_fields(cx.root, *own));
     let label = schema::title(&field);
     FieldRow {
         label: &label,

@@ -22,7 +22,7 @@ use crate::core::content::{
     serial,
 };
 use crate::core::math::Rng;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{
     Arrow, CLOSED, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, Value, ValueType,
 };

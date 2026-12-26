@@ -41,7 +41,7 @@ pub enum SchemaMark {
     Color,
     /// What a formula comes to where a field takes one, as `ComesTo` words it.
     ComesTo,
-    /// A condition a file states by itself: a formula asked of one character, who is its *me*.
+    /// A condition a file states by itself: a formula asked of one character.
     Condition,
     /// A whole number counting something.
     Count,
@@ -144,6 +144,8 @@ pub enum SchemaMark {
     Unit,
     /// A list whose order means nothing.
     Unordered,
+    /// Where something of a node of a script leads, which its page tells beside it.
+    Wire,
     /// Words a player reads: the text itself, or every text a list or a map holds.
     Words,
     /// What files name a row of the game's rules by, kept beside its type's own fields.

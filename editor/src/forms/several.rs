@@ -214,9 +214,7 @@ fn together(
         }
         return Value::Object(whole);
     }
-    let unordered = SchemaMark::Unordered.is_on(schema)
-        || SchemaMark::Unordered.is_on(shape)
-        || crate::does::last(root, shape);
+    let unordered = SchemaMark::Unordered.is_on(schema) || SchemaMark::Unordered.is_on(shape);
     if first.is_array() && unordered && values.iter().any(|value| *value != Some(first)) {
         return matched(values, at, rows);
     }

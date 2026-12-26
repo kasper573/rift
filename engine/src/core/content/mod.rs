@@ -23,6 +23,7 @@ pub mod saved;
 pub mod serial;
 pub mod so_far;
 pub mod sound;
+mod stated_once;
 pub mod store;
 pub mod sync;
 pub mod table;
@@ -59,6 +60,7 @@ pub use report::{ContentProblem, ErrorPlace, LoadError, LoadReport, MISSING_FILE
 pub use rows::{Worded, row_pointer, word_for};
 pub use saved::{MissingFile, SavedList, SetAside};
 pub use so_far::ReadSoFar;
+pub use stated_once::StatedOnce;
 pub use table::{
     AnyTable, Content, ContentBuilder, ContentFile, ContentNames, NamedContent, ReadRow, Table,
 };

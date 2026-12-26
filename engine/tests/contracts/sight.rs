@@ -23,7 +23,7 @@ use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::visibility::{self, ClientSight, Perceivers};
 use engine::systems::{actor, request_sources, stat};
 use serde_json::json;
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, leads, path, script, told};
 
 use crate::server::Server;
 
@@ -294,15 +294,12 @@ fn has(world: &World, who: Entity, status: &str) -> bool {
 /// A server whose village plays statuses, skills and a wolf that marks the nearest character it
 /// finds within six metres as spotted.
 fn hiding() -> Server {
-    let apply = |status: &str, who: Option<serde_json::Value>| {
-        let mut step = json!({
+    let apply = |status: &str, who: serde_json::Value| {
+        json!({ "apply": {
             "status": path("status_effect", status),
             "for": "until_removed",
-        });
-        if let Some(who) = who {
-            step["who"] = who;
-        }
-        json!({ "apply": step })
+            "who": who,
+        } })
     };
     let nearest = json!({ "type": "nearest", "among": "characters", "within": 6.0 });
     let mut game = Game::new()
@@ -319,13 +316,16 @@ fn hiding() -> Server {
         .npc(
             "wolf",
             100.0,
-            json!({ "does": [{ "when_started": { "do": [
-                { "set_attitude": { "attitude": "hostile" } },
-                { "repeat": { "do": [
-                    { "wait": { "seconds": 0.1 } },
-                    apply("spotted", Some(nearest)),
-                ] } },
-            ] } }] }),
+            json!({ "script": script(json!({
+                "when_started": { "when_started": {}, "to": { "next": "set_attitude" } },
+                "set_attitude": {
+                    "set_attitude": { "attitude": "hostile" },
+                    "to": { "next": "repeat" },
+                },
+                "repeat": { "repeat": {}, "to": { "each_time": "wait" } },
+                "wait": { "wait": { "seconds": 0.1 }, "to": { "next": "apply" } },
+                "apply": leads(apply("spotted", nearest), json!({ "next": "repeat" })),
+            })) }),
         )
         .row(
             "skill",
@@ -337,13 +337,15 @@ fn hiding() -> Server {
                 "range": 1.5,
                 "points": [1],
                 "power": 1.0,
-                "does": [{ "when_used": { "do": [
-                    { "if": {
-                        "holds": { "type": "unseen" },
-                        "then": [apply("ambushed", None)],
-                    } },
-                    apply("bitten", None),
-                ] } }],
+                "script": script(json!({
+                    "when_used": { "when_used": {}, "to": { "next": "if" } },
+                    "if": {
+                        "if": { "holds": told("unseen") },
+                        "to": { "no": "apply_2", "yes": "apply" },
+                    },
+                    "apply": leads(apply("ambushed", told("target")), json!({ "next": "apply_2" })),
+                    "apply_2": apply("bitten", told("target")),
+                })),
             }),
         )
         .row(
@@ -357,7 +359,9 @@ fn hiding() -> Server {
                 "area": { "circle": { "radius": 2.0 } },
                 "points": [1],
                 "power": 1.0,
-                "does": [{ "when_used": { "do": [apply("singed", None)] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    apply("singed", told("targets")),
+                ])),
             }),
         )
         .sfx("ui_refuse")
@@ -432,24 +436,34 @@ fn field_with(life: Option<serde_json::Value>) -> Sim {
                     "type": "place",
                     "name": "gate",
                     "outlines": [testkit::box_border([8.0, 5.0, 2.0, 2.0])],
-                    "does": [{ "when_entered": { "do": [
-                        { "send_to": { "to": { "area": path("area", "field"), "x": 60.0, "y": 6.0 } } },
-                    ] } }],
+                    "script": chain(json!({ "when_entered": {} }), json!([{ "send_to": {
+                        "to": { "area": path("area", "field"), "x": 60.0, "y": 6.0 },
+                        "who": told("visitor"),
+                    } }])),
                 },
                 {
                     "type": "place",
                     "name": "watch",
                     "outlines": [testkit::box_border([12.0, 5.0, 2.0, 2.0])],
-                    "does": [{ "when_entered": { "do": [
-                        { "if": {
-                            "holds": { "type": ">=", "b": 3, "a": {
-                                "type": "about", "who": { "type": "them" }, "value": { "type": "level" },
+                    "script": script(json!({
+                        "when_entered": { "when_entered": {}, "to": { "next": "if" } },
+                        "if": {
+                            "if": { "holds": {
+                                "type": ">=",
+                                "b": 3,
+                                "a": {
+                                    "type": "about",
+                                    "who": told("visitor"),
+                                    "value": { "type": "level" },
+                                },
                             } },
-                            "else": [
-                                { "send_to": { "to": { "area": path("area", "field"), "x": 4.0, "y": 6.0 } } },
-                            ],
+                            "to": { "no": "send_to" },
+                        },
+                        "send_to": { "send_to": {
+                            "to": { "area": path("area", "field"), "x": 4.0, "y": 6.0 },
+                            "who": told("visitor"),
                         } },
-                    ] } }],
+                    })),
                 },
             ]),
         )
@@ -461,9 +475,9 @@ fn field_with(life: Option<serde_json::Value>) -> Sim {
         .npc(
             "wolf",
             5.0,
-            json!({ "does": [{ "when_started": { "do": [
+            json!({ "script": chain(json!({ "when_started": {} }), json!([
                 { "set_attitude": { "attitude": "hostile" } },
-            ] } }] }),
+            ])) }),
         )
         .npc("hermit", 5.0, json!({}))
         .memory("met", "never")

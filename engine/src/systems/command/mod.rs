@@ -20,13 +20,12 @@ use serde_with::skip_serializing_none;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, RowCheck, SchemaMark, fields_file,
 };
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{
     Arrow, Behaving, BehavingRow, Behaviour, Bind, Compiler, Conditions, EffectCall, EffectDef,
-    EventDef, EventKind, Expr, Facts, Formula, Handed, Instances, LoweredOwners, Me, NEXT, Owner,
-    OwnerRow, Procedure, RunnerKind, RunnerSpec, ScriptFault, ScriptSite, Takes, VarValue,
-    Variable, VariableType, Vocabulary, YesNoFormula, compile_lowered, error_at_step,
-    fault_problem, lower_behaviour, owner_site,
+    EventDef, EventKind, Expr, Facts, Formula, Handed, Instances, LoweredOwners, NEXT, Owner,
+    OwnerRow, Procedure, RunnerKind, RunnerSpec, ScriptFault, ScriptSite, Stands, Takes, VarValue,
+    Variable, VariableType, Vocabulary, YesNoFormula, compile_lowered, error_at_step, owner_site,
 };
 use crate::core::text::LineText;
 use crate::core::time::WallClock;
@@ -106,14 +105,14 @@ pub struct TerminalCommandDef {
 }
 }
 
-/// One input of a command: what its steps read it as, what a player types for it, and whether a
+/// One input of a command: what its script reads it as, what a player types for it, and whether a
 /// command line may leave it out. One left out takes its default, and without one has no value,
-/// which the steps tell by `present`.
+/// which the script tells by `present`.
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandInputDef {
-    /// What players read the word they type here as, and what the steps read it by.
+    /// What players read the word they type here as, and the name its script is told it by.
     pub name: String,
     /// What is typed for it.
     #[schemars(title = "What it takes")]
@@ -129,7 +128,7 @@ pub struct CommandInputDef {
 }
 
 impl CommandInputDef {
-    /// The variable its steps read it as: what it takes, and what it is when left untyped. Tells
+    /// The variable its script reads it as: what it takes, and what it is when left untyped. Tells
     /// what its default should have been where that can't be what it takes.
     pub fn variable(&self) -> Result<Variable, &'static str> {
         let default = self.default.as_ref().map(typed_default).transpose()?;
@@ -382,10 +381,10 @@ fn compiled(
     let site = owner_site(content, row);
     let mut procedures = Vec::new();
     let mut refused = Vec::new();
-    for heading in content.built::<LoweredOwners>().of(row) {
-        match compile_lowered(content, row, command.path(content), heading, told) {
+    for of_trigger in content.built::<LoweredOwners>().of(row) {
+        match compile_lowered(content, row, command.path(content), of_trigger, told) {
             Ok(procedure) => procedures.push(procedure),
-            Err(error) => refused.push(error_at_step(&site, heading, error)),
+            Err(error) => refused.push(error_at_step(&site, of_trigger, error)),
         }
     }
     if refused.is_empty() {
@@ -474,16 +473,9 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
             .requires
             .as_ref()
             .is_none_or(|requires| bind.judge(&behaving, REQUIRES, requires));
-        match lower_behaviour(&behaving, &def.behaviour()) {
-            Ok(lowered) if filled && judged => bind.keep_lowered(behaving.row, lowered),
-            Ok(_) => loading.fail(command),
-            Err(faults) => {
-                for fault in faults {
-                    let problem = fault_problem(path, &fault);
-                    loading.thing_error(fault.site.file, &fault.site.pointer, problem);
-                }
-                loading.fail(command);
-            }
+        match bind.lower(&behaving, &def.behaviour()) {
+            Some(lowered) if filled && judged => bind.keep_lowered(behaving.row, lowered),
+            _ => loading.fail(command),
         }
     }
 }
@@ -496,17 +488,19 @@ fn typed_default(default: &Handed) -> Result<VarValue, &'static str> {
         Handed::Formula(Formula::Number(number)) => Ok(VarValue::Number(*number)),
         Handed::Formula(Formula::YesNo(yes)) => Ok(VarValue::Boolean(*yes)),
         Handed::Formula(Formula::Text(text)) => Ok(VarValue::Str(text.clone())),
-        Handed::Formula(me) if me.is_me() => {
+        Handed::Formula(Formula::Word(word))
+            if word.downcast_ref::<steps::SenderWord>().is_some() =>
+        {
             Ok(VarValue::Condition(Expr::query(query::Subject {})))
         }
         Handed::Formula(Formula::Word(_)) => {
-            Err("a value that stands there, a place, or *me* for whoever sends it")
+            Err("a value that stands there, a place, or `sender` for whoever sends it")
         }
     }
 }
 
 /// What the loader refuses of the game's commands: two typed alike, one for a role the settings
-/// don't have, which would open it to nobody, and steps that don't compile once its inputs are
+/// don't have, which would open it to nobody, and a script that doesn't compile once its inputs are
 /// filled, or that answer no sending.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
@@ -571,11 +565,11 @@ fn check_compiles(
     if !answers {
         loading.row_error(
             command,
-            "/does",
+            "/script",
             ContentProblem::new(
                 "command does nothing",
                 command.path(content),
-                "steps for when it is sent",
+                "a script for when it is sent",
             ),
         );
     }
@@ -603,7 +597,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .runner(
             COMMAND_RUNNER,
             RunnerSpec::unnamed_row::<TerminalCommandDef>()
-                .acting_as(Me::Subject)
+                .standing(Stands::AsSubject)
                 .forgetting(),
         )
         .binder(bind)

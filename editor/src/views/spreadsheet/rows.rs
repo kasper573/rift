@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{RULES_FILE, fields_file, row_pointer};
+use engine::core::script::RunnerKind;
 use serde_json::Value;
 
 use super::columns::{
@@ -12,7 +13,7 @@ use super::columns::{
 };
 use super::formula::Formula;
 use crate::app::Editor;
-use crate::does::counted;
+use crate::does::{counted, is_script};
 use crate::forms;
 use crate::names;
 use crate::project::{Project, ProjectFiles};
@@ -168,6 +169,7 @@ pub fn sheet_of(editor: &mut Editor, table: &str) -> Option<SheetShown> {
     }
     let sheet = Sheet {
         project,
+        table,
         root: project.shapes.shape_of(table),
         columns: &columns,
     };
@@ -350,6 +352,7 @@ impl RowsBuilt {
 
 struct Sheet<'s> {
     project: &'s Project,
+    table: &'s str,
     root: &'s Value,
     columns: &'s [SpreadsheetColumn],
 }
@@ -402,6 +405,15 @@ impl Sheet<'_> {
     /// a text.
     fn lists(&self, column: &SpreadsheetColumn, row: &SpreadsheetRow, wanted: &str) -> bool {
         let held = column.get(row);
+        let holds = |said: &String| said.to_lowercase().contains(&wanted.to_lowercase());
+        let owner = RunnerKind::named(self.table);
+        if let Some(script) = held.as_deref()
+            && is_script(self.root, &column.schema)
+        {
+            let said =
+                counted::said_of_nodes(self.project, self.root, (&column.schema, script), owner);
+            return said.iter().any(holds);
+        }
         let Some(Value::Array(held)) = held.as_deref() else {
             let text = self.text(column, row).to_lowercase();
             return text.contains(&wanted.to_lowercase());
@@ -411,11 +423,10 @@ impl Sheet<'_> {
             return false;
         };
         held.iter().any(|held| {
-            let said = counted::said_of_row(self.project, self.root, item, held);
+            let said = counted::said_of_row(self.project, self.root, item, held, owner);
             let said =
                 said.unwrap_or_else(|| vec![column_item(self.project, self.root, item, held)]);
-            let mut said = said.iter().map(|said| said.to_lowercase());
-            said.any(|said| said.contains(&wanted.to_lowercase()))
+            said.iter().any(holds)
         })
     }
 

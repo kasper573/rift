@@ -70,7 +70,7 @@ struct SkillNodeRow {
     #[schemars(transform = SchemaMark::Blank.with("any level"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     level: Option<u32>,
-    /// What else must hold for it to be learned: *me* is the learner.
+    /// What else must hold for it to be learned, asked of the learner.
     #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]

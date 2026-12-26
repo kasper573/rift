@@ -18,7 +18,7 @@ use engine::systems::skill::{self, Rank};
 use engine::systems::stat::{StatKind, Stats};
 use engine::systems::{GameSettings, held_ground, movement, player, window};
 use serde_json::{Value, json};
-use testkit::{APEX, Game, Map, Sim, body_clips, path, said, sent};
+use testkit::{APEX, Game, Map, Sim, body_clips, chain, path, said, script, sent, told};
 
 const INGOT: (&str, &str) = ("smithing", "ingot");
 const PLANK: (&str, &str) = ("smithing", "plank");
@@ -571,7 +571,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
     );
 
     let elsewhere = refused(game(|_| {}).edit("npc", "carpenter", |carpenter| {
-        carpenter["does"][0]["when_talked_to"]["do"][1]["open_crafting"]["books"][0]["items"] =
+        carpenter["script"]["nodes"]["open_crafting"]["open_crafting"]["books"][0]["items"] =
             json!([path("item", "blade")]);
     }));
     assert_eq!(rules(&elsewhere), ["not in the book"]);
@@ -587,13 +587,9 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             skill["masters"][0]["recipe"] = json!(recipe);
         }));
         assert_eq!(rules(&by_skill), [rule], "a skill's mastery of {recipe}");
-        let by_script =
-            refused(
-                game(|_| {}).edit("npc", "scribe", |scribe| {
-                    scribe["does"][0]["when_talked_to"]["do"][0]["if"]["else"][0]["teach_recipe"]
-                        ["recipe"] = json!(recipe);
-                }),
-            );
+        let by_script = refused(game(|_| {}).edit("npc", "scribe", |scribe| {
+            scribe["script"]["nodes"]["teach"]["teach_recipe"]["recipe"] = json!(recipe);
+        }));
         assert_eq!(rules(&by_script), [rule], "a script's mastery of {recipe}");
         let by_character = refused(game(|_| {}).row(
             "test_character",
@@ -652,20 +648,17 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 "mastery": true,
             },
         ],
-        "does": [{ "when_crafted": {
-            "item": path("item", "ingot"),
-            "do": [{ "give": { "item": path("item", "token") } }],
-        } }],
+        "script": chain(json!({ "when_crafted": { "item": path("item", "ingot") } }), json!([
+            { "give": { "item": path("item", "token"), "who": told("crafter") } },
+        ])),
     });
     change(&mut smithing);
-    let talking =
-        |steps: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
     let crafter = |title: &str, books: Value| {
-        talking(json!([
+        json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([
             said("Lay it down."),
-            { "open_crafting": { "title": title, "books": books } },
-            { "give": { "item": path("item", "slip") } },
-        ]))
+            { "open_crafting": { "title": title, "books": books, "who": told("player") } },
+            { "give": { "item": path("item", "slip"), "who": told("player") } },
+        ])) })
     };
     let resident = |name: &str, x: f32| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": x, "y": 4.0 } });
     let mut clips = body_clips();
@@ -707,25 +700,31 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         .npc(
             "scribe",
             40.0,
-            talking(json!([{ "if": {
-                "holds": {
-                    "type": "about",
-                    "who": { "type": "them" },
-                    "value": {
-                        "type": "knows_recipe",
-                        "book": path("recipe_book", "smithing"),
-                        "recipe": "dagger",
-                    },
-                },
-                "then": [{ "give": { "item": path("item", "gem") } }],
-                "else": [
-                    { "teach_recipe": {
-                        "book": path("recipe_book", "smithing"),
-                        "recipe": "dagger",
+            json!({ "script": script(json!({
+                "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "if" } },
+                "if": {
+                    "if": { "holds": {
+                        "type": "about",
+                        "who": told("player"),
+                        "value": {
+                            "type": "knows_recipe",
+                            "book": path("recipe_book", "smithing"),
+                            "recipe": "dagger",
+                        },
                     } },
-                    { "give": { "item": path("item", "strap") } },
-                ],
-            } }])),
+                    "to": { "yes": "gem", "no": "teach" },
+                },
+                "gem": { "give": { "item": path("item", "gem"), "who": told("player") } },
+                "teach": {
+                    "teach_recipe": {
+                        "book": path("recipe_book", "smithing"),
+                        "recipe": "dagger",
+                        "who": told("player"),
+                    },
+                    "to": { "next": "strap" },
+                },
+                "strap": { "give": { "item": path("item", "strap"), "who": told("player") } },
+            })) }),
         )
         .mark("anvil")
         .sfx("ui_refuse")

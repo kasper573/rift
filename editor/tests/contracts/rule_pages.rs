@@ -7,7 +7,7 @@ use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, chain, path, told};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
@@ -20,7 +20,8 @@ fn skill(name: &str) -> Value {
 
 /// What makes a skill one that is used.
 fn used() -> Value {
-    json!([{ "when_used": { "do": [{ "heal": { "amount": 1 } }] } }])
+    let heals = json!({ "heal": { "amount": 1, "who": told("target") } });
+    chain(json!({ "when_used": {} }), json!([heals]))
 }
 
 #[test]
@@ -66,25 +67,24 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
     slash["points"] = json!([1, 1, 2]);
     slash["power"] = json!([10.0, 12.0, 14.0]);
     slash["mana"] = json!([5.0, 5.0, 6.0]);
-    let blow = json!({ "damage": { "type": "none", "amount": 7.5 } });
-    let other = json!({ "damage": { "type": "none", "amount": 3.25 } });
-    slash["does"] = json!([{ "when_used": { "do": [blow, blow, other] } }]);
+    let deals = |amount: f64| json!({ "damage": { "type": "none", "amount": amount, "who": told("target") } });
+    let (blow, other) = (deals(7.5), deals(3.25));
+    slash["script"] = chain(json!({ "when_used": {} }), json!([blow, blow, other]));
     let game = support::game().row("skill", "slash", slash);
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "skill", "slash");
     let dealt = |page: &Page, rank: usize| {
-        let at = format!("/does/0/when_used/do/0/damage/amount/{rank}");
+        let at = format!("/script/nodes/damage/damage/amount/{rank}");
         page.field(&at).value.clone()
     };
     for rank in 0..3 {
         let said = dealt(&page, rank);
         assert_eq!(said.as_deref(), Some("7.5"), "what its blow comes to");
     }
-    let steps = "/does/0/when_used/do";
-    let list = page.thing.lists.iter().find(|list| list.pointer == steps);
-    let steps = &list.expect("its steps").rows;
-    let lines = |step: usize| {
-        let said = |(drawn, _): &&(String, egui::Rect)| *drawn == steps[step].said;
+    let nodes = &page.thing.scripts.first().expect("its script").nodes;
+    let blows: Vec<_> = nodes.iter().filter(|node| node.kind == "damage").collect();
+    let lines = |blow: usize| {
+        let said = |(drawn, _): &&(String, egui::Rect)| *drawn == blows[blow].said;
         page.drawn.0.iter().filter(said).count()
     };
     let shown = page.thing.fields.iter();
@@ -120,7 +120,7 @@ fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() 
 fn a_skills_target_is_explained_only_while_the_skill_is_passive() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut slash = skill("Slash");
-    slash["does"] = used();
+    slash["script"] = used();
     let mut vigor = skill("Vigor");
     vigor["while_active"] = json!([{ "boost": { "stat": "max_health", "by": 5 } }]);
     vigor["target"] = json!("enemy");
@@ -148,11 +148,13 @@ fn a_skills_target_is_explained_only_while_the_skill_is_passive() {
 fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_reason() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut slash = skill("Slash");
-    slash["does"] = used();
+    slash["script"] = used();
     slash["target"] = json!("enemy");
     let mut whirl = slash.clone();
     whirl["area"] = json!({ "circle": { "radius": 3.0 } });
     whirl["area_from"] = json!("self");
+    let waits = json!([{ "wait": { "seconds": 1 } }]);
+    whirl["script"] = chain(json!({ "when_used": {} }), waits);
     let game = support::game()
         .plays("hero", json!({ "wind_up": "attack" }))
         .row("skill", "whirl", whirl)
@@ -173,6 +175,10 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
         let held = file.pointer(number).and_then(Value::as_f64);
         assert!(held.is_some_and(|held| held > 0.0), "{added}: {file}");
     }
+    let heals = "/script/nodes/heal/reads/target/when_used";
+    let falls_on = |page: &Page, editor: &mut Editor| page.file(editor).pointer(heals).cloned();
+    let several = falls_on(&page, &mut editor);
+    assert_eq!(several, Some(json!("targets")), "what it does falls on all");
     page.settle(&mut editor);
     page.type_in(&mut editor, "/max_targets", "3");
     let reasons = [("3", "-5"), ("-5", "0")].map(|(stood, typed)| {
@@ -185,6 +191,7 @@ fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_re
     page.mark(&mut editor, "/area");
     let file = page.file(&mut editor);
     assert!(file.get("max_targets").is_none(), "{file}");
+    assert_eq!(falls_on(&page, &mut editor), Some(json!("target")));
 
     let asks_how_far = |page: &Page| {
         page.thing
@@ -359,7 +366,7 @@ fn a_creature_has_one_basic_attack_picked_among_the_skills_that_can_be_it() {
     let strikes = |name: &str| {
         json!({
             "name": name, "icon": "icons/hero.png", "points": [1],
-            "target": "enemy", "basic_attack": true, "does": used(),
+            "target": "enemy", "basic_attack": true, "script": used(),
         })
     };
     let [bite, claw, howl] = ["bite", "claw", "howl"].map(|name| path("skill", name));
@@ -461,7 +468,9 @@ fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_i
         "type": "thing",
         "at": { "x": taker.x, "y": taker.y },
         "use": { "title": "Stone", "reach": 2.0 },
-        "does": [{ "when_used": { "do": [{ "hand_in": { "quest": path("quest", "letter") } }] } }],
+        "script": chain(json!({ "when_used": {} }), json!([
+            { "hand_in": { "quest": path("quest", "letter"), "who": told("user") } },
+        ])),
     });
     for (moment, with, stands, takes) in [
         ("just offered", giver, None, &person),
@@ -504,22 +513,17 @@ fn letter_between(giver: Pos<Meters>, taker: &Value) -> Game {
         "who": [{ "what": path("npc", "giver") }],
         "at": { "x": giver.x, "y": giver.y },
     });
-    let talks =
-        |step: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": [step] } }] });
-    let letter = path("quest", "letter");
+    let talks = |step: Value| json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([step])) });
+    let of_the_letter = json!({ "quest": path("quest", "letter"), "who": told("player") });
     Game::new()
         .area(support::AREA, &Map::open(8, 8), json!([resident, taker]))
         .hero(support::AREA, 1.0, 1.0)
         .npc(
             "giver",
             40.0,
-            talks(json!({ "offer_quest": { "quest": letter } })),
+            talks(json!({ "offer_quest": of_the_letter })),
         )
-        .npc(
-            "taker",
-            40.0,
-            talks(json!({ "hand_in": { "quest": letter } })),
-        )
+        .npc("taker", 40.0, talks(json!({ "hand_in": of_the_letter })))
         .quest(
             "letter",
             json!({
@@ -668,13 +672,14 @@ fn a_commands_last_role_taken_off_opens_it_to_everyone_where_the_game_lets_it() 
     let scratch = tempfile::tempdir().expect("scratch");
     let keeper =
         json!({ "word": "keeper", "name": "Keeper", "claim": "/roles", "value": "keeper" });
-    let does = json!([{ "when_sent": { "do": [{ "list_commands": {} }] } }]);
+    let lists = json!({ "list_commands": { "who": { "type": "sender" } } });
+    let lists = chain(json!({ "when_sent": {} }), json!([lists]));
     let game = support::game()
         .edit_settings(|settings| settings["roles"] = json!([keeper]))
         .row(
             "command",
             "ban",
-            json!({ "roles": ["keeper"], "does": does }),
+            json!({ "roles": ["keeper"], "script": lists }),
         )
         .row(
             "command",
@@ -750,9 +755,9 @@ fn who_may_buy_a_ware_is_typed_in_its_row_as_a_formula() {
     let before = line(&page);
     assert!(before.wrong.is_none(), "{:?}", before.wrong);
 
-    page.type_at(&mut editor, before.rect.center(), "level(me) >= 3");
+    page.type_at(&mut editor, before.rect.center(), "level >= 3");
 
-    assert_eq!(line(&page).text, "level(me) >= 3");
+    assert_eq!(line(&page).text, "level >= 3");
     let written = page.file(&mut editor)["sells"][0]["requires"].clone();
     assert!(written.is_object(), "{written}");
     let at = line(&page).rect.center();

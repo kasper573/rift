@@ -12,7 +12,7 @@ use engine::systems::actor::{Action, ActorModel, BodyDef, Motion, Pose};
 use engine::systems::item::{Grip, KeptOff, PropAxis, PropHold};
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{APEX, CLIP, Declared, Game, RUN_PACE, body_clips, path, png, rig, skin_glb};
+use testkit::{APEX, CLIP, Declared, Game, RUN_PACE, body_clips, chain, path, png, rig, skin_glb};
 
 use crate::support::game;
 
@@ -383,7 +383,9 @@ fn what_is_asked_of_bodies_is_what_some_body_plays_and_not_what_the_engine_asks_
                 "icon": "icons/volley.png",
                 "target": "enemy",
                 "points": [1],
-                "does": [{ "when_used": { "do": [{ "animate": { "move": plays } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "animate": { "move": plays } },
+                ])),
             }),
         )
         .asset("icons/volley.png", png(1, 1))

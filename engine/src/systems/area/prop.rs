@@ -18,7 +18,7 @@ use crate::core::geometry::{Capsule, corners, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaving, Bind, Facts, OwnerRow, ScriptSite, Vocabulary, owner_label};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters, Seconds};

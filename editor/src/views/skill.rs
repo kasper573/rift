@@ -33,7 +33,7 @@ pub(crate) fn terms_of(
     let mut terms = PageTerms {
         first: field_names!(SkillDef, name, icon, target, range, points, types),
         drawn: vec![(field_name!(SkillDef, points), ranks)],
-        settles: (!from_base).then_some(only_with_area),
+        settles: Some(if from_base { aimed } else { of_its_area }),
         ..PageTerms::default()
     };
     terms.hidden.extend(ALWAYS);
@@ -79,8 +79,16 @@ fn from_user(skill: &Value) -> bool {
     target == Some(SkillTarget::User) || from == Some(AreaFrom::User)
 }
 
-/// Takes off what tells of an area once the skill has none.
-fn only_with_area(_: &Project, skill: &mut Value) {
+/// Has what a skill does follow how it is aimed.
+fn aimed(project: &Project, skill: &mut Value) {
+    if let Some(content) = &project.content {
+        does::wiring::follow_aim(content, skill);
+    }
+}
+
+/// As [`aimed`], and takes off what tells of an area once the skill has none.
+fn of_its_area(project: &Project, skill: &mut Value) {
+    aimed(project, skill);
     if skill.pointer(field!(SkillDef, area)).is_none()
         && let Some(skill) = skill.as_object_mut()
     {
@@ -92,10 +100,9 @@ fn only_with_area(_: &Project, skill: &mut Value) {
 
 /// Whether nothing the skill at `key` does answers its use, so it holds by being known.
 pub(crate) fn is_passive(project: &Project, key: &str, skill: &Value) -> bool {
-    let does = field_names!(SkillDef, while_active, does, routines)
-        .iter()
-        .filter_map(|list| skill.get(*list).and_then(Value::as_array))
-        .any(|held| !held.is_empty());
+    let lists = field_names!(SkillDef, while_active, routines).iter();
+    let mut lists = lists.filter_map(|list| skill.get(*list).and_then(Value::as_array));
+    let does = lists.any(|held| !held.is_empty()) || does::has_nodes(skill);
     let content = project.content.as_ref();
     does && content.is_some_and(|content| {
         let skill = content.by_path::<SkillDef>(key);

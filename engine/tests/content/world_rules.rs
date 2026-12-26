@@ -3,7 +3,7 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidMap, PaintMap};
 use engine::core::units::Meters;
 use engine::systems::area;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, POND, ROCK, box_border, path};
+use testkit::{Game, HEIGHTS, Map, POND, ROCK, box_border, chain, path};
 
 const YARD: &str = "yard";
 
@@ -177,6 +177,17 @@ fn what_a_life_says_wrong_is_told_where_it_says_it() {
             json!({ "outline": all, "respawn": null, "waves": { "rounds": [{ "who": wolf, "count": 3, "at_once": 1 }] } }),
             "/respawn",
             "A fallen one's place must fill again. Set Comes back after.",
+        ),
+        (
+            json!({
+                "outline": all, "waves": { "rounds": [{ "who": wolf, "count": 3 }, { "who": wolf, "count": 1 }] },
+                "script": chain(
+                    json!({ "when_round_cleared": { "round": 3 } }),
+                    json!([{ "wait": { "seconds": 1 } }]),
+                ),
+            }),
+            "/script/nodes/when_round_cleared/when_round_cleared/round",
+            "Its rounds are counted from 1 to 2.",
         ),
     ];
     for (life, field, sentence) in cases {

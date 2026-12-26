@@ -24,6 +24,15 @@ pub enum Value {
     /// A place in the world's area, on the storey it lies on.
     Point(Option<StoreyPos>),
     Area(Option<PlacedShape>),
+    /// What someone put forward when a script asked them for it.
+    Offer(Option<PutForward>),
+}
+
+/// What someone put forward: how many of each thing, by the number of its row.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PutForward {
+    pub by: Entity,
+    pub things: Vec<(u32, u32)>,
 }
 
 #[derive(
@@ -42,6 +51,7 @@ pub enum ValueType {
     GlobalPlayer,
     Point,
     Area,
+    Offer,
 }
 
 impl ValueType {
@@ -63,6 +73,7 @@ impl ValueType {
             ValueType::GlobalPlayer => Value::GlobalPlayer(None),
             ValueType::Point => Value::Point(None),
             ValueType::Area => Value::Area(None),
+            ValueType::Offer => Value::Offer(None),
         }
     }
 
@@ -82,6 +93,7 @@ impl ValueType {
             ValueType::GlobalPlayer => "player",
             ValueType::Point => "point",
             ValueType::Area => "area",
+            ValueType::Offer => "offer",
         }
     }
 
@@ -97,6 +109,7 @@ impl ValueType {
             ValueType::GlobalPlayer => "a player",
             ValueType::Point => "a point",
             ValueType::Area => "a stretch of ground",
+            ValueType::Offer => "what someone offered",
         }
     }
 }
@@ -113,6 +126,7 @@ impl Value {
             Value::GlobalPlayer(_) => ValueType::GlobalPlayer,
             Value::Point(_) => ValueType::Point,
             Value::Area(_) => ValueType::Area,
+            Value::Offer(_) => ValueType::Offer,
         }
     }
 
@@ -127,6 +141,7 @@ impl Value {
             Value::GlobalPlayer(player) => player.is_some(),
             Value::Point(p) => p.is_some(),
             Value::Area(a) => a.is_some(),
+            Value::Offer(by) => by.is_some(),
         }
     }
 
@@ -140,7 +155,8 @@ impl Value {
             | Value::Actor(_)
             | Value::GlobalPlayer(_)
             | Value::Point(_)
-            | Value::Area(_) => 0,
+            | Value::Area(_)
+            | Value::Offer(_) => 0,
         }
     }
 
@@ -154,7 +170,8 @@ impl Value {
             | Value::Actor(_)
             | Value::GlobalPlayer(_)
             | Value::Point(_)
-            | Value::Area(_) => 0.0,
+            | Value::Area(_)
+            | Value::Offer(_) => 0.0,
         }
     }
 
@@ -210,7 +227,7 @@ impl Value {
             Value::Text(t) => t.clone(),
             Value::Actor(a) => a.map(|a| format!("{a:?}")).unwrap_or_default(),
             Value::Actors(all) => all.len().to_string(),
-            Value::GlobalPlayer(_) => String::new(),
+            Value::GlobalPlayer(_) | Value::Offer(_) => String::new(),
             Value::Point(p) => p
                 .map(|p| format!("{}, {}", p.pos.x, p.pos.y))
                 .unwrap_or_default(),

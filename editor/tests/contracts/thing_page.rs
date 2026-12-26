@@ -12,7 +12,7 @@ use engine::core::content::{SchemaMark, fields_file};
 use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
 use serde_json::{Map, Value, json};
-use testkit::{Game, path};
+use testkit::{Game, chain, path, script, told};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 use ui::glyph::phosphor;
@@ -456,7 +456,7 @@ fn a_long_page_leads_to_each_of_its_parts() {
 fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hostile = json!({ "set_attitude": { "attitude": "hostile" } });
-    let hunts = json!({ "does": [{ "when_started": { "do": [hostile] } }] });
+    let hunts = json!({ "script": chain(json!({ "when_started": {} }), json!([hostile])) });
     let game = statuses(json!({}))
         .item("ore", json!({ "category": "material" }))
         .prop("lamp", json!([]))
@@ -500,10 +500,10 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
 fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hostile = json!({ "set_attitude": { "attitude": "hostile" } });
-    let hunts = json!({ "does": [{ "when_started": { "do": [hostile] } }] });
+    let hunts = json!({ "script": chain(json!({ "when_started": {} }), json!([hostile])) });
     let shares = |routine: &str| json!({ "routine": path("routine", routine) });
     let wolf = json!({ "routines": [shares("hunts"), shares("barks")] });
-    let barks = json!({ "does": [{ "when_told": { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let barks = json!({ "script": chain(json!({ "when_told": {} }), json!([{ "wait": { "seconds": 1 } }])) });
     let game = support::game()
         .routine("hunts", hunts)
         .routine("barks", barks)
@@ -538,26 +538,26 @@ fn a_creature_fights_a_new_way_made_on_its_page_in_place_of_its_own() {
 fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_routines() {
     let scratch = tempfile::tempdir().expect("scratch");
     let stands = json!({ "set_attitude": { "attitude": "hostile" } });
-    let near = json!({ "type": "nearest", "among": "characters", "within": { "type": "input", "input": "sight" } });
+    let near = json!({ "type": "nearest", "among": "characters", "within": told("sight") });
     let attack = json!({ "attack": { "target": near, "within": 5, "priority": 5 } });
     let sight = json!({});
     let tether = json!({ "default": 20 });
-    let starts = |steps: Value| json!([{ "when_started": { "do": steps } }]);
-    let answers = json!({ "attack": { "target": { "type": "them" }, "within": 5, "priority": 8 } });
+    let starts = |steps: Value| chain(json!({ "when_started": {} }), steps);
+    let answers = json!({ "attack": { "target": told("attacker"), "within": 5, "priority": 8 } });
     let shares = |routine: &str| json!({ "routine": path("routine", routine) });
     let sees =
         |routine: &str| json!({ "routine": path("routine", routine), "with": { "sight": 8 } });
     let game = support::game()
         .routine(
             "hunts",
-            json!({ "asks": { "sight": sight, "tether": tether }, "does": starts(json!([stands, attack])) }),
+            json!({ "asks": { "sight": sight, "tether": tether }, "script": starts(json!([stands, attack])) }),
         )
         .routine(
             "guards",
-            json!({ "asks": { "sight": sight }, "does": starts(json!([stands, attack])) }),
+            json!({ "asks": { "sight": sight }, "script": starts(json!([stands, attack])) }),
         )
-        .routine("idles", json!({ "does": starts(json!([stands])) }))
-        .routine("reacts", json!({ "does": [{ "when_attacked": { "do": [answers] } }] }))
+        .routine("idles", json!({ "script": starts(json!([stands])) }))
+        .routine("reacts", json!({ "script": chain(json!({ "when_attacked": {} }), json!([answers])) }))
         .npc("wolf", 10.0, json!({ "routines": [sees("hunts"), shares("reacts")] }));
     let mut editor = support::open(game, &scratch);
     let narrow = egui::vec2(620.0, 3000.0);
@@ -699,11 +699,11 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     let scratch = tempfile::tempdir().expect("scratch");
     let line = |n: usize| format!("{n}{}", " bottles of beer on the wall".repeat(6));
     let mut says: Vec<Value> = (0..12)
-        .map(|n| json!({ "say": { "text": line(n) } }))
+        .map(|n| json!({ "dialogue": { "text": line(n) } }))
         .collect();
-    says.push(json!({ "say": { "text": "Cheers." } }));
-    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": says } }]);
-    let game = support::game().npc("wolf", 10.0, json!({ "does": talks }));
+    says.push(json!({ "wait": { "seconds": 1 } }));
+    let talks = chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!(says));
+    let game = support::game().npc("wolf", 10.0, json!({ "script": talks }));
     let mut editor = support::open(game, &scratch);
     let mut window = Window::new(1600.0);
     let wolf = path("npc", "wolf");
@@ -717,10 +717,10 @@ fn a_page_stays_where_it_was_scrolled_to_as_the_check_says_what_its_thing_needs(
     assert!(stood.is_some(), "the end of the page is in view");
 
     let files = support::files(&mut editor).clone();
-    let mut edit = ContentEdit::new("Run a topic in place of the last line");
+    let mut edit = ContentEdit::new("Wait for no time told");
     edit.update_json(&files, &fields_file(&wolf), |fields| {
-        let last = fields.pointer_mut("/does/0/when_talked_to/do/12");
-        *last.expect("the last line") = json!({ "run": {} });
+        let waits = fields.pointer_mut("/script/nodes/wait/wait");
+        *waits.expect("the wait after the last line") = json!({});
         Some(())
     })
     .expect("the wolf is there");
@@ -740,7 +740,10 @@ fn what_is_typed_while_the_edit_before_it_is_still_checked_is_kept() {
         .row("skill", "bite", json!({ "name": "Bite" }))
         .routine(
             "fights",
-            json!({ "does": [{ "when_near": { "within": 5.0, "do": [{ "use_skills": {} }] } }] }),
+            json!({ "script": script(json!({
+                "when_near": { "when_near": { "within": 5.0 }, "to": { "next": "use_skills" } },
+                "use_skills": { "use_skills": { "on": told("approacher") } },
+            })) }),
         )
         .npc(
             "wolf",
@@ -976,11 +979,11 @@ impl<'a> Walk<'a> {
         self.within.pop();
     }
 
-    /// Whether `schema` is a vocabulary of what a thing does, or may be one: its steps are drawn
-    /// by the view of what it does and what it works out is typed as one line, neither as fields
-    /// of a page.
+    /// Whether `schema` is a vocabulary of what a thing does, or may be one: the nodes of a script
+    /// are drawn by the view of it and what is worked out is typed as one line, neither as fields of
+    /// a page.
     fn is_drawn_apart(&self, schema: &Value) -> bool {
-        let vocabularies: Vec<&Value> = ["Step", "Trigger", "WhileRow", "Formula"]
+        let vocabularies: Vec<&Value> = ["ScriptNode", "WhileRow", "Formula"]
             .iter()
             .filter_map(|vocabulary| self.root.pointer(&format!("/$defs/{vocabulary}")))
             .collect();
@@ -1174,8 +1177,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         "reward": { "xp": 4 },
         "hand_over": "Done.",
     });
-    let waits =
-        |heading: &str| json!({ "does": [{ heading: { "do": [{ "wait": { "seconds": 1 } }] } }] });
+    let waits = |heading: &str| json!({ "script": chain(json!({ heading: {} }), json!([{ "wait": { "seconds": 1 } }])) });
     let game = support::game()
         .npc("wolf", 10.0, json!({}))
         .row("npc", "pup", pup)
@@ -1227,6 +1229,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         &[
             "Strength",
             "Skills",
+            "While alive",
             "In its hands",
             "Loot",
             "Voice",
@@ -1234,7 +1237,6 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             "Leash",
             "Nameplate",
             "Climbs",
-            "While alive",
         ],
     );
     page.add(&mut editor, "Strength");
@@ -1281,19 +1283,13 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             "Card",
         ],
     );
-    in_order(
-        &offered(&mut page, &mut editor, "when"),
-        &["When accepted", "When completed", "When failed"],
-    );
     let lasts = offered(&mut page, &mut editor, "while it");
     assert!(
         !lasts.contains("While it lasts"),
         "nothing of it lasts: {lasts}"
     );
-    let does = "What it does";
-    assert!(page.drawn.rect(does).is_none(), "silent until it does");
-    page.add(&mut editor, "When accepted");
-    assert!(page.drawn.rect(does).is_some(), "{:?}", page.drawn);
+    let does = page.drawn.rect("What it does");
+    assert!(does.is_none(), "silent until it does: {:?}", page.drawn);
 
     let mut page = Page::of(&mut editor, "command", "hello");
     assert_eq!(labelled(&page, "/roles"), "Who may send it");
@@ -1323,7 +1319,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     }
 
     let mut page = Page::of(&mut editor, "routine", "hunts");
-    for stands in ["Asks for", "Input", "Topic"] {
+    for stands in ["Asks for", "Input", "Script"] {
         assert!(
             page.drawn.rect(stands).is_some(),
             "{stands}: {:?}",
@@ -1336,19 +1332,15 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         (
             "npc",
             &["/look", "/size", "/stats/max_health"][..],
-            &["How it fights", "When talked to", "When…"][..],
+            &["How it fights"][..],
         ),
         (
             "quest",
             &["/art", "/blurb", "/goals", "/reward", "/category"],
             &["Goal", "Item"],
         ),
-        (
-            "command",
-            &["/roles", "/inputs"],
-            &["Input", "When sent", "Add step"],
-        ),
-        ("routine", &[], &["Asks for", "Input", "When…", "Topic"]),
+        ("command", &["/roles", "/inputs"], &["Input"]),
+        ("routine", &[], &["Asks for", "Input"]),
     ];
     for (kind, fields, words) in from_the_start {
         let made = rows::new_file(&mut editor, kind, "Fresh").expect("made");
@@ -1369,18 +1361,6 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             let drawn = page.drawn.rect(said).is_some();
             assert!(drawn, "a new {kind} says {said}: {:?}", page.drawn);
         }
-    }
-
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(valley(), &scratch);
-    for (prop, happens, never) in [
-        ("vein", "When harvested", "When used"),
-        ("rock", "When used", "When harvested"),
-    ] {
-        let mut page = Page::of(&mut editor, "prop", prop);
-        let headings = offered(&mut page, &mut editor, "when");
-        assert!(headings.contains(happens), "{prop}: {headings}");
-        assert!(!headings.contains(never), "{prop}: {headings}");
     }
 }
 
@@ -1523,47 +1503,6 @@ fn what_a_shop_buys_is_asked_for_as_an_item_or_a_sort_and_lands_whole() {
     assert_eq!(buys[1].get("sort"), None, "{buys}");
 }
 
-/// A heading that listens or watches never lands as one that can't happen: the page asks for what
-/// only its maker knows, and the thing is told to lack it once a step under it has it written.
-#[test]
-fn a_heading_lands_asking_for_what_it_waits_for() {
-    for (title, word, lacks) in [
-        (
-            "When told",
-            "when_told",
-            "Needs words to listen for and a distance",
-        ),
-        ("When someone comes near", "when_near", "Needs a distance"),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let game = support::game().npc("wolf", 10.0, json!({}));
-        let mut editor = support::open(game, &scratch);
-        let mut page = Page::of(&mut editor, "npc", "wolf");
-
-        page.click_on(&mut editor, "When…");
-        page.pick(&mut editor, title);
-        assert!(
-            page.drawn.rect(lacks).is_some(),
-            "{title}: {:?}",
-            page.drawn
-        );
-        page.click_on(&mut editor, "Add step");
-        page.pick(&mut editor, "wait");
-
-        let does = page.file(&mut editor)["does"].clone();
-        let heading = does[0][word].as_object().expect("the heading is written");
-        let states: Vec<&String> = heading.keys().collect();
-        assert_eq!(states, ["do"], "{title}: {does}");
-        assert!(
-            page.drawn.rect(lacks).is_some(),
-            "{title}: {:?}",
-            page.drawn
-        );
-        let needs = page.problems(&mut editor);
-        assert!(needs.contains("a distance"), "{title}: {needs}");
-    }
-}
-
 /// A menu is as tall as its rows however few it last had, so each can be pressed all over.
 #[test]
 fn a_menu_narrowed_by_what_is_typed_grows_back_with_its_rows() {
@@ -1587,41 +1526,6 @@ fn a_menu_narrowed_by_what_is_typed_grows_back_with_its_rows() {
     page.press(&mut editor, Key::Delete, Modifiers::NONE);
 
     assert_eq!(in_view(&page), opened, "{:?}", page.drawn);
-}
-
-/// A step added at the foot of a page comes in sight with the boxes it holds.
-#[test]
-fn a_step_added_under_the_edge_of_the_window_comes_in_sight_with_what_it_holds() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let greets = json!([{ "when_sent": { "do": [{ "wait": { "seconds": 1 } }] } }]);
-    let game = support::game().row("command", "hello", json!({ "does": greets }));
-    let mut editor = support::open(game, &scratch);
-    let window = egui::vec2(1000.0, 420.0);
-    let command = vec![path("command", "hello")];
-    let mut page = Page::in_window(&mut editor, "command", command, window);
-    for _ in 0..40 {
-        page.run(
-            &mut editor,
-            vec![egui::Event::PointerMoved(egui::pos2(300.0, 300.0))],
-        );
-        page.run(
-            &mut editor,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -200.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            }],
-        );
-    }
-    page.settle(&mut editor);
-
-    page.click_on(&mut editor, "Add step");
-    page.pick(&mut editor, "Give an item");
-
-    let item = page.field("/does/0/when_sent/do/1/give/item").rect;
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window);
-    assert!(window.contains_rect(item), "{item:?}: {:?}", page.drawn);
 }
 
 /// The list a thing's *Used by* opens is as tall as its rows, while the window has room for them,
@@ -1665,7 +1569,7 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     });
     let hunts = json!({
         "asks": asks,
-        "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }],
+        "script": chain(json!({ "when_started": {} }), json!([{ "wait": { "seconds": 1 } }])),
     });
     let game = support::game()
         .npc("wolf", 10.0, json!({}))
@@ -1719,42 +1623,32 @@ fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
 }
 
 #[test]
-fn a_new_items_page_stands_with_its_two_headings_which_write_nothing_while_empty() {
+fn a_new_items_page_stands_with_what_lasts_while_it_is_borne_which_writes_nothing_while_empty() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game().item("rag", json!({}));
     let mut editor = support::open(game, &scratch);
     let mut window = Window::tall();
-    let headings = ["When used", "While equipped or carried"];
     let standing = |window: &mut Window, editor: &mut Editor| {
         let drawn = window.frame(editor, Vec::new());
-        headings.map(|heading| drawn.any(|text| text == heading))
+        drawn.any(|text| text == "While equipped or carried")
     };
     editor.open_path(&path("item", "rag"));
-    assert_eq!(standing(&mut window, &mut editor), [false; 2]);
+    assert!(!standing(&mut window, &mut editor));
 
     lists::show_list(&mut editor, lists::list_of_kind("item").expect("a list"));
     window.press(&mut editor, Key::N, Modifiers::COMMAND);
     window.type_text(&mut editor, "Ember blade");
-    assert_eq!(
-        standing(&mut window, &mut editor),
-        [true; 2],
-        "as it is named"
-    );
+    assert!(standing(&mut window, &mut editor), "as it is named");
     window.press(&mut editor, Key::Enter, Modifiers::NONE);
-    assert_eq!(
-        standing(&mut window, &mut editor),
-        [true; 2],
-        "once it is made"
-    );
+    assert!(standing(&mut window, &mut editor), "once it is made");
     let made = support::files(&mut editor).json(&path("item", "ember_blade"));
     assert_eq!(*made.expect("a file"), json!({ "name": "Ember blade" }));
 
     editor.open_path(&path("item", "rag"));
-    assert_eq!(standing(&mut window, &mut editor), [false; 2]);
+    assert!(!standing(&mut window, &mut editor));
     editor.open_path(&path("item", "ember_blade"));
-    assert_eq!(
-        standing(&mut window, &mut editor),
-        [false; 2],
-        "left empty, they are gone once it is opened again"
+    assert!(
+        !standing(&mut window, &mut editor),
+        "left empty, it is gone once the page is opened again"
     );
 }

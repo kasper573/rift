@@ -17,7 +17,7 @@ use crate::systems::actor::Actor;
 use crate::systems::area::vfx::{self, Delivery};
 use crate::systems::combat::Dead;
 use crate::systems::interface::{InterfaceEffect, InterfaceSound};
-use crate::systems::notification::{self, Audience};
+use crate::systems::notification;
 use crate::systems::stat::{BoostBy, StatBoost, StatKind};
 use crate::systems::status::aspect::Stirred;
 use crate::systems::status::traits::{self, Trait, Traits};
@@ -374,7 +374,7 @@ fn settle(world: &mut World, judged: Judged) {
 
 fn sound(world: &mut World, actor: Entity, sound: InterfaceSound) {
     let sfx = sound.id(world.resource::<Content>());
-    notification::play_sound(world, Some(actor), Some(actor), sfx, Audience::Everyone);
+    notification::play_sound(world, actor, sfx);
 }
 
 /// Sets what is left of the shield `status` holds on `actor`.

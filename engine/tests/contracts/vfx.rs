@@ -22,7 +22,7 @@ use engine::systems::skill::{self, Rank, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind, Vital};
 use engine::systems::visibility::Presence;
 use serde_json::{Value, json};
-use testkit::{Declared, Game, Map, Sim, path};
+use testkit::{Declared, Game, Map, Sim, chain, path, told};
 
 #[test]
 fn healing_and_a_level_reached_play_on_the_actor_for_everyone_but_regeneration_does_not() {
@@ -291,7 +291,9 @@ fn arena() -> (Sim, Entity) {
                 json!([
                     { "show": { "play": { "effect": "swoosh.effect.json" }, "at": { "type": "area" } } },
                     damage(),
-                    { "show": { "play": { "effect": "slash_hit.effect.json" } } },
+                    { "show": {
+                        "play": { "effect": "slash_hit.effect.json" }, "at": told("targets"),
+                    } },
                 ]),
             ),
         )
@@ -317,7 +319,8 @@ fn arena() -> (Sim, Entity) {
                             "effect": "arc.effect.json",
                             "params": { "tint": [255, 0, 128, 255], "width": 1.5 },
                         },
-                        "from": { "type": "me" },
+                        "at": told("targets"),
+                        "from": { "type": "user" },
                     } },
                     damage(),
                 ]),
@@ -332,7 +335,7 @@ fn arena() -> (Sim, Entity) {
                     { "show": {
                         "play": { "effect": "flight.effect.json" },
                         "at": { "type": "area" },
-                        "from": { "type": "me" },
+                        "from": { "type": "user" },
                         "wait": true,
                     } },
                     damage(),
@@ -347,7 +350,7 @@ fn arena() -> (Sim, Entity) {
                 json!([
                     { "show": {
                         "play": { "effect": "streak.effect.json" },
-                        "at": { "type": "spot", "of": { "type": "me" } },
+                        "at": { "type": "spot", "of": { "type": "user" } },
                         "from": { "type": "aim" },
                     } },
                 ]),
@@ -360,9 +363,9 @@ fn arena() -> (Sim, Entity) {
             area_skill(
                 json!({ "circle": { "radius": 1.0 } }),
                 json!([
-                    { "show": { "play": { "effect": "early.effect.json" }, "at": { "type": "spot", "of": { "type": "me" } } } },
+                    { "show": { "play": { "effect": "early.effect.json" }, "at": { "type": "spot", "of": { "type": "user" } } } },
                     { "wait": { "seconds": 0.35 } },
-                    { "show": { "play": { "effect": "late.effect.json" }, "at": { "type": "spot", "of": { "type": "me" } } } },
+                    { "show": { "play": { "effect": "late.effect.json" }, "at": { "type": "spot", "of": { "type": "user" } } } },
                 ]),
             ),
         )
@@ -420,12 +423,16 @@ fn area_skill(area: Value, steps: Value) -> Value {
         "points": [1],
         "power": 1.0,
         "cooldown": 6.0,
-        "does": [{ "when_used": { "do": does } }],
+        "script": chain(json!({ "when_used": {} }), json!(does)),
     })
 }
 
 fn damage() -> Value {
-    json!({ "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } })
+    json!({ "damage": {
+        "type": "none",
+        "amount": { "type": "stat", "stat": "damage" },
+        "who": told("targets"),
+    } })
 }
 
 fn learn(sim: &mut Sim, player: Entity, node: &str) {

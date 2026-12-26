@@ -11,9 +11,8 @@ use super::expr::{self, Expr};
 use super::lasting::{Hold, in_line, ways};
 use super::lower::{Lowered, LoweredRow, StateScope};
 use super::may_do::MayDo;
-use super::node::{
-    EndOf, MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_WAIT, Node, RunTopic, Target,
-};
+use super::node::{MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_WAIT, Node, RunPart, Target};
+use super::rounds::{Unpaced, Ways, busiest, round_of};
 use super::run::{FlowCx, FlowKey};
 use super::value::{Value, ValueType};
 use super::vocabulary::Vocabulary;
@@ -149,14 +148,14 @@ impl Scripts {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StepIndex(pub(super) usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProcedureId(u64);
 
 /// What the values an owner remembers are kept by: a script's are its own, and what a thing does
-/// shares them between its headings.
+/// shares them between its triggers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StateKey {
     Script(ProcedureId),
@@ -181,7 +180,7 @@ pub struct Procedure {
     pub state: Vec<(String, ValueType)>,
     pub locals: Vec<(String, ValueType)>,
     /// The most steps its flows take between two pauses.
-    busiest: usize,
+    pub(super) busiest: usize,
     pub may_do: MayDo,
     pub needs_subject: bool,
 }
@@ -204,6 +203,8 @@ pub enum Step {
         at_most: u32,
         each: Option<StepIndex>,
         then: Option<StepIndex>,
+        /// The steps its round goes by, in order: a flow that is at any other has left the repeat.
+        round: Vec<StepIndex>,
     },
     Wait {
         seconds: Eval,
@@ -214,16 +215,13 @@ pub enum Step {
         values: Vec<(Slot, Eval)>,
         next: Option<StepIndex>,
     },
-    RunTopic {
+    RunPart {
         callee: Arc<Procedure>,
         entry: StepIndex,
         hands: Vec<(usize, Eval)>,
-        /// The locals of the topic that become locals of whoever runs it as it ends.
+        /// The locals of the part that become locals of whoever runs it as it ends.
         keeps: Vec<(usize, usize)>,
         next: Option<StepIndex>,
-    },
-    End {
-        of: EndOf,
     },
     Dialogue {
         node: DialogueNode,
@@ -232,7 +230,6 @@ pub enum Step {
         requires: Vec<Option<Eval>>,
         choices: Vec<Option<StepIndex>>,
         next: Option<StepIndex>,
-        left: Option<StepIndex>,
     },
     Effect {
         def: ScriptEffect,
@@ -424,7 +421,7 @@ pub fn compile_nodes<'c>(
     )
 }
 
-/// Compiles one heading, or the rows, of what `row` does. `told` is what it is told as it starts,
+/// Compiles one trigger, or the rows, of what `row` does. `told` is what it is told as it starts,
 /// as a command is what was typed after it.
 pub fn compile_lowered<'c>(
     content: &'c Content,
@@ -485,7 +482,7 @@ struct Written<'c> {
 struct OfBehaviour<'c> {
     lowered: &'c Lowered,
     told: &'c BTreeMap<String, VarValue>,
-    /// The values of the event the flow answers, where the nodes are a topic it runs.
+    /// The values of the event the flow answers, where the nodes are a part it runs.
     run_on: Option<EventFields>,
 }
 
@@ -502,7 +499,7 @@ fn compile_written<'c>(
         declared,
         behaviour,
     } = written;
-    let is_topic = behaviour.is_some_and(|behaviour| behaviour.run_on.is_some());
+    let is_part = behaviour.is_some_and(|behaviour| behaviour.run_on.is_some());
     let rows_held: &'c [LoweredRow] = behaviour.map_or(&[], |behaviour| &behaviour.lowered.rows);
     let fail = |rule: &'static str, node: Option<&str>, expected: String| ScriptError {
         rule,
@@ -627,12 +624,10 @@ fn compile_written<'c>(
     let from_the_start: Vec<&str> = source
         .nodes
         .iter()
-        .filter(|(_, node)| !is_topic && matches!(node, Node::On { event, .. } if event.begins()))
+        .filter(|(_, node)| !is_part && matches!(node, Node::On { event, .. } if event.begins()))
         .flat_map(|(name, _)| in_line(source.nodes, name, |var| is_given(&cx.variables, var)))
         .collect();
     let mut rows: Vec<(usize, Hold)> = Vec::new();
-    // Whether a failure nothing answers ends a flow, at the step after those of the nodes.
-    let mut stops = false;
     for (index, (name, node)) in source.nodes.iter().enumerate() {
         let name: &'c str = name.as_str();
         if !settled[index] {
@@ -653,8 +648,8 @@ fn compile_written<'c>(
         let node_fail = |rule: &'static str, expected: String| fail(rule, Some(name), expected);
         let step = match node {
             Node::On { event, next } => {
-                let runs_topic = event.is::<Run>() && is_topic;
-                if !event.owners().contains(&owner) && !runs_topic {
+                let runs_part = event.is::<Run>() && is_part;
+                if !event.owners().contains(&owner) && !runs_part {
                     return Err(node_fail(
                         "event not raised here",
                         format!(
@@ -723,6 +718,7 @@ fn compile_written<'c>(
                     at_most: *at_most,
                     each: arrow(each, name)?,
                     then: arrow(then, name)?,
+                    round: Vec::new(),
                 }
             }
             Node::Wait {
@@ -772,14 +768,14 @@ fn compile_written<'c>(
                     next: arrow(next, name)?,
                 }
             }
-            Node::RunTopic(RunTopic {
+            Node::RunPart(RunPart {
                 callee,
                 hands,
                 keeps,
                 next,
             }) => {
                 let owner_row = cx.row.ok_or_else(|| {
-                    node_fail("not for this owner", "a topic is run by a thing".to_owned())
+                    node_fail("not for this owner", "a part is run by a thing".to_owned())
                 })?;
                 let mut handed = Vec::new();
                 for (local, value) in hands {
@@ -798,9 +794,9 @@ fn compile_written<'c>(
                     handed.push((slot, value));
                 }
                 let mut kept = Vec::new();
-                for name in keeps {
-                    let from = callee.locals.keys().position(|local| local == name);
-                    if let (Some(from), Some((to, _))) = (from, cx.local(name)) {
+                for (from, to) in keeps {
+                    let from = callee.locals.keys().position(|local| local == from);
+                    if let (Some(from), Some((to, _))) = (from, cx.local(to)) {
                         kept.push((from, to));
                     }
                 }
@@ -813,12 +809,12 @@ fn compile_written<'c>(
                     Some(cx.event_fields),
                 )?;
                 let entry = compiled.run_entry().ok_or_else(|| {
-                    node_fail("event not raised here", "a topic is run".to_owned())
+                    node_fail("event not raised here", "a part is run".to_owned())
                 })?;
                 may_do.absorb(&compiled.may_do);
                 may_do.calls.push(callee.label.clone());
                 needs_subject[index] |= compiled.needs_subject;
-                Step::RunTopic {
+                Step::RunPart {
                     callee: compiled,
                     entry,
                     hands: handed,
@@ -826,7 +822,6 @@ fn compile_written<'c>(
                     next: arrow(next, name)?,
                 }
             }
-            Node::End { of } => Step::End { of: *of },
             Node::Dialogue(dialogue) => {
                 if dialogue.lines.is_empty() || dialogue.lines.len() > MAX_LINES {
                     return Err(node_fail("out of range", format!("1 to {MAX_LINES} lines")));
@@ -904,7 +899,6 @@ fn compile_written<'c>(
                     requires,
                     choices,
                     next: arrow(&dialogue.next, name)?,
-                    left: arrow(&dialogue.left, name)?,
                 }
             }
             Node::Effect(effect) => {
@@ -931,19 +925,7 @@ fn compile_written<'c>(
                 let outputs = effect
                     .outputs()
                     .into_iter()
-                    .map(|(output, to)| match to.to() {
-                        None if behaviour.is_some() && effect.fails().contains(&output) => {
-                            stops = true;
-                            Ok((output, Some(StepIndex(names.len()))))
-                        }
-                        None => Ok((output, None)),
-                        Some(to) => index_of(to).map(|to| (output, Some(to))).ok_or_else(|| {
-                            node_fail(
-                                "unknown node",
-                                format!("{to:?}{}", nearest_note(to, names.iter().copied())),
-                            )
-                        }),
-                    })
+                    .map(|(output, to)| Ok((output, arrow(to, name)?)))
                     .collect::<Result<Vec<_>, _>>()?;
                 let place = from_the_start.iter().position(|held| *held == name);
                 if let (Some(place), Some(hold)) = (place, cx.holds.take()) {
@@ -974,14 +956,7 @@ fn compile_written<'c>(
         };
         steps.push(step);
     }
-    let mut names = names;
-    let mut pauses: Vec<bool> = source.nodes.values().map(Node::pauses).collect();
-    if stops {
-        steps.push(Step::End { of: EndOf::Flow });
-        names.push(STOPPED);
-        pauses.push(false);
-        needs_subject.push(false);
-    }
+    let pauses: Vec<bool> = source.nodes.values().map(Node::pauses).collect();
     let lasts_from = Vocabulary::get().spec(owner).lasts_from;
     for (place, held) in rows_held.iter().enumerate() {
         let row_fail = |rule, expected| fail(rule, Some(&held.name), expected);
@@ -1077,7 +1052,48 @@ fn compile_written<'c>(
             ));
         }
     }
-    let busiest = bound_steps(&steps, &pauses, &names, &successors, &entries, &fail)?;
+    let begins: Vec<StepIndex> = entries.iter().map(|(entry, _)| *entry).collect();
+    let ways = Ways {
+        steps: &steps,
+        successors: &successors,
+        pauses: &pauses,
+    };
+    let rounds: Vec<Vec<StepIndex>> = (steps.iter().enumerate())
+        .map(|(index, step)| match step {
+            Step::Repeat {
+                each: Some(each), ..
+            } => round_of(ways, &begins, StepIndex(index), *each),
+            _ => Vec::new(),
+        })
+        .collect();
+    for (step, by) in steps.iter_mut().zip(rounds) {
+        if let Step::Repeat { round, .. } = step {
+            *round = by;
+        }
+    }
+    let after_pauses = (successors.iter().zip(&pauses)).filter(|(_, pauses)| **pauses);
+    let starts: Vec<StepIndex> = begins
+        .into_iter()
+        .chain(after_pauses.flat_map(|(successors, _)| successors.iter().copied()))
+        .collect();
+    let ways = Ways {
+        steps: &steps,
+        successors: &successors,
+        pauses: &pauses,
+    };
+    let busiest = busiest(ways, &starts).map_err(|unpaced| match unpaced {
+        Unpaced::ForEver(round) => {
+            let back = round.first().copied();
+            let way = round.iter().chain(&back).map(|step| names[step.0]);
+            let way: Vec<&str> = way.collect();
+            fail("loop without a wait", way.first().copied(), way.join(" → "))
+        }
+        Unpaced::TooLong(step, taken) => fail(
+            "too many steps",
+            Some(names[step.0]),
+            format!("{taken} steps between pauses, at most {MAX_STEPS}"),
+        ),
+    })?;
     rows.sort_by_key(|(place, _)| *place);
     let any_needs_subject = needs_subject.iter().any(|needs| *needs);
     let id = ProcedureId(NEXT_PROCEDURE.fetch_add(1, Ordering::Relaxed));
@@ -1110,9 +1126,6 @@ fn compile_written<'c>(
         needs_subject: any_needs_subject,
     }))
 }
-
-/// What the step is called that a flow ends at when a failure is not answered: no node's name.
-const STOPPED: &str = "";
 
 static NEXT_PROCEDURE: AtomicU64 = AtomicU64::new(1);
 
@@ -1270,134 +1283,16 @@ fn step_successors(step: &Step) -> Vec<StepIndex> {
         Step::If { yes, no, .. } => vec![*yes, *no],
         Step::Random { outputs, .. } => outputs.clone(),
         Step::Repeat { each, then, .. } => vec![*each, *then],
-        Step::RunTopic { next, .. } => vec![*next],
-        Step::End { .. } => vec![],
+        Step::RunPart { next, .. } => vec![*next],
         Step::Settled { exits } => exits.clone(),
-        Step::Dialogue {
-            choices,
-            next,
-            left,
-            ..
-        } => {
+        Step::Dialogue { choices, next, .. } => {
             let mut all = choices.clone();
             all.push(*next);
-            all.push(*left);
             all
         }
         Step::Effect { outputs, .. } => outputs.iter().map(|(_, to)| *to).collect(),
     };
     arrows.into_iter().flatten().collect()
-}
-
-fn bound_steps(
-    steps: &[Step],
-    pauses: &[bool],
-    names: &[&str],
-    successors: &[Vec<StepIndex>],
-    entries: &[(StepIndex, ScriptEvent)],
-    fail: &impl Fn(&'static str, Option<&str>, String) -> ScriptError,
-) -> Result<usize, ScriptError> {
-    let mut walk = Walk {
-        steps,
-        pauses,
-        names,
-        successors,
-        path: Vec::new(),
-        memo: HashMap::new(),
-        fail,
-    };
-    let mut busiest = 0;
-    let mut sources: Vec<StepIndex> = entries.iter().map(|(entry, _)| *entry).collect();
-    sources.extend((0..steps.len()).filter(|node| pauses[*node]).map(StepIndex));
-    for source in sources {
-        let starts: Vec<StepIndex> = if pauses[source.0] {
-            successors[source.0].clone()
-        } else {
-            vec![source]
-        };
-        for start in starts {
-            busiest = busiest.max(walk.longest(start)?);
-        }
-    }
-    Ok(busiest)
-}
-
-struct Walk<'a, F> {
-    steps: &'a [Step],
-    pauses: &'a [bool],
-    names: &'a [&'a str],
-    successors: &'a [Vec<StepIndex>],
-    path: Vec<StepIndex>,
-    memo: HashMap<StepIndex, usize>,
-    fail: &'a F,
-}
-
-impl<F: Fn(&'static str, Option<&str>, String) -> ScriptError> Walk<'_, F> {
-    fn longest(&mut self, node: StepIndex) -> Result<usize, ScriptError> {
-        if self.pauses[node.0] {
-            return Ok(1);
-        }
-        if let Some(known) = self.memo.get(&node) {
-            return Ok(*known);
-        }
-        if self.path.contains(&node) {
-            let cycle: Vec<&str> = self
-                .path
-                .iter()
-                .skip_while(|seen| **seen != node)
-                .map(|seen| self.names[seen.0])
-                .chain([self.names[node.0]])
-                .collect();
-            return Err((self.fail)(
-                "loop without a wait",
-                Some(self.names[node.0]),
-                cycle.join(" → "),
-            ));
-        }
-        self.path.push(node);
-        let cost = match &self.steps[node.0] {
-            Step::Repeat {
-                at_most,
-                each,
-                then,
-                ..
-            } => {
-                let body = match each {
-                    Some(each) => self.longest(*each)?,
-                    None => 0,
-                };
-                let after = match then {
-                    Some(then) => self.longest(*then)?,
-                    None => 0,
-                };
-                (*at_most as usize) * (1 + body) + 1 + after
-            }
-            Step::RunTopic { callee, next, .. } => {
-                let after = match next {
-                    Some(next) => self.longest(*next)?,
-                    None => 0,
-                };
-                1 + callee.busiest + after
-            }
-            _ => {
-                let mut most = 0;
-                for next in &self.successors[node.0] {
-                    most = most.max(self.longest(*next)?);
-                }
-                1 + most
-            }
-        };
-        self.path.pop();
-        if cost > MAX_STEPS {
-            return Err((self.fail)(
-                "too many steps",
-                Some(self.names[node.0]),
-                format!("{cost} steps between pauses, at most {MAX_STEPS}"),
-            ));
-        }
-        self.memo.insert(node, cost);
-        Ok(cost)
-    }
 }
 
 pub struct Compiler<'c> {
@@ -1949,6 +1844,18 @@ impl<'c> Compiler<'c> {
                         })
                     }),
                     ValueType::Number,
+                )
+            }
+            Expr::Random { a, b } => {
+                let a = self.expr(a, ValueType::Integer)?;
+                let b = self.expr(b, ValueType::Integer)?;
+                self.flow_read = Some("a number by chance");
+                (
+                    Box::new(move |world, cx| {
+                        let (a, b) = (a(world, cx).as_int(), b(world, cx).as_int());
+                        Value::Int(cx.dice.borrow_mut().whole_between(a, b))
+                    }),
+                    ValueType::Integer,
                 )
             }
             Expr::Round { of } => {

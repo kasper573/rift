@@ -8,11 +8,11 @@ pub mod render;
 pub mod seat;
 pub mod steps;
 
-use crate::core::script::Me;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
+use crate::core::script::Stands;
 use crate::core::script::Vocabulary;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{Behaving, Bind, Facts, ScriptSite};
 use crate::systems::player::session;
 use crate::systems::status::aspect::Activated;
@@ -79,6 +79,7 @@ pub fn register(app: &mut App) {
 }
 
 behaving! {
+lasts "While ridden";
 /// What makes a body something players ride. Whatever it changes about its rider comes from what
 /// it does, which holds on the rider for as long as they ride it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -778,7 +779,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
                 Some(ridden.name.clone())
             })
             .starting_with_world()
-            .acting_as(Me::Subject)
+            .standing(Stands::AsSubject)
             .lasting_from::<Activated>(),
         )
         .binder(bind);

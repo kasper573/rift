@@ -1918,8 +1918,7 @@ pub(super) fn what_it_does(
 /// The fields of a thing or a place that say what it does.
 const BEHAVIOUR: &[&str] = &[
     field!(Behaviour, while_active),
-    field!(Behaviour, does),
-    field!(Behaviour, topics),
+    field!(Behaviour, script),
     field!(Behaviour, routines),
     field!(Behaviour, heard_as),
 ];
@@ -2005,8 +2004,7 @@ const NEVER_SHARED: &[&str] = &[
     "seed",
     "storey",
     "while_active",
-    "does",
-    "topics",
+    "script",
     "routines",
     "heard_as",
 ];

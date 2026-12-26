@@ -14,7 +14,7 @@ use engine::systems::staging::STAGING_ROUTE;
 use game_server::asking::Auth;
 use game_server::test_characters::{TestAsked, TestCharacters, routes};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 use tower::ServiceExt;
 
 const LAST_XP: u32 = 100;
@@ -428,7 +428,9 @@ fn game() -> Game {
                 "target": "self",
                 "points": [1, 1, 1],
                 "cooldown": 600.0,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 1.0, "who": told("target") } },
+                ])),
             }),
         )
         .row(
@@ -440,7 +442,9 @@ fn game() -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 1.0, "who": told("target") } },
+                ])),
             }),
         )
         .status(

@@ -19,7 +19,7 @@ use crate::core::script::{
     Behaving, Behaviour, Bind, EventDef, EventKind, Facts, Instances, Owner, OwnerRow, PlaceDef,
     ReachDef, RunnerKind, RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
 };
-use crate::core::script::{DialogueCamera, Me};
+use crate::core::script::{DialogueCamera, Stands};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
@@ -185,12 +185,12 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .runner(
             OBJECT_RUNNER,
             RunnerSpec::at(object_site, object_name)
-                .acting_as(Me::Owner)
+                .standing(Stands::AsItself)
                 .seen_from(DialogueCamera::Participants),
         )
         .event::<Started>("started")
         .place::<Place>();
-    // Before the area's things, which do what their props do unless a prop's steps failed.
+    // Before the area's things, which do what their props do unless a prop's script failed.
     super::prop::scripting(vocabulary);
     vocabulary.binder(bind);
     super::object::scripting(vocabulary);
@@ -395,20 +395,17 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
                 LaidModule::Does(behaviour) => {
                     bind.behave(&whole_area(ScriptSite { file, pointer }), behaviour);
                 }
-                LaidModule::Rounds(rounds) => {
+                LaidModule::Rounds(script) => {
                     let life = SpawnerAt(index as u32 - 1);
-                    for (round, steps) in rounds.iter().enumerate() {
-                        let site = ScriptSite {
-                            file: file.clone(),
-                            pointer: format!("{pointer}/waves/rounds/{round}"),
-                        };
-                        let does = steps.headings(life, round as u32 + 1);
-                        let behaviour = Behaviour {
-                            does,
-                            ..Behaviour::default()
-                        };
-                        bind.behave(&whole_area(site), &behaviour);
-                    }
+                    let behaving = Behaving {
+                        facts: Facts::default().with(life),
+                        ..whole_area(ScriptSite { file, pointer })
+                    };
+                    let behaviour = Behaviour {
+                        script: Some(script.clone()),
+                        ..Behaviour::default()
+                    };
+                    bind.behave(&behaving, &behaviour);
                 }
                 LaidModule::Object(object) => {
                     let name = object

@@ -11,7 +11,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::movement;
 use engine::systems::player::commands_locked;
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, dialogue, path, script, told};
 
 const DAY: u64 = 24 * 3_600_000;
 
@@ -130,7 +130,7 @@ fn a_map_object_wears_its_title_on_a_plate_only_where_it_asks_for_one() {
 /// area itself holds a name a step says no more than once.
 #[test]
 fn a_name_said_in_a_copy_means_the_thing_of_that_copy_and_is_held_once_by_an_area() {
-    let yard = |x: f64, y: f64| json!({ "type": "place", "name": "yard", "outlines": [testkit::box_border([x, y, 4.0, 4.0])], "does": [{ "when_entered": { "do": [] } }] });
+    let yard = |x: f64, y: f64| json!({ "type": "place", "name": "yard", "outlines": [testkit::box_border([x, y, 4.0, 4.0])], "script": chain(json!({ "when_entered": {} }), json!([])) });
     let cell = |x: f32| json!({ "type": "group", "based_on": path("group", "cell"), "at": { "x": x, "y": 4.0 } });
     let yards = |nodes: Value| {
         Game::new()
@@ -212,48 +212,54 @@ fn served(content: Content) -> Sim {
     sim
 }
 
-/// A thing that does `steps` when it is used.
-fn object(name: &str, x: f32, y: f32, steps: Vec<Value>) -> Value {
+/// A thing whose use begins at the node `begins` of `nodes`.
+fn object(name: &str, x: f32, y: f32, mut nodes: Value) -> Value {
+    nodes["when_used"] = json!({ "when_used": {}, "to": { "next": "begins" } });
     json!({
         "type": "thing",
         "name": name,
         "at": { "x": x, "y": y }, "use": { "title": name, "verb": "open", "reach": 1.5 },
         "prop": path("prop", "look"),
-        "does": [{ "when_used": { "do": steps } }],
+        "script": script(nodes),
     })
 }
 
-fn board_read() -> Vec<Value> {
-    said("Notices flap on the post.")
+fn board_read() -> Value {
+    json!({ "begins": told_there("Notices flap on the post.") })
 }
 
-fn chest_open() -> Vec<Value> {
-    let found = [
-        vec![
-            json!({ "give": { "item": "gold.item.json", "count": 5 } }),
-            json!({ "remember": { "memory": "chest_looted" } }),
-        ],
-        said("Five coins glint in the sand."),
-    ]
-    .concat();
-    vec![json!({ "if": {
-        "holds": theirs(json!({ "type": "remembers", "memory": "chest_looted" })),
-        "then": said("Only sand."),
-        "else": found,
-    } })]
+fn chest_open() -> Value {
+    json!({
+        "begins": {
+            "if": { "holds": theirs(json!({ "type": "remembers", "memory": "chest_looted" })) },
+            "to": { "yes": "looted", "no": "give" },
+        },
+        "looted": told_there("Only sand."),
+        "give": {
+            "give": { "item": "gold.item.json", "count": 5, "who": told("user") },
+            "to": { "next": "remember" },
+        },
+        "remember": {
+            "remember": { "memory": "chest_looted", "who": told("user") }, "to": { "next": "found" },
+        },
+        "found": told_there("Five coins glint in the sand."),
+    })
 }
 
 /// Says whether whoever uses the thing stands in the yard.
-fn tells() -> Vec<Value> {
-    vec![json!({ "if": {
-        "holds": theirs(json!({ "type": "inside", "place": "yard" })),
-        "then": said("You stand in the yard."),
-        "else": said("You stand outside."),
-    } })]
+fn tells() -> Value {
+    json!({
+        "begins": {
+            "if": { "holds": theirs(json!({ "type": "inside", "place": "yard" })) },
+            "to": { "yes": "inside", "no": "outside" },
+        },
+        "inside": told_there("You stand in the yard."),
+        "outside": told_there("You stand outside."),
+    })
 }
 
 fn theirs(value: Value) -> Value {
-    json!({ "type": "about", "who": { "type": "them" }, "value": value })
+    json!({ "type": "about", "who": told("user"), "value": value })
 }
 
 fn plated(mut object: Value, title: &str) -> Value {
@@ -271,9 +277,6 @@ fn while_looted(mut object: Value) -> Value {
     object
 }
 
-fn said(text: &str) -> Vec<Value> {
-    vec![
-        json!({ "say": { "text": text, "by": "narrator" } }),
-        json!({ "choose": [{ "label": "Step back." }] }),
-    ]
+fn told_there(text: &str) -> Value {
+    dialogue(text, json!([{ "label": "Step back." }]))
 }

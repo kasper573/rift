@@ -389,12 +389,15 @@ fn choices(schema: &Schema) -> impl Iterator<Item = &Schema> {
         .filter_map(schema_of)
 }
 
-/// Whether `schema` is the row that goes by its one key, the only one `held` has: a row of
-/// several kinds that says which it is by the key it holds everything under.
+/// Whether `schema` is what goes by the one key it can't be without, which `held` has among none
+/// that `schema` doesn't know: a row or a node of several kinds says which it is by that key.
 fn keyed_by(schema: &Schema, held: &Map<String, Value>) -> bool {
     let required = schema.get("required").and_then(Value::as_array);
-    match required.map(Vec::as_slice) {
-        Some([Value::String(only)]) => held.len() == 1 && held.contains_key(only),
+    let known = schema.get("properties").and_then(Value::as_object);
+    match (required.map(Vec::as_slice), known) {
+        (Some([Value::String(key)]), Some(known)) => {
+            held.contains_key(key) && held.keys().all(|key| known.contains_key(key))
+        }
         _ => false,
     }
 }

@@ -20,9 +20,9 @@ pub use using::{
     ReadyingSkill, SkillAim, SkillUseWay, UseSkill, UseSkillRequest, in_use, use_skill,
 };
 
-use crate::core::script::Me;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
+use crate::core::script::Stands;
 use crate::core::script::Vocabulary;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
@@ -45,10 +45,10 @@ use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{ColorGradient, Pos};
 use crate::core::per_rank::PerRank;
 use crate::core::script::FlowCx;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{
-    BehavingRow, Behaviour, EventKind, OwnerRow, RunnerKind, Scripts, YesNoFormula, condition,
-    has_heading, routines_read,
+    BehavingRow, Behaviour, EventKind, Facts, OwnerRow, RunnerKind, Scripts, YesNoFormula,
+    condition, has_trigger, routines_read,
 };
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
@@ -415,6 +415,7 @@ pub struct UseTime {
 }
 
 behaving! {
+lasts "While known";
 /// Something a character does, or something that holds while it is known. A skill that does
 /// nothing when it is used is passive. Its numbers may each differ by rank.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -457,11 +458,11 @@ pub struct SkillDef {
     pub max_targets: Option<u32>,
     /// The skill points each rank costs: as many as it has ranks.
     pub points: Vec<SkillPoints>,
-    /// How strong it is. Steps read it as *power*.
+    /// How strong it is. Its script reads it as *power*.
     #[schemars(transform = SchemaMark::Blank.with("no power"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<PerRank<f32>>,
-    /// How long what it does lasts. Steps read it as *duration*.
+    /// How long what it does lasts. Its script reads it as *duration*.
     #[schemars(transform = SchemaMark::Blank.with("no duration"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
@@ -485,7 +486,7 @@ pub struct SkillDef {
     /// The user turns to its aim and makes a move for this long before the skill is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_time: Option<UseTime>,
-    /// What must hold for it to be used: *me* is whoever would use it.
+    /// What must hold for it to be used, asked of whoever would use it.
     #[schemars(transform = SchemaMark::Blank.with("always usable"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
@@ -749,6 +750,32 @@ impl BehavingRow for SkillDef {
 
     fn behaviour(&self) -> Behaviour {
         SkillDef::behaviour(self)
+    }
+
+    fn facts(&self, content: &Content, id: SkillId) -> Facts {
+        Facts::default().with(id.targeting(content))
+    }
+}
+
+impl Targeting {
+    /// Whether a use lands on one alone, who may be its user.
+    /// That of a skill used on `target`, which covers an area or lands on one alone.
+    pub fn of(target: SkillTarget, covers_area: bool, area_from: AreaFrom) -> Targeting {
+        let affects = match target {
+            SkillTarget::Enemy => Affects::Enemy,
+            SkillTarget::Ally => Affects::Ally,
+            SkillTarget::Spot => return Targeting::Spot,
+            SkillTarget::User => return Targeting::User,
+        };
+        match area_from {
+            _ if !covers_area => Targeting::Single { affects },
+            AreaFrom::Target => Targeting::RangedArea { affects },
+            AreaFrom::User => Targeting::MeleeArea { affects },
+        }
+    }
+
+    pub fn is_on_one(&self) -> bool {
+        matches!(self, Targeting::User | Targeting::Single { .. })
     }
 }
 
@@ -1197,23 +1224,15 @@ impl SkillId {
     /// its use.
     pub fn is_passive(self, content: &Content) -> bool {
         let def = self.get(content);
-        !has_heading::<WhenUsed>(content, &def.does, &def.routines)
+        !has_trigger::<WhenUsed>(content, &def.script, &def.routines)
     }
 
     pub fn targeting(self, content: &Content) -> Targeting {
         let def = self.get(content);
-        let affects = match def.target {
-            SkillTarget::Enemy => Affects::Enemy,
-            SkillTarget::Ally => Affects::Ally,
-            SkillTarget::Spot if !self.is_passive(content) => return Targeting::Spot,
-            SkillTarget::Spot | SkillTarget::User => return Targeting::User,
-        };
-        match (&def.area, def.area_from) {
-            _ if self.is_passive(content) => Targeting::User,
-            (None, _) => Targeting::Single { affects },
-            (Some(_), AreaFrom::Target) => Targeting::RangedArea { affects },
-            (Some(_), AreaFrom::User) => Targeting::MeleeArea { affects },
+        if self.is_passive(content) {
+            return Targeting::User;
         }
+        Targeting::of(def.target, def.area.is_some(), def.area_from)
     }
 
     /// The ground a use at `rank` covers, when it covers any.
@@ -1618,7 +1637,7 @@ pub fn check_all(loading: &mut Loading) {
                 check.gap(
                     format!("/{key}"),
                     format!("{} has no {key}", def.name),
-                    format!("a {key}, since its steps read it"),
+                    format!("a {key}, since its script reads it"),
                 );
             }
         }
@@ -1632,7 +1651,7 @@ pub fn check_all(loading: &mut Loading) {
         }
         if used && holds {
             check.error(
-                "/does",
+                "/script",
                 "active answers an aspect event",
                 id.path(&content),
                 "only when it is used: what holds while known belongs on a skill of its own",
@@ -1643,7 +1662,7 @@ pub fn check_all(loading: &mut Loading) {
             let problem = ContentProblem::new(
                 "does nothing",
                 id.path(&content),
-                "steps for when it is used, or something it holds while it is known",
+                "a script for when it is used, or something it holds while it is known",
             );
             loading.row_warning(id, "", problem);
         }
@@ -1675,7 +1694,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             SKILL_RUNNER,
             RunnerSpec::named_row::<SkillDef>()
                 .starting_with_world()
-                .acting_as(Me::Subject)
+                .standing(Stands::AsSubject)
                 .lasting_from::<Activated>(),
         )
         .binder(|loading, content, bind| bind.behave_table::<SkillDef>(loading, content));

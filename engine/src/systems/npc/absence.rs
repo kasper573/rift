@@ -13,12 +13,13 @@ use super::{NpcDef, NpcId};
 use crate::core::content::{Content, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
-    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Facts, Node, ScriptEvent, ScriptSite,
+    Arrow, Behaving, Bind, DialogueLine, DialogueNode, Expr, Facts, Node, ScriptEvent, ScriptSite,
     owner_label,
 };
 use crate::core::script::{OwnerRow, Procedure};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::GameSettings;
+use crate::systems::actor::query::Subject;
 use crate::systems::area::object::{self, AreaObject, ObjectShape};
 use crate::systems::area::sky;
 use crate::systems::area::{DayCycle, PropId, Resident, TimeOfDayName};
@@ -30,6 +31,7 @@ use crate::systems::interact::Interacted;
 use crate::systems::interact::{Interactive, Verb};
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::player::PlayedBy;
+use crate::systems::skill::steps::PreferredSkills;
 use crate::systems::visibility::Presence;
 
 /// A time of day a creature is away for. With a notice, a sign stands where it lives for as
@@ -260,7 +262,6 @@ pub fn notice_scripts(
                         })],
                         choices: Vec::new(),
                         next: Arrow::default(),
-                        left: Arrow::default(),
                     }),
                 ),
             ]);
@@ -296,8 +297,9 @@ pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
         let mut judged = true;
         for (index, listed) in def.skills.iter().enumerate() {
             if let Some(when) = &listed.when {
+                let told = PreferredSkills::told(Expr::query(Subject {}));
                 let pointer = format!("/skills/{index}/when");
-                judged &= bind.check_condition(&behaving, &pointer, when);
+                judged &= bind.check_condition(&behaving, &pointer, when, told);
             }
         }
         if !judged {

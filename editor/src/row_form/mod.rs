@@ -43,7 +43,7 @@ pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
 use crate::does::run::PlayerPlace;
 use crate::findings;
-use crate::forms::{self, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
+use crate::forms::{self, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
 use crate::play;
 use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
@@ -398,10 +398,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             let hidden = drawn_apart(project, table, key);
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
             changed |= apart(ui, &mut cx, (table, key), views, &mut value, &mut typed);
-            let adds = ui.id().with("add");
-            let finding = egui::Popup::is_id_open(ui.ctx(), adds);
-            let kinds = crate::does::adds(ui, &cx, root, &value, finding);
-            if absent.is_empty() && kinds.is_empty() {
+            if absent.is_empty() {
                 return;
             }
             ui.add_space(6.0);
@@ -412,15 +409,11 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             forms::add_refused(ui, &mut cx, &button, "");
             let mut picked = None;
             egui::Popup::from_toggle_button_response(&button)
-                .id(adds)
+                .id(ui.id().with("add"))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(forms::ADDS_WIDTH)
-                .show(|ui| picked = forms::adds(ui, &absent, &kinds));
-            let part = picked.and_then(Added::part);
-            changed |= forms::add_part(ui, &mut cx, &button, &absent, part, &mut value);
-            if let Some(Added::Kind(index)) = picked {
-                crate::does::add(ui, &mut cx, root, &value, (finding, index));
-            }
+                .show(|ui| picked = forms::adds(ui, &absent));
+            changed |= forms::add_part(ui, &mut cx, &button, &absent, picked, &mut value);
         });
     }
     for said in std::mem::take(&mut editor.form.status) {
@@ -719,26 +712,6 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         }
         FormAction::NewBase { name } => {
             if let Err(error) = crate::rows::new_base(editor, table, key, &name) {
-                editor.warn(error);
-            }
-        }
-        FormAction::NewThingInStep {
-            table: of,
-            name,
-            list,
-            at,
-            row,
-            names_at,
-        } => {
-            let made = crate::does::new_thing_in_step(
-                editor,
-                key,
-                (&of, &name),
-                (&list, at),
-                row,
-                &names_at,
-            );
-            if let Err(error) = made {
                 editor.warn(error);
             }
         }

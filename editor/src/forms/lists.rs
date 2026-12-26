@@ -3,7 +3,7 @@
 
 use engine::core::content::serial::{self, TypeTag};
 use engine::core::content::{AssetKind, SchemaMark, locate};
-use engine::core::script::ComesTo;
+use engine::core::script::{ComesTo, written_nodes};
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
 use ui::egui::{self, Id, Rect, Ui};
@@ -42,6 +42,20 @@ pub(crate) enum ListEdit {
 }
 
 impl ListEdit {
+    /// Where the entry that stood at `index` stands once the edit is made: nowhere, for the one it
+    /// takes off.
+    pub(crate) fn lands(self, index: usize) -> Option<usize> {
+        match self {
+            ListEdit::Remove(gone) if index == gone => None,
+            ListEdit::Remove(gone) if index > gone => Some(index - 1),
+            ListEdit::Copy(over) | ListEdit::Below(over) if index > over => Some(index + 1),
+            ListEdit::Move(from, to) if index == from => Some(to),
+            ListEdit::Move(from, to) if (from + 1..=to).contains(&index) => Some(index - 1),
+            ListEdit::Move(from, to) if (to..from).contains(&index) => Some(index + 1),
+            _ => Some(index),
+        }
+    }
+
     /// Makes the edit in `list`, `fresh` making the one added: the place of the row at hand after.
     pub(crate) fn make<T: Clone>(
         self,
@@ -116,6 +130,8 @@ pub(crate) struct OwnEntries<'d> {
     pub draws: DrawsEntry<'d>,
     /// What stands at the right of the button that adds one.
     pub beside_adder: Option<DrawsBeside<'d>>,
+    /// Where the edit made of the list is told.
+    pub edited: Option<&'d mut Option<ListEdit>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,6 +211,7 @@ pub(super) fn items_as(
                 name: format!("{noun} {}", index + 1),
                 ordered: ordered && count > 1,
             };
+            cx.named = Some((entry_path.clone(), place.name.clone()));
             let EntryShown {
                 rect,
                 edit: did,
@@ -245,7 +262,6 @@ pub(super) fn items_as(
                     open,
                     marked: list_row::marked(ui, id) == Some(index),
                     marks,
-                    step: None,
                 });
             }
             edit = edit.or(did);
@@ -279,9 +295,15 @@ pub(super) fn items_as(
         edit = Some(ListEdit::Move(from, to));
     }
     let addable = may_add(cx, item, held, path);
-    let beside = own.and_then(|own| own.beside_adder);
+    let (beside, edited) = own.map_or((None, None), |own| (own.beside_adder, own.edited));
+    let mut made = None;
+    let adder_says = if crate::does::are_lasting(cx.root, item_of) {
+        "Add row".to_owned()
+    } else {
+        schema::title(&noun)
+    };
     let adder = ui.horizontal(|ui| {
-        let adder = list_row::adder(ui, addable, &schema::title(&noun));
+        let adder = list_row::adder(ui, addable, &adder_says);
         if let Some(beside) = beside {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 changed |= beside(ui, cx);
@@ -324,9 +346,8 @@ pub(super) fn items_as(
         let lands: Option<usize> = ui.data(|data| data.get_temp(landing));
         let lands = lands.unwrap_or(held.len()).min(held.len());
         let added = format!("{path}/{lands}");
-        if let Some(waits) = waiting_box(cx.root, item_of, &fresh, &added) {
-            cx.open_waiting(&added, waits);
-        }
+        open_to_fill(cx, item_of, &fresh, &added);
+        made = lands.checked_sub(1).map(ListEdit::Below);
         held.insert(lands, fresh);
         list_row::mark(ui, id, Some(lands));
         cx.come_to(&added);
@@ -335,6 +356,7 @@ pub(super) fn items_as(
         changed = FormChange::at(path);
     }
     if let Some(edit) = edit {
+        made = Some(edit);
         let adds = matches!(edit, ListEdit::Copy(_) | ListEdit::Below(_));
         let before = match edit {
             ListEdit::Move(..) => true,
@@ -352,9 +374,7 @@ pub(super) fn items_as(
         match at_hand.filter(|_| adds) {
             Some(index) => {
                 let added = format!("{path}/{index}");
-                if let Some(waits) = waiting_box(cx.root, item_of, &held[index], &added) {
-                    cx.open_waiting(&added, waits);
-                }
+                open_to_fill(cx, item_of, &held[index], &added);
                 cx.come_to(&added);
                 cx.row_added(added);
             }
@@ -366,6 +386,9 @@ pub(super) fn items_as(
         }
         cx.state.adding_at(path, path);
         changed = FormChange::at(path);
+    }
+    if let Some(edited) = edited {
+        *edited = made;
     }
     changed
 }
@@ -428,7 +451,6 @@ pub(super) fn names_of_things(
                     remove: Some(shown.off.rect),
                     ..RowMarks::default()
                 },
-                step: None,
             });
         }
         if let Some(index) = off {
@@ -548,7 +570,8 @@ impl ItemLook {
             Holding::Row | Holding::List | Holding::Map | Holding::Given => ItemLook::One,
             Holding::Choice => ItemLook::Card,
             Holding::Part => {
-                let fields = schema::properties(item);
+                let mut fields = schema::properties(item);
+                fields.retain(|(_, field)| !SchemaMark::Wire.is_on(field));
                 let plain = fields.iter().all(|(_, field)| cells::is_plain(root, field));
                 let few = (1..=MOST_CELLS).contains(&fields.len());
                 let tabled = SchemaMark::Tabled.is_on(item);
@@ -745,12 +768,18 @@ fn entry_card(
 ) -> EntryShown {
     let variants = schema::tagged_variants(cx.root, item);
     let kind = schema::variant_of(&variants, entry);
-    let title = kind.map_or_else(
-        || schema::title(&place.name),
-        |variant| schema::title(&variant.tag),
-    );
+    let owner = crate::does::lasts_with(cx, path);
+    let lasts = crate::does::lasting_said(cx.project, cx.root, item, entry, owner);
     let line = cx.lines.get(path).cloned();
-    let sentence = line.unwrap_or_else(|| sentence(cx, item, entry));
+    let sentence = line.unwrap_or_else(|| match lasts {
+        Some(_) => String::new(),
+        None => sentence(cx, item, entry),
+    });
+    let title = lasts.map(|said| words::clip(&said, SENTENCE));
+    let title = title.unwrap_or_else(|| match kind {
+        Some(variant) => schema::title(&variant.tag),
+        None => schema::title(&place.name),
+    });
     let note = npc::note_of(cx, path);
     let folds = cx.folds_at(path);
     let open = cx.state.unfolded.contains(&folds);
@@ -856,6 +885,9 @@ fn shaped_entry(
     entry: &mut Value,
     path: &str,
 ) -> FormChange {
+    if let Some(changed) = choices::keyed(ui, cx, item, entry, path) {
+        return changed;
+    }
     let SchemaKind::Union(variants) = schema::kind(cx.root, item) else {
         return value(ui, cx, item, entry, path);
     };
@@ -975,12 +1007,17 @@ pub(crate) fn sentence_in(
                 },
             }
         }
+        Value::Object(_) if crate::does::is_script(root, schema) => {
+            words::counted(written_nodes(value).count(), "node")
+        }
         Value::Object(fields) => {
+            if let Some(said) = crate::does::lasting_said(project, root, schema, value, None) {
+                return words::clip(&said, SENTENCE);
+            }
             if let Some((word, held)) = schema::keyed_row(root, schema, value) {
                 let said = fields
                     .get(word)
-                    .map(|body| crate::does::in_words(root, (word, held), body))
-                    .map(|body| sentence_in(project, root, held, &body));
+                    .map(|body| sentence_in(project, root, held, body));
                 let said = format!("{} {}", schema::title(word), said.unwrap_or_default());
                 return words::clip(said.trim_end(), SENTENCE);
             }
@@ -1163,6 +1200,16 @@ fn either_of(root: &Value, item: &Value, thing: &str, word: &str) -> AskedFirst 
     }
 }
 
+/// Opens `entry`, an entry of `item_of` just added at `row`, where what it is made of is still to
+/// be said.
+fn open_to_fill(cx: &mut FormCx, item_of: &Value, entry: &Value, row: &str) {
+    if let Some(waits) = waiting_box(cx.root, item_of, entry, row) {
+        cx.open_waiting(row, waits);
+    } else if crate::does::are_lasting(cx.root, item_of) {
+        cx.open_added(row);
+    }
+}
+
 /// The box of `entry`, an entry of `item_of` just added at `row`, that waits for the thing the
 /// entry names among its fields: none where it names it already, or names none there.
 pub(super) fn waiting_box(
@@ -1247,6 +1294,9 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
     let item = schema::resolve(cx.root, item_of);
     if let Some(Some(name)) = unlisted(cx, item, held, path) {
         return Value::String(name);
+    }
+    if let Some(fresh) = crate::does::fresh_lasting(cx, item, path) {
+        return fresh;
     }
     let mut fresh = match schema::kind(cx.root, item) {
         SchemaKind::Union(variants) => variants
@@ -1425,7 +1475,6 @@ fn by_thing(
                 remove: Some(off),
                 ..RowMarks::default()
             },
-            step: None,
         });
     }
     if let Some(key) = remove {

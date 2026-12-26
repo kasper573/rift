@@ -499,8 +499,7 @@ fn spawn_sturdy(
         away: Vec::new(),
         leash: Meters(0.0),
         while_active: Vec::new(),
-        does: Vec::new(),
-        topics: BTreeMap::new(),
+        script: None,
         routines: Vec::new(),
         heard_as: None,
     };

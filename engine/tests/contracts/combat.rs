@@ -12,7 +12,9 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, skill};
 use serde_json::json;
-use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, drawn_seed, hunting, path};
+use testkit::{
+    APEX, CLIP, Game, Map, Sim, body_clips, chain, drawn_seed, hunting, path, script, told,
+};
 
 #[test]
 fn an_attacks_clips_take_turns_each_timed_by_its_own_clip() {
@@ -363,13 +365,11 @@ fn fight() -> (Sim, Entity) {
         .npc(
             "watcher",
             100.0,
-            json!({ "does": [{ "when_attacked": { "do": [
-                { "apply": {
-                    "status": path("status_effect", "roused"),
-                    "for": "until_removed",
-                    "who": { "type": "me" },
-                } },
-            ] } }] }),
+            json!({ "script": chain(json!({ "when_attacked": {} }), json!([{ "apply": {
+                "status": path("status_effect", "roused"),
+                "for": "until_removed",
+                "who": { "type": "creature" },
+            } }])) }),
         )
         .status("roused", held("Roused", "buff"))
         .status("blessed", held("Blessed", "buff"))
@@ -442,40 +442,52 @@ fn swinging(game: Game, in_turn: bool) -> Game {
 /// What the file of a monster says that hunts, and uses `skill` on whoever comes near, trying
 /// until it is used.
 fn noticing(skill: &str) -> serde_json::Value {
-    let tried = json!([{ "go_to": { "topic": "use" } }]);
     let mut monster = hunting(8.0);
-    monster["does"]
-        .as_array_mut()
-        .expect("what a hunter does")
-        .push(json!({ "when_near": { "within": 8.0, "fliers": false, "do": tried } }));
-    monster["topics"] = json!({ "use": [{ "use_skill": {
-        "skill": path("skill", skill),
-        "else": [{ "wait": { "seconds": 0.25 } }, { "go_to": { "topic": "use" } }],
-    } }] });
+    let uses = script(json!({
+        "when_near": { "when_near": { "within": 8.0, "fliers": false }, "to": { "next": "use" } },
+        "use": {
+            "use_skill": { "skill": path("skill", skill), "at": told("approacher") },
+            "to": { "if_unable": "again" },
+        },
+        "again": { "wait": { "seconds": 0.25 }, "to": { "next": "use" } },
+    }));
+    let nodes = monster["script"]["nodes"].as_object_mut();
+    nodes
+        .expect("the nodes of a hunter")
+        .extend(uses["nodes"].as_object().expect("nodes").clone());
     monster
 }
 
 /// A skill that leaps its user at whoever it takes and hexes them.
 fn hexing(area: serde_json::Value) -> serde_json::Value {
+    let whom = told(if area["area"].is_null() {
+        "target"
+    } else {
+        "targets"
+    });
     let mut skill = json!({
         "name": "Hex",
         "icon": "icons/strike.png",
         "target": "enemy",
         "range": 6.0,
         "points": [0],
-        "does": [{ "when_used": { "do": [
+        "script": chain(json!({ "when_used": {} }), json!([
             { "move": {
                 "to": {
                     "type": "offset",
-                    "from": { "type": "them" },
-                    "toward": { "type": "me" },
+                    "from": whom,
+                    "toward": { "type": "user" },
                     "by": 1.0,
                 },
                 "by": { "air": { "seconds": 0.5, "arc": 1.5 } },
             } },
             { "animate": { "move": "attack" } },
-            { "apply": { "status": path("status_effect", "hexed"), "for": "until_removed" } },
-        ] } }],
+            { "apply": {
+                "status": path("status_effect", "hexed"),
+                "for": "until_removed",
+                "who": whom,
+            } },
+        ])),
     });
     for (field, value) in area.as_object().expect("fields") {
         skill[field] = value.clone();

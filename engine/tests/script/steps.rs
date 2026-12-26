@@ -1,43 +1,36 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::{ContentScope, with_content};
 use engine::core::script::{
-    Behaviour, Expr, Facts, FallsOn, Node, RunnerKind, ScriptEffect, StepFault, Steps, Vocabulary,
+    Behaviour, Expr, Facts, Node, RunnerKind, ScriptEffect, ScriptOwner, Vocabulary,
     compile_lowered,
 };
 use engine::systems::item::steps::UsedUp;
 use engine::systems::skill::steps::{PreferredSkill, PreferredSkills};
-use engine::systems::spawner::{RoundSteps, SpawnerAt};
+use engine::systems::skill::{Affects, Targeting};
+use engine::systems::spawner::SpawnerAt;
 use serde_json::{Value, json};
-use testkit::path;
+use testkit::{chain, path, told};
 
 use crate::behaving::{content, each, flow_order, lower, lower_read, owner, refused};
 use crate::game::{gulls, parse_in};
 use crate::nodes::read_nodes;
 
-/// A step under a heading, and the nodes of a script that does the same.
+/// A script, and the nodes of a flow that does the same.
 struct Case {
     kind: &'static str,
-    heading: &'static str,
-    more: Value,
-    steps: Value,
+    script: Value,
     means: Value,
 }
 
 impl Case {
     fn check(&self) {
-        let what = format!("{} on a {}", self.steps, self.kind);
-        let mut trigger = self.more.clone();
-        trigger["do"] = self.steps.clone();
-        let behaviour = json!({
-            "does": [{ self.heading: trigger }],
-            "topics": { "rest": [{ "wait": { "seconds": 3 } }] },
-        });
+        let what = format!("{} on a {}", self.script, self.kind);
+        let behaviour = json!({ "script": self.script });
         let lowered = lower(content(), self.kind, behaviour, facts(), BTreeMap::new())
             .unwrap_or_else(|faults| panic!("{what}: {faults:#?}"));
         let mut nodes = lowered[0].nodes.clone();
-        // Which event a heading answers is told apart from what its steps are.
+        // Which event a trigger answers is told apart from what its steps are.
         for node in nodes.values_mut() {
             if let Node::On { event, .. } = node {
                 *event = parse_in(content(), json!({ "event": "used" }));
@@ -61,6 +54,16 @@ impl Case {
             panic!("{what} doesn't compile: {refused}");
         }
     }
+
+    /// Each of its steps, by itself.
+    fn steps(&self) -> impl Iterator<Item = (&str, Value)> {
+        let nodes = self.script["nodes"].as_object().expect("nodes").values();
+        let words = nodes.flat_map(|node| node.as_object().expect("a node"));
+        words.filter_map(|(word, held)| {
+            let known = Vocabulary::get().step_names().any(|step| step == word);
+            known.then(|| (word.as_str(), json!({ word: held })))
+        })
+    }
 }
 
 fn facts() -> Facts {
@@ -68,8 +71,7 @@ fn facts() -> Facts {
         skill: parse_in(content(), json!(path("skill", name))),
         when: parse_in(content(), when),
     };
-    let near =
-        json!({ "type": "<", "a": { "type": "distance", "to": { "type": "them" } }, "b": 3 });
+    let near = json!({ "type": "<", "a": { "type": "distance", "to": told("target") }, "b": 3 });
     Facts::default().with(PreferredSkills(vec![
         skill("strike", near),
         skill("tough", Value::Null),
@@ -77,37 +79,62 @@ fn facts() -> Facts {
     ]))
 }
 
-/// The steps `steps` on a creature that is talked to, which do as the nodes `means`, from `a`.
-fn case(steps: Value, means: Value) -> Case {
+fn talked_to() -> Value {
+    json!({ "when_talked_to": { "reach": 2.0 } })
+}
+
+/// The nodes `nodes` of a creature, which talking to it begins at `a`, and which do as the nodes
+/// `means`, from `a`.
+fn case(nodes: Value, means: Value) -> Case {
+    let mut script = json!({ "nodes": nodes });
+    let mut trigger = talked_to();
+    trigger["to"] = json!({ "next": "a" });
+    script["nodes"]["when_talked_to"] = trigger;
     Case {
         kind: "npc",
-        heading: "when_talked_to",
-        more: json!({ "reach": 2.0 }),
-        steps,
+        script,
         means,
     }
 }
 
-fn on(kind: &'static str, heading: &'static str, case: Case) -> Case {
+/// A single step of a creature that is talked to, which does as the nodes `means`, from `a`.
+fn alone(step: Value, means: Value) -> Case {
     Case {
-        kind,
-        heading,
-        more: json!({}),
-        ..case
+        kind: "npc",
+        script: chain(talked_to(), json!([step])),
+        means,
     }
 }
 
-/// A step that does the effect `means` and goes on, in the middle of a list.
+/// A step that does the effect `means` and goes on to the one after it.
 fn does(step: Value, means: Value) -> Case {
-    goes_on_by(step, "next", means)
+    goes_on_by(step, ("next", "next"), means)
 }
 
-fn goes_on_by(step: Value, output: &str, mut means: Value) -> Case {
+/// A step that does the effect `means`, whose way out `dot` is taken as the effect takes `output`.
+fn goes_on_by(step: Value, (dot, output): (&str, &str), mut means: Value) -> Case {
+    let word = step.as_object().and_then(|step| step.keys().next());
+    let word = word.expect("a step under its word").clone();
     means[output] = json!("b");
-    case(
-        json!([step, { "wait": { "seconds": 1 } }]),
-        json!({ "a": means, "b": wait(1) }),
-    )
+    let steps = json!([step, { "wait": { "seconds": 1 } }]);
+    let mut script = chain(talked_to(), steps);
+    script["nodes"][word]["to"] = json!({ dot: "wait" });
+    Case {
+        kind: "npc",
+        script,
+        means: json!({ "a": means, "b": wait(1) }),
+    }
+}
+
+/// The same for a thing of the kind `kind`, as its trigger `trigger` begins it.
+fn on(kind: &'static str, trigger: &str, mut case: Case) -> Case {
+    let nodes = case.script["nodes"].as_object_mut().expect("nodes");
+    let talked_to = nodes.remove("when_talked_to").expect("a trigger");
+    nodes.insert(
+        trigger.to_owned(),
+        json!({ trigger: {}, "to": talked_to["to"] }),
+    );
+    Case { kind, ..case }
 }
 
 fn wait(seconds: u32) -> Value {
@@ -116,7 +143,9 @@ fn wait(seconds: u32) -> Value {
 
 fn cases() -> Vec<Case> {
     let owner = json!({ "type": "owner" });
-    let me = json!({ "type": "me" });
+    let me = json!({ "type": "creature" });
+    let player = told("player");
+    let the_player = json!({ "player": { "when_talked_to": "player" } });
     let gold = path("item", "gold");
     let pass = path("item", "pass");
     let guarded = path("status_effect", "guarded");
@@ -138,11 +167,11 @@ fn cases() -> Vec<Case> {
             json!({ "type": "say", "text": "Halt!", "within": 8 }),
         ),
         does(
-            json!({ "notify": { "notice": gulls() } }),
+            json!({ "notify": { "notice": gulls(), "who": player } }),
             json!({ "type": "notify", "notice": gulls() }),
         ),
         does(
-            json!({ "show_item": { "item": gold } }),
+            json!({ "show_item": { "item": gold, "who": player } }),
             json!({ "type": "show_item", "item": gold }),
         ),
         // Body.
@@ -170,7 +199,7 @@ fn cases() -> Vec<Case> {
             json!({ "move": {
                 "to": { "type": "offset", "from": me, "toward": { "type": "each" }, "by": 1 },
                 "by": { "ground": { "speed": 8.0 } },
-                "face": { "type": "them" },
+                "face": player,
                 "wait": false,
             } }),
             json!({
@@ -193,7 +222,7 @@ fn cases() -> Vec<Case> {
             ),
         ),
         does(
-            json!({ "dismount": { "who": { "type": "them" } } }),
+            json!({ "dismount": { "who": player } }),
             json!({ "type": "dismount" }),
         ),
         does(
@@ -201,11 +230,11 @@ fn cases() -> Vec<Case> {
             json!({ "type": "set_stance", "who": owner, "stance": "shield" }),
         ),
         does(
-            json!({ "face": { "toward": { "type": "them" } } }),
+            json!({ "face": { "toward": player } }),
             json!({ "type": "face", "toward": { "type": "subject" } }),
         ),
-        case(
-            json!([{ "change_look": { "look": look, "holds": [pass] } }]),
+        alone(
+            json!({ "change_look": { "look": look, "holds": [pass] } }),
             json!({
                 "a": { "type": "set_appearance", "look": look, "next": "b" },
                 "b": { "type": "set_held", "items": [pass] },
@@ -213,19 +242,19 @@ fn cases() -> Vec<Case> {
         ),
         // Fight.
         does(
-            json!({ "damage": { "type": fire, "amount": 3, "penetration": 2 } }),
+            json!({ "damage": { "type": fire, "amount": 3, "penetration": 2, "who": player } }),
             json!({ "type": "damage", "of": fire, "by": 3, "penetration": 2 }),
         ),
         does(
-            json!({ "damage": { "type": "none", "by_weapon": true, "amount": 3 } }),
+            json!({ "damage": { "type": "none", "by_weapon": true, "amount": 3, "who": player } }),
             json!({ "type": "damage", "of": { "type": "held_weapon" }, "by": 3 }),
         ),
         does(
-            json!({ "damage": { "takes": "mana", "amount": 3 } }),
+            json!({ "damage": { "takes": "mana", "amount": 3, "who": player } }),
             json!({ "type": "damage", "takes": "mana", "by": 3 }),
         ),
         does(
-            json!({ "heal": { "amount": "full" } }),
+            json!({ "heal": { "amount": "full", "who": player } }),
             json!({ "type": "heal", "by": "full" }),
         ),
         does(
@@ -233,19 +262,23 @@ fn cases() -> Vec<Case> {
             json!({ "type": "apply_status", "who": owner, "effect": guarded, "power": 2 }),
         ),
         does(
-            json!({ "remove": { "statuses": { "kinds": [path("status_types", "venom")] }, "count": 1 } }),
+            json!({ "remove": {
+                "statuses": { "kinds": [path("status_types", "venom")] },
+                "count": 1,
+                "who": player,
+            } }),
             json!({ "type": "remove_status", "types": [path("status_types", "venom")], "count": 1 }),
         ),
         does(
-            json!({ "strip_shield": { "share": 0.5 } }),
+            json!({ "strip_shield": { "share": 0.5, "who": player } }),
             json!({ "type": "strip_shield", "by": 0.5, "share": true }),
         ),
         does(
-            json!({ "strip_shield": { "points": 5 } }),
+            json!({ "strip_shield": { "points": 5, "who": player } }),
             json!({ "type": "strip_shield", "by": 5, "share": false }),
         ),
         does(
-            json!({ "use_skill": { "skill": strike } }),
+            json!({ "use_skill": { "skill": strike, "at": player } }),
             json!({ "type": "use_skill", "who": owner, "skill": strike, "at": { "type": "subject" } }),
         ),
         does(
@@ -253,7 +286,14 @@ fn cases() -> Vec<Case> {
             json!({ "type": "use_skill", "who": owner, "skill": path("skill", "mend"), "lent": true }),
         ),
         case(
-            json!([{ "use_skills": {} }, { "wait": { "seconds": 1 } }]),
+            json!({
+                "a": {
+                    "use_skills": { "on": player }, "reads": the_player,
+                    "to": { "next": "b", "if_unable": "c" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": {
                     "type": "if",
@@ -262,35 +302,46 @@ fn cases() -> Vec<Case> {
                 },
                 "strike": {
                     "type": "use_skill", "who": owner, "skill": strike, "at": { "type": "subject" },
-                    "next": "z", "refused": "mend",
+                    "next": "b", "refused": "mend",
                 },
                 "mend": {
                     "type": "use_skill", "who": owner, "skill": path("skill", "mend"),
-                    "next": "z", "refused": "z",
+                    "next": "b", "refused": "c",
                 },
-                "z": wait(1),
+                "b": wait(1),
+                "c": wait(2),
             }),
         ),
         case(
-            json!([
-                { "attack": {
-                    "target": { "type": "them" }, "within": 9, "priority": 5,
-                    "then": [{ "wait": { "seconds": 1 } }],
-                    "else": [{ "if": {
-                        "holds": { "type": "why", "is": "lost" },
-                        "then": [{ "wait": { "seconds": 2 } }],
-                    } }],
-                } },
-                { "wait": { "seconds": 5 } },
-            ]),
+            json!({
+                "a": {
+                    "attack": { "target": player, "within": 9, "priority": 5 }, "reads": the_player,
+                    "to": { "next": "b", "if_unable": "why" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "why": {
+                    "if": { "holds": { "type": "is", "value": "why", "is": "lost" } },
+                    "reads": { "why": { "a": "why" } },
+                    "to": { "yes": "c" },
+                },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": {
                     "type": "attack", "target": { "type": "subject" }, "within": 9, "priority": 5,
-                    "defeated": "fell", "lost": "lost", "interrupted": "z",
+                    "defeated": "b", "lost": "lost", "interrupted": "called_away",
                 },
-                "fell": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "z" },
-                "lost": { "type": "wait", "seconds": 2, "at_most": 2.0, "next": "z" },
-                "z": wait(5),
+                "b": wait(1),
+                "lost": { "type": "set", "values": [{ "local": "why", "to": "lost" }], "next": "why" },
+                "called_away": {
+                    "type": "set", "values": [{ "local": "why", "to": "called_away" }], "next": "why",
+                },
+                "why": {
+                    "type": "if",
+                    "test": { "type": "equal", "a": { "type": "local", "local": "why" }, "b": "lost" },
+                    "yes": "c",
+                },
+                "c": wait(2),
             }),
         ),
         does(
@@ -299,84 +350,111 @@ fn cases() -> Vec<Case> {
         ),
         // Show.
         does(
-            json!({ "show": { "play": { "effect": healed }, "from": me, "wait": true } }),
+            json!({ "show": {
+                "play": { "effect": healed }, "at": player, "from": me, "wait": true,
+            } }),
             json!({ "type": "vfx", "effect": healed, "site": { "type": "path", "from": owner }, "wait": true }),
         ),
         does(
-            json!({ "show": { "play": { "effect": healed, "params": {
-                "core": [231, 255, 243], "body": [124, 231, 188, 90], "size": 2,
-            } } } }),
+            json!({ "show": {
+                "play": {
+                    "effect": healed,
+                    "params": { "core": [231, 255, 243], "body": [124, 231, 188, 90], "size": 2 },
+                },
+                "at": player,
+            } }),
             json!({ "type": "vfx", "effect": healed, "params": {
                 "core": [231, 255, 243], "body": [124, 231, 188, 90], "size": 2,
             } }),
         ),
         does(
-            json!({ "sound": { "sound": waves, "heard_by": "them" } }),
-            json!({ "type": "play_sound", "sfx": waves, "for": "subject" }),
+            json!({ "sound": { "sound": waves, "heard_by": player } }),
+            json!({ "type": "play_sound", "sfx": waves, "heard_by": { "type": "subject" } }),
         ),
         // Goods.
         goes_on_by(
-            json!({ "take": { "items": [{ "item": gold, "count": 5 }, { "item": pass }] } }),
-            "done",
+            json!({ "take": {
+                "items": [{ "item": gold, "count": 5 }, { "item": pass }],
+                "who": player,
+            } }),
+            ("next", "done"),
             json!({ "type": "items", "take": [{ "item": gold, "count": 5 }, { "item": pass }] }),
         ),
         on(
             "item",
             "when_used",
             goes_on_by(
-                json!({ "take": { "items": [{ "item": "this" }] } }),
-                "done",
+                json!({ "take": { "items": [{ "item": "this" }], "who": { "type": "user" } } }),
+                ("next", "done"),
                 json!({ "type": "items", "take": [{ "item": path("item", "map") }] }),
             ),
         ),
         goes_on_by(
-            json!({ "give": { "item": gold, "count": 5 } }),
-            "done",
+            json!({ "give": { "item": gold, "count": 5, "who": player } }),
+            ("next", "done"),
             json!({ "type": "items", "give": [{ "item": gold, "count": 5 }] }),
         ),
         goes_on_by(
-            json!({ "give": { "item": gold, "count": { "type": "+", "a": 2, "b": 3 } } }),
-            "done",
+            json!({ "give": {
+                "item": gold,
+                "count": { "type": "+", "a": 2, "b": 3 },
+                "who": player,
+            } }),
+            ("next", "done"),
             json!({ "type": "items", "give": [
                 { "item": gold, "count": { "type": "add", "a": 2, "b": 3 } },
             ] }),
         ),
         goes_on_by(
-            json!({ "put_on": { "item": pass } }),
-            "done",
+            json!({ "put_on": { "item": pass, "who": player } }),
+            ("next", "done"),
             json!({ "type": "equip", "item": pass }),
         ),
         goes_on_by(
-            json!({ "take_off": { "item": pass } }),
-            "done",
+            json!({ "take_off": { "item": pass, "who": player } }),
+            ("next", "done"),
             json!({ "type": "unequip", "item": pass }),
         ),
         does(
-            json!({ "drop_loot": { "items": [{ "item": gold, "count": 2 }], "seen_by": "them", "lasts": 30 } }),
+            json!({ "drop_loot": {
+                "items": [{ "item": gold, "count": 2 }],
+                "seen_by": player,
+                "lasts": 30,
+                "at": me,
+            } }),
             json!({
                 "type": "spawn_ground_items", "items": [{ "item": gold, "count": 2 }],
-                "at": owner, "for": "subject", "seconds": 30,
+                "at": owner, "seen_by": { "type": "subject" }, "seconds": 30,
             }),
         ),
         does(
-            json!({ "drop_loot": { "items": [{ "item": gold, "count": 2 }], "at": { "place": "yard" } } }),
+            json!({ "drop_loot": {
+                "items": [{ "item": gold, "count": 2 }],
+                "at": { "place": "yard" },
+            } }),
             json!({
                 "type": "spawn_ground_items", "items": [{ "item": gold, "count": 2 }],
-                "at": { "place": "yard" }, "for": "anyone",
+                "at": { "place": "yard" },
             }),
         ),
         case(
-            json!([
-                { "drop_loot": {
-                    "items": [{ "item": gold, "count": 2 }, { "item": pass }],
-                    "from_bag": true, "else": "go_on",
-                } },
-                { "wait": { "seconds": 1 } },
-            ]),
             json!({
-                "a": { "type": "drop_items", "item": gold, "count": 2, "done": "b", "refused": "z" },
-                "b": { "type": "drop_items", "item": pass, "count": 1, "done": "z", "refused": "z" },
-                "z": wait(1),
+                "a": {
+                    "drop_loot": {
+                        "items": [{ "item": gold, "count": 2 }, { "item": pass }],
+                        "from_bag": true, "who": player,
+                    },
+                    "reads": the_player,
+                    "to": { "next": "b", "if_unable": "c" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "c": { "wait": { "seconds": 2 } },
+            }),
+            json!({
+                "a": { "type": "drop_items", "item": gold, "count": 2, "done": "pass", "refused": "c" },
+                "pass": { "type": "drop_items", "item": pass, "count": 1, "done": "b", "refused": "c" },
+                "b": wait(1),
+                "c": wait(2),
             }),
         ),
         does(
@@ -384,138 +462,164 @@ fn cases() -> Vec<Case> {
             json!({ "type": "clear_ground_items", "at": spot, "within": 4 }),
         ),
         does(
-            json!({ "give_experience": { "amount": 40 } }),
+            json!({ "give_experience": { "amount": 40, "who": player } }),
             json!({ "type": "grant_xp", "xp": 40 }),
         ),
         goes_on_by(
-            json!({ "ask_for_items": { "title": "Alms", "slots": 2 } }),
-            "submitted",
+            json!({ "ask_for_items": { "title": "Alms", "slots": 2, "who": player } }),
+            ("handed_over", "submitted"),
             json!({ "type": "item_prompt", "title": "Alms", "slots": 2 }),
         ),
         case(
-            json!([{ "ask_for_items": { "title": "Alms", "slots": 2 } }, { "take_offered": {} }]),
             json!({
-                "a": { "type": "item_prompt", "title": "Alms", "slots": 2, "submitted": "b" },
-                "b": { "type": "take_offer" },
+                "a": {
+                    "ask_for_items": { "title": "Alms", "slots": 2, "who": player }, "reads": the_player,
+                    "to": { "handed_over": "b", "closed": "c" },
+                },
+                "b": {
+                    "take_offered": { "offered": { "type": "value", "value": "alms" } },
+                    "reads": { "alms": { "a": "offered" } },
+                },
+                "c": { "wait": { "seconds": 1 } },
+            }),
+            json!({
+                "a": { "type": "item_prompt", "title": "Alms", "slots": 2, "submitted": "noted", "closed": "c" },
+                "noted": {
+                    "type": "set", "values": [{ "local": "offered", "to": { "type": "just_offered" } }], "next": "b",
+                },
+                "b": { "type": "take_offer", "offered": { "type": "local", "local": "offered" } },
+                "c": wait(1),
             }),
         ),
         does(
-            json!({ "teach_recipe": { "book": smithing, "recipe": "pass" } }),
+            json!({ "teach_recipe": { "book": smithing, "recipe": "pass", "who": player } }),
             json!({ "type": "master_recipe", "recipe": { "book": smithing, "recipe": "pass" } }),
         ),
         // Quests and memory.
         goes_on_by(
-            json!({ "offer_quest": { "quest": x_marks } }),
-            "accepted",
+            json!({ "offer_quest": { "quest": x_marks, "who": player } }),
+            ("accepted", "accepted"),
             json!({ "type": "offer_quest", "quest": x_marks }),
         ),
         goes_on_by(
-            json!({ "offer_quest": { "quest": x_marks, "asks": false } }),
-            "done",
+            json!({ "offer_quest": { "quest": x_marks, "asks": false, "who": player } }),
+            ("accepted", "done"),
             json!({ "type": "accept_quest", "quest": x_marks }),
         ),
         case(
-            json!([
-                { "hand_in": { "quest": x_marks, "else": [
-                    { "if": {
-                        "holds": { "type": "why", "is": "refused" },
-                        "then": [{ "wait": { "seconds": 1 } }],
-                    } },
-                ] } },
-                { "wait": { "seconds": 5 } },
-            ]),
             json!({
-                "a": { "type": "turn_in", "quest": x_marks, "done": "z", "refused": "short" },
-                "short": wait(1),
-                "z": wait(5),
+                "a": {
+                    "hand_in": { "quest": x_marks, "who": player }, "reads": the_player,
+                    "to": { "handed_in": "b", "not_yet": "c", "if_unable": "d" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "c": { "wait": { "seconds": 2 } },
+                "d": { "wait": { "seconds": 3 } },
+            }),
+            json!({
+                "a": { "type": "turn_in", "quest": x_marks, "done": "b", "cancelled": "c", "refused": "d" },
+                "b": wait(1),
+                "c": wait(2),
+                "d": wait(3),
             }),
         ),
         does(
-            json!({ "finish_task": { "quest": x_marks, "task": "find_stone" } }),
+            json!({ "finish_task": { "quest": x_marks, "task": "find_stone", "who": player } }),
             json!({ "type": "complete_task", "quest": x_marks, "task": "find_stone" }),
         ),
         does(
-            json!({ "decide": { "quest": plea, "path": "Keep them" } }),
+            json!({ "decide": { "quest": plea, "path": "Keep them", "who": player } }),
             json!({ "type": "decide", "quest": plea, "path": "Keep them" }),
         ),
         does(
-            json!({ "fail_quest": { "quest": plea } }),
+            json!({ "fail_quest": { "quest": plea, "who": player } }),
             json!({ "type": "fail_quest", "quest": plea }),
         ),
         does(
-            json!({ "remember": { "memory": bribed } }),
+            json!({ "remember": { "memory": bribed, "who": player } }),
             json!({ "type": "remember", "memory": bribed }),
         ),
         does(
-            json!({ "remember": { "memory": bribed, "value": false } }),
+            json!({ "remember": { "memory": bribed, "value": false, "who": player } }),
             json!({ "type": "forget", "memories": [bribed] }),
         ),
         // Open.
         goes_on_by(
-            json!({ "open_shop": { "shop": path("shop", "box") } }),
-            "closed",
+            json!({ "open_shop": { "shop": path("shop", "box"), "who": player } }),
+            ("next", "closed"),
             json!({ "type": "open_shop", "shop": path("shop", "box") }),
         ),
         goes_on_by(
-            json!({ "open_crafting": { "title": "Forge", "books": [
-                { "book": smithing },
-                { "book": smithing, "items": [pass] },
-            ] } }),
-            "closed",
+            json!({ "open_crafting": {
+                "title": "Forge",
+                "books": [{ "book": smithing }, { "book": smithing, "items": [pass] }],
+                "who": player,
+            } }),
+            ("next", "closed"),
             json!({ "type": "open_crafting", "title": "Forge", "from": [
                 { "type": "book", "book": smithing },
                 { "type": "subset", "book": smithing, "items": [pass] },
             ] }),
         ),
         does(
-            json!({ "open_market": {} }),
+            json!({ "open_market": { "who": player } }),
             json!({ "type": "open_market" }),
         ),
         goes_on_by(
-            json!({ "open_look_change": {} }),
-            "changed",
+            json!({ "open_look_change": { "who": player } }),
+            ("changed", "changed"),
             json!({ "type": "open_look_change" }),
         ),
         goes_on_by(
-            json!({ "ask_skill_reset": {} }),
-            "accepted",
+            json!({ "ask_skill_reset": { "who": player } }),
+            ("accepted", "accepted"),
             json!({ "type": "ask_skill_reset" }),
         ),
         goes_on_by(
-            json!({ "reset_skills": {} }),
-            "done",
+            json!({ "reset_skills": { "who": player } }),
+            ("next", "done"),
             json!({ "type": "reset_skills" }),
         ),
         does(
-            json!({ "list_commands": {} }),
+            json!({ "list_commands": { "who": player } }),
             json!({ "type": "list_commands" }),
         ),
         // World.
         does(
-            json!({ "send_to": { "to": spot } }),
+            json!({ "send_to": { "to": spot, "who": player } }),
             json!({ "type": "warp", "to": spot }),
         ),
         does(
-            json!({ "send_to": { "to": me } }),
+            json!({ "send_to": { "to": me, "who": player } }),
             json!({ "type": "warp_to_actor", "to": owner }),
         ),
         does(
-            json!({ "send_to": { "to": "arrival" } }),
+            json!({ "send_to": { "to": "arrival", "who": player } }),
             json!({ "type": "return_to_spawn" }),
         ),
         does(
-            json!({ "send_to": { "to": "way_out" } }),
+            json!({ "send_to": { "to": "way_out", "who": player } }),
             json!({ "type": "leave_instance" }),
         ),
         does(
-            json!({ "enter_instance": { "to": vault, "return_to": spot, "reward": { "xp": 5 } } }),
+            json!({ "enter_instance": {
+                "to": vault,
+                "return_to": spot,
+                "reward": { "xp": 5 },
+                "who": player,
+            } }),
             json!({ "type": "enter_instance", "to": vault, "return_to": spot, "rewards": { "xp": 5 } }),
         ),
         does(
-            json!({ "spawn": { "npc": path("npc", "bat"), "count": 2, "spread": 1.5, "at": { "type": "them" } } }),
+            json!({ "spawn": {
+                "npc": path("npc", "bat"),
+                "count": 2,
+                "spread": 1.5,
+                "at": player,
+            } }),
             json!({
                 "type": "spawn_npcs", "npc": path("npc", "bat"), "count": 2, "spread": 1.5,
-                "near": "subject", "shown": "everyone",
+                "near": "subject",
             }),
         ),
         does(
@@ -528,7 +632,7 @@ fn cases() -> Vec<Case> {
             json!({
                 "type": "spawn_npcs", "npc": path("npc", "bat"),
                 "count": { "type": "add", "a": 1, "b": 1 }, "spread": 1.5,
-                "near": { "named": "yard" }, "shown": "everyone",
+                "near": { "named": "yard" },
             }),
         ),
         does(
@@ -537,7 +641,7 @@ fn cases() -> Vec<Case> {
         ),
         goes_on_by(
             json!({ "despawn": { "who": me } }),
-            "done",
+            ("next", "done"),
             json!({ "type": "despawn", "who": owner }),
         ),
         does(
@@ -546,7 +650,7 @@ fn cases() -> Vec<Case> {
         ),
         goes_on_by(
             json!({ "walk_to": { "to": spot, "within": 1, "priority": 3 } }),
-            "arrived",
+            ("next", "arrived"),
             json!({ "type": "walk_to", "to": spot, "within": 1, "priority": 3 }),
         ),
         does(
@@ -555,97 +659,112 @@ fn cases() -> Vec<Case> {
         ),
         // Order.
         case(
-            json!([
-                { "if": { "holds": true, "then": [{ "wait": { "seconds": 1 } }], "else": [{ "wait": { "seconds": 2 } }] } },
-                { "wait": { "seconds": 5 } },
-            ]),
+            json!({
+                "a": { "if": { "holds": true }, "to": { "yes": "b", "no": "c" } },
+                "b": { "wait": { "seconds": 1 }, "to": { "next": "c" } },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": { "type": "if", "test": true, "yes": "b", "no": "c" },
-                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "z" },
-                "c": { "type": "wait", "seconds": 2, "at_most": 2.0, "next": "z" },
-                "z": wait(5),
+                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "c" },
+                "c": wait(2),
             }),
         ),
         case(
-            json!([
-                { "random": [{ "share": 1, "do": [{ "wait": { "seconds": 1 } }] }, { "share": 3 }] },
-                { "wait": { "seconds": 5 } },
-            ]),
             json!({
-                "a": { "type": "random", "weights": [1, 3], "outputs": ["b", "z"] },
-                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "z" },
-                "z": wait(5),
+                "a": { "one_of": [{ "share": 1, "to": "b" }, { "share": 3, "to": "c" }, { "share": 2 }] },
+                "b": { "wait": { "seconds": 1 }, "to": { "next": "c" } },
+                "c": { "wait": { "seconds": 2 } },
             }),
-        ),
-        case(
-            json!([
-                { "repeat": { "times": 3, "do": [{ "wait": { "seconds": 0 } }] } },
-                { "wait": { "seconds": 5 } },
-            ]),
             json!({
-                "a": { "type": "repeat", "times": 3, "at_most": 3, "each": "b", "then": "z" },
-                "b": { "type": "wait", "seconds": 0, "at_most": 1.0 },
-                "z": wait(5),
+                "a": { "type": "random", "weights": [1, 3, 2], "outputs": ["b", "c", null] },
+                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "c" },
+                "c": wait(2),
             }),
         ),
         case(
-            json!([
-                { "repeat": { "do": [{ "wait": { "seconds": 1 } }], "while": { "type": "in_combat" } } },
-                { "wait": { "seconds": 5 } },
-            ]),
+            json!({
+                "a": { "repeat": { "times": 3 }, "to": { "each_time": "b", "after": "c" } },
+                "b": { "wait": { "seconds": 0 }, "to": { "next": "a" } },
+                "c": { "wait": { "seconds": 1 } },
+            }),
+            json!({
+                "a": { "type": "repeat", "times": 3, "at_most": 3, "each": "b", "then": "c" },
+                "b": { "type": "wait", "seconds": 0, "at_most": 1.0, "next": "a" },
+                "c": wait(1),
+            }),
+        ),
+        case(
+            json!({
+                "a": { "wait": { "seconds": 1 }, "to": { "next": "b" } },
+                "b": {
+                    "repeat": { "while": { "type": "in_combat" } },
+                    "to": { "each_time": "a", "after": "c" },
+                },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "b" },
-                "b": { "type": "if", "test": { "type": "in_combat", "of": owner }, "yes": "a", "no": "z" },
-                "z": wait(5),
+                "b": { "type": "if", "test": { "type": "in_combat", "of": owner }, "yes": "a", "no": "c" },
+                "c": wait(2),
             }),
         ),
         case(
-            json!([{ "repeat": { "do": [{ "wait": { "seconds": 1 } }, { "wait": { "seconds": 2 } }] } }]),
+            json!({
+                "a": { "repeat": {}, "to": { "each_time": "b" } },
+                "b": { "wait": { "seconds": 1 }, "to": { "next": "c" } },
+                "c": { "wait": { "seconds": 2 }, "to": { "next": "a" } },
+            }),
             json!({
                 "a": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "b" },
                 "b": { "type": "wait", "seconds": 2, "at_most": 2.0, "next": "a" },
             }),
         ),
         case(
-            json!([
-                { "keep": { "name": "wait", "value": 2 } },
-                { "keep": { "name": "visits", "value": { "type": "+", "a": { "type": "kept", "kept": "visits" }, "b": 1 }, "for_good": true } },
-                { "wait": { "seconds": { "type": "kept", "kept": "wait" } } },
-            ]),
+            json!({
+                "a": { "keep": { "name": "pause", "value": 2 }, "to": { "next": "visits" } },
+                "visits": {
+                    "keep": {
+                        "name": "visits",
+                        "value": { "type": "+", "a": { "type": "value", "value": "before" }, "b": 1 },
+                        "for_good": true,
+                    },
+                    "reads": { "before": { "visits": "visits" } },
+                    "to": { "next": "b" },
+                },
+                "b": {
+                    "wait": { "seconds": { "type": "value", "value": "long" } },
+                    "reads": { "long": { "a": "pause" } },
+                },
+            }),
             json!({
                 "a": {
+                    "type": "set", "values": [{ "local": "pause", "to": 2 }], "next": "visits",
+                },
+                "visits": {
                     "type": "set",
-                    "values": [
-                        { "local": "wait", "to": 2 },
-                        { "state": "visits", "to": { "type": "add", "a": { "type": "state", "state": "visits" }, "b": 1 } },
-                    ],
+                    "values": [{ "state": "visits", "to": {
+                        "type": "add", "a": { "type": "state", "state": "visits" }, "b": 1,
+                    } }],
                     "next": "b",
                 },
-                "b": { "type": "wait", "seconds": { "type": "local", "local": "wait" }, "at_most": 3600.0 },
-            }),
-        ),
-        case(
-            json!([
-                { "if": { "holds": true, "then": [{ "go_to": { "topic": "rest" } }] } },
-                { "wait": { "seconds": 5 } },
-            ]),
-            json!({
-                "a": { "type": "if", "test": true, "yes": "b", "no": "z" },
-                "b": wait(3),
-                "z": wait(5),
+                "b": { "type": "wait", "seconds": { "type": "local", "local": "pause" }, "at_most": 3600.0 },
             }),
         ),
         // A talk.
         case(
-            json!([
-                { "say": { "text": "Hello.", "gesture": "nod", "else": [{ "wait": { "seconds": 1 } }] } },
-                { "say": { "text": "You again.", "by": "them", "camera": "participants" } },
-                { "choose": [
-                    { "label": "Bye.", "requires": true, "do": [{ "wait": { "seconds": 2 } }] },
+            json!({
+                "a": { "dialogue": { "text": "Hello.", "gesture": "nod" }, "to": { "next": "again" } },
+                "again": {
+                    "dialogue": { "text": "You again.", "by": "player", "camera": "participants" },
+                    "to": { "next": "answers" },
+                },
+                "answers": { "dialogue": { "answers": [
+                    { "label": "Bye.", "requires": true, "to": "b" },
                     { "label": "Well?" },
-                ] },
-                { "wait": { "seconds": 5 } },
-            ]),
+                ] } },
+                "b": { "wait": { "seconds": 1 } },
+            }),
             json!({
                 "a": {
                     "type": "dialogue",
@@ -658,46 +777,44 @@ fn cases() -> Vec<Case> {
                     ],
                     "choices": [
                         { "label": "Bye.", "requires": true, "to": "b" },
-                        { "label": "Well?", "to": "z" },
+                        { "label": "Well?" },
                     ],
-                    "left": "c",
                 },
-                "b": { "type": "wait", "seconds": 2, "at_most": 2.0, "next": "z" },
-                "c": wait(1),
-                "z": wait(5),
+                "b": wait(1),
             }),
         ),
         // What comes of a step.
         case(
-            json!([
-                { "move": {
-                    "to": { "type": "them" }, "by": { "vanish": { "seconds": 0.2 } },
-                    "then": [{ "wait": { "seconds": 1 } }], "else": "go_on",
-                } },
-                { "wait": { "seconds": 5 } },
-            ]),
+            json!({
+                "a": {
+                    "move": { "to": player, "by": { "vanish": { "seconds": 0.2 } } }, "reads": the_player,
+                    "to": { "next": "b", "if_unable": "c" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": {
                     "type": "displace", "who": owner, "to": { "type": "position" },
-                    "by": { "travel": { "type": "vanish", "seconds": 0.2 } }, "next": "b", "blocked": "z",
+                    "by": { "travel": { "type": "vanish", "seconds": 0.2 } }, "next": "b", "blocked": "c",
                 },
-                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "z" },
-                "z": wait(5),
+                "b": wait(1),
+                "c": wait(2),
             }),
         ),
         case(
-            json!([
-                { "apply": {
-                    "status": guarded, "for": 5,
-                    "then": [{ "wait": { "seconds": 1 } }], "else": [{ "wait": { "seconds": 2 } }],
-                } },
-                { "wait": { "seconds": 5 } },
-            ]),
+            json!({
+                "a": {
+                    "apply": { "status": guarded, "for": 5, "who": player }, "reads": the_player,
+                    "to": { "next": "b", "if_unable": "c" },
+                },
+                "b": { "wait": { "seconds": 1 } },
+                "c": { "wait": { "seconds": 2 } },
+            }),
             json!({
                 "a": { "type": "apply_status", "effect": guarded, "seconds": 5, "next": "b", "warded": "c" },
-                "b": { "type": "wait", "seconds": 1, "at_most": 1.0, "next": "z" },
-                "c": { "type": "wait", "seconds": 2, "at_most": 2.0, "next": "z" },
-                "z": wait(5),
+                "b": wait(1),
+                "c": wait(2),
             }),
         ),
     ]
@@ -708,35 +825,23 @@ const ELSEWHERE: [&str; 2] = ["run", "wake"];
 
 #[test]
 fn every_step_does_what_the_nodes_it_stands_for_do() {
-    let mut tried: BTreeSet<String> = ELSEWHERE.iter().map(|step| (*step).to_owned()).collect();
-    for case in cases() {
-        step_names(&case.steps, &mut tried);
-    }
-    let known: BTreeSet<String> = Vocabulary::get().step_names().map(str::to_owned).collect();
-    assert_eq!(
-        known.difference(&tried).collect::<Vec<_>>(),
-        Vec::<&String>::new()
-    );
-    each(cases(), |case| case.check());
+    let cases = cases();
+    let tried: BTreeSet<&str> = cases
+        .iter()
+        .flat_map(Case::steps)
+        .map(|(word, _)| word)
+        .chain(ELSEWHERE)
+        .collect();
+    let known: BTreeSet<&str> = Vocabulary::get().step_names().collect();
+    assert_eq!(tried, known);
+    each(&cases, |case| case.check());
 }
 
-/// Every key of what is written that could name a step.
-fn step_names(value: &Value, names: &mut BTreeSet<String>) {
-    match value {
-        Value::Array(parts) => parts.iter().for_each(|part| step_names(part, names)),
-        Value::Object(fields) => {
-            names.extend(fields.keys().cloned());
-            fields.values().for_each(|part| step_names(part, names));
-        }
-        _ => {}
-    }
-}
-
-/// A heading each kind of thing has, for a step to stand under.
-fn a_heading_of_each_kind() -> Vec<(&'static str, Value)> {
+/// A trigger each kind of thing has, for a step to come after.
+fn a_trigger_of_each_kind() -> Vec<(&'static str, Value)> {
     let gold = path("item", "gold");
     vec![
-        ("npc", json!({ "when_talked_to": { "reach": 2.0 } })),
+        ("npc", talked_to()),
         ("item", json!({ "when_used": {} })),
         ("skill", json!({ "when_used": {} })),
         ("status_effect", json!({ "when_started": {} })),
@@ -751,31 +856,22 @@ fn a_heading_of_each_kind() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The game refuses a step under a kind of thing it isn't for, and the vocabulary tells which
-/// kinds each step is for, so whoever offers steps need not try them.
+/// The game refuses a step of a kind of thing it isn't for, and the vocabulary tells which kinds
+/// each step is for, so whoever offers steps need not try them.
 #[test]
 fn a_step_is_done_only_by_the_kinds_of_thing_the_vocabulary_says_it_is_for() {
-    each(cases(), |case| {
-        let first = json!([case.steps[0]]);
-        let read: Steps = parse_in(content(), first.clone());
-        let mut words = Vec::new();
-        read.visit(&mut |step| words.push(step.name()));
-        for (kind, heading) in a_heading_of_each_kind() {
+    each(cases().iter().flat_map(Case::steps), |(word, step)| {
+        let owners = Vocabulary::get().step_owners(word);
+        for (kind, trigger) in a_trigger_of_each_kind() {
             let runner = RunnerKind::named(kind).expect("a kind of owner");
-            let meant = words.iter().all(|word| {
-                let owners = Vocabulary::get().step_owners(word);
-                owners.is_empty() || owners.contains(&runner)
-            });
-            let mut heading = heading;
-            for (_, held) in heading.as_object_mut().expect("a heading") {
-                held["do"] = first.clone();
-            }
-            let refused = refused(content(), kind, json!({ "does": [heading] }));
+            let meant = owners.is_empty() || owners.contains(&runner);
+            let script = chain(trigger, json!([step]));
+            let refused = refused(content(), kind, json!({ "script": script }));
             let not_for = format!("not for {kind} owners");
             assert_eq!(
                 refused.iter().any(|why| why.contains(&not_for)),
                 !meant,
-                "{first} on a {kind}: {refused:?}"
+                "{step} on a {kind}: {refused:?}"
             );
         }
     });
@@ -783,295 +879,288 @@ fn a_step_is_done_only_by_the_kinds_of_thing_the_vocabulary_says_it_is_for() {
     assert!(free.is_empty(), "a step for every kind names none");
 }
 
-/// A step that names nobody falls on whom the vocabulary says, and on the one whose steps these
-/// are where it says *them* and nobody else is known: naming that one changes nothing.
 #[test]
-fn a_step_that_names_nobody_falls_on_whom_the_vocabulary_says() {
-    let named = Cell::new(0);
+fn every_script_is_written_back_as_it_was_read() {
     each(cases(), |case| {
-        let step = &case.steps[0];
-        let (word, held) = (step.as_object().expect("a step").iter().next()).expect("a word");
-        let Some(falls_on) = Vocabulary::get().falls_on(word) else {
-            return;
-        };
-        let naming = |whom: &str| {
-            let mut naming = step.clone();
-            naming[word]["who"] = json!({ "type": whom });
-            naming
-        };
-        let reads = |step: Value| {
-            let steps = json!({ "topics": { "steps": [step] } });
-            let (read, _) = with_content(ContentScope::of(content()), || {
-                serde_json::from_value::<Behaviour>(steps)
-            });
-            read.is_ok()
-        };
-        // A step with no `who` falls on that one whatever is written.
-        if held.get("who").is_some() || !reads(naming("me")) {
-            return;
-        }
-        let lowered = |step: &Value| {
-            let mut trigger = case.more.clone();
-            trigger["do"] = json!([step]);
-            let behaviour = json!({ "does": [{ case.heading: trigger }] });
-            lower(content(), case.kind, behaviour, facts(), BTreeMap::new())
-                .map(|lowered| whom_each_falls_on(flow_order(content(), &lowered[0].nodes)))
-        };
-        let nobody_else =
-            |faults: &Vec<StepFault>| faults.iter().all(|fault| fault.rule == "nobody here");
-        let fallen = match falls_on {
-            FallsOn::Me => lowered(&naming("me")),
-            FallsOn::Them => lowered(&naming("them")).or_else(|faults| {
-                if nobody_else(&faults) {
-                    lowered(&naming("me"))
-                } else {
-                    Err(faults)
-                }
-            }),
-        };
-        let fallen = fallen.unwrap_or_else(|faults| panic!("{step}: {faults:#?}"));
-        let left = lowered(step).unwrap_or_else(|faults| panic!("{step}: {faults:#?}"));
-        assert_eq!(left, fallen, "{step}");
-        named.set(named.get() + 1);
-    });
-    let named = named.get();
-    assert!(named > 20, "steps that name whom they fall on: {named}");
-    assert_eq!(
-        Vocabulary::get().falls_on("wait"),
-        None,
-        "a step about no one"
-    );
-}
-
-/// The nodes of a flow with whom each falls on written out: one that names nobody falls on the
-/// thing whose flow it is.
-fn whom_each_falls_on(flow: Vec<(Value, Vec<Option<usize>>)>) -> Vec<(Value, Vec<Option<usize>>)> {
-    let named = |(mut node, leads): (Value, Vec<Option<usize>>)| {
-        if let Some(fields) = node.as_object_mut() {
-            let me = json!({ "type": "owner" });
-            fields.entry("who").or_insert(me);
-        }
-        (node, leads)
-    };
-    flow.into_iter().map(named).collect()
-}
-
-#[test]
-fn every_step_is_written_back_as_it_was_read() {
-    each(cases(), |case| {
-        let behaviour = json!({ "topics": { "steps": case.steps } });
+        let mut behaviour = json!({ "script": case.script });
+        behaviour["script"]["nodes"]["a_name"] =
+            json!({ "wait": { "seconds": 1 }, "name": "Hold on" });
+        behaviour["script"]["layout"] = json!({ "a_name": {
+            "at": [40, -12],
+            "bends": { "next": [[60, 0], [60, 30]] },
+            "reads": { "long": { "a": [[10, 10]] } },
+        } });
         let read: Behaviour = parse_in(content(), behaviour.clone());
         let (written, _) =
             with_content(ContentScope::of(content()), || serde_json::to_value(&read));
-        assert_eq!(written.expect("steps are written"), behaviour);
+        assert_eq!(written.expect("a script is written"), behaviour);
     });
 }
 
-#[test]
-fn every_heading_answers_the_event_it_stands_for() {
+/// The triggers the tests of what is run, and of a life's rounds, begin at.
+const BEGUN_ELSEWHERE: [&str; 3] = ["when_run", "when_round_started", "when_round_cleared"];
+
+/// A trigger, the event it answers for a thing of its kind, and the names of what it hands on.
+struct Begins {
+    kind: &'static str,
+    trigger: Value,
+    event: Value,
+    hands_on: &'static [&'static str],
+}
+
+fn triggers() -> Vec<Begins> {
     let gold = path("item", "gold");
     let fire = path("damage_types", "fire");
     let spell = path("skill_types", "spell");
-    let cases = [
-        (
+    let begins = |kind, trigger, event, hands_on| Begins {
+        kind,
+        trigger,
+        event,
+        hands_on,
+    };
+    let traded: &[&str] = &["customer", "goods", "how_many"];
+    let harvested: &[&str] = &["harvester", "goods", "how_many"];
+    vec![
+        begins(
             "item",
             json!({ "when_used": {} }),
             json!({ "event": "used" }),
+            &[],
         ),
-        (
+        begins(
             "skill",
             json!({ "when_used": {} }),
             json!({ "event": "used" }),
+            &["targets", "unseen"],
         ),
-        (
+        begins(
             "object",
             json!({ "when_used": { "news": true } }),
             json!({ "event": "interacted", "news": true }),
+            &["user"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_talked_to": { "verb": "read", "reach": 3.0, "marks": ["merchant"] } }),
             json!({ "event": "interacted", "verb": "read", "reach": 3.0, "marks": ["merchant"] }),
+            &["player"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_started": {} }),
             json!({ "event": "started" }),
+            &[],
         ),
-        (
+        begins(
             "status_effect",
             json!({ "when_started": {} }),
             json!({ "event": "activated" }),
+            &[],
         ),
-        (
+        begins(
             "mount",
             json!({ "when_ended": {} }),
             json!({ "event": "deactivated" }),
+            &[],
         ),
-        (
+        begins(
             "item",
             json!({ "every": { "seconds": 2.0 } }),
             json!({ "event": "interval", "seconds": 2.0 }),
+            &[],
         ),
-        (
+        begins(
             "item",
             json!({ "when_hit": { "by": fire } }),
             json!({ "event": "struck", "damage": fire }),
+            &["attacker", "harm", "absorbed", "blow"],
         ),
-        (
+        begins(
             "item",
             json!({ "when_hitting": {} }),
             json!({ "event": "dealt" }),
+            &["target", "harm", "absorbed", "blow"],
         ),
-        (
+        begins(
             "item",
             json!({ "when_using_skill": { "skills": [spell] } }),
             json!({ "event": "skill_used", "skills": { "of": [spell] } }),
+            &[],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_near": { "within": 5.0, "who": "npcs", "fliers": false } }),
             json!({ "event": "came_near", "within": 5.0, "by": "npcs", "fliers": false }),
+            &["approacher"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_attacked": {} }),
             json!({ "event": "attacked" }),
+            &["attacker"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_defeated": {} }),
             json!({ "event": "defeated" }),
+            &["victor"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_told": { "words": ["friend"], "within": 4.0 } }),
             json!({ "event": "heard", "words": ["friend"], "within": 4.0 }),
+            &["speaker"],
         ),
-        (
+        begins(
             "object",
             json!({ "when_entered": { "who": "anyone" } }),
             json!({ "event": "entered", "by": "anyone" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_entered": { "first": true } }),
             json!({ "event": "discovered" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_entered": { "place": "yard" } }),
             json!({ "event": "stood_on", "by": "characters", "object": "yard" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "object",
             json!({ "when_left": {} }),
             json!({ "event": "left", "by": "characters" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_entered": {} }),
             json!({ "event": "entered", "by": "characters" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_left": { "who": "anyone" } }),
             json!({ "event": "left", "by": "anyone" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "npc",
             json!({ "when_left": { "place": "yard" } }),
             json!({ "event": "stepped_off", "by": "characters", "object": "yard" }),
+            &["visitor"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_time": { "time": "Night" } }),
             json!({ "event": "time_began", "time": "Night" }),
+            &[],
         ),
-        (
+        begins(
             "shop",
             json!({ "when_traded": { "item": gold } }),
             json!({ "event": "bought", "item": gold }),
+            traded,
         ),
-        (
+        begins(
             "shop",
             json!({ "when_traded": { "deal": "sells" } }),
             json!({ "event": "sold" }),
+            traded,
         ),
-        (
+        begins(
             "command",
             json!({ "when_sent": {} }),
             json!({ "event": "invoked" }),
+            &[],
         ),
-        (
+        begins(
             "quest",
             json!({ "when_quest": { "turns": "accepted" } }),
             json!({ "event": "accepted" }),
+            &["player"],
         ),
-        (
+        begins(
             "quest",
             json!({ "when_quest": { "turns": "completed" } }),
             json!({ "event": "completed" }),
+            &["player"],
         ),
-        (
+        begins(
             "quest",
             json!({ "when_quest": { "turns": "failed" } }),
             json!({ "event": "failed" }),
+            &["player"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_levelled": {} }),
             json!({ "event": "leveled_up" }),
+            &["player"],
         ),
-        (
+        begins(
             "area",
             json!({ "when_died": { "who": "npcs" } }),
             json!({ "event": "died", "by": "npcs" }),
+            &["fallen"],
         ),
-        (
+        begins(
             "recipe_book",
             json!({ "when_crafted": { "item": gold } }),
             json!({ "event": "crafted", "item": gold }),
+            &["crafter", "goods", "how_many"],
         ),
-        (
+        begins(
             "resource",
             json!({ "when_harvested": { "item": gold } }),
             json!({ "event": "extracted", "item": gold }),
+            harvested,
         ),
-        (
+        begins(
             "resource",
             json!({ "when_harvested": { "emptied": true } }),
             json!({ "event": "ran_out" }),
+            &["harvester"],
         ),
-        (
+        begins(
             "item",
             json!({ "when_picked_up": {} }),
             json!({ "event": "picked_up" }),
+            &[],
         ),
-    ];
-    let tried: BTreeSet<String> = cases
+    ]
+}
+
+#[test]
+fn every_trigger_answers_the_event_it_stands_for_and_hands_on_what_it_tells() {
+    let tried: BTreeSet<String> = triggers()
         .iter()
-        .flat_map(|(_, trigger, _)| trigger.as_object().expect("a heading").keys().cloned())
+        .flat_map(|begins| {
+            begins
+                .trigger
+                .as_object()
+                .expect("a trigger")
+                .keys()
+                .cloned()
+        })
+        .chain(BEGUN_ELSEWHERE.map(str::to_owned))
         .collect();
     let known: BTreeSet<String> = Vocabulary::get()
         .trigger_names()
         .map(str::to_owned)
         .collect();
     assert_eq!(tried, known);
-    each(cases, |(kind, mut trigger, event)| {
+    each(triggers(), |begins| {
+        let Begins { kind, trigger, .. } = begins;
         let what = format!("{trigger} on a {kind}");
-        for (_, held) in trigger.as_object_mut().expect("a heading") {
-            held["do"] = json!([{ "wait": { "seconds": 1 } }]);
-        }
-        let lowered = lower(
-            content(),
-            kind,
-            json!({ "does": [trigger] }),
-            facts(),
-            BTreeMap::new(),
-        )
-        .unwrap_or_else(|faults| panic!("{what}: {faults:#?}"));
-        let mut means = event;
+        let script = chain(trigger, json!([{ "wait": { "seconds": 1 } }]));
+        let read: Behaviour = parse_in(content(), json!({ "script": script }));
+        let lowered = lower_read(content(), kind, &read, facts(), BTreeMap::new())
+            .unwrap_or_else(|faults| panic!("{what}: {faults:#?}"));
+        let mut means = begins.event;
         means["type"] = json!("on");
         means["next"] = json!("a");
         let means: BTreeMap<String, Node> =
@@ -1090,7 +1179,42 @@ fn every_heading_answers_the_event_it_stands_for() {
         ) {
             panic!("{what} doesn't compile: {refused}");
         }
+        let script = read.script.expect("a script");
+        let (_, trigger) = script.triggers().next().expect("a trigger");
+        let handed = trigger.hands_on(&ScriptOwner {
+            content: content(),
+            kind: owner(content(), kind).kind,
+            facts: &facts(),
+            inputs: &BTreeMap::new(),
+        });
+        let names: Vec<&str> = handed.iter().map(|handed| &*handed.name).collect();
+        assert_eq!(names, begins.hands_on, "{what}");
     });
+}
+
+/// What a skill hands on as it is used is one or several, as it aims: whoever it lands on.
+#[test]
+fn a_skill_hands_on_whom_it_is_used_on_as_it_aims() {
+    let one = Affects::Enemy;
+    for (targeting, name) in [
+        (Targeting::User, "target"),
+        (Targeting::Single { affects: one }, "target"),
+        (Targeting::MeleeArea { affects: one }, "targets"),
+        (Targeting::RangedArea { affects: one }, "targets"),
+    ] {
+        let struck = chain(
+            json!({ "when_used": {} }),
+            json!([{ "damage": { "type": "none", "amount": 1, "who": told(name) } }]),
+        );
+        let lowered = lower(
+            content(),
+            "skill",
+            json!({ "script": struck }),
+            Facts::default().with(targeting),
+            BTreeMap::new(),
+        );
+        lowered.unwrap_or_else(|faults| panic!("{name}: {faults:#?}"));
+    }
 }
 
 #[test]
@@ -1118,7 +1242,7 @@ fn every_row_holds_what_it_stands_for() {
         (
             json!({ "resist": {
                 "damage": fire, "by": 0.5,
-                "when": { "type": "==", "a": { "type": "them" }, "b": { "type": "giver" } },
+                "when": { "type": "==", "a": told("attacker"), "b": { "type": "giver" } },
                 "id": "old.script.json#hold",
             } }),
             json!({
@@ -1210,11 +1334,14 @@ fn every_row_holds_what_it_stands_for() {
 
 #[test]
 fn an_item_that_is_used_up_goes_before_anything_it_does() {
-    let does = json!({ "does": [{ "when_used": { "do": [{ "heal": { "amount": 5 } }] } }] });
+    let heals = chain(
+        json!({ "when_used": {} }),
+        json!([{ "heal": { "amount": 5, "who": { "type": "user" } } }]),
+    );
     let lowered = lower(
         content(),
         "item",
-        does,
+        json!({ "script": heals }),
         Facts::default().with(UsedUp),
         BTreeMap::new(),
     )
@@ -1233,56 +1360,48 @@ fn an_item_that_is_used_up_goes_before_anything_it_does() {
     );
 }
 
+/// The script of a life begins as one of its rounds does, the one a trigger names or each of them,
+/// and is handed where the round stood and which it was.
 #[test]
-fn the_rounds_of_a_life_are_headings_of_its_area_that_each_answer_their_own() {
-    let there = json!({ "type": "there" });
-    let round: RoundSteps = parse_in(
-        content(),
-        json!({
-            "when_started": [{ "wake": { "life": "raid" } }],
-            "when_cleared": [{ "place": { "prop": path("prop", "fire"), "at": there } }],
-        }),
+fn a_life_begins_its_script_as_its_rounds_come_and_are_cleared() {
+    let place = json!({ "place": { "prop": path("prop", "fire"), "at": told("place") } });
+    let cleared = chain(
+        json!({ "when_round_cleared": { "round": 2 } }),
+        json!([place]),
     );
-    let mut behaviour = Behaviour::default();
-    for number in [1, 2] {
-        behaviour.does.extend(round.headings(SpawnerAt(0), number));
-    }
-    let lowered = lower_read(
+    let mut nodes = chain(
+        json!({ "when_round_started": {} }),
+        json!([{ "wake": { "life": "raid" } }]),
+    );
+    let both = nodes["nodes"].as_object_mut().expect("nodes");
+    both.extend(cleared["nodes"].as_object().expect("nodes").clone());
+    let lowered = lower(
         content(),
         "area",
-        &behaviour,
-        Facts::default(),
+        json!({ "script": nodes }),
+        Facts::default().with(SpawnerAt(0)),
         BTreeMap::new(),
     )
     .unwrap_or_else(|faults| panic!("{faults:#?}"));
-    let means = |event: &str, number: u32, does: &Value| -> BTreeMap<String, Node> {
-        let this =
-            json!({ "type": "equal", "a": { "type": "event", "event": "round" }, "b": number });
-        read_nodes(
-            content(),
-            json!({
-                "on": { "type": "on", "event": event, "life": 0, "next": "round" },
-                "round": { "type": "if", "test": this, "yes": "a" },
-                "a": does,
-            }),
-        )
-    };
-    let wakes = json!({ "type": "wake_life", "life": "raid" });
-    let places = json!({
-        "type": "spawn_object", "prop": path("prop", "fire"),
-        "at": { "type": "event", "event": "at" },
-    });
     let expected = [
-        means("round_started", 1, &wakes),
-        means("round_cleared", 1, &places),
-        means("round_started", 2, &wakes),
-        means("round_cleared", 2, &places),
+        json!({
+            "on": { "type": "on", "event": "round_started", "life": 0, "next": "a" },
+            "a": { "type": "wake_life", "life": "raid" },
+        }),
+        json!({
+            "on": { "type": "on", "event": "round_cleared", "life": 0, "round": 2, "next": "a" },
+            "a": {
+                "type": "spawn_object", "prop": path("prop", "fire"),
+                "at": { "type": "event", "event": "at" },
+            },
+        }),
     ];
     assert_eq!(lowered.len(), expected.len());
-    each(lowered.iter().zip(&expected), |(lowered, means)| {
+    each(lowered.iter().zip(expected), |(lowered, means)| {
+        let means: BTreeMap<String, Node> = read_nodes(content(), means);
         assert_eq!(
             flow_order(content(), &lowered.nodes),
-            flow_order(content(), means)
+            flow_order(content(), &means)
         );
         if let Err(refused) = compile_lowered(
             content(),
@@ -1296,53 +1415,39 @@ fn the_rounds_of_a_life_are_headings_of_its_area_that_each_answer_their_own() {
     });
 }
 
-/// A step where nobody is known lacks whom or where it is for while it doesn't say, which is
-/// unfinished; naming somebody who isn't there is a mistake.
+/// A step that doesn't say whom or where it is for, where that isn't the thing itself, is
+/// unfinished: it lacks somebody, which no mistake does.
 #[test]
-fn a_step_of_a_round_lacks_whom_it_is_for_until_it_says() {
+fn a_step_lacks_whom_it_is_for_until_it_says() {
     let coin = json!([{ "item": path("item", "map") }]);
-    let fire = path("prop", "fire");
+    let place = || told("place");
     let cases = [
-        (json!({ "place": { "prop": fire } }), "a spot"),
-        (json!({ "drop_loot": { "items": coin } }), "a spot"),
-        (json!({ "clear_loot": { "within": 5 } }), "a spot"),
-        (json!({ "open_market": {} }), "someone it is for"),
+        (
+            json!({ "drop_loot": { "items": coin } }),
+            "a spot",
+            json!({ "drop_loot": { "items": coin, "at": place() } }),
+        ),
+        (
+            json!({ "clear_loot": { "within": 5 } }),
+            "a spot",
+            json!({ "clear_loot": { "within": 5, "at": place() } }),
+        ),
     ];
-    each(cases, |(step, needed)| {
-        let faults = |step: Value| {
-            let round = json!({ "when_cleared": [step] });
-            let round: RoundSteps = parse_in(content(), round);
-            let mut behaviour = Behaviour::default();
-            behaviour.does.extend(round.headings(SpawnerAt(0), 1));
-            let lowered = lower_read(
-                content(),
-                "area",
-                &behaviour,
-                Facts::default(),
-                BTreeMap::new(),
-            );
-            let faults = lowered.err().unwrap_or_default().into_iter();
-            let told = faults.map(|fault| (fault.lacking, fault.expected));
-            told.collect::<Vec<_>>()
-        };
-        assert_eq!(faults(step.clone()), [(true, needed.to_owned())], "{step}");
-        let (word, _) = step
-            .as_object()
-            .and_then(|step| step.iter().next())
-            .expect("a word");
-        let field = if needed == "a spot" { "at" } else { "who" };
-        let naming = |whom: &str| {
-            let mut said = step.clone();
-            said[word][field] = json!({ "type": whom });
-            faults(said)
-        };
-        let theirs = naming("them");
-        assert!(
-            theirs.iter().any(|(lacking, _)| !lacking),
-            "{step}: {theirs:?}"
+    let faults = |step: Value| {
+        let cleared = chain(json!({ "when_round_cleared": {} }), json!([step]));
+        let facts = Facts::default().with(SpawnerAt(0));
+        let script = json!({ "script": cleared });
+        let lowered = lower(content(), "area", script, facts, BTreeMap::new());
+        let faults = lowered.err().unwrap_or_default().into_iter();
+        let told = faults.map(|fault| (fault.lacking, fault.expected));
+        told.collect::<Vec<_>>()
+    };
+    each(cases, |(lacking, needed, whole)| {
+        assert_eq!(
+            faults(lacking.clone()),
+            [(true, needed.to_owned())],
+            "{lacking}"
         );
-        if field == "at" {
-            assert_eq!(naming("there"), [], "{step} takes there");
-        }
+        assert_eq!(faults(whole.clone()), [], "{whole}");
     });
 }

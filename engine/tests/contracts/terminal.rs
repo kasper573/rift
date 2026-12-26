@@ -22,7 +22,7 @@ use engine::systems::terminal::history::{InField, SentLines};
 use engine::systems::visibility::Concealed;
 use engine::systems::{chat, command, dialogue, held_ground, movement};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 #[test]
 fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
@@ -183,9 +183,10 @@ fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whethe
 fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
     let refused = game()
         .edit("command", "join", |command| {
-            command["does"] = json!([{ "when_sent": { "do": [
-                { "reset_skills": { "who": { "type": "input", "input": "player" } } },
-            ] } }]);
+            command["script"] = chain(
+                json!({ "when_sent": {} }),
+                json!([{ "reset_skills": { "who": told("player") } }]),
+            );
         })
         .try_load()
         .err()
@@ -254,9 +255,9 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
         .npc(
             "crier",
             40.0,
-            json!({ "does": [{ "when_told": { "words": ["ahoy"], "within": 4.0, "do": [
+            json!({ "script": chain(json!({ "when_told": { "words": ["ahoy"], "within": 4.0 } }), json!([
                 { "call_out": { "text": "Ahoy yourself.", "within": 2.0 } },
-            ] } }] }),
+            ])) }),
         )
         .load();
     let inputs = InputMap::new(&content);
@@ -456,9 +457,9 @@ fn a_commands_text_is_said_as_it_was_typed() {
             "echo",
             json!({
                 "inputs": [{ "name": "words", "takes": "text" }],
-                "does": [{ "when_sent": { "do": [
-                    { "say": { "text": "You said: {words}", "by": "narrator" } },
-                ] } }],
+                "script": chain(json!({ "when_sent": {} }), json!([
+                    { "dialogue": { "text": "You said: {words}", "by": "narrator" } },
+                ])),
             }),
         )
         .load();
@@ -616,9 +617,9 @@ fn game() -> Game {
             "warp",
             json!({
                 "inputs": [{ "name": "to", "takes": "place" }],
-                "does": [{ "when_sent": { "do": [
-                    { "send_to": { "to": { "type": "input", "input": "to" } } },
-                ] } }],
+                "script": chain(json!({ "when_sent": {} }), json!([
+                    { "send_to": { "to": told("to"), "who": { "type": "sender" } } },
+                ])),
             }),
         )
         .row("command", "join", warping_to("player"))
@@ -626,15 +627,16 @@ fn game() -> Game {
         .row(
             "command",
             "commands",
-            json!({ "does": [{ "when_sent": { "do": [{ "list_commands": {} }] } }] }),
+            json!({ "script": chain(json!({ "when_sent": {} }), json!([
+                { "list_commands": { "who": { "type": "sender" } } },
+            ])) }),
         )
 }
 
 /// A command that gives whoever it names, or its sender, an item, or takes it from them as `step`
 /// says.
 fn handing(step: &str) -> Value {
-    let input = |name: &str| json!({ "type": "input", "input": name });
-    let (item, count, who) = (input("item"), input("amount"), input("player"));
+    let (item, count, who) = (told("item"), told("amount"), told("player"));
     let handed = if step == "give" {
         json!({ "give": { "item": item, "count": count, "who": who } })
     } else {
@@ -644,9 +646,9 @@ fn handing(step: &str) -> Value {
         "inputs": [
             { "name": "item", "takes": "item" },
             { "name": "amount", "takes": "whole_number", "optional": true, "default": 1 },
-            { "name": "player", "takes": "player", "optional": true, "default": { "type": "me" } },
+            { "name": "player", "takes": "player", "optional": true, "default": { "type": "sender" } },
         ],
-        "does": [{ "when_sent": { "do": [handed] } }],
+        "script": chain(json!({ "when_sent": {} }), json!([handed])),
     })
 }
 
@@ -654,9 +656,9 @@ fn handing(step: &str) -> Value {
 fn warping_to(takes: &str) -> Value {
     json!({
         "inputs": [{ "name": "player", "takes": takes }],
-        "does": [{ "when_sent": { "do": [
-            { "send_to": { "to": { "type": "input", "input": "player" } } },
-        ] } }],
+        "script": chain(json!({ "when_sent": {} }), json!([
+            { "send_to": { "to": told("player"), "who": { "type": "sender" } } },
+        ])),
     })
 }
 

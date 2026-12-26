@@ -3,7 +3,7 @@
 //! and out of it, worked out of every file that leads somewhere.
 
 use engine::core::content::{Content, ContentFile, name_of, table_of};
-use engine::core::script::{Steps, Trigger};
+use engine::core::script::{Script, ScriptNode, Trigger};
 use engine::systems::GameSettings;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::SceneNode;
@@ -19,11 +19,12 @@ use ui::{controls, form, menu};
 use super::area_parts::{self, Part};
 use super::{AreaSnapshot, area_told, inspect, nodes, pins, view_key, warps};
 use crate::app::Editor;
+use crate::does::wiring;
 use crate::forms::{self, FormAction, FormChange, FormCx, name_of_thing};
 use crate::project::{ContentEdit, file_pointer, scene_file, scene_kept_in};
 use crate::scene_graph;
 
-/// A heading what happens at a place can stand under.
+/// What can begin the script of a place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heading {
     Enters,
@@ -40,30 +41,30 @@ impl Heading {
         }
     }
 
-    /// The heading as a place holds it, with nothing under it yet.
-    pub(super) fn trigger(&self) -> Trigger {
-        let r#do = Steps::default();
+    fn trigger(&self) -> ScriptNode {
         match self {
-            Heading::Enters => Trigger::new(WhenEntered {
+            Heading::Enters => wiring::trigger_of(WhenEntered {
                 who: None,
                 first: None,
                 place: None,
-                r#do,
             }),
-            Heading::Leaves => Trigger::new(WhenLeft {
+            Heading::Leaves => wiring::trigger_of(WhenLeft {
                 who: None,
                 place: None,
-                r#do,
             }),
-            Heading::Begins(time) => Trigger::new(WhenTime {
-                time: time.clone(),
-                r#do,
-            }),
+            Heading::Begins(time) => wiring::trigger_of(WhenTime { time: time.clone() }),
         }
     }
 
-    /// The headings a place can stand under: someone entering it or leaving it, and each time of
-    /// the game's day beginning.
+    /// A script it begins, which does nothing yet.
+    pub(super) fn script(&self) -> Script {
+        let mut script = Script::default();
+        wiring::add_to(&mut script, self.trigger());
+        script
+    }
+
+    /// What can begin the script of a place: someone entering it or leaving it, and each time of the
+    /// game's day beginning.
     pub(super) fn of_a_place(content: Option<&Content>) -> Vec<Heading> {
         let times: Vec<TimeOfDayName> = content
             .and_then(|content| content.try_built::<GameSettings>()?.daylight.as_ref())
@@ -118,12 +119,13 @@ pub fn whole_place(editor: &Editor, bundle: &str) -> Option<(String, AreaPlace)>
     found
 }
 
-/// Has the area's own place answer `heading`, the place made where the area has none, as one step.
-/// A heading already answered is left as it is.
+/// Has `heading` begin the script of the area's own place, the place made where the area has none, as
+/// one step. A script it begins already is left as it is.
 pub fn add_when(editor: &mut Editor, bundle: &str, heading: &Heading) -> Result<(), String> {
     let held = whole_place(editor, bundle);
-    let answered = (held.iter()).any(|(_, place)| place.does.iter().any(|does| heading.is(does)));
-    if answered {
+    let script = held.as_ref().and_then(|(_, place)| place.script.as_ref());
+    let mut triggers = script.into_iter().flat_map(Script::triggers);
+    if triggers.any(|(_, trigger)| heading.is(trigger)) {
         return Ok(());
     }
     let read = nodes::bundle_of(editor, bundle)
@@ -134,12 +136,13 @@ pub fn add_when(editor: &mut Editor, bundle: &str, heading: &Heading) -> Result<
     read.write_in(&mut edit, &reader, bundle, |scene| match &held {
         Some((node, _)) => {
             if let Some(AreaModule::Place(place)) = scene.module_mut(node) {
-                place.does.push(heading.trigger());
+                let script = place.script.get_or_insert_default();
+                wiring::add_to(script, heading.trigger());
             }
         }
         None => {
             let place = SceneNode::module(AreaModule::Place(AreaPlace {
-                does: vec![heading.trigger()],
+                script: Some(heading.script()),
                 ..AreaPlace::default()
             }));
             nodes::SceneTree::new(scene).append(vec![place]);
@@ -238,7 +241,8 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     }
 }
 
-/// What the area's own place does, or, where the area has no such place, the headings that make one.
+/// What the area's own place does, or, where the area has no such place, what can begin the script of
+/// one.
 pub(super) fn whens(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let held = area_told::told(editor, bundle).and_then(|told| told.whole.clone());
     if let Some((node, place)) = held {

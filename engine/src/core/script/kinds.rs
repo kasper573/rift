@@ -79,6 +79,14 @@ impl<T: ?Sized + 'static> Kinds<T> {
             .map(|kind| kind.name)
     }
 
+    /// What reads the body of the kind called `name` where it stands, when there is one.
+    pub(super) fn body_of(&self, name: &str) -> Option<InPlace<'_, T>> {
+        self.kinds
+            .iter()
+            .find(|kind| kind.name == name)
+            .map(InPlace)
+    }
+
     pub(super) fn read<E: serde::de::Error>(&self, tag: &str, body: Value) -> Result<Box<T>, E> {
         (self.named(tag)?.read)(body).map_err(E::custom)
     }
@@ -124,36 +132,43 @@ impl<T: ?Sized + 'static> Kinds<T> {
             .ok_or_else(|| E::custom(self.unknown(name)))
     }
 
-    /// The schema of every kind, each an object whose one key is its name.
-    pub(super) fn keyed_schema(&self, generator: &mut SchemaGenerator) -> Schema {
-        let variants: Vec<Schema> = self
-            .kinds
-            .iter()
-            .map(|kind| {
-                let body = (kind.schema)(generator);
-                let mut properties = Map::new();
-                properties.insert(kind.name.to_owned(), Value::from(body));
-                json_schema!({
-                    "type": "object",
-                    "properties": properties,
-                    "required": [kind.name],
-                    "additionalProperties": false,
-                })
+    /// The schema of each kind, an object that holds what it says under its name, and `beside` it
+    /// what every kind may hold.
+    pub(super) fn keyed_schemas(
+        &self,
+        generator: &mut SchemaGenerator,
+        beside: &Map<String, Value>,
+    ) -> Vec<Schema> {
+        let keyed = |kind: &Kind<T>| {
+            let mut properties = Map::new();
+            let body = (kind.schema)(generator);
+            properties.insert(kind.name.to_owned(), Value::from(body));
+            properties.extend(beside.clone());
+            json_schema!({
+                "type": "object",
+                "properties": properties,
+                "required": [kind.name],
+                "additionalProperties": false,
             })
-            .collect();
-        json_schema!({ "oneOf": variants })
+        };
+        self.kinds.iter().map(keyed).collect()
     }
 
     fn unknown(&self, tag: &str) -> String {
-        let names: Vec<String> = self.names().map(|name| format!("`{name}`")).collect();
-        match names.as_slice() {
-            [] => format!("unknown variant `{tag}`, there are no variants"),
-            [one] => format!("unknown variant `{tag}`, expected {one}"),
-            many => format!(
-                "unknown variant `{tag}`, expected one of {}",
-                many.join(", ")
-            ),
-        }
+        unknown_name(tag, self.names())
+    }
+}
+
+/// What is said of the name `tag`, which is none of `names`.
+pub(super) fn unknown_name(tag: &str, names: impl Iterator<Item = &'static str>) -> String {
+    let names: Vec<String> = names.map(|name| format!("`{name}`")).collect();
+    match names.as_slice() {
+        [] => format!("unknown variant `{tag}`, there are no variants"),
+        [one] => format!("unknown variant `{tag}`, expected {one}"),
+        many => format!(
+            "unknown variant `{tag}`, expected one of {}",
+            many.join(", ")
+        ),
     }
 }
 
@@ -205,7 +220,7 @@ impl<'de, T: ?Sized + 'static> Visitor<'de> for Keyed<'_, T> {
     }
 }
 
-struct InPlace<'k, T: ?Sized + 'static>(&'k Kind<T>);
+pub(super) struct InPlace<'k, T: ?Sized + 'static>(&'k Kind<T>);
 
 impl<'de, T: ?Sized + 'static> DeserializeSeed<'de> for InPlace<'_, T> {
     type Value = Box<T>;
@@ -460,12 +475,11 @@ macro_rules! registered_node {
 
 pub(super) use registered_node;
 
-/// Declares a box that holds any registered kind of a row of a thing's behaviour, written as an
-/// object whose one key names the kind.
-macro_rules! registered_row {
+/// Declares a box that holds any registered kind of one sort of thing a behaviour is made of.
+macro_rules! registered_kind {
     (
         $(#[$doc:meta])*
-        $wrapper:ident of $def:ident, kinds $kinds:ident, called $what:literal
+        $wrapper:ident of $def:ident, kinds $kinds:ident
     ) => {
         $(#[$doc])*
         #[derive(Clone)]
@@ -476,19 +490,30 @@ macro_rules! registered_row {
                 $wrapper(Box::new(kind))
             }
 
-            /// What the row holds, when it is a `C`.
+            pub(super) fn of(held: Box<dyn $def>) -> $wrapper {
+                $wrapper(held)
+            }
+
+            /// What it holds, when that is a `C`.
             pub fn downcast_ref<C: $def>(&self) -> Option<&C> {
                 let held: &dyn std::any::Any = &*self.0;
                 held.downcast_ref()
             }
 
-            /// The word the row is written with.
+            /// The word it is written with.
             pub fn name(&self) -> &'static str {
                 let held: &dyn std::any::Any = &*self.0;
                 super::vocabulary::Vocabulary::get()
                     .$kinds
                     .name_of(held.type_id())
-                    .expect("a row is of a registered kind")
+                    .expect("what a behaviour is made of is of a registered kind")
+            }
+
+            /// The word it is written with, and what it says.
+            pub(super) fn written<E: serde::ser::Error>(
+                &self,
+            ) -> Result<(&'static str, serde_json::Value), E> {
+                super::vocabulary::Vocabulary::get().$kinds.write_beside(&*self.0)
             }
         }
 
@@ -505,12 +530,27 @@ macro_rules! registered_row {
                 f.write_str(self.name())
             }
         }
+    };
+}
+
+pub(super) use registered_kind;
+
+/// Declares a box that holds any registered kind of a row of a thing's behaviour, written as an
+/// object whose one key names the kind.
+macro_rules! registered_row {
+    (
+        $(#[$doc:meta])*
+        $wrapper:ident of $def:ident, kinds $kinds:ident, called $what:literal
+    ) => {
+        super::kinds::registered_kind! {
+            $(#[$doc])*
+            $wrapper of $def, kinds $kinds
+        }
 
         impl serde::Serialize for $wrapper {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 use serde::ser::SerializeMap;
-                let (name, body) =
-                    super::vocabulary::Vocabulary::get().$kinds.write_beside(&*self.0)?;
+                let (name, body) = self.written()?;
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(name, &body)?;
                 map.end()
@@ -524,7 +564,7 @@ macro_rules! registered_row {
                         kinds: &super::vocabulary::Vocabulary::get().$kinds,
                         what: $what,
                     })
-                    .map($wrapper)
+                    .map($wrapper::of)
             }
         }
 
@@ -539,7 +579,10 @@ macro_rules! registered_row {
 
             fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 super::kinds::defined_once(generator, stringify!($wrapper), |generator| {
-                    super::vocabulary::Vocabulary::get().$kinds.keyed_schema(generator)
+                    let kinds = super::vocabulary::Vocabulary::get()
+                        .$kinds
+                        .keyed_schemas(generator, &serde_json::Map::new());
+                    schemars::json_schema!({ "oneOf": kinds })
                 })
             }
         }

@@ -6,7 +6,7 @@ use engine::core::content::{
 };
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
-use testkit::{Declared, Game, Map, path};
+use testkit::{Declared, Game, Map, chain, path, told};
 
 use crate::support::game;
 
@@ -82,7 +82,9 @@ fn an_item_is_refused_where_what_it_states_means_nothing_for_its_category() {
         ("a stack of nothing", json!({ "stack": 0 }), "out of range"),
         (
             "using a skill and steps for its use",
-            json!({ "uses_skill": path("skill", "strike"), "does": [{ "when_used": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
+            json!({ "uses_skill": path("skill", "strike"), "script": chain(json!({ "when_used": {} }), json!([
+                { "wait": { "seconds": 1 } },
+            ])) }),
             "uses a skill and used",
         ),
         (
@@ -171,9 +173,14 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
     let unstated = || {
         armed().edit("skill", "strike", |strike| {
             strike.as_object_mut().expect("fields").remove("power");
-            strike["does"] = json!([{ "when_used": { "do": [
-                { "damage": { "type": "none", "amount": { "type": "own", "own": "power" } } },
-            ] } }]);
+            strike["script"] = chain(
+                json!({ "when_used": {} }),
+                json!([{ "damage": {
+                "type": "none",
+                "amount": { "type": "own", "own": "power" },
+                "who": told("target"),
+            } }]),
+            );
         })
     };
     let strike = path("skill", "strike");
@@ -207,15 +214,18 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
 fn a_skill_asks_something_of_whom_it_is_aimed_at_only_where_that_is_one() {
     let theirs = |stat: &str| {
         let value = json!({ "type": "stat", "stat": stat });
-        json!({ "type": "about", "who": { "type": "them" }, "value": value })
+        json!({ "type": "about", "who": told("target"), "value": value })
     };
     let hurt = json!({ "type": "<=", "a": theirs("health"), "b": theirs("max_health") });
-    let asks = json!({ "if": { "holds": hurt, "then": [{ "wait": { "seconds": 1 } }] } });
+    let asks = chain(
+        json!({ "when_used": {} }),
+        json!([{ "if": { "holds": hurt } }]),
+    );
     let aimed = |fields: Value| {
         let mut row = json!({
             "name": "Finish",
             "icon": "icons/strike.png",
-            "does": [{ "when_used": { "do": [asks.clone()] } }],
+            "script": asks,
         });
         merge(&mut row, fields);
         armed().row("skill", "finish", row)
@@ -227,7 +237,12 @@ fn a_skill_asks_something_of_whom_it_is_aimed_at_only_where_that_is_one() {
     }
     let area = json!({ "target": "enemy", "area": { "circle": { "radius": 2.0 } } });
     let finish = path("skill", "finish");
-    refuses("those in an area", aimed(area), &finish, "wrong type");
+    refuses(
+        "those in an area",
+        aimed(area),
+        &finish,
+        "hands on no such value",
+    );
 }
 
 #[test]
@@ -400,9 +415,9 @@ fn a_shop_is_refused_where_a_trade_of_its_own_is_unclear() {
     }
 }
 
-/// A condition a file states by itself, where nothing does anything, is asked of one character,
-/// who is its *me*: it holds while it is a yes or a no about them, and is refused where it asks
-/// about anybody else, whom nothing there knows, or answers with anything but a yes or a no.
+/// A condition a file states by itself, outside any script, is asked of one character: it holds
+/// while it is a yes or a no about them, and is refused where it asks about anybody else, whom
+/// nothing there knows, or answers with anything but a yes or a no.
 #[test]
 fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     let coins = json!([{ "item": path("item", "coin"), "count": 1 }]);
@@ -458,7 +473,9 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
         "who may take a quest" => armed().quest("errand", quest("requires", condition)),
         "a command" => armed().row("command", "wave", json!({
                 "requires": condition,
-                "does": [{ "when_sent": { "do": [{ "wait": { "seconds": 1 } }] } }],
+                "script": chain(json!({ "when_sent": {} }), json!([
+                    { "wait": { "seconds": 1 } },
+                ])),
             })),
         "a creature's skill" => armed().npc(
             "hermit",
@@ -472,17 +489,11 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
             ] }),
         ),
         "an if" => {
-            let asks =
-                json!({ "if": { "holds": condition, "then": [{ "wait": { "seconds": 1 } }] } });
-            armed().npc("hermit", 20.0, talks(asks))
+            armed().npc("hermit", 20.0, talks(json!({ "if": { "holds": condition } })))
         }
         "an answer" => {
-            let answers = json!({ "choose": [{ "label": "Yes.", "requires": condition }] });
-            armed().npc(
-                "hermit",
-                20.0,
-                talks(json!([testkit::said("Well?"), answers])),
-            )
+            let answers = json!([{ "label": "Yes.", "requires": condition }]);
+            armed().npc("hermit", 20.0, talks(testkit::dialogue("Well?", answers)))
         }
         _ => armed()
             .npc("hermit", 20.0, json!({}))
@@ -497,8 +508,7 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     }
         };
     let seasoned = json!({ "type": ">=", "a": { "type": "level" }, "b": 2 });
-    let theirs =
-        json!({ "type": "about", "who": { "type": "them" }, "value": { "type": "level" } });
+    let theirs = json!({ "type": "about", "who": told("target"), "value": { "type": "level" } });
     let of_another = json!({ "type": ">=", "a": theirs, "b": 2 });
     let of_one = [
         ("an item", "/requires"),
@@ -515,8 +525,8 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
     let of_two = [
         ("a creature's skill", "/skills/0/when"),
         ("what a status holds", "/while_active/0/boost"),
-        ("an if", "/does/0/when_talked_to/do/0/if"),
-        ("an answer", "/does/0/when_talked_to/do/1/choose/0"),
+        ("an if", "/script/nodes/if/if"),
+        ("an answer", "/script/nodes/dialogue/dialogue/answers/0"),
     ];
     let refused = |place: &str, condition: &Value| -> Vec<(&'static str, String, String)> {
         let loaded = stating(place, condition.clone()).try_load();
@@ -532,7 +542,7 @@ fn a_condition_a_file_states_by_itself_is_asked_of_one_character() {
         let rules: Vec<&str> = (refused(place, &of_another).iter())
             .map(|(rule, ..)| *rule)
             .collect();
-        assert_eq!(rules, ["nobody here"], "{place}, of another");
+        assert_eq!(rules, ["nothing called"], "{place}, of another");
     }
     let mut told = Vec::new();
     for (place, at) in of_one.into_iter().chain(of_two) {
@@ -674,7 +684,7 @@ fn talks(steps: Value) -> Value {
     } else {
         json!([steps])
     };
-    json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
+    json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), steps) })
 }
 
 /// A quest whose `field` states `condition`.
@@ -691,10 +701,14 @@ fn quest(field: &str, condition: Value) -> Value {
 
 /// What the file of a skill says that strikes its target when used.
 fn strikes() -> Value {
-    json!({ "does": [{ "when_used": { "do": [
+    json!({ "script": chain(json!({ "when_used": {} }), json!([
         { "animate": { "move": "attack" } },
-        { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
-    ] } }] })
+        { "damage": {
+            "type": "none",
+            "amount": { "type": "stat", "stat": "damage" },
+            "who": told("target"),
+        } },
+    ])) })
 }
 
 /// What the file of a skill says that only holds while known.

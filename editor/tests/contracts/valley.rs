@@ -1,7 +1,7 @@
 //! A small game whose things name each other in most of the ways things do.
 
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, chain, leads, path, script, told};
 
 use crate::support;
 
@@ -21,21 +21,30 @@ pub fn valley() -> Game {
     let skill = |name: &str| json!({ "name": name, "icon": "icons/skill.png", "points": [1] });
     let mut scorch = skill("Scorch");
     scorch["target"] = json!("enemy");
-    scorch["does"] = json!([{ "when_used": { "do": [
-        { "apply": { "status": path("status_effect", "burning"), "for": 5 } },
-    ] } }]);
+    scorch["script"] = chain(
+        json!({ "when_used": {} }),
+        json!([{ "apply": { "status": path("status_effect", "burning"), "for": 5, "who": told("target") } }]),
+    );
     let status =
         |name: &str, kind: &str| json!({ "name": name, "icon": "icons/skill.png", "kind": kind });
     let mut blessed = status("Blessed", "buff");
     blessed["while_active"] = json!([{ "ward": { "statuses": { "harmful": true } } }]);
-    let talks = json!([{ "when_talked_to": { "reach": 2.0, "do": [
-        { "say": { "text": "Bring me pelts." } },
-        { "offer_quest": { "quest": path("quest", "hunt") } },
-        { "hand_in": { "quest": path("quest", "hunt") } },
-        { "open_shop": { "shop": path("shop", "furs") } },
-        { "open_shop": { "shop": path("shop", "stall") } },
-        { "open_crafting": { "title": "Furs", "books": [{ "book": path("recipe_book", "furs") }] } },
-    ] } }]);
+    let to_player = |word: &str, mut step: Value, to: Value| {
+        step["who"] = told("player");
+        leads(json!({ word: step }), to)
+    };
+    let hunt = json!({ "quest": path("quest", "hunt") });
+    let opens = |shop: &str| json!({ "shop": path("shop", shop) });
+    let books = json!([{ "book": path("recipe_book", "furs") }]);
+    let talks = script(json!({
+        "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "asks" } },
+        "asks": { "dialogue": { "text": "Bring me pelts." }, "to": { "next": "offers" } },
+        "offers": to_player("offer_quest", hunt.clone(), json!({ "accepted": "takes_back" })),
+        "takes_back": to_player("hand_in", hunt, json!({ "handed_in": "sells" })),
+        "sells": to_player("open_shop", opens("furs"), json!({ "next": "sells_more" })),
+        "sells_more": to_player("open_shop", opens("stall"), json!({ "next": "crafts" })),
+        "crafts": to_player("open_crafting", json!({ "title": "Furs", "books": books }), json!({})),
+    }));
     let shop = |name: &str, sells: Value| json!({ "mark": testkit::mark("sign"), "buys_back": 12, "name": name, "sells": sells });
     let recipe = json!({
         "key": "cap", "makes": [{ "item": path("item", "cap") }],
@@ -64,9 +73,10 @@ pub fn valley() -> Game {
             "salve",
             json!({
                 "name": "Salve", "category": "material", "stack": 5,
-                "does": [{ "when_used": { "do": [
-                    { "remove": { "statuses": { "harmful": true } } },
-                ] } }],
+                "script": chain(
+                    json!({ "when_used": {} }),
+                    json!([{ "remove": { "statuses": { "harmful": true }, "who": { "type": "user" } } }]),
+                ),
             }),
         )
         .item(
@@ -86,7 +96,7 @@ pub fn valley() -> Game {
         })
         .row("npc", "dire_wolf", based("Dire Wolf"))
         .row("npc", "barrow_wolf", barrow)
-        .npc("smith", 8.0, json!({ "does": talks }))
+        .npc("smith", 8.0, json!({ "script": talks }))
         .edit("npc", "smith", named("Smith"))
         .row(
             "shop",

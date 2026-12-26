@@ -32,7 +32,7 @@ pub enum Node {
         weights: Vec<u32>,
         outputs: Vec<Arrow>,
     },
-    /// Runs each a number of times, then goes on.
+    /// Goes on by each a number of times, once each time it is come back to, then by then.
     Repeat {
         times: Expr,
         at_most: u32,
@@ -50,34 +50,23 @@ pub enum Node {
         values: Vec<Assignment>,
         next: Arrow,
     },
-    /// Ends what the flow does, where an arrow must say so.
+    /// Does a part of a routine and goes on when it ends.
     #[serde(skip)]
-    End { of: EndOf },
-    /// Does a topic of a routine and goes on when it ends.
-    #[serde(skip)]
-    RunTopic(RunTopic),
+    RunPart(RunPart),
     /// Lines and choices spoken to the subject.
     Dialogue(DialogueNode),
     #[serde(untagged)]
     Effect(ScriptEffect),
 }
 
-/// What ends at an end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum EndOf {
-    /// The list: back to the count it goes round in, or to whoever ran the topic it is of.
-    List,
-    Flow,
-}
-
-/// A topic run as part of a list.
+/// A part of a routine, run by another script.
 #[derive(Clone)]
-pub struct RunTopic {
+pub struct RunPart {
     pub callee: Arc<Lowered>,
-    /// What is worked out as the topic starts, for the locals of it that wait for it.
+    /// What is worked out as the part starts, for the locals of it that wait for it.
     pub hands: Vec<(String, Expr)>,
-    /// The names the topic keeps that whoever ran it keeps too.
-    pub keeps: Vec<String>,
+    /// The locals of the part that become locals of whoever ran it.
+    pub keeps: Vec<(String, String)>,
     pub next: Arrow,
 }
 
@@ -111,7 +100,7 @@ impl Node {
             Node::On { next, .. }
             | Node::Wait { next, .. }
             | Node::Set { next, .. }
-            | Node::RunTopic(RunTopic { next, .. }) => vec![(NEXT_EXIT, next)],
+            | Node::RunPart(RunPart { next, .. }) => vec![(NEXT_EXIT, next)],
             Node::If { yes, no, .. } => vec![(Exit::Named("yes"), yes), (Exit::Named("no"), no)],
             Node::Random { outputs, .. } => outputs
                 .iter()
@@ -121,16 +110,12 @@ impl Node {
             Node::Repeat { each, then, .. } => {
                 vec![(Exit::Named("each"), each), (Exit::Named("then"), then)]
             }
-            Node::End { .. } => Vec::new(),
             Node::Dialogue(dialogue) => dialogue
                 .choices
                 .iter()
                 .enumerate()
                 .map(|(index, choice)| (Exit::Choice(index), &choice.to))
-                .chain([
-                    (NEXT_EXIT, &dialogue.next),
-                    (Exit::Named("left"), &dialogue.left),
-                ])
+                .chain(dialogue.goes_on().then_some((NEXT_EXIT, &dialogue.next)))
                 .collect(),
             Node::Effect(effect) => effect
                 .outputs()
@@ -145,7 +130,7 @@ impl Node {
             Node::On { next, .. }
             | Node::Wait { next, .. }
             | Node::Set { next, .. }
-            | Node::RunTopic(RunTopic { next, .. }) => vec![(NEXT_EXIT, next)],
+            | Node::RunPart(RunPart { next, .. }) => vec![(NEXT_EXIT, next)],
             Node::If { yes, no, .. } => vec![(Exit::Named("yes"), yes), (Exit::Named("no"), no)],
             Node::Random { outputs, .. } => outputs
                 .iter_mut()
@@ -155,17 +140,16 @@ impl Node {
             Node::Repeat { each, then, .. } => {
                 vec![(Exit::Named("each"), each), (Exit::Named("then"), then)]
             }
-            Node::End { .. } => Vec::new(),
-            Node::Dialogue(dialogue) => dialogue
-                .choices
-                .iter_mut()
-                .enumerate()
-                .map(|(index, choice)| (Exit::Choice(index), &mut choice.to))
-                .chain([
-                    (NEXT_EXIT, &mut dialogue.next),
-                    (Exit::Named("left"), &mut dialogue.left),
-                ])
-                .collect(),
+            Node::Dialogue(dialogue) => {
+                let goes_on = dialogue.goes_on();
+                dialogue
+                    .choices
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(index, choice)| (Exit::Choice(index), &mut choice.to))
+                    .chain(goes_on.then_some((NEXT_EXIT, &mut dialogue.next)))
+                    .collect()
+            }
             Node::Effect(effect) => effect
                 .outputs_mut()
                 .into_iter()

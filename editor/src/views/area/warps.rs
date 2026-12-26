@@ -1,11 +1,12 @@
 //! Doors: a place that sends whoever enters it to a place in another area, with its other end
-//! there. [`DoorStep::trigger`] is the one place that knows how a door says it.
+//! there. [`DoorStep::script`] is the one place that knows how a door says it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline};
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
+use crate::does::wiring;
 use crate::forms::put_at;
 use crate::names::{Naming, title_of_file};
 use crate::project::{ContentEdit, IdPaths, Project};
@@ -14,13 +15,15 @@ use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
 use engine::core::geometry::inside_outline;
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::script::{Behaviour, Handed, Step, Steps, Trigger};
+use engine::core::script::{Behaviour, Facts, Formula, Handed, NEXT, NodeDoes, Script};
 use engine::core::units::{Degrees, Meters};
 use engine::field;
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::steps::{Destination, SendToStep, WhenEntered, Where};
-use engine::systems::area::{self, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing};
+use engine::systems::area::{
+    self, AREA_RUNNER, AreaDef, AreaModule, AreaPlace, ObjectShape, Place, Thing,
+};
 use engine::systems::area_instance::steps::EnterInstanceStep;
 use engine::systems::interact::ThingUse;
 
@@ -88,26 +91,40 @@ enum DoorStep {
 
 impl DoorStep {
     /// What the place of a door does.
-    fn trigger(self) -> Trigger {
-        let spot = |place| Destination::Where(Where::Spot(place));
-        let sends = |to| Step::new(SendToStep { to, who: None });
-        let step = match self {
-            DoorStep::SendTo(to) => sends(spot(to)),
-            DoorStep::WayOut => sends(Destination::WayOut),
-            DoorStep::EnterCopy { to, back } => Step::new(EnterInstanceStep {
-                to: Where::Spot(to),
-                return_to: Where::Spot(back),
-                reward: None,
-                who: None,
-                r#else: None,
-            }),
-        };
-        Trigger::new(WhenEntered {
+    fn script(self, content: &Content) -> Option<Script> {
+        let entered = wiring::trigger_of(WhenEntered {
             who: None,
             first: None,
             place: None,
-            r#do: Steps(vec![step]),
-        })
+        });
+        let facts = Facts::default();
+        let (whoever, _) = wiring::about(content, entered.does.name(), AREA_RUNNER, &facts)?;
+        let who = Formula::value(&whoever);
+        let spot = |place| Destination::Where(Where::Spot(place));
+        let mut sends = match self {
+            DoorStep::SendTo(to) => wiring::step_of(SendToStep {
+                to: spot(to),
+                who: who.into(),
+            }),
+            DoorStep::WayOut => wiring::step_of(SendToStep {
+                to: Destination::WayOut,
+                who: who.into(),
+            }),
+            DoorStep::EnterCopy { to, back } => wiring::step_of(EnterInstanceStep {
+                to: Where::Spot(to),
+                return_to: Where::Spot(back),
+                reward: None,
+                who: who.into(),
+            }),
+        };
+        let mut script = Script::default();
+        let entered = wiring::add_to(&mut script, entered);
+        let from = BTreeMap::from([(entered.clone(), whoever.clone())]);
+        sends.reads.insert(whoever, from);
+        let sends = wiring::add_to(&mut script, sends);
+        let entered = script.nodes.get_mut(&entered)?;
+        entered.to.insert(NEXT.to_owned(), sends);
+        Some(script)
     }
 }
 
@@ -160,7 +177,7 @@ pub fn door(gesture: &Gesture, cx: &DrawCx) -> Laid {
     let siblings = nodes::children_in(cx.scene.nodes(), cx.card.goes_into.as_deref().unwrap_or(""))
         .unwrap_or_default();
     let name = nodes::free_name(&format!("Door to {there}"), siblings);
-    let here = end_group(cx.content, name.clone(), at, turn, size, prop, Vec::new());
+    let here = end_group(cx.content, name.clone(), at, turn, size, prop, None);
     let mut lays = Lays::one(
         DrawnChange::Door(Box::new(DoorPlan {
             here,
@@ -259,7 +276,7 @@ impl DoorPlan {
         } else {
             (DoorStep::SendTo(to), DoorStep::SendTo(back))
         };
-        let here_does = vec![here_step.trigger()];
+        let here_does = here_step.script(&content);
         let prop = match &self.mark {
             Some(path) => after.id_of::<PropDef>(path),
             None => None,
@@ -271,7 +288,7 @@ impl DoorPlan {
                     continue;
                 };
                 match module.as_mut() {
-                    AreaModule::Place(place) => place.does = here_does.clone(),
+                    AreaModule::Place(place) => place.script = here_does.clone(),
                     AreaModule::Thing(thing) => thing.prop = prop,
                     _ => {}
                 }
@@ -297,7 +314,7 @@ impl DoorPlan {
             Degrees(0.0),
             size,
             prop,
-            vec![there_step.trigger()],
+            there_step.script(&content),
         );
         there_read.write_in(edit, &after, &there_path, |scene| {
             nodes::SceneTree::new(scene).append(vec![there]);
@@ -340,7 +357,7 @@ fn middle_of(area: &AreaDef) -> Pos<Meters> {
 }
 
 /// One end of a door: a group named `name` holding its place, `size` across round `at` and
-/// turned `turn`, which does `does`, and its mark where it has one.
+/// turned `turn`, which does what `script` says, and its mark where it has one.
 fn end_group(
     content: &Content,
     name: String,
@@ -348,7 +365,7 @@ fn end_group(
     turn: Degrees,
     size: Size<Meters>,
     mark: Option<PropId>,
-    does: Vec<Trigger>,
+    script: Option<Script>,
 ) -> SceneNode {
     let half = Offset::new(size.width / 2.0, size.height / 2.0);
     let outline = box_outline(Rect::new(Pos::new(0.0, 0.0) - half, size))
@@ -357,7 +374,7 @@ fn end_group(
         .collect();
     let mut children = vec![SceneNode::module(AreaModule::Place(AreaPlace {
         outlines: vec![outline],
-        does,
+        script,
         ..AreaPlace::default()
     }))];
     if mark.is_some() {
@@ -466,7 +483,11 @@ pub(crate) fn warp_destinations(
     paths: &impl IdPaths,
 ) -> Vec<(String, Pos<Meters>)> {
     let mut spots: Vec<Place> = Vec::new();
-    does.visit(&mut |step| {
+    let nodes = does.script.iter().flat_map(|script| script.nodes.values());
+    for node in nodes {
+        let NodeDoes::Step(step) = &node.does else {
+            continue;
+        };
         let sent = step.downcast_ref::<SendToStep>();
         let sent = sent.and_then(|sends| match &sends.to {
             Destination::Where(to) => to.spot(),
@@ -475,7 +496,7 @@ pub(crate) fn warp_destinations(
         let enters = step.downcast_ref::<EnterInstanceStep>();
         let entered = enters.and_then(|enters| enters.to.spot());
         spots.extend(sent.or(entered));
-    });
+    }
     let handed = (does.routines.iter()).flat_map(|used| used.with.values());
     spots.extend(handed.filter_map(|handed| match handed {
         Handed::Place(place) => place.downcast_ref::<Place>().copied(),
@@ -565,7 +586,7 @@ fn door_back(editor: &Editor, frame: &AreaSnapshot, node: &str) -> Result<Conten
         Degrees(0.0),
         Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0),
         mark,
-        vec![step.trigger()],
+        step.script(&content),
     );
     there_read.write_in(&mut edit, &after, &there_path, |scene| {
         nodes::SceneTree::new(scene).append(vec![there]);

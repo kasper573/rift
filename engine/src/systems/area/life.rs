@@ -10,10 +10,10 @@ use super::sky::SkyCondition;
 use super::terrain::TerrainDef;
 use super::thing::shown_when;
 use super::{LaidModule, Resident, TerrainId};
-use crate::core::content::{Content, RowCheck, SchemaMark, serial};
+use crate::core::content::{Content, RowCheck, SchemaMark, locate, serial};
 use crate::core::geometry::boxed;
 use crate::core::math::Pos;
-use crate::core::script::{Expr, Steps, YesNoFormula};
+use crate::core::script::{Expr, NodeDoes, Script, YesNoFormula};
 use crate::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use crate::systems::actor::Pose;
 use crate::systems::area::prop::PropDef;
@@ -22,8 +22,7 @@ use crate::systems::npc::NpcDef;
 use crate::systems::population::{
     Lives, LivesIn, LivesOn, MOST_COUNTED, Population, SpawnShare, Spawns,
 };
-use crate::systems::spawner::RoundSteps;
-use crate::systems::spawner::{Schedule, Spawner, SpawnerWave};
+use crate::systems::spawner::{Schedule, Spawner, SpawnerWave, round_named};
 
 /// What a share under a condition that asks about whoever looks is told.
 pub(super) const LIVES_FOR_EVERYONE: &str =
@@ -66,7 +65,7 @@ pub struct Life {
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
-    /// The one is there only for the players it holds for: *me* is the player.
+    /// The one is there only for the players it holds for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("for everyone"))]
     #[schemars(transform = SchemaMark::Start.with(true))]
@@ -107,6 +106,10 @@ pub struct Life {
     /// The rounds they come in, one after another, in place of standing here all along.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waves: Option<LifeWaves>,
+    /// What the area does as its rounds begin and are cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing happens"))]
+    pub script: Option<Script>,
 }
 
 /// One kind of creature or harvest of a life or a round, as likely as its share among the others.
@@ -217,14 +220,6 @@ pub struct LifeRound {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("all of them"))]
     pub at_once: Option<u32>,
-    /// What the area does as the round begins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("nothing happens"))]
-    pub when_started: Option<Steps>,
-    /// What the area does when the last of the round has fallen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("nothing happens"))]
-    pub when_cleared: Option<Steps>,
 }
 
 /// How many a round brings in all.
@@ -260,13 +255,6 @@ impl RoundCount {
 impl LifeRound {
     fn at_once(&self) -> Option<u32> {
         self.at_once.or(self.count.of())
-    }
-
-    fn does(&self) -> RoundSteps {
-        RoundSteps {
-            when_started: self.when_started.clone(),
-            when_cleared: self.when_cleared.clone(),
-        }
     }
 }
 
@@ -318,12 +306,10 @@ impl Life {
         let Some(spawner) = self.in_rounds(waves, respawn) else {
             return Vec::new();
         };
-        let does: Vec<RoundSteps> = waves.rounds.iter().map(LifeRound::does).collect();
-        let mut laid = vec![LaidModule::Spawner(spawner)];
-        if does.iter().any(|round| !round.is_empty()) {
-            laid.push(LaidModule::Rounds(does));
-        }
-        laid
+        let does = self.script.clone().map(LaidModule::Rounds);
+        std::iter::once(LaidModule::Spawner(spawner))
+            .chain(does)
+            .collect()
     }
 
     fn standing(&self, shown: Option<Expr>, respawn: Option<Seconds>) -> Option<LaidModule> {
@@ -447,6 +433,14 @@ impl Life {
         self.check_ground(pointer, terrains, cx);
         if let ComesBack::After(respawn) = self.respawn {
             cx.at_least(format!("{pointer}/respawn"), respawn.0, 0.0, "seconds");
+        }
+        if self.script.is_some() && self.waves.is_none() {
+            cx.error(
+                format!("{pointer}/script"),
+                "a script nothing begins",
+                "a script beside no rounds",
+                "Its rounds begin its script. Have it come in rounds.",
+            );
         }
         match &self.waves {
             None => self.check_who(&format!("{pointer}/who"), &self.who, cx),
@@ -662,6 +656,26 @@ impl Life {
         }
     }
 
+    /// Holds the triggers of its script to the `rounds` it has: one of a round that never comes
+    /// begins nothing.
+    fn check_rounds_named(&self, pointer: &str, rounds: usize, cx: &mut RowCheck) {
+        for (key, node) in self.script.iter().flat_map(|script| &script.nodes) {
+            let NodeDoes::Trigger(trigger) = &node.does else {
+                continue;
+            };
+            let named = round_named(trigger);
+            if let Some(round) = named.filter(|round| !(1..=rounds).contains(&(*round as usize))) {
+                let key = locate::escape(&key.0);
+                cx.error(
+                    format!("{pointer}/script/nodes/{key}/{}/round", trigger.name()),
+                    "no such round",
+                    round,
+                    format!("Its rounds are counted from 1 to {rounds}."),
+                );
+            }
+        }
+    }
+
     fn check_waves(&self, pointer: &str, waves: &LifeWaves, cx: &mut RowCheck) {
         if !self.who.is_empty() {
             cx.error(
@@ -681,6 +695,7 @@ impl Life {
         let at = format!("{pointer}/waves");
         cx.at_least(format!("{at}/pause"), waves.pause.0, 0.0, "seconds");
         cx.at_least(format!("{at}/rounds"), waves.rounds.len(), 1, "rounds");
+        self.check_rounds_named(pointer, waves.rounds.len(), cx);
         for (index, round) in waves.rounds.iter().enumerate() {
             let at = format!("{at}/rounds/{index}");
             self.check_who(&format!("{at}/who"), &round.who, cx);

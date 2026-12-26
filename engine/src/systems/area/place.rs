@@ -17,7 +17,7 @@ use crate::core::content::{RowCheck, SchemaMark, serial};
 use crate::core::geometry::{GroundPiece, boxed, corners};
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::script::Behaviour;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::units::Meters;
 use crate::systems::interact::ThingUse;
 use crate::systems::region::{self, MapIndicator, RegionDef, RegionInside};

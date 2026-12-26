@@ -63,6 +63,18 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Small words for what something leads on to, with an arrow before them.
+pub fn leads_to(ui: &mut Ui, text: &str) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::ZERO;
+        let words = crate::face::small(text).underline();
+        let button = egui::Button::new((crate::glyph::Mark::Arrow.text(11.0), words));
+        ui.add(button.frame(false))
+    })
+    .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Keeps the words and the size the button had when pressed, so nothing beside it moves while the
 /// answer is awaited. Whoever draws it sends nothing on a click.
 pub fn waiting(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {

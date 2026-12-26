@@ -73,8 +73,6 @@ struct WrittenDialogue {
     choices: Vec<WrittenChoice>,
     #[serde(default)]
     next: Arrow,
-    #[serde(default)]
-    left: Arrow,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +137,6 @@ impl From<WrittenNode> for Node {
                 lines: talk.lines,
                 choices: talk.choices.into_iter().map(Choice::from).collect(),
                 next: talk.next,
-                left: talk.left,
             }),
             WrittenNode::Effect(effect) => Node::Effect(effect),
         }

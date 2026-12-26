@@ -10,6 +10,8 @@ use engine::core::content::{
     FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, Worded, fields_file,
     row_pointer, table_of, with_content,
 };
+use engine::core::script::{Script, written_nodes};
+use engine::field;
 use engine::systems::area::group::CHILDREN;
 use engine::systems::area::scene::{SceneNode, read_nodes, walk};
 use engine::systems::dialogue::text::ScriptText;
@@ -18,6 +20,7 @@ use serde_json::{Map, Value};
 use ui::words;
 
 use super::matching::folded;
+use crate::does;
 use crate::project::files::FolderIndex;
 use crate::project::{FileStamp, ProjectFiles, scene_file};
 use crate::rules;
@@ -463,6 +466,7 @@ impl<'a> Reading<'a> {
             Value::Object(_) if self.is_list(at.schema, value) => {
                 self.list(at, value, Some(&row.heading()));
             }
+            Value::Object(_) if does::is_script(self.root, at.schema) => self.script(at, value),
             Value::Object(fields) => {
                 let settled = self.settled(at.schema, value);
                 if let Some((word, body)) = schema::keyed_row(self.root, at.schema, value) {
@@ -506,10 +510,40 @@ impl<'a> Reading<'a> {
                         Some(variant) if own.is_null() => schema::property(variant.schema, name),
                         _ => own,
                     };
+                    if SchemaMark::Wire.is_on(field) {
+                        continue;
+                    }
                     let child_at = self.within(field, &at.pointer, name, at.read);
                     self.value(child_at, child, row);
                 }
             }
+        }
+    }
+
+    /// Reads the nodes of `script`, each a row under what begins it.
+    fn script(&mut self, at: At<'a>, script: &Value) {
+        let kinds = does::kinds_in(self.root, at.schema);
+        for (key, node) in written_nodes(script) {
+            let Some(shape) = does::shape_of(self.root, kinds, node.word) else {
+                continue;
+            };
+            let nodes = field!(Script, nodes);
+            let pointer = format!("{}{nodes}/{}", at.pointer, escape(key));
+            let begun = does::wiring::begun_by(script, key);
+            let begun = begun.first().filter(|_| !node.is_trigger());
+            let mut row = Row {
+                held: HeldRow {
+                    pointer: pointer.clone(),
+                    verb: schema::title(node.word),
+                    under: begun.map(|trigger| schema::title(trigger)),
+                    holds: node.name().map(Held::named).into_iter().collect(),
+                    alike: 1,
+                },
+                does: false,
+            };
+            let body_at = self.within(shape, &pointer, node.word, at.read);
+            self.value(body_at, node.body, &mut row);
+            self.close(row);
         }
     }
 

@@ -19,7 +19,8 @@ use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
 use testkit::{
-    Game, HEIGHTS, Map, box_footprint, box_glb, path, png, roof_glb, round_footprint, strewn_over,
+    Game, HEIGHTS, Map, box_footprint, box_glb, chain, path, png, roof_glb, round_footprint,
+    strewn_over, told,
 };
 
 use crate::support::game;
@@ -2235,9 +2236,10 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
                 "type": "place",
                 "name": "gate",
                 "outlines": [testkit::box_border([1.0, 3.0, 1.0, 1.0])],
-                "does": [{ "when_entered": { "do": [
-                    { "send_to": { "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 } } },
-                ] } }],
+                "script": chain(json!({ "when_entered": {} }), json!([{ "send_to": {
+                    "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 },
+                    "who": told("visitor"),
+                } }])),
             }),
         ];
         if shed {

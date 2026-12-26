@@ -2,12 +2,12 @@ use bevy_ecs::prelude::*;
 use engine::core::content::LoadReport;
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
-use engine::systems::item::{ItemDef, ItemStack};
+use engine::systems::item::{DroppedItem, ItemDef, ItemId, ItemStack};
 use engine::systems::prompt::{self, PromptRequest, PromptView};
 use engine::systems::window::{self, WindowStep};
 use engine::systems::{held_ground, movement};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, dialogue as asks, path, said, sent};
+use testkit::{Game, Map, Sim, dialogue, leads, path, said, script, sent, told};
 
 #[test]
 fn what_is_placed_reaches_the_script_as_offered_and_nothing_leaves_the_bag_until_it_is_taken() {
@@ -102,34 +102,98 @@ fn an_offer_the_bag_does_not_cover_is_never_handed_on() {
     );
 }
 
+/// What a prompt hands on is what was handed over to it, whatever is offered or taken later.
 #[test]
-fn the_loader_refuses_a_prompt_without_slots_and_an_offer_used_where_no_prompt_asks_for_one() {
-    let slotless =
-        refused(|keeper| keeper["topics"]["ask"][0]["ask_for_items"]["slots"] = json!(0));
+fn what_was_handed_over_stays_what_it_was_after_another_prompt_and_after_it_is_taken() {
+    let ask = |to: Value| {
+        json!({
+            "ask_for_items": { "title": "The lock", "slots": 2, "who": told("player") }, "to": to,
+        })
+    };
+    let first = json!({ "offered": { "ask": "offered" } });
+    let asks_twice = json!({ "script": script(json!({
+        "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "ask" } },
+        "ask": ask(json!({ "handed_over": "again" })),
+        "again": ask(json!({ "handed_over": "take" })),
+        "take": {
+            "take_offered": { "offered": told("offered") }, "reads": first,
+            "to": { "next": "give" },
+        },
+        "give": {
+            "give": {
+                "item": path("item", "pass"),
+                "count": { "type": "count", "of": told("offered") },
+                "who": told("player"),
+            },
+            "reads": first,
+        },
+    })) });
+    let mut sim = gate_of(|keeper| *keeper = asks_twice);
+    let player = sim.join(1);
+    sim.give(player, "key", 2);
+    sim.give(player, "coin", 1);
+
+    let (conn, target) = (sim.conn(1), sim.npc("keeper"));
+    sim.send(conn, InteractRequest { target });
+    sim.run(0.5);
+    let asked = shown(&sim, player).expect("the lock asks");
+    submit(&mut sim, 1, asked.step, &[("key", 2)]);
+    let again = shown(&sim, player).expect("the lock asks again");
+    submit(&mut sim, 1, again.step, &[("coin", 1)]);
+    let held = ["key", "coin", "pass"].map(|item| sim.count(player, item));
+    assert_eq!(held, [0, 1, 2], "two keys taken, and two passes for them");
+}
+
+/// A prompt nobody can be shown is one that was closed: nothing was handed over.
+#[test]
+fn a_prompt_before_nobody_is_closed() {
+    let drops = |item: &str| json!({ "drop_loot": { "items": [{ "item": path("item", item) }] } });
+    let asks_itself = json!({ "script": script(json!({
+        "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "ask" } },
+        "ask": {
+            "ask_for_items": { "title": "The lock", "slots": 2, "who": { "type": "creature" } },
+            "to": { "handed_over": "pass", "closed": "slip" },
+        },
+        "pass": drops("pass"),
+        "slip": drops("slip"),
+    })) });
+    let mut sim = gate_of(|keeper| *keeper = asks_itself);
+    sim.join(1);
+    let (conn, target) = (sim.conn(1), sim.npc("keeper"));
+    sim.send(conn, InteractRequest { target });
+    sim.run(0.5);
+    let dropped: Vec<ItemId> = (sim.world.query::<&DroppedItem>().iter(&sim.world))
+        .map(|dropped| dropped.item)
+        .collect();
+    assert_eq!(dropped, [sim.id::<ItemDef>("slip")]);
+}
+
+#[test]
+fn the_loader_refuses_a_prompt_without_slots_and_an_offer_read_where_none_was_handed_over() {
+    let slotless = refused(|keeper| {
+        keeper["script"]["nodes"]["ask"]["ask_for_items"]["slots"] = json!(0);
+    });
     assert_eq!(rules(&slotless), ["no slots"]);
 
-    let fits = json!([{ "if": {
-        "holds": key_offered(),
-        "then": [said("The key fits.")],
-        "else": [said("Nothing happens.")],
-    } }]);
-    let take = json!([
-        { "take_offered": { "else": [said("Nothing happens.")] } },
-        said("The key fits."),
-    ]);
-    for (unasked, steps) in [("fits", fits), ("take", take)] {
-        let report = refused(|keeper| {
-            *keeper = json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
-        });
-        assert_eq!(rules(&report), ["offered without a prompt"], "{unasked}");
-    }
+    let closed = refused(|keeper| {
+        keeper["script"]["nodes"]["slip"]["to"] = json!({ "next": "if" });
+    });
+    assert_eq!(
+        rules(&closed),
+        ["not handed on"; 2],
+        "closed with nothing in it, the prompt hands on no offer to either step that reads one"
+    );
 }
 
 /// A gate whose keeper's lock asks for items in two slots: an offer holding a key fits, and is
 /// taken for a pass once the player says to turn it; any other goes back to the lock; leaving it
 /// hands over a slip.
 fn gate() -> Sim {
-    let mut sim = Sim::new(game(|_| {}).load());
+    gate_of(|_| {})
+}
+
+fn gate_of(change: impl FnOnce(&mut Value)) -> Sim {
+    let mut sim = Sim::new(game(change).load());
     sim.serve("gate")
         .accept::<InteractRequest>()
         .accept::<ConversationRequest>()
@@ -155,31 +219,33 @@ fn gate() -> Sim {
 }
 
 fn game(change: impl FnOnce(&mut Value)) -> Game {
-    let mut keeper = json!({
-        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            said("The lock is empty."),
-            { "go_to": { "topic": "ask" } },
-        ] } }],
-        "topics": {
-            "ask": [
-                { "ask_for_items": {
-                    "title": "The lock",
-                    "text": "What fits?",
-                    "slots": 2,
-                    "else": [{ "give": { "item": path("item", "slip") } }],
-                } },
-                { "if": {
-                    "holds": key_offered(),
-                    "then": asks("The key fits.", json!([{ "label": "Turn it.", "do": [
-                        { "take_offered": { "else": [{ "go_to": { "topic": "wrong" } }] } },
-                        { "give": { "item": path("item", "pass") } },
-                    ] }])),
-                    "else": [{ "go_to": { "topic": "wrong" } }],
-                } },
-            ],
-            "wrong": [said("Nothing happens."), { "go_to": { "topic": "ask" } }],
+    let offered = json!({ "offered": { "ask": "offered" } });
+    let mut keeper = json!({ "script": script(json!({
+        "when_talked_to": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "empty" } },
+        "empty": leads(said("The lock is empty."), json!({ "next": "ask" })),
+        "ask": {
+            "ask_for_items": {
+                "title": "The lock", "text": "What fits?", "slots": 2, "who": told("player"),
+            },
+            "to": { "handed_over": "if", "closed": "slip" },
         },
-    });
+        "slip": { "give": { "item": path("item", "slip"), "who": told("player") } },
+        "if": {
+            "if": { "holds": { "type": ">=", "a": {
+                "type": "count", "of": told("offered"), "item": path("item", "key"),
+            }, "b": 1 } },
+            "reads": offered,
+            "to": { "yes": "fits", "no": "wrong" },
+        },
+        "fits": dialogue("The key fits.", json!([{ "label": "Turn it.", "to": "take" }])),
+        "take": {
+            "take_offered": { "offered": told("offered") },
+            "reads": offered,
+            "to": { "next": "pass", "if_unable": "wrong" },
+        },
+        "pass": { "give": { "item": path("item", "pass"), "who": told("player") } },
+        "wrong": leads(said("Nothing happens."), json!({ "next": "ask" })),
+    })) });
     change(&mut keeper);
     Game::new()
         .area(
@@ -196,10 +262,6 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         .npc("keeper", 40.0, keeper)
         .sfx("ui_refuse")
         .sfx("ui_close")
-}
-
-fn key_offered() -> Value {
-    json!({ "type": ">=", "a": { "type": "offered", "item": path("item", "key") }, "b": 1 })
 }
 
 fn refused(change: impl FnOnce(&mut Value)) -> LoadReport {

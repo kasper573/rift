@@ -10,32 +10,32 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
+use super::behaviour::Script;
 use super::formula::{Formula, Mixed, read_mixed};
 use super::kinds::Opened;
-use super::steps::{Behaviour, Steps, Trigger, WhileRow};
+use super::steps::WhileRow;
 use super::vocabulary::Vocabulary;
 use super::{PlaceValue, Variable, VariableType};
 use crate::core::content::{ContentFile, ContentId, SchemaMark};
 
-/// Attached to a thing, a routine gives it its headings and rows; run by a step, one of its
-/// topics is done as part of a list.
+/// Attached to a thing, a routine gives it its script and its rows; run by a step, one of its
+/// parts is done as part of another script.
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutineDef {
-    /// What whoever uses it fills in, each under the name its steps read it by.
+    /// What whoever uses it fills in, each under the name its triggers hand it on by.
     #[schemars(title = "Asks for")]
     #[schemars(transform = SchemaMark::Ready.with(true))]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asks: BTreeMap<String, Ask>,
     /// What undoes itself as the state of whatever it is attached to ends.
+    #[schemars(title = "While it lasts")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub while_active: Vec<WhileRow>,
-    /// What whatever it is attached to does, each heading with its steps.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub does: Vec<Trigger>,
-    /// Lists that `go_to` jumps to and `run` does.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub topics: BTreeMap<String, Steps>,
+    /// What whatever it is attached to does, and the parts of it that a step may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Script>,
 }
 
 impl ContentFile for RoutineDef {
@@ -43,18 +43,6 @@ impl ContentFile for RoutineDef {
 }
 
 pub type RoutineId = ContentId<RoutineDef>;
-
-impl RoutineDef {
-    pub fn behaviour(&self) -> Behaviour {
-        Behaviour {
-            while_active: self.while_active.clone(),
-            does: self.does.clone(),
-            topics: self.topics.clone(),
-            routines: Vec::new(),
-            heard_as: None,
-        }
-    }
-}
 
 /// One thing a routine asks whoever uses it.
 #[skip_serializing_none]

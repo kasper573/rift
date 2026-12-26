@@ -46,7 +46,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground, reward};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, body_clips, box_footprint, box_glb, hunting, path};
+use testkit::{Game, Map, Sim, body_clips, box_footprint, box_glb, chain, hunting, path, told};
 
 /// Where the house stands: 8 m east and 5 m south from here, two storeys, a flight up from its
 /// west end and a door in its south wall.
@@ -1472,10 +1472,14 @@ fn town(house: Value) -> Game {
                 "range": 3.0,
                 "area": { "circle": { "radius": 6.0 } },
                 "points": [1],
-                "does": [{ "when_used": { "do": [
+                "script": chain(json!({ "when_used": {} }), json!([
                     { "animate": { "move": "attack" } },
-                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
-                ] } }],
+                    { "damage": {
+                        "type": "none",
+                        "amount": { "type": "stat", "stat": "damage" },
+                        "who": told("targets"),
+                    } },
+                ])),
             }),
         )
         .npc("dummy", 100.0, json!({}))
@@ -1544,7 +1548,7 @@ fn town(house: Value) -> Game {
                 "target": "spot",
                 "range": 20.0,
                 "points": [1],
-                "does": [{ "when_used": { "do": [{ "move": moves }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "move": moves }])),
             }),
         )
     });

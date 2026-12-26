@@ -1,20 +1,47 @@
 //! What a thing does with what is harvested, and what it asks of it.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
+
 use super::{Extracted, RESOURCE_RUNNER, RanOut, Resources, SetLeft};
 use crate::core::script::formula::plain_words;
-use crate::core::script::steps::{headings, plain_steps};
+use crate::core::script::steps::plain_steps;
 use crate::core::script::{
-    Arrow, Expr, Named, NoHeading, NumberFormula, ScriptEvent, SpotFormula, Them, Vocabulary,
-    WhoAll, WholeFormula,
+    Arrow, Expr, Hands, Named, NoTrigger, NumberFormula, RunnerKind, Says, ScriptEvent,
+    ScriptOwner, SpotFormula, StepGroup, TriggerDef, Vocabulary, WhoAll, WholeFormula, WordForm,
+    WordSays,
 };
 use crate::systems::area::PropDef;
 use crate::systems::item::ItemId;
+use crate::systems::item::steps::goods;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<SetLeftStep>("set_left")
-        .trigger::<WhenHarvested>("when_harvested")
-        .word::<ResourcesWord>("resources")
+        .step::<SetLeftStep>(
+            "set_left",
+            StepGroup::World,
+            Says::new(
+                "Set how many are left",
+                "Says how much a thing to harvest still holds.",
+                "*set how many are left* of {who} to {left}",
+            ),
+        )
+        .trigger::<WhenHarvested>(
+            "when_harvested",
+            Says::new(
+                "When harvested",
+                "Someone takes of what it holds.",
+                "When harvested< · {item}><?emptied  · as the last is taken>",
+            ),
+        )
+        .word::<ResourcesWord>(
+            "resources",
+            WordSays::new(
+                WordForm::keyed(&["kind", "within"], &["from"]),
+                "The things to harvest near",
+            ),
+        )
         .takes::<PropDef>("prop");
 }
 
@@ -26,14 +53,42 @@ plain_steps! {
     };
 }
 
-headings! {
-    WhenHarvested { item: Option<ItemId>, emptied: Option<bool> }
-        them |_owner| Them::Subject;
-        answers |held, at| match (at.owner, held.emptied.unwrap_or(false), held.item) {
-            (RESOURCE_RUNNER, false, item) => Ok(ScriptEvent::new(Extracted { item })),
-            (RESOURCE_RUNNER, true, None) => Ok(ScriptEvent::new(RanOut {})),
-            _ => Err(NoHeading::NotHere),
-        };
+#[skip_serializing_none]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenHarvested {
+    pub item: Option<ItemId>,
+    pub emptied: Option<bool>,
+}
+
+impl WhenHarvested {
+    fn is_emptied(&self) -> bool {
+        self.emptied.unwrap_or(false)
+    }
+}
+
+impl TriggerDef for WhenHarvested {
+    fn owners() -> &'static [RunnerKind] {
+        &[RESOURCE_RUNNER]
+    }
+
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        let [harvester, goods, how_many] = goods("harvester");
+        vec![harvester.always(), goods.sometimes(), how_many.sometimes()]
+    }
+
+    fn event(&self, _owner: &ScriptOwner) -> Result<ScriptEvent, NoTrigger> {
+        match (self.is_emptied(), self.item) {
+            (false, item) => Ok(ScriptEvent::new(Extracted { item })),
+            (true, None) => Ok(ScriptEvent::new(RanOut {})),
+            (true, Some(_)) => Err(NoTrigger::Unmeant("item")),
+        }
+    }
+
+    /// One that runs out was emptied of nothing to tell of.
+    fn hands_it(&self, _name: &str) -> bool {
+        !self.is_emptied()
+    }
 }
 
 plain_words! {

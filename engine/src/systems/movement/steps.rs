@@ -2,25 +2,53 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
 
 use super::displace::{BLOCKED, Displace, DisplaceTravel, DisplaceWay, Trail};
 use super::query::{ClearLine, OffsetPoint, PointAhead, PositionOf};
 use crate::core::content::{SchemaMark, serial};
 use crate::core::script::formula::plain_words;
+use crate::core::script::steps::failing_steps;
 use crate::core::script::{
-    After, Arrow, Else, Expr, FallsOn, Formula, GroundFormula, Lowering, MovedFacingFormula,
-    MovedToFormula, NumberFormula, StepDef, Steps, ValueType, Vocabulary, WhoAll, Why,
+    Arrow, Expr, Formula, GroundFormula, Lowering, MovedFacingFormula, MovedToFormula,
+    NumberFormula, Says, StepGroup, ValueType, Vocabulary, WhoAll, Why, WordForm, WordSays,
 };
 use crate::core::units::{Degrees, Meters, MetersPerSec, Seconds};
 use crate::core::vfx::VfxId;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<MoveStep>("move")
-        .word::<SpotWord>("spot")
-        .word::<OffsetWord>("offset")
-        .word::<ClearLineWord>("clear_line");
+        .step::<MoveStep>(
+            "move",
+            StepGroup::Body,
+            Says::new(
+                "Move",
+                "Carries someone to a spot: on the ground, vanishing or through the air.",
+                "*move {who|@}* to {to}, {by}<, facing {face}>",
+            )
+            .parts(&[
+                ("ground", "walking at {speed} m a second"),
+                ("vanish", "vanishing for {seconds:s}"),
+                ("air", "through the air for {seconds:s}"),
+            ]),
+        )
+        .word::<SpotWord>(
+            "spot",
+            WordSays::new(WordForm::call(&["of"]), "Where someone stands"),
+        )
+        .word::<OffsetWord>(
+            "offset",
+            WordSays::new(
+                WordForm::keyed(&["from", "toward", "by"], &["turned"]),
+                "A spot so far from another",
+            ),
+        )
+        .word::<ClearLineWord>(
+            "clear_line",
+            WordSays::new(
+                WordForm::call(&["from", "to"]),
+                "Whether nothing stands between the two",
+            ),
+        );
 }
 
 /// How a step moves someone.
@@ -52,71 +80,43 @@ pub struct MoveTrail {
     pub width: Meters,
 }
 
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MoveStep {
-    #[schemars(transform = SchemaMark::Lacked.with("a place"))]
-    pub to: MovedToFormula,
-    #[schemars(transform = SchemaMark::Lacked.with("a way to move"))]
-    pub by: MoveWay,
-    pub up: Option<Meters>,
-    pub down: Option<Meters>,
-    pub face: Option<MovedFacingFormula>,
-    pub trail: Option<MoveTrail>,
-    pub wait: Option<bool>,
-    pub then: Option<Steps>,
-    pub who: Option<WhoAll>,
-    pub r#else: Option<Else>,
-}
-
-impl StepDef for MoveStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Me)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let who = cx.who(&self.who);
-        let (to, face) = cx.moving(|cx| (spot(cx, &self.to), cx.formula_if(&self.face)));
-        let effect = Displace {
+failing_steps! {
+    MoveStep {
+        #[schemars(transform = SchemaMark::Lacked.with("a place"))]
+        to: MovedToFormula,
+        #[schemars(transform = SchemaMark::Lacked.with("a way to move"))]
+        by: MoveWay,
+        up: Option<Meters>,
+        down: Option<Meters>,
+        face: Option<MovedFacingFormula>,
+        trail: Option<MoveTrail>,
+        wait: Option<bool>,
+        who: Option<WhoAll>,
+    } fails [(BLOCKED, Why::Blocked)] => |step, cx| {
+        let who = cx.whom_or_itself(&step.who);
+        let (to, face) = cx.moving(|cx| (spot(cx, &step.to), cx.formula_if(&step.face)));
+        Displace {
             who,
             to,
             by: DisplaceWay {
-                travel: match self.by {
+                travel: match step.by {
                     MoveWay::Ground { speed } => DisplaceTravel::Ground { speed },
                     MoveWay::Vanish { seconds, clear } => DisplaceTravel::Vanish { seconds, clear },
                     MoveWay::Air { seconds, arc } => DisplaceTravel::Air { seconds, arc },
                 },
-                up: self.up.unwrap_or_default(),
-                down: self.down,
+                up: step.up.unwrap_or_default(),
+                down: step.down,
             },
             face,
-            trail: self.trail.map(|trail| Trail {
+            trail: step.trail.map(|trail| Trail {
                 vfx: trail.effect,
                 width: trail.width,
             }),
-            wait: self.wait.unwrap_or(true),
+            wait: step.wait.unwrap_or(true),
             next: Arrow::default(),
             blocked: Arrow::default(),
-        };
-        let came_off = match &self.then {
-            Some(steps) => cx.list("then", 0, steps, after.clone()),
-            None => after.clone(),
-        };
-        cx.failing_apart(
-            effect,
-            &came_off,
-            &after,
-            &self.r#else,
-            &[(BLOCKED, Why::Blocked)],
-        )
-    }
-
-    fn lists(&self) -> Vec<&Steps> {
-        let mut lists: Vec<&Steps> = self.then.iter().collect();
-        lists.extend(Else::lists(&self.r#else));
-        lists
-    }
+        }
+    };
 }
 
 /// The spot `said` gives, which may name someone who stands there, or whoever a skill is aimed at.

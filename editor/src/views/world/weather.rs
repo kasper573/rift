@@ -570,7 +570,6 @@ fn follows(
                     remove: Some(cross),
                     ..RowMarks::default()
                 },
-                step: None,
             });
         }
     });

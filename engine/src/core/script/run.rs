@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,6 @@ use smallvec::{SmallVec, smallvec};
 use super::compile::{EffectStep, Procedure, Slot, StateKey, Step, StepIndex};
 use super::dialogue::{ChoiceOffer, DialogueView};
 use super::may_do::MayDo;
-use super::node::EndOf;
 use super::value::Value;
 use super::vocabulary::Vocabulary;
 use super::{EventKind, RunnerKind, ScriptEvent};
@@ -69,6 +69,8 @@ pub enum Pause {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Output(&'static str),
+    /// An output, with what the effect hands on as it is taken.
+    Told(&'static str, Value),
     Pick(usize),
     Left,
 }
@@ -89,12 +91,17 @@ pub struct FlowCx {
     pub locals: Locals,
     pub state: Vec<Value>,
     pub event: Vec<Value>,
+    /// What the answer the flow last went on by told.
+    pub told: Option<Value>,
     /// The kind of event the flow answers, through whatever scripts it has called since.
     pub answers: Option<EventKind>,
     /// How long before the tick it runs on the flow's own moment was. A flow goes on from the end
     /// of the wait it sat out, or from the moment of what it waited for, and both fall between
     /// two ticks. An effect that takes time and is over within the tick moves it on.
     pub late: Seconds,
+    /// The flow's own dice, forked from the world's when it started, so its rolls read nothing but
+    /// the flow. A reading of the world outside a flow has none to roll.
+    pub(super) dice: RefCell<Rng>,
 }
 
 impl FlowCx {
@@ -106,20 +113,25 @@ impl FlowCx {
             locals: Locals::new(),
             state: Vec::new(),
             event: Vec::new(),
+            told: None,
             answers: None,
             late: Seconds(0.0),
+            dice: RefCell::new(Rng::new(0)),
         }
     }
 
     pub fn standalone(subject: Entity) -> FlowCx {
         FlowCx {
-            owner: None,
             subject: Some(subject),
-            locals: Locals::new(),
-            state: Vec::new(),
-            event: Vec::new(),
-            answers: None,
-            late: Seconds(0.0),
+            ..FlowCx::nobody()
+        }
+    }
+
+    /// A reading of the world for the thing `owner`, on nothing that happened.
+    pub fn owned(owner: Entity) -> FlowCx {
+        FlowCx {
+            owner: Some(owner),
+            ..FlowCx::nobody()
         }
     }
 
@@ -282,14 +294,13 @@ struct Flow {
     id: FlowId,
     cause: Cause,
     event: Vec<Value>,
+    told: Option<Value>,
     answers: Option<EventKind>,
     frames: SmallVec<[Frame; 1]>,
     pause: Option<Pause>,
     box_open: bool,
     /// Picked to run in the batch under way.
     running: bool,
-    /// The flow's own dice, forked from the world's when it started, so its rolls read nothing
-    /// but the flow.
     dice: Rng,
     /// How long before the tick it runs on the flow's own moment was.
     late: Duration,
@@ -299,10 +310,33 @@ struct Frame {
     procedure: Arc<Procedure>,
     node: Option<StepIndex>,
     locals: Locals,
-    loops: Vec<(StepIndex, u32)>,
+    /// The repeats it is in a round of, each with the rounds left after that.
+    rounds: Vec<(StepIndex, u32)>,
     /// The locals that become the caller's as the frame is left.
     keeps: Vec<(usize, usize)>,
     return_to: Option<StepIndex>,
+}
+
+impl Frame {
+    /// Holds it to be in a round of the repeat at `node` with `left` after that, or in none.
+    fn count(&mut self, node: StepIndex, left: Option<u32>) {
+        self.rounds.retain(|(repeat, _)| *repeat != node);
+        self.rounds.extend(left.map(|left| (node, left)));
+    }
+
+    /// Goes on to `node`, out of every repeat whose round doesn't go by it.
+    fn go_to(&mut self, node: Option<StepIndex>) {
+        self.node = node;
+        let Some(node) = node else {
+            return;
+        };
+        let procedure = &self.procedure;
+        self.rounds
+            .retain(|(repeat, _)| match procedure.step(*repeat) {
+                Step::Repeat { round, .. } => *repeat == node || round.binary_search(&node).is_ok(),
+                _ => false,
+            });
+    }
 }
 
 impl Instances {
@@ -503,12 +537,13 @@ impl Instances {
             id,
             cause,
             event,
+            told: None,
             answers,
             frames: smallvec![Frame {
                 procedure: root,
                 node: Some(entry),
                 locals,
-                loops: Vec::new(),
+                rounds: Vec::new(),
                 keeps: Vec::new(),
                 return_to: None,
             }],
@@ -717,7 +752,8 @@ fn wake_due(world: &World, flows: &mut SlotMap<FlowSlot, Option<Box<Flow>>>, clo
         };
         match (top.procedure.step(node), flow.pause) {
             (Step::Wait { next, .. }, Some(Pause::Wait { .. } | Pause::NextTick { .. })) => {
-                top.node = *next;
+                let next = *next;
+                top.go_to(next);
             }
             (_, Some(Pause::Step { .. })) => {}
             _ => continue,
@@ -899,7 +935,7 @@ fn read_ahead(
         let top = flow.frames.last().expect("the frame the context came from");
         let node = top.node.expect("checked above");
         let procedure: &Procedure = &top.procedure;
-        let mut looping = Looping::Same;
+        let mut counted = None;
         let outcome = match procedure.step(node) {
             Step::Dialogue { .. } => None,
             Step::Random { weights, outputs } => {
@@ -908,19 +944,18 @@ fn read_ahead(
                     .and_then(|steering| steering.random.get(procedure.name(node)))
                     .copied()
                     .filter(|picked| *picked < outputs.len());
-                let picked = steered.unwrap_or_else(|| roll(&mut flow.dice, weights));
+                let picked =
+                    steered.unwrap_or_else(|| roll(&mut cx_now.dice.borrow_mut(), weights));
                 Some(StepOutcome::Next(outputs[picked]))
             }
             Step::Effect {
                 look: Some(look),
                 outputs,
                 ..
-            } => look(world, key, cx_now).map(|answer| {
-                StepOutcome::Next(match answer {
-                    EffectStep::Done => outputs.first().and_then(|(_, to)| *to),
-                    EffectStep::Output(name) => output_to(outputs, name),
-                    EffectStep::Pause => unreachable!("an effect that has nothing to do goes on"),
-                })
+            } => look(world, key, cx_now).map(|answer| match answer {
+                EffectStep::Done => done(outputs),
+                EffectStep::Output(name) => answered_known(outputs, name),
+                EffectStep::Pause => unreachable!("an effect that has nothing to do goes on"),
             }),
             Step::Effect { look: None, .. } => None,
             Step::Set { values, .. }
@@ -943,26 +978,16 @@ fn read_ahead(
                 at_most,
                 each,
                 then,
-            } => Some(StepOutcome::Next(match top.loops.last() {
-                Some((repeat, remaining)) if *repeat == node => {
-                    if *remaining > 0 {
-                        looping = Looping::Again;
-                        *each
-                    } else {
-                        looping = Looping::Done;
-                        *then
-                    }
-                }
-                _ => {
-                    let count = times(world, cx_now).as_int().clamp(0, i64::from(*at_most)) as u32;
-                    if count == 0 {
-                        *then
-                    } else {
-                        looping = Looping::Begun(count - 1);
-                        *each
-                    }
-                }
-            })),
+                ..
+            } => {
+                let known = top.rounds.iter().find(|(repeat, _)| *repeat == node);
+                let left = match known {
+                    Some((_, left)) => *left,
+                    None => times(world, cx_now).as_int().clamp(0, i64::from(*at_most)) as u32,
+                };
+                counted = Some(left.checked_sub(1));
+                Some(StepOutcome::Next(if left == 0 { *then } else { *each }))
+            }
             Step::Wait {
                 seconds, at_most, ..
             } => {
@@ -988,7 +1013,7 @@ fn read_ahead(
                 }
                 Some(StepOutcome::Next(*next))
             }
-            Step::RunTopic {
+            Step::RunPart {
                 callee,
                 entry,
                 hands,
@@ -1003,13 +1028,11 @@ fn read_ahead(
                     procedure: callee.clone(),
                     node: Some(*entry),
                     locals,
-                    loops: Vec::new(),
+                    rounds: Vec::new(),
                     keeps: keeps.clone(),
                     return_to: *next,
                 })))
             }
-            Step::End { of: EndOf::List } => Some(StepOutcome::Next(None)),
-            Step::End { of: EndOf::Flow } => Some(StepOutcome::Stop),
             Step::Settled { .. } => Some(StepOutcome::Return),
         };
         let Some(outcome) = outcome else {
@@ -1026,20 +1049,12 @@ fn read_ahead(
             });
         }
         let frame = flow.frames.last_mut().expect("the frame read");
-        match looping {
-            Looping::Same => {}
-            Looping::Begun(count) => frame.loops.push((node, count)),
-            Looping::Again => {
-                let (_, remaining) = frame.loops.last_mut().expect("the loop");
-                *remaining -= 1;
-            }
-            Looping::Done => {
-                frame.loops.pop();
-            }
+        if let Some(left) = counted {
+            frame.count(node, left);
         }
         match outcome {
             StepOutcome::Next(next) => {
-                frame.node = next;
+                frame.go_to(next);
                 if steering.step && next.is_some() {
                     if let Some(cx) = cx.take() {
                         cx_back(flow, cx);
@@ -1058,11 +1073,11 @@ fn read_ahead(
                 }
                 return pause_at(flow, pause);
             }
-            StepOutcome::Run(topic) => {
+            StepOutcome::Run(part) => {
                 if let Some(cx) = cx.take() {
                     cx_back(flow, cx);
                 }
-                flow.frames.push(*topic);
+                flow.frames.push(*part);
             }
             StepOutcome::Stop => {
                 if let Some(cx) = cx.take() {
@@ -1078,18 +1093,10 @@ fn read_ahead(
                 let Some(caller) = flow.frames.last_mut() else {
                     return Stopped::Ended;
                 };
-                caller.node = done.return_to;
+                caller.go_to(done.return_to);
             }
         }
     }
-}
-
-/// What a repeat step read does to its frame's loop.
-enum Looping {
-    Same,
-    Begun(u32),
-    Again,
-    Done,
 }
 
 /// Which of the outputs the dice pick, each as likely as its weight.
@@ -1106,26 +1113,29 @@ fn roll(dice: &mut Rng, weights: &[u32]) -> usize {
     weights.len() - 1
 }
 
-/// Where an effect's named output leads.
-fn output_to(outputs: &[(&'static str, Option<StepIndex>)], name: &str) -> Option<StepIndex> {
-    outputs
-        .iter()
-        .find(|(output, _)| *output == name)
-        .unwrap_or_else(|| panic!("an effect answered {name:?}, not one of its outputs"))
-        .1
+/// Where a flow goes on from an effect that is done.
+fn done(outputs: &[(&'static str, Option<StepIndex>)]) -> StepOutcome {
+    StepOutcome::Next(outputs.first().and_then(|(_, to)| *to))
 }
 
-/// Leaves the frame that ran out of nodes: back to the start of its loop, or to its caller.
-/// Tells whether the flow goes on.
+/// Where a flow goes on that an effect answers by its output `name`, where it has one. An answer
+/// other than its first, which is the effect done, ends the whole flow where it leads nowhere, and
+/// not only the part it stands in: what comes after the part counts on the effect being done.
+fn answered(outputs: &[(&'static str, Option<StepIndex>)], name: &str) -> Option<StepOutcome> {
+    let index = outputs.iter().position(|(output, _)| *output == name)?;
+    Some(match outputs[index].1 {
+        None if index > 0 => StepOutcome::Stop,
+        to => StepOutcome::Next(to),
+    })
+}
+
+fn answered_known(outputs: &[(&'static str, Option<StepIndex>)], name: &str) -> StepOutcome {
+    answered(outputs, name)
+        .unwrap_or_else(|| panic!("an effect answered {name:?}, not one of its outputs"))
+}
+
+/// Leaves the frame that ran out of nodes, back to its caller. Tells whether the flow goes on.
 fn leave_frame(flow: &mut Flow) -> bool {
-    let frame = flow
-        .frames
-        .last_mut()
-        .expect("a flow holds a frame while it runs");
-    if let Some((repeat, _)) = frame.loops.last() {
-        frame.node = Some(*repeat);
-        return true;
-    }
     let done = flow.frames.pop().expect("the frame left");
     match flow.frames.last_mut() {
         Some(caller) => {
@@ -1133,7 +1143,7 @@ fn leave_frame(flow: &mut Flow) -> bool {
                 let (_, ty) = caller.procedure.locals[to];
                 caller.locals[to] = done.locals[from].clone().widened(ty);
             }
-            caller.node = done.return_to;
+            caller.go_to(done.return_to);
             true
         }
         None => false,
@@ -1361,8 +1371,8 @@ fn write_step(
             keeps_box,
             ..
         } => match call(world, key, &mut cx) {
-            EffectStep::Done => StepOutcome::Next(outputs.first().and_then(|(_, to)| *to)),
-            EffectStep::Output(name) => StepOutcome::Next(output_to(outputs, name)),
+            EffectStep::Done => done(outputs),
+            EffectStep::Output(name) => answered_known(outputs, name),
             EffectStep::Pause => {
                 // An effect that pauses in the box may be the first to show it, as an item's
                 // quest offer is, and the box it shows closes with the flow as a line's does.
@@ -1385,15 +1395,28 @@ fn write_step(
     }
     match outcome {
         StepOutcome::Next(next) => {
-            flow.frames.last_mut().expect("the frame written").node = next;
+            let frame = flow.frames.last_mut().expect("the frame written");
+            frame.go_to(next);
             (steering.step && next.is_some()).then_some(Pause::Step {
                 tick: clock.tick + 1,
             })
         }
         StepOutcome::Pause(pause) => Some(pause),
-        StepOutcome::Run(_) | StepOutcome::Return | StepOutcome::Stop => {
-            unreachable!("a step that writes neither runs a topic nor ends")
+        StepOutcome::Stop => {
+            stop(flow);
+            None
         }
+        StepOutcome::Run(_) | StepOutcome::Return => {
+            unreachable!("a step that writes neither runs a part nor ends one")
+        }
+    }
+}
+
+/// Leaves the flow nothing more to do, neither in the part it is in nor in what runs that.
+fn stop(flow: &mut Flow) {
+    flow.frames.truncate(1);
+    if let Some(first) = flow.frames.first_mut() {
+        first.node = None;
     }
 }
 
@@ -1410,13 +1433,15 @@ fn cx_of(key: FlowKey, flow: &mut Flow, state: Option<&OwnerState>) -> FlowCx {
         locals: std::mem::take(&mut frame.locals),
         state: state_of(&frame.procedure, state),
         event: std::mem::take(&mut flow.event),
+        told: flow.told.clone(),
         answers: flow.answers,
         late: Seconds(flow.late.as_secs_f32()),
+        dice: RefCell::new(flow.dice.clone()),
     }
 }
 
 /// Gives the locals and event back to the flow's top frame, where `cx_of` took them from, and
-/// the flow's moment as its steps left it; the state is the caller's to keep.
+/// the flow's moment and its dice as its steps left them; the state is the caller's to keep.
 fn cx_back(flow: &mut Flow, cx: FlowCx) -> Vec<Value> {
     let frame = flow
         .frames
@@ -1425,6 +1450,7 @@ fn cx_back(flow: &mut Flow, cx: FlowCx) -> Vec<Value> {
     frame.locals = cx.locals;
     flow.event = cx.event;
     flow.late = Duration::from_secs_f32(cx.late.0.max(0.0));
+    flow.dice = cx.dice.into_inner();
     cx.state
 }
 
@@ -1440,8 +1466,10 @@ fn cx_clone(key: FlowKey, flow: &Flow, state: Option<&OwnerState>) -> FlowCx {
         locals: frame.locals.clone(),
         state: state_of(&frame.procedure, state),
         event: flow.event.clone(),
+        told: flow.told.clone(),
         answers: flow.answers,
         late: Seconds(flow.late.as_secs_f32()),
+        dice: RefCell::new(flow.dice.clone()),
     }
 }
 
@@ -1599,6 +1627,10 @@ fn queued_owner(queued: &Queued) -> Owner {
 /// Resumes a paused flow in its slot with the answer it waited for, and tells whether it goes
 /// on: an answer that isn't the one it waits for leaves it as it is.
 fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>) -> bool {
+    let (answer, told) = match answer {
+        Answer::Told(output, told) => (Answer::Output(output), Some(told)),
+        answer => (answer, None),
+    };
     let now = world.resource::<Time>().elapsed();
     let instances = world.resource::<Instances>();
     let Some(flow) = instances.flow(key) else {
@@ -1614,13 +1646,19 @@ fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>)
         return false;
     };
     let procedure = Arc::clone(&top.procedure);
-    let mut leaves_box = false;
+    if matches!(
+        (procedure.step(node), pause, &answer),
+        (Step::Dialogue { .. }, Pause::Dialogue, Answer::Left)
+    ) {
+        walk_away(world, key);
+        return false;
+    }
     let next = match (procedure.step(node), pause, &answer) {
         (
             Step::Wait { next, .. },
             Pause::Wait { .. } | Pause::NextTick { .. },
             Answer::Output(_),
-        ) => Some(*next),
+        ) => Some(StepOutcome::Next(*next)),
         (
             Step::Dialogue {
                 requires, choices, ..
@@ -1631,21 +1669,17 @@ fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>)
             Some(to) => match requires.get(*choice) {
                 Some(Some(requires)) => {
                     let cx = cx_clone(key, flow, instances.state(key.owner));
-                    requires(world, &cx).truthy().then_some(to)
+                    let met = requires(world, &cx).truthy();
+                    met.then_some(StepOutcome::Next(to))
                 }
-                _ => Some(to),
+                _ => Some(StepOutcome::Next(to)),
             },
             None => None,
         },
-        (Step::Dialogue { left, .. }, Pause::Dialogue, Answer::Left) => {
-            leaves_box = true;
-            Some(*left)
+        (Step::Effect { outputs, .. }, Pause::Effect { .. }, Answer::Output(name)) => {
+            answered(outputs, name)
         }
-        (Step::Effect { outputs, .. }, Pause::Effect { .. }, Answer::Output(name)) => outputs
-            .iter()
-            .find(|(output, _)| output == name)
-            .map(|(_, to)| *to),
-        (_, Pause::Step { .. }, Answer::Output(_)) => Some(Some(node)),
+        (_, Pause::Step { .. }, Answer::Output(_)) => Some(StepOutcome::Next(Some(node))),
         _ => None,
     };
     let Some(next) = next else {
@@ -1653,14 +1687,26 @@ fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>)
     };
     let mut instances = world.resource_mut::<Instances>();
     let flow = instances.flow_mut(key).expect("the flow resumed");
-    if leaves_box {
-        flow.box_open = false;
+    match next {
+        StepOutcome::Next(next) => {
+            let frame = flow.frames.last_mut().expect("the frame resumed");
+            frame.go_to(next);
+        }
+        _ => stop(flow),
     }
-    flow.frames.last_mut().expect("the frame resumed").node = next;
+    flow.told = told;
     flow.pause = None;
     flow.running = true;
     flow.late = at.map_or(Duration::ZERO, |at| now.saturating_sub(at));
     true
+}
+
+/// Ends the flow whose talk its subject left, which closed its box.
+fn walk_away(world: &mut World, key: FlowKey) {
+    if let Some(flow) = world.resource_mut::<Instances>().flow_mut(key) {
+        flow.box_open = false;
+    }
+    end_flow(world, key);
 }
 
 /// Every node a flow stepped through while this resource was in the world, for tools that watch a
@@ -1704,6 +1750,7 @@ enum StepOutcome {
     Pause(Pause),
     Run(Box<Frame>),
     Return,
+    /// The flow ends, whatever runs the part it is in.
     Stop,
 }
 
@@ -1819,7 +1866,7 @@ fn peek_dialogues(
                 }
                 todo.extend(next.map(|next| (next, cx)));
             }
-            Step::RunTopic {
+            Step::RunPart {
                 callee,
                 entry,
                 next,
@@ -1854,8 +1901,6 @@ fn fresh_cx(
             .get(&procedure.kept_by)
             .cloned()
             .unwrap_or_else(|| procedure.state.iter().map(|(_, ty)| ty.zero()).collect()),
-        event: Vec::new(),
-        answers: None,
-        late: Seconds(0.0),
+        ..FlowCx::nobody()
     }
 }

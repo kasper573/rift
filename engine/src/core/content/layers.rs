@@ -18,6 +18,7 @@ use super::load::{ContentFolder, Laying, TableLoader, parse_json, shape_error};
 use super::locate::{IndexedValue, JsonIndex};
 use super::needed::Lack;
 use super::report::{BASED, ContentProblem, ErrorPlace, LoadError};
+use super::stated_once::StatedOnce;
 
 /// One file of a thing, read as JSON before any type reads it.
 pub(super) struct LayerFile {
@@ -77,21 +78,7 @@ impl LayerFile {
         let fields = fields_text(&self.file, text);
         let text = fields.as_ref();
         let index = Arc::new(JsonIndex::of(text));
-        // Looked for only where a name is also the order something is laid out in: a JSON file's
-        // later value stands for both, as every reader of JSON has it.
-        if !self.file.ends_with(".json") {
-            let twice = index.repeated().into_iter().map(|key| LoadError {
-                file: self.file.clone(),
-                at: key.place(),
-                problem: ContentProblem::new(
-                    "stated twice",
-                    key.string.as_deref().unwrap_or_default(),
-                    "each name once",
-                ),
-            });
-            self.errors.extend(twice);
-        }
-        match parse_json(text).and_then(|value| apart(value, heads)) {
+        match parse_json(text).and_then(|StatedOnce(value)| apart(value, heads)) {
             Ok(filed) => {
                 self.header = filed.header();
                 self.own = Some(filed.own);

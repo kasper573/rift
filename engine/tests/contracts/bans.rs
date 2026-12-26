@@ -22,7 +22,7 @@ use engine::systems::skill::{
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, body_clips, path};
+use testkit::{Game, Map, Sim, body_clips, chain, path, script, told};
 
 const HOME: Pos<Meters> = Pos::new(4.0, 4.0);
 const AWAY: Pos<Meters> = Pos::new(10.0, 4.0);
@@ -389,14 +389,14 @@ fn yard() -> (Sim, Entity, Entity) {
             "target": "self",
             "points": [1],
             "power": 1.0,
-            "does": [{ "when_used": { "do": steps } }],
+            "script": chain(json!({ "when_used": {} }), steps),
         })
     };
     let marks = |mark: &str| {
         json!({ "apply": {
             "status": path("status_effect", mark),
             "for": "until_removed",
-            "who": { "type": "me" },
+            "who": { "type": "user" },
         } })
     };
     let mut clips = body_clips();
@@ -429,14 +429,15 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({ "name": "Reflex", "icon": "icons/status.png" }),
         )
         .row("skill", "bolt", {
-            let mut bolt = on_self(
-                "Bolt",
-                json!([path("skill_types", "spell")]),
-                json!([
-                    { "animate": { "move": "chant", "else": [marks("fizzled")] } },
-                    marks("landed"),
-                ]),
-            );
+            let mut bolt = on_self("Bolt", json!([path("skill_types", "spell")]), json!([]));
+            bolt["script"] = script(json!({
+                "when_used": { "when_used": {}, "to": { "next": "chant" } },
+                "chant": {
+                    "animate": { "move": "chant" }, "to": { "next": "landed", "if_unable": "fizzled" },
+                },
+                "landed": marks("landed"),
+                "fizzled": marks("fizzled"),
+            }));
             bolt["cooldown"] = json!(1.0);
             bolt
         })
@@ -468,9 +469,11 @@ fn yard() -> (Sim, Entity, Entity) {
                 "target": "enemy",
                 "range": 50.0,
                 "points": [1],
-                "does": [{ "when_used": { "do": [
-                    { "apply": { "status": path("status_effect", "silenced"), "for": 2.0 } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "apply": {
+                    "status": path("status_effect", "silenced"),
+                    "for": 2.0,
+                    "who": told("target"),
+                } }])),
             }),
         )
         .row(
@@ -494,7 +497,7 @@ fn yard() -> (Sim, Entity, Entity) {
                 "points": [1],
                 "power": 1.0,
                 "cooldown": 5.0,
-                "does": [{ "when_used": { "do": [marks("landed")] } }],
+                "script": chain(json!({ "when_used": {} }), json!([marks("landed")])),
             }),
         )
         .row(
@@ -508,31 +511,32 @@ fn yard() -> (Sim, Entity, Entity) {
                 "area_from": "self",
                 "points": [1],
                 "power": 1.0,
-                "does": [{ "when_used": { "do": [
-                    { "apply": {
-                        "status": path("status_effect", "singed"),
-                        "for": "until_removed",
-                    } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "apply": {
+                    "status": path("status_effect", "singed"),
+                    "for": "until_removed",
+                    "who": told("targets"),
+                } }])),
             }),
         )
         .item(
             "tonic",
             json!({
                 "category": "material",
-                "does": [{ "when_used": { "do": [
-                    { "take": { "items": [{ "item": "this" }] } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "take": { "items": [{ "item": "this" }], "who": { "type": "user" } } },
+                ])),
             }),
         )
         .npc("dummy", 100.0, json!({}))
         .npc(
             "wanderer",
             100.0,
-            json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
-                { "wander": { "priority": 1 } },
-                { "wait": { "seconds": 0 } },
-            ] } }] } }] }),
+            json!({ "script": script(json!({
+                "when_started": { "when_started": {}, "to": { "next": "repeat" } },
+                "repeat": { "repeat": {}, "to": { "each_time": "wander" } },
+                "wander": { "wander": { "priority": 1 }, "to": { "next": "wait" } },
+                "wait": { "wait": { "seconds": 0 }, "to": { "next": "repeat" } },
+            })) }),
         )
         .edit("npc", "wanderer", |npc| npc["leash"] = json!(1.0))
         .sfx("ui_refuse");

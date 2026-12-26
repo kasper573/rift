@@ -1,4 +1,4 @@
-//! What a thing does with goods, and the headings about them.
+//! What a thing does with goods, and the triggers about them.
 
 use std::borrow::Cow;
 
@@ -9,43 +9,132 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use super::effects::{
-    ClearGroundItems, DropItems, Equip, GroundItemsFor, ItemStackFill, Items, ShowItem,
-    SpawnGroundItems, Spot, Unequip,
+    ClearGroundItems, DropItems, Equip, ItemStackFill, Items, ShowItem, SpawnGroundItems, Spot,
+    Unequip,
 };
 use super::query::{FreeSlots, GroundItems, Holding};
 use super::{ITEM_RUNNER, ItemDef, ItemId, ItemStack, PickedUp, Used};
 use crate::core::content::SchemaMark;
-use crate::core::script::formula::{asking_words, plain_words};
-use crate::core::script::steps::{failing_steps, headings, plain_steps};
+use crate::core::script::formula::{asking_words, owner_words, plain_words};
+use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
-    After, Arrow, Else, Expr, FallsOn, Fill, Formula, Lowering, Mixed, Named, NoHeading,
-    NumberFormula, REFUSED, ScriptEvent, StepDef, Steps, Them, TriggerDef, Vocabulary, Who,
-    WhoAnywhere, WholeFormula, Why, read_mixed,
+    Arrow, Dot, Entry, Expr, Failure, Fill, Formula, HandedOn, Hands, IF_UNABLE, Lowering, Mixed,
+    NEXT, Named, NoTrigger, NumberFormula, REFUSED, RunnerKind, Says, ScriptEvent, ScriptOwner,
+    StepDef, StepGroup, TriggerDef, ValueType, Vocabulary, Who, WhoAnywhere, WholeFormula, Why,
+    WordForm, WordSays, read_mixed,
 };
 use crate::systems::area::script::OBJECT_RUNNER;
-use crate::systems::area::steps::{Where, only};
+use crate::systems::area::steps::Where;
 use crate::systems::equipment::query::Equipped;
 use crate::systems::interact::Interacted;
-use crate::systems::skill::SKILL_RUNNER;
 use crate::systems::skill::query::SkillTargets;
+use crate::systems::skill::{SKILL_RUNNER, Targeting};
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<ShowItemStep>("show_item")
-        .step::<TakeStep>("take")
-        .step::<GiveStep>("give")
-        .step::<PutOnStep>("put_on")
-        .step::<TakeOffStep>("take_off")
-        .step::<DropLootStep>("drop_loot")
-        .step::<ClearLootStep>("clear_loot")
-        .trigger::<WhenUsed>("when_used")
-        .trigger::<WhenPickedUp>("when_picked_up")
-        .word::<CarriesWord>("carries")
-        .word::<WearsWord>("wears")
-        .word::<FreeSlotsWord>("free_slots")
-        .word::<LootWord>("loot")
-        .word::<GoodsWord>("goods")
-        .word::<HowManyWord>("how_many")
+        .step::<ShowItemStep>(
+            "show_item",
+            StepGroup::Talk,
+            Says::new(
+                "Show an item",
+                "Holds an item's card up to someone.",
+                "*show {who}* {item}",
+            ),
+        )
+        .step::<TakeStep>(
+            "take",
+            StepGroup::Goods,
+            Says::new(
+                "Take items",
+                "Takes items from someone's bag: all of them or none.",
+                "*take* {items} from *{who}*",
+            )
+            .parts(&[("items", "<{count} >{item}")]),
+        )
+        .step::<GiveStep>(
+            "give",
+            StepGroup::Goods,
+            Says::new(
+                "Give an item",
+                "Puts an item in someone's bag.",
+                "*give* <{count} >{item} to *{who}*",
+            ),
+        )
+        .step::<PutOnStep>(
+            "put_on",
+            StepGroup::Goods,
+            Says::new(
+                "Put on",
+                "Has someone wear or hold an item.",
+                "*put* {item} on *{who}*",
+            ),
+        )
+        .step::<TakeOffStep>(
+            "take_off",
+            StepGroup::Goods,
+            Says::new(
+                "Take off",
+                "Takes an item off someone.",
+                "*take* {item} off *{who}*",
+            ),
+        )
+        .step::<DropLootStep>(
+            "drop_loot",
+            StepGroup::Goods,
+            Says::new(
+                "Drop loot",
+                "Leaves items on the ground.",
+                "*drop loot* {items}<~from_bag < at {at}>><?from_bag , out of the bag of {who}>",
+            )
+            .parts(&[("items", "<{count} >{item}")]),
+        )
+        .step::<ClearLootStep>(
+            "clear_loot",
+            StepGroup::Goods,
+            Says::new(
+                "Clear loot",
+                "Takes what lies on the ground away.",
+                "*clear loot* within {within:m} of {at|@}",
+            ),
+        )
+        .trigger::<WhenUsed>(
+            "when_used",
+            Says::new("When used", "Someone uses it.", "When used"),
+        )
+        .trigger::<WhenPickedUp>(
+            "when_picked_up",
+            Says::new(
+                "When picked up",
+                "The item is picked up off the ground.",
+                "When picked up",
+            ),
+        )
+        .word::<UserWord>(
+            "user",
+            WordSays::new(WordForm::Bare, "Whoever uses or has it"),
+        )
+        .word::<CarriesWord>(
+            "carries",
+            WordSays::new(
+                WordForm::call(&["item"]),
+                "How many of an item someone carries",
+            ),
+        )
+        .word::<WearsWord>(
+            "wears",
+            WordSays::new(WordForm::call(&["item"]), "Whether someone wears an item"),
+        )
+        .word::<FreeSlotsWord>(
+            "free_slots",
+            WordSays::new(WordForm::call(&[]), "The empty slots of someone's bag"),
+        )
+        .word::<LootWord>(
+            "loot",
+            WordSays::new(
+                WordForm::keyed(&["item", "within"], &["from"]),
+                "How many lie there",
+            ),
+        )
         .takes::<ItemDef>("item");
 }
 
@@ -115,7 +204,7 @@ impl Goods {
             Goods::This => {
                 cx.fault(
                     "not for this owner",
-                    "`this` is the item whose steps these are",
+                    "`this` is the item whose script it is",
                 );
                 Fill::Var { var: String::new() }
             }
@@ -124,8 +213,12 @@ impl Goods {
 }
 
 plain_steps! {
-    ShowItemStep { item: Named<ItemDef>, who: Option<WhoAnywhere> } falls on Them => |step, cx| ShowItem {
-        who: cx.who(&step.who),
+    ShowItemStep {
+        item: Named<ItemDef>,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } => |step, cx| ShowItem {
+        who: cx.whom(&step.who),
         item: step.item.lower(cx),
         next: Arrow::default(),
     };
@@ -149,35 +242,52 @@ pub struct TakenRow {
 }
 
 failing_steps! {
-    TakeStep { items: Vec<TakenRow>, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
+    TakeStep {
+        items: Vec<TakenRow>,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } fails [(REFUSED, Why::Refused)]
         => |step, cx| {
             if step.items.is_empty() {
                 cx.lacks("an item to take");
             }
-            let who = cx.who(&step.who);
+            let who = cx.whom(&step.who);
             let mut take = Vec::new();
             for row in &step.items {
                 take.push(ItemStackFill { item: row.item.lower(cx), count: cx.how_many(&row.count) });
             }
             bag(who, take, Vec::new())
         };
-    GiveStep { item: Named<ItemDef>, count: Option<WholeFormula>, who: Option<WhoAnywhere> } falls on Them
+    GiveStep {
+        item: Named<ItemDef>,
+        count: Option<WholeFormula>,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    }
         fails [(REFUSED, Why::Refused)]
         => |step, cx| {
-            let who = cx.who(&step.who);
+            let who = cx.whom(&step.who);
             let given = ItemStackFill { item: step.item.lower(cx), count: cx.how_many(&step.count) };
             bag(who, Vec::new(), vec![given])
         };
-    PutOnStep { item: ItemId, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
+    PutOnStep {
+        item: ItemId,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } fails [(REFUSED, Why::Refused)]
         => |step, cx| Equip {
-            who: cx.who(&step.who),
+            who: cx.whom(&step.who),
             item: step.item,
             done: Arrow::default(),
             refused: Arrow::default(),
         };
-    TakeOffStep { item: ItemId, who: Option<WhoAnywhere> } falls on Them fails [(REFUSED, Why::Refused)]
+    TakeOffStep {
+        item: ItemId,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAnywhere,
+    } fails [(REFUSED, Why::Refused)]
         => |step, cx| Unequip {
-            who: cx.who(&step.who),
+            who: cx.whom(&step.who),
             item: step.item,
             done: Arrow::default(),
             refused: Arrow::default(),
@@ -194,13 +304,6 @@ fn bag(who: Option<Expr>, take: Vec<ItemStackFill>, give: Vec<ItemStackFill>) ->
     }
 }
 
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SeenBy {
-    Everyone,
-    Them,
-}
-
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,72 +311,86 @@ pub struct DropLootStep {
     pub items: Vec<ItemStack>,
     pub from_bag: Option<bool>,
     pub at: Option<Where<Who>>,
-    pub seen_by: Option<SeenBy>,
+    #[schemars(transform = SchemaMark::Blank.with("everyone"))]
+    pub seen_by: Option<Who>,
     pub lasts: Option<NumberFormula>,
+    /// Whose bag it falls out of.
     pub who: Option<WhoAnywhere>,
-    pub r#else: Option<Else>,
+}
+
+impl DropLootStep {
+    const FAILS: &'static [Failure] = &[(REFUSED, Why::Refused)];
+
+    fn is_from_bag(&self) -> bool {
+        self.from_bag.unwrap_or(false)
+    }
+
+    fn lower_from_bag(&self, cx: &mut Lowering) -> Entry {
+        if self.at.is_some() || self.seen_by.is_some() || self.lasts.is_some() {
+            cx.fault(
+                "wrong type",
+                "what falls out of a bag falls at its owner's feet, for everyone, as long as drops \
+                 last",
+            );
+        }
+        let Some(who) = &self.who else {
+            cx.lacks("someone whose bag it falls out of");
+            return Entry::Through(Arrow::default());
+        };
+        let who = cx.whom(who);
+        let mut next = Entry::Through(cx.out(NEXT));
+        for stack in self.items.iter().rev() {
+            let effect = DropItems {
+                who: who.clone(),
+                item: stack.item,
+                count: Expr::Int(i64::from(stack.count)),
+                done: Arrow::default(),
+                refused: Arrow::default(),
+            };
+            next = cx.failing_to(effect, next.arrow(), Self::FAILS);
+        }
+        next
+    }
 }
 
 impl StepDef for DropLootStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
+    fn dots() -> &'static [Dot] {
+        &[Dot::Always(NEXT), Dot::Sometimes(IF_UNABLE)]
     }
 
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        vec![HandedOn::why(Self::FAILS).always()]
+    }
+
+    fn has_dot(&self, _dot: &str, _owner: RunnerKind) -> bool {
+        self.is_from_bag()
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
         if self.items.is_empty() {
             cx.lacks("an item to drop");
         }
-        if self.from_bag.unwrap_or(false) {
-            if self.at.is_some() || self.seen_by.is_some() || self.lasts.is_some() {
-                cx.fault(
-                    "wrong type",
-                    "what falls out of a bag falls at its owner's feet, for everyone, as long as \
-                     drops last",
-                );
-            }
-            let who = cx.who(&self.who);
-            return self
-                .items
-                .iter()
-                .rev()
-                .fold(after.clone(), |came_off, stack| {
-                    let effect = DropItems {
-                        who: who.clone(),
-                        item: stack.item,
-                        count: Expr::Int(i64::from(stack.count)),
-                        done: Arrow::default(),
-                        refused: Arrow::default(),
-                    };
-                    let failures = [(REFUSED, Why::Refused)];
-                    cx.failing_apart(effect, &came_off, &after, &self.r#else, &failures)
-                });
+        if self.is_from_bag() {
+            return self.lower_from_bag(cx);
         }
-        if self.r#else.is_some() {
+        if self.who.is_some() {
             cx.fault(
-                "never fails",
-                "loot that is out of nobody's bag always falls",
+                "wrong type",
+                "loot falls out of somebody's bag, or out of nobody's",
             );
         }
-        let seen_by = self.seen_by.unwrap_or(SeenBy::Everyone);
         let effect = SpawnGroundItems {
             items: self.items.clone(),
             at: loot_spot(cx, &self.at),
-            for_whom: match seen_by {
-                SeenBy::Everyone => GroundItemsFor::Anyone,
-                SeenBy::Them => GroundItemsFor::Subject,
-            },
+            seen_by: cx.formula_if(&self.seen_by),
             seconds: cx.formula_if(&self.lasts),
             next: Arrow::default(),
         };
-        cx.effect(effect, &after)
-    }
-
-    fn lists(&self) -> Vec<&Steps> {
-        Else::lists(&self.r#else)
+        cx.effect(effect)
     }
 }
 
-/// Where loot lies: at `at`, or by *me*.
+/// Where loot lies: at `at`, or by the owner itself.
 fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
     let actor = match at {
         Some(Where::Spot(place)) => return Some(Spot::Place(*place)),
@@ -283,7 +400,7 @@ fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
             });
         }
         Some(Where::Formula(formula)) => cx.formula(formula),
-        None => cx.me_or("a spot"),
+        None => cx.itself_or("a spot"),
     };
     (!cx.is_subject(&actor)).then_some(Spot::Actor(actor))
 }
@@ -293,49 +410,71 @@ fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
 #[serde(deny_unknown_fields)]
 pub struct WhenUsed {
     pub news: Option<bool>,
-    pub r#do: Steps,
 }
 
 impl TriggerDef for WhenUsed {
-    fn steps(&self) -> &Steps {
-        &self.r#do
+    fn owners() -> &'static [RunnerKind] {
+        &[ITEM_RUNNER, SKILL_RUNNER, OBJECT_RUNNER]
     }
 
-    fn event(&self, heading: &crate::core::script::Heading) -> Result<ScriptEvent, NoHeading> {
-        match heading.owner {
-            ITEM_RUNNER | SKILL_RUNNER if self.news.is_none() => Ok(ScriptEvent::new(Used {})),
+    fn hands(owner: &ScriptOwner) -> Vec<Hands> {
+        match owner.kind {
+            SKILL_RUNNER => vec![
+                used_on(owner.facts.get::<Targeting>()).always(),
+                HandedOn::told("unseen", "concealed", ValueType::Boolean).always(),
+            ],
+            OBJECT_RUNNER => vec![HandedOn::subject("user").always()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn event(&self, owner: &ScriptOwner) -> Result<ScriptEvent, NoTrigger> {
+        match owner.kind {
             OBJECT_RUNNER => Ok(ScriptEvent::new(Interacted {
                 news: self.news.unwrap_or(false),
                 ..Interacted::default()
             })),
-            _ => Err(NoHeading::NotHere),
+            _ if self.news.is_some() => Err(NoTrigger::Unmeant("news")),
+            _ => Ok(ScriptEvent::new(Used {})),
         }
     }
 
-    fn them(&self, owner: crate::core::script::RunnerKind) -> Them {
-        match owner {
-            ITEM_RUNNER => Them::Nobody,
-            SKILL_RUNNER => Them::Someone(Expr::query(SkillTargets {})),
-            _ => Them::Subject,
-        }
-    }
-
-    fn before(&self, cx: &mut Lowering, steps: After) -> After {
+    fn before(&self, cx: &mut Lowering, first: Arrow) -> Arrow {
         if cx.owner().kind != ITEM_RUNNER || cx.fact::<UsedUp>().is_none() {
-            return steps;
+            return first;
         }
         let one = ItemStackFill {
             item: Fill::Const(cx.owner().id::<ItemDef>()),
             count: Expr::Int(1),
         };
-        cx.effect(bag(None, vec![one], Vec::new()), &steps)
+        let used_up = bag(None, vec![one], Vec::new());
+        cx.effect_to(used_up, first).arrow()
     }
 }
 
-headings! {
+/// Whom a skill was used on: one, or as many as it lands on.
+fn used_on(targeting: Option<&Targeting>) -> HandedOn {
+    let (name, ty) = if targeting.is_some_and(Targeting::is_on_one) {
+        ("target", ValueType::Actor)
+    } else {
+        ("targets", ValueType::Actors)
+    };
+    HandedOn::worked(name, ty, |_| Expr::query(SkillTargets {}))
+}
+
+triggers! {
     WhenPickedUp {}
-        them |_owner| Them::Nobody;
-        answers |_held, at| only(at.owner, &[ITEM_RUNNER], PickedUp {});
+        of &[ITEM_RUNNER],
+        answers |_held, _owner| Ok(ScriptEvent::new(PickedUp {}));
+}
+
+/// What the triggers about goods hand on, by what they call whoever deals with them.
+pub fn goods(whoever: &'static str) -> [HandedOn; 3] {
+    [
+        HandedOn::subject(whoever),
+        HandedOn::told("goods", "item", ValueType::Integer),
+        HandedOn::told("how_many", "count", ValueType::Integer),
+    ]
 }
 
 asking_words! {
@@ -344,7 +483,9 @@ asking_words! {
     FreeSlotsWord {} gives Integer => |_word, _cx, of| Expr::query(FreeSlots { of });
 }
 
-const NO_GOODS: &str = "nothing is traded, made, gathered or picked up here";
+owner_words! {
+    UserWord for [SKILL_RUNNER, ITEM_RUNNER];
+}
 
 plain_words! {
     LootWord { item: ItemId, within: Box<NumberFormula>, from: Option<Box<Who>> } gives Integer => |word, cx| {
@@ -352,10 +493,8 @@ plain_words! {
         let at = match from {
             Some(from) => Some(Box::new(from)),
             None if cx.owner_has_body() => None,
-            None => Some(Box::new(cx.me())),
+            None => Some(Box::new(cx.itself())),
         };
         Expr::query(GroundItems { item: word.item, at, within: Box::new(cx.formula(&word.within)) })
     };
-    GoodsWord {} gives Integer told as ["item"] => |_word, cx| cx.told("item", NO_GOODS);
-    HowManyWord {} gives Integer told as ["count"] => |_word, cx| cx.told("count", NO_GOODS);
 }

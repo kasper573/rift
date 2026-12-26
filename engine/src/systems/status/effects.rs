@@ -337,7 +337,6 @@ impl EffectDef for ApplyStatus {
         let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
         let effect = cx.row(&self.effect)?;
         let held = held_status(cx);
-        let reacts = !self.warded.is_none();
         Ok(Box::new(move |world, flow, cx| {
             let strength = |world: &World| {
                 let power = power
@@ -357,7 +356,7 @@ impl EffectDef for ApplyStatus {
                         came.push(super::apply_by(world, actor, by, effect, power, lasts));
                     }
                     let warded = came.iter().any(|came| matches!(came, Applied::Warded(_)));
-                    if reacts && warded && !came.contains(&Applied::Took) {
+                    if warded && !came.contains(&Applied::Took) {
                         EffectStep::Output(WARDED)
                     } else {
                         EffectStep::Done

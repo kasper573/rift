@@ -17,13 +17,13 @@ pub mod widget;
 use crate::core::content::ContentProblem;
 use crate::core::script::Behaviour;
 use crate::core::script::EventDef;
-use crate::core::script::Me;
 use crate::core::script::RunnerSpec;
+use crate::core::script::Stands;
 use crate::core::script::Value;
 use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
-use crate::core::script::has_heading;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
+use crate::core::script::has_trigger;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::category::{EquipmentCategoryDef, EquipmentCategoryId, HeldAs};
 use crate::systems::skill::SKILL_RUNNER;
@@ -921,6 +921,7 @@ pub const ICON_SIZE: (u32, u32) = (
 pub const CARD_SIZE: (u32, u32) = (256, 180);
 
 behaving! {
+lasts "While equipped";
 /// A thing a character carries, wears or uses: its pictures, its sounds, what sort of thing it is
 /// and what it does. What it leaves out of how it is worn, looks and sounds is its category's to
 /// say.
@@ -996,7 +997,7 @@ pub struct ItemDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Teaches")]
     skills: Option<Vec<SkillId>>,
-    /// Who may wear it: *me* is whoever would.
+    /// Who may wear it, asked of whoever would.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Available to")]
@@ -1208,13 +1209,13 @@ pub fn check_all(loading: &mut Loading) {
             "not worn",
             "a category with a slot",
         );
-        let used = has_heading::<WhenUsed>(&content, &item.does, &item.routines);
+        let used = has_trigger::<WhenUsed>(&content, &item.script, &item.routines);
         out_of_place(
             "/uses_skill",
             item.uses_skill.is_some(),
             !used,
             "uses a skill and used",
-            "one of the two: using it uses the skill, and its steps would never run",
+            "one of the two: using it uses the skill, and its script would never run",
         );
         if let Some(requires) = &item.requires
             && let Err(fault) = condition::check_stated(&content, requires)
@@ -1243,15 +1244,15 @@ pub fn check_all(loading: &mut Loading) {
             let problem = ContentProblem::new(
                 "never used",
                 id.path(&content),
-                "steps for its use on a material: using something worn or held puts it on",
+                "a script for its use on a material: using something worn or held puts it on",
             );
-            loading.row_warning(id, "/does", problem);
+            loading.row_warning(id, "/script", problem);
         }
         if !used && item.used_up && loading.says(&content, id, "/used_up") {
             let problem = ContentProblem::new(
                 "does nothing with used_up",
                 id.path(&content),
-                "used_up only beside steps for its use",
+                "used_up only beside a script for its use",
             );
             loading.row_error(id, "/used_up", problem);
         }
@@ -1477,7 +1478,7 @@ impl ItemId {
     /// What using the item comes to.
     pub fn kind(self, content: &Content) -> ItemKind<'_> {
         let def = self.get(content);
-        let used = || has_heading::<WhenUsed>(content, &def.does, &def.routines);
+        let used = || has_trigger::<WhenUsed>(content, &def.script, &def.routines);
         match def.wear(content) {
             Some(wear) => ItemKind::Equipment(wear),
             None if def.uses_skill.is_some() || used() => ItemKind::Usable {
@@ -2196,7 +2197,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             ITEM_RUNNER,
             RunnerSpec::named_row::<ItemDef>()
                 .starting_with_world()
-                .acting_as(Me::Subject)
+                .standing(Stands::AsSubject)
                 .lasting_from::<Activated>(),
         )
         .binder(|loading, content, bind| bind.behave_table::<ItemDef>(loading, content))

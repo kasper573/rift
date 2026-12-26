@@ -1,33 +1,60 @@
 //! What a thing does with mounts, and what it asks of them.
 
+use super::MOUNT_RUNNER;
 use super::effect::{Dismount, Mount};
 use super::query::Riding;
-use crate::core::script::formula::asking_words;
+use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::failing_steps;
-use crate::core::script::{Arrow, Expr, REFUSED, Vocabulary, Who, WhoAnywhere, Why};
+use crate::core::script::{
+    Arrow, Expr, REFUSED, Says, StepGroup, Vocabulary, Who, WhoAnywhere, Why, WordForm, WordSays,
+};
 use crate::systems::actor::{BodyDef, BodyId};
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<MountStep>("mount")
-        .step::<DismountStep>("dismount")
-        .word::<RidingWord>("riding")
+        .step::<MountStep>(
+            "mount",
+            StepGroup::Body,
+            Says::new(
+                "Mount",
+                "Seats someone on a mount.",
+                "*mount {who|@}* on {mount}",
+            ),
+        )
+        .step::<DismountStep>(
+            "dismount",
+            StepGroup::Body,
+            Says::new(
+                "Dismount",
+                "Takes someone off what they ride.",
+                "*dismount {who|@}*",
+            ),
+        )
+        .word::<RidingWord>(
+            "riding",
+            WordSays::new(WordForm::call(&[]), "Whether someone rides"),
+        )
+        .word::<RiderWord>("rider", WordSays::new(WordForm::Bare, "Who rides it"))
         .takes::<BodyDef>("body");
 }
 
 failing_steps! {
-    MountStep { mount: BodyId, who: Option<Who> } falls on Me fails [(REFUSED, Why::Refused)]
+    MountStep { mount: BodyId, who: Option<Who> } fails [(REFUSED, Why::Refused)]
         => |step, cx| Mount {
-            who: cx.who(&step.who),
+            who: cx.whom_or_itself(&step.who),
             mount: step.mount,
             next: Arrow::default(),
             refused: Arrow::default(),
         };
-    DismountStep { who: Option<WhoAnywhere> } falls on Me fails [(REFUSED, Why::Refused)] => |step, cx| Dismount {
-        who: cx.who(&step.who),
+    DismountStep { who: Option<WhoAnywhere> } fails [(REFUSED, Why::Refused)] => |step, cx| Dismount {
+        who: cx.whom_or_itself(&step.who),
         next: Arrow::default(),
         refused: Arrow::default(),
     };
+}
+
+owner_words! {
+    RiderWord for [MOUNT_RUNNER];
 }
 
 asking_words! {

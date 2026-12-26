@@ -140,9 +140,6 @@ fn fields_told(
             SETTINGS_FILE => &project.shapes.settings,
             path => (project.shapes).shape_of(table_of(path).unwrap_or_default()),
         };
-        if let ([_], Some(said)) = (changed, does::topic_step(root, &was, &now)) {
-            return Some(format!("{} · {said}", name_of(path, &now)));
-        }
         let whole = Told {
             project,
             after,
@@ -290,7 +287,7 @@ impl Told<'_> {
 /// as one: a list whose entries hold more than a value each is one field, whatever changed in
 /// it, and so is a list of numbers more than one of which changed. What holds several fields and
 /// is one value, as a place or a cursor's picture, is one field too, and says which it is of
-/// where only one of them changed. A list of what the thing does is told by its rows.
+/// where only one of them changed. What the thing does is told by its nodes and rows.
 fn differences(told: &Told, (was, now): (&Value, &Value), found: &mut Vec<FieldChange>) {
     let one_each = |list: &[Value]| !list.iter().any(|held| held.is_array() || held.is_object());
     if alike(was, now) {

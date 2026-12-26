@@ -35,6 +35,7 @@ pub struct PageLanding {
     nearest: Option<DrawnPart>,
     /// What was drawn nearest the place in the pass before.
     before: Option<DrawnPart>,
+    turning: PageTurning,
     /// Whether the page turns to the place only where it is out of sight.
     only_out_of_sight: bool,
     /// Whether the page has shown or selected anything at the place.
@@ -58,6 +59,24 @@ const STILL: u32 = 3;
 /// How much of the page shows round a place it turned to because that was out of sight.
 const AROUND: f32 = 24.0;
 
+/// Turns a page to what is drawn on it. A page asked to turn is drawn once more where it stood, and
+/// one asked again in that pass would turn as far a second time.
+#[derive(Clone, Debug, Default)]
+struct PageTurning {
+    asked: Option<u64>,
+}
+
+impl PageTurning {
+    fn to(&mut self, ui: &Ui, rect: Rect, align: Option<Align>) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if self.asked.is_none_or(|asked| asked + 1 != pass) {
+            self.asked = Some(pass);
+            ui.scroll_to_rect_animation(rect, align, egui::style::ScrollAnimation::none());
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Something new on a page, brought in sight once and followed until it stands still. What moves
 /// it out of sight after that is its user's own doing.
 #[derive(Clone, Debug, Default)]
@@ -65,6 +84,7 @@ pub(crate) struct ComesInSight {
     pass: Option<u64>,
     at: Pos2,
     still: u32,
+    turning: PageTurning,
 }
 
 impl ComesInSight {
@@ -84,13 +104,10 @@ impl ComesInSight {
             return;
         }
         let stood = self.pass.is_some() && self.at.distance(rect.min) < 1.0;
-        *self = ComesInSight {
-            pass: Some(pass),
-            at: rect.min,
-            still: if stood { self.still + 1 } else { 0 },
-        };
-        ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
-        ui.ctx().request_repaint();
+        self.still = if stood { self.still + 1 } else { 0 };
+        self.pass = Some(pass);
+        self.at = rect.min;
+        self.turning.to(ui, rect, None);
     }
 }
 
@@ -169,8 +186,7 @@ impl PageLanding {
         } else {
             (rect, Some(Align::Center))
         };
-        ui.scroll_to_rect_animation(shown, align, egui::style::ScrollAnimation::none());
-        ui.ctx().request_repaint();
+        self.turning.to(ui, shown, align);
     }
 
     /// Tells that the page selected what is at the place, as it does a thing in the world.

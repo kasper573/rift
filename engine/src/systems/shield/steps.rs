@@ -7,14 +7,30 @@ use serde_with::skip_serializing_none;
 use super::effects::{HoldShield, StripShield};
 use crate::core::content::SchemaMark;
 use crate::core::script::{
-    After, Arrow, FallsOn, Lowering, NumberFormula, RowDef, ScriptEffect, StepDef, Vocabulary,
-    WhoAllAnywhere,
+    Arrow, Entry, Lowering, NumberFormula, RowDef, Says, ScriptEffect, StepDef, StepGroup,
+    Vocabulary, WhoAllAnywhere,
 };
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<StripShieldStep>("strip_shield")
-        .row::<ShieldRow>("shield");
+        .step::<StripShieldStep>(
+            "strip_shield",
+            StepGroup::Fight,
+            Says::new(
+                "Strip shield",
+                "Takes a share or so many points of someone's shields.",
+                "*strip shield* of *{who}*< by {share} of it>< by {points} points>",
+            ),
+        )
+        .row::<ShieldRow>(
+            "shield",
+            Says::new(
+                "Shield",
+                "Takes blows before health.",
+                "*shield* of {points} points<?stays , staying when spent>",
+            )
+            .counted("points", "shield<?stays , staying when spent>"),
+        );
 }
 
 #[skip_serializing_none]
@@ -24,30 +40,27 @@ pub struct StripShieldStep {
     #[schemars(transform = SchemaMark::Share.with(true))]
     pub share: Option<NumberFormula>,
     pub points: Option<NumberFormula>,
-    pub who: Option<WhoAllAnywhere>,
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: WhoAllAnywhere,
 }
 
 impl StepDef for StripShieldStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
+    fn lower(&self, cx: &mut Lowering) -> Entry {
         let (by, share) = match (&self.share, &self.points) {
             (Some(share), None) => (share, true),
             (None, Some(points)) => (points, false),
             _ => {
                 cx.fault("one of two", "a share or points");
-                return after;
+                return Entry::Through(Arrow::default());
             }
         };
         let effect = StripShield {
-            who: cx.who(&self.who),
+            who: cx.whom(&self.who),
             by: cx.formula(by),
             share,
             next: Arrow::default(),
         };
-        cx.effect(effect, &after)
+        cx.effect(effect)
     }
 }
 

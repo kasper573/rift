@@ -57,9 +57,6 @@ impl EffectDef for OpenLookChange {
         self.who.is_none()
     }
     crate::outputs!(CHANGED => changed, CLOSED => closed);
-    fn fails(&self) -> &'static [&'static str] {
-        &[CLOSED]
-    }
     fn pauses(&self) -> bool {
         true
     }
@@ -102,7 +99,7 @@ impl EffectDef for OpenLookChange {
         let (opens, first, camera) = (self.opens.clone(), self.first.clone(), cx.camera());
         Ok(Box::new(move |world, flow, cx| {
             let Some(player) = effects::aimed_character(world, cx, &who) else {
-                return EffectStep::Done;
+                return EffectStep::Output(CLOSED);
             };
             if world.get::<Appearance>(player).is_none()
                 || !dialogue::card(
@@ -115,7 +112,7 @@ impl EffectDef for OpenLookChange {
                     camera,
                 )
             {
-                return EffectStep::Done;
+                return EffectStep::Output(CLOSED);
             }
             let step = world.resource_mut::<WindowSteps>().deal();
             world.entity_mut(player).insert((

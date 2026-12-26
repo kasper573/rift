@@ -15,7 +15,7 @@ use engine::core::content::{ContentFile, FieldsFile, default_file, fields_file};
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, chain, path, told};
 use ui::egui::{Key, Modifiers, PointerButton};
 use ui::field::FieldState;
 
@@ -409,7 +409,9 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
                 json!({ "type": "life", "who": [{ "what": path("npc", "wolf") }], "at": at(26.0, 10.0) }),
                 json!({
                     "type": "place",
-                    "does": [{ "when_entered": { "do": [{ "wait": { "seconds": 1 } }] } }],
+                    "script": chain(json!({ "when_entered": {} }), json!([
+                        { "wait": { "seconds": 1 } },
+                    ])),
                     "outlines": [[at(24.0, 20.0), at(28.0, 20.0), at(28.0, 24.0), at(24.0, 24.0)]],
                 }),
             ];
@@ -650,12 +652,12 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     page.mark(&mut editor, "/windows");
     support::settled(&mut editor);
     editor.tell_of_load();
-    let told = editor.messages.newest().expect("told").clone();
+    let message = editor.messages.newest().expect("told").clone();
     assert_eq!(
-        told.text,
+        message.text,
         "Byre is based on Shed and now needs a prop for its windows"
     );
-    let places = told.places;
+    let places = message.places;
     assert_eq!(places[0].file, path("building", "byre"));
     editor.undo();
     let project = support::settled(&mut editor);
@@ -674,16 +676,16 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
         file_of(&mut editor, &hut)["door"],
         json!(path("prop", "gap"))
     );
-    let told = editor.messages.newest().expect("told").clone();
-    let places = &told.places;
-    assert_eq!(places.len(), 1, "{told:?}");
+    let message = editor.messages.newest().expect("told").clone();
+    let places = &message.places;
+    assert_eq!(places.len(), 1, "{message:?}");
     assert_eq!(
         places[0].file,
         path("area", "close"),
         "a room is shut there"
     );
     let shut = "After this change close has a room no door leads to in Hut";
-    assert_eq!(told.text, shut);
+    assert_eq!(message.text, shut);
 
     editor.undo();
     support::settled(&mut editor);
@@ -696,8 +698,8 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
     assert!(editor.apply(edit));
     support::settled(&mut editor);
     editor.tell_of_load();
-    let told = editor.messages.newest().expect("told").text.clone();
-    assert_eq!(told, shut, "of the very scene the act was made in");
+    let message = editor.messages.newest().expect("told");
+    assert_eq!(message.text, shut, "of the very scene the act was made in");
     let (problems, warnings) = findings::counts(editor.project.as_ref().expect("a project"));
     assert_eq!(
         (problems, warnings),
@@ -734,9 +736,10 @@ fn an_act_says_what_it_leaves_wrong_with_other_things() {
             "type": "place",
             "name": "Cellar door",
             "outlines": [testkit::box_border([20.0, 20.0, 1.0, 1.0])],
-            "does": [{ "when_entered": { "who": "characters", "do": [
-                { "send_to": { "to": { "area": path("area", "close"), "x": 2.0, "y": 2.0 } } },
-            ] } }],
+            "script": chain(json!({ "when_entered": { "who": "characters" } }), json!([{ "send_to": {
+                "to": { "area": path("area", "close"), "x": 2.0, "y": 2.0 },
+                "who": told("visitor"),
+            } }])),
         }));
     });
     assert_eq!(

@@ -50,6 +50,8 @@ pub(crate) struct PageTerms {
     /// thing.
     pub heads: Vec<(&'static str, DrawsField)>,
     pub entries: Vec<(&'static str, EntryTerms)>,
+    /// What a field is called for the thing as it stands, where its type calls it something else.
+    pub called: HashMap<&'static str, &'static str>,
     /// What stands under the box of a field in place of what it is for.
     pub said: HashMap<&'static str, String>,
     /// The fields that can't be added now.

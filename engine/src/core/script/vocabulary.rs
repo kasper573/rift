@@ -7,14 +7,16 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::behaviour::NODE_FIELDS;
 use super::bind::Binder;
 use super::comes_to::Gives;
 use super::event::Run;
 use super::formula::WordDef;
+use super::handed::Hands;
 use super::kinds::{Kinds, Slot};
-use super::lower::FallsOn;
 use super::routine::{TAKEN_BY_ALL, Taken};
-use super::steps::{RowDef, StepDef, TriggerDef};
+use super::says::{Says, StepGroup, WordSays};
+use super::steps::{Dot, RowDef, ScriptOwner, StepDef, TriggerDef};
 use super::{
     BoxEnding, DialogueView, EffectDef, EventDef, Expr, FlowKey, GlobalPlayerId, PlaceDef,
     QueryDef, RunnerKind, RunnerSpec, VariableType, WordsDef,
@@ -37,10 +39,10 @@ pub struct Vocabulary {
     pub(super) triggers: Kinds<dyn TriggerDef>,
     pub(super) rows: Kinds<dyn RowDef>,
     pub(super) words: Kinds<dyn WordDef>,
-    /// What each step says of itself apart from any list, by the word it is written with.
+    /// What each step says of itself apart from any script, by the word it is written with.
     step_facts: HashMap<&'static str, StepFacts>,
-    /// The kinds of owner each lasting row is for, by the word it is written with.
-    row_owners: HashMap<&'static str, &'static [RunnerKind]>,
+    trigger_facts: HashMap<&'static str, TriggerFacts>,
+    row_facts: HashMap<&'static str, RowFacts>,
     /// What each word of formulas says of itself apart from any formula, by its name.
     word_facts: HashMap<&'static str, WordFacts>,
     taken: Vec<Taken>,
@@ -53,15 +55,31 @@ pub struct Vocabulary {
 }
 
 struct StepFacts {
+    group: StepGroup,
+    says: Says,
     owners: &'static [RunnerKind],
-    falls_on: Option<FallsOn>,
+    dots: &'static [Dot],
+    hands: fn(&ScriptOwner) -> Vec<Hands>,
+}
+
+struct TriggerFacts {
+    says: Says,
+    owners: &'static [RunnerKind],
+    is_of: fn(&ScriptOwner) -> bool,
+    hands: fn(&ScriptOwner) -> Vec<Hands>,
+}
+
+struct RowFacts {
+    says: Says,
+    owners: &'static [RunnerKind],
 }
 
 struct WordFacts {
+    says: WordSays,
+    names_owner: bool,
     asks_someone: bool,
     gives: Gives,
     owners: &'static [RunnerKind],
-    told_as: &'static [&'static str],
     is_shared: bool,
 }
 
@@ -126,7 +144,8 @@ impl Vocabulary {
             rows: Kinds::default(),
             words: Kinds::default(),
             step_facts: HashMap::new(),
-            row_owners: HashMap::new(),
+            trigger_facts: HashMap::new(),
+            row_facts: HashMap::new(),
             word_facts: HashMap::new(),
             taken: TAKEN_BY_ALL.to_vec(),
             people: None,
@@ -138,7 +157,7 @@ impl Vocabulary {
         };
         vocabulary.event::<Run>("run");
         super::formula::words(&mut vocabulary);
-        super::order::steps(&mut vocabulary);
+        super::order::scripting(&mut vocabulary);
         vocabulary.runner(
             RunnerKind::ANY,
             RunnerSpec::at(super::bind::any_site, |_, _| None),
@@ -191,14 +210,18 @@ impl Vocabulary {
         self
     }
 
-    /// A step lists do, written under `name`.
-    pub fn step<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    /// A step scripts do, written under `name`.
+    pub fn step<C>(&mut self, name: &'static str, group: StepGroup, says: Says) -> &mut Vocabulary
     where
         C: StepDef + Serialize + DeserializeOwned + JsonSchema,
     {
+        self.names_a_node(name);
         let facts = StepFacts {
+            group,
+            says,
             owners: C::owners(),
-            falls_on: C::falls_on(),
+            dots: C::dots(),
+            hands: C::hands,
         };
         self.step_facts.insert(name, facts);
         self.steps.add::<C>(
@@ -212,11 +235,19 @@ impl Vocabulary {
         self
     }
 
-    /// A heading steps stand under, written under `name`.
-    pub fn trigger<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    /// A trigger scripts begin by, written under `name`.
+    pub fn trigger<C>(&mut self, name: &'static str, says: Says) -> &mut Vocabulary
     where
         C: TriggerDef + Serialize + DeserializeOwned + JsonSchema,
     {
+        self.names_a_node(name);
+        let facts = TriggerFacts {
+            says,
+            owners: C::owners(),
+            is_of: C::is_of,
+            hands: C::hands,
+        };
+        self.trigger_facts.insert(name, facts);
         self.triggers.add::<C>(
             name,
             |held| Box::new(held),
@@ -229,11 +260,15 @@ impl Vocabulary {
     }
 
     /// A row that holds for as long as its owner's state lasts, written under `name`.
-    pub fn row<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    pub fn row<C>(&mut self, name: &'static str, says: Says) -> &mut Vocabulary
     where
         C: RowDef + Serialize + DeserializeOwned + JsonSchema,
     {
-        self.row_owners.insert(name, C::owners());
+        let facts = RowFacts {
+            says,
+            owners: C::owners(),
+        };
+        self.row_facts.insert(name, facts);
         self.rows.add::<C>(
             name,
             |held| Box::new(held),
@@ -246,15 +281,16 @@ impl Vocabulary {
     }
 
     /// A word of formulas, written with the type `name`.
-    pub fn word<C>(&mut self, name: &'static str) -> &mut Vocabulary
+    pub fn word<C>(&mut self, name: &'static str, says: WordSays) -> &mut Vocabulary
     where
         C: WordDef + Serialize + DeserializeOwned + JsonSchema,
     {
         let facts = WordFacts {
+            says,
+            names_owner: C::names_owner(),
             asks_someone: C::asks_someone(),
             gives: C::gives(),
             owners: C::owners(),
-            told_as: C::told_as(),
             is_shared: C::is_shared(),
         };
         self.word_facts.insert(name, facts);
@@ -399,21 +435,82 @@ impl Vocabulary {
         self.words.names()
     }
 
+    pub fn step_group(&self, word: &str) -> StepGroup {
+        self.step_facts(word).group
+    }
+
+    pub fn step_says(&self, word: &str) -> Says {
+        self.step_facts(word).says
+    }
+
     /// The kinds of owner the step written as `word` is for; every kind when it names none.
     pub fn step_owners(&self, word: &str) -> &'static [RunnerKind] {
         self.step_facts(word).owners
     }
 
-    /// Whom the step written as `word` falls on while it names nobody: nobody, where it is about
-    /// no one.
-    pub fn falls_on(&self, word: &str) -> Option<FallsOn> {
-        self.step_facts(word).falls_on
+    /// Whether `owner` can do the step written as `word`.
+    pub fn step_is_for(&self, word: &str, owner: &ScriptOwner) -> bool {
+        let owners = self.step_owners(word);
+        owners.is_empty() || owners.contains(&owner.kind)
+    }
+
+    /// The dots the nodes of the step written as `word` lead on by.
+    pub fn step_dots(&self, word: &str) -> &'static [Dot] {
+        self.step_facts(word).dots
+    }
+
+    /// What the nodes of the step written as `word` hand on in a script of `owner`.
+    pub fn step_hands(&self, word: &str, owner: &ScriptOwner) -> Vec<Hands> {
+        (self.step_facts(word).hands)(owner)
+    }
+
+    pub fn trigger_says(&self, word: &str) -> Says {
+        self.trigger_facts(word).says
+    }
+
+    /// The kinds of owner that have the trigger written as `word`: none where it only begins a part
+    /// of a routine.
+    pub fn trigger_owners(&self, word: &str) -> &'static [RunnerKind] {
+        self.trigger_facts(word).owners
+    }
+
+    /// Whether `owner` has the trigger written as `word`.
+    pub fn trigger_is_for(&self, word: &str, owner: &ScriptOwner) -> bool {
+        let facts = self.trigger_facts(word);
+        facts.owners.contains(&owner.kind) && (facts.is_of)(owner)
+    }
+
+    /// What the nodes of the trigger written as `word` hand on in a script of `owner`.
+    pub fn trigger_hands(&self, word: &str, owner: &ScriptOwner) -> Vec<Hands> {
+        (self.trigger_facts(word).hands)(owner)
+    }
+
+    pub fn row_says(&self, word: &str) -> Says {
+        self.row_facts(word).says
     }
 
     /// The kinds of owner the lasting row written as `word` is for; every kind something lasts
     /// on when it names none.
     pub fn row_owners(&self, word: &str) -> &'static [RunnerKind] {
-        (self.row_owners.get(word)).unwrap_or_else(|| panic!("no lasting row is written as {word}"))
+        self.row_facts(word).owners
+    }
+
+    pub fn word_says(&self, word: &str) -> WordSays {
+        self.word_facts(word).says
+    }
+
+    /// The word that names the one a script belongs to where that is a `kind`: none for a kind that
+    /// is no one.
+    pub fn owner_word(&self, kind: RunnerKind) -> Option<&'static str> {
+        self.word_names().find(|word| {
+            let facts = self.word_facts(word);
+            facts.names_owner && facts.owners.contains(&kind)
+        })
+    }
+
+    /// Whether the word of formulas written as `word` names whoever the script it is in belongs to.
+    pub fn names_owner(&self, word: &str) -> bool {
+        self.word_facts(word).names_owner
     }
 
     /// Whether the word of formulas written as `word` asks something of someone.
@@ -425,15 +522,9 @@ impl Vocabulary {
         self.word_facts(word).gives
     }
 
-    /// The kinds of owner whose steps may read `word`; every kind when it names none.
+    /// The kinds of owner whose scripts may read `word`; every kind when it names none.
     pub fn word_owners(&self, word: &str) -> &'static [RunnerKind] {
         self.word_facts(word).owners
-    }
-
-    /// The values a happening tells, one of which `word` is: it is nothing that is told when it
-    /// names none.
-    pub fn told_as(&self, word: &str) -> &'static [&'static str] {
-        self.word_facts(word).told_as
     }
 
     /// Whether every world of the game answers `word` alike, as a condition of the sky must be.
@@ -447,6 +538,26 @@ impl Vocabulary {
 
     fn step_facts(&self, word: &str) -> &StepFacts {
         (self.step_facts.get(word)).unwrap_or_else(|| panic!("no step is written as {word}"))
+    }
+
+    fn trigger_facts(&self, word: &str) -> &TriggerFacts {
+        (self.trigger_facts.get(word)).unwrap_or_else(|| panic!("no trigger is written as {word}"))
+    }
+
+    fn row_facts(&self, word: &str) -> &RowFacts {
+        (self.row_facts.get(word)).unwrap_or_else(|| panic!("no lasting row is written as {word}"))
+    }
+
+    /// Holds `name` to being one a node can be written under, which tells what the node is.
+    fn names_a_node(&self, name: &'static str) {
+        let taken = NODE_FIELDS
+            .into_iter()
+            .chain(self.step_names())
+            .chain(self.trigger_names());
+        assert!(
+            taken.into_iter().all(|taken| taken != name),
+            "two things of a script's nodes are written as {name}"
+        );
     }
 
     pub(super) fn people_host(&self) -> &PeopleHost {

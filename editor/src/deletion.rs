@@ -16,6 +16,8 @@ use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
+use crate::does;
+use crate::does::wiring::{self, Wiring};
 use crate::lists::{list_of, list_of_kind, one_of_kind};
 use crate::messages::{EditorMessage, MessageAction};
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -467,6 +469,19 @@ fn without(
         cuts.insert(cut.pointer);
     }
     cuts.extend(emptied_nodes(project, file, &cuts));
+    // What led to a node that goes leads on to what came after it.
+    let (nodes, cuts): (BTreeSet<String>, BTreeSet<String>) =
+        cuts.into_iter().partition(|cut| does::is_node(cut));
+    for node in &nodes {
+        let of = does::node_of(node);
+        let of = of.and_then(|(thing, key)| Some((value.pointer_mut(thing)?, key)));
+        if let Some((thing, key)) = of {
+            if let Some(mut script) = Wiring::of(thing) {
+                script.take_out(&key);
+            }
+            wiring::settle(thing);
+        }
+    }
     let cuts: BTreeSet<Vec<PointerStep>> = cuts.iter().map(|cut| steps_of(cut)).collect();
     // The last first, so that taking one out never moves another still to go.
     for cut in cuts.iter().rev() {
@@ -625,9 +640,12 @@ impl<'p> Shape<'p> {
         (self.is_line(value, row) && self.is_row(value, row)).then_some(row)
     }
 
-    /// Whether the line at `pointer` is a row of a list whose rows each say what they are by
-    /// their one key.
+    /// Whether the line at `pointer` is a node of a script, or a row of a list whose rows each say
+    /// what they are by their one key.
     fn is_row(&self, value: &Value, pointer: &str) -> bool {
+        if does::is_node(pointer) {
+            return true;
+        }
         let list = pointer.rsplit_once('/').map_or("", |(list, _)| list);
         let Some(SchemaKind::Array(rows)) = self
             .object(value, list)

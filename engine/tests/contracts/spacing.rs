@@ -12,7 +12,7 @@ use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::stat::StatKind;
 use engine::systems::{actor, skill, stat};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, path, script};
 
 const FIGHTERS: u32 = 1;
 const VICTIMS: u32 = 2;
@@ -676,10 +676,11 @@ fn roams(within: Option<Meters>) -> Value {
     if let Some(within) = within {
         wander["within"] = json!(within.0);
     }
-    json!({ "does": [{ "when_started": { "do": [{ "repeat": { "do": [
-        { "wander": wander },
-        { "wait": { "seconds": 0 } },
-    ] } }] } }] })
+    json!({ "script": script(json!({
+        "when_started": { "when_started": {}, "to": { "next": "wander" } },
+        "wander": { "wander": wander, "to": { "next": "wait" } },
+        "wait": { "wait": { "seconds": 0 }, "to": { "next": "wander" } },
+    })) })
 }
 
 fn resting(world: &World, actor: Entity) -> bool {

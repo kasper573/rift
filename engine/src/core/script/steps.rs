@@ -1,159 +1,51 @@
-//! What a thing does, as its file says it: rows that hold for as long as it lasts, headings with
-//! lists of steps under them, and lists other steps go to.
+//! What the nodes of a script may be, as the mechanic each is about declares it: the triggers that
+//! begin it, the steps they lead to, and the rows that hold for as long as a state lasts.
 
 use std::any::Any;
-use std::borrow::Cow;
-use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::fmt;
-use std::ops::Deref;
 
-use schemars::{JsonSchema, Schema, SchemaGenerator};
-use serde::de::value::SeqAccessDeserializer;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
-use serde::ser::Serializer;
-use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
-
-use super::formula::Formula;
-use super::kinds::registered_row;
-use super::lower::{After, FallsOn, Heading, Lowering, Them};
-use super::routine::{Handed, RoutineDef, RoutineId};
-use super::{Assignment, DialogueLine, RunnerKind, ScriptEffect, ScriptEvent};
+use super::behaviour::{DiagramPos, NodeKey};
+use super::formula::Why;
+use super::handed::{HandedOn, Hands};
+use super::kinds::{registered_kind, registered_row};
+use super::lower::{Entry, Facts, Lowering};
+use super::vocabulary::Vocabulary;
+use super::{Arrow, Choice, DialogueLine, NEXT, RunnerKind, ScriptEffect, ScriptEvent, Variable};
 use crate::core::content::Content;
 
-/// How deep lists of steps may stand inside lists.
-pub const MAX_LISTS_DEEP: usize = 16;
-
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Behaviour {
-    /// What undoes itself as the state it lasts for ends.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub while_active: Vec<WhileRow>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub does: Vec<Trigger>,
-    /// Lists that `go_to` jumps to and `run` does.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub topics: BTreeMap<String, Steps>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routines: Vec<RoutineUse>,
-    /// What saves call whoever says its lines, where that is not its owner's own identity.
-    pub heard_as: Option<String>,
+/// The thing whose script it is, as its nodes come to know it.
+pub struct ScriptOwner<'o> {
+    pub content: &'o Content,
+    pub kind: RunnerKind,
+    pub facts: &'o Facts,
+    /// What it is told each time its script begins, as a command is what was typed after it.
+    pub inputs: &'o BTreeMap<String, Variable>,
 }
 
-impl Behaviour {
-    pub fn is_empty(&self) -> bool {
-        self.while_active.is_empty()
-            && self.does.is_empty()
-            && self.topics.is_empty()
-            && self.routines.is_empty()
-    }
-
-    /// Every step under its headings and in its topics, with those of the lists inside them.
-    pub fn visit<'s>(&'s self, see: &mut impl FnMut(&'s Step)) {
-        for heading in &self.does {
-            heading.steps().visit(see);
-        }
-        for steps in self.topics.values() {
-            steps.visit(see);
-        }
-    }
+/// A way the nodes of a kind lead on by, told before one of them is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dot {
+    /// Every node of the kind has it.
+    Always(&'static str),
+    /// A node has it or not by what its fields say.
+    Sometimes(&'static str),
+    /// One for each thing of a list it holds, which says itself where it leads: the pointer of the
+    /// list from the node's body.
+    Each(&'static str),
 }
 
-/// Whether a heading of the kind `T` stands among `does` or among those of the routines in
-/// `routines`: told from the files alone, so what a thing is by what it answers holds while its
-/// steps are still being compiled.
-pub fn has_heading<T: TriggerDef>(
-    content: &Content,
-    does: &[Trigger],
-    routines: &[RoutineUse],
-) -> bool {
-    let is = |heading: &Trigger| heading.downcast_ref::<T>().is_some();
-    let read = content.table::<RoutineDef>();
-    does.iter().any(is)
-        || routines
-            .iter()
-            .filter_map(|used| read.get(used.routine))
-            .any(|routine| routine.does.iter().any(is))
+impl Dot {
+    /// The only way most steps go on by.
+    pub const ON: &'static [Dot] = &[Dot::Always(NEXT)];
+    /// The ways a step goes on by that may be unable to do what it says.
+    pub const ON_OR_UNABLE: &'static [Dot] = &[Dot::Always(NEXT), Dot::Always(super::IF_UNABLE)];
 }
 
-/// Whether every routine of `routines` was read: until then nothing is known of what a thing that
-/// uses them answers.
-pub fn routines_read(content: &Content, routines: &[RoutineUse]) -> bool {
-    let read = content.table::<RoutineDef>();
-    routines.iter().all(|used| read.get(used.routine).is_some())
-}
-
-/// Declares a kind of thing that says what it does: its own fields, then those of a behaviour,
-/// which stand in its file beside them. They are fields of the struct itself, since a file's
-/// errors are placed by the path serde reads them at.
-macro_rules! behaving {
-    (
-        $(#[$on:meta])*
-        pub struct $kind:ident {
-            $($(#[$field_on:meta])* $shown:vis $field:ident: $ty:ty,)*
-        }
-    ) => {
-        $(#[$on])*
-        pub struct $kind {
-            $($(#[$field_on])* $shown $field: $ty,)*
-            /// What undoes itself as the state it lasts for ends.
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
-            pub while_active: Vec<$crate::core::script::WhileRow>,
-            /// What it does, each heading with its steps.
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
-            pub does: Vec<$crate::core::script::Trigger>,
-            /// Lists of steps by name, for a step to jump to, or to do and come back from.
-            #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-            #[schemars(transform = $crate::core::content::laid_as_value)]
-            pub topics: std::collections::BTreeMap<String, $crate::core::script::Steps>,
-            /// Shared behaviour it also has.
-            #[serde(default, skip_serializing_if = "Vec::is_empty")]
-            pub routines: Vec<$crate::core::script::RoutineUse>,
-            /// What saves call whoever says its lines, where that is not its own identity.
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            #[schemars(transform = $crate::core::content::SchemaMark::Blank.with("its own identity"))]
-            pub heard_as: Option<String>,
-        }
-
-        impl $kind {
-            /// What it does, as its file says it.
-            pub fn behaviour(&self) -> $crate::core::script::Behaviour {
-                $crate::core::script::Behaviour {
-                    while_active: self.while_active.clone(),
-                    does: self.does.clone(),
-                    topics: self.topics.clone(),
-                    routines: self.routines.clone(),
-                    heard_as: self.heard_as.clone(),
-                }
-            }
-        }
-    };
-}
-
-pub(crate) use behaving;
-
-/// Shared behaviour an owner also has, with what it fills in of what the routine asks for.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RoutineUse {
-    /// The routine it has.
-    pub routine: RoutineId,
-    /// What it fills in, each under the name the routine asks for it by.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub with: BTreeMap<String, Handed>,
-}
-
-/// The name of a list among the `topics` of the same thing.
-#[derive(
-    JsonSchema, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct Topic(pub String);
-
-/// One thing a list does, as the mechanic it is about declares it.
+/// One thing a script does, or a way it goes.
+///
+/// What a thing does with its own body, as it turns or uses a skill, needs nobody named: the thing
+/// whose script it is does it unless the step says who. What is done to someone, as they are given
+/// an item or are hurt, always says to whom.
 pub trait StepDef: dyn_clone::DynClone + Any + Send + Sync {
     /// The kinds of owner the step is for; every kind when it names none.
     fn owners() -> &'static [RunnerKind]
@@ -163,96 +55,123 @@ pub trait StepDef: dyn_clone::DynClone + Any + Send + Sync {
         &[]
     }
 
-    /// Whom the step falls on while it names nobody: nobody, where it is about no one.
-    fn falls_on() -> Option<FallsOn>
+    /// The dots its nodes lead on by, the one they take when all goes well first.
+    fn dots() -> &'static [Dot]
     where
         Self: Sized,
     {
-        None
+        Dot::ON
     }
 
-    /// The entry of the step's nodes, given where the flow goes after it.
-    fn lower(&self, cx: &mut Lowering, after: After) -> After;
-
-    /// The lists inside it, in the order a page shows them.
-    fn lists(&self) -> Vec<&Steps> {
+    /// What its nodes hand on in a script of `owner`.
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands>
+    where
+        Self: Sized,
+    {
         Vec::new()
     }
 
-    /// The line it speaks, when it is one: lines that follow each other are left as one.
-    fn line(&self, _cx: &mut Lowering) -> Option<SpokenLine<'_>> {
-        None
+    /// Whether the node has the dot `dot`, one of those its kind has sometimes.
+    fn has_dot(&self, _dot: &str, _owner: RunnerKind) -> bool {
+        true
     }
 
-    /// What it writes down, when that is all it does: what is kept in a row is written at once.
-    fn assignment(&self, _cx: &mut Lowering) -> Option<Assignment> {
-        None
-    }
-
-    /// The names it keeps, which what stands after it may read.
-    fn keeps(&self) -> Vec<KeptName<'_>> {
+    /// The ways its own fields lead on by, as each answer of a line does.
+    fn ways(&self) -> Vec<HeldWay<'_>> {
         Vec::new()
     }
 
-    /// Whether what stands after it in its list is never reached.
-    fn never_goes_on(&self) -> bool {
-        false
+    /// What the node hands on that only its fields tell the names of.
+    fn hands_by_fields(&self, _owner: &ScriptOwner) -> Vec<HandedOn> {
+        Vec::new()
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry;
+
+    /// What it says in a talk, when it says anything there: lines that lead to each other are shown
+    /// as one.
+    fn spoken(&self, _cx: &mut Lowering) -> Option<Spoken> {
+        None
     }
 }
 
 dyn_clone::clone_trait_object!(StepDef);
 
-/// A line of a talk, with what is done when its listener walks away at it.
-pub struct SpokenLine<'s> {
-    pub line: DialogueLine,
-    pub left: Option<&'s Steps>,
+/// A way that leads on from a field of a node.
+pub struct HeldWay<'s> {
+    /// Where what leads on by it stands in what the node says.
+    pub pointer: String,
+    pub to: Option<&'s NodeKey>,
+    /// The bends of its wire, which stay with what leads on by it wherever that is moved.
+    pub bends: &'s [DiagramPos],
+}
+
+impl HeldWay<'_> {
+    /// Where the way says where it leads, in what the node says.
+    pub fn to_pointer(&self) -> String {
+        format!("{}/{TO}", self.pointer)
+    }
+}
+
+/// The field each thing a node lists says in where it leads.
+pub(super) const TO: &str = "to";
+
+/// What a node says in a talk: a line, the answers to it, or both.
+pub struct Spoken {
+    pub line: Option<DialogueLine>,
+    pub answers: Vec<Choice>,
     /// What saves call the line, where its words are not to tell.
-    pub id: Option<&'s str>,
+    pub id: Option<String>,
     /// What the line says, for a name of its own where it has no id.
     pub words: String,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct KeptName<'s> {
-    pub name: &'s str,
-    /// Whether the owner remembers it between its headings.
-    pub for_good: bool,
-    /// What is kept, where the step itself says: a topic that is run says it in its own steps.
-    pub value: Option<&'s Formula>,
-}
-
-/// A heading: what happens for its steps to run, as the mechanic that tells of it declares it.
+/// What happens for a script to begin, as the mechanic that tells of it declares it.
 pub trait TriggerDef: dyn_clone::DynClone + Any + Send + Sync {
-    fn steps(&self) -> &Steps;
+    /// The kinds of owner that have the trigger: none where it only begins a part of a routine.
+    fn owners() -> &'static [RunnerKind]
+    where
+        Self: Sized;
 
-    /// The event the heading answers for its owner.
-    fn event(&self, heading: &Heading) -> Result<ScriptEvent, NoHeading>;
-
-    /// Who *them* is in its steps.
-    fn them(&self, _owner: RunnerKind) -> Them {
-        Them::Nobody
+    /// Whether `owner`, of a kind that has the trigger, has it too, where not all of the kind do.
+    fn is_of(_owner: &ScriptOwner) -> bool
+    where
+        Self: Sized,
+    {
+        true
     }
 
-    /// The field of its owner its steps stand in, where that is not a row of what it does.
-    fn field(&self) -> Option<&'static str> {
-        None
+    /// What its nodes hand on in a script of `owner`.
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// The event the trigger answers for its owner, which has it.
+    fn event(&self, owner: &ScriptOwner) -> Result<ScriptEvent, NoTrigger>;
+
+    /// Whether the node hands on `name`, one of the values its kind hands on sometimes.
+    fn hands_it(&self, _name: &str) -> bool {
+        true
     }
 
     /// What goes before the first step.
-    fn before(&self, _cx: &mut Lowering, steps: After) -> After {
-        steps
+    fn before(&self, _cx: &mut Lowering, first: Arrow) -> Arrow {
+        first
     }
 }
 
 dyn_clone::clone_trait_object!(TriggerDef);
 
-/// Why a heading answers nothing for its owner.
+/// Why a trigger answers nothing for its owner, which has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoHeading {
-    /// An owner of its kind has no such heading.
-    NotHere,
-    /// The owner has it, and it lacks a value there.
+pub enum NoTrigger {
+    /// It lacks a value there.
     Needs(&'static str),
+    /// It says something in the field that means nothing there.
+    Unmeant(&'static str),
 }
 
 /// What an owner holds for as long as its state lasts, as the mechanic it is about declares it.
@@ -267,6 +186,11 @@ pub trait RowDef: dyn_clone::DynClone + Any + Send + Sync {
 
     fn lower(&self, cx: &mut Lowering) -> ScriptEffect;
 
+    /// What the formula of its field `field` is told beside what it asks its owner.
+    fn tells(&self, _field: &str) -> Vec<HandedOn> {
+        Vec::new()
+    }
+
     /// What saves call the row, where its place is not to tell.
     fn id(&self) -> Option<&str> {
         None
@@ -275,14 +199,14 @@ pub trait RowDef: dyn_clone::DynClone + Any + Send + Sync {
 
 dyn_clone::clone_trait_object!(RowDef);
 
-registered_row! {
+registered_kind! {
     /// A step of any registered kind.
-    Step of StepDef, kinds steps, called "a step"
+    Step of StepDef, kinds steps
 }
 
-registered_row! {
-    /// A heading of any registered kind, with its steps.
-    Trigger of TriggerDef, kinds triggers, called "a heading"
+registered_kind! {
+    /// A trigger of any registered kind.
+    Trigger of TriggerDef, kinds triggers
 }
 
 registered_row! {
@@ -290,151 +214,54 @@ registered_row! {
     WhileRow of RowDef, kinds rows, called "a row"
 }
 
-/// A list of steps, done from top to bottom.
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(transparent)]
-pub struct Steps(pub Vec<Step>);
-
-impl Deref for Steps {
-    type Target = [Step];
-
-    fn deref(&self) -> &[Step] {
-        &self.0
-    }
-}
-
-impl Steps {
-    /// Every step of the list and of the lists inside it.
-    pub fn visit<'s>(&'s self, see: &mut impl FnMut(&'s Step)) {
-        for step in self.iter() {
-            see(step);
-            for list in step.lists() {
-                list.visit(see);
-            }
-        }
-    }
-}
-
-impl JsonSchema for Steps {
-    fn schema_name() -> Cow<'static, str> {
-        Cow::Borrowed("Steps")
-    }
-
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        Vec::<Step>::json_schema(generator)
-    }
-}
-
-impl<'de> Deserialize<'de> for Steps {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Steps, D::Error> {
-        let Some(_deeper) = Deeper::enter() else {
-            return Err(de::Error::custom(format!(
-                "lists of steps stand at most {MAX_LISTS_DEEP} deep in each other"
-            )));
-        };
-        Vec::deserialize(deserializer).map(Steps)
-    }
-}
-
-thread_local! {
-    /// How many lists stand around what is being read: serde hands a list nothing of what it
-    /// stands in.
-    static LISTS_AROUND: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Deeper;
-
-impl Deeper {
-    fn enter() -> Option<Deeper> {
-        LISTS_AROUND.with(|around| {
-            let deeper = around.get() + 1;
-            (deeper <= MAX_LISTS_DEEP).then(|| {
-                around.set(deeper);
-                Deeper
-            })
+impl Step {
+    /// The dots the node leads on by where its script is of an `owner`, the one it takes when all
+    /// goes well first.
+    pub fn dots(&self, owner: RunnerKind) -> Vec<&'static str> {
+        let dots = Vocabulary::get().step_dots(self.name()).iter();
+        dots.filter_map(|dot| match *dot {
+            Dot::Always(dot) => Some(dot),
+            Dot::Sometimes(dot) => self.has_dot(dot, owner).then_some(dot),
+            Dot::Each(_) => None,
         })
+        .collect()
+    }
+
+    /// What the node hands on in a script of `owner`.
+    pub fn hands_on(&self, owner: &ScriptOwner) -> Vec<HandedOn> {
+        let dots = self.dots(owner.kind);
+        let hands = Vocabulary::get().step_hands(self.name(), owner).into_iter();
+        let handed = hands.flat_map(|hands| match hands {
+            Hands::Always(handed) | Hands::Sometimes(handed) => vec![handed],
+            Hands::ByFields => self.hands_by_fields(owner),
+        });
+        handed
+            .filter(|handed| handed.on.is_none_or(|dot| dots.contains(&dot)))
+            .collect()
     }
 }
 
-impl Drop for Deeper {
-    fn drop(&mut self) {
-        LISTS_AROUND.with(|around| around.set(around.get() - 1));
+impl Trigger {
+    /// What the node hands on in a script of `owner`.
+    pub fn hands_on(&self, owner: &ScriptOwner) -> Vec<HandedOn> {
+        let hands = Vocabulary::get().trigger_hands(self.name(), owner);
+        hands
+            .into_iter()
+            .filter_map(|hands| match hands {
+                Hands::Always(handed) => Some(handed),
+                Hands::Sometimes(handed) => self.hands_it(&handed.name).then_some(handed),
+                Hands::ByFields => None,
+            })
+            .collect()
     }
 }
 
-/// What is done when a step fails.
-#[derive(Clone, Debug)]
-pub enum Else {
-    /// The list goes on as if the step had not failed.
-    GoOn,
-    /// These steps, and then the list stops.
-    Steps(Steps),
-}
+/// How an effect fails: the output it takes then, and why that is.
+pub type Failure = (&'static str, Why);
 
-const GO_ON: &str = "go_on";
-
-impl Else {
-    pub fn lists(of: &Option<Else>) -> Vec<&Steps> {
-        match of {
-            Some(Else::Steps(steps)) => vec![steps],
-            _ => Vec::new(),
-        }
-    }
-}
-
-impl Serialize for Else {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Else::GoOn => serializer.serialize_str(GO_ON),
-            Else::Steps(steps) => steps.serialize(serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Else {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Else, D::Error> {
-        struct ElseVisitor;
-
-        impl<'de> Visitor<'de> for ElseVisitor {
-            type Value = Else;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "a list of steps or `{GO_ON}`")
-            }
-
-            fn visit_str<E: de::Error>(self, word: &str) -> Result<Else, E> {
-                if word == GO_ON {
-                    Ok(Else::GoOn)
-                } else {
-                    Err(E::unknown_variant(word, &[GO_ON]))
-                }
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, steps: A) -> Result<Else, A::Error> {
-                Steps::deserialize(SeqAccessDeserializer::new(steps)).map(Else::Steps)
-            }
-        }
-
-        deserializer.deserialize_any(ElseVisitor)
-    }
-}
-
-impl JsonSchema for Else {
-    fn schema_name() -> Cow<'static, str> {
-        Cow::Borrowed("Else")
-    }
-
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let steps = generator.subschema_for::<Steps>();
-        schemars::json_schema!({ "oneOf": [{ "type": "string", "const": GO_ON }, steps] })
-    }
-}
-
-/// Declares steps that do one effect and can't fail: what each holds, whom it falls on while it
-/// names nobody, and the effect made of it.
+/// Declares steps that do one effect and can't fail: what each holds, and the effect made of it.
 macro_rules! plain_steps {
     ($($step:ident { $($(#[$on:meta])* $field:ident: $ty:ty),* $(,)? }
-        $(falls on $falls:ident)?
         $(only for [$($owner:path),+])?
         => |$held:ident, $cx:ident| $effect:expr;)*) => {$(
         #[serde_with::skip_serializing_none]
@@ -445,10 +272,6 @@ macro_rules! plain_steps {
         }
 
         impl crate::core::script::StepDef for $step {
-            $(fn falls_on() -> Option<crate::core::script::FallsOn> {
-                Some(crate::core::script::FallsOn::$falls)
-            })?
-
             $(fn owners() -> &'static [crate::core::script::RunnerKind] {
                 &[$($owner),+]
             })?
@@ -456,22 +279,19 @@ macro_rules! plain_steps {
             fn lower(
                 &self,
                 $cx: &mut crate::core::script::Lowering,
-                after: crate::core::script::After,
-            ) -> crate::core::script::After {
+            ) -> crate::core::script::Entry {
                 let $held = self;
                 let effect = $effect;
-                $cx.effect(effect, &after)
+                $cx.effect(effect)
             }
         }
     )*};
 }
 
-/// Declares steps that do one effect, whose failures their `else` answers: what each holds, whom
-/// it falls on while it names nobody, the outputs its effect fails by with why, and the effect
-/// made of it.
+/// Declares steps that do one effect, which may be unable to: what each holds, the outputs its
+/// effect fails by with why, and the effect made of it.
 macro_rules! failing_steps {
     ($($step:ident { $($(#[$on:meta])* $field:ident: $ty:ty),* $(,)? }
-        $(falls on $falls:ident)?
         $(only for [$($owner:path),+])?
         fails [$(($output:expr, $why:expr)),+]
         => |$held:ident, $cx:ident| $effect:expr;)*) => {$(
@@ -480,66 +300,73 @@ macro_rules! failing_steps {
         #[serde(deny_unknown_fields)]
         pub struct $step {
             $($(#[$on])* pub $field: $ty,)*
-            pub r#else: Option<crate::core::script::Else>,
+        }
+
+        impl $step {
+            const FAILS: &'static [crate::core::script::Failure] = &[$(($output, $why)),+];
         }
 
         impl crate::core::script::StepDef for $step {
-            $(fn falls_on() -> Option<crate::core::script::FallsOn> {
-                Some(crate::core::script::FallsOn::$falls)
-            })?
-
             $(fn owners() -> &'static [crate::core::script::RunnerKind] {
                 &[$($owner),+]
             })?
 
+            fn dots() -> &'static [crate::core::script::Dot] {
+                crate::core::script::Dot::ON_OR_UNABLE
+            }
+
+            fn hands(
+                _owner: &crate::core::script::ScriptOwner,
+            ) -> Vec<crate::core::script::Hands> {
+                vec![crate::core::script::HandedOn::why(Self::FAILS).always()]
+            }
+
             fn lower(
                 &self,
                 $cx: &mut crate::core::script::Lowering,
-                after: crate::core::script::After,
-            ) -> crate::core::script::After {
+            ) -> crate::core::script::Entry {
                 let $held = self;
                 let effect = $effect;
-                $cx.failing(effect, &after, &self.r#else, &[$(($output, $why)),+])
-            }
-
-            fn lists(&self) -> Vec<&crate::core::script::Steps> {
-                crate::core::script::Else::lists(&self.r#else)
+                $cx.failing(effect, Self::FAILS)
             }
         }
     )*};
 }
 
-/// Declares headings: what each holds beside its steps, the event it answers, and who *them* is.
-macro_rules! headings {
-    ($($heading:ident { $($(#[$on:meta])* $field:ident: $ty:ty),* $(,)? }
-        them |$owner:ident| $them:expr;
-        answers |$held:ident, $at:ident| $event:expr;)*) => {$(
+/// Declares triggers: what each holds, the kinds of owner that have it, the event it answers there,
+/// what it hands on, and what goes before the first step.
+macro_rules! triggers {
+    ($($trigger:ident { $($(#[$on:meta])* $field:ident: $ty:ty),* $(,)? }
+        of $owners:expr,
+        answers |$held:ident, $at:ident| $event:expr
+        $(, hands on |$owner:ident| $handed:expr)?;)*) => {$(
         #[serde_with::skip_serializing_none]
         #[derive(schemars::JsonSchema, Clone, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
-        pub struct $heading {
+        pub struct $trigger {
             $($(#[$on])* pub $field: $ty,)*
-            pub r#do: crate::core::script::Steps,
         }
 
-        impl crate::core::script::TriggerDef for $heading {
-            fn steps(&self) -> &crate::core::script::Steps {
-                &self.r#do
+        impl crate::core::script::TriggerDef for $trigger {
+            fn owners() -> &'static [crate::core::script::RunnerKind] {
+                $owners
             }
+
+            $(fn hands(
+                $owner: &crate::core::script::ScriptOwner,
+            ) -> Vec<crate::core::script::Hands> {
+                $handed
+            })?
 
             fn event(
                 &self,
-                $at: &crate::core::script::Heading,
-            ) -> Result<crate::core::script::ScriptEvent, crate::core::script::NoHeading> {
+                $at: &crate::core::script::ScriptOwner,
+            ) -> Result<crate::core::script::ScriptEvent, crate::core::script::NoTrigger> {
                 let $held = self;
                 $event
-            }
-
-            fn them(&self, $owner: crate::core::script::RunnerKind) -> crate::core::script::Them {
-                $them
             }
         }
     )*};
 }
 
-pub(crate) use {failing_steps, headings, plain_steps};
+pub(crate) use {failing_steps, plain_steps, triggers};

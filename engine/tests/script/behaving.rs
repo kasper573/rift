@@ -21,7 +21,7 @@ use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
 use engine::systems::status::StatusEffectDef;
 use serde_json::{Value, json};
-use testkit::{Declared, Game, Sim, path};
+use testkit::{Declared, Game, Sim, chain, path, told};
 
 use crate::game::{game, parse_in, spawn};
 
@@ -40,7 +40,7 @@ pub fn try_load(game: Game) -> Result<Content, String> {
     game.try_load().map_err(|report| report.to_string())
 }
 
-/// `game` with the routine `name`, whose topics and inputs are `fields`.
+/// `game` with the routine `name`, whose script and what it asks for are `fields`.
 pub fn routine(game: Game, name: &str, fields: &Value) -> Game {
     game.routine(name, fields.clone())
 }
@@ -80,7 +80,9 @@ fn goods() -> Game {
                 "name": "Mend",
                 "icon": icon,
                 "points": [1],
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 1, "who": told("target") } },
+                ])),
             }),
         )
         .row("skill", "tough", json!({ "name": "Tough", "icon": icon, "points": [1] }))
@@ -124,14 +126,17 @@ fn goods() -> Game {
         .routine(
             "bank",
             json!({
-                "asks": { "fee": { "takes": "whole_number" } },
-                "topics": {
-                    "pay": [
-                        { "take": { "items": [{ "item": path("item", "gold"), "count": { "type": "input", "input": "fee" } }] } },
-                        { "keep": { "name": "paid", "value": true } },
-                    ],
-                    "queue": [{ "wait": { "seconds": 1 } }],
+                "asks": {
+                    "fee": { "takes": "whole_number" },
+                    "payer": { "takes": "player_here" },
                 },
+                "script": chain(json!({ "when_run": {} }), json!([
+                    { "take": {
+                        "items": [{ "item": path("item", "gold"), "count": told("fee") }],
+                        "who": told("payer"),
+                    } },
+                    { "keep": { "name": "paid", "value": true } },
+                ])),
             }),
         )
 }
@@ -318,18 +323,15 @@ pub fn flow_order(
                 .into_iter()
                 .map(|(_, to)| number(to))
                 .collect();
-            (told(content, &nodes[*name]), leads)
+            (does(content, &nodes[*name]), leads)
         })
         .collect()
 }
 
 /// What a node does, without where it goes on.
-fn told(content: &Content, node: &Node) -> Value {
+fn does(content: &Content, node: &Node) -> Value {
     use engine::core::content::{ContentScope, with_content};
-    if let Node::End { of } = node {
-        return json!({ "end": format!("{of:?}") });
-    }
-    if let Node::RunTopic(run) = node {
+    if let Node::RunPart(run) = node {
         return json!({ "runs": flow_order(content, &run.callee.nodes), "keeps": run.keeps });
     }
     let mut node = node.clone();

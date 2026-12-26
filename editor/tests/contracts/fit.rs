@@ -1,7 +1,7 @@
 use editor::app::Editor;
 use editor::row_form;
 use serde_json::json;
-use testkit::path;
+use testkit::{chain, path};
 use ui::egui;
 
 use crate::support::{self, Frames};
@@ -10,18 +10,17 @@ const WIDTH: f32 = 300.0;
 const GUARD: &str = "world/areas/island/npcs/a_rather_long_named_harbour_guard";
 
 fn open(scratch: &tempfile::TempDir) -> Editor {
-    let says = |text: &str| json!({ "say": { "text": text, "by": path("npc", GUARD) } });
+    let by = path("npc", GUARD);
+    let long = "A line long enough that it has to wrap to stay inside the card it is written in, twice over at least.";
+    let answer = "A choice long enough that it has to wrap to stay inside its card as well.";
     let game = support::game().npc(
         GUARD,
         10.0,
         json!({
-            "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-                says("Short."),
-                says("A line long enough that it has to wrap to stay inside the card it is written in, twice over at least."),
-                { "choose": [
-                    { "label": "A choice long enough that it has to wrap to stay inside its card as well." },
-                ] },
-            ] } }],
+            "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), json!([
+                { "dialogue": { "text": "Short.", "by": by } },
+                { "dialogue": { "text": long, "by": by, "answers": [{ "label": answer }] } },
+            ])),
         }),
     );
     support::open(game, scratch)

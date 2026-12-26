@@ -8,7 +8,7 @@ use engine::core::content::SETTINGS_FILE;
 use engine::core::work::Work;
 use engine::systems::npc::NpcDef;
 use serde_json::json;
-use testkit::path;
+use testkit::{chain, path};
 
 use crate::support::{self, game_folder};
 
@@ -52,7 +52,8 @@ fn a_game_opens_by_any_path_to_its_folder_whatever_the_folder_is_called() {
 #[test]
 fn a_game_with_something_wrong_in_a_thing_opens_without_the_thing_and_lists_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let broken = json!({ "does": [{ "when_started": { "do": [{ "no_such_step": {} }] } }] });
+    let broken =
+        json!({ "script": chain(json!({ "when_started": {} }), json!([{ "no_such_step": {} }])) });
     let runs = json!({ "routines": [{ "routine": path("routine", "broken") }] });
     support::game()
         .routine("broken", broken)

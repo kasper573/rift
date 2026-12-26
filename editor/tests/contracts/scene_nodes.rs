@@ -25,7 +25,7 @@ use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use engine::systems::build;
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{Game, HEIGHTS, Map, TURF, box_footprint, boxes_glb, path};
+use testkit::{Game, HEIGHTS, Map, TURF, box_footprint, boxes_glb, chain, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area};
@@ -479,8 +479,9 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
         .iter()
         .filter(|module| match &module.module {
             AreaModule::Place(place) => {
-                let mut does = place.does.iter();
-                does.any(|heading| heading.downcast_ref::<WhenEntered>().is_some())
+                let script = place.script.as_ref();
+                let mut triggers = script.into_iter().flat_map(|script| script.triggers());
+                triggers.any(|(_, trigger)| trigger.downcast_ref::<WhenEntered>().is_some())
             }
             _ => false,
         })
@@ -1122,26 +1123,30 @@ fn inside_a_building_a_click_picks_the_door_in_a_wall_and_the_room_on_its_floor(
     );
 }
 
-/// A list a copy says of its own takes no more of what its group changes there, and the copy's
+/// A script a copy says of its own takes no more of what its group changes there, and the copy's
 /// panel says so where it says one.
 #[test]
-fn a_copy_tells_which_of_its_lists_stand_alone() {
+fn a_copy_tells_that_its_script_stands_alone() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let waits =
-        |seconds: u32| json!([{ "when_used": { "do": [{ "wait": { "seconds": seconds } }] } }]);
+    let waits = |seconds: u32| {
+        chain(
+            json!({ "when_used": {} }),
+            json!([{ "wait": { "seconds": seconds } }]),
+        )
+    };
     let wheel = json!({
         "type": "thing",
         "name": "wheel",
         "at": { "x": 0.5, "y": 0.5 },
         "use": {},
-        "does": waits(1),
+        "script": waits(1),
     });
     let copy = |y: f32, own: Value| json!({ "type": "group", "based_on": path("group", "cart"), "at": { "x": 2.0, "y": y }, "own": { "wheel": own } });
     let game = support::game()
         .group("cart", json!([wheel]))
         .edit_scene(support::AREA, |scene| {
             *scene = json!([
-                copy(1.0, json!({ "does": waits(2) })),
+                copy(1.0, json!({ "script": waits(2) })),
                 copy(3.0, json!({ "turn": 90.0 })),
             ]);
         });
@@ -1153,7 +1158,7 @@ fn a_copy_tells_which_of_its_lists_stand_alone() {
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![node.to_owned()]);
         let at = window.frame(&mut editor, Vec::new()).at("wheel");
         let drawn = window.click_at(&mut editor, at, egui::PointerButton::Primary);
-        let told = drawn.any(|text| text == "This list stands alone");
+        let told = drawn.any(|text| text == "This script stands alone");
         assert_eq!(told, alone, "{node}: {drawn:?}");
     }
 }

@@ -8,7 +8,7 @@ use engine::systems::item::{self, Inventory, ItemDef, ItemId};
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status;
 use serde_json::json;
-use testkit::{Game, Map, Sim};
+use testkit::{Game, Map, Sim, chain};
 
 #[test]
 fn a_lowered_maximum_pulls_health_and_mana_down_to_it() {
@@ -186,7 +186,9 @@ fn dressing_room() -> Sim {
             "potion",
             json!({
                 "category": "material",
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": "full" } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": "full", "who": { "type": "user" } } },
+                ])),
             }),
         )
         .worn(

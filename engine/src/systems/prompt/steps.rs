@@ -1,48 +1,89 @@
 //! What a thing does with goods handed over in a talk.
 
-use super::query::Offered;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
+
+use super::query::JustOffered;
 use super::{ItemPrompt, TakeOffer};
 use crate::core::content::SchemaMark;
-use crate::core::script::formula::plain_words;
 use crate::core::script::steps::failing_steps;
-use crate::core::script::{Arrow, CLOSED, Expr, FallsOn, REFUSED, Vocabulary, Who, Why};
+use crate::core::script::{
+    Arrow, CLOSED, ComesTo, Dot, Entry, Expr, Formula, HandedOn, Hands, Lowering, REFUSED, Says,
+    ScriptOwner, StepDef, StepGroup, ValueType, Vocabulary, Who, Why,
+};
 use crate::systems::dialogue::text::ScriptText;
-use crate::systems::item::ItemId;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<AskForItemsStep>("ask_for_items")
-        .step::<TakeOfferedStep>("take_offered")
-        .word::<OfferedWord>("offered");
+        .step::<AskForItemsStep>(
+            "ask_for_items",
+            StepGroup::Goods,
+            Says::new(
+                "Ask for items",
+                "Opens a window someone puts items in.",
+                "*ask {who} for items*: {title}, {slots} slots",
+            ),
+        )
+        .step::<TakeOfferedStep>(
+            "take_offered",
+            StepGroup::Goods,
+            Says::new(
+                "Take what was offered",
+                "Takes the items someone put in the window.",
+                "*take* {offered}",
+            ),
+        );
+}
+
+const HANDED_OVER: &str = "handed_over";
+
+#[skip_serializing_none]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskForItemsStep {
+    pub title: String,
+    pub text: Option<ScriptText>,
+    #[schemars(transform = SchemaMark::Lacked.with("a number of slots"))]
+    pub slots: u32,
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: Who,
+}
+
+impl StepDef for AskForItemsStep {
+    fn dots() -> &'static [Dot] {
+        &[Dot::Always(HANDED_OVER), Dot::Always(CLOSED)]
+    }
+
+    fn hands(_owner: &ScriptOwner) -> Vec<Hands> {
+        let offered = |_: &mut Lowering| Expr::query(JustOffered {});
+        let offered = HandedOn::noted("offered", ValueType::Offer, offered);
+        vec![offered.on(HANDED_OVER).always()]
+    }
+
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let effect = ItemPrompt {
+            who: cx.whom(&self.who),
+            title: self.title.clone(),
+            text: self.text.as_ref().map(|text| text.lowered(cx)),
+            slots: self.slots,
+            submitted: Arrow::default(),
+            closed: Arrow::default(),
+        };
+        let handed_over = cx.out(HANDED_OVER);
+        let closed = cx.out(CLOSED);
+        cx.answering(effect, handed_over, vec![(CLOSED, closed)])
+    }
 }
 
 failing_steps! {
-    AskForItemsStep {
-        title: String,
-        text: Option<ScriptText>,
-        #[schemars(transform = SchemaMark::Lacked.with("a number of slots"))]
-        slots: u32,
-        who: Option<Who>,
-    } falls on Them fails [(CLOSED, Why::Declined)] => |step, cx| {
-        ItemPrompt {
-            who: cx.who(&step.who),
-            title: step.title.clone(),
-            text: step.text.as_ref().map(|text| text.lowered(cx)),
-            slots: step.slots,
-            submitted: Arrow::default(),
-            closed: Arrow::default(),
-        }
-    };
-    TakeOfferedStep { who: Option<Who> } falls on Them fails [(REFUSED, Why::Refused)] => |step, cx| TakeOffer {
-        who: cx.who(&step.who),
+    TakeOfferedStep {
+        #[schemars(transform = SchemaMark::Lacked.with("what was offered"))]
+        #[schemars(transform = ComesTo::one_of([ValueType::Offer]).mark())]
+        offered: Formula,
+    } fails [(REFUSED, Why::Refused)] => |step, cx| TakeOffer {
+        offered: cx.formula(&step.offered),
         done: Arrow::default(),
         refused: Arrow::default(),
-    };
-}
-
-plain_words! {
-    OfferedWord { item: Option<ItemId> } gives Integer => |word, cx| {
-        let of = cx.who_or(&None::<Who>, FallsOn::Them).map(Box::new);
-        Expr::query(Offered { of, item: word.item })
     };
 }

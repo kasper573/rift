@@ -24,7 +24,7 @@ use crate::core::content::{
 };
 use crate::core::script::DialogueCamera;
 use crate::core::script::YesNoFormula;
-use crate::core::script::steps::behaving;
+use crate::core::script::behaviour::behaving;
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectDef, EffectStep, ScriptFault, Value,
 };
@@ -229,7 +229,7 @@ pub struct ShopWare {
     #[schemars(title = "Restocks after")]
     #[schemars(transform = SchemaMark::Above.with(0))]
     pub restock: Option<Seconds>,
-    /// Who may buy it: *me* is the buyer.
+    /// Who may buy it, asked of the buyer.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
@@ -261,7 +261,7 @@ pub struct ShopBuys {
     pub sort: Option<BoughtSort>,
     /// What the shop pays for each one.
     pub pays: Vec<ItemStack>,
-    /// Who may sell it: *me* is the seller.
+    /// Who may sell it, asked of the seller.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]

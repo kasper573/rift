@@ -1,8 +1,9 @@
 //! What the trees of expressions come to by themselves, and trees made of others.
 
-use serde_json::{Map, Value};
+use engine::core::script::WordForm;
+use serde_json::Value;
 
-use super::words::{Form, Words};
+use super::words::Words;
 
 /// The number `tree` comes to where every word of it is a number `known` knows or a sum of
 /// such: none where it asks what only the running game can answer.
@@ -16,7 +17,7 @@ pub fn worked_out(tree: &Value, known: &dyn Fn(&Value) -> Option<f64>) -> Option
     let word = held.get(&words.tag)?.as_str()?;
     let of = |field: &str| worked_out(held.get(field)?, known);
     match words.shape(word)?.form {
-        Form::Sign { a, b, .. } => {
+        WordForm::Sign { a, b, .. } => {
             let (a, b) = (of(a)?, of(b)?);
             match word {
                 "+" => Some(a + b),
@@ -26,9 +27,9 @@ pub fn worked_out(tree: &Value, known: &dyn Fn(&Value) -> Option<f64>) -> Option
                 _ => None,
             }
         }
-        Form::Call { takes: [a, b], .. } if word == "min" => Some(of(a)?.min(of(b)?)),
-        Form::Call { takes: [a, b], .. } if word == "max" => Some(of(a)?.max(of(b)?)),
-        Form::Call {
+        WordForm::Call { takes: [a, b], .. } if word == "min" => Some(of(a)?.min(of(b)?)),
+        WordForm::Call { takes: [a, b], .. } if word == "max" => Some(of(a)?.max(of(b)?)),
+        WordForm::Call {
             takes: [of_field], ..
         } if word == "round" => Some(of(of_field)?.round()),
         _ => known(tree),
@@ -59,7 +60,7 @@ const HUNDRED: f64 = 100.0;
 fn by_hundred(tree: &Value, sign: &str, undone: &str) -> Value {
     let words = Words::get();
     let between = |sign: &str| match words.shape(sign)?.form {
-        Form::Sign { a, b, .. } => Some((a, b)),
+        WordForm::Sign { a, b, .. } => Some((a, b)),
         _ => None,
     };
     let Value::Object(held) = tree else {
@@ -75,11 +76,10 @@ fn by_hundred(tree: &Value, sign: &str, undone: &str) -> Value {
     let Some((first, second)) = between(sign) else {
         return tree.clone();
     };
-    let mut whole = Map::new();
-    whole.insert(words.tag.clone(), Value::String(sign.to_owned()));
-    whole.insert(first.to_owned(), tree.clone());
-    whole.insert(second.to_owned(), number_value(HUNDRED));
-    Value::Object(whole)
+    words.tree(
+        sign,
+        [(first, tree.clone()), (second, number_value(HUNDRED))],
+    )
 }
 
 /// The word a formula's tree says its name in, and that name: `own` and which of its numbers.
@@ -88,7 +88,9 @@ pub fn word_of(tree: &Value) -> Option<(&str, Option<&str>)> {
     let held = tree.as_object()?;
     let word = held.get(&words.tag)?.as_str()?;
     let said = match words.shape(word)?.form {
-        Form::Own { field } | Form::Stat { field } => held.get(field)?.as_str(),
+        WordForm::OwnWordOfField { field } | WordForm::WordOfField { field } => {
+            held.get(field)?.as_str()
+        }
         _ => None,
     };
     Some((word, said))

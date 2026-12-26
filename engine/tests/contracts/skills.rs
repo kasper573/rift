@@ -20,7 +20,7 @@ use engine::systems::skill::{
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::{actor, reach};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, script, told};
 
 #[test]
 fn learning_takes_the_whole_plan_or_nothing() {
@@ -602,7 +602,7 @@ fn yard() -> (Sim, Entity) {
                     "points": [1, 1],
                     "cooldown": 6.0,
                 }),
-                strike(),
+                strike("targets"),
             ),
         )
         .row(
@@ -618,7 +618,7 @@ fn yard() -> (Sim, Entity) {
                     "cooldown": 2.0,
                     "uses_up": [{ "item": "knife.item.json" }],
                 }),
-                strike(),
+                strike("target"),
             ),
         )
         .row(
@@ -633,7 +633,7 @@ fn yard() -> (Sim, Entity) {
                     "max_targets": 1,
                     "points": [1],
                 }),
-                strike(),
+                strike("targets"),
             ),
         )
         .row(
@@ -649,7 +649,7 @@ fn yard() -> (Sim, Entity) {
                         path("categories", "spear"),
                     ],
                 }),
-                strike(),
+                strike("target"),
             ),
         )
         .equipment_category("blade")
@@ -662,8 +662,8 @@ fn yard() -> (Sim, Entity) {
                 json!({ "target": "enemy", "points": [1], "basic_attack": true }),
                 on_use(json!([
                     { "animate": { "move": "attack" } },
-                    { "heal": { "restores": "mana", "amount": 1.0, "who": { "type": "me" } } },
-                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+                    { "heal": { "restores": "mana", "amount": 1.0, "who": { "type": "user" } } },
+                    damages("target"),
                 ])),
             ),
         )
@@ -691,7 +691,9 @@ fn yard() -> (Sim, Entity) {
                 "category": "material",
                 "stack": 5,
                 "used_up": true,
-                "does": when_used(json!([{ "heal": { "restores": "mana", "amount": 10.0 } }])),
+                "script": when_used(json!([
+                    { "heal": { "restores": "mana", "amount": 10.0, "who": { "type": "user" } } },
+                ])),
             }),
         )
         .item(
@@ -699,7 +701,9 @@ fn yard() -> (Sim, Entity) {
             json!({
                 "category": "material",
                 "used_up": true,
-                "does": when_used(json!([{ "heal": { "restores": "mana", "amount": 1.0 } }])),
+                "script": when_used(json!([
+                    { "heal": { "restores": "mana", "amount": 1.0, "who": { "type": "user" } } },
+                ])),
             }),
         )
         .item("knife", json!({ "category": "material", "stack": 20 }))
@@ -707,11 +711,17 @@ fn yard() -> (Sim, Entity) {
             "draught",
             json!({
                 "category": "material",
-                "does": when_used(json!([
-                    { "ask_skill_reset": {} },
-                    { "take": { "items": [{ "item": "this" }] } },
-                    { "reset_skills": {} },
-                ])),
+                "script": script(json!({
+                    "when_used": { "when_used": {}, "to": { "next": "ask" } },
+                    "ask": {
+                        "ask_skill_reset": { "who": { "type": "user" } }, "to": { "accepted": "take" },
+                    },
+                    "take": {
+                        "take": { "items": [{ "item": "this" }], "who": { "type": "user" } },
+                        "to": { "next": "reset" },
+                    },
+                    "reset": { "reset_skills": { "who": { "type": "user" } } },
+                })),
             }),
         )
         .npc("dummy", 100.0, json!({}))
@@ -783,23 +793,33 @@ fn self_skill(name: &str, behaviour: Value) -> Value {
 }
 
 fn on_use(steps: Value) -> Value {
-    json!({ "does": when_used(steps) })
+    json!({ "script": when_used(steps) })
 }
 
 /// What a thing does when it is used.
 fn when_used(steps: Value) -> Value {
-    json!([{ "when_used": { "do": steps } }])
+    chain(json!({ "when_used": {} }), steps)
 }
 
 fn breathing() -> Value {
-    on_use(json!([{ "heal": { "amount": { "type": "stat", "stat": "damage" } } }]))
+    on_use(json!([{ "heal": {
+        "amount": { "type": "stat", "stat": "damage" }, "who": { "type": "user" },
+    } }]))
 }
 
-fn strike() -> Value {
+fn strike(whom: &str) -> Value {
     on_use(json!([
         { "animate": { "move": "attack" } },
-        { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
+        damages(whom),
     ]))
+}
+
+fn damages(whom: &str) -> Value {
+    json!({ "damage": {
+        "type": "none",
+        "amount": { "type": "stat", "stat": "damage" },
+        "who": told(whom),
+    } })
 }
 
 /// Sends the first client's request and lets the world answer it.

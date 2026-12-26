@@ -13,7 +13,7 @@ use crate::systems::mention::Mention;
 use crate::systems::requirement::Describers;
 use crate::systems::skill;
 use crate::systems::skill::SkillId;
-use crate::systems::skill::{ReadsStat, SkillStat, Targeting};
+use crate::systems::skill::{ReadsStat, SkillStat};
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SkillRank {
@@ -100,7 +100,7 @@ impl QueryDef for SkillTargets {
 
     fn value_type(&self, cx: &Compiler) -> ValueType {
         match skill_of(cx).map(|skill| skill.targeting(cx.content)) {
-            Ok(Targeting::User | Targeting::Single { .. }) => ValueType::Actor,
+            Ok(targeting) if targeting.is_on_one() => ValueType::Actor,
             _ => ValueType::Actors,
         }
     }

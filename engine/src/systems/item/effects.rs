@@ -29,7 +29,6 @@ use crate::systems::command;
 use crate::systems::equipment;
 use crate::systems::messages;
 use crate::systems::movement::{self, Position};
-use crate::systems::player::PlayedBy;
 use crate::systems::visibility::Presence;
 
 /// Takes items, all or nothing, and pays what it gives: what has no room in the bag is sent as a
@@ -206,8 +205,9 @@ pub struct SpawnGroundItems {
     pub items: Vec<ItemStack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Spot>,
-    #[serde(rename = "for")]
-    pub for_whom: GroundItemsFor,
+    /// The one player who sees them and may pick them up: everyone without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_by: Option<Expr>,
     /// Without one, as long as the game's drops last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<Expr>,
@@ -248,21 +248,11 @@ impl Spot {
     }
 }
 
-#[derive(JsonSchema, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GroundItemsFor {
-    Subject,
-    Anyone,
-}
-
 impl EffectDef for Items {
     fn needs_subject(&self) -> bool {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let take = self
@@ -320,9 +310,6 @@ impl EffectDef for Equip {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (item, refused) = (self.item, self.refused.clone());
@@ -353,9 +340,6 @@ impl EffectDef for Unequip {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let (item, refused) = (self.item, self.refused.clone());
@@ -386,9 +370,6 @@ impl EffectDef for DropItems {
         self.who.is_none()
     }
     crate::outputs!(DONE => done, REFUSED => refused);
-    fn fails(&self) -> &'static [&'static str] {
-        &[REFUSED]
-    }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let count = cx.expr(&self.count, ValueType::Integer)?;
@@ -421,13 +402,14 @@ impl EffectDef for DropItems {
 
 impl EffectDef for SpawnGroundItems {
     fn needs_subject(&self) -> bool {
-        self.for_whom == GroundItemsFor::Subject || self.at.is_none()
+        self.at.is_none()
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let at = spot(cx, self.at.as_ref())?;
         let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
-        let (items, for_whom) = (self.items.clone(), self.for_whom);
+        let seen_by = cx.opt_expr(self.seen_by.as_ref(), ValueType::Actor)?;
+        let items = self.items.clone();
         Ok(Box::new(move |world, _, cx| {
             let Some((area, from)) = at(world, cx) else {
                 return EffectStep::Done;
@@ -435,11 +417,11 @@ impl EffectDef for SpawnGroundItems {
             let ttl = seconds
                 .as_ref()
                 .map(|seconds| Seconds(seconds(world, cx).as_num() as f32));
-            let client = cx
-                .subject
-                .filter(|_| for_whom == GroundItemsFor::Subject)
-                .and_then(|subject| world.get::<PlayedBy>(subject))
-                .map(|owner| owner.client);
+            let client = match effects::there_for(world, cx, seen_by.as_ref()) {
+                effects::ThereFor::Everyone => None,
+                effects::ThereFor::One(_, client) => Some(client),
+                effects::ThereFor::Nobody => return EffectStep::Done,
+            };
             let presence = client.map(Presence::For);
             let drops: Vec<(ItemId, u32)> = items
                 .iter()

@@ -1,4 +1,4 @@
-//! What a thing does with places, the sky and what is seen, and the headings about them.
+//! What a thing does with places, the sky and what is seen, and the triggers about them.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -23,35 +23,117 @@ use super::weather::TimeOfDayName;
 use super::{AreaDef, AreaId, PropId};
 use crate::core::content::{ContentFile, SchemaMark, serial, table_of};
 use crate::core::math::Rgba;
-use crate::core::script::formula::{asking_words, plain_words};
-use crate::core::script::steps::{failing_steps, headings};
+use crate::core::script::formula::{asking_words, owner_words, plain_words};
+use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
-    After, Arrow, Expr, FallsOn, Fill, Formula, GroundFormula, Lowering, Mixed, NoHeading, Opened,
-    REFUSED, RunnerKind, ScriptEvent, StepDef, Them, VariableType, Vocabulary, WhoAnywhere,
-    WhoAnywhereOrPlaceInput, WhoOrSpot, Why, read_mixed,
+    Arrow, Entry, Expr, Fill, Formula, GroundFormula, HandedOn, Lowering, Mixed, NoTrigger, Opened,
+    REFUSED, RunnerKind, Says, ScriptEvent, StepDef, StepGroup, VariableType, Vocabulary,
+    WhoAnywhere, WhoAnywhereOrPlaceInput, WhoOrSpot, Why, WordForm, WordSays, read_mixed,
 };
 use crate::core::vfx::{VfxDef, VfxId, VfxPart};
 use crate::systems::area_instance::effect::LeaveInstance;
+use crate::systems::item::ITEM_RUNNER;
+use crate::systems::mount::MOUNT_RUNNER;
 use crate::systems::npc::NPC_RUNNER;
+use crate::systems::skill::SKILL_RUNNER;
+use crate::systems::status::STATUS_EFFECT_RUNNER;
 use crate::systems::status::aspect::Activated;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<ShowStep>("show")
-        .step::<PlaceStep>("place")
-        .step::<SendToStep>("send_to")
-        .trigger::<WhenStarted>("when_started")
-        .trigger::<WhenEntered>("when_entered")
-        .trigger::<WhenLeft>("when_left")
-        .trigger::<WhenTime>("when_time")
-        .word::<InsideWord>("inside")
-        .word::<KnowsAreaWord>("knows_area")
-        .word::<RainWord>("rain")
-        .word::<DuringWord>("during")
-        .word::<TimeShareWord>("time_share")
-        .word::<HourWord>("hour")
-        .word::<WindWord>("wind")
-        .word::<CloudsWord>("clouds")
+        .step::<ShowStep>(
+            "show",
+            StepGroup::Show,
+            Says::new(
+                "Show an effect",
+                "Draws the effect at someone or somewhere.",
+                "*show* {play.effect} at {at}<, drawn from {from}><?wait , waiting for it>;;<{play.params}><{play.part}>",
+            ),
+        )
+        .step::<PlaceStep>(
+            "place",
+            StepGroup::World,
+            Says::new(
+                "Place a prop",
+                "Stands a prop in the world.",
+                "*place* {prop} at {at}",
+            ),
+        )
+        .step::<SendToStep>(
+            "send_to",
+            StepGroup::World,
+            Says::new(
+                "Send to",
+                "Puts someone somewhere else.",
+                "*send {who}* to {to}",
+            ),
+        )
+        .trigger::<WhenStarted>(
+            "when_started",
+            Says::new("When it starts", "What it holds for begins.", "When it starts").on(&[(NPC_RUNNER, "When it appears"), (ITEM_RUNNER, "When put on")]),
+        )
+        .trigger::<WhenEntered>(
+            "when_entered",
+            Says::new(
+                "When entered",
+                "Someone steps in.",
+                "When entered< · {place}>< · {who}><?first  · the first time>",
+            ),
+        )
+        .trigger::<WhenLeft>(
+            "when_left",
+            Says::new(
+                "When left",
+                "Someone steps out.",
+                "When left< · {place}>< · {who}>",
+            ),
+        )
+        .trigger::<WhenTime>(
+            "when_time",
+            Says::new("At a time", "A time of day comes.", "At {time}"),
+        )
+        .word::<ThingWord>("thing", WordSays::new(WordForm::Bare, "The thing itself"))
+        .word::<InsideWord>(
+            "inside",
+            WordSays::new(
+                WordForm::call(&["place"]),
+                "Whether someone stands in a place or an area",
+            ),
+        )
+        .word::<KnowsAreaWord>(
+            "knows_area",
+            WordSays::new(
+                WordForm::call(&["area"]),
+                "Whether someone has been to an area",
+            ),
+        )
+        .word::<RainWord>(
+            "rain",
+            WordSays::new(WordForm::call(&[]), "How hard it rains on someone, 0 to 1"),
+        )
+        .word::<DuringWord>(
+            "during",
+            WordSays::new(
+                WordForm::call(&["time"]),
+                "Whether it is that time of day",
+            ),
+        )
+        .word::<TimeShareWord>(
+            "time_share",
+            WordSays::new(
+                WordForm::call(&["time"]),
+                "How much of that time has come, 0 to 1",
+            ),
+        )
+        .word::<HourWord>("hour", WordSays::new(WordForm::Bare, "The hour of the day"))
+        .word::<WindWord>(
+            "wind",
+            WordSays::new(WordForm::Bare, "From 0, calm, to 1, a gale"),
+        )
+        .word::<CloudsWord>(
+            "clouds",
+            WordSays::new(WordForm::Bare, "How much of the sky they cover, 0 to 1"),
+        )
         .takes::<AreaDef>("area")
         .takes::<VfxDef>("effect");
 }
@@ -176,60 +258,49 @@ pub enum PlayParam {
     Formula(Formula),
 }
 
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShowStep {
-    pub play: EffectPlay,
-    pub at: Option<GroundFormula>,
-    pub from: Option<WhoOrSpot>,
-    pub wait: Option<bool>,
-}
-
-impl StepDef for ShowStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let on = cx.spot(&self.at);
-        let site = match &self.from {
+plain_steps! {
+    ShowStep {
+        play: EffectPlay,
+        #[schemars(transform = SchemaMark::Lacked.with("someone or somewhere"))]
+        at: GroundFormula,
+        from: Option<WhoOrSpot>,
+        wait: Option<bool>,
+    } => |step, cx| {
+        let on = cx.whom(&step.at);
+        let site = match &step.from {
             None => VfxTarget::Place,
-            Some(from) => {
-                let from = cx.formula(from);
-                VfxTarget::Path {
-                    from: (!cx.is_subject(&from)).then_some(from),
-                }
-            }
+            Some(from) => VfxTarget::Path { from: cx.whom(from) },
         };
-        let params = self.play.params.iter().map(|(name, param)| {
+        let params = step.play.params.iter().map(|(name, param)| {
             let arg = match param {
                 PlayParam::Color(color) => VfxArg::Color(*color),
                 PlayParam::Formula(formula) => VfxArg::Expr(cx.formula(formula)),
             };
             (name.clone(), arg)
         });
-        let effect = PlayVfx {
-            effect: self.play.effect,
+        PlayVfx {
+            effect: step.play.effect,
             on,
             site,
             params: params.collect(),
-            part: self.play.part.clone().unwrap_or_default(),
-            wait: self.wait.unwrap_or(false),
+            part: step.play.part.clone().unwrap_or_default(),
+            wait: step.wait.unwrap_or(false),
             next: Arrow::default(),
-        };
-        cx.effect(effect, &after)
-    }
+        }
+    };
 }
 
 failing_steps! {
-    PlaceStep { prop: PropId, at: Option<WhoOrSpot> } falls on Them fails [(REFUSED, Why::Refused)]
-        => |step, cx| SpawnObject {
-            prop: step.prop,
-            at: cx.spot(&step.at),
-            next: Arrow::default(),
-            refused: Arrow::default(),
-        };
+    PlaceStep {
+        prop: PropId,
+        #[schemars(transform = SchemaMark::Lacked.with("someone or somewhere"))]
+        at: WhoOrSpot,
+    } fails [(REFUSED, Why::Refused)] => |step, cx| SpawnObject {
+        prop: step.prop,
+        at: cx.whom(&step.at),
+        next: Arrow::default(),
+        refused: Arrow::default(),
+    };
 }
 
 /// Where someone is sent.
@@ -295,99 +366,96 @@ impl JsonSchema for Destination {
     }
 }
 
-#[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendToStep {
     #[schemars(transform = SchemaMark::Lacked.with("a place"))]
     pub to: Destination,
-    pub who: Option<WhoAnywhere>,
+    #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+    pub who: WhoAnywhere,
 }
 
 impl StepDef for SendToStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let who = cx.who(&self.who);
+    fn lower(&self, cx: &mut Lowering) -> Entry {
+        let who = cx.whom(&self.who);
         let next = Arrow::default();
         match &self.to {
-            Destination::Arrival => cx.effect(ReturnToSpawn { who, next }, &after),
-            Destination::WayOut => cx.effect(LeaveInstance { who, next }, &after),
+            Destination::Arrival => cx.effect(ReturnToSpawn { who, next }),
+            Destination::WayOut => cx.effect(LeaveInstance { who, next }),
             Destination::Where(Where::Formula(to))
                 if cx.input_type(to) != Some(VariableType::Place) =>
             {
                 let to = cx.formula(to);
-                cx.effect(WarpToActor { who, to, next }, &after)
+                cx.effect(WarpToActor { who, to, next })
             }
             Destination::Where(place) => {
                 let to = place.fixed(cx);
-                cx.effect(Warp { who, to, next }, &after)
+                cx.effect(Warp { who, to, next })
             }
         }
     }
 }
 
-headings! {
+/// What begins: a thing as it is placed in the world, and a state as it takes hold.
+const BEGUN: &[RunnerKind] = &[
+    OBJECT_RUNNER,
+    NPC_RUNNER,
+    AREA_RUNNER,
+    ITEM_RUNNER,
+    SKILL_RUNNER,
+    STATUS_EFFECT_RUNNER,
+    MOUNT_RUNNER,
+];
+
+/// What has ground others come onto and leave.
+const CROSSED: &[RunnerKind] = &[OBJECT_RUNNER, AREA_RUNNER, NPC_RUNNER];
+
+triggers! {
     WhenStarted {}
-        them |_owner| Them::Nobody;
-        answers |_held, at| if PLACED_RUNNERS.contains(&at.owner) {
-            Ok(ScriptEvent::new(Started {}))
+        of BEGUN,
+        answers |_held, owner| Ok(if PLACED_RUNNERS.contains(&owner.kind) {
+            ScriptEvent::new(Started {})
         } else {
-            crate::systems::status::steps::of_aspect(at, Activated {})
-        };
+            ScriptEvent::new(Activated {})
+        });
     WhenEntered { who: Option<Crossing>, first: Option<bool>, place: Option<String> }
-        them |_owner| Them::Subject;
-        answers |held, at| {
+        of CROSSED,
+        answers |held, owner| {
             let by = held.who.unwrap_or(Crossing::Characters);
-            match (at.owner, held.first.unwrap_or(false), &held.place) {
-                (OBJECT_RUNNER | AREA_RUNNER, false, None) => {
-                    Ok(ScriptEvent::new(Entered { by }))
-                }
+            match (owner.kind, held.first.unwrap_or(false), &held.place) {
                 (AREA_RUNNER, true, None) if by == Crossing::Characters => {
                     Ok(ScriptEvent::new(AreaDiscovered {}))
                 }
+                (AREA_RUNNER, true, None) => Err(NoTrigger::Unmeant("who")),
+                (_, true, _) => Err(NoTrigger::Unmeant("first")),
                 (NPC_RUNNER, false, Some(place)) => Ok(ScriptEvent::new(StoodOn {
                     by,
                     object: place.clone(),
                 })),
-                (NPC_RUNNER, false, None) => Err(NoHeading::Needs("a place")),
-                _ => Err(NoHeading::NotHere),
+                (NPC_RUNNER, false, None) => Err(NoTrigger::Needs("a place")),
+                (_, false, Some(_)) => Err(NoTrigger::Unmeant("place")),
+                (_, false, None) => Ok(ScriptEvent::new(Entered { by })),
             }
-        };
+        },
+        hands on |_owner| vec![HandedOn::subject("visitor").always()];
     WhenLeft { who: Option<Crossing>, place: Option<String> }
-        them |_owner| Them::Subject;
-        answers |held, at| {
+        of CROSSED,
+        answers |held, owner| {
             let by = held.who.unwrap_or(Crossing::Characters);
-            match (at.owner, &held.place) {
-                (OBJECT_RUNNER | AREA_RUNNER, None) => Ok(ScriptEvent::new(Left { by })),
+            match (owner.kind, &held.place) {
                 (NPC_RUNNER, Some(place)) => Ok(ScriptEvent::new(SteppedOff {
                     by,
                     object: place.clone(),
                 })),
-                (NPC_RUNNER, None) => Err(NoHeading::Needs("a place")),
-                _ => Err(NoHeading::NotHere),
+                (NPC_RUNNER, None) => Err(NoTrigger::Needs("a place")),
+                (_, Some(_)) => Err(NoTrigger::Unmeant("place")),
+                (_, None) => Ok(ScriptEvent::new(Left { by })),
             }
-        };
+        },
+        hands on |_owner| vec![HandedOn::subject("visitor").always()];
     WhenTime { time: TimeOfDayName }
-        them |_owner| Them::Nobody;
-        answers |held, at| only(at.owner, PLACED_RUNNERS, TimeBegan {
-            time: held.time.clone(),
-        });
-}
-
-/// The heading that answers `event`, for the owners it is raised for.
-pub fn only(
-    owner: RunnerKind,
-    owners: &[RunnerKind],
-    event: impl crate::core::script::EventDef,
-) -> Result<ScriptEvent, NoHeading> {
-    if owners.contains(&owner) {
-        Ok(ScriptEvent::new(event))
-    } else {
-        Err(NoHeading::NotHere)
-    }
+        of PLACED_RUNNERS,
+        answers |held, _owner| Ok(ScriptEvent::new(TimeBegan { time: held.time.clone() }));
 }
 
 /// A place of the area by its name, or an area by its path.
@@ -435,6 +503,10 @@ asking_words! {
     };
     KnowsAreaWord { area: AreaId } gives Boolean => |word, _cx, of| Expr::query(KnowsArea { of, area: word.area });
     RainWord {} gives Number shared true => |_word, _cx, of| Expr::query(Rain { of });
+}
+
+owner_words! {
+    ThingWord for [OBJECT_RUNNER];
 }
 
 plain_words! {

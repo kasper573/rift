@@ -8,7 +8,7 @@
 use engine::core::ground::GroundSize;
 use serde_json::json;
 
-use crate::script::{dialogue, hunting, said};
+use crate::script::{chain, dialogue, hunting, leads, said, script, told};
 use crate::{Game, Map, path, png};
 
 /// The area every player of the crowd starts in.
@@ -79,38 +79,42 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
     .npc("raider", 60.0, hunting(10.0))
     .edit("npc", "raider", |raider| {
         raider["skills"] = json!([{ "skill": path("skill", "strike") }]);
-        let begins = raider["does"][0]["when_started"]["do"]
-            .as_array_mut()
-            .expect("the steps a hunter begins with");
-        begins.insert(
-            0,
-            json!({ "apply": {
-                    "status": path("status_effect", DRILLED),
-                    "for": "until_removed",
-                    "who": { "type": "me" },
-                } }),
-        );
+        let nodes = &mut raider["script"]["nodes"];
+        nodes["when_started"]["to"]["next"] = json!("drill");
+        nodes["drill"] = json!({
+            "apply": {
+                "status": path("status_effect", DRILLED),
+                "for": "until_removed",
+                "who": { "type": "creature" },
+            },
+            "to": { "next": "turn_hostile" },
+        });
     })
     .npc(
         "townsfolk",
         30.0,
-        json!({ "does": [
-                { "when_started": { "do": [{ "repeat": { "do": [
-                    { "wander": { "priority": 1 } },
-                    { "wait": { "seconds": 1 } },
-                ] } }] } },
-                { "when_talked_to": { "reach": 2.0, "do": dialogue(
-                    "Fine weather for it.",
-                    json!([
-                        { "label": "What news?", "do": [
-                            said("Raiders on the north road again."),
-                            said("Mind how you go."),
-                            { "choose": [{ "label": "Goodbye." }] },
-                        ] },
-                        { "label": "Goodbye." },
-                    ]),
-                ) } },
-            ] }),
+        json!({ "script": script(json!({
+            "when_started": { "when_started": {}, "to": { "next": "roam" } },
+            "roam": { "repeat": {}, "to": { "each_time": "wander" } },
+            "wander": { "wander": { "priority": 1 }, "to": { "next": "pause" } },
+            "pause": { "wait": { "seconds": 1 }, "to": { "next": "roam" } },
+            "when_talked_to": {
+                "when_talked_to": { "reach": 2.0 },
+                "to": { "next": "greeting" },
+            },
+            "greeting": dialogue(
+                "Fine weather for it.",
+                json!([
+                    { "label": "What news?", "to": "news" },
+                    { "label": "Goodbye." },
+                ]),
+            ),
+            "news": leads(
+                said("Raiders on the north road again."),
+                json!({ "next": "parting" }),
+            ),
+            "parting": dialogue("Mind how you go.", json!([{ "label": "Goodbye." }])),
+        })) }),
     );
     game = game
         .edit("item", "sword", |sword| {
@@ -144,9 +148,11 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "target": "self",
                 "points": [1],
                 "cooldown": 20.0,
-                "does": [{ "when_used": { "do": [
-                    { "apply": { "status": path("status_effect", DRILLED), "for": 60.0 } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "apply": {
+                    "status": path("status_effect", DRILLED),
+                    "for": 60.0,
+                    "who": told("target"),
+                } }])),
             }),
         )
         .row(
@@ -159,9 +165,9 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "range": 6.0,
                 "points": [1],
                 "cooldown": 4.0,
-                "does": [{ "when_used": { "do": [
+                "script": chain(json!({ "when_used": {} }), json!([
                     { "move": { "to": { "type": "aim" }, "by": { "ground": { "speed": 12.0 } } } },
-                ] } }],
+                ])),
             }),
         )
         .item(
@@ -170,7 +176,9 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "name": "Potion",
                 "category": "material",
                 "stack": 50,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 25.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 25.0, "who": { "type": "user" } } },
+                ])),
             }),
         )
         .item(

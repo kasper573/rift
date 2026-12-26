@@ -1,4 +1,4 @@
-//! What a thing does with statuses, what it holds while it lasts, and the headings of that state.
+//! What a thing does with statuses, what it holds while it lasts, and the triggers of that state.
 
 use std::borrow::Cow;
 
@@ -8,48 +8,175 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use super::aspect::{ASPECTS, BLOW_FIELDS, Deactivated, Dealt, Interval, SkillUsed, Struck};
+use super::aspect::{ASPECTS, Deactivated, Dealt, Interval, SkillUsed, Struck};
 use super::effects::{
     ApplyStatus, BanActs, Boost, Conceal, Empower, Exempt, Immunity, Perceive, RemoveStatus,
     Resist, ResistBy, WARDED, Ward,
 };
 use super::query::{HasStatus, StatusSource};
 use super::traits::{Ban, Exemption, MightTo};
-use super::{StatusCategory, StatusEffectDef, StatusEffectId, StatusFilter, StatusTypeId};
+use super::{
+    STATUS_EFFECT_RUNNER, StatusCategory, StatusEffectDef, StatusEffectId, StatusFilter,
+    StatusTypeId,
+};
 use crate::core::content::SchemaMark;
-use crate::core::script::formula::asking_words;
-use crate::core::script::steps::{headings, plain_steps};
+use crate::core::script::formula::{asking_words, owner_words};
+use crate::core::script::steps::{failing_steps, plain_steps, triggers};
 use crate::core::script::{
-    After, Arrow, EventDef, Expr, FallsOn, Formula, Heading, Lowering, Mixed, Named, NoHeading,
-    NumberFormula, RowDef, ScriptEffect, ScriptEvent, StepDef, Steps, Them, Vocabulary,
-    WhoAllAnywhere, WholeFormula, YesNoFormula, read_mixed,
+    Arrow, Expr, Formula, HandedOn, Hands, Lowering, Mixed, Named, NumberFormula, RowDef, Says,
+    ScriptEffect, ScriptEvent, StepGroup, ValueType, Vocabulary, WhoAllAnywhere, WholeFormula, Why,
+    WordForm, WordSays, YesNoFormula, read_mixed,
 };
 use crate::core::units::{Meters, Seconds};
-use crate::systems::area::steps::only;
 use crate::systems::combat::damage_type::DamageTypeId;
+use crate::systems::item::ITEM_RUNNER;
 use crate::systems::shield::effects::ShieldGain;
 use crate::systems::skill::skill_type::{SkillSet, SkillTypeId};
 use crate::systems::stat::StatKind;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<ApplyStep>("apply")
-        .step::<RemoveStep>("remove")
-        .row::<BoostRow>("boost")
-        .row::<ResistRow>("resist")
-        .row::<EmpowerRow>("empower")
-        .row::<WardRow>("ward")
-        .row::<BanRow>("ban")
-        .row::<ExemptRow>("exempt")
-        .row::<PerceiveRow>("perceive")
-        .row::<ConcealRow>("conceal")
-        .trigger::<WhenEnded>("when_ended")
-        .trigger::<Every>("every")
-        .trigger::<WhenHit>("when_hit")
-        .trigger::<WhenHitting>("when_hitting")
-        .trigger::<WhenUsingSkill>("when_using_skill")
-        .word::<GiverWord>("giver")
-        .word::<HasStatusWord>("has_status")
+        .step::<ApplyStep>(
+            "apply",
+            StepGroup::Fight,
+            Says::new(
+                "Give a status",
+                "Puts a status on someone, for some seconds.",
+                "*give* {status} to *{who}* for {for:s}, power {power|1}",
+            )
+            .words(&[("for", "until_removed", "until removed")]),
+        )
+        .step::<RemoveStep>(
+            "remove",
+            StepGroup::Fight,
+            Says::new(
+                "Remove a status",
+                "Takes statuses off someone.",
+                "*remove* {statuses|every status} from *{who}*<, {count} of them>",
+            )
+            .parts(&[("statuses", "<{status}>< of {kinds}><?harmful  that harm>")]),
+        )
+        .row::<BoostRow>(
+            "boost",
+            Says::new(
+                "Boost a stat",
+                "Adds points, or a share, to a stat.",
+                "*boost* {stat} by {by:unit}< when {when}>",
+            )
+            .counted("by", "boost {stat}< when {when}>"),
+        )
+        .row::<ResistRow>(
+            "resist",
+            Says::new(
+                "Resist damage",
+                "Takes a share off blows.",
+                "*resist* {damage|every damage} by {by}< when {when}>",
+            )
+            .words(&[("by", "immune", "all of it")])
+            .counted("by", "resist {damage|every damage}< when {when}>"),
+        )
+        .row::<EmpowerRow>(
+            "empower",
+            Says::new(
+                "Empower blows",
+                "Adds a share to the blows it deals.",
+                "*empower* <{skills} ><{damage} >blows by {by}< against {against}>< when {when}>",
+            )
+            .counted(
+                "by",
+                "empower <{skills} ><{damage} >blows< against {against}>< when {when}>",
+            ),
+        )
+        .row::<WardRow>(
+            "ward",
+            Says::new(
+                "Ward off statuses",
+                "Those statuses can't be put on.",
+                "*ward off* {statuses|every status}< when {when}>",
+            )
+            .parts(&[("statuses", "<{status}>< of {kinds}><?harmful  that harm>")]),
+        )
+        .row::<BanRow>(
+            "ban",
+            Says::new("Ban", "What the bearer may not do.", "*ban* {acts}")
+                .parts(&[("skills", "skills< of {of}>< but {but}>")]),
+        )
+        .row::<ExemptRow>(
+            "exempt",
+            Says::new(
+                "Exempt",
+                "Can't be moved, or can't be singled out.",
+                "*exempt from* {from}",
+            ),
+        )
+        .row::<PerceiveRow>(
+            "perceive",
+            Says::new(
+                "Perceive",
+                "Sees the concealed.",
+                "*perceive the concealed*< within {within:m}>",
+            ),
+        )
+        .row::<ConcealRow>(
+            "conceal",
+            Says::new(
+                "Conceal",
+                "Unseen by those who don't perceive.",
+                "*concealed*",
+            ),
+        )
+        .trigger::<WhenEnded>(
+            "when_ended",
+            Says::new("When it ends", "What it holds for is over.", "When it ends")
+                .on(&[(ITEM_RUNNER, "When taken off")]),
+        )
+        .trigger::<Every>(
+            "every",
+            Says::new(
+                "Every so often",
+                "Again and again, for as long as it lasts.",
+                "Every {seconds:s}",
+            ),
+        )
+        .trigger::<WhenHit>(
+            "when_hit",
+            Says::new(
+                "When hit",
+                "A blow lands on whoever has it.",
+                "When hit< by {by}>",
+            ),
+        )
+        .trigger::<WhenHitting>(
+            "when_hitting",
+            Says::new(
+                "When hitting",
+                "Whoever has it lands a blow.",
+                "When hitting< with {by}>",
+            ),
+        )
+        .trigger::<WhenUsingSkill>(
+            "when_using_skill",
+            Says::new(
+                "When using a skill",
+                "Whoever has it uses a skill.",
+                "When using a skill< of type {skills}>",
+            ),
+        )
+        .word::<BearerWord>(
+            "bearer",
+            WordSays::new(WordForm::Bare, "Whoever carries the status"),
+        )
+        .word::<GiverWord>(
+            "giver",
+            WordSays::new(WordForm::call(&["status"]), "Who put the status on someone"),
+        )
+        .word::<HasStatusWord>(
+            "has_status",
+            WordSays::new(
+                WordForm::call(&["statuses"]),
+                "Whether someone carries a status",
+            ),
+        )
         .takes::<StatusEffectDef>("status_effect");
 }
 
@@ -140,110 +267,99 @@ impl JsonSchema for LastsFor {
     }
 }
 
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplyStep {
-    pub status: Named<StatusEffectDef>,
-    #[schemars(transform = SchemaMark::Lacked.with("a time"))]
-    pub r#for: LastsFor,
-    pub power: Option<NumberFormula>,
-    pub then: Option<Steps>,
-    pub r#else: Option<Steps>,
-    pub who: Option<WhoAllAnywhere>,
-}
-
-impl StepDef for ApplyStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let effect = ApplyStatus {
-            who: cx.who(&self.who),
-            effect: self.status.lower(cx),
-            power: cx.formula_if(&self.power),
-            seconds: match &self.r#for {
-                LastsFor::Seconds(seconds) => Some(cx.formula(seconds)),
-                LastsFor::UntilRemoved => None,
-            },
-            next: Arrow::default(),
-            warded: Arrow::default(),
-        };
-        let took = match &self.then {
-            Some(steps) => cx.list("then", 0, steps, after.clone()),
-            None => after.clone(),
-        };
-        let kept_off = match (&self.r#else, &self.then) {
-            (None, None) => return cx.effect(effect, &took),
-            (Some(steps), _) => cx.list("else", 1, steps, after),
-            (None, Some(_)) => after,
-        };
-        // The effect tells that a ward kept it off only where something is to be done about it.
-        let answers = vec![(WARDED, cx.arrow_told(&kept_off))];
-        cx.answering(effect, &took, answers)
-    }
-
-    fn lists(&self) -> Vec<&Steps> {
-        self.then.iter().chain(&self.r#else).collect()
-    }
+failing_steps! {
+    ApplyStep {
+        status: Named<StatusEffectDef>,
+        #[schemars(transform = SchemaMark::Lacked.with("a time"))]
+        r#for: LastsFor,
+        power: Option<NumberFormula>,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAllAnywhere,
+    } fails [(WARDED, Why::Refused)] => |step, cx| ApplyStatus {
+        who: cx.whom(&step.who),
+        effect: step.status.lower(cx),
+        power: cx.formula_if(&step.power),
+        seconds: match &step.r#for {
+            LastsFor::Seconds(seconds) => Some(cx.formula(seconds)),
+            LastsFor::UntilRemoved => None,
+        },
+        next: Arrow::default(),
+        warded: Arrow::default(),
+    };
 }
 
 plain_steps! {
     RemoveStep {
         statuses: Option<StatusesMeant>,
         count: Option<WholeFormula>,
-        who: Option<WhoAllAnywhere>,
-    } falls on Them => |step, cx| RemoveStatus {
-        who: cx.who(&step.who),
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAllAnywhere,
+    } => |step, cx| RemoveStatus {
+        who: cx.whom(&step.who),
         statuses: meant(&step.statuses),
         count: cx.formula_if(&step.count),
         next: Arrow::default(),
     };
 }
 
-/// The heading that answers `event` on what holds for as long as its state lasts.
-pub fn of_aspect(at: &Heading, event: impl EventDef) -> Result<ScriptEvent, NoHeading> {
-    only(at.owner, ASPECTS, event)
-}
-
-fn told_of(field: &str) -> Them {
-    Them::Someone(Expr::Event {
-        event: field.to_owned(),
-    })
-}
-
 const ATTACKER: &str = "attacker";
 const TARGET: &str = "target";
 
-headings! {
+/// What a blow tells, `other` being whoever stands at the other end of it.
+fn of_blow(other: &'static str) -> Vec<HandedOn> {
+    vec![
+        HandedOn::told(other, other, ValueType::Actor),
+        HandedOn::told("harm", "amount", ValueType::Number),
+        HandedOn::told("absorbed", "absorbed", ValueType::Number),
+        HandedOn::said(
+            "blow",
+            &[
+                ("skill", "by_skill"),
+                ("status", "by_status"),
+                ("shield", "broke_shield"),
+            ],
+        ),
+    ]
+}
+
+fn hands_all(handed: Vec<HandedOn>) -> Vec<Hands> {
+    handed.into_iter().map(HandedOn::always).collect()
+}
+
+triggers! {
     WhenEnded {}
-        them |_owner| Them::Nobody;
-        answers |_held, at| of_aspect(at, Deactivated {});
+        of ASPECTS,
+        answers |_held, _owner| Ok(ScriptEvent::new(Deactivated {}));
     Every {
         #[schemars(transform = SchemaMark::Lacked.with("a time"))]
         seconds: Seconds,
     }
-        them |_owner| Them::Nobody;
-        answers |held, at| of_aspect(at, Interval { seconds: held.seconds });
+        of ASPECTS,
+        answers |held, _owner| Ok(ScriptEvent::new(Interval { seconds: held.seconds }));
     WhenHit { by: Option<DamageTypeId> }
-        them |_owner| told_of(ATTACKER);
-        answers |held, at| of_aspect(at, Struck { damage: held.by });
+        of ASPECTS,
+        answers |held, _owner| Ok(ScriptEvent::new(Struck { damage: held.by })),
+        hands on |_owner| hands_all(of_blow(ATTACKER));
     WhenHitting { by: Option<DamageTypeId> }
-        them |_owner| told_of(TARGET);
-        answers |held, at| of_aspect(at, Dealt { damage: held.by });
+        of ASPECTS,
+        answers |held, _owner| Ok(ScriptEvent::new(Dealt { damage: held.by })),
+        hands on |_owner| hands_all(of_blow(TARGET));
     WhenUsingSkill {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skills: Vec<SkillTypeId>,
     }
-        them |_owner| Them::Nobody;
-        answers |held, at| of_aspect(at, SkillUsed {
+        of ASPECTS,
+        answers |held, _owner| Ok(ScriptEvent::new(SkillUsed {
             skills: if held.skills.is_empty() {
                 SkillSet::All
             } else {
                 SkillSet::Of(held.skills.clone())
             },
-        });
+        }));
+}
+
+owner_words! {
+    BearerWord for [STATUS_EFFECT_RUNNER];
 }
 
 asking_words! {
@@ -396,14 +512,8 @@ impl JsonSchema for ResistedShare {
     }
 }
 
-/// Lowers a test judged on each blow, where *them* is whoever stands at the other end of it.
-fn on_blow(cx: &mut Lowering, when: &Option<YesNoFormula>, them: &str) -> Option<Expr> {
-    let when = when.as_ref()?;
-    let them = Expr::Event {
-        event: them.to_owned(),
-    };
-    Some(cx.happening(BLOW_FIELDS, them, |cx| cx.formula(when)))
-}
+/// The field of a row that says on which blows it holds, which each of them is told to.
+const WHEN: &str = "when";
 
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -425,9 +535,16 @@ impl RowDef for ResistRow {
                 ResistedShare::Immune => ResistBy::Immune(Immunity::Immune),
                 ResistedShare::Share(share) => ResistBy::Share(cx.formula(share)),
             },
-            when: on_blow(cx, &self.when, ATTACKER),
+            when: cx.telling(self.tells(WHEN), |cx| cx.formula_if(&self.when)),
             next: Arrow::default(),
         })
+    }
+
+    fn tells(&self, field: &str) -> Vec<HandedOn> {
+        match field {
+            WHEN => of_blow(ATTACKER),
+            _ => Vec::new(),
+        }
     }
 
     fn id(&self) -> Option<&str> {
@@ -467,9 +584,16 @@ impl RowDef for EmpowerRow {
                 EmpowerAgainst::Shields => MightTo::Shields,
             },
             by: cx.formula(&self.by),
-            when: on_blow(cx, &self.when, TARGET),
+            when: cx.telling(self.tells(WHEN), |cx| cx.formula_if(&self.when)),
             next: Arrow::default(),
         })
+    }
+
+    fn tells(&self, field: &str) -> Vec<HandedOn> {
+        match field {
+            WHEN => of_blow(TARGET),
+            _ => Vec::new(),
+        }
     }
 
     fn id(&self) -> Option<&str> {

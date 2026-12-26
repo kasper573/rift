@@ -10,8 +10,8 @@ use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::formula::plain_words;
 use crate::core::script::{
-    Compiler, Eval, Expr, FlowCx, Gives, Lowering, NumberFormula, QueryDef, ScriptFault,
-    SpotFormula, Value, ValueType, Vocabulary, WhoAll, WordDef,
+    ComesTo, Compiler, Eval, Expr, FlowCx, Formula, Gives, Lowering, NumberFormula, QueryDef,
+    ScriptFault, SpotFormula, Value, ValueType, Vocabulary, WordDef, WordForm, WordSays,
 };
 use crate::core::spatial::SpatialIndex;
 use crate::core::text::LineText;
@@ -21,10 +21,12 @@ use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd};
 use crate::systems::combat::Attackers;
+use crate::systems::item::ItemId;
 use crate::systems::movement::steps::spot;
 use crate::systems::movement::{self, Position};
 use crate::systems::npc::{Npc, NpcId, Pack, Packs};
 use crate::systems::player::{ArrivalHold, PlayedBy};
+use crate::systems::prompt::query::Offered;
 use crate::systems::requirement::Describers;
 use crate::systems::stat::{self, Stats};
 use crate::systems::status::query::StatusCount;
@@ -568,19 +570,23 @@ pub fn around_whom(cx: &mut Lowering, from: Option<&SpotFormula>) -> Option<Box<
     }
 }
 
-/// How many there are of those a formula gives, or how many statuses someone carries.
+/// How many there are of those a formula gives, of the goods someone offered, or of the statuses
+/// someone carries.
 #[skip_serializing_none]
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CountWord {
-    pub of: Option<Box<WhoAll>>,
+    #[schemars(transform = ComesTo::one_of([ValueType::Actors, ValueType::Offer]).mark())]
+    pub of: Option<Box<Formula>>,
+    /// Of an offer, the item alone that counts.
+    pub item: Option<ItemId>,
     pub statuses: Option<StatusesMeant>,
 }
 
 impl WordDef for CountWord {
     fn lower(&self, cx: &mut Lowering) -> Expr {
         match (&self.of, &self.statuses) {
-            (None, Some(statuses)) => Expr::query(StatusCount {
+            (None, Some(statuses)) if self.item.is_none() => Expr::query(StatusCount {
                 of: cx.asked_of(),
                 statuses: statuses.filter(),
             }),
@@ -589,8 +595,12 @@ impl WordDef for CountWord {
                 "`count` of what a formula gives asks of nobody",
             ),
             (Some(of), None) => {
-                let of = cx.formula(of);
-                if let Expr::Query(query) = &of
+                let of = Box::new(cx.formula(of));
+                if self.item.is_some() || cx.type_known(&of) == Some(ValueType::Offer) {
+                    let item = self.item;
+                    return Expr::query(Offered { of, item });
+                }
+                if let Expr::Query(query) = &*of
                     && let Some(Around {
                         among,
                         npc,
@@ -604,7 +614,7 @@ impl WordDef for CountWord {
                         within: within.clone(),
                     });
                 }
-                Expr::query(CountOf { of: Box::new(of) })
+                Expr::query(CountOf { of })
             }
             _ => cx.wrong("one of two", "`of` or `statuses`"),
         }
@@ -625,9 +635,30 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .query::<Count>("count")
         .query::<CountOf>("count_of")
         .query::<Around>("around")
-        .word::<NearestWord>("nearest")
-        .word::<EveryoneWord>("everyone")
-        .word::<CountWord>("count");
+        .word::<NearestWord>(
+            "nearest",
+            WordSays::new(
+                WordForm::keyed(&["among", "within"], &["npc"]),
+                "The nearest of them",
+            ),
+        )
+        .word::<EveryoneWord>(
+            "everyone",
+            WordSays::new(
+                WordForm::keyed(&["among", "within"], &["from", "npc"]),
+                "All of them near",
+            ),
+        )
+        .word::<CountWord>(
+            "count",
+            WordSays::new(
+                WordForm::CallOfOne {
+                    of: &["of", "statuses"],
+                    takes: &["item"],
+                },
+                "How many there are, or how many statuses someone carries",
+            ),
+        );
     vocabulary
         .extension::<Describers>()
         .alone::<Nearest>(|_, d| LineText::plain(d.words().nearest()))

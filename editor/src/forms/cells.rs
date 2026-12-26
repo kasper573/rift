@@ -38,8 +38,9 @@ impl Cell<'_> {
 /// The cells of `object`, without its fields `besides`: a count stands with the thing it counts.
 pub(super) fn cells_of<'a>(root: &Value, object: &'a Value, besides: &[&str]) -> Vec<Cell<'a>> {
     let mut fields = schema::properties(object);
+    let apart = [SchemaMark::Identity, SchemaMark::Wire];
     fields.retain(|(name, field)| {
-        !SchemaMark::Identity.is_on(field) && !besides.contains(&name.as_str())
+        !apart.iter().any(|mark| mark.is_on(field)) && !besides.contains(&name.as_str())
     });
     let mut cells = Vec::new();
     let mut fields = fields.into_iter().peekable();

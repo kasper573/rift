@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::matching::folded;
 use crate::app::Editor;
+use crate::does;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorList, EditorSection};
 use crate::project::Project;
@@ -95,9 +96,14 @@ impl Gathering<'_> {
     fn fields(&self, schema: &Value, path: &[String], found: &mut Vec<FieldEntry>) {
         let tag = schema::tag_of(schema).map(|(field, _)| field);
         for (name, field) in schema::properties(schema) {
-            let headed = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word]
-                .iter()
-                .any(|mark| mark.is_on(field));
+            let headed = [
+                SchemaMark::Identity,
+                SchemaMark::Base,
+                SchemaMark::Word,
+                SchemaMark::Wire,
+            ]
+            .iter()
+            .any(|mark| mark.is_on(field));
             let unshown = path.is_empty() && name == UNSHOWN;
             if headed || unshown || Some(name) == tag.as_ref() {
                 continue;
@@ -117,6 +123,7 @@ impl Gathering<'_> {
             });
             let inner = schema::non_null(self.root, field);
             let whole = schema::marker(inner).is_none()
+                && !does::is_script(self.root, inner)
                 && matches!(schema::kind(self.root, inner), SchemaKind::Object);
             if whole && path.len() < DEEPEST {
                 let deeper = Gathering {

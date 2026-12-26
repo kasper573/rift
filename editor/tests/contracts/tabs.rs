@@ -4,11 +4,10 @@ use editor::project::{ContentEdit, RowSelection, json_bytes};
 use editor::tabs::{EditorPage, TabsClosed, page_in_front};
 use engine::core::content::SETTINGS_FILE;
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, chain, path};
 use ui::egui::{self, Key, Modifiers, PointerButton};
 
 use crate::page::Page;
-use crate::script_actions::add_step;
 use crate::support::{self, Drawn, Window};
 
 fn camp() -> Game {
@@ -211,7 +210,9 @@ fn undo_and_redo_show_the_page_a_step_was_made_on_whichever_page_its_file_has() 
         .npc(
             "crier",
             8.0,
-            json!({ "does": [{ "when_started": { "do": [{ "wait": { "seconds": 1 } }] } }] }),
+            json!({ "script": chain(json!({ "when_started": {} }), json!([
+                { "wait": { "seconds": 1 } },
+            ])) }),
         )
         .write_to(&scratch.path().join("game"));
     let mut editor = support::start(&scratch);
@@ -224,7 +225,7 @@ fn undo_and_redo_show_the_page_a_step_was_made_on_whichever_page_its_file_has() 
         }
     };
     let mut page = Page::of(&mut editor, "npc", "crier");
-    add_step(&mut page, &mut editor, "/when_started/do", "wait");
+    page.type_in(&mut editor, "/leash", "5");
     undone_and_done_again(&mut editor, &crier);
 
     editor.open_page(EditorPage::Interface);

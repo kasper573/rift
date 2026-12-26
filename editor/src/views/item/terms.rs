@@ -17,6 +17,8 @@ use crate::names::in_words;
 use crate::project::Project;
 
 const CATEGORY: &str = field_name!(ItemDef, category);
+/// What lasts for as long as the item is borne.
+const LASTING: &str = field_name!(ItemDef, while_active);
 /// The fields the page starts with.
 const FIRST: &[&str] = &[
     field_name!(ItemDef, name),
@@ -40,8 +42,11 @@ pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
     }
     let picked = item.pointer(field!(ItemDef, category));
     match picked.and_then(Value::as_str) {
-        None => {}
+        None => {
+            terms.called.insert(LASTING, "While equipped or carried");
+        }
         Some(MATERIAL) => {
+            terms.called.insert(LASTING, "While carried");
             terms.barred.extend([
                 ItemDef::GRIP,
                 ItemDef::LOOKS,

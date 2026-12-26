@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::math::{Offset, Pos, Rect, Rng, Size};
-use engine::core::script::{LoweredOwners, Node};
+use engine::core::script::{Behaviour, LoweredOwners, Node, NodeDoes, Vocabulary};
 use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use engine::field;
 use engine::systems::GameSettings;
@@ -15,7 +15,7 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::npc::NpcDef;
 use engine::systems::population::{SpawnShare, Spawns};
-use engine::systems::spawner::{Schedule, Stocked, WakeLife};
+use engine::systems::spawner::{Schedule, Stocked, WakeLife, WhenRoundCleared, round_named};
 use engine::systems::stat::StatKind;
 use ui::egui::{self, Ui};
 use ui::field::{self, FieldRoom, FieldRow, FieldState};
@@ -26,7 +26,10 @@ use ui::{chip, controls, face, sheet, theme};
 use super::draw::box_outline;
 use super::{nodes, shapes};
 use crate::does;
-use crate::forms::{self, EntryAt, FormAction, FormChange, FormCx, OwnEntries, OwnLook, Standing};
+use crate::does::wiring::{self, Wiring};
+use crate::forms::{
+    self, EntryAt, FormAction, FormChange, FormCx, ListEdit, OwnEntries, OwnLook, Standing,
+};
 use crate::landing::PagePlace;
 use crate::picker;
 use crate::project::Project;
@@ -45,10 +48,11 @@ pub(super) fn fields(
     next: bool,
 ) -> bool {
     let before = life.clone();
+    let mut rounds = None;
     let mut changed = match &mut life.waves {
         Some(waves) => {
             let path = format!("{path}{}", field!(Life, waves));
-            in_rounds(ui, cx, waves, life.name.as_deref(), &path)
+            in_rounds(ui, cx, waves, life.name.as_deref(), &path, &mut rounds)
         }
         None => who_lives(ui, cx, life, path).is_some(),
     };
@@ -78,7 +82,13 @@ pub(super) fn fields(
     if life.waves.is_none() {
         rest.push(field!(Life, waves));
     }
+    if life.script.is_some() {
+        rest.push(field!(Life, script));
+    }
     changed |= forms::of_type_only(ui, cx, life, path, &rest).is_some();
+    if let Some(edit) = rounds {
+        follow_rounds(cx.project, life, edit);
+    }
     if changed {
         keep_rounds(life, &before, ground);
     }
@@ -104,6 +114,7 @@ fn who_lives(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> FormC
             })
         },
         beside_adder: None,
+        edited: None,
     };
     let who = field!(Life, who);
     let changed = forms::list_in(ui, cx, life, (path, who), own);
@@ -111,13 +122,15 @@ fn who_lives(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> FormC
     changed
 }
 
-/// The rounds of the life called `name`: what holds for all of them, then a card for each.
+/// The rounds of the life called `name`: what holds for all of them, then a card for each. What is
+/// done to the list of them is told in `edited`.
 fn in_rounds(
     ui: &mut Ui,
     cx: &mut FormCx,
     waves: &mut LifeWaves,
     name: Option<&str>,
     path: &str,
+    edited: &mut Option<ListEdit>,
 ) -> bool {
     let mut changed = forms::of_type_only(ui, cx, waves, path, &[field!(LifeWaves, waits)]);
     if waves.waits {
@@ -144,14 +157,14 @@ fn in_rounds(
             })
         },
         beside_adder: None,
+        edited: Some(edited),
     };
     changed |= forms::list_in(ui, cx, waves, (path, rounds), own);
     ui.add_space(4.0);
     changed.is_some()
 }
 
-/// Who comes in a round and how many of them, and what happens as it begins and once it is
-/// cleared.
+/// Who comes in a round and how many of them.
 fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> FormChange {
     let count_at = format!("{path}{}", field!(LifeRound, count));
     let at_once_at = format!("{path}{}", field!(LifeRound, at_once));
@@ -191,8 +204,9 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
             }
             changed
         }),
+        edited: None,
     };
-    let mut changed = forms::list_in(ui, cx, round, (path, field!(LifeRound, who)), own);
+    let changed = forms::list_in(ui, cx, round, (path, field!(LifeRound, who)), own);
     round.count = match count.get() {
         Some(count) => RoundCount::Of(count),
         None => RoundCount::Without(EndlessRound::Endless),
@@ -201,11 +215,6 @@ fn a_round(ui: &mut Ui, cx: &mut FormCx, round: &mut LifeRound, path: &str) -> F
     for at in [&count_at, &at_once_at] {
         forms::error_line(ui, cx, at);
     }
-    let does = [
-        field!(LifeRound, when_started),
-        field!(LifeRound, when_cleared),
-    ];
-    changed |= forms::of_type_only(ui, cx, round, path, &does);
     changed
 }
 
@@ -356,7 +365,7 @@ fn count_box(
     FormChange::at(path)
 }
 
-/// A round in a line: *6 × Vault Leech · 1 step*.
+/// A round in a line: *6 × Vault Leech*.
 fn said_round(project: &Project, round: &LifeRound) -> String {
     let reader = project.reader();
     let who: Vec<String> = (round.who.iter())
@@ -367,15 +376,10 @@ fn said_round(project: &Project, round: &LifeRound) -> String {
         .map(|path| forms::name_of_thing(project, path))
         .collect();
     let who = who.join(", ");
-    let many = match round.count {
+    match round.count {
         _ if who.is_empty() => "nobody yet".to_owned(),
         RoundCount::Of(count) => format!("{count} × {who}"),
         RoundCount::Without(_) => format!("endless {who}"),
-    };
-    let does = [&round.when_started, &round.when_cleared];
-    match does.into_iter().flatten().map(|steps| steps.len()).sum() {
-        0 => many,
-        steps => format!("{many} · {steps} step{}", ui::words::plural(steps)),
     }
 }
 
@@ -548,6 +552,42 @@ fn thickness(count: u32, km2: f64) -> PerSquareKm {
     PerSquareKm(((each * 100.0).round() / 100.0).max(0.01) as f32)
 }
 
+/// Has the script of `life` follow its rounds after `edit` of the list of them: what is told of one
+/// is told of it where it stands now, and what begins as one that is gone goes with it.
+fn follow_rounds(project: &Project, life: &mut Life, edit: ListEdit) {
+    let mut told: Vec<(String, String, Option<usize>)> = Vec::new();
+    for (key, node) in life.script.iter().flat_map(|script| &script.nodes) {
+        let NodeDoes::Trigger(trigger) = &node.does else {
+            continue;
+        };
+        let stood = round_named(trigger).and_then(|round| (round as usize).checked_sub(1));
+        if let Some(stood) = stood.filter(|stood| edit.lands(*stood) != Some(*stood)) {
+            let round = field!(WhenRoundCleared, round);
+            let at = format!("/{}{round}", trigger.name());
+            told.push((key.0.clone(), at, edit.lands(stood)));
+        }
+    }
+    if told.is_empty() {
+        return;
+    }
+    let reader = project.reader();
+    let Ok(mut written) = reader.to_json(life) else {
+        return;
+    };
+    if let Some(mut script) = Wiring::of(&mut written) {
+        for (key, at, now) in told {
+            match now {
+                Some(index) => script.put(&key, &at, Some((index + 1).into())),
+                None => script.take_off(&key),
+            }
+        }
+    }
+    wiring::settle(&mut written);
+    if let Ok(followed) = reader.from_json(&written) {
+        *life = followed;
+    }
+}
+
 /// Turns who lives into the first round when *Rounds* is added, and the last round back into who
 /// lives when the rounds are taken off.
 fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
@@ -561,8 +601,6 @@ fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
                 who: std::mem::take(&mut life.who),
                 count: RoundCount::Of(life.count.unwrap_or(1)),
                 at_once: None,
-                when_started: None,
-                when_cleared: None,
             });
             if life.at.is_some() {
                 move_to(life, Where::Outline, ground);
@@ -572,6 +610,8 @@ fn keep_rounds(life: &mut Life, before: &Life, ground: Option<Rect<Meters>>) {
         }
         (Some(had), now) if now.is_none() || emptied => {
             *now = None;
+            // Its rounds are all that begin its script.
+            life.script = None;
             let Some(last) = had.rounds.last() else {
                 return;
             };
@@ -710,19 +750,6 @@ fn round_step(project: &Project, was: &LifeRound, now: &LifeRound) -> Option<Str
             many(now.at_once)
         ));
     }
-    let steps = [
-        ("When it begins", &was.when_started, &now.when_started),
-        ("When cleared", &was.when_cleared, &now.when_cleared),
-    ];
-    for (heading, was, now) in steps {
-        if reader.to_json(was).ok() != reader.to_json(now).ok() {
-            told.push(match (was, now) {
-                (None, Some(_)) => format!("{heading} added"),
-                (Some(_), None) => format!("{heading} removed"),
-                _ => heading.to_owned(),
-            });
-        }
-    }
     (!told.is_empty()).then(|| ui::words::join_and(&told))
 }
 
@@ -819,7 +846,7 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
 /// life that waits to be woken.
 fn woken_by(ui: &mut Ui, cx: &mut FormCx, name: Option<&str>) {
     let wakers = match (&cx.content, name) {
-        (Some(content), Some(name)) => wakers(content, name),
+        (Some(content), Some(name)) => wakers(cx.project, content, name),
         _ => BTreeMap::new(),
     };
     if wakers.is_empty() {
@@ -839,25 +866,42 @@ fn woken_by(ui: &mut Ui, cx: &mut FormCx, name: Option<&str>) {
     });
 }
 
-/// What wakes a life: a thing, or what stands at `node` of its scene, and the heading its step is
-/// under.
+/// What wakes a life: a thing, or what stands at `node` of its scene, and what begins the script of
+/// it that does.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Waker {
     thing: String,
     node: Option<String>,
-    heading: Option<&'static str>,
+    when: Option<&'static str>,
 }
 
 impl Waker {
-    fn of(thing: &str, pointer: &str) -> Waker {
-        let headings = |part: &str| does::row::heading_said(part).map(|said| said.title);
-        Waker {
+    /// Every way the step written at `pointer` of `file`, a file of `thing`, comes to wake it.
+    fn all_of(project: &Project, thing: &str, file: &str, pointer: &str) -> Vec<Waker> {
+        let node = (table_of(thing) == Some(AreaDef::TABLE))
+            .then(|| node_pointer(pointer))
+            .filter(|node| !node.is_empty());
+        let waker = |when| Waker {
             thing: thing.to_owned(),
-            node: (table_of(thing) == Some(AreaDef::TABLE))
-                .then(|| node_pointer(pointer))
-                .filter(|node| !node.is_empty()),
-            heading: pointer.split('/').find_map(headings),
+            node: node.clone(),
+            when,
+        };
+        let held = project.files.json(file);
+        let begun = does::node_of(pointer).and_then(|(of, key)| {
+            let script = held
+                .as_ref()?
+                .pointer(&format!("{of}{}", field!(Behaviour, script)))?;
+            Some(does::wiring::begun_by(script, &key))
+        });
+        let known = Vocabulary::get();
+        let begun = begun.into_iter().flatten();
+        let mut wakers: Vec<Waker> = begun
+            .map(|trigger| waker(Some(known.trigger_says(trigger).name)))
+            .collect();
+        if wakers.is_empty() {
+            wakers.push(waker(None));
         }
+        wakers
     }
 
     fn told(&self, project: &Project) -> String {
@@ -867,15 +911,15 @@ impl Waker {
             .and_then(|(scene, node)| nodes::node(scene.nodes(), node))
             .map(|node| shapes::node_label(node, reader.as_ref(), project));
         let who = node.unwrap_or_else(|| forms::name_of_thing(project, &self.thing));
-        match self.heading {
-            Some(heading) => format!("{who} · {heading}"),
+        match self.when {
+            Some(when) => format!("{who} · {when}"),
             None => who,
         }
     }
 }
 
 /// What of the game wakes the life called `name`, each with the first step of it that does.
-fn wakers(content: &Content, name: &str) -> BTreeMap<Waker, PagePlace> {
+fn wakers(project: &Project, content: &Content, name: &str) -> BTreeMap<Waker, PagePlace> {
     let mut wakers = BTreeMap::new();
     let Some(lowered) = content.try_built::<LoweredOwners>() else {
         return wakers;
@@ -887,11 +931,12 @@ fn wakers(content: &Content, name: &str) -> BTreeMap<Waker, PagePlace> {
             continue;
         };
         if let Some(thing) = content_holding(&site.file) {
-            let waker = Waker::of(thing, &site.pointer);
-            wakers.entry(waker).or_insert_with(|| PagePlace {
-                file: site.file.clone(),
-                pointer: site.pointer.clone(),
-            });
+            for waker in Waker::all_of(project, thing, &site.file, &site.pointer) {
+                wakers.entry(waker).or_insert_with(|| PagePlace {
+                    file: site.file.clone(),
+                    pointer: site.pointer.clone(),
+                });
+            }
         }
     }
     wakers

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use bevy::prelude::{Entity, World};
 use engine::core::content::Content;
 use engine::core::script::{
-    Behaving, BehavingRow, Behaviour, Facts, Formula, Me, Named, Steps, Them, ValueType, condition,
-    lower_formula,
+    Behaving, BehavingRow, Facts, Formula, Named, NodeDoes, Stands, StepDef, ValueType, Vocabulary,
+    condition, lower_formula,
 };
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
@@ -185,25 +185,26 @@ fn giving<Row: BehavingRow>(
     status: StatusEffectId,
     by_skill: bool,
 ) -> Vec<Giver> {
-    let gives = |behaviour: &Behaviour| {
-        let mut found = None;
-        behaviour.visit(&mut |step| {
-            let step = step.downcast_ref::<ApplyStep>();
-            let about = step.filter(|step| matches!(step.status, Named::Thing(it) if it == status));
-            found = found.take().or(about.cloned());
-        });
-        found
-    };
+    let gives = |step: &&ApplyStep| matches!(step.status, Named::Thing(it) if it == status);
     let rows = content.ids::<Row>();
     rows.filter_map(|row| {
+        let script = row.get(content).behaviour().script?;
+        let mut steps = script.nodes.values().filter_map(|node| step_of(&node.does));
         Some(Giver {
             path: row.path(content).to_owned(),
-            step: gives(&row.get(content).behaviour())?,
+            step: steps.find(gives)?.clone(),
             by_skill,
             comes_to: None,
         })
     })
     .collect()
+}
+
+fn step_of<S: StepDef>(does: &NodeDoes) -> Option<&S> {
+    match does {
+        NodeDoes::Step(step) => step.downcast_ref(),
+        NodeDoes::Trigger(_) => None,
+    }
 }
 
 impl Giver {
@@ -294,29 +295,34 @@ fn taken_in_all(
 ) -> Option<Vec<(String, f64)>> {
     let does = status.get(content).behaviour();
     let of = Behaving::of_row(content, status, Facts::default());
-    let blows_in = |steps: &Steps| {
-        let mut blows = 0;
-        steps.visit(&mut |step| blows += usize::from(step.downcast_ref::<DamageStep>().is_some()));
-        blows
-    };
-    if !does.routines.is_empty() || does.topics.values().any(|steps| blows_in(steps) > 0) {
+    if !does.routines.is_empty() {
         return None;
     }
     let mut in_all: Vec<(String, f64)> = Vec::new();
-    for heading in &does.does {
-        let steps = heading.steps();
-        let blows: Vec<&DamageStep> = (steps.iter())
-            .filter_map(|step| step.downcast_ref())
-            .collect();
-        if blows.len() != blows_in(steps) || blows.iter().any(|blow| blow.who.is_some()) {
-            return None;
+    let Some(script) = &does.script else {
+        return Some(in_all);
+    };
+    for (key, trigger) in script.triggers() {
+        let mut blows: Vec<&DamageStep> = Vec::new();
+        let mut always = true;
+        for (at, node) in script.nodes.iter() {
+            if at == key || !script.reached_from(key).contains(at) {
+                continue;
+            }
+            blows.extend(step_of::<DamageStep>(&node.does));
+            // Whether what comes after a node that leads on more ways than one is done depends on
+            // more than time.
+            always &= node.leads_to().count() <= 1;
         }
         if blows.is_empty() {
             continue;
         }
-        let once = heading.downcast_ref::<WhenStarted>().is_some()
-            || heading.downcast_ref::<WhenEnded>().is_some();
-        let times = match heading.downcast_ref::<Every>() {
+        if !always || !blows.iter().all(|blow| falls_on_bearer(blow)) {
+            return None;
+        }
+        let once = trigger.downcast_ref::<WhenStarted>().is_some()
+            || trigger.downcast_ref::<WhenEnded>().is_some();
+        let times = match trigger.downcast_ref::<Every>() {
             Some(every) => beats_within(every.seconds, lasts)?,
             None if once => 1,
             None => return None,
@@ -333,6 +339,10 @@ fn taken_in_all(
     Some(in_all)
 }
 
+fn falls_on_bearer(blow: &DamageStep) -> bool {
+    matches!(&*blow.who, Formula::Word(word) if Vocabulary::get().names_owner(word.name()))
+}
+
 fn sort_of(content: &Content, blow: &DamageStep) -> String {
     let typed = match blow.r#type {
         Some(BlowType::Typed(kind)) if blow.by_weapon != Some(true) => Some(kind),
@@ -347,9 +357,9 @@ fn sort_of(content: &Content, blow: &DamageStep) -> String {
     }
 }
 
-fn worked_out(world: &World, of: &Behaving, me: Entity, formula: &Formula) -> Option<f64> {
-    let asked = lower_formula(of, "", formula, Me::Subject, Them::Nobody).ok()?;
-    Some(condition::eval_of(world, of.row, me, &asked, ValueType::Number)?.as_num())
+fn worked_out(world: &World, of: &Behaving, whom: Entity, formula: &Formula) -> Option<f64> {
+    let asked = lower_formula(of, "", formula, Stands::AsSubject, Vec::new()).ok()?;
+    Some(condition::eval_of(world, of.row, whom, &asked, ValueType::Number)?.as_num())
 }
 
 /// `given`, one a rank, as the page says it.

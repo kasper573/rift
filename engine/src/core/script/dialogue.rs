@@ -16,10 +16,15 @@ pub struct DialogueNode {
     pub lines: Vec<DialogueLine>,
     /// What the player may answer.
     pub choices: Vec<Choice>,
-    /// What follows when it is read to its end.
+    /// What follows when it is read to its end, where there is nothing to answer.
     pub next: Arrow,
-    /// What follows when the player leaves it.
-    pub left: Arrow,
+}
+
+impl DialogueNode {
+    /// Whether it goes on once it is read, rather than by an answer.
+    pub fn goes_on(&self) -> bool {
+        self.choices.is_empty()
+    }
 }
 
 #[derive(Clone, Serialize)]

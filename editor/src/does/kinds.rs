@@ -1,17 +1,17 @@
-//! What the pages of a creature, a quest and a command show beside the lists of what they do: the
+//! What the pages of a creature, a quest and a command show beside the script of what they do: the
 //! order their fields stand in, a creature's numbers and what it leaves, how it fights, picked
 //! among the routines that fight, and how a command is typed.
 
-use engine::core::content::{ContentFile, locate, name_of};
-use engine::core::script::{Ask, ChoiceReveal, RoutineDef, Takes};
+use engine::core::content::{ContentFile, FolderReader, locate, name_of};
+use engine::core::script::{Ask, ChoiceReveal, RoutineDef, Takes, WrittenNode, written_nodes};
 use engine::systems::GameSettings;
 use engine::systems::actor::{BodySize, LookRow};
 use engine::systems::build::FloorDef;
 use engine::systems::command::input::InputKind;
 use engine::systems::command::{CommandInputDef, TerminalCommandDef};
-use engine::systems::dialogue::steps::SayStep;
-use engine::systems::npc::NpcDef;
+use engine::systems::dialogue::steps::DialogueStep;
 use engine::systems::npc::absence::AbsenceSpan;
+use engine::systems::npc::{NPC_RUNNER, NpcDef};
 use engine::systems::quest::QuestDef;
 use engine::systems::stat::StatKind;
 use engine::{field, field_name, field_names};
@@ -22,10 +22,9 @@ use ui::field::{Beside, FieldRoom};
 use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, list_row, words};
 
-use super::outline::{Act, Outline};
-use super::{Parts, keyed, row};
+use super::wiring::{self, Wiring};
+use super::{nodes, routines, row, shape_of};
 use crate::app::Editor;
-use crate::expression::Known;
 use crate::forms::{
     self, FormAction, FormChange, FormCx, LaidFields, LentValue, OfferedField, PageTerms, Standing,
 };
@@ -128,45 +127,38 @@ struct FightRoutines {
     use_skills: Vec<String>,
 }
 
-/// The routines of the game that fight and those that use skills, `steps` being the shape of
-/// the rows of a list of steps.
-fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
-    let shape = cx.shapes.shape_of(RoutineDef::TABLE);
-    let parts = Parts::of(shape, schema::resolve(shape, shape));
+/// The routines of the game that fight and those that use skills.
+fn fight_routines(cx: &FormCx) -> FightRoutines {
+    let root = cx.shapes.shape_of(RoutineDef::TABLE);
+    let kinds = nodes::kinds_of(root, schema::resolve(root, root));
     let mut found = FightRoutines {
         fighting: Vec::new(),
         use_skills: Vec::new(),
-    };
-    let Some((headings, _)) = parts.headings else {
-        return found;
     };
     for path in cx.project.names_of(RoutineDef::TABLE) {
         let Some(laid) = cx.project.laid_json(&path) else {
             continue;
         };
-        let headings = laid.get(headings).and_then(Value::as_array);
-        let mut fights = Vec::new();
-        let mut all = Vec::new();
-        let mut is_way = false;
-        for heading in headings.into_iter().flatten() {
-            let Some((word, body)) = keyed(heading) else {
-                continue;
-            };
-            if row::FIGHTS_FROM.contains(&word.as_str()) {
-                let mut held = Vec::new();
-                steps_in(body, &mut held);
-                // What only answers an attack, and says nothing of how the creature stands, goes
-                // beside whichever way it fights.
-                let begins = word != row::ANSWERS_ATTACKS;
-                is_way |= held
-                    .iter()
-                    .any(|(step, _)| *step == row::ATTITUDE.0 || (begins && *step == row::ATTACKS));
-                fights.append(&mut held);
-            }
-            steps_in(body, &mut all);
-        }
-        if all.iter().any(|(word, _)| *word == row::USES_SKILLS) {
+        let Some(written) = laid.pointer(field!(RoutineDef, script)) else {
+            continue;
+        };
+        if written_nodes(written).any(|(_, node)| node.word == row::USES_SKILLS) {
             found.use_skills.push(path.clone());
+        }
+        let begins = written_nodes(written);
+        let begins = begins.filter(|(_, node)| row::FIGHTS_FROM.contains(&node.word));
+        let mut fights: Vec<WrittenNode> = Vec::new();
+        let mut is_way = false;
+        for (trigger, node) in begins {
+            let steps = wiring::written_after(written, trigger).into_iter();
+            let steps: Vec<WrittenNode> = steps.map(|(_, step)| step).collect();
+            // What only answers an attack, and says nothing of how the creature stands, goes beside
+            // whichever way it fights.
+            let begins = node.word != row::ANSWERS_ATTACKS;
+            is_way |= steps
+                .iter()
+                .any(|step| step.word == row::ATTITUDE.0 || begins && step.word == row::ATTACKS);
+            fights.extend(steps);
         }
         if !is_way {
             continue;
@@ -174,13 +166,14 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
         let (stands, attitude) = row::ATTITUDE;
         let attitude = fights
             .iter()
-            .find(|(word, _)| *word == stands)
-            .and_then(|(_, body)| body.get(attitude)?.as_str())
+            .find(|step| step.word == stands)
+            .and_then(|step| step.body.get(attitude)?.as_str())
             .map(str::to_owned);
-        let attacks = fights.iter().find_map(|(word, body)| {
-            let said = row::step_said(word).filter(|_| *word == row::ATTACKS)?;
-            let shape = super::shape_of(cx.root, steps?, word)?;
-            Some(row::lay(cx, said, shape, body, Known::BOTH).words())
+        let attacks = fights.iter().find(|step| step.word == row::ATTACKS);
+        let attacks = attacks.map(|step| {
+            let shape = shape_of(root, kinds, step.word).unwrap_or(&Value::Null);
+            let said = (shape, step.body);
+            row::lay(cx.project, root, step.word, said, Some(NPC_RUNNER)).words()
         });
         found.fighting.push(Fighting {
             name: forms::name_in(cx.project, RoutineDef::TABLE, &path),
@@ -193,49 +186,17 @@ fn fight_routines(cx: &FormCx, steps: Option<&Value>) -> FightRoutines {
     found
 }
 
-/// Every row of one key under `value`, by its word: the steps among them, and what they hold.
-pub(super) fn steps_in<'v>(value: &'v Value, into: &mut Vec<(&'v str, &'v Value)>) {
-    match value {
-        Value::Array(each) => each.iter().for_each(|one| steps_in(one, into)),
-        Value::Object(fields) => {
-            if let Some((word, body)) = keyed(value) {
-                into.push((word.as_str(), body));
-            }
-            fields.values().for_each(|held| steps_in(held, into));
-        }
-        _ => {}
-    }
-}
-
-/// The routines the thing `value` shares, by their files, `routines` being the list that holds
-/// them and `names` the field of a row that names one.
-fn shared_by(value: &Value, routines: &str, names: &str) -> Vec<String> {
-    let rows = value.get(routines).and_then(Value::as_array);
-    let named = rows
-        .into_iter()
-        .flatten()
-        .filter_map(|used| used.get(names)?.as_str());
-    named.map(str::to_owned).collect()
-}
-
-/// A row of the routines a thing shares that names the routine at `path`.
-fn sharing(names: &str, path: &str) -> Value {
-    let mut used = Map::new();
-    used.insert(names.to_owned(), Value::String(path.to_owned()));
-    Value::Object(used)
-}
-
 /// Whether something has the creature `value` use the skills it has: a step of its own, or a
 /// routine among the `attached` ones.
 fn uses_skills(value: &Value, attached: &[String], known: &FightRoutines) -> bool {
-    let mut own = Vec::new();
-    steps_in(value, &mut own);
-    own.iter().any(|(word, _)| *word == row::USES_SKILLS)
+    let script = value.pointer(field!(NpcDef, script));
+    let mut own = script.into_iter().flat_map(written_nodes);
+    own.any(|(_, node)| node.word == row::USES_SKILLS)
         || attached.iter().any(|path| known.use_skills.contains(path))
 }
 
 fn has_skills(value: &Value) -> bool {
-    let skills = value.pointer(engine::field!(NpcDef, skills));
+    let skills = value.pointer(field!(NpcDef, skills));
     skills
         .and_then(Value::as_array)
         .is_some_and(|skills| !skills.is_empty())
@@ -249,17 +210,14 @@ fn has_skills(value: &Value) -> bool {
 pub(super) fn fights(
     ui: &mut Ui,
     cx: &mut FormCx,
-    outline: &mut Outline,
-    (routines, routines_shape): (&str, &Value),
-    steps: Option<&Value>,
+    shape: &Value,
     value: &mut Value,
 ) -> (FormChange, Option<usize>) {
     let mut changed = FormChange::default();
-    let Some((names, with)) = super::outline::routine_fields(cx.root, routines_shape) else {
-        return (changed, None);
-    };
-    let known = fight_routines(cx, steps);
-    let attached = shared_by(value, routines, names);
+    let filled = routines::filled_of(cx.root, shape);
+    let known = fight_routines(cx);
+    let attached = routines::shared_by(value);
+    let mut rows = routines::shared(value);
     let way_at = |path: &String| {
         known
             .fighting
@@ -269,13 +227,13 @@ pub(super) fn fights(
     let at_row = attached.iter().position(|path| way_at(path).is_some());
     let now = at_row.and_then(|row| way_at(&attached[row]));
     let said = now.map_or(DOESNT_FIGHT.0, |fighting| fighting.name.as_str());
-    let list = format!("/{}", locate::escape(routines));
+    let list = field!(NpcDef, routines);
     let mut picked: Option<Way> = None;
     let top = ui.cursor().min;
     beside_label(ui, cx.room, HOW_IT_FIGHTS, |ui| {
         let button = controls::dropdown(ui, face::body(said));
         egui::Popup::from_toggle_button_response(&button)
-            .id(Id::new(("how it fights", outline.key)))
+            .id(Id::new(("how it fights", cx.row_key.as_deref())))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .width(WAYS_WIDTH)
             .show(|ui| {
@@ -311,25 +269,24 @@ pub(super) fn fights(
             table: RoutineDef::TABLE.to_owned(),
             key: now.path.clone(),
         });
-        let used = value.get_mut(routines).and_then(|list| list.get_mut(row));
-        if let (Some(used), Some(with)) = (used, with) {
-            let at = format!("{}{list}/{row}", outline.path);
-            changed |= super::outline::asked(ui, cx, (used, &at), &now.path, with);
-        }
+        let at = format!("{list}/{row}");
+        changed |= routines::asked(ui, cx, (&mut rows[row], &at), &now.path, filled);
     });
     ui.horizontal_wrapped(|ui| {
         forms::label_column(ui, cx.room);
         let worked_out = now.map_or(DOESNT_FIGHT.1.to_owned(), Fighting::words);
         ui.label(face::small_faint(worked_out));
     });
-    let told = format!("{}{list}", outline.path);
     let stands = Standing::Set { off: false };
-    let told = (HOW_IT_FIGHTS, &stands, told.as_str());
+    let told = (HOW_IT_FIGHTS, &stands, list);
     forms::tell_field(ui, cx, told, Some(said.to_owned()), top, Beside::default());
     let uses = known
         .use_skills
         .first()
         .filter(|_| has_skills(value) && !uses_skills(value, &attached, &known));
+    if changed.is_some() {
+        routines::share(value, rows.clone());
+    }
     let way = match picked {
         None => return (changed, at_row),
         Some(Way::Shared(path)) if now.is_some_and(|now| now.path == path) => {
@@ -343,40 +300,24 @@ pub(super) fn fights(
         .collect();
     if let Way::New = way {
         cx.actions.push(FormAction::NewWayToFight {
-            list: format!("{}{list}", outline.path),
+            list: list.to_owned(),
             out,
             uses: uses.cloned(),
         });
         return (changed, at_row);
     }
-    let left = attached.len() - out.len();
-    let stood = out.first().copied().unwrap_or(left);
-    for at in out.into_iter().rev() {
-        outline.acts.push(Act::Remove {
-            list: list.clone(),
-            at,
-        });
+    let before = at_row.map(|row| rows[row].clone());
+    let stood = out.first().copied().unwrap_or(rows.len() - out.len());
+    let mut at = 0..;
+    rows.retain(|_| at.next().is_some_and(|at| !out.contains(&at)));
+    if let Way::Shared(path) = way {
+        let mut row = before.unwrap_or_else(|| routines::sharing(&path));
+        routines::share_instead(cx, &mut row, &path);
+        rows.insert(stood, row);
+        rows.extend(uses.map(|uses| routines::sharing(uses)));
     }
-    match way {
-        Way::None | Way::New => return (changed, at_row),
-        Way::Shared(path) => {
-            let before = at_row.and_then(|row| value.get(routines)?.get(row));
-            let mut row = before.cloned().unwrap_or_else(|| sharing(names, &path));
-            super::outline::share_instead(cx, &mut row, (names.as_str(), with), &path);
-            outline.acts.push(Act::Insert {
-                list: list.clone(),
-                at: stood,
-                row,
-            });
-        }
-    }
-    if let Some(uses) = uses {
-        outline.acts.push(Act::Insert {
-            list,
-            at: left + 1,
-            row: sharing(names, uses),
-        });
-    }
+    routines::share(value, rows);
+    changed |= FormChange::at(list);
     (changed, at_row)
 }
 
@@ -402,26 +343,14 @@ const DOESNT_FIGHT: (&str, &str) = ("Doesn't fight", "Starts no fight.");
 const WAYS_WIDTH: f32 = 320.0;
 
 /// Under the skills of the creature `value`, at `at` of its page, while nothing has it use
-/// them: what says so and adds the routine that does. `shape` is what a creature holds.
-pub(super) fn skills_unused(
-    ui: &mut Ui,
-    cx: &FormCx,
-    shape: &Value,
-    value: &mut Value,
-    at: &str,
-) -> FormChange {
+/// them: what says so and adds the routine that does.
+pub(super) fn skills_unused(ui: &mut Ui, cx: &FormCx, value: &mut Value, at: &str) -> FormChange {
     let of_creature = cx.row_table.as_deref() == Some(NpcDef::TABLE);
-    if !of_creature || at != engine::field!(NpcDef, skills) || !has_skills(value) {
+    if !of_creature || at != field!(NpcDef, skills) || !has_skills(value) {
         return FormChange::default();
     }
-    let Some((routines, field)) = Parts::of(cx.root, shape).routines else {
-        return FormChange::default();
-    };
-    let Some((names, _)) = super::outline::routine_fields(cx.root, field) else {
-        return FormChange::default();
-    };
-    let known = fight_routines(cx, None);
-    let attached = shared_by(value, routines, names);
+    let known = fight_routines(cx);
+    let attached = routines::shared_by(value);
     let Some(uses) = known.use_skills.first() else {
         return FormChange::default();
     };
@@ -434,17 +363,14 @@ pub(super) fn skills_unused(
             list_row::adder(ui, true, "Add").clicked()
         })
         .inner;
-    let Some(held) = value.as_object_mut().filter(|_| adds) else {
+    if !adds {
         return FormChange::default();
-    };
-    let list = held
-        .entry(routines.to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(rows) = list.as_array_mut() else {
-        return FormChange::default();
-    };
-    rows.push(sharing(names, uses));
-    FormChange::at(&format!("/{}/{}", locate::escape(routines), rows.len() - 1))
+    }
+    let mut rows = routines::shared(value);
+    rows.push(routines::sharing(uses));
+    let at = format!("{}/{}", field!(NpcDef, routines), rows.len() - 1);
+    routines::share(value, rows);
+    FormChange::at(&at)
 }
 
 /// Under the times the creature `value` is away, at `at` of its page: *Only at…* picks the times
@@ -452,7 +378,7 @@ pub(super) fn skills_unused(
 /// the notice the times written already share.
 pub(super) fn only_at(ui: &mut Ui, cx: &FormCx, value: &mut Value, at: &str) -> FormChange {
     let of_creature = cx.row_table.as_deref() == Some(NpcDef::TABLE);
-    if !of_creature || at != engine::field!(NpcDef, away) {
+    if !of_creature || at != field!(NpcDef, away) {
         return FormChange::default();
     }
     let settings = cx
@@ -464,8 +390,8 @@ pub(super) fn only_at(ui: &mut Ui, cx: &FormCx, value: &mut Value, at: &str) -> 
     if times.is_empty() {
         return FormChange::default();
     }
-    let time = engine::field!(AbsenceSpan, time).trim_start_matches('/');
-    let notice = engine::field!(AbsenceSpan, notice).trim_start_matches('/');
+    let time = field!(AbsenceSpan, time).trim_start_matches('/');
+    let notice = field!(AbsenceSpan, notice).trim_start_matches('/');
     let Some(Value::Array(away)) = value.pointer_mut(at) else {
         return FormChange::default();
     };
@@ -515,33 +441,20 @@ pub(crate) fn new_way_to_fight(
     (list, out): (&str, &[usize]),
     uses: Option<&str>,
 ) -> Result<(), String> {
-    let fights = fresh_way(editor.shapes.shape_of(RoutineDef::TABLE))
-        .ok_or("A routine holds no steps a creature fights by")?;
     let reader = editor.reader().ok_or("no folder is open")?;
-    let fights: RoutineDef = reader
-        .from_json(&fights)
-        .map_err(|error| error.to_string())?;
-    let creature = editor.shapes.shape_of(NpcDef::TABLE).clone();
+    let fights = fresh_way(&reader)?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let laid = (project.laid_json(key)).ok_or("the creature doesn't read")?;
     let mut fields = (*laid).clone();
-    let field = list.trim_start_matches('/');
-    let (names, _) = (Parts::of(&creature, schema::resolve(&creature, &creature)).routines)
-        .and_then(|(_, field)| super::outline::routine_fields(&creature, field))
-        .ok_or("a creature shares no routines")?;
     let mut edit = ContentEdit::new("New way to fight");
     let routine = rows::make_thing(&mut edit, project, RoutineDef::TABLE, "Way to fight")?;
     edit.write_content(project, &routine, &fights)?;
-    let mut shared: Vec<Value> = (fields.get(field).and_then(Value::as_array))
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter(|(at, _)| !out.contains(at))
-        .map(|(_, row)| row.clone())
-        .collect();
+    let mut at = 0..;
+    let mut shared = routines::shared(&fields);
+    shared.retain(|_| at.next().is_some_and(|at| !out.contains(&at)));
     let stood = out.first().copied().unwrap_or(shared.len());
-    shared.insert(stood, sharing(names, &routine));
-    shared.extend(uses.map(|uses| sharing(names, uses)));
+    shared.insert(stood, routines::sharing(&routine));
+    shared.extend(uses.map(routines::sharing));
     forms::put_at(&mut fields, list, Some(Value::Array(shared)));
     edit.write_laid(project, key, &fields);
     editor.try_apply(edit)?;
@@ -549,21 +462,17 @@ pub(crate) fn new_way_to_fight(
     Ok(())
 }
 
-/// What a routine holds that makes it a way to fight and no more, `shape` being what a routine
-/// is: the first heading a creature fights from, with the step that says how it stands.
-fn fresh_way(shape: &Value) -> Option<Value> {
-    let (headings, _) = Parts::of(shape, schema::resolve(shape, shape)).headings?;
-    let mut heading = super::menu::fresh_heading(row::FIGHTS_FROM[0])?;
-    let stands = super::menu::fresh_step(row::ATTITUDE.0)?;
-    let (_, body) = heading.as_object_mut()?.iter_mut().next()?;
-    let steps = body
-        .as_object_mut()?
-        .values_mut()
-        .find_map(Value::as_array_mut)?;
-    steps.push(stands);
-    let mut routine = Map::new();
-    routine.insert(headings.to_owned(), Value::Array(vec![heading]));
-    Some(Value::Object(routine))
+/// A routine that is a way to fight and no more: from the first trigger a creature fights from, the
+/// step that says how it stands.
+fn fresh_way(reader: &FolderReader) -> Result<RoutineDef, String> {
+    let mut way = Value::Object(Map::new());
+    let stands = row::fresh(row::ATTITUDE.0);
+    if let Some((mut script, stands)) = Wiring::of(&mut way).zip(stands)
+        && let Some(from) = script.add_fresh(row::FIGHTS_FROM[0])
+    {
+        script.follow(&from, stands);
+    }
+    reader.from_json(&way)
 }
 
 /// The kind whose things are listed under the words the value at `path` holds, and where each of
@@ -629,12 +538,12 @@ pub(crate) fn fits_now(cx: &FormCx, path: &str, word: &str) -> bool {
             .zip(quest)
             .is_none_or(|(kind, quest)| quest.revealable().lacks(*kind).is_none());
     }
-    let by = pointer.strip_suffix(field!(SayStep, by));
+    let by = pointer.strip_suffix(field!(DialogueStep, by));
     let Some(line) = by.filter(|line| line.ends_with(&format!("/{}", row::SAYS))) else {
         return true;
     };
     let laid = cx.project.laid_json(key);
-    let gesture = format!("{line}{}", field!(SayStep, gesture));
+    let gesture = format!("{line}{}", field!(DialogueStep, gesture));
     let gesture = laid.as_ref().and_then(|laid| laid.pointer(&gesture));
     gesture.is_none_or(Value::is_null)
 }

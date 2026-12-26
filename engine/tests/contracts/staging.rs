@@ -12,7 +12,7 @@ use engine::systems::player::{self, AreaDrawn};
 use engine::systems::staging::{Staging, stage};
 use engine::systems::{GameSettings, ServerClocks, actor, npc, reach, skill, start_clocks, stat};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, hunting, path};
+use testkit::{Game, Map, Sim, chain, hunting, path, told};
 
 const SPAWN: Pos<Meters> = Pos::new(10.0, 4.0);
 
@@ -63,7 +63,7 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
         conn,
         Staging::Notify {
             file: path("npc", "crier"),
-            step: "/does/0/when_talked_to/do/0/notify".to_owned(),
+            step: "/script/nodes/notify/notify".to_owned(),
         },
     )
     .expect("a notice");
@@ -284,9 +284,9 @@ fn sim() -> Sim {
         .npc(
             "crier",
             10.0,
-            json!({ "does": [{ "when_talked_to": { "reach": 3.0, "do": [
-                { "notify": { "notice": notice() } },
-            ] } }] }),
+            json!({ "script": chain(json!({ "when_talked_to": { "reach": 3.0 } }), json!([
+                { "notify": { "notice": notice(), "who": told("player") } },
+            ])) }),
         )
         .sfx("ui_refuse")
         .sfx("ui_close")

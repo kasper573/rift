@@ -106,18 +106,6 @@ fn rounds<T>(shape: &mut Value, waves: &str) {
 fn round<T>(shape: &mut Value, round: &str) {
     name::<T>(shape, round, field!(LifeRound, count), "How many");
     name::<T>(shape, round, field!(LifeRound, at_once), "At once");
-    name::<T>(
-        shape,
-        round,
-        field!(LifeRound, when_started),
-        "When it begins",
-    );
-    name::<T>(
-        shape,
-        round,
-        field!(LifeRound, when_cleared),
-        "When cleared",
-    );
     let who = concat_path(round, field!(LifeRound, who));
     name::<T>(shape, &who, field!(LifeShare, when), "Only when");
 }

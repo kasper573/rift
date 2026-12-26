@@ -18,7 +18,7 @@ use engine::systems::stat::{self, StatKind, Vital};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path};
 
 #[test]
 fn shields_of_different_statuses_add_up() {
@@ -394,11 +394,11 @@ fn yard() -> (Sim, Entity, Entity) {
         ("stoneshell", holds(&[shield(json!(60.0), false)])),
         (
             "stripping_half",
-            on_start(json!({ "strip_shield": { "share": 0.5 } })),
+            on_start(json!({ "strip_shield": { "share": 0.5, "who": { "type": "bearer" } } })),
         ),
         (
             "stripping_thirty",
-            on_start(json!({ "strip_shield": { "points": 30.0 } })),
+            on_start(json!({ "strip_shield": { "points": 30.0, "who": { "type": "bearer" } } })),
         ),
         (
             "mighty",
@@ -486,7 +486,7 @@ fn holds(rows: &[Value]) -> Value {
 }
 
 fn on_start(step: Value) -> Value {
-    json!({ "does": [{ "when_started": { "do": [step] } }] })
+    json!({ "script": chain(json!({ "when_started": {} }), json!([step])) })
 }
 
 fn shield(points: Value, stays: bool) -> Value {

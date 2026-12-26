@@ -8,9 +8,10 @@ use engine::core::content::{RULES_FILE, SETTINGS_FILE, default_file, fields_file
 use engine::systems::area::scene::scene_file;
 use engine::systems::npc::NpcDef;
 use serde_json::json;
-use testkit::{Game, path, png};
+use testkit::{Game, path, png, script, told};
 use ui::egui::{self, Key, Modifiers};
 
+use crate::page::node;
 use crate::support::{self, Window, of_table};
 
 const MESSAGES: &str = "game.messages.json";
@@ -39,16 +40,22 @@ fn village() -> Game {
             10.0,
             json!({
                 "routines": [{ "routine": path("routine", "wakes") }],
-                "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-                    { "say": {
+                "script": script(json!({
+                    "when_talked_to": {
+                        "when_talked_to": { "reach": 2.0 },
+                        "to": { "next": "dialogue" },
+                    },
+                    "dialogue": { "dialogue": {
                         "text": "The loaves are <danger>scorched</danger> again.",
                         "by": "narrator",
+                        "answers": [{ "label": "Blow on them.", "to": "damage" }],
                     } },
-                    { "choose": [{
-                        "label": "Blow on them.",
-                        "do": [{ "damage": { "type": path("damage_types", "oven"), "amount": 1 } }],
-                    }] },
-                ] } }],
+                    "damage": { "damage": {
+                        "type": path("damage_types", "oven"),
+                        "amount": 1,
+                        "who": told("player"),
+                    } },
+                })),
             }),
         )
         .edit("npc", "baker", |npc| {
@@ -196,13 +203,13 @@ fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone()
             "scorched",
             "The loaves are scorched again.",
             &baker,
-            "/does/0/when_talked_to/do/0/say/text",
+            "/script/nodes/dialogue/dialogue/text",
         ),
         (
             "blow",
             "Blow on them.",
             &baker,
-            "/does/0/when_talked_to/do/1/choose/0/label",
+            "/script/nodes/dialogue/dialogue/answers/0/label",
         ),
         (
             "nevermind",
@@ -262,7 +269,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
         ),
         (
             "Old Tom",
-            Some("Damage: Embers"),
+            Some("Damage: Embers · Player"),
             "Creature · When talked to"
         )
     );
@@ -271,7 +278,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
         place(burn),
         PagePlace {
             file: fields_file(&baker),
-            pointer: "/does/0/when_talked_to/do/1/choose/0/do/0".to_owned()
+            pointer: "/script/nodes/damage".to_owned()
         }
     );
     let mut window = Window::new(1600.0);
@@ -286,14 +293,11 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     );
     let (marked, rect) = editor.form.landing.marked().expect("the step is marked");
     assert_eq!(*marked, place(burn));
-    let marked_at = marked.pointer.clone();
-    let lists = window.told(&mut editor).thing.expect("the page").lists;
-    let mut rows = lists.iter().flat_map(|list| &list.rows);
-    let step = rows
-        .find(|row| row.pointer.starts_with(&marked_at))
-        .expect("its row");
-    assert!(step.rect.is_positive(), "in sight: {}", step.rect);
-    assert_eq!(rect, Some(step.rect));
+    let marked = rect.expect("the step shows");
+    let shown = window.told(&mut editor).thing.expect("the page");
+    let step = node(&shown, "damage").rect;
+    assert!(step.is_positive(), "in sight: {step}");
+    assert!(marked.contains_rect(step), "{marked} is round {step}");
 
     let stands = of_sort(&mut editor, AnswerSort::Rows, "oven thing");
     let scene = scene_file(&support::area());

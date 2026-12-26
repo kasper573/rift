@@ -32,6 +32,6 @@ pub use game::{
 };
 pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved_as};
-pub use script::{dialogue, hunting, said};
+pub use script::{chain, dialogue, hunting, leads, said, script, told};
 pub use sim::{Sim, drawn_seed, sent};
 pub use wait::until;

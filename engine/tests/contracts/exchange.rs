@@ -6,7 +6,7 @@ use engine::systems::item::{
 };
 use engine::systems::messages;
 use serde_json::json;
-use testkit::{Declared, Game, Map, Sim, path};
+use testkit::{Declared, Game, Map, Sim, chain, path};
 
 #[test]
 fn a_hand_in_frees_the_slot_its_reward_needs() {
@@ -240,7 +240,9 @@ fn a_sort_lays_the_whole_bag_out_once_in_the_order_picked() {
                 json!({
                     "name": "draught",
                     "category": "material",
-                    "does": [{ "when_used": { "do": [{ "heal": { "amount": "full" } }] } }],
+                    "script": chain(json!({ "when_used": {} }), json!([
+                        { "heal": { "amount": "full", "who": { "type": "user" } } },
+                    ])),
                 }),
             )
             .area("market", &Map::open(5, 5), json!([]))

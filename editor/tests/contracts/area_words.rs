@@ -7,7 +7,7 @@ use engine::core::units::Degrees;
 use engine::systems::area::{AreaDef, AreaModule};
 use engine::systems::spawner::Schedule;
 use serde_json::json;
-use testkit::{Map, path};
+use testkit::{Map, chain, path};
 use ui::egui::{self, Key, Modifiers};
 
 use crate::support::{self, Frames, area};
@@ -36,7 +36,9 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
         },
         {
             "type": "place",
-            "does": [{ "when_started": { "do": [{ "wake": { "life": "pack" } }] } }]
+            "script": chain(json!({ "when_started": {} }), json!([
+                { "wake": { "life": "pack" } },
+            ]))
         },
         { "type": "life", "name": "pack", "waves": waiting.clone() },
         { "type": "life", "name": "strays", "waves": waiting }
@@ -96,14 +98,13 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
 /// What happens as a round begins and once it is cleared is offered until it is there, and stands
 /// under its heading from then on; a round more is there at a press, before it says who comes.
 #[test]
-fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
+fn a_round_says_who_comes_and_the_rounds_how_they_follow_each_other() {
     let scene = json!([{
         "type": "life",
         "name": "pack",
         "waves": {
             "rounds": [{
                 "who": [{ "what": path("npc", "wolf") }],
-                "when_cleared": [{ "wake": { "life": "pack" } }],
             }],
         },
     }]);
@@ -117,29 +118,11 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
     editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
     let mut frame =
         |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
-    let stands = |drawn: &support::Drawn| {
-        ["When it begins", "When cleared"].map(|heading| drawn.rect(heading).is_some())
-    };
     frame(Vec::new());
     let mut drawn = frame(Vec::new());
     assert!(
-        drawn.rect("1 × wolf · 1 step").is_some(),
-        "a folded round says who, how many and what it does: {drawn:?}"
-    );
-    for (press, expected) in [
-        ("Round 1", [false, true]),
-        ("When…", [true, true]),
-        ("When it begins", [true, true]),
-    ] {
-        for events in support::click(drawn.at(press)) {
-            frame(events);
-        }
-        drawn = frame(Vec::new());
-        assert_eq!(stands(&drawn), expected, "after {press}: {drawn:?}");
-    }
-    assert!(
-        drawn.rect("When…").is_none(),
-        "nothing is left to offer: {drawn:?}"
+        drawn.rect("1 × wolf").is_some(),
+        "a folded round says who and how many: {drawn:?}"
     );
     for events in support::click(drawn.at("Round")) {
         frame(events);
@@ -149,12 +132,14 @@ fn a_round_offers_what_happens_as_it_begins_and_once_it_is_cleared() {
         drawn.rect("nobody yet").is_some(),
         "a new round says nobody is in it: {drawn:?}"
     );
-    for events in support::click(drawn.at("Creature")) {
-        frame(events);
+    for press in ["Round 2", "Creature"] {
+        for events in support::click(drawn.at(press)) {
+            frame(events);
+        }
+        drawn = frame(Vec::new());
     }
-    drawn = frame(Vec::new());
     assert!(
-        drawn.rect("1 × wolf · 1 step").is_none() && drawn.rect("share").is_none(),
+        drawn.rect("1 × wolf").is_some() && drawn.rect("share").is_none(),
         "nobody joins before it is said who: {drawn:?}"
     );
     frame(support::key(Key::Escape, Modifiers::NONE));
@@ -321,7 +306,7 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is
     }
     frame(
         &mut editor,
-        vec![egui::Event::Text("level(me) >= 2".to_owned())],
+        vec![egui::Event::Text("level >= 2".to_owned())],
     );
     frame(&mut editor, support::key(Key::Enter, Modifiers::NONE));
     let written = serde_json::to_value(thing(&editor).when).ok();

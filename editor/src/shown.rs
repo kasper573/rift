@@ -58,7 +58,6 @@ pub struct ShownPass {
     pub paste_asked: Option<Vec<ShownPastedName>>,
     /// The groups of pieces a dragged piece can be let go on, by name.
     pub drop_groups: Vec<(String, Rect)>,
-    pub menu: Option<ShownMenu>,
     pub formulas: Vec<ShownFormula>,
     pub talk_lines: Vec<ShownTalkLine>,
     pub player: Option<ShownPlayer>,
@@ -156,6 +155,7 @@ pub struct ShownThing {
     /// For the page of what every thing of a kind starts from, how many there are.
     pub starts: Option<usize>,
     pub tries: Option<ShownTry>,
+    pub scripts: Vec<ShownScript>,
 }
 
 /// The button that tries a thing in the game.
@@ -210,44 +210,47 @@ pub struct ShownListRow {
     /// Whether it is the row at hand, which the keys act on.
     pub marked: bool,
     pub marks: RowMarks,
-    /// What it is as a step, for a row of an outline of steps.
-    pub step: Option<ShownStep>,
 }
 
-/// A row of an outline of steps, beyond what every row of a list tells.
+/// The script of the thing on the page, its nodes in the order the page reads them.
 #[derive(Clone)]
-pub struct ShownStep {
-    /// How many lists it stands within.
-    pub depth: usize,
-    /// The word files write the step with: none for a row of a step's own list, such as an answer.
-    pub kind: Option<String>,
-    /// What stands at the right of the row.
-    pub beside: String,
-    /// What it can't do without and hasn't.
-    pub lacks: Option<String>,
+pub struct ShownScript {
+    pub pointer: String,
+    pub nodes: Vec<ShownScriptNode>,
+}
+
+#[derive(Clone)]
+pub struct ShownScriptNode {
+    pub pointer: String,
+    /// What the page numbers it by.
+    pub number: usize,
+    /// The word files write it with.
+    pub kind: String,
+    /// What its designer calls it.
+    pub name: Option<String>,
+    /// What it does, in a sentence.
+    pub said: String,
+    /// The values it reads, each with where from.
+    pub reads: Vec<String>,
+    pub ways: Vec<ShownScriptWay>,
+    /// Whether the fields of what it does show.
+    pub open: bool,
     pub refused: Option<String>,
     /// Whether a play of the page is at it.
     pub running: bool,
+    /// Where its sentence stands, a press on which opens and closes it.
+    pub rect: Rect,
 }
 
-/// The open menu that adds a row to an outline of steps.
+/// A way a node goes on by.
 #[derive(Clone)]
-pub struct ShownMenu {
-    /// The list it adds to.
-    pub list: String,
-    pub groups: Vec<ShownMenuGroup>,
-}
-
-#[derive(Clone)]
-pub struct ShownMenuGroup {
-    pub title: String,
-    pub rows: Vec<ShownMenuRow>,
-}
-
-#[derive(Clone)]
-pub struct ShownMenuRow {
-    pub title: String,
-    pub about: String,
+pub struct ShownScriptWay {
+    /// Its dot, or where what it is a way of stands in what the node says.
+    pub way: String,
+    /// What it is called: nothing, where it is the only one.
+    pub said: String,
+    /// The number of the node it leads to: none where the script ends there.
+    pub to: Option<usize>,
     pub rect: Rect,
 }
 
@@ -282,7 +285,7 @@ pub struct ShownTalkLine {
 #[derive(Clone, Default)]
 pub struct ShownPlayer {
     pub buttons: Vec<ShownPlayerButton>,
-    /// The row it is at.
+    /// The node it is at.
     pub at: Option<String>,
     pub conversation: Option<ShownConversation>,
 }
@@ -761,8 +764,8 @@ pub fn list(ctx: &Context, list: ShownList) {
     thing(ctx, |thing| thing.lists.push(list));
 }
 
-pub fn menu(ctx: &Context, menu: ShownMenu) {
-    with_pass(ctx, |pass| pass.menu = Some(menu));
+pub fn script(ctx: &Context, script: impl FnOnce() -> ShownScript) {
+    thing(ctx, |thing| thing.scripts.push(script()));
 }
 
 pub fn formula(ctx: &Context, formula: ShownFormula) {

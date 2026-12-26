@@ -19,7 +19,10 @@ use engine::systems::skill::{self, Rank, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, Sim, box_footprint, box_glb, path, roof_glb, round_footprint};
+use testkit::{
+    Game, HEIGHTS, Map, Sim, box_footprint, box_glb, chain, path, roof_glb, round_footprint,
+    script, told,
+};
 
 /// Where a mover starts on a lane of the course and where it is sent, by the lane's row.
 const FROM: f64 = 4.0;
@@ -347,7 +350,7 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
 }
 
 fn course() -> (Sim, Entity, Entity) {
-    let used = |name: &str, target: &str, steps: Value| {
+    let used = |name: &str, target: &str, script: Value| {
         json!({
             "name": name,
             "icon": "icons/skill.png",
@@ -355,25 +358,28 @@ fn course() -> (Sim, Entity, Entity) {
             "range": 20.0,
             "points": [1],
             "power": 1.0,
-            "does": [{ "when_used": { "do": steps } }],
+            "script": script,
         })
     };
     let marks = |mark: &str| {
         json!({ "apply": {
             "status": path("status_effect", mark),
             "for": "until_removed",
-            "who": { "type": "me" },
+            "who": { "type": "user" },
         } })
     };
+    let when_used = json!({ "when_used": {}, "to": { "next": "move" } });
     let goes = |name: &str, by: Value| {
-        used(
-            name,
-            "spot",
-            json!([
-                { "move": { "to": { "type": "aim" }, "by": by, "else": [marks("blocked")] } },
-                marks("arrived"),
-            ]),
-        )
+        let goes = json!({
+            "when_used": when_used,
+            "move": {
+                "move": { "to": { "type": "aim" }, "by": by },
+                "to": { "next": "arrived", "if_unable": "blocked" },
+            },
+            "arrived": marks("arrived"),
+            "blocked": marks("blocked"),
+        });
+        used(name, "spot", script(goes))
     };
     let across = |prop: &str, lane: f64, at: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
     let mut rows = vec![".".repeat(SIZE.width as usize); SIZE.height as usize];
@@ -427,9 +433,11 @@ fn course() -> (Sim, Entity, Entity) {
                     "type": "place",
                     "name": "plate",
                     "outlines": [testkit::box_border([ACROSS - 1.0, OPEN - 1.0, 2.0, 2.0])],
-                    "does": [{ "when_entered": { "do": [
-                        { "apply": { "status": path("status_effect", "stepped"), "for": "until_removed" } },
-                    ] } }],
+                    "script": chain(json!({ "when_entered": {} }), json!([{ "apply": {
+                        "status": path("status_effect", "stepped"),
+                        "for": "until_removed",
+                        "who": told("visitor"),
+                    } }])),
                 },
             ]),
         )
@@ -485,17 +493,23 @@ fn course() -> (Sim, Entity, Entity) {
             used(
                 "pull",
                 "enemy",
-                json!([{ "move": {
-                    "who": { "type": "them" },
-                    "by": { "ground": { "speed": 12.0 } },
-                    "to": {
-                        "type": "offset",
-                        "from": { "type": "me" },
-                        "toward": { "type": "each" },
-                        "by": 1.0,
+                script(json!({
+                    "when_used": when_used,
+                    "move": {
+                        "move": {
+                            "who": told("target"),
+                            "by": { "ground": { "speed": 12.0 } },
+                            "to": {
+                                "type": "offset",
+                                "from": { "type": "user" },
+                                "toward": { "type": "each" },
+                                "by": 1.0,
+                            },
+                        },
+                        "to": { "if_unable": "blocked" },
                     },
-                    "else": [marks("blocked")],
-                } }]),
+                    "blocked": marks("blocked"),
+                })),
             ),
         )
         .row(
@@ -504,31 +518,33 @@ fn course() -> (Sim, Entity, Entity) {
             used(
                 "strike",
                 "enemy",
-                json!([{ "if": {
-                    "holds": {
-                        "type": "clear_line",
-                        "from": { "type": "me" },
-                        "to": { "type": "them" },
+                script(json!({
+                    "when_used": { "when_used": {}, "to": { "next": "if" } },
+                    "if": {
+                        "if": { "holds": {
+                            "type": "clear_line", "from": { "type": "user" }, "to": told("target"),
+                        } },
+                        "to": { "yes": "keep", "no": "lost" },
                     },
-                    "then": [
-                        { "keep": {
-                            "name": "home",
-                            "value": { "type": "spot", "of": { "type": "me" } },
-                        } },
-                        { "move": {
+                    "keep": {
+                        "keep": { "name": "home", "value": { "type": "spot", "of": { "type": "user" } } },
+                        "to": { "next": "behind" },
+                    },
+                    "behind": {
+                        "move": {
                             "by": { "vanish": { "seconds": 0.0 } },
-                            "to": { "type": "offset", "from": { "type": "them" }, "by": -1.0 },
-                            "face": { "type": "them" },
-                        } },
-                        { "hold_prop": { "prop": path("prop", "dagger") } },
-                        { "wait": { "seconds": 0.5 } },
-                        { "move": {
-                            "by": { "vanish": { "seconds": 0.0 } },
-                            "to": { "type": "kept", "kept": "home" },
-                        } },
-                    ],
-                    "else": [marks("lost")],
-                } }]),
+                            "to": { "type": "offset", "from": told("target"), "by": -1.0 },
+                            "face": told("target"),
+                        },
+                        "to": { "next": "draw" },
+                    },
+                    "draw": { "hold_prop": { "prop": path("prop", "dagger") }, "to": { "next": "wait" } },
+                    "wait": { "wait": { "seconds": 0.5 }, "to": { "next": "home" } },
+                    "home": { "move": {
+                        "by": { "vanish": { "seconds": 0.0 } }, "to": told("home"),
+                    } },
+                    "lost": marks("lost"),
+                })),
             ),
         )
         .prop("dagger", json!([]))

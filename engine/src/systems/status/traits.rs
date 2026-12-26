@@ -335,10 +335,7 @@ impl Traits {
 pub fn hold_rows(world: &mut World, actor: Entity, source: AspectSource) {
     let scripts = world.resource::<Scripts>().clone();
     let cx = match source {
-        AspectSource::Npc(_) => FlowCx {
-            owner: Some(actor),
-            ..FlowCx::nobody()
-        },
+        AspectSource::Npc(_) => FlowCx::owned(actor),
         _ => FlowCx::standalone(actor),
     };
     for procedure in source.scripts(&scripts) {

@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use strum::VariantArray;
 
 use crate::art::{glb, png, pose_glb, rig, skin_glb, wav, wav_of};
+use crate::script::{chain, told};
 use crate::{defaults, interface};
 use bevy_math::Quat;
 
@@ -334,10 +335,14 @@ impl Game {
                 "points": [1],
                 "power": 1.0,
                 "basic_attack": true,
-                "does": [{ "when_used": { "do": [
+                "script": chain(json!({ "when_used": {} }), json!([
                     { "animate": { "move": "attack" } },
-                    { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
-                ] } }],
+                    { "damage": {
+                        "type": "none",
+                        "amount": { "type": "stat", "stat": "damage" },
+                        "who": told("target"),
+                    } },
+                ])),
             }),
         )
         .asset("icons/strike.png", png(1, 1))

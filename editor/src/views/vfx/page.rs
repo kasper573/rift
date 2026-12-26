@@ -27,7 +27,7 @@ use ui::{chip, controls, face, list_row, menu, sheet, theme};
 use super::colour::{self, FieldOffers, LET_CHOOSE, named_colours};
 use super::keys::{self, CurveField, CurveHolds};
 use super::params::{ParamSpec, fresh_value, kind_name, param_control};
-use crate::forms::{self, AbsentPart, Added, FieldOf, FormAction, FormChange, FormCx};
+use crate::forms::{self, AbsentPart, FieldOf, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::names::in_words;
 use crate::project::ProjectFiles;
@@ -977,8 +977,7 @@ fn add_part(
     egui::Popup::from_toggle_button_response(&button)
         .id(ui.id().with("add to the layer"))
         .width(forms::ADDS_WIDTH)
-        .show(|ui| picked = forms::adds(ui, &offered, &[]));
-    let picked = picked.and_then(Added::part);
+        .show(|ui| picked = forms::adds(ui, &offered));
     for (index, (within, part)) in within.iter().zip(&offered).enumerate() {
         let picked = (picked == Some(index)).then_some(0);
         let part = std::slice::from_ref(part);

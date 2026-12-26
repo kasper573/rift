@@ -12,7 +12,7 @@ use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, chain, path, script, told};
 use ui::egui::{Key, Modifiers, PointerButton};
 use ui::field::FieldState;
 
@@ -37,9 +37,9 @@ fn camp() -> Game {
 #[test]
 fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
     let place = |area: &str| json!({ "area": path("area", area), "x": 4.0, "y": 4.0 });
-    let sends = |area: &str| json!({ "send_to": { "to": place(area) } });
+    let sends = |area: &str| json!({ "send_to": { "to": place(area), "who": told("player") } });
     let copy = json!({ "enter_instance": {
-        "to": place("vault"), "return_to": place(support::AREA),
+        "to": place("vault"), "return_to": place(support::AREA), "who": told("player"),
     } });
     let private = json!({
         "players": [1, 2], "price": [{ "item": path("item", "coin") }], "cooldown": 60.0,
@@ -89,7 +89,7 @@ fn an_area_is_out_of_reach_only_while_nothing_in_the_game_leads_there() {
         let does = if steps.is_empty() {
             json!({})
         } else {
-            json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] })
+            json!({ "script": chain(json!({ "when_talked_to": { "reach": 2.0 } }), steps.into()) })
         };
         let mut game = support::game()
             .resource("coin", 20)
@@ -357,9 +357,12 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
     let strike = path("skill", "strike");
     let power = json!({ "type": "own", "own": "power" });
     let game = support::game().sword().edit("skill", "strike", |strike| {
-        strike["does"] = json!([{ "when_used": { "do": [
-                { "damage": { "type": "none", "amount": power } },
-            ] } }]);
+        strike["script"] = chain(
+            json!({ "when_used": {} }),
+            json!([
+                { "damage": { "type": "none", "amount": power, "who": told("target") } },
+            ]),
+        );
         strike.as_object_mut().expect("fields").remove("power");
     });
     let mut editor = support::open_as_is(game, &scratch);
@@ -412,12 +415,12 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
 fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hunt = path("quest", "hunt");
-    let talk = json!({
-        "does": [{ "when_talked_to": { "reach": 2.0, "do": [
-            { "offer_quest": { "quest": hunt } },
-            { "hand_in": { "quest": hunt } },
-        ] } }],
-    });
+    let of_the_hunt = json!({ "quest": hunt, "who": told("player") });
+    let talk = json!({ "script": script(json!({
+        "talk": { "when_talked_to": { "reach": 2.0 }, "to": { "next": "offers" } },
+        "offers": { "offer_quest": of_the_hunt, "to": { "accepted": "takes" } },
+        "takes": { "hand_in": of_the_hunt },
+    })) });
     let quest = |name: &str| {
         json!({
             "name": name, "blurb": "Thin them out.",
@@ -484,8 +487,9 @@ fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
     let mut edit = ContentEdit::new("Take the offer out");
     let silent = support::files(&mut editor).json_owned(&smith);
     let mut silent = silent.expect("it reads");
-    let steps = &mut silent["does"][0]["when_talked_to"]["do"];
-    steps.as_array_mut().expect("steps").remove(0);
+    let nodes = &mut silent["script"]["nodes"];
+    (nodes.as_object_mut().expect("nodes")).shift_remove("offers");
+    nodes["talk"]["to"]["next"] = json!("takes");
     edit.write(smith, silent.to_string().into_bytes().into());
     assert!(editor.apply(edit));
     support::settled(&mut editor);

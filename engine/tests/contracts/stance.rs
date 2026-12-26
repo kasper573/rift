@@ -20,7 +20,7 @@ use engine::systems::skill::{self, SkillDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{GameSettings, reward, status};
 use serde_json::json;
-use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, path};
+use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, chain, path, told};
 
 /// How long each clip of a stance plays, and when it lands.
 const SLASH: (Millis, Millis) = (Millis(600.0), Millis(400.0));
@@ -437,10 +437,14 @@ fn skill(game: Game, name: &str, motion: &str) -> Game {
             "points": [1],
             "power": 1.0,
             "basic_attack": true,
-            "does": [{ "when_used": { "do": [
+            "script": chain(json!({ "when_used": {} }), json!([
                 { "animate": { "move": motion } },
-                { "damage": { "type": "none", "amount": { "type": "stat", "stat": "damage" } } },
-            ] } }],
+                { "damage": {
+                    "type": "none",
+                    "amount": { "type": "stat", "stat": "damage" },
+                    "who": told("target"),
+                } },
+            ])),
         }),
     )
     .asset(&format!("icons/{name}.png"), testkit::png(1, 1))

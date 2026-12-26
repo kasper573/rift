@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use engine::core::content::files::with_fields;
 use engine::core::content::{ContentFile, InOrder, default_file, fields_file};
 use engine::core::math::Rgba;
-use engine::core::script::{Behaviour, Steps, Trigger, TriggerDef};
+use engine::core::script::{Behaviour, Script, TriggerDef};
 use engine::core::units::Meters;
 use engine::core::vfx::{ParamValue, ShaderParam, Stage, VfxShaderDef};
 use engine::systems::area::AreaDef;
@@ -17,6 +17,7 @@ use engine::systems::skill::SkillDef;
 use engine::{field, field_name};
 use serde_json::{Map, Value};
 
+use crate::does::wiring;
 use crate::project::{ContentEdit, FileBytes, Project, json_bytes};
 use crate::schema;
 
@@ -46,17 +47,10 @@ pub fn content_file(
     // A sound without a clip is its file of fields alone, whatever little that states.
     let bytes = match table {
         SkillDef::TABLE => {
-            let used = WhenUsed {
-                news: None,
-                r#do: Steps::default(),
-            };
-            return answering(edit, project, path, &named, used);
+            return answering(edit, project, path, &named, WhenUsed { news: None });
         }
         TerminalCommandDef::TABLE => {
-            let sent = WhenSent {
-                r#do: Steps::default(),
-            };
-            return answering(edit, project, path, &named, sent);
+            return answering(edit, project, path, &named, WhenSent {});
         }
         VfxShaderDef::TABLE => {
             let fields = json_bytes(&project.reader().to_json(&soft_disc())?);
@@ -160,8 +154,7 @@ pub(crate) fn is_window(project: &Project, path: &str) -> bool {
     opening.is_some_and(|opening| opening.passes == LetsThrough::Sight)
 }
 
-/// Writes into `edit` the thing at `path`, its fields `named`, with the heading `answers` for the
-/// steps it takes then.
+/// Writes into `edit` the thing at `path`, its fields `named`, with a script that `answers` begins.
 fn answering(
     edit: &mut ContentEdit,
     project: &Project,
@@ -169,8 +162,10 @@ fn answering(
     named: &[u8],
     answers: impl TriggerDef,
 ) -> Result<(), String> {
+    let mut script = Script::default();
+    wiring::add_to(&mut script, wiring::trigger_of(answers));
     let does = Behaviour {
-        does: vec![Trigger::new(answers)],
+        script: Some(script),
         ..Behaviour::default()
     };
     let mut fields: Map<String, Value> =

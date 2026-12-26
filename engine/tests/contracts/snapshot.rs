@@ -40,7 +40,7 @@ use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status::{self, StatusEffectDef, Statuses};
 use engine::systems::{GameSettings, dialogue};
 use serde_json::json;
-use testkit::{Declared, Game, Map, Sim, path};
+use testkit::{Declared, Game, Map, Sim, chain, path, script, told};
 
 #[test]
 fn a_character_joined_from_a_row_is_that_character_and_a_start_of_its_own_moves_it_and_nothing_else()
@@ -583,19 +583,14 @@ fn returning_to(area: &str) -> Sim {
         .area("village", &Map::open(9, 9), json!([]))
         .area("forest", &Map::open(9, 9), json!([]))
         .hero("village", 4.0, 4.0)
-        .item(
-            "gold",
-            json!({ "category": "material", "stack": 1000 }),
-        )
-        .item(
-            "tusk",
-            json!({ "category": "material", "stack": 50 }),
-        )
+        .item("gold", json!({ "category": "material", "stack": 1000 }))
+        .item("tusk", json!({ "category": "material", "stack": 50 }))
         .item("bone", json!({ "category": "material" }))
         .stance("shield", "off_hand")
         .equipment("shield", json!({ "stance": "shield" }))
         .npc("chief", 60.0, json!({}))
-        .quest("errand",
+        .quest(
+            "errand",
             json!({
                 "name": "An errand",
                 "category": "Errands",
@@ -607,7 +602,8 @@ fn returning_to(area: &str) -> Sim {
                 "hand_over": "Done.",
             }),
         )
-        .quest("letter",
+        .quest(
+            "letter",
             json!({
                 "name": "A letter",
                 "category": "Errands",
@@ -656,7 +652,9 @@ fn returning_to(area: &str) -> Sim {
                 "target": "self",
                 "points": [1],
                 "cooldown": 600.0,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 1.0, "who": told("target") } },
+                ])),
             }),
         )
         .row(
@@ -664,7 +662,9 @@ fn returning_to(area: &str) -> Sim {
             "wave",
             json!({
                 "cooldown": 600.0,
-                "does": [{ "when_sent": { "do": [{ "heal": { "amount": 1.0 } }] } }],
+                "script": chain(json!({ "when_sent": {} }), json!([
+                    { "heal": { "amount": 1.0, "who": { "type": "sender" } } },
+                ])),
             }),
         )
         .row(
@@ -676,14 +676,15 @@ fn returning_to(area: &str) -> Sim {
                 "target": "enemy",
                 "points": [1],
                 "basic_attack": true,
-                "does": [{ "when_used": { "do": [
-                    { "damage": { "type": "none", "amount": 1.0 } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "damage": { "type": "none", "amount": 1.0, "who": told("target") } },
+                ])),
             }),
         )
         .item("mark", json!({ "category": "material", "stack": 50 }))
         .item("beat", json!({ "category": "material", "stack": 50 }))
-        .status("blessed",
+        .status(
+            "blessed",
             json!({
                 "name": "Blessed",
                 "icon": "icons/hero.png",
@@ -691,10 +692,12 @@ fn returning_to(area: &str) -> Sim {
                 "while_active": [
                     { "boost": { "stat": "max_health", "by": { "type": "own", "own": "power" } } },
                 ],
-                "does": [
-                    { "when_started": { "do": [{ "give": { "item": "mark.item.json" } }] } },
-                    { "every": { "seconds": 2.0, "do": [{ "give": { "item": "beat.item.json" } }] } },
-                ],
+                "script": script(json!({
+                    "when_started": { "when_started": {}, "to": { "next": "give" } },
+                    "every": { "every": { "seconds": 2.0 }, "to": { "next": "give_2" } },
+                    "give": { "give": { "item": "mark.item.json", "who": { "type": "bearer" } } },
+                    "give_2": { "give": { "item": "beat.item.json", "who": { "type": "bearer" } } },
+                })),
             }),
         )
         .status(
@@ -710,7 +713,7 @@ fn returning_to(area: &str) -> Sim {
                     { "boost": { "stat": "movement_speed", "by": 0.25, "share": true } },
                     { "resist": {
                         "by": 0.5,
-                        "when": { "type": "blow", "is": "skill" },
+                        "when": { "type": "is", "value": "blow", "is": "skill" },
                         "id": "armored_holds.script.json#hold_out",
                     } },
                 ],

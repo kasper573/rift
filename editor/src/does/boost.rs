@@ -7,24 +7,23 @@ use engine::field_name;
 use engine::systems::actor::BodyDef;
 use engine::systems::item::ItemDef;
 use engine::systems::skill::SkillDef;
-use engine::systems::stat::BoostBy;
+use engine::systems::stat::{BoostBy, StatKind};
 use engine::systems::status::StatusEffectDef;
 use engine::systems::status::steps::{BoostRow, BoostedStat};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use ui::egui::Ui;
 use ui::field::Choice;
-use ui::{controls, face, field, words};
+use ui::{controls, face, field};
 
 use super::field::line;
 use super::ranks::{at_ranks, by_rank};
-use super::{Owner, keyed, row};
+use super::{keyed, row};
 use crate::boosted::boosted_on;
 use crate::expression;
 use crate::forms::{FormChange, FormCx, plain_pointer};
 use crate::play;
 use crate::relative::is_relative;
-use crate::schema;
 
 const UNIT_WIDTH: f32 = 110.0;
 
@@ -154,6 +153,8 @@ pub(crate) struct BoostAmount {
     picked: Option<AmountUnit>,
     /// Whether what it raises is only ever raised by a share.
     fixed: bool,
+    /// The stat it raises, where it is one alone.
+    raises: Option<StatKind>,
 }
 
 impl BoostAmount {
@@ -164,6 +165,7 @@ impl BoostAmount {
             unit: AmountUnit::of(body),
             picked: None,
             fixed: always_a_share(body),
+            raises: stat_of(body).and_then(BoostedStat::kind),
         }
     }
 
@@ -216,33 +218,8 @@ pub(crate) fn unit_at(cx: &FormCx, shape: &Value, path: &str) -> Option<AmountUn
     of_boost.or_else(|| AmountUnit::of_share(shape))
 }
 
-/// The row `body`, written with `word` and of the shape `shape`, with each number of it that is
-/// counted in percent said in words, for what tells of a row by the numbers it states.
-pub(crate) fn in_words(root: &Value, (word, shape): (&str, &Value), body: &Value) -> Value {
-    let shape = schema::non_null(root, shape);
-    let Some(fields) = body.as_object() else {
-        return body.clone();
-    };
-    let fields = fields.iter().map(|(name, held)| {
-        let of = schema::property(shape, name);
-        let unit = AmountUnit::of_field((word, name), of, body);
-        let unit = unit.filter(|unit| *unit == AmountUnit::Percent);
-        let number = unit.and_then(|unit| Some((unit, unit.said(held).as_f64()?)));
-        let said = number.map(|(unit, number)| {
-            let label = schema::label(name, of).to_lowercase();
-            Value::String(format!(
-                "{label} {} {}",
-                words::figure(number),
-                unit.title()
-            ))
-        });
-        (name.clone(), said.unwrap_or_else(|| held.clone()))
-    });
-    Value::Object(fields.collect::<Map<String, Value>>())
-}
-
 /// The line the amount `value` is typed on, as its page says it, with what it is counted in
-/// beside it, to pick where it is a boost's.
+/// beside it, to pick where it is a boost's, and what that makes of the stat under it.
 pub(super) fn amount(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -282,39 +259,47 @@ pub(super) fn amount(
     if changed.is_some() {
         *value = unit.stated(&said);
     }
+    let boost = cx.boosts.as_ref();
+    let boost = boost.filter(|boost| boost.unit_at(path).is_some());
+    if let Some(raises) = boost.and_then(|boost| boost.raises)
+        && let Some(yours) = yours(cx, (raises, unit), value, path)
+    {
+        ui.label(face::small_faint(yours));
+    }
     changed
 }
 
-/// What the boost `body`, at `path` of the page of `owner`, makes of the stat of whoever the game
-/// is played as, at each rank of a skill: nothing where it is no player who has it, and where the
-/// amount is known only as it is given.
-pub(super) fn yours(cx: &mut FormCx, owner: &Owner, body: &Value, path: &str) -> Option<String> {
+/// What boosting `stat` by `by`, which stands at `path` of the page, makes of it for whoever the
+/// game is played as, at each rank of a skill: nothing where it is no player who has it, and where
+/// the amount is known only as it is given.
+fn yours(
+    cx: &mut FormCx,
+    (stat, unit): (StatKind, AmountUnit),
+    by: &Value,
+    path: &str,
+) -> Option<String> {
     let borne_by_players = [
         ItemDef::TABLE,
         SkillDef::TABLE,
         StatusEffectDef::TABLE,
         BodyDef::TABLE,
     ];
-    if !borne_by_players.contains(&owner.table.as_str()) {
+    let table = cx.row_table.clone()?;
+    if !borne_by_players.contains(&table.as_str()) {
         return None;
     }
-    let stat = stat_of(body)?.kind()?;
-    let by = body.get(field_name!(BoostRow, by))?;
-    let at = format!("{path}/{}", field_name!(BoostRow, by));
     let amounts = match expression::worked_out(by, &|_| None) {
         Some(amount) => vec![amount],
-        None => at_ranks(cx, &at, by)?,
+        None => at_ranks(cx, &plain_pointer(path), by)?,
     };
-    let boosts = amounts
-        .into_iter()
-        .map(|amount| match AmountUnit::of(body) {
-            AmountUnit::Points => BoostBy::Points(amount as f32),
-            AmountUnit::Percent => BoostBy::Share(amount as f32),
-        });
+    let boosts = amounts.into_iter().map(|amount| match unit {
+        AmountUnit::Points => BoostBy::Points(amount as f32),
+        AmountUnit::Percent => BoostBy::Share(amount as f32),
+    });
     let boosts: Vec<BoostBy> = boosts.collect();
     let content = cx.content.as_ref()?;
     let character = play::picked(content, cx.played_as.as_deref()).ok()?;
-    let worn = match (owner.table.as_str(), cx.row_key.as_deref()) {
+    let worn = match (table.as_str(), cx.row_key.as_deref()) {
         (ItemDef::TABLE, Some(key)) => Some(cx.project.loaded_as(key)),
         _ => None,
     };

@@ -12,8 +12,8 @@ use ui::{controls, ends, face, form, theme};
 use super::{act, in_a_box, take_file, with_legend};
 use crate::app::Editor;
 use crate::forms::{
-    self, AbsentPart, Added, FormAction, FormChange, FormCx, SeveralEdits, SeveralThings,
-    plain_pointer, put_at,
+    self, AbsentPart, FormAction, FormChange, FormCx, SeveralEdits, SeveralThings, plain_pointer,
+    put_at,
 };
 use crate::icons::{self, IconTone};
 use crate::project::ContentEdit;
@@ -199,9 +199,8 @@ fn adds(ui: &mut Ui, cx: &mut FormCx, absent: &[AbsentPart], value: &mut Value) 
         .id(ui.id().with("add"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(forms::ADDS_WIDTH)
-        .show(|ui| picked = forms::adds(ui, absent, &[]));
-    let part = picked.and_then(Added::part);
-    forms::add_part(ui, cx, &button, absent, part, value)
+        .show(|ui| picked = forms::adds(ui, absent));
+    forms::add_part(ui, cx, &button, absent, picked, value)
 }
 
 fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done) {
@@ -232,7 +231,6 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             | FormAction::TakeStarters { .. }
             | FormAction::OpenThoseWith { .. }
             | FormAction::NewWayToFight { .. }
-            | FormAction::NewThingInStep { .. }
             | FormAction::LetChoose { .. }
             | FormAction::RenameValue { .. }
             | FormAction::RemoveValue(_)

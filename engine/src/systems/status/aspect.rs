@@ -32,7 +32,6 @@ use crate::systems::item::{Inventory, ItemId, ItemKind};
 use crate::systems::mount::{self, RiderAct, Riding};
 use crate::systems::movement;
 use crate::systems::notification;
-use crate::systems::notification::Audience;
 use crate::systems::npc::NpcId;
 use crate::systems::skill::{self, Learned, Rank, SkillId, SkillSet};
 
@@ -640,7 +639,7 @@ fn advance(
 }
 
 fn sound(world: &mut World, actor: Entity, sfx: SfxId) {
-    notification::play_sound(world, Some(actor), Some(actor), sfx, Audience::Everyone);
+    notification::play_sound(world, actor, sfx);
 }
 
 /// The owners whose scripts an aspect event is raised for: what a status, an item, a mount or a

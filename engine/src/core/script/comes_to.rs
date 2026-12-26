@@ -92,10 +92,8 @@ pub enum Gives {
     Worked,
     /// What the word it asks of someone gives.
     Asked,
-    /// What was kept or filled in under the name it holds.
-    Named,
-    /// Whoever a heading is about: one, or all of those a skill was aimed at.
-    Them,
+    /// What is wired to the node under the name it holds.
+    Wired,
     /// What the thing it names holds, one of these.
     Held(&'static [ValueType]),
     /// What the word its field holds stands for on an owner, where the owner has such a value.

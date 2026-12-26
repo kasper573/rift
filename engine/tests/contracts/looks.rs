@@ -9,7 +9,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::ItemDef;
 use engine::systems::{held_ground, movement, window};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 #[test]
 fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
@@ -249,9 +249,11 @@ fn changing_game() -> Game {
                 "name": "stand",
                 "at": { "x": 4.0, "y": 4.0 }, "use": { "title": "Stand", "reach": 2.0 },
                 "prop": path("prop", "stand"),
-                "does": [{ "when_used": { "do": [
-                    { "open_look_change": { "offers": ["hair"], "first": "hair" } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "open_look_change": {
+                    "offers": ["hair"],
+                    "first": "hair",
+                    "who": told("user"),
+                } }])),
             }]),
         )
         .prop("stand", json!([]))
@@ -288,6 +290,6 @@ fn game(steps: Value) -> Game {
         .npc(
             "guard",
             30.0,
-            json!({ "does": [{ "when_started": { "do": steps } }] }),
+            json!({ "script": chain(json!({ "when_started": {} }), steps) }),
         )
 }

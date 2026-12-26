@@ -7,29 +7,50 @@ use serde::de::value::StrDeserializer;
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
 
 use super::damage_type::{DamageTypeDef, DamageTypeId};
 use super::effects::{Damage, DamageOf, DamageSource, Fully, Heal, HealBy};
 use super::query::{Hostile, InCombat};
 use crate::core::content::SchemaMark;
-use crate::core::script::formula::{asking_words, plain_words};
+use crate::core::script::formula::asking_words;
+use crate::core::script::steps::plain_steps;
 use crate::core::script::{
-    After, Arrow, Expr, FallsOn, Formula, Lowering, Mixed, NumberFormula, StepDef, Vocabulary,
-    WhoAllAnywhere, read_mixed,
+    Arrow, Expr, Formula, Mixed, NumberFormula, Says, StepGroup, Vocabulary, WhoAllAnywhere,
+    WordForm, WordSays, read_mixed,
 };
 use crate::systems::actor::steps::said;
 use crate::systems::stat::Vital;
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .step::<DamageStep>("damage")
-        .step::<HealStep>("heal")
-        .word::<InCombatWord>("in_combat")
-        .word::<HostileWord>("hostile")
-        .word::<BlowWord>("blow")
-        .word::<HarmWord>("harm")
-        .word::<AbsorbedWord>("absorbed");
+        .step::<DamageStep>(
+            "damage",
+            StepGroup::Fight,
+            Says::new(
+                "Damage",
+                "A blow to someone's health, or a drain of their mana.",
+                "*damage {who}*, <{type}, >by {amount}<, taking {takes}>",
+            )
+            .counted("amount", "damage"),
+        )
+        .step::<HealStep>(
+            "heal",
+            StepGroup::Fight,
+            Says::new(
+                "Heal",
+                "Gives back health or mana.",
+                "*heal {who}* {amount}< {restores}>",
+            )
+            .counted("amount", "heal"),
+        )
+        .word::<InCombatWord>(
+            "in_combat",
+            WordSays::new(WordForm::call(&[]), "Whether someone fights"),
+        )
+        .word::<HostileWord>(
+            "hostile",
+            WordSays::new(WordForm::call(&[]), "Whether someone is hostile"),
+        );
 }
 
 /// What a blow is made of: a type, or none.
@@ -80,29 +101,21 @@ impl JsonSchema for BlowType {
     }
 }
 
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DamageStep {
-    pub takes: Option<Vital>,
-    #[schemars(transform = SchemaMark::Lacked.with("a type, or no type"))]
-    pub r#type: Option<BlowType>,
-    pub by_weapon: Option<bool>,
-    pub amount: NumberFormula,
-    pub penetration: Option<NumberFormula>,
-    pub to_shields: Option<NumberFormula>,
-    pub who: Option<WhoAllAnywhere>,
-}
-
-impl StepDef for DamageStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let takes = self.takes.unwrap_or_default();
-        let by_weapon = self.by_weapon.unwrap_or(false);
-        let of = match self.r#type {
+plain_steps! {
+    DamageStep {
+        takes: Option<Vital>,
+        #[schemars(transform = SchemaMark::Lacked.with("a type, or no type"))]
+        r#type: Option<BlowType>,
+        by_weapon: Option<bool>,
+        amount: NumberFormula,
+        penetration: Option<NumberFormula>,
+        to_shields: Option<NumberFormula>,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAllAnywhere,
+    } => |step, cx| {
+        let takes = step.takes.unwrap_or_default();
+        let by_weapon = step.by_weapon.unwrap_or(false);
+        let of = match step.r#type {
             None if takes == Vital::Health => {
                 cx.lacks("the type of the damage, or `none`");
                 None
@@ -113,17 +126,30 @@ impl StepDef for DamageStep {
             })),
             Some(kind) => kind.named().map(DamageOf::Type),
         };
-        let effect = Damage {
-            who: cx.who(&self.who),
+        Damage {
+            who: cx.whom(&step.who),
             takes,
             of,
-            by: cx.formula(&self.amount),
-            penetration: cx.formula_if(&self.penetration),
-            to_shields: cx.formula_if(&self.to_shields),
+            by: cx.formula(&step.amount),
+            penetration: cx.formula_if(&step.penetration),
+            to_shields: cx.formula_if(&step.to_shields),
             next: Arrow::default(),
-        };
-        cx.effect(effect, &after)
-    }
+        }
+    };
+    HealStep {
+        restores: Option<Vital>,
+        amount: HealAmount,
+        #[schemars(transform = SchemaMark::Lacked.with("someone"))]
+        who: WhoAllAnywhere,
+    } => |step, cx| Heal {
+        who: cx.whom(&step.who),
+        restores: step.restores.unwrap_or_default(),
+        by: match &step.amount {
+            HealAmount::Full => HealBy::Full(Fully::Full),
+            HealAmount::Points(points) => HealBy::Amount(cx.formula(points)),
+        },
+        next: Arrow::default(),
+    };
 }
 
 /// How much is healed: a number of points, or all that is lacking.
@@ -179,59 +205,7 @@ impl JsonSchema for HealAmount {
     }
 }
 
-#[skip_serializing_none]
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HealStep {
-    pub restores: Option<Vital>,
-    pub amount: HealAmount,
-    pub who: Option<WhoAllAnywhere>,
-}
-
-impl StepDef for HealStep {
-    fn falls_on() -> Option<FallsOn> {
-        Some(FallsOn::Them)
-    }
-
-    fn lower(&self, cx: &mut Lowering, after: After) -> After {
-        let effect = Heal {
-            who: cx.who(&self.who),
-            restores: self.restores.unwrap_or_default(),
-            by: match &self.amount {
-                HealAmount::Full => HealBy::Full(Fully::Full),
-                HealAmount::Points(points) => HealBy::Amount(cx.formula(points)),
-            },
-            next: Arrow::default(),
-        };
-        cx.effect(effect, &after)
-    }
-}
-
-/// What dealt a blow, or that it broke a shield.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BlowIs {
-    Skill,
-    Status,
-    Shield,
-}
-
-const NO_BLOW: &str = "there is no blow here";
-
 asking_words! {
     InCombatWord {} gives Boolean => |_word, _cx, of| Expr::query(InCombat { of });
     HostileWord {} gives Boolean => |_word, cx, of| Expr::query(Hostile { actor: said(of) });
-}
-
-plain_words! {
-    BlowWord { is: BlowIs } gives Boolean told as ["by_skill", "by_status", "broke_shield"] => |word, cx| cx.told(
-        match word.is {
-            BlowIs::Skill => "by_skill",
-            BlowIs::Status => "by_status",
-            BlowIs::Shield => "broke_shield",
-        },
-        NO_BLOW,
-    );
-    HarmWord {} gives Number told as ["amount"] => |_word, cx| cx.told("amount", NO_BLOW);
-    AbsorbedWord {} gives Number told as ["absorbed"] => |_word, cx| cx.told("absorbed", NO_BLOW);
 }

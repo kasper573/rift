@@ -10,13 +10,14 @@ use engine::core::content::{
     AssetKind, ContentProblem, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, RULES_FILE,
     SETTINGS, SETTINGS_FILE, SchemaMark, Weight, name_of, table_of,
 };
-use engine::core::script::Behaviour;
+use engine::core::script::{Behaviour, WrittenNode};
 use engine::field;
 use engine::systems::{crafting, quest, registry, shop};
 use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
+use crate::does;
 use crate::forms::put_at;
 use crate::landing::PagePlace;
 use crate::lists::one_of_kind;
@@ -833,6 +834,9 @@ fn line_title(root: &Value, laid: &Value, holder: &str) -> Option<String> {
             if let Some(tag) = engine::core::content::serial::TypeTag::of_json(line) {
                 return Some(line_kind(&tag));
             }
+            if does::is_node(at) {
+                return WrittenNode::of(line).map(|node| line_kind(node.word));
+            }
             let list = above.and_then(|above| schema::at_pointer(root, root, laid, above));
             if let Some(SchemaKind::Array(rows)) = list.map(|list| schema::kind(root, list))
                 && let Some((word, _)) = schema::keyed_row(root, rows, line)
@@ -1084,9 +1088,9 @@ pub(crate) fn needs_where(project: &Project, thing: &str, gaps: &[&LoadError]) -
         .iter()
         .flat_map(|gap| {
             let within = place_in_thing(project, gap).trim_start_matches('/');
-            // The steps are what it does itself, no part of it to name.
+            // The script is what it does itself, no part of it to name.
             let part = within.split_once('/').map(|(part, _)| part);
-            let part = part.filter(|part| field!(Behaviour, does) != format!("/{part}"));
+            let part = part.filter(|part| field!(Behaviour, script) != format!("/{part}"));
             let for_part = part.map_or_else(String::new, |part| {
                 format!(" for its {}", in_words(&format!("/{part}")))
             });

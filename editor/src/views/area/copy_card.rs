@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use engine::core::content::{ContentScope, Said};
-use engine::field_names;
+use engine::core::script::Behaviour;
 use engine::systems::area::AreaModule;
 use engine::systems::area::group::{GroupCopy, GroupDef};
+use engine::{field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
@@ -260,7 +261,7 @@ fn part_fields(
 ) -> Option<Map<String, Value>> {
     let mut under = beneath(cx, part);
     let groups = part.fields(scope);
-    let alone_lists = lists_alone(&own, &groups);
+    let alone_said = said_alone(&own, &groups);
     under.push(Beneath {
         whose: group.to_owned(),
         fields: groups,
@@ -281,20 +282,34 @@ fn part_fields(
     let mut told = None;
     ui.indent(at, |ui| {
         told = of(ui, cx, &own, (&under, &alone), at, &hidden);
-        let said = match alone_lists {
-            0 => return,
-            1 => "This list stands alone",
-            _ => "These lists stand alone",
+        let Some(said) = alone_said else {
+            return;
         };
         ui.label(theme::muted(said).size(12.5));
     });
     told
 }
 
+/// What of the part of a group, of fields `groups`, a copy that says `own` of it has whole in place
+/// of the group's: its script, and lists.
+fn said_alone(own: &Map<String, Value>, groups: &Map<String, Value>) -> Option<&'static str> {
+    const SCRIPT: &str = field_name!(Behaviour, script);
+    let script = own.contains_key(SCRIPT) && groups.contains_key(SCRIPT);
+    Some(match (script, lists_alone(own, groups)) {
+        (false, 0) => return None,
+        (false, 1) => "This list stands alone",
+        (false, _) => "These lists stand alone",
+        (true, 0) => "This script stands alone",
+        (true, 1) => "This script and this list stand alone",
+        (true, _) => "This script and these lists stand alone",
+    })
+}
+
 /// How many lists of the part of a group, of fields `groups`, a copy that says `own` of it has in
 /// place of the group's.
 fn lists_alone(own: &Map<String, Value>, groups: &Map<String, Value>) -> usize {
     own.iter()
+        .filter(|(name, _)| *name != field_name!(Behaviour, script))
         .map(|(name, said)| match (said, groups.get(name)) {
             (Value::Array(_), Some(Value::Array(_))) => 1,
             (Value::Object(said), Some(Value::Object(held))) => lists_alone(said, held),

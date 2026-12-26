@@ -32,7 +32,7 @@ use engine::systems::social_request::RequestAnswer;
 use engine::systems::society::SocietyView;
 use engine::systems::{combat, held_ground, request_sources, stat, window};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, dialogue, path};
+use testkit::{Game, Map, Sim, dialogue, leads, path, script, told};
 
 use crate::saves::confer;
 use crate::server::{Server, serving};
@@ -920,14 +920,15 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
     };
     let door = |change: &dyn Fn(&mut Value)| {
         game(2).edit("item", "vault_key", |key| {
-            change(&mut key["does"][0]["when_used"]["do"][0])
+            change(&mut key["script"]["nodes"]["begins"])
         })
     };
     let place = |area: &str| json!({ "area": path("area", area), "x": 3.0, "y": 3.0 });
 
     assert_eq!(
         rules(door(
-            &|enter| *enter = json!({ "send_to": { "to": place("vault") } })
+            &|enter| *enter =
+                json!({ "send_to": { "to": place("vault"), "who": { "type": "user" } } })
         )),
         ["warps into an instance"]
     );
@@ -1630,13 +1631,18 @@ fn game(most: u32) -> Game {
     let stacked = |max: u32| json!({ "category": "material", "stack": max });
     let place =
         |area: &str, at: Pos<Meters>| json!({ "area": path("area", area), "x": at.x, "y": at.y });
-    let used = |game: Game, item: &str, step: Value| {
+    let pebble = |who: Value| json!({ "give": { "item": path("item", "pebble"), "who": who } });
+    let used = |game: Game, item: &str, begins: Value| {
+        let mut nodes = json!({ "when_used": { "when_used": {}, "to": { "next": "begins" } } });
+        if begins["to"].is_object() {
+            nodes["pebble"] = pebble(json!({ "type": "user" }));
+        }
+        nodes["begins"] = begins;
         game.item(
             item,
-            json!({ "category": "material", "does": [{ "when_used": { "do": [step] } }] }),
+            json!({ "category": "material", "script": script(nodes) }),
         )
     };
-    let pebble = json!({ "give": { "item": path("item", "pebble") } });
     let spoils = json!({
         "xp": 50,
         "items": [
@@ -1732,44 +1738,50 @@ fn game(most: u32) -> Game {
             "lasts": 600.0,
         }),
     );
-    let enter = |area: &str, reward: Value, back: Value| {
+    let enter = |area: &str, reward: Value, back: Value, who: Value| {
         json!({ "enter_instance": {
             "to": place(area, ENTRANCE),
             "reward": reward,
             "return_to": back,
+            "who": who,
         } })
     };
-    let or_pebble = |mut enter: Value| {
-        enter["enter_instance"]["else"] = json!([pebble]);
-        enter
-    };
+    let or_pebble = |enter: Value| leads(enter, json!({ "if_unable": "pebble" }));
+    let user = json!({ "type": "user" });
     let back = place("village", BY_THE_DOOR);
-    let at_gate = or_pebble(enter("vault", spoils.clone(), back.clone()));
+    let goes = enter("vault", spoils.clone(), back.clone(), told("player"));
     let game = game.edit("npc", "door", |door| {
-        door["does"] = json!([{ "when_talked_to": {
-            "verb": "use",
-            "reach": 2.0,
-            "do": dialogue(
+        door["script"] = script(json!({
+            "when_talked_to": {
+                "when_talked_to": { "verb": "use", "reach": 2.0 }, "to": { "next": "seam" },
+            },
+            "seam": dialogue(
                 "Cold air breathes through the seam.",
-                json!([{ "label": "Go down.", "do": [at_gate] }]),
+                json!([{ "label": "Go down.", "to": "enter" }]),
             ),
-        } }]);
+            "enter": or_pebble(goes),
+            "pebble": pebble(told("player")),
+        }));
     });
-    let game = used(game, "vault_key", enter("vault", spoils, back.clone()));
+    let by_key = enter("vault", spoils, back.clone(), user.clone());
+    let game = used(game, "vault_key", by_key);
     let by_token = enter(
         "vault",
         json!({ "xp": 5 }),
         place("forest", Pos::new(6.0, 6.0)),
+        user.clone(),
     );
     let game = used(game, "token", or_pebble(by_token));
-    let archive = enter("archive", json!({ "xp": 5 }), back.clone());
+    let archive = enter("archive", json!({ "xp": 5 }), back.clone(), user.clone());
     let game = used(game, "archive_key", or_pebble(archive));
-    let game = used(game, "trial_key", enter("trial", json!({ "xp": 50 }), back));
-    let game = used(game, "seal", json!({ "finish_task": { "task": "seal" } }));
-    let game = used(game, "rope", json!({ "send_to": { "to": "way_out" } }));
-    used(
-        game,
-        "compass",
-        json!({ "if": { "holds": { "type": "in_instance" }, "then": [pebble] } }),
-    )
+    let trial = enter("trial", json!({ "xp": 50 }), back, user.clone());
+    let game = used(game, "trial_key", trial);
+    let seals = json!({ "finish_task": { "task": "seal" } });
+    let game = used(game, "seal", seals);
+    let leaves = json!({ "send_to": { "to": "way_out", "who": user } });
+    let game = used(game, "rope", leaves);
+    let asks = json!({
+        "if": { "holds": { "type": "in_instance" } }, "to": { "yes": "pebble" },
+    });
+    used(game, "compass", asks)
 }

@@ -5,7 +5,7 @@ use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
 use engine::systems::player::{ArrivalHold, CommandLock};
 use engine::systems::stat;
 use serde_json::json;
-use testkit::{Game, Map, Sim};
+use testkit::{Game, Map, Sim, chain};
 
 #[test]
 fn a_command_lock_or_an_arrival_hold_refuses_use_drop_and_unequip_until_it_lifts() {
@@ -23,7 +23,9 @@ fn camp() -> (Sim, Entity) {
             json!({
                 "category": "material",
                 "used_up": true,
-                "does": [{ "when_used": { "do": [{ "heal": { "amount": 25.0 } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "heal": { "amount": 25.0, "who": { "type": "user" } } },
+                ])),
             }),
         )
         .item("tusk", json!({ "category": "material" }))

@@ -21,7 +21,7 @@ use engine::systems::reward;
 use engine::systems::social_request::RequestAnswer;
 use engine::systems::{GameSettings, combat, request_sources, stat};
 use serde_json::json;
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, chain, path, told};
 
 use crate::saves::{Saves, checkpoint};
 use crate::server::{ChatShown, Server, SpeakersShown};
@@ -615,9 +615,11 @@ fn game() -> Game {
                 "name": "lever",
                 "at": { "x": 4.0, "y": 4.0 }, "use": { "title": "Lever", "reach": 1.5 },
                 "prop": path("prop", "lever"),
-                "does": [{ "when_used": { "do": [
-                    { "finish_task": { "quest": "vault.quest.json", "task": "quiet" } },
-                ] } }],
+                "script": chain(json!({ "when_used": {} }), json!([{ "finish_task": {
+                    "quest": "vault.quest.json",
+                    "task": "quiet",
+                    "who": told("user"),
+                } }])),
             }]),
         )
         .prop("lever", json!([]))
@@ -650,9 +652,11 @@ fn game() -> Game {
         .npc(
             "warden",
             25.0,
-            json!({ "does": [{ "when_defeated": { "do": [
-                { "finish_task": { "quest": "vault.quest.json", "task": "warden" } },
-            ] } }] }),
+            json!({ "script": chain(json!({ "when_defeated": {} }), json!([{ "finish_task": {
+                "quest": "vault.quest.json",
+                "task": "warden",
+                "who": told("victor"),
+            } }])) }),
         )
         .shader("damage_pop")
         .vfx("defeated")

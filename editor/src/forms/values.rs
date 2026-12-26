@@ -92,7 +92,7 @@ fn of_shape(
     if SchemaMark::Line.is_on(schema) && (value.is_null() || value.is_string()) {
         let source = value.as_str().unwrap_or_default().to_owned();
         let key = cx.row_key.clone().unwrap_or_default();
-        return match crate::does::talk::line(ui, cx, &key, path, &source) {
+        return match crate::does::line::line(ui, cx, &key, path, &source) {
             Some(typed) => {
                 *value = Some(typed).filter(|typed| !typed.is_empty()).into();
                 FormChange::at(path)

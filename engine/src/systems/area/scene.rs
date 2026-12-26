@@ -1,7 +1,7 @@
 //! The things of an area or of a saved group, in the order they are listed and in the groups their
 //! maker sorts them into.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::io;
 use std::sync::Arc;
 
@@ -14,7 +14,9 @@ use serde_json::Value;
 use super::AreaModule;
 use super::group::GroupCopy;
 use crate::core::content::load::{JsonPart, ParseError, parse_value, shape_problem};
-use crate::core::content::{ContentProblem, FileWriter, FolderReader, PartSpec, Parts, SchemaMark};
+use crate::core::content::{
+    ContentProblem, FileWriter, FolderReader, PartSpec, Parts, SchemaMark, StatedOnce,
+};
 
 pub const SCENE_FILE: &str = "scene.json";
 
@@ -113,7 +115,7 @@ pub fn read(scene: &mut Arc<Vec<SceneNode>>, parts: &mut Parts) {
         return;
     };
     let mut read = None;
-    parts.json::<Vec<Value>>(file, |nodes| read = Some(nodes_of(nodes, "")));
+    parts.json::<Vec<StatedOnce>>(file, |nodes| read = Some(nodes_of(nodes, "")));
     let Some(Read { nodes, problems }) = read else {
         return;
     };
@@ -211,13 +213,13 @@ pub(super) fn structure_faults(nodes: &[SceneNode], prefix: &str) -> Vec<(String
 
 /// The nodes `values`, held at `prefix`, read in the scope being read in, so the content they name
 /// counts as their file's references; each problem at its pointer.
-pub(super) fn nodes_of(values: &[Value], prefix: &str) -> Read {
+pub(super) fn nodes_of(values: &[impl Borrow<Value>], prefix: &str) -> Read {
     let mut read = Read {
         nodes: Vec::new(),
         problems: Vec::new(),
     };
     for (index, value) in values.iter().enumerate() {
-        read_node(value, &format!("{prefix}/{index}"), &mut read);
+        read_node(value.borrow(), &format!("{prefix}/{index}"), &mut read);
     }
     read
 }

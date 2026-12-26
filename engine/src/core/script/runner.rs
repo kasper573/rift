@@ -3,7 +3,7 @@ use std::fmt;
 use super::vocabulary::Vocabulary;
 use crate::core::content::{Content, NamedContent, fields_file};
 
-use super::{DialogueCamera, EventDef, EventKind, Me, OwnerRow, ScriptSite};
+use super::{DialogueCamera, EventDef, EventKind, OwnerRow, ScriptSite, Stands};
 use crate::core::content::ContentFile;
 
 /// What kind of thing owns a script, which decides the events raised for it and the effects it
@@ -21,8 +21,8 @@ pub struct RunnerSpec {
     pub site: fn(&Content, OwnerRow) -> ScriptSite,
     /// What the file the owner's scripts run in is called, where it has a name of its own.
     pub name: fn(&Content, OwnerRow) -> Option<String>,
-    /// Who *me* is in what it does.
-    pub me: Me,
+    /// Who it is to those its script runs about.
+    pub stands: Stands,
     /// How its talks and the cards it shows are seen, unless a line says otherwise.
     pub camera: DialogueCamera,
     /// The event that begins the state its rows last for, where it has one.
@@ -44,7 +44,7 @@ impl RunnerSpec {
             starts_with_world: false,
             site,
             name,
-            me: Me::Nobody,
+            stands: Stands::Nowhere,
             camera: DialogueCamera::default(),
             lasts_from: None,
             remembers: true,
@@ -64,9 +64,8 @@ impl RunnerSpec {
         RunnerSpec::at(row_site::<Row>, |_, _| None)
     }
 
-    /// An owner whose *me* is `me`.
-    pub fn acting_as(mut self, me: Me) -> RunnerSpec {
-        self.me = me;
+    pub fn standing(mut self, stands: Stands) -> RunnerSpec {
+        self.stands = stands;
         self
     }
 

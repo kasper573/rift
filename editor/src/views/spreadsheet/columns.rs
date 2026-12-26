@@ -22,8 +22,8 @@ use ui::words;
 use super::formula::Formula;
 use super::rows::SpreadsheetRow;
 use super::{CellKind, cells};
-use crate::does::AmountUnit;
 use crate::does::counted::{self, CountedRow};
+use crate::does::{AmountUnit, is_script};
 use crate::forms;
 use crate::project::Project;
 use crate::rules;
@@ -43,7 +43,7 @@ pub enum ColumnSource {
         /// The shared looks that are of that body.
         shared: BTreeSet<String>,
     },
-    /// What a row of what the thing does states.
+    /// What a step or a row that lasts of the thing states.
     Amount(Arc<CountedRow>),
     /// What that is counted in, beside it.
     Unit(Arc<CountedRow>),
@@ -563,8 +563,7 @@ fn field_column(
     schema: &Value,
 ) -> SpreadsheetColumn {
     let name = path.last().map_or("", String::as_str);
-    let heading = counted::heading_of_field(root, table, schema);
-    let title = heading.map_or_else(|| schema::label(name, schema), str::to_owned);
+    let title = schema::label(name, schema);
     let titles: Vec<String> = within.iter().cloned().chain([title]).collect();
     let held = schema::non_null(root, schema);
     SpreadsheetColumn {
@@ -582,7 +581,7 @@ fn field_column(
     }
 }
 
-/// The column of what `row` counts, in the list `field`, and that of its unit where it has one: what
+/// The column of what `row` counts, in the list or the script `field`, and that of its unit where it has one: what
 /// is always counted in percent says so in its title.
 fn counted_columns(
     root: &Value,
@@ -657,7 +656,8 @@ fn fields(
         }
         path.push(name.clone());
         let held = schema::non_null(root, field);
-        let part = forms::is_a_part(root, field) && path.len() < deepest;
+        let is_part = forms::is_a_part(root, field) && !is_script(root, field);
+        let part = is_part && path.len() < deepest;
         if part {
             within.push(schema::label(name, field));
             fields(root, held, path, within, deepest, found);

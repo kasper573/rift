@@ -23,7 +23,7 @@ use engine::systems::skill::{self, SkillAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, reach, request_sources, status};
 use serde_json::{Value, json};
-use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, path};
+use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, chain, path, told};
 
 use crate::server::Server;
 
@@ -196,10 +196,13 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
 #[test]
 fn a_rider_called_onto_their_mount_by_a_skill_sits_at_once() {
     let mut server = server_of(game().edit("skill", "call_mare", |skill| {
-        skill["does"][0]["when_used"]["do"] = json!([
-            { "animate": { "move": "angle" } },
-            { "mount": { "mount": path("body", "mare") } },
-        ]);
+        skill["script"] = chain(
+            json!({ "when_used": {} }),
+            json!([
+                { "animate": { "move": "angle" } },
+                { "mount": { "mount": path("body", "mare") } },
+            ]),
+        );
     }));
     let wren = server.sign_in(1, "Wren", "village");
     stand(&mut server, wren, BEACH);
@@ -667,11 +670,9 @@ fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_ne
         game.memory(&seen, "never").npc(
             npc,
             40.0,
-            json!({ "does": [{ "when_near": {
-                "within": 3.0, "who": "characters", "fliers": fliers, "do": [
-                    { "remember": { "memory": path("memories", &seen) } },
-                ],
-            } }] }),
+            json!({ "script": chain(json!({ "when_near": { "within": 3.0, "who": "characters", "fliers": fliers } }), json!([
+                { "remember": { "memory": path("memories", &seen), "who": told("approacher") } },
+            ])) }),
         )
     };
     let game = [("lookout", true), ("fisher", false)]
@@ -800,7 +801,9 @@ fn game() -> Game {
             "name": name,
             "icon": "icons/skill.png",
             "points": [1],
-            "does": [{ "when_used": { "do": [{ "mount": { "mount": path("body", mount) } }] } }],
+            "script": chain(json!({ "when_used": {} }), json!([
+                { "mount": { "mount": path("body", mount) } },
+            ])),
         });
         for (field, value) in fields.as_object().expect("a skill's fields") {
             row[field] = value.clone();
@@ -929,7 +932,9 @@ fn game() -> Game {
             "tonic",
             json!({
                 "category": "material",
-                "does": [{ "when_used": { "do": [{ "take": { "items": [{ "item": "this" }] } }] } }],
+                "script": chain(json!({ "when_used": {} }), json!([
+                    { "take": { "items": [{ "item": "this" }], "who": { "type": "user" } } },
+                ])),
             }),
         );
     let game = [
@@ -957,7 +962,7 @@ fn game() -> Game {
             "icon": "icons/skill.png",
             "target": "self",
             "points": [1],
-            "does": [{ "when_used": { "do": [{ "dismount": {} }] } }],
+            "script": chain(json!({ "when_used": {} }), json!([{ "dismount": {} }])),
         }),
         json!({
             "name": "tow",
@@ -965,11 +970,13 @@ fn game() -> Game {
             "target": "ally",
             "range": 20.0,
             "points": [1],
-            "does": [{ "when_used": { "do": [{ "move": {
-                "who": { "type": "them" },
-                "by": { "ground": { "speed": 20.0 } },
-                "to": { "type": "spot", "of": { "type": "me" } },
-            } }] } }],
+            "script": chain(json!({ "when_used": {} }), json!([
+                { "move": {
+                    "who": told("target"),
+                    "by": { "ground": { "speed": 20.0 } },
+                    "to": { "type": "spot", "of": { "type": "user" } },
+                } },
+            ])),
         }),
     ])
     .fold(game, |game, row| {

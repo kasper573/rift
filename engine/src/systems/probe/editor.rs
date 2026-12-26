@@ -237,6 +237,8 @@ pub struct EditorThing {
     pub fields: Vec<EditorField>,
     /// The lists of the page drawn, in reading order.
     pub lists: Vec<EditorFieldList>,
+    /// The scripts of the page: its thing's, and those of the parts of it that have one.
+    pub scripts: Vec<EditorScript>,
     /// For the page of what every thing of the kind starts from, how many things there are of it.
     pub starts: Option<usize>,
     /// The button that plays the game ready to try it, for a kind that can be tried.
@@ -456,25 +458,56 @@ pub struct EditorFieldListRow {
     pub copy: Option<Rect<WindowPx>>,
     #[schemars(with = "Option<RectSchema>")]
     pub remove: Option<Rect<WindowPx>>,
-    /// What it is as a step, for a row of an outline of steps.
-    pub step: Option<EditorStepRow>,
 }
 
-/// A row of an outline of steps, beyond what every row of a list tells.
+/// The script of a thing, its nodes in the order its page has them: from each trigger in turn
+/// along the ways each node leads on by.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorStepRow {
-    /// How many lists it stands within: 0 for a row under a heading.
-    pub depth: usize,
-    /// The word files write the step with: none for a row of a step's own list, such as an answer.
-    pub kind: Option<String>,
-    /// What stands at the right of the row.
-    pub beside: String,
-    /// What it can't do without and hasn't, in words.
-    pub lacks: Option<String>,
+pub struct EditorScript {
+    pub pointer: String,
+    pub nodes: Vec<EditorScriptNode>,
+}
+
+/// A trigger or a step of a script.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorScriptNode {
+    pub pointer: String,
+    /// What the page numbers it by.
+    pub number: usize,
+    /// The word files write it with.
+    pub kind: String,
+    /// What its designer calls it.
+    pub name: Option<String>,
+    /// What it does, in a sentence.
+    pub said: String,
+    /// The values it reads, each with where from, in words.
+    pub reads: Vec<String>,
+    pub ways: Vec<EditorScriptWay>,
+    /// Whether the fields of what it does show.
+    pub open: bool,
     /// Why the game refuses it as it stands.
     pub refused: Option<String>,
     /// Whether a play of the page is at it.
     pub running: bool,
+    /// Where its sentence stands, a press on which opens and closes it, with no area while that is
+    /// scrolled out of sight.
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A way a node of a script leads on by.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorScriptWay {
+    /// The name of the dot it leaves, or for an answer and the like the JSON pointer to that from
+    /// what the node says.
+    pub way: String,
+    /// What it is called: nothing, where it is the only one.
+    pub said: String,
+    /// The number of the node it leads to: none where the script ends there.
+    pub to: Option<usize>,
+    /// The number that leads there at a press, with no area where there is none in sight.
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 /// The chip that says what a thing is based on, and picks it.
@@ -861,32 +894,6 @@ pub struct EditorMenu {
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
     pub rows: Vec<EditorMenuRow>,
-    /// For a menu that adds a row to an outline of steps, the list it adds to and what it offers.
-    pub adds: Option<EditorAddMenu>,
-}
-
-/// What a menu that adds a row to an outline of steps offers, under its headings.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorAddMenu {
-    /// The list it adds to, as a JSON pointer into the file of the thing the page is about: empty
-    /// for the menu of headings.
-    pub list: String,
-    pub groups: Vec<EditorAddGroup>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorAddGroup {
-    /// Its heading: empty for a menu with none.
-    pub title: String,
-    pub rows: Vec<EditorAddRow>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorAddRow {
-    pub title: String,
-    pub about: String,
-    #[schemars(with = "RectSchema")]
-    pub rect: Rect<WindowPx>,
 }
 
 /// A box an expression is typed in.
@@ -934,7 +941,8 @@ pub struct EditorTalkLine {
 pub struct EditorBehaviourPlayer {
     /// Its buttons, such as the one that goes a step on.
     pub buttons: Vec<EditorPlayerButton>,
-    /// The row it is at, as a JSON pointer into the file of the thing the page is about.
+    /// The node of the script it is at, as a JSON pointer into the file of the thing the page is
+    /// about.
     pub at: Option<String>,
     /// The conversation it is in.
     pub conversation: Option<EditorConversation>,

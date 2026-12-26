@@ -19,7 +19,6 @@ use crate::core::script::{
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{Millis, PlaybackRate, Radians};
 use crate::systems::aim::{self as effects};
-use crate::systems::notification::Audience;
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::stat::{self, StatKind};
 use crate::systems::{movement, notification};
@@ -167,9 +166,6 @@ impl EffectDef for Animate {
         self.who.is_none()
     }
     crate::outputs!(NEXT => next, INTERRUPTED => interrupted);
-    fn fails(&self) -> &'static [&'static str] {
-        &[INTERRUPTED]
-    }
     fn pauses(&self) -> bool {
         self.wait.is_some()
     }
@@ -219,8 +215,7 @@ impl EffectDef for Animate {
                 }
                 movement::halt(world, actor);
                 if let Some(sfx) = sfx {
-                    let all = Audience::Everyone;
-                    notification::play_sound_at(world, Some(actor), cx.subject, sfx, all, started);
+                    notification::play_sound_at(world, actor, sfx, started);
                 }
                 first.get_or_insert(actor);
             }

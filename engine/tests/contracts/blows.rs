@@ -13,7 +13,7 @@ use engine::systems::status::traits::Traits;
 use engine::systems::status::{self, StatusEffectDef, StatusEffectId};
 use engine::systems::{actor, held_ground};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path, sent};
+use testkit::{Game, Map, Sim, chain, path, script, sent, told};
 
 #[test]
 fn a_blow_is_mitigated_by_what_its_target_and_its_attacker_hold() {
@@ -589,7 +589,7 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({ "resist": {
                 "damage": path("damage_types", "fire"),
                 "by": -0.5,
-                "when": { "type": "==", "a": { "type": "them" }, "b": { "type": "giver" } },
+                "when": { "type": "==", "a": told("attacker"), "b": { "type": "giver" } },
             } }),
         ),
         (
@@ -625,7 +625,7 @@ fn yard() -> (Sim, Entity, Entity) {
                     "type": ">",
                     "a": {
                         "type": "about",
-                        "who": { "type": "them" },
+                        "who": told("target"),
                         "value": { "type": "stat", "stat": "shield" },
                     },
                     "b": 0,
@@ -651,11 +651,14 @@ fn yard() -> (Sim, Entity, Entity) {
     for (name, row) in held {
         game = game.status(name, effect(json!({ "while_active": [row] })));
     }
-    let burns = |of: &str, amount: f32| json!({ "damage": { "type": path("damage_types", of), "amount": amount } });
-    let ticks =
-        |steps: Value| effect(json!({ "does": [{ "every": { "seconds": 1.0, "do": steps } }] }));
-    let back = |amount: Value| json!({ "damage": { "type": "none", "amount": amount } });
-    let struck = |steps: Value| json!({ "when_hit": { "do": steps } });
+    let bearer = json!({ "type": "bearer" });
+    let burns = |of: &str, amount: f32| json!({ "damage": { "type": path("damage_types", of), "amount": amount, "who": bearer } });
+    let ticks = |steps: Value| {
+        let ticks = chain(json!({ "every": { "seconds": 1.0 } }), steps);
+        effect(json!({ "script": ticks }))
+    };
+    let back = |amount: Value| json!({ "damage": { "type": "none", "amount": amount, "who": told("attacker") } });
+    let struck = |amount: Value| chain(json!({ "when_hit": {} }), json!([back(amount)]));
     let content = game
         .status("burning", ticks(json!([burns("fire", 4.0)])))
         .status(
@@ -664,36 +667,37 @@ fn yard() -> (Sim, Entity, Entity) {
         )
         .status(
             "leeching",
-            effect(json!({ "does": [{ "when_hitting": {
-                "by": path("damage_types", "fire"),
-                "do": [{ "apply": {
-                    "status": path("status_effect", "fed"),
-                    "for": "until_removed",
-                    "who": { "type": "me" },
-                } }],
-            } }] })),
+            effect(json!({ "script": chain(json!({ "when_hitting": { "by": path("damage_types", "fire") } }), json!([{ "apply": {
+                "status": path("status_effect", "fed"),
+                "for": "until_removed",
+                "who": { "type": "bearer" },
+            } }])) })),
         )
         .status(
             "counting",
-            effect(json!({ "does": [struck(json!([back(json!({ "type": "harm" }))]))] })),
+            effect(json!({ "script": struck(told("harm")) })),
         )
         .status(
             "absorbing",
-            effect(json!({ "does": [struck(json!([back(json!({ "type": "absorbed" }))]))] })),
+            effect(json!({ "script": struck(told("absorbed")) })),
         )
         .status(
             "stormshell",
             effect(json!({
                 "while_active": [{ "shield": { "points": 15.0 } }],
-                "does": [struck(json!([{ "if": {
-                    "holds": { "type": "blow", "is": "shield" },
-                    "then": [back(json!(10.0))],
-                } }]))],
+                "script": script(json!({
+                    "when_hit": { "when_hit": {}, "to": { "next": "if" } },
+                    "if": {
+                        "if": { "holds": { "type": "is", "value": "blow", "is": "shield" } },
+                        "to": { "yes": "back" },
+                    },
+                    "back": back(json!(10.0)),
+                })),
             })),
         )
         .status(
             "thorned",
-            effect(json!({ "does": [struck(json!([back(json!(3.0))]))] })),
+            effect(json!({ "script": struck(json!(3.0)) })),
         )
         .load();
     let mut sim = Sim::new(content);
