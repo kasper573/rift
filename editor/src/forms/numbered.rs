@@ -223,7 +223,6 @@ impl NumberedTable<'_> {
                 let from = match &row.stands {
                     Standing::Inherited { from, .. } => Some(from.as_str()),
                     Standing::Changed { back } => Some(back.as_str()),
-                    Standing::Needed => Some("the game waits for it"),
                     _ => None,
                 };
                 let words = row.beside.as_deref().or(from).or(row.about.as_deref());

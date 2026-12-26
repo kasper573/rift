@@ -26,6 +26,7 @@ use crate::keymap::EditorKey;
 use crate::lists;
 use crate::messages::{MessageAction, MessagePlace};
 use crate::modal::CloseThen;
+use crate::names::title_of_file;
 use crate::play;
 use crate::project::Project;
 use crate::shown::{self, ShownLine, ShownPlaceLeft, ShownTab};
@@ -145,8 +146,6 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
             EditorKey::New,
             EditorKey::NextTab,
             EditorKey::CloseTab,
-            EditorKey::Back,
-            EditorKey::Forward,
             EditorKey::KeySheet,
             EditorKey::Larger,
             EditorKey::Smaller,
@@ -167,8 +166,6 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
             EditorKey::New => lists::new_by_key(editor),
             EditorKey::NextTab => editor.next_tab(),
             EditorKey::CloseTab => editor.close_tabs(TabsClosed::One(editor.tabs.front())),
-            EditorKey::Back => editor.go_back(),
-            EditorKey::Forward => editor.go_forward(),
             EditorKey::KeySheet => editor.open_page(EditorPage::Help),
             EditorKey::Larger => resize_text(editor, 1),
             EditorKey::Smaller => resize_text(editor, -1),
@@ -218,8 +215,9 @@ pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
         editor.closing = Some(then);
         editor.tell_standing(
             format!(
-                "Not closed, since {} can't be written: {}",
-                refusal.file, refusal.reason
+                "Not closed, since {} can't be saved: {}",
+                title_of_file(&refusal.file),
+                refusal.reason
             ),
             vec![MessageAction::CloseAnyway],
         );

@@ -15,21 +15,20 @@ use engine::core::units::{HourOfDay, Meters, Seconds, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorAddGroup, EditorAddMenu, EditorAddRow, EditorAppearance,
-    EditorAppearsGroup, EditorBasedOn, EditorBehaviourPlayer, EditorCard, EditorCatalogue,
-    EditorConversation, EditorDefaultUse, EditorDragged, EditorDrawing, EditorDrop,
-    EditorDropGroup, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
-    EditorFilterForm, EditorFormulaLine, EditorFrameQuestion, EditorGhostWater, EditorHandle,
-    EditorHotbarSlot, EditorImportSheet, EditorKeyboard, EditorLegendEntry, EditorLine,
-    EditorLineButton, EditorLinePlace, EditorLookPaste, EditorMarkedPlace, EditorMenu,
-    EditorMenuRow, EditorModelCard, EditorModelChange, EditorModelChoice, EditorModelFile,
-    EditorModelFiles, EditorModelSaid, EditorMoment, EditorNaming, EditorNarrowing,
-    EditorOpenAppearance, EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow,
-    EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay,
-    EditorProblem, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
-    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine,
-    EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
-    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    self, DrawnUi, EditorAddGroup, EditorAddMenu, EditorAddRow, EditorBasedOn,
+    EditorBehaviourPlayer, EditorCard, EditorCatalogue, EditorConversation, EditorDefaultUse,
+    EditorDragged, EditorDrawing, EditorDrop, EditorDropGroup, EditorField, EditorFieldList,
+    EditorFieldListRow, EditorFieldState, EditorFilterForm, EditorFormulaLine, EditorFrameQuestion,
+    EditorGhostWater, EditorHandle, EditorHotbarSlot, EditorImportSheet, EditorKeyboard,
+    EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace, EditorLookPaste,
+    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorModelCard, EditorModelChange,
+    EditorModelChoice, EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment,
+    EditorNaming, EditorNarrowing, EditorPasteAnswer, EditorPastedName, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun,
+    EditorPreviewWay, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
+    EditorSheetLine, EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding,
+    EditorSpell, EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
     EditorStagePin, EditorStepRow, EditorStrip, EditorStripControl, EditorStripMark, EditorTab,
     EditorTable, EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow,
     EditorTalkLine, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
@@ -45,8 +44,8 @@ use crate::forms::Standing;
 use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::shown::{
-    ShownAppears, ShownField, ShownModelCard, ShownModelState, ShownPasteAnswer, ShownPicker,
-    ShownPickerRow, ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
+    ShownField, ShownModelCard, ShownModelState, ShownPasteAnswer, ShownPicker, ShownPickerRow,
+    ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -403,10 +402,8 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         }),
         naming: shown.naming.map(|naming| EditorNaming {
             name: naming.name,
-            path: naming.path,
             problem: naming.problem,
             rect: at(naming.rect),
-            path_rect: naming.path_rect.map(at),
         }),
         needs: shown.needs,
         problems: shown
@@ -685,47 +682,10 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
             })
             .collect(),
         starts: thing.starts,
-        appears: thing
-            .appears
-            .into_iter()
-            .map(|group| editor_appears(ctx, group))
-            .collect(),
         try_this: thing.tries.map(|tries| EditorTryThis {
             rect: at(tries.rect),
             refused: tries.refused,
         }),
-    }
-}
-
-fn editor_appears(ctx: &egui::Context, group: ShownAppears) -> EditorAppearsGroup {
-    let at = |rect| gui::zoomed_window_rect(ctx, rect);
-    EditorAppearsGroup {
-        title: group.title,
-        said: group.none,
-        rows: (group.rows.into_iter())
-            .map(|row| EditorAppearance {
-                path: row.path,
-                name: row.name,
-                note: row.note,
-                rect: in_sight(ctx, row.rect),
-                open: row.open.map(|open| EditorOpenAppearance {
-                    pick: at(open.pick),
-                    count: open.count.map(|(count, _)| count),
-                    count_box: open.count.map(|(_, rect)| at(rect)),
-                    chance: open.chance.map(|(chance, _)| chance),
-                    chance_box: open.chance.map(|(_, rect)| at(rect)),
-                    lasts: open.lasts.and_then(|(lasts, _)| lasts.map(Seconds)),
-                    lasts_box: open.lasts.map(|(_, rect)| at(rect)),
-                    remove: at(open.remove),
-                }),
-            })
-            .collect(),
-        adds: (group.adds.into_iter())
-            .map(|(label, rect)| EditorLineButton {
-                label: label.to_owned(),
-                rect: in_sight(ctx, rect),
-            })
-            .collect(),
     }
 }
 

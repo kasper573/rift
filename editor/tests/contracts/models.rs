@@ -453,7 +453,7 @@ fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
     assert_eq!(
         told,
         "Imported Hand lantern as a prop \
-         · the game had planks.png already, so it is not copied"
+         · the game had Planks already, so it is not copied"
     );
     let prop = "props/hand_lantern.prop";
     let corner = |x: f64, y: f64| Pos::new(x, y);
@@ -485,8 +485,8 @@ fn what_an_import_makes_and_what_it_is_made_instead_is_told_with_what_goes() {
     let told = editor.messages.newest().expect("told").clone();
     assert_eq!(
         told.text,
-        "The prop Hand lantern went with its outline and light: hand_lantern.glb is a model \
-         file now, and nothing of the game yet"
+        "The prop Hand lantern went with its outline and light: it is a model alone \
+         now, and nothing of the game yet"
     );
     let front = editor.tabs.in_front();
     assert!(matches!(front, Some(EditorPage::Asset { path }) if path == alone));

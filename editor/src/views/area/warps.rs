@@ -7,10 +7,9 @@ use super::draw::{DrawCx, DrawnChange, Gesture, Laid, Lays, Refused, box_outline
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::forms::put_at;
-use crate::names::Naming;
+use crate::names::{Naming, title_of_file};
 use crate::project::{ContentEdit, IdPaths, Project};
 use crate::rows;
-use crate::tabs::file_title;
 use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
 use engine::core::geometry::inside_outline;
 use engine::core::ground::{self, GroundSize};
@@ -196,8 +195,7 @@ impl DoorPlan {
         let there_path = match &self.leads_to {
             LeadsTo::Area(path) => path.clone(),
             LeadsTo::NewArea(name) => {
-                let path = rows::place_for(project, AreaDef::TABLE, name)
-                    .ok_or("An area can't go by that name")?;
+                let path = rows::place_for(project, AreaDef::TABLE, name);
                 crate::make::content_file(edit, project, AreaDef::TABLE, &path, name.trim())?;
                 sized(edit, project, &path)?;
                 path
@@ -206,14 +204,14 @@ impl DoorPlan {
         let after = project.reader_after(edit);
         let there_def = after
             .read_so_far::<AreaDef>(&there_path)
-            .ok_or_else(|| format!("{} doesn't read", file_title(&there_path)))?
+            .ok_or_else(|| format!("{} doesn't read", title_of_file(&there_path)))?
             .row;
         let private = there_def.private.is_some();
         let reader = project.reader();
         let id = |path: &str| {
             after
                 .id_of::<AreaDef>(path)
-                .ok_or_else(|| format!("{} doesn't read", file_title(path)))
+                .ok_or_else(|| format!("{} doesn't read", title_of_file(path)))
         };
         let (here_id, there_id) = (id(bundle)?, id(&there_path)?);
         let arrives = match &self.leads_to {
@@ -221,7 +219,7 @@ impl DoorPlan {
             LeadsTo::Area(path) => {
                 let loaded = content
                     .by_path::<AreaDef>(path)
-                    .ok_or_else(|| format!("{} doesn't load", file_title(path)))?;
+                    .ok_or_else(|| format!("{} doesn't load", title_of_file(path)))?;
                 let there = area::load(&content, loaded);
                 let start = (project.settings().ok())
                     .filter(|settings| reader.path_of(settings.start.area) == Some(path.as_str()))
@@ -229,7 +227,7 @@ impl DoorPlan {
                 there
                     .walk()
                     .nearest_where(start, there.bodies.spacing(), |_| true)
-                    .ok_or_else(|| format!("{} has no ground to walk on", file_title(path)))?
+                    .ok_or_else(|| format!("{} has no ground to walk on", title_of_file(path)))?
             }
         };
         let size = Size::new(DOOR_PLACE.0.0, DOOR_PLACE.1.0);
@@ -286,7 +284,7 @@ impl DoorPlan {
                 None => Ok(nodes::SceneBundle::Area(std::sync::Arc::new(
                     after
                         .read::<AreaDef>(path)
-                        .map_err(|_| format!("{} doesn't read", file_title(path)))?,
+                        .map_err(|_| format!("{} doesn't read", title_of_file(path)))?,
                 ))),
             }
         };
@@ -316,7 +314,7 @@ impl DoorPlan {
 /// new area lacks to be one: its size is its own to state, and grows from there on its page.
 fn sized(edit: &mut ContentEdit, project: &Project, path: &str) -> Result<(), String> {
     let made = project.reader_after(edit);
-    let doesnt_read = || format!("{} doesn't read", file_title(path));
+    let doesnt_read = || format!("{} doesn't read", title_of_file(path));
     let mut laid = made.laid_json(path).ok_or_else(doesnt_read)?;
     let smallest = GroundSize {
         width: ground::MIN_SIDE,
@@ -539,7 +537,7 @@ fn door_back(
         .into_iter()
         .next()
         .ok_or(nowhere)?;
-    let doesnt_read = |path: &str| format!("{} doesn't read", file_title(path));
+    let doesnt_read = |path: &str| format!("{} doesn't read", title_of_file(path));
     let there_def =
         (project.read_so_far::<AreaDef>(&there_path)).ok_or_else(|| doesnt_read(&there_path))?;
     let private = there_def.private.is_some();

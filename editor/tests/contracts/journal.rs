@@ -26,7 +26,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
     set(&mut editor, &path("npc", "orc"), |orc| {
         orc["stats"]["health"] = json!(12.0);
     });
-    let made = rows::new_file(&mut editor, "npc", "Newt", None).expect("a new npc");
+    let made = rows::new_file(&mut editor, "npc", "Newt").expect("a new npc");
     support::written(&mut editor);
     rows::rename(&mut editor, &path("npc", "orc"), "ork").expect("renamed");
     support::written(&mut editor);

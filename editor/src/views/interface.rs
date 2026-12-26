@@ -21,12 +21,12 @@ use super::own_row::OwnRow;
 use super::vfx;
 use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
+use crate::names::title_of_file;
 use crate::picker;
 use crate::project::FileBytes;
 use crate::row_form::{self, settings};
 use crate::rows::name_from;
 use crate::schema;
-use crate::tabs::file_title;
 
 #[derive(Default)]
 pub struct InterfaceView {
@@ -152,9 +152,6 @@ fn headings(
         cx.heading(title, top);
         let schema = schema::property(group, &table[1..]);
         let slots = schema::properties(schema::non_null(cx.root, schema));
-        if let Some(about) = forms::about(cx.root, schema) {
-            ui.label(face::small_faint(about));
-        }
         let object = table_in(&mut held, table);
         for (slot, schema) in slots {
             let at = format!("{path}{table}/{slot}");
@@ -205,7 +202,7 @@ fn slot_row(
 ) -> FormChange {
     let row = OwnRow {
         label: &field.label(),
-        about: forms::about(cx.root, field.schema),
+        about: forms::explanation(cx.root, field.schema),
         field,
         path: at,
         width: None,
@@ -370,7 +367,7 @@ fn own(
     }
     let mut crop = view.crop.take_if(|crop| crop.slot == at_new);
     if let Some(crop) = &mut crop {
-        crop.show(ui, MARK_PICTURE_SIZE);
+        crop.show(ui, MARK_PICTURE_SIZE.0);
     }
     if done && let Some(picked) = new.picked.take() {
         let picture = match &crop {
@@ -467,7 +464,6 @@ fn pointer(
             ui.painter().circle_stroke(spot, radius, ring);
         }
         ui.vertical(|ui| {
-            ui.label(face::small_faint("Click the spot that does the pointing."));
             let [x, y] = &mut cursor.point;
             if NumberField::of((at, "point"), [x, y])
                 .unit("px")
@@ -514,7 +510,7 @@ fn pictured(
         view.crop = None;
         return false;
     }
-    match crop.show(ui, size) {
+    match crop.show(ui, size.0) {
         Framing::Stands => false,
         Framing::Done => {
             view.crop = None;
@@ -587,7 +583,7 @@ fn choosing(
     });
     let (name, bytes, held) = brought.or_else(|| {
         let bytes = cx.files.get(&held).filter(|_| held != file)?;
-        Some((file_title(&held).to_owned(), bytes, Some(held)))
+        Some((title_of_file(&held), bytes, Some(held)))
     })?;
     match image::load_from_memory(&bytes) {
         Ok(picture) => Some(Picked {
@@ -669,12 +665,12 @@ impl Crop {
     }
 
     /// The picture with the square of it that is taken, which is dragged.
-    fn show(&mut self, ui: &mut Ui, (width, height): (u32, u32)) -> Framing {
+    fn show(&mut self, ui: &mut Ui, width: u32) -> Framing {
         let across = Vec2::new(self.picture.width() as f32, self.picture.height() as f32);
         let opens = self.texture.is_none();
         let top = ui.cursor().min;
         ui.label(face::small(format!(
-            "{} is {} × {}, and a mark {width} × {height}. Drag the frame over the part to keep.",
+            "{} · {} × {}",
             self.name, across.x, across.y
         )));
         let texture = self.texture.get_or_insert_with(|| {

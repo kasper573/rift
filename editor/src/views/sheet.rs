@@ -41,9 +41,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let room = ui.available_height() * SHARE_OF_PAGE;
     let shown = panel::tile_across(ui, false, |ui| {
         panel::title(ui, "Brought in");
-        ui.label(face::small_faint(
-            "Proposed from the file, as starting points: look at each.",
-        ));
         ui.add_space(4.0);
         let area = egui::ScrollArea::vertical()
             .id_salt(("import sheet of", key))

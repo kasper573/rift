@@ -29,11 +29,11 @@ use super::colour::{self, FieldOffers, LET_CHOOSE};
 use super::page;
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, Project};
 use crate::rows;
 use crate::schema;
-use crate::tabs::shown_path;
 
 const PARAM_INDENT: f32 = 22.0;
 const BOUND_WIDTH: f32 = 64.0;
@@ -149,7 +149,7 @@ pub(crate) fn rename_value(
     let called = editor.name_of(key);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let reader = project.reader();
-    let unread = |_| format!("{} doesn't read", shown_path(key));
+    let unread = |_| format!("{} doesn't read", title_of_file(key));
     let mut edit = ContentEdit::new(format!("Rename {from} of {called} to {to}"));
     if table_of(key) == Some(VfxDef::TABLE) {
         let mut def = project
@@ -202,7 +202,7 @@ pub(crate) fn remove_value(editor: &mut Editor, key: &str, name: &str) -> Result
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let read = project.read::<VfxDef>(key);
     let mut def = read
-        .map_err(|_| format!("{} doesn't read", shown_path(key)))?
+        .map_err(|_| format!("{} doesn't read", title_of_file(key)))?
         .as_ref()
         .clone();
     let place = def.params.names().position(|held| held == name);

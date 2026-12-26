@@ -24,8 +24,10 @@ pub struct CharacterNameRules {
     /// The most letters a name has.
     #[schemars(title = "Most letters")]
     pub max: u32,
-    /// The words no name may hold, anywhere in it, written plainly: the screening sees through how
-    /// they are disguised, so "word" alone stands for "w0rd", "w-o-r-d" and "ẉọṛḍ".
+    /// The words no name may hold, written plainly: they are found however they are disguised.
+    ///
+    /// "word" alone stands for "w0rd", "w-o-r-d" and "ẉọṛḍ".
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     #[schemars(title = "Banned words")]

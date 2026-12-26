@@ -40,7 +40,7 @@ use crate::names::title_of_file;
 use crate::output_log::OutputLine;
 use crate::project::history::{EditHistory, StepVersion};
 use crate::project::{EditRefusal, PlayableCheck, ProjectFiles, problem_place};
-use crate::tabs::{page_in_front, shown_path};
+use crate::tabs::page_in_front;
 use crate::try_this::{self, CantTry, KnownTry};
 
 const SERVER: &str = "game-server";
@@ -488,7 +488,8 @@ fn ready(editor: &mut Editor, from: PlayFrom, by: PlayedBy) {
         return;
     };
     if let Some(refusal) = project.unwritten() {
-        let reason = format!("{} can't be written: {}", refusal.file, refusal.reason);
+        let unsaved = title_of_file(&refusal.file);
+        let reason = format!("{unsaved} can't be saved: {}", refusal.reason);
         fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
         return;
     }
@@ -644,7 +645,7 @@ pub(crate) fn picked(content: &Content, path: Option<&str>) -> Result<TestCharac
         return content
             .by_path::<TestCharacterDef>(path)
             .map(|character| character.get(content).clone())
-            .ok_or_else(|| format!("no test character {path}"));
+            .ok_or_else(|| format!("{} is gone", title_of_file(path)));
     }
     let class = content
         .ids::<ClassDef>()
@@ -865,10 +866,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
     let first = egui::Button::selectable(current.is_none(), first_class(editor))
         .right_text(face::small_faint("level 1"));
     let first = ui.add(first);
-    if first
-        .on_hover_text("A new character, where the game starts them")
-        .clicked()
-    {
+    if first.clicked() {
         picked = Some(PlayAs::FirstClass);
     }
     let shows_all = ui.data(|data| data.get_temp(all)).unwrap_or(false);
@@ -896,7 +894,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
                     title_of_file(&character.key),
                 )
                 .right_text(face::small_faint(format!("level {}", character.level)));
-                let starts = format!("Starts in {}", shown_path(&character.area));
+                let starts = format!("Starts in {}", title_of_file(&character.area));
                 if ui.add(row).on_hover_text(starts).clicked() {
                     picked = Some(PlayAs::Character(character.key.clone()));
                 }

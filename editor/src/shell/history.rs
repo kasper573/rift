@@ -13,10 +13,10 @@ use ui::theme;
 use ui::words;
 
 use crate::app::Editor;
-use crate::project::FileBytes;
+use crate::names::called;
 use crate::project::files::{content_of, fields_in};
 use crate::project::history::{EditStep, HeldAfter};
-use crate::tabs::shown_path;
+use crate::project::{FileBytes, Project};
 
 pub(super) const WIDTH: f32 = 420.0;
 const TALLEST: f32 = 460.0;
@@ -50,7 +50,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
                 next: number == applied,
             };
             let response = line.show(ui);
-            if response.on_hover_ui(|ui| step_card(ui, step)).clicked() {
+            if response
+                .on_hover_ui(|ui| step_card(ui, project, step))
+                .clicked()
+            {
                 jump = Some(number);
             }
         }
@@ -119,17 +122,16 @@ impl StepLine<'_> {
     }
 }
 
-fn step_card(ui: &mut Ui, step: &EditStep) {
+fn step_card(ui: &mut Ui, project: &Project, step: &EditStep) {
     ui.label(theme::strong(&step.words));
     for change in &step.after {
         let before = step.before.iter().find(|b| b.file == change.file);
         ui.horizontal(|ui| {
-            let name = content_of(&change.file)
-                .map(|(_, key)| shown_path(key).to_owned())
-                .unwrap_or_else(|| change.file.clone());
+            let path = content_of(&change.file).map_or(change.file.as_str(), |(_, path)| path);
+            let name = called(project, path);
             ui.label(face::small(name));
             let said = match (before.and_then(|b| b.bytes.as_ref()), &change.held) {
-                (None, _) => "new file".to_owned(),
+                (None, _) => "new".to_owned(),
                 (_, HeldAfter::Bytes(None) | HeldAfter::Hash(None)) => "removed".to_owned(),
                 (Some(before), HeldAfter::Bytes(Some(after))) => {
                     touched(&change.file, before, after)
@@ -140,7 +142,7 @@ fn step_card(ui: &mut Ui, step: &EditStep) {
         });
     }
     for scene in &step.scenes {
-        ui.label(face::small(shown_path(&scene.bundle)));
+        ui.label(face::small(called(project, &scene.bundle)));
     }
     ui.label(face::small_faint(format!("Restores {}", restores(step))));
 }

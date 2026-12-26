@@ -5,8 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
-use engine::systems::area::group::GroupDef;
+use engine::core::content::{AssetKind, STARTER_DIR, parent_of, table_of};
 use engine::systems::registry;
 use ui::egui::{self, Ui, Vec2};
 use ui::menu;
@@ -17,14 +16,13 @@ use super::{EditorList, ListPanel, ListedThings, PAGES, list_of_kind};
 use crate::findings;
 use crate::icons::{self, PictureTexture};
 use crate::keymap::EditorKey;
-use crate::moves::{file_name, fixed_place};
+use crate::moves::fixed_place;
 use crate::names::title_of_file;
 use crate::picker::Dragged;
 use crate::project::Project;
 use crate::project::files::{FolderIndex, content_holding};
 use crate::rows::shown_name;
 use crate::rules;
-use crate::tabs::file_title;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
 use crate::thumbs::{self, Renders, Thumbnails};
 use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
@@ -282,9 +280,7 @@ impl<'a> ListRows<'a> {
 
     fn passes(&self, name: &str, path: &str) -> bool {
         let unused = &self.project.unused;
-        (self.needle.is_empty()
-            || name.contains(&self.needle)
-            || file_name(path).to_lowercase().contains(&self.needle))
+        name.contains(&self.needle)
             && (!self.only_unused || unused.row(path).is_some() || unused.has_asset(path))
             && (self.only.as_ref()).is_none_or(|only| only.contains(path))
     }
@@ -312,10 +308,7 @@ impl<'a> ListRows<'a> {
             let table = table_of(id).filter(|table| registry().name_field(table).is_some())?;
             shown_name(self.project, table, id)
         };
-        match self.list.holds {
-            ListedThings::Notes => file_name(id).to_owned(),
-            _ => stated().unwrap_or_else(|| title_of_file(id)),
-        }
+        stated().unwrap_or_else(|| title_of_file(id))
     }
 
     /// The list of the things that start from the file at `id`, in the list of those files.
@@ -495,21 +488,6 @@ impl<'a> ListRows<'a> {
         }
         picked
     }
-
-    /// How many references to what is at `paths`, or inside it, a move rewrites.
-    fn references_to(&self, paths: &[String]) -> usize {
-        let usages = &self.project.usages;
-        usages
-            .content()
-            .chain(usages.media())
-            .filter(|(path, _)| {
-                paths
-                    .iter()
-                    .any(|moved| path == moved || path.starts_with(&format!("{moved}/")))
-            })
-            .map(|(_, uses)| uses.len())
-            .sum()
-    }
 }
 
 pub(super) fn new_label(list: &EditorList) -> String {
@@ -574,7 +552,6 @@ impl TreeSource for ListRows<'_> {
                 detail: words::thousands(held),
                 count: Some(held),
                 locked: fixed_place(id).map(str::to_owned),
-                tip: Some(id.to_owned()),
                 ..TreeRow::default()
             };
         }
@@ -585,28 +562,21 @@ impl TreeSource for ListRows<'_> {
             matched: tree::matched(&name, &self.needle),
             spoken: Some(format!("{name}, {}", self.list.one)),
             problem: self.problems.get(id).cloned(),
-            tip: Some(id.to_owned()),
             name,
             ..TreeRow::default()
         };
         if self.index.other.contains(id) {
             row.dim = true;
             row.icon = Some(icons::FILE);
-            row.tip = Some("a file the game never reads".to_owned());
         }
         if self.index.is_letters(id) {
             row.detail = "voice".to_owned();
         }
-        if self.list.holds == ListedThings::Pages {
-            row.tip = None;
-        }
         if self.list.holds == ListedThings::Rules {
             let rows = self.project.reader().scope().paths_named(id).len();
             row.icon = Some(icons::of_table(id));
-            row.under = Some(rules::about(id).to_owned());
             row.detail = words::thousands(rows);
             row.count = Some(rows);
-            row.tip = None;
         }
         if let ListedThings::Kind(table) = self.list.holds {
             row.under = world::told_in_lists(self.project, table, id);
@@ -683,14 +653,7 @@ impl TreeSource for ListRows<'_> {
             [one] => self.name(one),
             many => format!("{} things", many.len()),
         };
-        Ok(match self.references_to(&moving) {
-            0 => format!("Move {what} into {into}"),
-            count => format!(
-                "Move {what} into {into}; the {count} reference{} to {} follow",
-                words::plural(count),
-                if moving.len() == 1 { "it" } else { "them" }
-            ),
-        })
+        Ok(format!("Move {what} into {into}"))
     }
 
     fn ordered(&self) -> bool {
@@ -715,41 +678,6 @@ impl TreeSource for ListRows<'_> {
         } else {
             None
         }
-    }
-
-    fn rename_tip(&self, id: &str) -> Option<String> {
-        let usages = &self.project.usages;
-        let inside = format!("{id}/");
-        let naming: Vec<&str> = usages
-            .content()
-            .chain(usages.media())
-            .filter(|(path, _)| *path == id || path.starts_with(&inside))
-            .flat_map(|(_, uses)| uses.iter())
-            .map(|usage| content_holding(&usage.file).unwrap_or(&usage.file))
-            .collect();
-        let holders: BTreeSet<&str> = naming.iter().copied().collect();
-        let place = match holders.iter().next() {
-            Some(one) if holders.len() == 1 => file_title(one).to_owned(),
-            _ => format!("{} files", holders.len()),
-        };
-        let what = if self.is_folder(id) {
-            "what is inside"
-        } else {
-            "this file"
-        };
-        let keeping = if table_of(id) == Some(GroupDef::TABLE) {
-            ", keeping their labels"
-        } else {
-            ""
-        };
-        (!naming.is_empty()).then(|| {
-            format!(
-                "{} reference{} in {place} name{} {what} and will follow{keeping}",
-                naming.len(),
-                words::plural(naming.len()),
-                if naming.len() == 1 { "s" } else { "" },
-            )
-        })
     }
 }
 

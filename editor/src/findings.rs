@@ -15,7 +15,6 @@ use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
-use crate::appears;
 use crate::forms::put_at;
 use crate::landing::PagePlace;
 use crate::lists::one_of_kind;
@@ -24,7 +23,7 @@ use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, Project, UNFINISHED, clip_of};
-use crate::row_form;
+use crate::reaches::quest_parties;
 use crate::rows::shown_name;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
@@ -45,8 +44,6 @@ pub struct Finding {
     /// What is wrong as a sentence that names the thing itself, where `said` doesn't read after
     /// its name, begun as it reads within another sentence.
     alone: Option<String>,
-    /// The heading of its page that what mends it stands under, where no field of the thing does.
-    pub heading: Option<&'static str>,
     pub mend: Option<Mend>,
     pub(crate) first: Problem,
 }
@@ -155,10 +152,6 @@ pub fn go_to(editor: &mut Editor, finding: &Finding) {
         file: finding.first.file.clone(),
         pointer: finding.first.pointer.clone(),
     };
-    if let Some(heading) = finding.heading {
-        editor.open_under(&place, heading);
-        return;
-    }
     if finding.thing == SETTINGS_FILE {
         editor.open_at(&place, false);
         return;
@@ -408,7 +401,6 @@ fn finding(
         fields,
         said,
         alone: None,
-        heading: None,
         mend,
         first: Problem::of(error),
     };
@@ -497,7 +489,7 @@ fn finding(
         let kind = table_of(&thing).map(one_of_kind).unwrap_or_default();
         let lives_nowhere = [Unreached::OfferedNowhere, Unreached::TakenBackNowhere];
         let [offer, take_back] = if unreached.iter().any(|how| lives_nowhere.contains(how)) {
-            appears::quest_parties(project, &thing)
+            quest_parties(project, &thing)
         } else {
             Default::default()
         };
@@ -520,13 +512,7 @@ fn finding(
         });
         return Some(Finding {
             alone,
-            heading: Some(row_form::appears::TITLE),
-            ..told(
-                vec![row_form::appears::TITLE.to_lowercase()],
-                under.join(", and "),
-                None,
-                first,
-            )
+            ..told(Vec::new(), under.join(", and "), None, first)
         });
     }
     let gaps: Vec<&LoadError> = errors
@@ -703,17 +689,14 @@ fn and_more(more: usize, so: &str) -> String {
 
 /// `said`, of the loader, with each thing it tells by its path called by its name.
 pub(crate) fn in_names(project: &Project, said: &str) -> String {
-    let index = project.files.index();
     let words = said.split(' ').map(|word| {
-        let path = word.trim_end_matches([';', ',', '.', ':']);
-        let table = table_of(path).filter(|_| index.is_content(path));
-        table.map_or_else(
-            || word.to_owned(),
-            |table| {
-                let name = shown_name(project, table, path).unwrap_or_else(|| title_of_file(path));
-                format!("{name}{}", &word[path.len()..])
-            },
-        )
+        let path = word.trim_matches(|c: char| "`\"'();,.:".contains(c));
+        let is_path = table_of(path).is_some() || AssetKind::of(path).is_some();
+        if !is_path {
+            return word.to_owned();
+        }
+        let named = table_of(path).and_then(|table| shown_name(project, table, path));
+        word.replace(path, &named.unwrap_or_else(|| title_of_file(path)))
     });
     words.collect::<Vec<_>>().join(" ")
 }
@@ -1053,7 +1036,7 @@ fn file_words(path: &str) -> String {
     let name = name_of(path).replace('_', " ");
     match table_of(path) {
         Some(table) => format!("the {} {name}", one_of_kind(table)),
-        None => moves::file_name(path).to_owned(),
+        None => title_of_file(path),
     }
 }
 

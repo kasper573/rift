@@ -5,7 +5,7 @@ use engine::core::content::Content;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::systems::combat::effects::{Damages, dealt_lines};
 use engine::systems::messages;
-use engine::systems::skill::{SkillId, using};
+use engine::systems::skill::SkillId;
 use engine::systems::status::{StatusEffectId, effects, traits};
 use ui::egui::Ui;
 use ui::{form, sheet, theme};
@@ -34,15 +34,11 @@ pub(super) fn status(ui: &mut Ui, content: &Content, effect: StatusEffectId) {
         ui.label(theme::faint(def.description.as_str()));
     }
     if held.is_empty() && def.description.is_empty() {
-        form::hint(
-            ui,
-            "nothing yet: it holds nothing on its carrier, and it has no description",
-        );
+        form::hint(ui, "Nothing yet");
     }
 }
 
-/// What a skill's card works out from what it does: what it deals and applies, and whether its aim
-/// shows where it lands its user.
+/// What a skill's card works out from what it does: what it deals and applies.
 pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
     if !content.has_built::<Scripts>() {
         return;
@@ -72,25 +68,12 @@ pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
         ui.label(messages.combat.applies(listed));
     }
     if dealt.is_empty() && applied.is_empty() {
-        form::hint(ui, "nothing of what it deals or applies: it does neither");
+        form::hint(ui, "Nothing yet");
     }
     let may = content.built::<Scripts>().may_do(row);
     if may.reaching::<Damages>().any(|blow| blow.of.is_none()) {
         ui.label(theme::warn(
-            "a blow of it names no type: nothing resists that blow, and no \
-             Armor lowers it",
+            "A blow of it names no type, so nothing resists it",
         ));
-    }
-    if using::displaces(content, skill).is_some() {
-        form::hint(
-            ui,
-            "its aim draws a landing marker: it takes its user to the aimed point",
-        );
-    }
-    if def.types.is_empty() && !skill.is_passive(content) {
-        form::hint(
-            ui,
-            "it has no skill type: no ban, ward or might that names a type reaches it",
-        );
     }
 }

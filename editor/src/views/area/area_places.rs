@@ -202,7 +202,6 @@ pub(super) fn sound_card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         turned = FoldCard {
             id,
             title: "Sound where no place has its own",
-            about: None,
             sentence: &sentence,
             state: FieldState::Empty,
             said: None,

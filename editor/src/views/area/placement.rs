@@ -15,6 +15,7 @@ use ui::egui::Stroke as EStroke;
 use super::nodes::StagedGroup;
 use super::{AreaFrame, AreaSnapshot, copy_names, nodes, shapes};
 use crate::app::Editor;
+use crate::findings::in_names;
 use crate::names::title_of_file;
 use crate::project::{ContentEdit, Project};
 
@@ -241,6 +242,11 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
             let why = errors
                 .first()
                 .map_or_else(String::new, |error| error.problem.to_string());
+            let why = editor
+                .project
+                .as_ref()
+                .map(|project| in_names(project, &why));
+            let why = why.unwrap_or_default();
             editor.warn(format!("{name} can't stand alone: {why}"));
             return;
         }

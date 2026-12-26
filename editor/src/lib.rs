@@ -1,6 +1,6 @@
 pub mod app;
-mod appears;
 pub mod body_names;
+mod boosted;
 pub mod budget;
 pub mod busy;
 mod clipboard;
@@ -20,6 +20,7 @@ pub mod landing;
 mod left_wrong;
 pub mod lists;
 pub mod make;
+mod meant;
 pub mod messages;
 pub mod modal;
 pub mod moves;

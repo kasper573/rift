@@ -1,4 +1,4 @@
-//! Cells copied out of a table and pasted into one: rows found by their file and columns by their
+//! Cells copied out of a table and pasted into one: rows found by their name and columns by their
 //! headings, whatever the table is sorted or filtered by, and each name the game hasn't asked about
 //! once before anything is written, as is each piece of a look the body it goes on lacks.
 
@@ -20,17 +20,14 @@ use crate::app::Editor;
 use crate::clipboard::Clipboard;
 use crate::does::AmountUnit;
 use crate::forms::{FormCx, FormState, name_in, name_of_thing};
+use crate::lists;
 use crate::modal::CANCEL;
 use crate::picker;
 use crate::project::Project;
-use crate::rules;
 use crate::schema;
 use crate::shown::{self, ShownPasteAnswer, ShownPastedName};
 use crate::tabs::EditorPage;
 use crate::views::look_paste::{self, LookClip, PastedOn};
-
-/// The heading of the column that says which row a line is of.
-const FILE_HEADING: &str = "File";
 
 /// What was copied last out of a table: its text, and the value of every cell of it, which no text
 /// says whole.
@@ -109,7 +106,7 @@ fn in_column(table: &str, column: &SpreadsheetColumn) -> String {
 }
 
 /// The cells `picked` of the rows of `sheet` as a table elsewhere reads them, each row led by its
-/// file and each column by its heading: one cell alone is only what it says.
+/// name and each column by its heading: one cell alone is only what it says.
 pub(super) fn copied(
     project: &Project,
     table: &str,
@@ -136,13 +133,11 @@ pub(super) fn copied(
         };
     }
     let heads = columns.iter().map(|column| column.title.clone());
-    let heads: Vec<String> = std::iter::once(FILE_HEADING.to_owned())
-        .chain(heads)
-        .collect();
+    let heads: Vec<String> = std::iter::once(heading_of(table)).chain(heads).collect();
     let mut lines = vec![heads.join("\t")];
     for row in rows {
         let cells = columns.iter().map(|column| said(row, column));
-        let cells: Vec<String> = std::iter::once(place_of(table, row)).chain(cells).collect();
+        let cells: Vec<String> = std::iter::once(row.called()).chain(cells).collect();
         lines.push(cells.join("\t"));
     }
     TableClip {
@@ -185,12 +180,9 @@ pub(super) fn look_alone(
     })
 }
 
-/// What a row is found by in a table elsewhere: its file, or for one of the rules its word.
-fn place_of(table: &str, row: &SpreadsheetRow) -> String {
-    match rules::row_of(&row.key).filter(|_| typing::is_rule(table)) {
-        Some((_, word)) => word.to_owned(),
-        None => row.key.clone(),
-    }
+/// The heading over what each line of a table elsewhere is called: the word for one of its things.
+fn heading_of(table: &str) -> String {
+    words::capitalised(&lists::one_of_kind(table))
 }
 
 /// Pastes `text` over the table of `table`, whose cells of `marked` are marked: written at once, or
@@ -227,9 +219,9 @@ pub(super) fn paste(
     let headed = lines
         .first()
         .and_then(|line| line.first())
-        .is_some_and(|first| first.trim().eq_ignore_ascii_case(FILE_HEADING));
+        .is_some_and(|first| first.trim().eq_ignore_ascii_case(&heading_of(table)));
     let targets = if headed {
-        by_heading(table, sheet, all, &lines, picked.get(first[1]))?
+        by_heading(sheet, all, &lines, picked.get(first[1]))?
     } else if let [line] = lines.as_slice()
         && line.len() == 1
     {
@@ -487,7 +479,6 @@ struct Target<'t> {
 }
 
 fn by_heading<'t>(
-    table: &str,
     sheet: &'t SheetShown,
     all: &'t [SpreadsheetRow],
     lines: &[Vec<&str>],
@@ -515,7 +506,7 @@ fn by_heading<'t>(
     let mut targets = Vec::new();
     for (line, cells) in lines.iter().enumerate().skip(1) {
         let place = cells[0].trim();
-        let row = all.iter().find(|row| place_of(table, row) == place);
+        let row = all.iter().find(|row| row.called() == place);
         let row = row.ok_or_else(|| {
             format!("Nothing was pasted. There is no “{place}”, and a paste makes none")
         })?;
@@ -890,7 +881,7 @@ pub(super) fn words_for(
     }
     schema::words_of(root, schema)
         .into_iter()
-        .map(|(word, _)| {
+        .map(|word| {
             let called = schema::called(root, schema, &word);
             (word, called)
         })

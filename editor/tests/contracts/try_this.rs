@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 use testkit::{Game, Map, path};
 use ui::egui::{Key, Modifiers};
 
-use crate::appears::{SECOND_LEVEL, valley};
 use crate::page::TallPage;
 use crate::support;
+use crate::valley::{SECOND_LEVEL, valley};
 
 /// Where in the cave its moss begins, along its length.
 const MOSS_FROM: f64 = 18.0;

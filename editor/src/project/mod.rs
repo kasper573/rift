@@ -65,9 +65,11 @@ use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::{NodeMove, apply_all};
 use crate::inbox::ChannelInbox;
 use crate::landing::PagePlace;
+use crate::meant::{KindReach, KindReaches};
 use crate::moves::PathMove;
+use crate::names::title_of_file;
 use crate::schema::SchemaShapes;
-use crate::tabs::{EditorPage, file_title};
+use crate::tabs::EditorPage;
 use crate::unused::UnusedContent;
 use crate::usages::{ContentUsage, ContentUsages, is_model};
 use crate::views::area::nodes::SceneBundle;
@@ -208,7 +210,7 @@ impl ContentEdit {
         let reader = project.reader();
         let stated = self
             .pending_json(&project.files, file)
-            .ok_or_else(|| format!("{} doesn't read", crate::tabs::shown_path(file)))?;
+            .ok_or_else(|| format!("{} doesn't read", title_of_file(file)))?;
         let under = match stated.pointer(pointer) {
             Some(_) => None,
             None => laid_path(file).and_then(|path| Some((path, project.laid_json(path)?))),
@@ -219,7 +221,7 @@ impl ContentEdit {
         };
         let at = json
             .pointer_mut(pointer)
-            .ok_or_else(|| format!("{pointer} is gone from {}", crate::tabs::shown_path(file)))?;
+            .ok_or_else(|| format!("{pointer} is gone from {}", title_of_file(file)))?;
         let mut value: T = reader.from_json(at)?;
         change(&mut value);
         *at = reader.to_json(&value)?;
@@ -312,9 +314,9 @@ impl ContentEdit {
         let Some(read) = project.unfinished::<Row>(path) else {
             return self.write_content(project, path, row);
         };
-        let files = read.write(row).map_err(|error| {
-            format!("{} does not write: {error}", crate::tabs::shown_path(path))
-        })?;
+        let files = read
+            .write(row)
+            .map_err(|error| format!("{} does not write: {error}", title_of_file(path)))?;
         Ok(self.take_written(files))
     }
 
@@ -325,9 +327,9 @@ impl ContentEdit {
         path: &str,
         row: &Row,
     ) -> Result<&mut ContentEdit, String> {
-        let files = reader.write(path, row).map_err(|error| {
-            format!("{} does not write: {error}", crate::tabs::shown_path(path))
-        })?;
+        let files = reader
+            .write(path, row)
+            .map_err(|error| format!("{} does not write: {error}", title_of_file(path)))?;
         Ok(self.take_written(files))
     }
 
@@ -345,9 +347,8 @@ impl ContentEdit {
             Some(read) => read.write_fields(&area),
             None => reader.write_fields(path, &*area),
         };
-        let (file, bytes) = written.map_err(|error| {
-            format!("{} does not write: {error}", crate::tabs::shown_path(path))
-        })?;
+        let (file, bytes) =
+            written.map_err(|error| format!("{} does not write: {error}", title_of_file(path)))?;
         self.write_as_is(file, FileBytes::from(bytes));
         self.change_scene(
             &reader,
@@ -540,6 +541,7 @@ pub struct Project {
     pub gaps: Arc<[LoadError]>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
+    kind_reaches: Arc<KindReaches>,
     pub unused: Arc<UnusedContent>,
     pub shapes: &'static LazyLock<SchemaShapes>,
     pub read_only: Option<String>,
@@ -632,6 +634,7 @@ struct Loaded {
     /// The files the content was loaded from.
     files: ProjectFiles,
     usages: ContentUsages,
+    kind_reaches: Arc<KindReaches>,
     unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
@@ -719,6 +722,7 @@ impl Project {
             gaps: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
+            kind_reaches: Arc::default(),
             unused: Arc::default(),
             shapes,
             read_only: None,
@@ -1736,6 +1740,17 @@ impl Project {
             .collect()
     }
 
+    /// What reaches the thing at `path` by its kind and names it nowhere.
+    pub(crate) fn reached_by_kind(&self, path: &str) -> &[KindReach] {
+        self.kind_reaches.at(&self.loaded_as(path))
+    }
+
+    /// How many places use the thing or the file at `path`: those that name it, and those that
+    /// reach it by its kind.
+    pub(crate) fn uses_of(&self, path: &str) -> usize {
+        self.places_naming(path).len() + self.reached_by_kind(path).len()
+    }
+
     /// The path now of what the content and the usages in hand know by `known`, as
     /// [`Project::loaded_as`] tells the other way.
     fn stands_at<'p>(&self, known: &'p str) -> Cow<'p, str> {
@@ -1789,6 +1804,7 @@ impl Project {
         let replaced = (
             std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
             std::mem::replace(&mut self.unused, loaded.unused),
+            std::mem::replace(&mut self.kind_reaches, loaded.kind_reaches),
             self.content.replace(loaded.content),
             self.loaded_from.replace(loaded.files),
         );
@@ -2107,7 +2123,7 @@ impl Project {
             [] => return,
             [(one, _)] => {
                 let thing = content_holding(&one.file).unwrap_or(&one.file);
-                file_title(thing).to_owned()
+                title_of_file(thing)
             }
             many => words::counted(many.len(), "clip"),
         };
@@ -2166,7 +2182,7 @@ impl Project {
 /// What the step that takes in the model `file` another program saved is labelled.
 pub(crate) fn saved_label(file: &str) -> String {
     let thing = content_holding(file).unwrap_or(file);
-    format!("Save {} in another program", file_title(thing))
+    format!("Save {} in another program", title_of_file(thing))
 }
 
 /// What a load runs beside: the views of the game drawn meanwhile, or none yet, as a folder opens.
@@ -2222,6 +2238,9 @@ impl Loaded {
                 UnusedContent::find(files, &usages)
             })),
         };
+        let kind_reaches = timeline::time("editor: reaches by kind found", || {
+            Arc::new(KindReaches::of(&content))
+        });
         let gaps: Arc<[LoadError]> = content.gaps().into();
         let whole = content.flaws().is_empty() && gaps.is_empty();
         let vouched = (purpose == LoadPurpose::Check && whole).then(|| {
@@ -2262,6 +2281,7 @@ impl Loaded {
             revision: files.revision(),
             files: files.clone(),
             usages,
+            kind_reaches,
             unused,
             took,
             usages_took,

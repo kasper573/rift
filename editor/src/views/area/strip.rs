@@ -60,7 +60,7 @@ fn select(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let response = if draws {
         response.on_hover_text(format!("Puts the card down ({})", EditorKey::Cancel.name()))
     } else {
-        response.on_hover_text("Click selects, drag moves what is selected or boxes a selection")
+        response
     };
     if response.clicked() {
         editor.views.area.view_mut(view_key).select_mode();

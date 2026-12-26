@@ -28,6 +28,7 @@ use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
 use crate::lists::group_titles;
+use crate::names::title_of_file;
 use crate::naming;
 use crate::rows;
 use crate::shown::{self, ShownCard, ShownSlot};
@@ -394,7 +395,7 @@ fn card_row(
     picked
 }
 
-/// What an empty shelf says and offers: what belongs there, a new file of each kind it holds,
+/// What an empty shelf offers: a new file of each kind it holds,
 /// and a model brought in where it holds things.
 fn empty_shelf(ui: &mut Ui, asked: &Asked) -> Option<Picked> {
     let mut picked = None;
@@ -403,7 +404,7 @@ fn empty_shelf(ui: &mut Ui, asked: &Asked) -> Option<Picked> {
         return None;
     }
     ui.vertical(|ui| {
-        ui.label(theme::muted(asked.shelf.says()).size(12.5));
+        ui.label(theme::muted("Nothing here yet").size(12.5));
         ui.horizontal(|ui| {
             for &table in asked.shelf.makes() {
                 let said = format!("New {}", table.replace('_', " "));
@@ -592,7 +593,8 @@ fn listed(
     if !asked.searched.is_empty() {
         let needle = asked.searched.as_str();
         cards.retain(|card| {
-            card.name.to_lowercase().contains(needle) || card.folder.to_lowercase().contains(needle)
+            card.name.to_lowercase().contains(needle)
+                || title_of_file(&card.folder).to_lowercase().contains(needle)
         });
     }
     if asked.all {
@@ -971,7 +973,6 @@ fn show_card(
             card.folder,
             ui::words::plural(*things)
         ),
-        (None, Armed::Ready(ready), _) => ready.says().to_owned(),
         (None, Armed::Harvest(_), _) => {
             format!("{} · grows again where it is harvested", card.name)
         }
@@ -1037,7 +1038,7 @@ pub(super) fn art_of(
 
 /// Makes a new file of `table`, picks its card up, and opens it with its name up for typing.
 fn make(editor: &mut Editor, view_key: &str, table: &str) {
-    match rows::new_file(editor, table, &rows::unnamed(table), None) {
+    match rows::new_file(editor, table, &rows::unnamed(table)) {
         Ok(path) => {
             arm(editor, view_key, Armed::File(path.clone()));
             naming::begin(editor, &path);
@@ -1137,7 +1138,6 @@ fn show_hotbar(
                     ui::chip::mode_marked(ui, Mark::Lock.icon(), "Keep", on)
                 })
                 .inner
-                .on_hover_text("Holds the lit slot's card at its number")
                 .on_disabled_hover_text("Pick a card up to keep it at its number");
             shown::catalogue(ui.ctx(), |shown| shown.keep = Some(keep.rect));
             if keep.clicked() {

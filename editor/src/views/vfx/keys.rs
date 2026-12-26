@@ -350,9 +350,9 @@ fn opened(
         let words = eases.map_or(Vec::new(), |eases| schema::words_of(cx.root, eases));
         let titles: Vec<String> = words
             .iter()
-            .map(|(word, about)| match about {
-                Some(about) => about.trim_end_matches('.').to_lowercase(),
-                None => schema::title(word),
+            .map(|word| match eases {
+                Some(eases) => schema::called(cx.root, eases, word).to_lowercase(),
+                None => String::new(),
             })
             .collect();
         let choices: Vec<Choice> = titles
@@ -360,7 +360,7 @@ fn opened(
             .map(|title| Choice { title, about: None })
             .collect();
         let read = |word: &str| read_or(&Value::String(word.to_owned()), VfxEase::default());
-        let picked = words.iter().position(|(word, _)| read(word) == keys.ease);
+        let picked = words.iter().position(|word| read(word) == keys.ease);
         let shown = picked.map_or("", |picked| choices[picked].title);
         let (_, pressed) = control::dropdown(
             ui,
@@ -371,7 +371,7 @@ fn opened(
             picked,
         );
         if let Some(pressed) = pressed {
-            keys.ease = read(&words[pressed].0);
+            keys.ease = read(&words[pressed]);
             changed = FormChange::at(curve.path);
         }
     });

@@ -188,7 +188,6 @@ pub(super) fn card(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         turned = FoldCard {
             id: egui::Id::new(("character select", bundle)),
             title: "Character select",
-            about: None,
             sentence: &sentence,
             state: FieldState::Empty,
             said: None,

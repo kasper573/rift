@@ -52,8 +52,6 @@ pub(crate) struct PageTerms {
     pub entries: Vec<(&'static str, EntryTerms)>,
     /// What stands under the box of a field in place of what it is for.
     pub said: HashMap<&'static str, String>,
-    /// The fields nothing stands under the box of, as the label says all there is to say.
-    pub plain: Vec<&'static str>,
     /// The fields that can't be added now.
     pub barred: HashSet<&'static str>,
     /// Why a field of what stands within the thing can't be there now, by its pointer.
@@ -75,8 +73,6 @@ pub(crate) struct PageTerms {
     pub either: HashMap<&'static str, (&'static str, &'static str)>,
     /// Fields offered though the thing has them from elsewhere.
     pub offered: Vec<OfferedField>,
-    /// A press under a field that leads on from it.
-    pub leads: HashMap<&'static str, FieldLead>,
 }
 
 /// A field the thing takes from what lies under it that it can be given one of its own of.
@@ -90,15 +86,6 @@ pub(crate) struct OfferedField {
 pub(crate) struct LentValue {
     pub value: Value,
     pub from: String,
-}
-
-/// Words under a field that open the things of `table` whose value at `pointer`, or whose name
-/// where that is none, is any of `values`.
-pub(crate) struct FieldLead {
-    pub words: String,
-    pub table: &'static str,
-    pub pointer: Option<&'static str>,
-    pub values: Vec<String>,
 }
 
 impl PageTerms {

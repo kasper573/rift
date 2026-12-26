@@ -17,8 +17,8 @@ use rayon::prelude::*;
 
 use super::{nodes, placement, shapes};
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::ContentEdit;
-use crate::tabs::file_title;
 
 /// The most heights a picture holds before its slopes show as steps.
 const FEW_HEIGHTS: usize = 256;
@@ -691,7 +691,7 @@ fn things_within(
 fn read_area(editor: &Editor, bundle: &str) -> Result<Arc<AreaDef>, String> {
     editor
         .read_so_far::<AreaDef>(bundle)
-        .ok_or_else(|| format!("{} is no area that reads", file_title(bundle)))
+        .ok_or_else(|| format!("{} is no area that reads", title_of_file(bundle)))
 }
 
 /// Whether `file` is where an area keeps a tile of its ground.

@@ -317,13 +317,11 @@ pub struct NpcDef {
     /// The basic attack is repeated. Of the others, it uses the first one it can.
     ///
     /// The first that is marked as a basic attack is the one it fights with.
-    #[schemars(transform = SchemaMark::Usage.with("known at these ranks, in the order it prefers them"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<NpcSkill>,
     /// Shown in its hands, each placed in turn as equipping places it. Looks alone: no skill,
     /// stat or drop comes of it.
     #[schemars(title = "In its hands")]
-    #[schemars(transform = SchemaMark::Usage.with("shown in its hands"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<ItemId>,
     /// When its name is shown, and what with it.

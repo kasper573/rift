@@ -245,21 +245,24 @@ fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
                 ui,
                 only,
                 LACKS,
-                "Only what needs a value before the game can start",
+                Some("Only what needs a value before the game can start"),
             );
         }
         if matches!(list.holds, ListedThings::Kind(_) | ListedThings::Media(_)) {
             let only = &mut editor.lists.only_unused;
-            narrows(ui, only, NOT_USED, "Only what nothing in the game leads to");
+            narrows(ui, only, NOT_USED, None);
         }
     });
 }
 
 /// What has the list show `only` a part of it, called `name`, or all of it again.
-fn narrows(ui: &mut Ui, only: &mut bool, name: &'static str, about: &str) {
+fn narrows(ui: &mut Ui, only: &mut bool, name: &'static str, about: Option<&str>) {
     let on = *only;
     let cross = if on { " ×" } else { "" };
-    let pressed = chip::toggle(ui, &format!("{name}{cross}"), on).on_hover_text(about);
+    let mut pressed = chip::toggle(ui, &format!("{name}{cross}"), on);
+    if let Some(about) = about {
+        pressed = pressed.on_hover_text(about);
+    }
     shown::list_head(ui.ctx(), |head| head.chips.push((name, on, pressed.rect)));
     if pressed.clicked() {
         *only = !on;
@@ -374,11 +377,7 @@ fn rows_of(
     }
     if rows.holds_none() {
         said_in_place(ui, |ui| {
-            ui.label(format!(
-                "No {} yet. {}",
-                in_a_sentence(list.title),
-                list.about
-            ));
+            ui.label(format!("No {} yet.", in_a_sentence(list.title)));
         });
         return shown;
     }

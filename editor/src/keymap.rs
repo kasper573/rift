@@ -12,8 +12,6 @@ pub enum EditorKey {
     Redo,
     CloseTab,
     NextTab,
-    Back,
-    Forward,
     KeySheet,
     WalkRegions,
     Larger,
@@ -203,12 +201,13 @@ impl EditorKey {
     pub fn scope(self) -> KeyScope {
         use EditorKey::*;
         match self {
-            Search | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet | WalkRegions
-            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New
-            | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick
-            | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder
-            | MoveUnmarked | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom
-            | ContextMenu => KeyScope::Everywhere,
+            Search | Undo | Redo | CloseTab | NextTab | KeySheet | WalkRegions | Larger
+            | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New | Duplicate
+            | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Cut
+            | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder | MoveUnmarked
+            | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom | ContextMenu => {
+                KeyScope::Everywhere
+            }
             ArmUnderPointer | SearchCatalogue | StoreyUp | StoreyDown | TurnClockwise
             | TurnCounter | Less | More | NextHandle | FrameSelection | Group | PlayDay => {
                 KeyScope::Area
@@ -226,8 +225,6 @@ impl EditorKey {
             Redo => "redo",
             CloseTab => "close the tab",
             NextTab => "the next tab",
-            Back => "back to the page before",
-            Forward => "forward again",
             KeySheet => "this page",
             WalkRegions => "walk the window: top bar, sections, list, page, and a page's own parts",
             Larger => "larger text",
@@ -239,7 +236,7 @@ impl EditorKey {
             Rename => "rename what is marked",
             New => "make a new one, of the list that is open",
             Duplicate => "duplicate what is marked",
-            Delete => "delete what is marked, after showing its uses",
+            Delete => "delete what is marked",
             Confirm => "open, edit or place the selection",
             NewLine => "a line break in a text",
             OpenInNewTab => "open in a new tab",
@@ -297,8 +294,6 @@ impl EditorKey {
             Redo => press(command | Modifiers::SHIFT, Key::Z),
             CloseTab => press(command, Key::W),
             NextTab => press(command, Key::Tab),
-            Back => press(Modifiers::ALT, Key::ArrowLeft),
-            Forward => press(Modifiers::ALT, Key::ArrowRight),
             KeySheet => press(plain, Key::F1),
             WalkRegions => press(plain, Key::F10),
             Larger => Binding::Press(vec![

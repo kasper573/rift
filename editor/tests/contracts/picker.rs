@@ -179,8 +179,7 @@ fn a_picker_lists_only_what_fits_with_what_was_used_first_and_offers_no_default(
     assert_eq!(open.rows[0].file, Some(burning));
 }
 
-/// Things of one name are told apart by what their files are called, and those whose files are
-/// called alike too by the folders they lie in.
+/// Things of one name are told apart by the group each is in, and those of one group by a number.
 #[test]
 fn a_picker_tells_things_of_one_name_apart() {
     let dry = json!({
@@ -212,9 +211,9 @@ fn a_picker_tells_things_of_one_name_apart() {
         row.expect("a row").apart.clone()
     };
     let own = |name: &str| apart(&path("status_effect", name));
-    assert_eq!(own("bone_dry").as_deref(), Some("bone dry"));
+    assert_eq!(own("bone_dry").as_deref(), Some("1"));
     assert_eq!(apart(elsewhere).as_deref(), Some("Moor"));
-    let here = own("dry").expect("told apart from the one elsewhere");
-    assert!(here != "Moor" && page.drawn.any(|text| *text == here));
+    assert_eq!(own("dry").as_deref(), Some("2"));
+    assert!(page.drawn.any(|text| text == "Moor"));
     assert_eq!(own("damp"), None, "nothing else is called so");
 }

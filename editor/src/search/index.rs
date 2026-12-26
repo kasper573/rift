@@ -68,9 +68,6 @@ impl ThingKind {
 pub(super) struct ShownName {
     pub name: String,
     pub folded: String,
-    /// The name of its file, and its whole path, as they are searched.
-    pub file: String,
-    pub path: String,
     pub kind: Option<ThingKind>,
 }
 
@@ -78,16 +75,14 @@ impl ShownName {
     pub fn of(folder: &FolderIndex, path: &str, name: String) -> ShownName {
         ShownName {
             folded: folded(&name),
-            file: folded(&title_of_file(path)),
-            path: folded(path),
             kind: ThingKind::of(folder, path),
             name,
         }
     }
 
-    /// Where `word` stands in what the thing is called, by its name before its file's.
+    /// Where `word` stands in what the thing is called.
     pub fn holds(&self, word: &str) -> Option<Found> {
-        find(&self.folded, word).or_else(|| find(&self.file, word))
+        find(&self.folded, word)
     }
 }
 

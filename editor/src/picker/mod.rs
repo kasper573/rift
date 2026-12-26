@@ -11,7 +11,7 @@ pub mod rows;
 
 pub use self::assets::AssetSource;
 pub use self::rows::RowSource;
-pub(crate) use self::rows::{misfit, suits};
+pub(crate) use self::rows::suits;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of, table_of};
+use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, table_of};
 use ui::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
@@ -35,10 +35,9 @@ use crate::forms::{self, FormAction, FormCx, plain_pointer};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
 use crate::lists;
-use crate::names::in_words;
+use crate::names::{self, title_of_file};
 use crate::schema;
 use crate::shown::{self, ShownPicker, ShownPickerRow};
-use crate::tabs::shown_path;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::input;
 
@@ -94,8 +93,7 @@ pub enum Dragged {
 impl Dragged {
     pub fn label(&self) -> String {
         match self {
-            Dragged::Row { key, .. } => shown_path(key).to_owned(),
-            Dragged::Asset(path) => path.to_owned(),
+            Dragged::Row { key: path, .. } | Dragged::Asset(path) => title_of_file(path),
         }
     }
 }
@@ -690,11 +688,7 @@ fn chip(
     if response.has_focus() {
         controls::focus_ring(ui.painter(), response.rect, controls::RADIUS);
     }
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if pick.is_empty() {
-        return response;
-    }
-    response.on_hover_text(shown_path(&pick.key))
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The room the caret of a chip takes after what it names.
@@ -859,9 +853,7 @@ impl Listed {
         let needle = typed.to_lowercase();
         let passes = |candidate: &&PickerCandidate| {
             category.is_none_or(|category| candidate.pick.category == category)
-                && (needle.is_empty()
-                    || candidate.name.to_lowercase().contains(&needle)
-                    || name_of(&candidate.pick.key).contains(&needle))
+                && candidate.name.to_lowercase().contains(&needle)
         };
         let fits: Vec<_> = found.candidates.iter().filter(passes).collect();
         let mut listed = Listed { lines: Vec::new() };
@@ -962,8 +954,10 @@ impl Drawing<'_> {
         match line {
             Line::Heading { title, count } => {
                 let said = match count {
-                    Some(count) => format!("{title} · {}", words::thousands(*count)),
-                    None => title.clone(),
+                    Some(count) if *count > 1 => {
+                        format!("{title} · {}", words::thousands(*count))
+                    }
+                    _ => title.clone(),
                 };
                 let heading = TextRole::Band.widget_text(&said, ink::RUBRIC);
                 inside.add(egui::Label::new(heading).truncate().selectable(false));
@@ -985,7 +979,6 @@ impl Drawing<'_> {
             Line::Thing(candidate, _) => {
                 self.ground(ui, index, rect, &response, &candidate.name);
                 self.thing(&mut inside, cx, candidate);
-                response.on_hover_text(shown_path(&candidate.pick.key));
             }
         }
     }
@@ -1159,46 +1152,23 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
         let after = !source.comes_first(&one.pick);
         (after, one.name.to_lowercase(), one.pick.key.clone())
     });
+    let named: Vec<(&str, &str)> = (candidates.iter())
+        .map(|one| (one.pick.key.as_str(), one.name.as_str()))
+        .collect();
+    let told = names::told_apart(&cx.files.index(), &named);
+    let apart = candidates.iter().zip(told);
+    let apart: HashMap<PickedKey, String> = apart
+        .filter_map(|(one, told)| Some((one.pick.clone(), told?)))
+        .collect();
     let groups = groups_of(cx, source, &candidates);
     let found = Found {
         from,
-        apart: told_apart(&candidates, &groups).into(),
+        apart: apart.into(),
         groups: groups.into(),
         candidates: candidates.into(),
     };
     ui.data_mut(|data| data.insert_temp(key, found.clone()));
     found
-}
-
-/// What tells each of `candidates` that shares its name from the others: what its file is called
-/// where that isn't the name again, and the group it stands in where another's file is called so too.
-fn told_apart(
-    candidates: &[PickerCandidate],
-    groups: &[(String, String)],
-) -> HashMap<PickedKey, String> {
-    let mut named: HashMap<String, Vec<&PickerCandidate>> = HashMap::new();
-    for one in candidates {
-        named.entry(one.name.to_lowercase()).or_default().push(one);
-    }
-    let mut apart = HashMap::new();
-    for (name, alike) in named.into_iter().filter(|(_, alike)| alike.len() > 1) {
-        for one in &alike {
-            let file = name_of(&one.pick.key);
-            let same = alike
-                .iter()
-                .filter(|other| name_of(&other.pick.key) == file);
-            let told = if same.count() > 1 {
-                let group = groups.iter().find(|(folder, _)| *folder == one.folder);
-                group.map(|(_, title)| title.clone())
-            } else {
-                Some(in_words(file).to_lowercase()).filter(|told| *told != name)
-            };
-            if let Some(told) = told {
-                apart.insert(one.pick.clone(), told);
-            }
-        }
-    }
-    apart
 }
 
 /// The groups `candidates` stand in as their lists name them, that of what comes first at the top

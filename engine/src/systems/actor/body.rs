@@ -64,6 +64,7 @@ pub struct BodyDef {
     pub flies: bool,
     /// Whether bodies that begin a motion together move together, rather than each at a point of
     /// its own.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "Moves in step")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
@@ -691,6 +692,7 @@ pub struct MoreLegs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll: Option<f32>,
     /// How many strides past its spot a stepping foot lands.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "Lands ahead")]
     #[schemars(transform = SchemaMark::Blank.with("as the others"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

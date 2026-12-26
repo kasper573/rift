@@ -204,11 +204,6 @@ pub fn fields(ui: &mut Ui, hitbox: Capsule) -> Option<Capsule> {
             NumberField::new(label, &mut value.0).range(range).show(ui);
         });
     }
-    form::hint(
-        ui,
-        "The game picks and hits the body by this capsule. Drag its side handle on the stage for \
-         the radius and its top handle for the height.",
-    );
     (edited != hitbox).then_some(edited)
 }
 

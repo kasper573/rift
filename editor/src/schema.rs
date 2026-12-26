@@ -257,7 +257,7 @@ pub(crate) fn row_or_word<'a>(
     };
     let words = words_of(root, words).into_iter();
     let shape = shapes[0];
-    let called = words.map(|(word, _)| {
+    let called = words.map(|word| {
         let called = called(root, shape, &word);
         (word, called)
     });
@@ -376,11 +376,6 @@ pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Opti
     } else {
         None
     }
-}
-
-/// What the entries of the field `schema` describes are, as its type says in a few words.
-pub fn usage(schema: &Value) -> Option<&str> {
-    SchemaMark::Usage.text_on(schema)
 }
 
 /// The schema of the field `name` of the object `schema` describes.
@@ -509,27 +504,25 @@ pub fn usual(schema: &Value) -> Option<&Value> {
     schema.get("default").filter(|usual| !usual.is_null())
 }
 
-/// The words `schema` lists to choose among, each with what it is.
-pub fn words_of<'a>(root: &'a Value, schema: &'a Value) -> Vec<(String, Option<&'a str>)> {
+/// The words `schema` lists to choose among.
+pub fn words_of(root: &Value, schema: &Value) -> Vec<String> {
     let schema = resolve(root, schema);
-    let listed = |schema: &'a Value| {
+    fn listed(schema: &Value) -> impl Iterator<Item = &str> {
         let words = schema.get("enum").and_then(Value::as_array);
         words.into_iter().flatten().filter_map(Value::as_str)
-    };
+    }
     let alternatives = schema.get("oneOf").or_else(|| schema.get("anyOf"));
     let Some(alternatives) = alternatives.and_then(Value::as_array) else {
-        return listed(schema).map(|word| (word.to_owned(), None)).collect();
+        return listed(schema).map(str::to_owned).collect();
     };
     alternatives
         .iter()
         .map(|alternative| resolve(root, alternative))
         .flat_map(|alternative| {
             let only = alternative.get("const").and_then(Value::as_str);
-            let about = description(alternative);
-            only.into_iter()
-                .chain(listed(alternative))
-                .map(move |word| (word.to_owned(), about))
+            only.into_iter().chain(listed(alternative))
         })
+        .map(str::to_owned)
         .collect()
 }
 
@@ -679,7 +672,7 @@ pub fn kind<'a>(root: &'a Value, schema: &'a Value) -> SchemaKind<'a> {
         });
         if words_alone {
             let words = words_of(root, schema).into_iter();
-            return SchemaKind::Enum(words.map(|(word, _)| word).collect());
+            return SchemaKind::Enum(words.collect());
         }
         let mut variants = Vec::new();
         let mut plain = Vec::new();
@@ -953,8 +946,12 @@ pub fn required(schema: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-pub fn description(schema: &Value) -> Option<&str> {
-    schema.get("description")?.as_str()
+/// What is said of the field `schema` describes under its name, for one that is marked as needing
+/// it.
+pub fn explanation(schema: &Value) -> Option<&str> {
+    SchemaMark::Explained.on(schema)?;
+    let description = schema.get("description")?.as_str()?;
+    Some(description.split("\n\n").next().unwrap_or(description))
 }
 
 pub fn marker(schema: &Value) -> Option<SchemaMark> {
@@ -1304,17 +1301,6 @@ pub(crate) fn call_field(shape: &mut Value, of: &str, name: &str, title: &str) -
 pub(crate) fn call_word(shape: &mut Value, of: &str, word: &str, title: &str) -> bool {
     listed_word(shape, of, word)
         .map(|listed| listed.insert("title".to_owned(), title.into()))
-        .is_some()
-}
-
-/// Has `word`, one of those what lies at the path `of` within `shape` may be, be told by `title`
-/// alone: whether it is one of them.
-pub(crate) fn call_plain_word(shape: &mut Value, of: &str, word: &str, title: &str) -> bool {
-    listed_word(shape, of, word)
-        .map(|listed| {
-            listed.remove("description");
-            listed.insert("title".to_owned(), title.into())
-        })
         .is_some()
 }
 

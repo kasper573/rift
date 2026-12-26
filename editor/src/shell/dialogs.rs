@@ -15,14 +15,15 @@ use crate::deletion;
 use crate::findings;
 use crate::icons;
 use crate::keymap::EditorKey;
+use crate::lists;
 use crate::modal::{CloseThen, ModalDialog, NewGameDialog, PickRowThen};
+use crate::names;
 use crate::rows;
 use crate::rules;
 use crate::shell::{self, start};
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::widgets;
 
-use crate::tabs::shown_path;
 use crate::templates;
 use crate::views::area::reuse;
 use ui::input::InputField;
@@ -161,32 +162,22 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 let search = input::search(ui, &mut dialog.search, "search", None);
                 input::default_focus(ui, &search);
                 let needle = dialog.search.trim().to_lowercase();
-                let names_things = matches!(
-                    dialog.then,
-                    PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. }
-                );
-                let named: Vec<(String, Option<String>)> = candidates
-                    .into_iter()
-                    .map(|key| {
-                        let name = names_things.then(|| editor.name_of(&key));
-                        (key, name)
-                    })
-                    .collect();
-                let mut listed: Vec<(String, String)> = named
-                    .into_iter()
-                    .filter(|(key, name)| {
-                        let found = |text: &str| text.to_lowercase().contains(&needle);
-                        found(key) || name.as_deref().is_some_and(found)
-                    })
-                    .map(|(key, name)| {
-                        let shown = match (name, key.as_str()) {
-                            (Some(name), _) => name,
-                            (None, "") => "the game folder".to_owned(),
-                            (None, key) => shown_path(key).to_owned(),
-                        };
-                        (key, shown)
-                    })
-                    .collect();
+                let mut listed: Vec<(String, String)> = match &dialog.then {
+                    PickRowThen::MoveNodes { .. } => candidates
+                        .into_iter()
+                        .map(|key| (key.clone(), key))
+                        .collect(),
+                    PickRowThen::MoveInto { .. } => (candidates.into_iter())
+                        .map(|group| {
+                            let called = lists::group_in_open_list(editor, &group);
+                            (group, called)
+                        })
+                        .collect(),
+                    PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
+                        things_called(editor, candidates)
+                    }
+                };
+                listed.retain(|(_, name)| name.to_lowercase().contains(&needle));
                 if let PickRowThen::MoveInto { above, .. } = &dialog.then {
                     listed.extend(new_group(above, &dialog.search, &listed));
                 }
@@ -225,8 +216,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 }
                             };
                             let picked = dialog.picked.as_deref() == Some(key.as_str());
-                            let response = widgets::kind_option(ui, kind, shown, picked)
-                                .on_hover_text(shown_path(key));
+                            let response = widgets::kind_option(ui, kind, shown, picked);
                             told.push(ShownPickerRow {
                                 group: None,
                                 name: shown.clone(),
@@ -308,6 +298,27 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
             }
         }
     }
+}
+
+/// Each of the things at `paths` with what it is called, told apart where several share a name.
+fn things_called(editor: &mut Editor, paths: Vec<String>) -> Vec<(String, String)> {
+    let named: Vec<(String, String)> = (paths.into_iter())
+        .map(|path| {
+            let name = editor.name_of(&path);
+            (path, name)
+        })
+        .collect();
+    let index = editor.project.as_ref().map(|project| project.files.index());
+    let things: Vec<(&str, &str)> = (named.iter())
+        .map(|(path, name)| (path.as_str(), name.as_str()))
+        .collect();
+    let told = index.map(|index| names::told_apart(&index, &things));
+    let told = told.unwrap_or_default();
+    let apart = |((path, name), told): (&(String, String), Option<String>)| match told {
+        Some(told) => (path.clone(), format!("{name} · {told}")),
+        None => (path.clone(), name.clone()),
+    };
+    named.iter().zip(told).map(apart).collect()
 }
 
 /// The group the name typed makes, in the folder `above`, where no group listed has it.

@@ -49,11 +49,10 @@ use super::{AreaViewState, copy_card, nodes, placement, scene_tree};
 use crate::app::Editor;
 use crate::forms::{self, Beneath, FormAction, FormCx, PageTerms};
 use crate::keymap::EditorKey;
-use crate::names::{Naming, owner_called};
+use crate::names::{Naming, owner_called, title_of_file};
 use crate::picker;
 use crate::project::{ContentEdit, IdPaths, Project, RowSelection, file_pointer, scene_file};
 use crate::row_form;
-use crate::tabs::file_title;
 use crate::widgets::{self, Badge};
 use crate::{naming, rows, schema};
 
@@ -68,7 +67,7 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let bundle = editor.views.area.view(view_key).bundle.clone();
     if super::area_fields::is_named(editor, &bundle) {
         ui.add_space(6.0);
-        naming::boxes(editor, ui);
+        naming::name_box(editor, ui);
         naming::beneath(editor, ui);
     }
     let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key) else {
@@ -362,13 +361,10 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
         _ => return,
     }
     form::kv(ui, "Strength", |ui| {
-        controls::slider(ui, &mut view.brush.strength, 0.0..=1.0).on_hover_text(
-            "How fast the ground moves, or how thick the paint lies, while the button is held",
-        );
+        controls::slider(ui, &mut view.brush.strength, 0.0..=1.0);
     });
     form::kv(ui, "Soft edge", |ui| {
-        controls::tick(ui, "Soft edge", &mut view.brush.soft_edge)
-            .on_hover_text("Off gives a sheer side");
+        controls::tick(ui, "Soft edge", &mut view.brush.soft_edge);
     });
 }
 
@@ -993,9 +989,9 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
     let ModuleSpot { bundle, node, .. } = spot;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let read = nodes::bundle_of(editor, bundle)
-        .ok_or_else(|| format!("{} doesn't read", file_title(bundle)))?;
+        .ok_or_else(|| format!("{} doesn't read", title_of_file(bundle)))?;
     let pointer = forms::plain_pointer(path);
-    let gone = || format!("{path} is gone from {}", file_title(bundle));
+    let gone = || format!("What was picked for is gone from {}", title_of_file(bundle));
     let within = pointer
         .strip_prefix(&file_pointer(bundle, node))
         .ok_or_else(gone)?;
@@ -1175,7 +1171,7 @@ fn module_inspector(
         if changed {
             settle(cx, module, &before, bundle);
         }
-        if let (AreaModule::Place(AreaPlace { fog: Some(_), .. }), Some(area)) = (&*module, &area) {
+        if let AreaModule::Place(AreaPlace { fog: Some(_), .. }) = &*module {
             let built = cx.content.as_ref().and_then(|content| {
                 content
                     .by_path::<AreaDef>(bundle)
@@ -1185,7 +1181,6 @@ fn module_inspector(
             fog_extras(
                 ui,
                 &cx.project.work,
-                area,
                 built.map(|(id, built)| (id, &**built)),
                 node,
             );
@@ -1545,15 +1540,8 @@ fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
 }
 
 /// What the fields of the fog of the place at `node` leave unsaid: how high its top stands over the
-/// ground it lies on in the area as it is built, what lights it, and how many banks the picture
-/// draws of those the area lays.
-fn fog_extras(
-    ui: &mut Ui,
-    work: &Work,
-    area: &AreaDef,
-    built: Option<(&[Flattened], &Area)>,
-    node: &str,
-) {
+/// ground it lies on in the area as it is built, and how many banks the picture draws of those the area lays.
+fn fog_extras(ui: &mut Ui, work: &Work, built: Option<(&[Flattened], &Area)>, node: &str) {
     let laid = built.and_then(|(placed, built)| {
         let bank = placed.iter().find_map(|placed| match &placed.module {
             LaidModule::Fog(bank) if placed.origin == node => Some(bank),
@@ -1572,27 +1560,12 @@ fn fog_extras(
         Some(floor) => form::hint(
             ui,
             &format!(
-                "Its top stands at {} m, over the lowest ground or liquid in it at {} m: whatever \
-                 is higher rises out of it.",
+                "Its top stands at {} m",
                 forms::metres(floor.0 + laid.map_or(0.0, |(laid, _)| laid.bank.depth.0)),
-                forms::metres(floor.0),
             ),
         ),
-        None => {
-            form::hint(
-                ui,
-                "How high its top stands is worked out from the lowest ground or liquid in it.",
-            );
-            if working {
-                ui.ctx().request_repaint();
-            }
-        }
-    }
-    if area.light.over().is_air() {
-        form::hint(
-            ui,
-            "Under the air the sky lights the fog; a glow of its own shows only under a dark sky.",
-        );
+        None if working => ui.ctx().request_repaint(),
+        None => {}
     }
     let banks = built.map_or(0, |(_, built)| built.fogs.len());
     if banks + NEARLY_TOO_MANY >= MAX_HAZE_BANKS {

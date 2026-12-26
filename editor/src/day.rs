@@ -21,6 +21,7 @@ use ui::timespans::Timespan;
 use ui::{chip, controls, day_strip, draft, form, list_row, menu, theme};
 
 use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::names::called;
 use crate::picker;
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, file_pointer, scene_file};
@@ -114,7 +115,7 @@ fn look(ui: &mut Ui, cx: &mut FormCx, time: &mut TimeOfDay, path: &str, changed:
     }
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Its picture, its colour and how slowly it comes on");
+        .on_hover_text(&name);
     menu::card(&response, LOOK).show(|ui| {
         let mut file = time.icon.path();
         form::kv(ui, "Picture", |ui| {
@@ -446,7 +447,7 @@ fn followers(ui: &mut Ui, cx: &mut FormCx, time: &TimeOfDayName) {
         let Some((table, path)) = content_of(file) else {
             continue;
         };
-        let shown = format!("{} · {count}", crate::tabs::shown_path(path));
+        let shown = format!("{} · {count}", called(cx.project, path));
         let link = ui.link(shown).on_hover_text(format!("Open the {table}"));
         cx.leads(&link, || FormAction::OpenRow {
             table: table.to_owned(),

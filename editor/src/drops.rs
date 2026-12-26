@@ -18,8 +18,9 @@ use crate::busy;
 use crate::forms;
 use crate::import::{self, Arrival, ComesAs, sheet::SheetPlace};
 use crate::lists;
+use crate::names::title_of_file;
 use crate::rows::shown_name;
-use crate::tabs::{EditorPage, file_title, page_in_front};
+use crate::tabs::{EditorPage, page_in_front};
 use crate::views::{letters, prop, sound};
 
 /// What files dropped now are taken as.
@@ -149,7 +150,7 @@ impl FileDrop {
             }
             FileDrop::Letters { folder } => {
                 let fills = does("fills", "fill");
-                format!("{files} {fills} the letters {}", file_title(folder))
+                format!("{files} {fills} the letters {}", title_of_file(folder))
             }
             FileDrop::Clip { sound } => {
                 let sound = (editor.project.as_ref())
@@ -388,7 +389,7 @@ pub fn dragged(ctx: &Context) -> Option<Vec<String>> {
 fn named(editor: &Editor, table: &str, key: &str) -> String {
     let project = editor.project.as_ref();
     let shown = project.and_then(|project| shown_name(project, table, key));
-    shown.unwrap_or_else(|| file_title(key).to_owned())
+    shown.unwrap_or_else(|| title_of_file(key))
 }
 
 const BELOW_THE_BAR: f32 = 56.0;

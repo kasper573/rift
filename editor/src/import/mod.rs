@@ -35,10 +35,11 @@ use self::sheet::SheetPlace;
 use self::taking::{make_prop, not_a_prop, prop_path};
 use crate::app::Editor;
 use crate::forms;
-use crate::lists;
+use crate::lists::{self, LISTS, ListedThings};
 use crate::messages::MessageAction;
 use crate::modal::ModalDialog;
 use crate::moves::file_name;
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, clip_of, files};
 use crate::rows::name_from;
 use crate::schema;
@@ -348,7 +349,7 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let tall = prop::walker(editor);
     let mut edit = ContentEdit::new(match &taken[..] {
-        [one] => format!("Import {}", crate::tabs::shown_path(&one.path)),
+        [one] => format!("Import {}", title_of_file(&one.path)),
         many => format!("Import {}", words::counted(many.len(), "file")),
     });
     let mut made = Vec::with_capacity(taken.len());
@@ -357,7 +358,7 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
             Some(model) => {
                 let prop = files::content_holding(&file.path).unwrap_or(&file.path);
                 make_prop(&mut edit, project, prop, model, tall)
-                    .map_err(|why| format!("{}: {why}", crate::tabs::shown_path(prop)))?;
+                    .map_err(|why| format!("{}: {why}", title_of_file(prop)))?;
             }
             None => {
                 let bytes = FileBytes::from(file.bytes);
@@ -413,10 +414,7 @@ fn pictures_told(project: &Project, model: &str, brought: &[&str]) -> String {
         .map(|(_, path)| path)
         .partition(|path| brought.contains(&path.as_str()));
     let names = |paths: &[String]| {
-        let names: Vec<String> = paths
-            .iter()
-            .map(|path| file_name(path).to_owned())
-            .collect();
+        let names: Vec<String> = paths.iter().map(|path| title_of_file(path)).collect();
         words::join_and(&names)
     };
     let mut told = String::new();
@@ -454,7 +452,6 @@ pub(crate) fn only_the_model(editor: &mut Editor) -> Result<(), String> {
     edit.remove(model.clone());
     edit.remove(fields_file(&prop));
     editor.try_apply(edit)?;
-    let file = file_name(&alone).to_owned();
     match page_in_front(editor) {
         Some(EditorPage::Area { key } | EditorPage::Group { key }) => {
             let view = editor.views.area.view_mut(&area::view_key(&key));
@@ -471,7 +468,7 @@ pub(crate) fn only_the_model(editor: &mut Editor) -> Result<(), String> {
         went => format!(" with its {}", words::join_and(went)),
     };
     editor.tell_undoable(format!(
-        "The prop {name} went{with}: {file} is a model file now, and nothing of the game yet"
+        "The prop {name} went{with}: it is a model alone now, and nothing of the game yet"
     ));
     Ok(())
 }
@@ -589,8 +586,9 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 .desired_width(220.0),
         );
         let search = dialog.search.to_lowercase();
-        let shown =
-            |file: &Incoming| file.refused.is_none() && file.path.to_lowercase().contains(&search);
+        let shown = |file: &Incoming| {
+            file.refused.is_none() && title_of_file(&file.path).to_lowercase().contains(&search)
+        };
         if controls::button(ui, "Pick all").clicked() {
             dialog
                 .files
@@ -615,7 +613,11 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
     });
     let search = dialog.search.to_lowercase();
     let shown: Vec<usize> = (0..dialog.files.len())
-        .filter(|&index| dialog.files[index].path.to_lowercase().contains(&search))
+        .filter(|&index| {
+            title_of_file(&dialog.files[index].path)
+                .to_lowercase()
+                .contains(&search)
+        })
         .collect();
     let row_height = ui.spacing().interact_size.y;
     egui::ScrollArea::vertical()
@@ -627,19 +629,13 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 let file = &mut dialog.files[index];
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(file.refused.is_none(), |ui| {
-                        controls::tick(ui, &file.path, &mut file.take);
+                        controls::tick(ui, &title_of_file(&file.path), &mut file.take);
                     });
-                    let shown = file
-                        .path
-                        .strip_prefix(&dialog.folder)
-                        .map_or(file.path.as_str(), |rest| rest.trim_start_matches('/'));
-                    ui.label(shown);
+                    ui.label(title_of_file(&file.path));
+                    ui.label(theme::faint(becomes(&file.path)));
                     match (&file.refused, &file.came) {
                         (Some(why), _) => {
                             ui.colored_label(theme::DANGER, why);
-                        }
-                        (None, _) if file.prop.is_some() => {
-                            ui.label(theme::faint("becomes a prop"));
                         }
                         (None, Came::Converted { from }) => {
                             ui.label(theme::faint(format!("from {}", file_name(from))));
@@ -670,6 +666,18 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 }
             });
     }
+}
+
+/// The word for what the file brought in at `path` is in the game.
+fn becomes(path: &str) -> &'static str {
+    let thing = without_extension(path).and_then(table_of);
+    let list = thing.and_then(lists::list_of_kind).or_else(|| {
+        let kind = AssetKind::of(path)?;
+        LISTS
+            .iter()
+            .find(|list| list.holds == ListedThings::Media(kind))
+    });
+    list.map_or("file", |list| list.one)
 }
 
 /// Whether `model` is a thing that stands there: a mesh that moves by no joints.

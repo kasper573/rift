@@ -303,7 +303,6 @@ fn clicks_with_ctrl_and_shift_mark_things_together_and_esc_goes_back_to_one() {
     assert_eq!(all, [bear.clone(), cub.clone(), wolf.clone()]);
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.any(|text| text == "3 creatures"), "{drawn:?}");
-    assert!(drawn.any(|text| text == "An edit here reaches all three."));
 
     click(&mut window, &mut editor, &cub, Modifiers::COMMAND);
     let mut both = marked(&editor);

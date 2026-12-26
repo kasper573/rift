@@ -15,10 +15,10 @@ use crate::app::Editor;
 use crate::expression::{self, Known};
 use crate::forms::{self, FormAction, FormCx};
 use crate::keymap::EditorKey;
+use crate::names;
 use crate::rows;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownMenu, ShownMenuGroup, ShownMenuRow};
-use crate::tabs::shown_path;
 
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 420.0;
@@ -582,15 +582,21 @@ fn on_things<'a>(cx: &FormCx, rows: &Value, typed: &str) -> (Vec<Line<'a>>, Vec<
             };
             lines_of_step.push((line, path));
         }
-        let titles: Vec<String> = (lines_of_step.iter())
-            .map(|(line, _)| line.title.clone())
+        let titles: Vec<(&str, &str)> = (lines_of_step.iter())
+            .map(|(line, path)| (path.as_str(), line.title.as_str()))
             .collect();
-        lines.extend(lines_of_step.into_iter().map(|(mut line, path)| {
-            if titles.iter().filter(|title| **title == line.title).count() > 1 {
-                line.about = format!("{} · {}", shown_path(&path), line.about);
-            }
-            line
-        }));
+        let told = names::told_apart(&cx.files.index(), &titles);
+        lines.extend(
+            lines_of_step
+                .into_iter()
+                .zip(told)
+                .map(|((mut line, _), told)| {
+                    if let Some(told) = told {
+                        line.about = format!("{told} · {}", line.about);
+                    }
+                    line
+                }),
+        );
         if called_so || row::ACTS_ON_WHAT_IS.contains(&said.word) {
             continue;
         }

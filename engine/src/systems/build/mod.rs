@@ -672,7 +672,10 @@ pub struct Roof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("it lies flat"))]
     pub height: Option<Meters>,
-    /// The widest ground one ridge of a gable spans. A second is set beside it over wider ground.
+    /// The widest ground one ridge spans.
+    ///
+    /// A second is set beside it over wider ground.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("one row of roof, however wide"))]
     #[schemars(transform = SchemaMark::Part.with(true))]

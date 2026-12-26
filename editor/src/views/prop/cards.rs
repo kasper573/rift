@@ -1,9 +1,6 @@
 //! The cards a prop's page begins with: what another program changed of its model, how the model is
 //! set right, what draws each of its materials, and the outline nobody walks inside.
 
-use std::collections::BTreeSet;
-
-use engine::core::content::files::without_extension;
 use engine::core::content::gltf::GltfInfo;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{ContentFile, locate};
@@ -17,12 +14,10 @@ use super::{OutlineAct, doubt, outline_act};
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
 use crate::import::elsewhere;
-use crate::moves::file_name;
 use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::row_form;
 use crate::schema;
-use crate::tabs::file_title;
 use crate::views::returned::{self, ThingModel, card, picked_model};
 
 const OWN_LOOK: &str = "the model's own look";
@@ -70,10 +65,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         .and_then(|(content, whose)| content.built::<GltfInfos>().0.get(whose).cloned());
     if whose.as_ref() != Some(&path) {
         let from = whose.map_or("none: it is only what else it has".to_owned(), |whose| {
-            format!(
-                "from {}",
-                title_of_file(without_extension(&whose).unwrap_or(&whose))
-            )
+            format!("from {}", title_of_file(&whose))
         });
         choose_model(editor, ui, key, (&from, measured.as_ref()));
         return;
@@ -108,7 +100,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
             }
         }
         if let Some(geometry) = &geometry {
-            opened = pictures(editor, ui, &path, &geometry.pictures);
+            opened = pictures(ui, &geometry.pictures);
         }
         ui.add_space(4.0);
         if let Some(fit) = &mut fit {
@@ -160,15 +152,11 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     }
 }
 
-/// The pictures the model at `model` draws with, and how many other files each serves: the one
-/// clicked, to open.
-fn pictures(
-    editor: &Editor,
-    ui: &mut Ui,
-    model: &str,
-    drawn: &[String],
-) -> Option<(String, LinkPress)> {
-    let project = editor.project.as_ref().filter(|_| !drawn.is_empty())?;
+/// The pictures a model draws with: the one clicked, to open.
+fn pictures(ui: &mut Ui, drawn: &[String]) -> Option<(String, LinkPress)> {
+    if drawn.is_empty() {
+        return None;
+    }
     let mut opened = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(face::small(if drawn.len() == 1 {
@@ -177,18 +165,9 @@ fn pictures(
             "Pictures"
         }));
         for picture in drawn {
-            if let Some(press) = link::pressed(&controls::link(ui, file_name(picture))) {
+            if let Some(press) = link::pressed(&controls::link(ui, &title_of_file(picture))) {
                 opened = Some((picture.clone(), press));
             }
-            let others: BTreeSet<&str> = (project.usages.of_media(picture).iter())
-                .map(|usage| usage.file.as_str())
-                .filter(|file| *file != model)
-                .collect();
-            ui.label(face::small_faint(match others.len() {
-                0 => "only here".to_owned(),
-                1 => "also in 1 other file".to_owned(),
-                many => format!("also in {many} other files"),
-            }));
         }
     });
     opened
@@ -233,7 +212,7 @@ fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let mut changed = FormChange::default();
     let mut actions = Vec::new();
     card(editor, ui, "Materials", |editor, ui| {
-        panel::subtitled(ui, "Materials", "by the names in the model");
+        panel::title(ui, "Materials");
         ui.add_space(4.0);
         let Editor {
             project,
@@ -264,14 +243,6 @@ fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
                 &mut held,
                 &at,
             );
-            let same_name = row.materials.get(material).is_some_and(|drawn_by| {
-                let reader = project.reader();
-                let title = reader.path_of(*drawn_by).map(file_title);
-                title.is_some_and(|title| title.eq_ignore_ascii_case(material))
-            });
-            if same_name {
-                ui.label(face::small_faint("proposed, the names match"));
-            }
         }
         if let Some(fields) = value.as_object_mut() {
             fields.insert(name.to_owned(), held.into());

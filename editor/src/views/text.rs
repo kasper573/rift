@@ -132,7 +132,7 @@ fn known(shapes: &SchemaShapes) -> &'static [KnownMessage] {
                 messages.into_iter().map(move |declared| KnownMessage {
                     pointer: format!("/{section}/{}", declared.name),
                     section,
-                    about: forms::about(root, schema::property(of, declared.name))
+                    about: forms::explanation(root, schema::property(of, declared.name))
                         .unwrap_or_default()
                         .replace('`', ""),
                     declared,
@@ -226,14 +226,7 @@ impl TextView {
                 }
             };
             field::kind_of(ui, "Which messages", &[false, true], title, &mut self.all);
-            ui.label(face::small_faint("changed ones first"));
         });
-        let locale = value.pointer(engine::field!(Messages, locale));
-        if let Some(locale) = locale.and_then(Value::as_str) {
-            ui.label(face::small_faint(format!(
-                "Plurals and numbers follow {locale}"
-            )));
-        }
         ui.add_space(4.0);
         self.samples.follow(cx);
         let mut said = None;

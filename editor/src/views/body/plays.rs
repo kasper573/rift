@@ -25,10 +25,10 @@ use crate::app::Editor;
 use crate::forms;
 use crate::forms::lists::{ListEdit, row_keys};
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::project::ContentEdit;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownPicker, ShownPickerRow};
-use crate::tabs::{file_title, shown_path};
 
 /// The rows that always stand in the table.
 const ALWAYS_SHOWN: [&str; 6] = [IDLE, WALK, RUN, ATTACK, DEATH, TALK];
@@ -131,12 +131,7 @@ pub fn add_stance(editor: &mut Editor, key: &str, word: &str) -> bool {
 }
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) {
-    heading(
-        editor,
-        ui,
-        "What it plays",
-        "Click a row and it plays on the stage.",
-    );
+    heading(editor, ui, "What it plays");
     let columns = columns_of(editor, body);
     let mut acts = Vec::new();
     top_line(editor, ui, body, &mut acts);
@@ -802,7 +797,7 @@ fn clip_picker(
                         told.rows.push(ShownPickerRow {
                             group: Some(heading.to_owned()),
                             name: clip.name.to_string(),
-                            apart: (alike.count() > 1).then(|| file_apart(clips, clip).to_owned()),
+                            apart: (alike.count() > 1).then(|| file_apart(clips, clip)),
                             file: Some(clip.file.as_str().to_owned()),
                             lit,
                             rect: in_sight,
@@ -825,14 +820,22 @@ fn clip_picker(
     picked
 }
 
-/// What the file of `clip` is called over its clips: its name, or its whole path where another file
-/// of `clips` goes by that name too.
-fn file_apart<'a>(clips: &[BodyClip], clip: &'a BodyClip) -> &'a str {
-    let path = clip.file.as_str();
-    let title = file_title(path);
-    let shared = (clips.iter())
-        .any(|other| other.file != clip.file && file_title(other.file.as_str()) == title);
-    if shared { shown_path(path) } else { title }
+/// What the file of `clip` is called over its clips: its name, numbered among the files of `clips`
+/// that share it.
+fn file_apart(clips: &[BodyClip], clip: &BodyClip) -> String {
+    let title = title_of_file(clip.file.as_str());
+    let files = clips.iter().map(|other| other.file.as_str());
+    let alike: BTreeSet<&str> = files.filter(|file| title_of_file(file) == title).collect();
+    let number = alike
+        .iter()
+        .take_while(|file| **file < clip.file.as_str())
+        .count()
+        + 1;
+    if alike.len() > 1 {
+        format!("{title} · {number}")
+    } else {
+        title
+    }
 }
 
 /// The button that gives the body a move or a gesture: the names something asks a body for, or one

@@ -27,10 +27,10 @@ use ui::glyph::{self, Mark};
 use ui::{controls, face, ink, sheet};
 
 use super::ranks::{SkillUser, by_rank, scene};
-use crate::appears::called;
 use crate::expression::result_typed;
 use crate::forms::{self, FormAction, FormCx, Standing};
 use crate::landing::PagePlace;
+use crate::names::called;
 use crate::stage::live;
 
 const TITLE: &str = "How strong, how long";

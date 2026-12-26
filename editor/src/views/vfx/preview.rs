@@ -22,9 +22,9 @@ use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
-use crate::tabs::file_title;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::viewport::PlayedOn;
 use crate::views::not_shown;
@@ -273,10 +273,10 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             controls::combo("preview-model")
                 .width(160.0)
                 .truncate()
-                .selected_text(file_title(&views.model))
+                .selected_text(title_of_file(&views.model))
                 .show_ui(ui, |ui| {
                     for candidate in &models {
-                        let title = file_title(candidate);
+                        let title = title_of_file(candidate);
                         ui.selectable_value(&mut views.model, candidate.clone(), title);
                     }
                 });

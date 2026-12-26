@@ -1,7 +1,6 @@
 //! The page of a thing: what stands at its head, its fields and what it could have besides, drawn
 //! from its kind over what is laid for it.
 
-pub(crate) mod appears;
 pub(crate) mod built;
 mod grounds;
 pub(crate) mod head;
@@ -43,10 +42,7 @@ pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
 use crate::does::run::PlayerPlace;
 use crate::findings;
-use crate::forms::{
-    self, Added, AddedKind, FormAction, FormChange, FormCx, FoundBy, LaidFields, MadeLast,
-    PageTerms,
-};
+use crate::forms::{self, Added, FormAction, FormChange, FormCx, LaidFields, MadeLast, PageTerms};
 use crate::keymap::EditorKey;
 use crate::play;
 use crate::project::{ContentEdit, Project};
@@ -141,11 +137,12 @@ fn unread(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let file = fields_file(key);
     let project = editor.project.as_ref();
     if !project.is_some_and(|project| project.files.contains(&file)) {
-        ui.label(theme::muted(format!("{file} is gone")));
+        ui.label(theme::muted(format!("{} is gone", editor.name_of(key))));
         return;
     }
     let Some(found) = findings::of_thing(editor, key) else {
-        ui.label(theme::muted(format!("{file} can't be read")));
+        let name = editor.name_of(key);
+        ui.label(theme::muted(format!("{name} can't be read")));
         return;
     };
     let said = format!("{}.", found.sentence());
@@ -188,12 +185,6 @@ fn show_fields_after(
             _ => {}
         }
         row_form(editor, ui, table, key);
-        let heading = appears::show(editor, ui, key);
-        editor.form.headings.extend(heading);
-        let form = &mut editor.form;
-        for heading in &form.headings {
-            form.landing.headed(ui, key, &heading.title, heading.rect);
-        }
     });
 }
 
@@ -415,21 +406,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 return;
             }
             ui.add_space(6.0);
-            let parts = (absent.iter()).map(|part| (part.field(), part.title.as_str()));
-            let listed = |kind: &&AddedKind| kind.found == FoundBy::Listed;
-            let free = kinds.iter().filter(listed);
-            let headings = free.map(|kind| (kind.field.as_str(), kind.title.as_str()));
-            let mut offered: Vec<(&str, &str)> = parts.chain(headings).collect();
-            offered.sort_by_key(|(field, _)| cx.terms.offered_at(field));
-            let offered: Vec<&str> = offered.into_iter().map(|(_, title)| title).collect();
-            let button = ui
-                .horizontal(|ui| {
-                    let button = controls::marked(ui, Mark::Plus, "Add");
-                    let names = face::small_faint(offered.join(" · "));
-                    ui.add(egui::Label::new(names).truncate().selectable(false));
-                    button
-                })
-                .inner;
+            let button = controls::marked(ui, Mark::Plus, "Add");
             shown::thing(ui.ctx(), |thing| {
                 thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
             });

@@ -111,12 +111,12 @@ pub(super) fn show(drawn: &mut Drawn, ui: &mut Ui, row: usize, rect: Rect) -> St
         &ui.painter_at(rect),
         egui::pos2(left.left(), rect.center().y),
         egui::Align2::LEFT_CENTER,
-        &at.name,
+        &at.called(),
         face::TextRole::Body.font_id(),
         ui::ink::INK,
         left.width(),
     );
-    at.name.clone()
+    at.called()
 }
 
 fn paint_picture(drawn: &mut Drawn, ui: &Ui, row: &SpreadsheetRow, rect: Rect) {

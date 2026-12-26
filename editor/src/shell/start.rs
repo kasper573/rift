@@ -78,9 +78,7 @@ pub fn show(editor: &mut Editor, root: &mut Ui) {
 fn recent_list(editor: &mut Editor, ui: &mut Ui) {
     let names = recent_games(editor);
     if names.is_empty() {
-        ui.label(theme::muted(
-            "No game was opened yet. Start a new one, or open the folder of one.",
-        ));
+        ui.label(theme::muted("No game was opened yet."));
         return;
     }
     let mut picks = FolderPicks::default();

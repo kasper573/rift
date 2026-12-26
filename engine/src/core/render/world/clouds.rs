@@ -103,10 +103,13 @@ pub struct CloudLook {
     pub fair_shade: f32,
     /// How much of the sun a storm cloud takes.
     pub storm_shade: f32,
-    /// Where, in the field's noise, cloud begins under a clear sky and under a full cover, and how
-    /// far past that it is thick.
+    /// How dense the field of cloud must be for cloud to form under a clear sky: the lower, the
+    /// more cloud.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub clear_sky: f32,
-    /// How dense the field must be for cloud to form under a full cover: the lower, the fuller.
+    /// How dense the field of cloud must be for cloud to form under a full cover: the lower, the
+    /// fuller.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub full_cover: f32,
     /// How gradually a cloud thickens from its edge.
     pub softness: f32,

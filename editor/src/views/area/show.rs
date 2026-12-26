@@ -20,6 +20,7 @@ use ui::{controls, face, link, theme};
 
 use super::{AreaFrame, AreaSnapshot};
 use crate::app::Editor;
+use crate::names::title_of_file;
 use crate::project::RowSelection;
 use crate::views::sound::{self, SourcePick};
 
@@ -44,16 +45,6 @@ impl ShowTick {
             ShowTick::Heights => "Heights",
             ShowTick::Flow => "Flow",
             ShowTick::Sound => "Sound",
-        }
-    }
-
-    /// What the tick does, in the line under its name.
-    pub fn does(self) -> &'static str {
-        match self {
-            ShowTick::Walk => "Walkable ground outlined, what is too steep hatched, footprints",
-            ShowTick::Heights => "Contour lines with their metres",
-            ShowTick::Flow => "Which way liquid runs, and how fast",
-            ShowTick::Sound => "Plays what a player at the middle of the stage hears",
         }
     }
 }
@@ -226,7 +217,7 @@ pub fn menu(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     for &tick in ShowTick::VARIANTS {
         let view = editor.views.area.view_mut(view_key);
         let mut on = view.show.contains(&tick);
-        let response = controls::check(ui, &mut on, tick.says()).on_hover_text(tick.does());
+        let response = controls::check(ui, &mut on, tick.says());
         crate::shown::show_tick(ui.ctx(), tick.says(), on, response.rect);
         if response.changed() {
             view.set_shown(tick, on);
@@ -335,7 +326,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
             let layer = &heard.zone.layers[row.layer];
             let share = if total > 0.0 { row.power / total } else { 0.0 };
             ui.horizontal(|ui| {
-                ui.label(face::mono(sound::stem(layer.src.as_str())));
+                ui.label(face::mono(title_of_file(layer.src.as_str())));
                 ui.label(theme::muted(format!("{:.0} %", share * 100.0)));
                 match &heard.source.pick {
                     Some(pick) => {

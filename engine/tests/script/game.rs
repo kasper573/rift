@@ -220,7 +220,7 @@ fn fights_nearest(among: &str) -> Value {
     let target = json!({ "type": "kept", "kept": "target" });
     let aggro = json!({ "type": "input", "input": "aggro" });
     json!({
-        "asks": { "aggro": { "label": "Aggro" } },
+        "asks": { "aggro": {} },
         "does": [{ "when_started": { "do": [
             { "set_attitude": { "attitude": "hostile" } },
             { "repeat": { "do": [

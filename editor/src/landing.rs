@@ -32,8 +32,6 @@ pub struct PagePlace {
 #[derive(Default)]
 pub struct PageLanding {
     place: Option<PagePlace>,
-    /// The heading of the page it was opened under, where the place is the file as a whole.
-    heading: Option<&'static str>,
     nearest: Option<DrawnPart>,
     /// What was drawn nearest the place in the pass before.
     before: Option<DrawnPart>,
@@ -110,11 +108,6 @@ impl PageLanding {
         self.only_out_of_sight = true;
     }
 
-    /// Has the page come to its heading `title`, once it is opened at a file as a whole.
-    pub(crate) fn under(&mut self, title: &'static str) {
-        self.heading = Some(title);
-    }
-
     pub(crate) fn leave(&mut self) {
         *self = PageLanding::default();
     }
@@ -142,14 +135,6 @@ impl PageLanding {
             return;
         }
         self.come_to(ui, path.len(), rect);
-    }
-
-    /// Tells that the heading `title` of the page of `file` was drawn in `rect`.
-    pub(crate) fn headed(&mut self, ui: &Ui, file: &str, title: &str, rect: Rect) {
-        let of_page = |place: &PagePlace| fields_file(file) == place.file;
-        if self.heading == Some(title) && self.place.as_ref().is_some_and(of_page) {
-            self.come_to(ui, 0, rect);
-        }
     }
 
     /// Brings what was drawn in `rect`, `depth` deep in the file, in sight and marks it, unless
@@ -220,12 +205,6 @@ fn mark(ui: &Ui, rect: Rect) {
 }
 
 impl Editor {
-    /// Opens the page of the file `place` is in under its heading `title`.
-    pub fn open_under(&mut self, place: &PagePlace, title: &'static str) {
-        self.open_at(place, false);
-        self.form.landing.under(title);
-    }
-
     /// Opens the page `place` is on, there, `apart` in a tab of its own.
     pub fn open_at(&mut self, place: &PagePlace, apart: bool) {
         let Some(page) = page_of(place) else {

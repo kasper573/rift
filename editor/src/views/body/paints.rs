@@ -22,12 +22,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if body.paints.is_empty() {
         return;
     }
-    heading(
-        editor,
-        ui,
-        "Paints",
-        "Each is laid over the ones before it.",
-    );
+    heading(editor, ui, "Paints");
     let open = editor.views.body.views.view(key).paint.clone();
     let list = ui.id().with(("paints of", key));
     let mut rows = Vec::new();

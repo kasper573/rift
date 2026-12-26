@@ -80,7 +80,7 @@ fn heading(ui: &mut Ui, cx: &mut FormCx, title: &str) {
 fn value_row(
     ui: &mut Ui,
     cx: &mut FormCx,
-    (label, about): (&str, &str),
+    label: &str,
     path: &str,
     said: String,
     control: impl FnOnce(&mut Ui) -> bool,
@@ -88,7 +88,7 @@ fn value_row(
     let refused = cx.wrong_at(path).map(str::to_owned);
     let mut changed = false;
     let row = ui.horizontal(|ui| {
-        named(ui, label, about);
+        named(ui, label);
         changed = control(ui);
     });
     if let Some(reason) = &refused {
@@ -103,13 +103,12 @@ fn value_row(
     changed
 }
 
-/// The name of one of a spell's values, before its control, saying what it is for when pointed
-/// at, and the room the control has after it.
-fn named(ui: &mut Ui, label: &str, about: &str) {
+/// The name of one of a spell's values, before its control, and the room the control has after it.
+fn named(ui: &mut Ui, label: &str) {
     ui.spacing_mut().item_spacing.x = 6.0;
     ui.spacing_mut().slider_width = SLIDER;
     let size = egui::vec2(NAMES, controls::CONTROL_HEIGHT);
-    let (rect, name) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
@@ -117,11 +116,12 @@ fn named(ui: &mut Ui, label: &str, about: &str) {
         ui::face::TextRole::Body.font_id(),
         ui::ink::INK,
     );
-    name.on_hover_text(about);
 }
 
 const NAMES: f32 = 72.0;
 const SLIDER: f32 = 88.0;
+/// What the words of a unit take beside a number.
+const UNIT: f32 = 52.0;
 
 /// The values of the chosen spell, in two columns: the wind, the clouds and the rain on one side,
 /// how long it lasts, how heavy the clouds are and the lightning on the other.
@@ -141,8 +141,7 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
             "{} ° · force {}",
             spell.wind.direction.0, spell.wind.strength
         );
-        let about = "Where it blows toward, clockwise from north, and its force from 0 to 1.";
-        let did = value_row(left, cx, ("Wind", about), &path, said, |ui| {
+        let did = value_row(left, cx, "Wind", &path, said, |ui| {
             let turned = NumberField::new((&path, "direction"), &mut spell.wind.direction.0)
                 .range(0.0..=360.0)
                 .unit("°")
@@ -161,58 +160,42 @@ fn values(ui: &mut Ui, cx: &mut FormCx, spell: &mut Spell, at: &str) -> FormChan
         let did = lasts_row(right, cx, &mut spell.lasts, &path);
         touched(path, did);
 
-        let sliders: [(&str, &str, &str, &mut f32); 2] = [
-            (
-                "Clouds",
-                "How much of the sky they cover.",
-                field!(Spell, clouds),
-                &mut spell.clouds,
-            ),
-            (
-                "Water",
-                "How heavy the clouds are, from white to storm grey.",
-                field!(Spell, water),
-                &mut spell.water,
-            ),
+        let sliders: [(&str, &str, &mut f32); 2] = [
+            ("Clouds", field!(Spell, clouds), &mut spell.clouds),
+            ("Storm grey", field!(Spell, water), &mut spell.water),
         ];
-        for ((label, about, field, value), ui) in sliders.into_iter().zip([&mut *left, &mut *right])
-        {
+        for ((label, field, value), ui) in sliders.into_iter().zip([&mut *left, &mut *right]) {
             let path = format!("{at}{field}");
             let said = value.to_string();
-            let did = value_row(ui, cx, (label, about), &path, said, |ui| {
+            let did = value_row(ui, cx, label, &path, said, |ui| {
                 SliderField::new(&path, value, 0.0..=1.0).show(ui)
             });
             touched(path, did);
         }
 
-        let numbers: [(&str, &str, &str, &mut f32, f32); 2] = [
-            (
-                "Rain",
-                "From none at 0 to a cloudburst at 1.",
-                field!(Spell, rain),
-                &mut spell.rain,
-                1.0,
-            ),
+        let numbers: [(&str, Option<&str>, &str, &mut f32, f32); 2] = [
+            ("Rain", None, field!(Spell, rain), &mut spell.rain, 1.0),
             (
                 "Lightning",
-                "Strikes a minute.",
+                Some("a minute"),
                 field!(Spell, lightning),
                 &mut spell.lightning,
                 60.0,
             ),
         ];
-        for ((label, about, field, value, most), ui) in numbers.into_iter().zip([left, right]) {
+        for ((label, unit, field, value, most), ui) in numbers.into_iter().zip([left, right]) {
             let path = format!("{at}{field}");
             let said = if *value == 0.0 {
                 "none".to_owned()
             } else {
                 value.to_string()
             };
-            let did = value_row(ui, cx, (label, about), &path, said, |ui| {
-                NumberField::new(&path, value)
-                    .range(0.0..=most)
-                    .width(BOX)
-                    .show(ui)
+            let did = value_row(ui, cx, label, &path, said, |ui| {
+                let number = NumberField::new(&path, value).range(0.0..=most);
+                match unit {
+                    Some(unit) => number.unit(unit).width(BOX + UNIT).show(ui),
+                    None => number.width(BOX).show(ui),
+                }
             });
             touched(path, did);
         }
@@ -242,11 +225,7 @@ fn lasts_row(ui: &mut Ui, cx: &mut FormCx, lasts: &mut Option<SpellLength>, path
     let mut changed = false;
     let mut mark = None;
     let row = ui.horizontal(|ui| {
-        named(
-            ui,
-            "Lasts",
-            "How long it holds before another follows, at the least and the most.",
-        );
+        named(ui, "Lasts");
         match lasts {
             Some(length) => {
                 let (mut least, mut most) = (minutes(length.shortest), minutes(length.longest));
@@ -324,13 +303,6 @@ impl Bound {
             Bound::Colder => "Colder than",
             Bound::Wetter => "Wetter than",
             Bound::Drier => "Drier than",
-        }
-    }
-
-    fn about(self) -> &'static str {
-        match self {
-            Bound::Warmer | Bound::Colder => "The air at the ground, in °C.",
-            Bound::Wetter | Bound::Drier => "The ground, from 0 dry to 1 soaked.",
         }
     }
 
@@ -416,7 +388,7 @@ fn only_where(
         let mut typed = false;
         let shown = FieldRow {
             label: bound.title(),
-            about: Some(bound.about()),
+            about: None,
             state: FieldState::Set { off: true },
             refused: refused.as_deref(),
             width: Some(BOX + 24.0),
@@ -445,7 +417,7 @@ fn only_where(
         let mut picked = None;
         egui::Popup::menu(&button).show(|ui| {
             for bound in &unset {
-                if ui::menu::line(ui, bound.title(), bound.about(), false).clicked() {
+                if ui::menu::entry(ui, bound.title()).clicked() {
                     picked = Some(*bound);
                     ui.close();
                 }

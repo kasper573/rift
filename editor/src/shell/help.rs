@@ -10,10 +10,6 @@ const COLUMN: f32 = 380.0;
 const MOST_COLUMNS: usize = 3;
 
 pub(super) fn show(ui: &mut Ui) {
-    ui.label(face::secondary(
-        "Every key, and what it does. Right-click a thing for all that can be done to it.",
-    ));
-    ui.add_space(6.0);
     let id = Id::new("filter the keys");
     let mut filter = ui
         .data(|data| data.get_temp::<String>(id))

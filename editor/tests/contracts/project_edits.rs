@@ -214,7 +214,7 @@ fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goe
         support::settled(editor);
     };
     let make = |editor: &mut Editor, name: &str| {
-        rows::new_file(editor, "item", name, None).expect("made");
+        rows::new_file(editor, "item", name).expect("made");
         support::files(editor);
     };
     assert_eq!(stated(&mut editor, &item("sword")), None);

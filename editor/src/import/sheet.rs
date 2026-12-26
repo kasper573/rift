@@ -32,11 +32,10 @@ use super::{masks, returning};
 use crate::app::Editor;
 use crate::make;
 use crate::moves::free_path;
-use crate::names::in_words;
+use crate::names::{in_words, title_of_file};
 use crate::project::history::StepVersion;
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
 use crate::rows::{self, name_from};
-use crate::tabs::file_title;
 
 /// Where the files were let go of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,7 +410,7 @@ impl ImportSheet {
         let folder = rows::fullest_folder(files.map(|file| file.as_str().to_owned()));
         let folder = folder.unwrap_or_else(|| parent_of(body).to_owned());
         let swaps = swaps_over(project, body);
-        rig::pieces(&names, file_title(body), &folder, &swaps)
+        rig::pieces(&names, &title_of_file(body), &folder, &swaps)
     }
 
     /// Makes all of it as the lines say, as one step in place of the one before.
@@ -632,7 +631,7 @@ impl ImportSheet {
         let pointer = match table {
             NpcDef::TABLE => field!(NpcDef, look),
             ClassDef::TABLE => field!(ClassDef, look),
-            _ => return Err(format!("{} has no look", file_title(&wearer))),
+            _ => return Err(format!("{} has no look", title_of_file(&wearer))),
         };
         let laid = reader
             .laid_json(&wearer)
@@ -742,7 +741,7 @@ impl ImportSheet {
                 if files.contains(file) {
                     return Err(format!(
                         "{} is another file's place already",
-                        file_title(file)
+                        title_of_file(file)
                     ));
                 }
                 write_model(edit, &files, file, self.models[*from].model.clone())?;
@@ -842,7 +841,7 @@ fn write_model(
     model: Model,
 ) -> Result<(), String> {
     taken_in(files, path, model)
-        .map_err(|why| format!("{}: {why}", file_title(path)))?
+        .map_err(|why| format!("{}: {why}", title_of_file(path)))?
         .write(edit, path);
     Ok(())
 }

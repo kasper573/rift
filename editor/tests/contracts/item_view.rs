@@ -111,25 +111,20 @@ fn an_items_rows_are_headed_by_whether_it_is_worn_or_carried() {
         .equipment("blade", json!({}))
         .item("key", json!({ "category": "material" }));
     let mut editor = support::open(game, &scratch);
-    rows::new_file(&mut editor, "item", "Fresh", None).expect("made");
+    rows::new_file(&mut editor, "item", "Fresh").expect("made");
     for (item, heading, about, used) in [
-        (
-            "blade",
-            "While equipped",
-            "Counts only while it is worn or held.",
-            false,
-        ),
-        ("key", "While carried", "Counts while it is carried.", true),
+        ("blade", "While equipped", None, false),
+        ("key", "While carried", None, true),
         (
             "fresh",
             "While equipped or carried",
-            "Pick a category: it decides which.",
+            Some("Pick a category: it decides which."),
             true,
         ),
     ] {
         let mut page = Page::of(&mut editor, "item", item);
         page.add(&mut editor, heading);
-        for said in [heading, about] {
+        for said in [Some(heading), about].into_iter().flatten() {
             assert!(page.drawn.rect(said).is_some(), "{item}: {:?}", page.drawn);
         }
         page.click_on(&mut editor, "When…");

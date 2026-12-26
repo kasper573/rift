@@ -59,11 +59,14 @@ pub struct AccountRole {
     pub word: RoleWord,
     /// What the role is called.
     pub name: String,
-    /// Where the token lists what its account may do: a JSON pointer into its claims, to a list
-    /// or to words with spaces between them.
+    /// Where the sign-in's token lists what its account may do: a JSON pointer into its claims.
+    ///
+    /// It leads to a list or to words with spaces between them.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "Where the sign-in lists it")]
     pub claim: String,
-    /// What the claim lists for an account that holds the role.
+    /// What the token lists there for an account that holds the role.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     pub value: String,
 }
 

@@ -155,39 +155,7 @@ pub struct ShownThing {
     pub lists: Vec<ShownList>,
     /// For the page of what every thing of a kind starts from, how many there are.
     pub starts: Option<usize>,
-    pub appears: Vec<ShownAppears>,
     pub tries: Option<ShownTry>,
-}
-
-/// A heading of where a thing appears, with what stands under it and the buttons that add to it.
-#[derive(Clone)]
-pub struct ShownAppears {
-    pub title: String,
-    /// What it says while nothing stands under it.
-    pub none: Option<String>,
-    pub rows: Vec<ShownAppearance>,
-    pub adds: Vec<(&'static str, Rect)>,
-}
-
-#[derive(Clone)]
-pub struct ShownAppearance {
-    pub path: String,
-    pub name: String,
-    pub note: String,
-    /// Where its name is pressed, which opens its page.
-    pub rect: Rect,
-    /// For a row just added, the boxes it is open for change with.
-    pub open: Option<ShownOpenAppearance>,
-}
-
-#[derive(Clone)]
-pub struct ShownOpenAppearance {
-    pub pick: Rect,
-    pub count: Option<(u32, Rect)>,
-    pub chance: Option<(f32, Rect)>,
-    /// For how many seconds: none while that is still to be said.
-    pub lasts: Option<(Option<f32>, Rect)>,
-    pub remove: Rect,
 }
 
 /// The button that tries a thing in the game.
@@ -407,14 +375,12 @@ pub struct ShownPlaceLeft {
     pub rect: Rect,
 }
 
-/// The name being typed on the page in front, and the path a new thing gets by it.
+/// The name being typed on the page in front.
 #[derive(Clone)]
 pub struct ShownNaming {
     pub name: String,
-    pub path: Option<String>,
     pub problem: Option<String>,
     pub rect: Rect,
-    pub path_rect: Option<Rect>,
 }
 
 /// A line of the problems page.

@@ -181,7 +181,7 @@ fn own(
     });
     OwnRow {
         label,
-        about: forms::about(cx.root, schema),
+        about: forms::explanation(cx.root, schema),
         field: FieldOf {
             name,
             schema,
@@ -537,8 +537,7 @@ fn add_layer(
     let mut picked = None;
     egui::Popup::menu(&add).width(ADDS).show(|ui| {
         for kind in schema::tagged_variants(cx.root, item) {
-            let about = schema::description(kind.schema).unwrap_or_default();
-            if ui::menu::line(ui, &schema::title(&kind.tag), about, false).clicked() {
+            if ui::menu::entry(ui, schema::title(&kind.tag)).clicked() {
                 picked = Some(fresh_layer(cx.files, cx.root, &kind, cx.nearby()));
             }
         }
@@ -761,7 +760,7 @@ fn layer_fields(
         let schema = schema::property(within, colour);
         let row = OwnRow {
             label: "Colour",
-            about: forms::about(cx.root, schema),
+            about: forms::explanation(cx.root, schema),
             field: FieldOf {
                 name: colour,
                 schema,
@@ -791,7 +790,7 @@ fn layer_fields(
             let schema = schema::property(within, name);
             let curve = CurveField {
                 label,
-                about: forms::about(cx.root, schema),
+                about: forms::explanation(cx.root, schema),
                 field: FieldOf {
                     name,
                     schema,
@@ -860,7 +859,7 @@ fn layer_fields(
                 let field = schema::property(schema, name);
                 let curve = CurveField {
                     label,
-                    about: forms::about(cx.root, field),
+                    about: forms::explanation(cx.root, field),
                     field: FieldOf {
                         name,
                         schema: field,

@@ -96,7 +96,7 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
     panel::told_below(ui, editor, "shader code", |editor, ui| match &read {
         Ok(def) => code_pane(editor, ui, def, key, &file, &current),
         Err(_) => {
-            sheet::section(ui, &format!("code · {file}"));
+            sheet::section(ui, "Code");
             widgets::unreadable(editor, ui, key);
         }
     });
@@ -325,10 +325,7 @@ fn code_pane(
             let title_room = ui.available_width() - status_width - ui.spacing().item_spacing.x;
             let title = ui.scope(|ui| {
                 ui.set_max_width(title_room.max(MIN_TITLE_WIDTH));
-                ui.add(
-                    egui::Label::new(form::section_heading(&format!("code · {file} · ")))
-                        .truncate(),
-                )
+                ui.add(egui::Label::new(form::section_heading("Code · ")).truncate())
             });
             ui.add(egui::Label::new(status).truncate());
             title.inner

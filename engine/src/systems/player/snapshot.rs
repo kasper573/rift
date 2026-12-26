@@ -53,7 +53,6 @@ pub struct CharacterSnapshot {
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
-    #[schemars(transform = SchemaMark::Usage.with("learned ranks, by node of the class tree"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SnapshotSkill>,
     /// The recipes mastered for good, besides those the skills give.
@@ -66,7 +65,6 @@ pub struct CharacterSnapshot {
     #[schemars(extend("default" = Stats::default()))]
     #[serde(default, skip_serializing_if = "Stats::is_empty")]
     pub stats: Stats,
-    #[schemars(transform = SchemaMark::Usage.with("from the bag"))]
     #[serde(default, skip_serializing_if = "SavedList::is_empty")]
     pub bag: SavedList<BagEntry>,
     /// Put on in order, each where equipping puts it.

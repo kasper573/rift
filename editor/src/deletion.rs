@@ -34,7 +34,6 @@ use crate::rows::{is_beside, is_scene};
 use crate::rules;
 use crate::scene_graph;
 use crate::schema::{self, SchemaKind};
-use crate::tabs::shown_path;
 use crate::usages::ContentUsage;
 use crate::views::area;
 
@@ -940,7 +939,7 @@ fn thing_name(project: &Project, names: &Names, path: &str) -> String {
             .get(path)
             .cloned()
             .unwrap_or_else(|| title_of_file(path)),
-        None => moves::file_name(path).to_owned(),
+        None => title_of_file(path),
     }
 }
 
@@ -959,6 +958,6 @@ pub(crate) fn place_name(project: &Project, names: &Names, path: &str) -> String
     let name = thing_name(project, names, path);
     match list_of(&project.files.index(), path) {
         Some(list) => format!("{} {name}", words::capitalised(list.one)),
-        None => shown_path(&name).to_owned(),
+        None => name,
     }
 }

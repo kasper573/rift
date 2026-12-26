@@ -139,7 +139,7 @@ fn underfoot(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> F
     let reader = cx.project.reader();
     let row = OwnRow {
         label: &label,
-        about: forms::about(root, field.schema),
+        about: forms::explanation(root, field.schema),
         field,
         path: at,
         width: None,

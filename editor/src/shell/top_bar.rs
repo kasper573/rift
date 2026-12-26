@@ -68,22 +68,6 @@ fn going(editor: &mut Editor, ui: &mut Ui) {
     }
     ui.add_space(6.0);
     let hint = |does: &str, key: EditorKey| format!("{does} ({})", key.name());
-    let back = editor.tabs.can_go_back();
-    if controls::tool(ui, Mark::Back, &hint("Back", EditorKey::Back), back).clicked() {
-        editor.go_back();
-    }
-    let forward = editor.tabs.can_go_forward();
-    if controls::tool(
-        ui,
-        Mark::Arrow,
-        &hint("Forward", EditorKey::Forward),
-        forward,
-    )
-    .clicked()
-    {
-        editor.go_forward();
-    }
-    ui.add_space(6.0);
     let (undoable, redoable) = history::steps_either_way(editor);
     if controls::tool(ui, Mark::Undo, &hint("Undo", EditorKey::Undo), undoable > 0).clicked() {
         editor.undo();

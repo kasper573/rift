@@ -87,31 +87,19 @@ fn a_link_on_a_page_opens_in_the_tab_in_front_and_a_middle_click_in_one_of_its_o
 }
 
 #[test]
-fn back_and_forward_walk_the_pages_of_a_tab_with_what_was_selected_on_each() {
+fn a_page_keeps_what_was_selected_on_it_while_another_tab_is_in_front() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
-    let mut window = Window::new(1600.0);
-    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    let [orc, goblin] = ["orc", "goblin"].map(|name| path("npc", name));
     editor.open_path(&orc);
     let part = RowSelection::parts("npc", &orc, vec!["drops/0".to_owned()]);
     editor.select(part.clone());
-    editor.open_path(&goblin);
+    editor.open_page_apart(EditorPage::for_row("npc", &goblin));
     assert_ne!(editor.selection, part);
 
-    window.press(&mut editor, Key::ArrowLeft, Modifiers::ALT);
-    assert_eq!(front(&editor), Some(orc.clone()));
-    assert_eq!(editor.selection, part, "back is where the page was left");
-    window.press(&mut editor, Key::ArrowRight, Modifiers::ALT);
-    assert_eq!(front(&editor), Some(goblin));
-
-    editor.go_back();
-    editor.open_path(&troll);
-    assert!(
-        !editor.tabs.can_go_forward(),
-        "a new page starts anew from here"
-    );
-    editor.go_back();
+    editor.next_tab();
     assert_eq!(front(&editor), Some(orc));
+    assert_eq!(editor.selection, part);
 }
 
 #[test]

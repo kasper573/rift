@@ -26,9 +26,9 @@ use super::stage::{self, StageState, StageToggle};
 use crate::app::Editor;
 use crate::import::model::{Face, Fit, Model};
 use crate::import::taking::{not_a_prop, taken_in};
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, FileStamp, files};
 use crate::row_form;
-use crate::tabs::shown_path;
 use crate::views::ViewMap;
 
 #[derive(Default)]
@@ -82,7 +82,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ui.set_min_size(ui.available_size());
             stage::bar(
                 ui,
-                key,
                 &mut editor.views.toggles,
                 &[StageToggle::Turning, StageToggle::Person],
                 |_| {},
@@ -94,11 +93,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ui.add_space(6.0);
             footprint::show(editor, ui, key, &row, ui.available_size());
         });
-    editor.foot.left.push(format!(
-        "{} · {}",
-        shown_path(key),
-        footprint::describe(&row.footprint)
-    ));
+    editor.foot.left.push(footprint::describe(&row.footprint));
     editor.foot.left.push(
         "right drag turns · wheel zooms · drag the handles from above, and the point of an effect \
          on the model · drop a .glb to replace the \
@@ -155,7 +150,7 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
     let Some(footprint) = Footprint::fitted(&geometry.triangles, tall) else {
         editor.warn(format!(
             "{}'s model has no ground to stand on",
-            shown_path(key)
+            title_of_file(key)
         ));
         return false;
     };
@@ -307,7 +302,7 @@ fn write_model(editor: &mut Editor, key: &str, model: Model, mut edit: ContentEd
         }
         Some(None) => editor.warn(format!(
             "{}'s new model has no ground to stand on: its outline is kept as it was",
-            shown_path(key)
+            title_of_file(key)
         )),
         None => {}
     }

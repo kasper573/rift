@@ -147,7 +147,7 @@ fn a_clip_dropped_on_the_game_comes_in_as_a_sound_of_its_name() {
 fn a_sound_that_lacks_its_clip_says_so_and_takes_one_where_its_page_asks_for_it() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(support::game().sfx("growl"), &scratch);
-    let step = rows::new_file(&mut editor, "sound", "Step mud", None).expect("made");
+    let step = rows::new_file(&mut editor, "sound", "Step mud").expect("made");
     support::settled(&mut editor);
     editor.open_path(&step);
     let mut window = Window::new(1600.0);

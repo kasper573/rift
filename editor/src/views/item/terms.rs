@@ -11,9 +11,8 @@ use engine::systems::resource::work::WorkDef;
 use engine::systems::skill::SkillDef;
 use engine::{field, field_name};
 use serde_json::Value;
-use ui::words;
 
-use crate::forms::{FieldLead, LentValue, PageTerms, name_in};
+use crate::forms::{LentValue, PageTerms, name_in};
 use crate::names::in_words;
 use crate::project::Project;
 
@@ -29,8 +28,6 @@ const FIRST: &[&str] = &[
     ItemDef::SOUNDS,
     field_name!(ItemDef, flavour),
 ];
-/// The most categories named under a category not picked yet.
-const NAMED: usize = 2;
 
 pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
     let mut terms = PageTerms {
@@ -43,9 +40,7 @@ pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
     }
     let picked = item.pointer(field!(ItemDef, category));
     match picked.and_then(Value::as_str) {
-        None => {
-            terms.said.insert(CATEGORY, what_there_is(project));
-        }
+        None => {}
         Some(MATERIAL) => {
             terms.barred.extend([
                 ItemDef::GRIP,
@@ -54,15 +49,11 @@ pub(crate) fn terms_of(project: &Project, item: &Value) -> PageTerms {
                 ItemDef::STANCE,
                 ItemDef::SKILLS,
             ]);
-            let said = "Neither worn nor held: it is carried, and used from the bag";
-            terms.said.insert(CATEGORY, said.to_owned());
-            terms.leads.insert(CATEGORY, others(project, MATERIAL));
         }
         Some(word) => {
             if let Ok(category) = project.read::<EquipmentCategoryDef>(word) {
                 given_by(project, &category, &mut terms);
             }
-            terms.leads.insert(CATEGORY, others(project, word));
         }
     }
     terms
@@ -158,49 +149,4 @@ fn taught(project: &Project, category: &EquipmentCategoryDef) -> String {
         .map(|path| name_in(project, SkillDef::TABLE, path))
         .collect();
     names.join(", ")
-}
-
-/// The categories there are to pick, and what picking one decides.
-fn what_there_is(project: &Project) -> String {
-    let mut names: Vec<String> = project
-        .names_of(EquipmentCategoryDef::TABLE)
-        .iter()
-        .map(|word| name_in(project, EquipmentCategoryDef::TABLE, word))
-        .collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    let mut listed = vec!["Not worn or held".to_owned()];
-    match names.len() {
-        count if count > NAMED + 1 => {
-            let last = names.pop().unwrap_or_default();
-            listed.extend(names.into_iter().take(NAMED));
-            listed.extend(["…".to_owned(), last]);
-        }
-        _ => listed.extend(names),
-    }
-    let listed = listed.join(" · ");
-    format!("{listed}. This decides where it is worn, how it is held and what it teaches.")
-}
-
-/// The items of the category that goes by `word`.
-fn others(project: &Project, word: &str) -> FieldLead {
-    let named = match word {
-        MATERIAL => "Not worn or held".to_owned(),
-        word => name_in(project, EquipmentCategoryDef::TABLE, word),
-    };
-    let paths = project.files.paths_of(ItemDef::TABLE).into_iter();
-    let of_it = paths.filter(|path| {
-        let laid = project.laid_json(path);
-        laid.is_some_and(|item| {
-            item.pointer(field!(ItemDef, category))
-                .and_then(Value::as_str)
-                == Some(word)
-        })
-    });
-    let count = of_it.count();
-    FieldLead {
-        words: format!("Used by {}", words::counted(count, "item")),
-        table: ItemDef::TABLE,
-        pointer: Some(field!(ItemDef, category)),
-        values: vec![named],
-    }
 }

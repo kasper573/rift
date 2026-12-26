@@ -41,7 +41,7 @@ use crate::left_wrong::UnseenActs;
 use crate::lists::ListPanel;
 use crate::messages::{MessageAction, Messages};
 use crate::modal::{CloseThen, ModalDialog};
-use crate::names::ShownNames;
+use crate::names::{ShownNames, title_of_file};
 use crate::naming::Naming;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
@@ -670,8 +670,9 @@ impl Editor {
         if let Some(mut project) = self.project.take() {
             if let Err(refusal) = project.write_out() {
                 self.say(format!(
-                    "Closed without what couldn't be written: {}: {}",
-                    refusal.file, refusal.reason
+                    "Closed without what couldn't be saved: {}: {}",
+                    title_of_file(&refusal.file),
+                    refusal.reason
                 ));
             }
             project::drop_in_background(project);
@@ -1201,12 +1202,11 @@ impl Editor {
                 self.output.say(
                     "editor",
                     format!(
-                        "{} reference{} name{} {}, which isn't there; a file of that name is at {}",
+                        "{} reference{} name{} {}, which another program moved",
                         step.references,
                         words::plural(step.references),
                         if step.references == 1 { "s" } else { "" },
-                        step.from,
-                        step.to
+                        title_of_file(&step.from)
                     ),
                 );
             }
@@ -1234,8 +1234,9 @@ impl Editor {
         let refusal = self.project.as_ref().and_then(Project::not_written);
         let said = refusal.map(|refusal| {
             format!(
-                "Can't write to {}: {} · trying again",
-                refusal.file, refusal.reason
+                "Can't save {}: {} · trying again",
+                title_of_file(&refusal.file),
+                refusal.reason
             )
         });
         if said == self.write_failure {

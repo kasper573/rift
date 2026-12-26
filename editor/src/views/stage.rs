@@ -12,10 +12,7 @@ use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
 use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, Kept, PROP_STAGE, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
-use ui::face;
 use ui::{chip, ends, theme};
-
-use crate::tabs::shown_path;
 
 use std::collections::BTreeMap;
 
@@ -125,11 +122,10 @@ pub enum StageToggle {
     Person,
 }
 
-/// The bar over a stage view: the file's path, cut to the room there is, and at the far end what
-/// `beside` adds and returns, with the `shown` stage toggles after it.
+/// The bar over a stage view: at its far end what `beside` adds and returns, with the `shown` stage
+/// toggles after it.
 pub fn bar<T>(
     ui: &mut Ui,
-    key: &str,
     toggles: &mut StageToggles,
     shown: &[StageToggle],
     beside: impl FnOnce(&mut Ui) -> T,
@@ -138,10 +134,7 @@ pub fn bar<T>(
         let ((), added) = ends::show(
             ui,
             toggles,
-            |_, ui| {
-                let path = face::mono(shown_path(key)).color(theme::CODE);
-                ui.add(egui::Label::new(path).truncate());
-            },
+            |_, _| (),
             |toggles, ui| {
                 let added = beside(ui);
                 for toggle_of in shown {

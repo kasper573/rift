@@ -371,13 +371,8 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) 
     ui.label(theme::strong(pin.name(editor, &names)));
     ui.add_space(4.0);
     match pin {
-        PinHit::InitialSpawn => {
-            ui::form::hint(ui, "Where a new character begins. Drag the pin to move it.");
-        }
-        PinHit::Slot(_) => {}
+        PinHit::InitialSpawn | PinHit::Slot(_) => {}
         PinHit::Place { file, pointer } => {
-            ui::form::hint(ui, "Where the door arrives. Drag the pin to move it.");
-            ui.add_space(4.0);
             let link = ui::controls::button(ui, "Go to that door");
             if let Some(press) = ui::link::pressed(&link) {
                 editor.follow(press, |editor| go_to_door(editor, &file, &pointer));

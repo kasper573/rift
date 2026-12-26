@@ -62,8 +62,6 @@ impl RoutineDef {
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Input")]
 pub struct Ask {
-    /// The words its field is labelled by.
-    pub label: String,
     /// What it is filled with.
     #[schemars(title = "What it takes")]
     #[schemars(extend("default" = Takes::NUMBER.word()))]

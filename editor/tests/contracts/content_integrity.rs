@@ -109,7 +109,7 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
 
     let mut wrong = Vec::new();
     for table in &tables {
-        let made = rows::new_file(&mut editor, table, "Wild", None)
+        let made = rows::new_file(&mut editor, table, "Wild")
             .unwrap_or_else(|refused| panic!("{table}: {refused}"));
         assert!(files(&mut editor).index().is_content(&made), "{table}");
         let held = files(&mut editor).json(&fields_file(&made));

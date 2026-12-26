@@ -993,7 +993,6 @@ pub struct ItemDef {
     stance: Option<StanceId>,
     /// Skills its wearer knows while it is on.
     #[schemars(transform = SchemaMark::Blank.with("its category's"))]
-    #[schemars(transform = SchemaMark::Usage.with("known while equipped"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Teaches")]
     skills: Option<Vec<SkillId>>,

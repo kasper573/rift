@@ -19,7 +19,7 @@ use ui::{controls, face, field, words};
 use super::field::line;
 use super::ranks::{at_ranks, by_rank};
 use super::{Owner, keyed, row};
-use crate::appears;
+use crate::boosted::boosted_on;
 use crate::expression;
 use crate::forms::{FormChange, FormCx, plain_pointer};
 use crate::play;
@@ -318,7 +318,7 @@ pub(super) fn yours(cx: &mut FormCx, owner: &Owner, body: &Value, path: &str) ->
         (ItemDef::TABLE, Some(key)) => Some(cx.project.loaded_as(key)),
         _ => None,
     };
-    let (before, after) = appears::boosted_on(content, &character, worn.as_deref(), stat, &boosts)?;
+    let (before, after) = boosted_on(content, &character, worn.as_deref(), stat, &boosts)?;
     let after: Vec<String> = after.iter().map(f32::to_string).collect();
     let (after, ranks) = by_rank(&after)?;
     let ranks = ranks.map(|ranks| format!(" {ranks}")).unwrap_or_default();

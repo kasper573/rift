@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use engine::core::content::{ContentFile, SETTINGS_FILE, name_of, parent_of};
+use engine::core::content::{ContentFile, SETTINGS_FILE, parent_of};
 use engine::systems::messages::Messages;
 use ui::glyph::phosphor;
 
@@ -20,7 +20,7 @@ use crate::names::title_of_file;
 use crate::project::Project;
 use crate::project::files::FolderIndex;
 use crate::rules;
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
 
 /// The groups answers stand in, in their order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,13 +289,9 @@ impl Asked<'_> {
         ranked.group(most, |path| self.thing(path))
     }
 
-    /// How well the thing `named` tells of answers: by its whole path, by its name, by
-    /// its file's, or by its kind.
+    /// How well the thing `named` tells of answers: by its name, or by its kind.
     fn thing_tier(&self, named: &ShownName) -> Option<u8> {
         let Typed { words, whole } = self.typed;
-        if named.path == *whole || shown_path(&named.path) == whole {
-            return Some(0);
-        }
         let name = &named.folded;
         let kind = named.kind.as_ref().map_or("", |kind| &kind.words);
         let mut worst = 0;
@@ -303,8 +299,6 @@ impl Asked<'_> {
             let tier = match find(name, word) {
                 Some(Found::Start) => 0,
                 Some(Found::Inside) => 1,
-                None if find(&named.file, word).is_some() => 2,
-                None if word.contains('/') && named.path.contains(word.as_str()) => 2,
                 None if narrows(kind, word) => continue,
                 None => return None,
             };
@@ -312,7 +306,7 @@ impl Asked<'_> {
         }
         let called = words.iter().any(|word| named.holds(word).is_some());
         Some(match worst {
-            _ if name == whole || name_of(&named.path) == whole => 1,
+            _ if name == whole => 1,
             _ if name.starts_with(whole.as_str()) => 2,
             _ if !called => 6,
             tier => 3 + tier,
@@ -323,10 +317,14 @@ impl Asked<'_> {
         let kind = ThingKind::of(self.folder, path).map(|kind| kind.one);
         let said = capital(kind.as_deref().unwrap_or("file"));
         let listed = self.names.place_in_rules(path);
-        let detail = match name_of(parent_of(path)) {
-            "" => said,
-            _ if listed.is_some() => said,
-            group => format!("{said} · {group}"),
+        let folder = parent_of(path);
+        let list = lists::list_of(self.folder, path);
+        let detail = match list.filter(|_| listed.is_none() && !folder.is_empty()) {
+            Some(list) => {
+                let group = lists::group_name(self.folder, list, folder);
+                format!("{said} · {group}")
+            }
+            None => said,
         };
         let leads = match listed {
             Some(place) => SearchLead::At(place),

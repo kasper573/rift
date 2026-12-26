@@ -443,14 +443,6 @@ impl TallPage {
         self.settle(editor);
     }
 
-    /// Types `text` in the box at `at`, over what it holds.
-    pub fn type_at(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
-        self.click(editor, at);
-        self.press(editor, Key::A, Modifiers::COMMAND);
-        self.run(editor, vec![egui::Event::Text(text.to_owned())]);
-        self.press(editor, Key::Enter, Modifiers::NONE);
-    }
-
     pub fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {
         self.run(editor, key(pressed, held));
         self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);

@@ -10,8 +10,6 @@ use crate::{controls, ends, panel, theme};
 pub struct FoldCard<'a> {
     pub id: Id,
     pub title: &'a str,
-    /// What it is for, under its title while it is open.
-    pub about: Option<&'a str>,
     /// What it holds, in a sentence, while it is folded.
     pub sentence: &'a str,
     pub state: FieldState<'a>,
@@ -96,9 +94,6 @@ impl FoldCard<'_> {
                 shown.turned |= under.clicked();
             }
             if self.open {
-                if let Some(about) = self.about {
-                    ui.add(Label::new(face::small_faint(about)).wrap());
-                }
                 ui.add_space(2.0);
                 body(state, ui);
             }

@@ -28,11 +28,11 @@ use crate::app::Editor;
 use crate::forms::{self, FieldOf, FormChange, FormCx};
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::project::{ContentEdit, FileBytes, FileStamp, Project, ProjectFiles, clip_of};
 use crate::row_form::tune::{self, SFX_TUNE_FIELDS};
 use crate::schema;
 use crate::tabs::EditorPage;
-use crate::tabs::{file_title, shown_path};
 use crate::views::area::hour::ShownSky;
 use crate::views::own_row::OwnRow;
 use serde_json::{Map, Value};
@@ -404,7 +404,7 @@ pub(crate) fn fields(
             let schema = schema::property(cx.root, tuned.name);
             let row = OwnRow {
                 label: &schema::title(tuned.name),
-                about: forms::about(cx.root, schema),
+                about: forms::explanation(cx.root, schema),
                 field: FieldOf {
                     name: tuned.name,
                     schema,
@@ -505,7 +505,7 @@ pub(crate) enum SoundAct {
 pub(crate) fn act(editor: &mut Editor, key: &str, asked: SoundAct) {
     let done = match asked {
         SoundAct::Replace => rfd::FileDialog::new()
-            .set_title(format!("The clip of {}", shown_path(key)))
+            .set_title(format!("The clip of {}", editor.name_of(key)))
             .add_filter("sound", AssetKind::Audio.extensions())
             .pick_file()
             .map_or(Ok(()), |source| replace_clip(editor, key, &source)),
@@ -794,7 +794,7 @@ fn source_name(content: &Content, source: &ZoneSource) -> String {
     let path = match source {
         ZoneSource::Place(heard) => {
             let sounds: Vec<String> = (heard.sounds.iter())
-                .map(|(_, sound)| stem(sound.sound.as_str()))
+                .map(|(_, sound)| title_of_file(sound.sound.as_str()))
                 .collect();
             return sounds.join(" · ");
         }
@@ -802,7 +802,7 @@ fn source_name(content: &Content, source: &ZoneSource) -> String {
         ZoneSource::Liquid(heard) => heard.liquid.path(content),
         ZoneSource::Ground { terrain, .. } => terrain.path(content),
     };
-    file_title(path).to_owned()
+    title_of_file(path)
 }
 
 fn source_said(source: &ZoneSource, off: Meters) -> String {
@@ -820,11 +820,4 @@ fn source_said(source: &ZoneSource, off: Meters) -> String {
             format!("a terrain, {:.0}% of the ground around", share * 100.0)
         }
     }
-}
-
-pub(crate) fn stem(src: &str) -> String {
-    Path::new(src)
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }

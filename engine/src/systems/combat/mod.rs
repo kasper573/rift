@@ -12,7 +12,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, RowCheck};
+use crate::core::content::{Content, RowCheck, SchemaMark};
 use crate::core::math::Pos;
 use crate::core::render::Pointed;
 use crate::core::script::Value;
@@ -468,6 +468,7 @@ pub struct ResistanceSettings {
     /// The most of a blow that resistances can take off together, as a share of it.
     pub cap: f32,
     /// The most that weaknesses can add to a blow together, as a negative share of it.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     pub floor: f32,
     /// How large a share the resistances or weaknesses a blow met must come to before the blow
     /// says so.
@@ -478,8 +479,10 @@ pub struct ResistanceSettings {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ArmorSettings {
-    /// The Armor that stops half of a blow of a damage type Armor lowers, when the blow has no
-    /// Armor Penetration.
+    /// The Armor that stops half of a blow that has no Armor Penetration.
+    ///
+    /// Only a blow of a damage type that Armor lowers is stopped.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     pub half_at: f32,
 }
 

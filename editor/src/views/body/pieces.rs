@@ -30,7 +30,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if body.wardrobe.is_empty() {
         return;
     }
-    heading(editor, ui, "Pieces", "Click a piece and the body wears it.");
+    heading(editor, ui, "Pieces");
     let view = editor.views.body.views.view(key);
     let group = view
         .group

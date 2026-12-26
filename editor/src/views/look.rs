@@ -187,13 +187,6 @@ pub(crate) fn on_page<Row: Looking>(
             |(editor, ..), ui| look_paste::buttons(editor, ui, Row::TABLE, key),
         );
     });
-    let root = editor.shapes.shape_of(Row::TABLE);
-    if let Some(about) = forms::about(root, schema::property(root, LOOK)) {
-        ui.horizontal(|ui| {
-            forms::label_column(ui, room);
-            ui.label(face::small_faint(about));
-        });
-    }
     let fit = formed(editor, ui, (Row::TABLE, key), |ui, cx, looks| {
         fitted(ui, cx, looks, key, &mut look, place)
     });

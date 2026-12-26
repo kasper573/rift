@@ -88,29 +88,23 @@ fn a_new_thing_asks_its_name_alone_lies_where_its_kind_does_and_stops_the_game_u
 
     let bear = path("npc", "wilds/dire_bear");
     window.press(&mut editor, Key::N, Modifiers::COMMAND);
-    let typed = window.type_text(&mut editor, "Dire bear");
-    assert!(typed.any(|text| text == bear), "its path shows: {typed:?}");
+    window.type_text(&mut editor, "Dire bear");
     window.press(&mut editor, Key::Enter, Modifiers::NONE);
 
     let made = support::files(&mut editor).json(&bear).expect("a file");
     assert_eq!(*made, json!({ "name": "Dire bear" }));
     assert_eq!(front(&editor).as_ref(), Some(&bear));
 
-    let second = rows::new_file(&mut editor, "item", "Rag & bone", None).expect("made");
+    let second = rows::new_file(&mut editor, "item", "Rag & bone").expect("made");
     assert_eq!(second, path("item", "rag_bone"));
     assert_eq!(
-        rows::new_file(&mut editor, "item", "Rag, bone", None),
+        rows::new_file(&mut editor, "item", "Rag, bone"),
         Ok(path("item", "rag_bone_2"))
     );
-    let quest = rows::new_file(&mut editor, "quest", "Hunt", None).expect("made");
+    let quest = rows::new_file(&mut editor, "quest", "Hunt").expect("made");
     assert_eq!(quest, "quest/hunt.quest.json", "the first of its kind");
-    let typed = format!("deep/den/{}", path("npc", "cub"));
-    let cub = rows::new_file(&mut editor, "npc", "Cub", Some(&typed)).expect("made");
-    assert_eq!(cub, typed);
-    for outside in ["../cub", "/tmp/cub", "wilds/../../cub", "..\\cub", ""] {
-        let made = rows::new_file(&mut editor, "npc", "Cub", Some(outside));
-        assert!(made.is_err(), "{outside}: {made:?}");
-    }
+    let cub = rows::new_file(&mut editor, "npc", "../../Cub").expect("any name will do");
+    assert_eq!(cub, path("npc", "wilds/cub"));
     support::files(&mut editor);
 
     let stopping = editor::findings::stopping(&mut editor);

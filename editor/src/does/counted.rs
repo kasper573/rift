@@ -360,7 +360,7 @@ impl CountedRow {
         if let Held::Mixed(beside) = held(root, schema) {
             let words = beside.into_iter().flat_map(|one| {
                 let words = schema::words_of(root, schema::resolve(root, one));
-                words.into_iter().map(|(word, _)| Value::String(word))
+                words.into_iter().map(Value::String)
             });
             let mut words = words;
             let called = |word: &Value| {

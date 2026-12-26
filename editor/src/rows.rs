@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use engine::core::content::files::{self, FileShape, NAME_RULE, content_path};
+use engine::core::content::files::{self, FileShape, content_path};
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
     AssetKind, NOTE_EXTENSION, STARTER_DIR, fields_file, name_of, parent_of, table_of, valid_name,
@@ -13,48 +13,12 @@ use crate::forms::put_at;
 use crate::lists;
 use crate::make;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
-use crate::names;
+use crate::names::{self, title_of_file};
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
 use crate::rules;
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
 use crate::usages::is_model;
-
-/// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
-/// `own` that is being renamed. `kind` is what follows a name in the file's name, its type and
-/// extension (`.npc.json`), empty for a folder: two files of different kinds may share a name,
-/// as an npc and its model often do.
-fn name_problem(
-    files: &ProjectFiles,
-    folder: &str,
-    name: &str,
-    kind: &str,
-    own: Option<&str>,
-) -> Option<String> {
-    let note = own.is_some_and(|own| own.ends_with(&format!(".{NOTE_EXTENSION}")));
-    if note && (name.is_empty() || name.starts_with('.') || name.contains(['/', '\\'])) {
-        return Some(
-            "a note's name is any name without a slash, not starting with a dot".to_owned(),
-        );
-    }
-    if !note && !valid_name(name) {
-        return Some(format!("a name is {NAME_RULE}"));
-    }
-    let wanted = format!("{name}{kind}").to_lowercase();
-    let prefix = match folder {
-        "" => String::new(),
-        folder => folder_entry(folder),
-    };
-    files
-        .paths_under(&prefix)
-        .filter_map(|entry| entry[prefix.len()..].split('/').next())
-        .filter(|file| !file.is_empty())
-        .find(|file| {
-            let path = format!("{prefix}{file}");
-            Some(path.as_str()) != own && file.to_lowercase() == wanted
-        })
-        .map(|taken| format!("{taken} already has that name here (names ignore case)"))
-}
 
 /// What follows the name in the file name of `path`: its type and extension, with the dot.
 fn name_kind(path: &str) -> &str {
@@ -151,51 +115,26 @@ pub(crate) fn is_starters_folder(folder: &str) -> bool {
     folder == STARTER_DIR || is_starters(folder)
 }
 
-/// The path a new content file of `table` called `name` gets while nobody types another: nothing
-/// where no file can go by what the name leaves.
-pub(crate) fn place_for(project: &Project, table: &str, name: &str) -> Option<String> {
-    let stem = name_from(name);
+/// The path a new content file of `table` called `name` gets.
+pub(crate) fn place_for(project: &Project, table: &str, name: &str) -> String {
     let folder = home_of(&project.files.index(), table);
-    valid_name(&stem).then(|| new_path(&project.files, &folder, table, &stem))
+    new_path(&project.files, &folder, table, &stem_for(name, table))
 }
 
-/// The path of the content file of `table` that `typed` asks for, its type's ending typed or not.
-fn typed_place(project: &Project, table: &str, typed: &str) -> Result<String, String> {
-    let typed = typed.trim();
-    let stem = shown_path(typed);
-    let stem = stem.strip_suffix(&format!(".{table}")).unwrap_or(stem);
-    if !stem.split('/').all(valid_name) {
-        return Err(format!("Each part of a path is {NAME_RULE}"));
-    }
-    let path = content_file_path(parent_of(stem), file_name(stem), table);
-    let index = project.files.index();
-    let taken = index
-        .paths_of(table)
-        .any(|known| known.eq_ignore_ascii_case(&path));
-    if taken {
-        return Err(format!(
-            "{} is another thing's already",
-            names::title_of_file(&path)
-        ));
-    }
-    Ok(path)
+/// The name of the file of a thing called `name`: what a file name can hold of it, and `otherwise`
+/// where that is nothing.
+pub(crate) fn stem_for(name: &str, otherwise: &str) -> String {
+    Some(name_from(name))
+        .filter(|stem| valid_name(stem))
+        .unwrap_or_else(|| otherwise.to_owned())
 }
 
-/// Makes a content file of `table` called `name`, at `at` when a path was typed for it and else
-/// where its kind lies. It holds its name and nothing more. Gives its path.
-pub fn new_file(
-    editor: &mut Editor,
-    table: &str,
-    name: &str,
-    at: Option<&str>,
-) -> Result<String, String> {
+/// Makes a content file of `table` called `name` where its kind lies. It holds its name and nothing
+/// more. Gives its path.
+pub fn new_file(editor: &mut Editor, table: &str, name: &str) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
-    let path = match at {
-        Some(typed) => typed_place(project, table, typed)?,
-        None => place_for(project, table, name)
-            .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?,
-    };
+    let path = place_for(project, table, name);
     let mut edit = ContentEdit::new(format!("New {name}"));
     make::content_file(&mut edit, project, table, &path, name)?;
     editor.try_apply(edit)?;
@@ -238,8 +177,7 @@ pub(crate) fn make_thing(
         return rules::new_row(edit, project, table, name)
             .ok_or_else(|| "The rules don't read".to_owned());
     }
-    let path = place_for(project, table, name)
-        .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
+    let path = place_for(project, table, name);
     make::content_file(edit, project, table, &path, name)?;
     Ok(path)
 }
@@ -261,8 +199,7 @@ pub(crate) fn new_base(
 ) -> Result<(), String> {
     let called = editor.name_of(key);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let path = place_for(project, table, name)
-        .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
+    let path = place_for(project, table, name);
     let mut edit = ContentEdit::new(format!("Base {called} on the new {name}"));
     make::content_file(&mut edit, project, table, &path, name)?;
     let based = project.reader_after(&edit).based_on(key, &path);
@@ -311,7 +248,7 @@ pub(crate) fn take_file(
         .filter(|path| AssetKind::of(path) == Some(kind));
     let folder = fullest_folder(alike.cloned()).unwrap_or_default();
     let path = free_path(&project.files, &folder, &name, &[]);
-    let mut edit = ContentEdit::new(format!("Take {}", names::title_of_file(&path)));
+    let mut edit = ContentEdit::new(format!("Take {}", title_of_file(&path)));
     edit.write(path.clone(), FileBytes::from(bytes));
     Ok((edit, path))
 }
@@ -326,7 +263,7 @@ fn link(
     for (thing, pointer) in places {
         let laid = project
             .laid_json(thing)
-            .ok_or_else(|| format!("{} doesn't read", names::title_of_file(thing)))?;
+            .ok_or_else(|| format!("{} doesn't read", title_of_file(thing)))?;
         let mut fields = (*laid).clone();
         name_at(&mut fields, pointer, path);
         if registry().default_of(thing).is_some() {
@@ -352,8 +289,8 @@ pub fn new_folder(editor: &mut Editor, parent: &str) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let path = free_path(&project.files, parent, "folder", &[]);
     let mut edit = ContentEdit::new(match parent {
-        "" => "New folder".to_owned(),
-        parent => format!("New folder in {}", shown_path(parent)),
+        "" => "New group".to_owned(),
+        parent => format!("New group in {}", title_of_file(parent)),
     });
     edit.write(folder_entry(&path), FileBytes::from([]));
     editor.try_apply(edit)?;
@@ -369,7 +306,7 @@ pub(crate) fn new_note(editor: &mut Editor, folder: &str) -> Result<String, Stri
         &format!("note.{NOTE_EXTENSION}"),
         &[],
     );
-    let mut edit = ContentEdit::new(format!("New note {path}"));
+    let mut edit = ContentEdit::new("New note");
     edit.write(path.clone(), FileBytes::from([]));
     editor.try_apply(edit)?;
     Ok(path)
@@ -435,9 +372,7 @@ fn copy_thing(
         next_free(&name, &taken)
     });
     named.extend(name.as_deref().map(str::to_lowercase));
-    let stem = name.as_deref().map(name_from);
-    let stem = stem.filter(|stem| valid_name(stem));
-    let stem = stem.unwrap_or_else(|| name_of(path).to_owned());
+    let stem = stem_for(name.as_deref().unwrap_or_default(), name_of(path));
     let files = project.files.with(&edit.changes);
     let copy = new_path(&files, parent_of(path), table, &stem);
     write_copy(edit, project, path, &copy)?;
@@ -517,7 +452,7 @@ pub fn copy_into(
         if folder == path || folder.starts_with(&format!("{path}/")) {
             return Err(format!(
                 "{} can't be copied inside itself",
-                shown_path(path)
+                title_of_file(path)
             ));
         }
         let copy = free_path_among(&project.files, folder, moves::file_name(path), &[], &copies);
@@ -539,7 +474,7 @@ pub(crate) fn replace_media(
     if extension(&name) != extension(path) {
         return Err(format!(
             "{name} isn't the same kind of file as {}",
-            shown_path(path)
+            title_of_file(path)
         ));
     }
     let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
@@ -599,15 +534,10 @@ fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Resu
     if let Some(reason) = fixed_place(path) {
         return match registry().name_field(table) {
             Some(_) => Ok(path.to_owned()),
-            None => Err(format!("{} stays: {reason}", names::title_of_file(path))),
+            None => Err(format!("{} stays: {reason}", title_of_file(path))),
         };
     }
-    let stem = name_from(name);
-    if !valid_name(&stem) {
-        return Err(format!(
-            "A file can't go by that name: it takes {NAME_RULE}"
-        ));
-    }
+    let stem = stem_for(name, name_of(path));
     if stem == name_of(path) {
         return Ok(path.to_owned());
     }
@@ -618,19 +548,22 @@ fn renamed_thing(project: &Project, table: &str, path: &str, name: &str) -> Resu
 
 fn renamed_file(project: &Project, path: &str, name: &str) -> Result<String, String> {
     if let Some(reason) = fixed_place(path) {
-        return Err(format!("{} stays: {reason}", names::title_of_file(path)));
+        return Err(format!("{} stays: {reason}", title_of_file(path)));
     }
-    let (folder, kind) = (parent_of(path), name_kind(path));
-    let as_folder = name_from(name);
-    let name = if project.files.index().folders.contains(path) {
-        &as_folder
+    let folder = parent_of(path);
+    let is_group = project.files.index().folders.contains(path);
+    let is_note = path.ends_with(&format!(".{NOTE_EXTENSION}"));
+    let file = if is_note {
+        let named = name.replace(['/', '\\'], " ");
+        format!("{}.{NOTE_EXTENSION}", named.trim_start_matches('.'))
     } else {
-        name
+        format!("{}{}", stem_for(name, name_of(path)), name_kind(path))
     };
-    match name_problem(&project.files, folder, name, kind, Some(path)) {
-        Some(problem) => Err(problem),
-        None => Ok(moves::renamed(path, name)),
+    let free = free_path(&project.files, folder, &file, &[path.to_owned()]);
+    if is_group && !file_name(&free).eq_ignore_ascii_case(&file) {
+        return Err(format!("There is a group called {name} here already"));
     }
+    Ok(free)
 }
 
 fn rename_settled(
@@ -718,10 +651,7 @@ fn move_into_settled(editor: &mut Editor, paths: &[String], folder: &str) -> Res
             continue;
         }
         if folder == path || folder.starts_with(&format!("{path}/")) {
-            return Err(format!(
-                "{} can't go inside itself",
-                names::title_of_file(path)
-            ));
+            return Err(format!("{} can't go inside itself", title_of_file(path)));
         }
         let arriving: Vec<String> = steps.iter().map(|step| step.to.clone()).collect();
         let to = free_path_among(

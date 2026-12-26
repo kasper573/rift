@@ -27,12 +27,17 @@ use crate::core::units::{Degrees, Meters, Seconds};
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LightLook {
-    /// The sun's illuminance in lux: with the camera's exposure, a white face square to the sun
-    /// is lit to the top of the screen's range.
+    /// The sun's illuminance, in lux.
+    ///
+    /// With the camera's exposure, a white face square to the sun is lit to the top of the screen's
+    /// range.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub sun_lux: f32,
-    /// How bright the ambient light is for an ambient colour of full white, in candela per
-    /// square metre: outside, the fill that keeps a shadow a few steps under the sun rather than
-    /// black; inside, where no sky reaches, the whole of the light between the lamps.
+    /// How bright an ambient light of full white is, in candela per square metre.
+    ///
+    /// Outside it is the fill that keeps a shadow a few steps under the sun rather than black;
+    /// inside, where no sky reaches, the whole of the light between the lamps.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub ambient_nits: f32,
 }
 /// Lumens per unit of a content light's intensity.

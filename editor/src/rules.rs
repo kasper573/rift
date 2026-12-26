@@ -163,12 +163,6 @@ fn push(edit: &mut ContentEdit, project: &Project, table: &str, row: Value) -> O
     })
 }
 
-/// The row of `Row` that goes by `word`, as the rules hold it now.
-pub(crate) fn read<Row: ContentFile>(project: &Project, word: &str) -> Option<Worded<Row>> {
-    let place = place(project, Row::TABLE, word)?;
-    project.value_at(&place.file, &place.pointer)
-}
-
 /// Where the rules list the row of `table` that goes by `word`: nowhere for a type whose things
 /// are files.
 pub(crate) fn place(project: &Project, table: &str, word: &str) -> Option<PagePlace> {
@@ -238,25 +232,6 @@ pub(crate) fn title(table: &str) -> String {
         StatusTypeDef::TABLE => "Status kinds".to_owned(),
         ItemSoundsDef::TABLE => "Sounds".to_owned(),
         _ => schema::title(table),
-    }
-}
-
-/// What the rows of `table` are, in a few words.
-pub(crate) fn about(table: &str) -> &'static str {
-    match table {
-        ItemRarityDef::TABLE => "how rare an item is",
-        EquipmentCategoryDef::TABLE => "what sort of item it is",
-        ItemSoundsDef::TABLE => "how handling an item sounds",
-        WorkDef::TABLE => "ways to gather and to craft",
-        DamageTypeDef::TABLE => "what a blow does harm with",
-        SkillTypeDef::TABLE => "sorts of skill",
-        StatusTypeDef::TABLE => "sorts of state, good or bad",
-        MemoryDef::TABLE => "what a character can remember",
-        StanceRow::TABLE => "ways to hold things",
-        EmoteRow::TABLE => "gestures players can make",
-        LookRow::TABLE => "looks several can share",
-        CardStyleRow::TABLE => "ways a card is drawn",
-        _ => "",
     }
 }
 
@@ -370,22 +345,6 @@ fn name_there(json: &mut Value, usage: &ContentUsage, to: &str) -> Option<()> {
         .map(|(name, value)| (if name == key { to.to_owned() } else { name }, value))
         .collect();
     Some(())
-}
-
-/// Writes into `edit` that the row that goes by `word` states `fields`, its word staying as it is.
-pub(crate) fn state<Row: ContentFile>(
-    edit: &mut ContentEdit,
-    project: &Project,
-    word: &str,
-    fields: &Row,
-) -> Result<(), String> {
-    let Value::Object(told) = project.reader().to_json(fields)? else {
-        return Err("the rules don't read".to_owned());
-    };
-    with_row(edit, project, Row::TABLE, word, |row| {
-        row.retain(|key, _| key == word_key() || key == id_key());
-        row.extend(told);
-    })
 }
 
 /// Takes the row at `path` out of its table.

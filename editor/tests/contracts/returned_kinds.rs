@@ -307,7 +307,7 @@ fn a_list_put_away_opens_in_sight_from_the_menu_however_far_down_its_page_is() {
     };
     let change = changes.first().expect("a change").says.clone();
     window.click_at(&mut editor, away, PointerButton::Primary);
-    let head = "Click a row and it plays on the stage.";
+    let head = "Stance";
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.seen(head).is_some(), "{drawn:?}");
     let down = egui::Event::MouseWheel {

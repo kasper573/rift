@@ -42,6 +42,7 @@ pub struct AreaLight {
     pub sky: Option<Sky>,
     /// How many times more the liquid in saturated air scatters the sky's light than dry air's
     /// dust.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     pub moist_scatter: f32,
 }
 

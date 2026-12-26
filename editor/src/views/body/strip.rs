@@ -17,10 +17,10 @@ use super::BodyClip;
 use crate::app::Editor;
 use crate::import::elsewhere;
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::picker;
 use crate::project::ContentEdit;
 use crate::shown::{self, ShownStrip, ShownStripMark};
-use crate::tabs::{file_title, shown_path};
 use crate::views::cues::STEP;
 use crate::views::returned;
 
@@ -547,9 +547,7 @@ fn file(editor: &mut Editor, ui: &mut Ui, row: &BodyDef, clip: &BodyClip) {
     let path = clip.file.as_str();
     let others = clips.iter().filter(|other| other.file == clip.file).count() - 1;
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{} lies in", clip.name));
-        ui.label(face::mono(file_title(path)))
-            .on_hover_text(shown_path(path));
+        ui.label(format!("{} lies in {}", clip.name, title_of_file(path)));
         ui.label(format!(
             "with {}.",
             ui::words::counted(others, "other clip")

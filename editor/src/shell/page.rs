@@ -191,7 +191,7 @@ fn named_header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
                 page.icon().paint(ui.painter(), rect, IconTone::Normal);
-                naming::boxes(editor, ui);
+                naming::name_box(editor, ui);
                 if !new {
                     naming::beneath(editor, ui);
                 }

@@ -124,7 +124,7 @@ fn goods() -> Game {
         .routine(
             "bank",
             json!({
-                "asks": { "fee": { "label": "Its fee", "takes": "whole_number" } },
+                "asks": { "fee": { "takes": "whole_number" } },
                 "topics": {
                     "pay": [
                         { "take": { "items": [{ "item": path("item", "gold"), "count": { "type": "input", "input": "fee" } }] } },

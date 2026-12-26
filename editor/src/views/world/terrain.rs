@@ -61,7 +61,7 @@ fn wet(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> FormCha
     }
     let row = OwnRow {
         label: &field.label(),
-        about: forms::about(root, field.schema),
+        about: forms::explanation(root, field.schema),
         field,
         path: at,
         width: None,
@@ -88,7 +88,7 @@ fn walked(ui: &mut Ui, cx: &mut FormCx, object: &mut Map<String, Value>) -> Form
     let mut pressed = None;
     let shown = FieldRow {
         label: WALKED,
-        about: Some("Whether anyone can walk on it."),
+        about: None,
         state: stands.state(),
         refused: refused.as_deref(),
         width: Some(field::YES_OR_NO),
@@ -211,9 +211,7 @@ fn another_way<Laid: serde::Serialize + serde::de::DeserializeOwned>(
     let Ok(mut laid) = reader.from_json::<Laid>(value) else {
         return FormChange::default();
     };
-    let pressed = controls::marked(ui, Mark::Reload, "Lay it another way")
-        .on_hover_text("Scatters it afresh. Nothing else changes.")
-        .clicked();
+    let pressed = controls::marked(ui, Mark::Reload, "Lay it another way").clicked();
     if !pressed {
         return FormChange::default();
     }
@@ -449,7 +447,6 @@ impl LayerList<'_> {
         let shown = FoldCard {
             id: Id::new(("layer", cx.row_key.as_deref(), &path)),
             title: &title,
-            about: None,
             sentence: &sentence,
             state: FieldState::Set { off: false },
             said: None,
@@ -481,12 +478,10 @@ impl LayerList<'_> {
                 if self.kind == LayerKind::Litter {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(face::small_faint("Nobody bumps into litter."));
                         let stands = typed.as_ref().is_some_and(|typed| typed.blade.is_none());
                         let moved = ui
                             .add_enabled_ui(stands, |ui| controls::button(ui, "Move to stands"))
                             .inner
-                            .on_hover_text("Makes it a stand, which bodies walk round.")
                             .on_disabled_hover_text("Only props can stand: blades are litter.");
                         if moved.clicked() {
                             asked = Some(LayerAct::ToStands(index));
@@ -754,7 +749,7 @@ fn clumps_with(
     let mut picked = None;
     let shown = FieldRow {
         label: "Clumps with",
-        about: Some("Lies in the same places as another's clumps, by taking their width."),
+        about: None,
         state: FieldState::Set { off: false },
         refused: None,
         width: Some(PICKER),

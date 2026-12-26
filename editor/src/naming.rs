@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use engine::core::content::{parent_of, table_of};
+use engine::core::content::table_of;
 use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{self, Id, Ui};
@@ -27,8 +27,6 @@ use crate::tabs::{EditorPage, page_in_front};
 pub struct Naming {
     named: Named,
     pub name: String,
-    /// The path typed for a new thing, in the place of the one its name gives.
-    typed_path: Option<String>,
     /// Why what is typed can't be, once it was tried.
     pub problem: Option<String>,
     /// A new thing as it will be made, worked out as it is begun.
@@ -115,7 +113,7 @@ pub fn settle(editor: &mut Editor) {
     }
     let settled = match &naming.named {
         Named::New { table } => {
-            let made = rows::new_file(editor, table, &name, naming.typed_path.as_deref());
+            let made = rows::new_file(editor, table, &name);
             made.map(|path| {
                 let page = EditorPage::for_row(table, &path);
                 editor.rename_pages(|shown| {
@@ -168,30 +166,18 @@ impl Naming {
         Naming {
             named,
             name,
-            typed_path: None,
             problem: None,
             unmade: None,
             reached: false,
         }
     }
-
-    /// The path a new thing gets as it is named now.
-    fn path(&self, project: &Project) -> Option<String> {
-        let Named::New { table } = &self.named else {
-            return None;
-        };
-        let typed = self.typed_path.clone();
-        typed.or_else(|| rows::place_for(project, table, &self.name))
-    }
 }
 
 const NAME_WIDTH: f32 = 300.0;
-const PATH_WIDTH: f32 = 460.0;
 
-/// The boxes of the name being typed, in the header of its page: the name, and for a new thing the
-/// path its file gets, which can be typed over.
-pub(crate) fn boxes(editor: &mut Editor, ui: &mut Ui) {
-    let (Some(naming), Some(project)) = (&mut editor.naming, &editor.project) else {
+/// The box of the name being typed, in the header of its page.
+pub(crate) fn name_box(editor: &mut Editor, ui: &mut Ui) {
+    let Some(naming) = &mut editor.naming else {
         return;
     };
     let id = Id::new(("name typed", ui.id()));
@@ -208,31 +194,11 @@ pub(crate) fn boxes(editor: &mut Editor, ui: &mut Ui) {
     if naming.name != before {
         naming.problem = None;
     }
-    let mut told = ShownNaming {
+    let told = ShownNaming {
         name: naming.name.clone(),
-        path: None,
         problem: naming.problem.clone(),
         rect: name.rect,
-        path_rect: None,
     };
-    let mut fields = vec![name.clone()];
-    if new {
-        let mut path = naming.path(project).unwrap_or_default();
-        let field = InputField::new(&mut path)
-            .hint("Its file is named after it")
-            .width(PATH_WIDTH.min(ui.available_width()))
-            .show(ui);
-        field.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Where its file goes")
-        });
-        if field.changed() {
-            naming.typed_path = Some(path.clone()).filter(|path| !path.trim().is_empty());
-            naming.problem = None;
-        }
-        told.path = Some(path);
-        told.path_rect = Some(field.rect);
-        fields.push(field);
-    }
     shown::naming(ui.ctx(), told);
     if !naming.reached {
         naming.reached = true;
@@ -240,8 +206,7 @@ pub(crate) fn boxes(editor: &mut Editor, ui: &mut Ui) {
         input::select_all(ui.ctx(), id, &naming.name);
         return;
     }
-    let left = fields.iter().any(egui::Response::lost_focus);
-    let still = fields.iter().any(egui::Response::has_focus);
+    let left = name.lost_focus();
     let (confirm, cancelled) =
         ui.input(|i| (EditorKey::Confirm.pressed(i), EditorKey::Cancel.pressed(i)));
     if left && confirm {
@@ -251,7 +216,7 @@ pub(crate) fn boxes(editor: &mut Editor, ui: &mut Ui) {
         }
     } else if left && cancelled {
         cancel(editor);
-    } else if left && !still && !new {
+    } else if left && !new {
         settle(editor);
         if editor
             .naming
@@ -263,7 +228,7 @@ pub(crate) fn boxes(editor: &mut Editor, ui: &mut Ui) {
     }
 }
 
-/// What stands under the boxes: why the name can't be, or what a new thing is as yet.
+/// What stands under the box: why the name can't be, or what a new thing is as yet.
 pub(crate) fn beneath(editor: &Editor, ui: &mut Ui) {
     let Some(naming) = &editor.naming else {
         return;
@@ -276,13 +241,6 @@ pub(crate) fn beneath(editor: &Editor, ui: &mut Ui) {
         let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
         ui.label(face::small_faint(one));
         ui.label(face::small_faint("· used by nothing yet"));
-        if let Some(path) = naming.path(editor.project.as_ref().expect("a project")) {
-            let folder = parent_of(&path);
-            let known = |project: &Project| project.files.index().folders.contains(folder);
-            if !folder.is_empty() && !editor.project.as_ref().is_some_and(known) {
-                ui.label(face::small_faint(format!("· makes the group {folder}")));
-            }
-        }
     }
 }
 
@@ -303,7 +261,7 @@ pub(crate) fn unmade(editor: &mut Editor, ui: &mut Ui, table: &str) {
 impl Unmade {
     fn of(project: &Project, table: &str) -> Option<Unmade> {
         let name = rows::unnamed(table);
-        let path = rows::place_for(project, table, &name)?;
+        let path = rows::place_for(project, table, &name);
         let mut edit = ContentEdit::new(String::new());
         make::content_file(&mut edit, project, table, &path, &name).ok()?;
         let laid = project.reader_after(&edit).laid(&path)?;

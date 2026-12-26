@@ -719,26 +719,22 @@ fn standing_in<'v>(ui: &mut Ui, value: &'v Value, usual: Option<&'v Value>) -> O
 fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &str) -> FormChange {
     let schema = schema::non_null(cx.root, field);
     let mut words = schema::words_of(cx.root, schema);
-    words.retain(|(word, _)| {
+    words.retain(|word| {
         value.as_str() == Some(word.as_str()) || crate::does::can_stand(cx, path, word)
     });
     let titles: Vec<String> = words
         .iter()
-        .map(|(word, _)| schema::called(cx.root, schema, word))
+        .map(|word| schema::called(cx.root, schema, word))
         .collect();
     let choices: Vec<Choice> = titles
         .iter()
-        .zip(&words)
-        .map(|(title, (_, about))| Choice {
-            title,
-            about: *about,
-        })
+        .map(|title| Choice { title, about: None })
         .collect();
     let stands = standing_in(ui, value, schema::usual(field)).and_then(Value::as_str);
-    let picked = words.iter().position(|(word, _)| stands == Some(word));
+    let picked = words.iter().position(|word| stands == Some(word));
     match one_of(ui, cx, &choices, picked, path, CHOICE) {
         Some(index) => {
-            *value = Value::String(words[index].0.clone());
+            *value = Value::String(words[index].clone());
             FormChange::at(path)
         }
         None => FormChange::default(),

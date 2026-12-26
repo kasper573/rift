@@ -1,5 +1,4 @@
 mod acts;
-mod appears;
 mod area_actions;
 mod area_panel;
 mod area_words;
@@ -58,4 +57,5 @@ mod thing_page;
 mod thumbnails;
 mod try_this;
 mod unused;
+mod valley;
 mod watch;

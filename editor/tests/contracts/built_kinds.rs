@@ -872,7 +872,7 @@ fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
 fn a_new_building_is_a_whole_house() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(street_with_openings(), &scratch);
-    let made = rows::new_file(&mut editor, "building", "Cottage", None).expect("made");
+    let made = rows::new_file(&mut editor, "building", "Cottage").expect("made");
     support::settled(&mut editor);
     let cottage = laid(&editor, &made);
     assert_eq!(cottage["windows"]["prop"], json!(path("prop", "pane")));
@@ -907,7 +907,7 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
     assert!(editor.apply(edit));
     let mut made = Vec::new();
     for table in ["building", "floor"] {
-        let thing = rows::new_file(&mut editor, table, "Trial", None).expect("made");
+        let thing = rows::new_file(&mut editor, table, "Trial").expect("made");
         let drawn = beside(&mut editor, table, &thing);
         assert!(stands(&drawn), "{table}: {drawn:?}");
         made.push((table, thing));
@@ -923,8 +923,8 @@ fn a_new_thing_shows_from_its_defaults_while_the_game_is_read_and_a_wait_says_wh
         assert!(stands(&drawn), "{table} stays: {drawn:?}");
     }
 
-    let guard = rows::new_file(&mut editor, "npc", "Guard", None).expect("made");
-    let wall = rows::new_file(&mut editor, "wall", "Trial", None).expect("made");
+    let guard = rows::new_file(&mut editor, "npc", "Guard").expect("made");
+    let wall = rows::new_file(&mut editor, "wall", "Trial").expect("made");
     let haste = path("status_effect", "haste");
     let mut edit = ContentEdit::new("New haste");
     let fields = json!({ "name": "Haste", "icon": "icons/halo.png", "kind": "buff" });

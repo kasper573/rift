@@ -99,8 +99,6 @@ pub struct EditorList {
     pub section: EditorSection,
     pub title: &'static str,
     pub one: &'static str,
-    /// What its things are, said while there are none.
-    pub about: &'static str,
     pub holds: ListedThings,
 }
 
@@ -124,13 +122,11 @@ const fn list(
     title: &'static str,
     one: &'static str,
     holds: ListedThings,
-    about: &'static str,
 ) -> EditorList {
     EditorList {
         section,
         title,
         one,
-        about,
         holds,
     }
 }
@@ -141,45 +137,45 @@ pub const LISTS: &[EditorList] = {
     use EditorSection::*;
     use ListedThings::*;
     &[
-        list(World, "Areas", "area", Kind("area"), "An area is a place players walk in."),
-        list(World, "Terrain", "terrain", Kind("terrain"), "A terrain is what the ground is painted with."),
-        list(World, "Liquids", "liquid", Kind("liquid"), "A liquid lies in a lake or runs in a river."),
-        list(World, "Weather", "weather", Kind("weather"), "A weather is what an area's sky turns through."),
-        list(World, "Walls", "wall", Kind("wall"), "A wall stands between two places."),
-        list(World, "Floors", "floor", Kind("floor"), "A floor is laid over the ground or in a building."),
-        list(World, "Ways", "way", Kind("way"), "A way is a road or a path over the ground."),
-        list(World, "Buildings", "building", Kind("building"), "A building is walls, floors, a roof and a door drawn as one."),
-        list(World, "Props", "prop", Kind("prop"), "A prop is a thing that stands in the world."),
-        list(World, "Materials", "material", Kind("material"), "A material is what a prop's surface is drawn with."),
-        list(World, "Saved groups", "saved group", Kind("group"), "A saved group is a piece of an area to place again elsewhere."),
+        list(World, "Areas", "area", Kind("area")),
+        list(World, "Terrain", "terrain", Kind("terrain")),
+        list(World, "Liquids", "liquid", Kind("liquid")),
+        list(World, "Weather", "weather", Kind("weather")),
+        list(World, "Walls", "wall", Kind("wall")),
+        list(World, "Floors", "floor", Kind("floor")),
+        list(World, "Ways", "way", Kind("way")),
+        list(World, "Buildings", "building", Kind("building")),
+        list(World, "Props", "prop", Kind("prop")),
+        list(World, "Materials", "material", Kind("material")),
+        list(World, "Saved groups", "saved group", Kind("group")),
 
-        list(Creatures, "Creatures and people", "creature", Kind("npc"), "A creature is anyone who lives in the world, a villager or a wolf."),
-        list(Creatures, "Bodies", "body", Kind("body"), "A body is what a creature, a player or a mount looks like and how it moves."),
+        list(Creatures, "Creatures and people", "creature", Kind("npc")),
+        list(Creatures, "Bodies", "body", Kind("body")),
 
-        list(Items, "Items", "item", Kind("item"), "An item is a thing a player carries, wears or uses."),
+        list(Items, "Items", "item", Kind("item")),
 
-        list(Abilities, "Skills", "skill", Kind("skill"), "A skill is something a player or a creature can do."),
-        list(Abilities, "Statuses", "status", Kind("status_effect"), "A status is a state someone carries for a while, such as poison."),
-        list(Abilities, "Classes", "class", Kind("class"), "A class is what a player grows in: its levels and its skills."),
+        list(Abilities, "Skills", "skill", Kind("skill")),
+        list(Abilities, "Statuses", "status", Kind("status_effect")),
+        list(Abilities, "Classes", "class", Kind("class")),
 
-        list(Story, "Quests", "quest", Kind("quest"), "A quest asks a player for something and rewards it."),
-        list(Story, "Shops", "shop", Kind("shop"), "A shop is what somebody sells and buys."),
-        list(Story, "Recipe books", "recipe book", Kind("recipe_book"), "A recipe book is what can be made in one place."),
-        list(Story, "Routines", "routine", Kind("routine"), "A routine is a list of steps several things share."),
-        list(Story, "Commands", "command", Kind("command"), "A command is a word a player types to make something happen."),
+        list(Story, "Quests", "quest", Kind("quest")),
+        list(Story, "Shops", "shop", Kind("shop")),
+        list(Story, "Recipe books", "recipe book", Kind("recipe_book")),
+        list(Story, "Routines", "routine", Kind("routine")),
+        list(Story, "Commands", "command", Kind("command")),
 
-        list(LookAndSound, "Effects", "effect", Kind("effect"), "An effect is light, smoke or sparks played on something."),
-        list(LookAndSound, "Shaders", "shader", Kind("shader"), "A shader is how a layer of an effect is drawn."),
-        list(LookAndSound, "Sounds", "sound", Kind("sound"), "A sound is what is heard when something happens."),
-        list(LookAndSound, "Pictures", "picture", Media(AssetKind::Image), "A picture is an icon, an art or a texture other things show."),
-        list(LookAndSound, "Model files", "model file", Media(AssetKind::Model), "A model file is a shape made in a 3D program."),
-        list(LookAndSound, "Sound files", "sound file", Media(AssetKind::Audio), "A sound file is a recording sounds are made from."),
+        list(LookAndSound, "Effects", "effect", Kind("effect")),
+        list(LookAndSound, "Shaders", "shader", Kind("shader")),
+        list(LookAndSound, "Sounds", "sound", Kind("sound")),
+        list(LookAndSound, "Pictures", "picture", Media(AssetKind::Image)),
+        list(LookAndSound, "Model files", "model file", Media(AssetKind::Model)),
+        list(LookAndSound, "Sound files", "sound file", Media(AssetKind::Audio)),
 
-        list(Game, "Pages", "page", Pages, "Here are the pages about the game as a whole."),
-        list(Game, "Rules", "table", Rules, "Here are the small tables the game is ruled by."),
-        list(Game, "Defaults", "default", Defaults, "A default is what every thing of a kind starts from."),
-        list(Game, "Test characters", "test character", Kind("test_character"), "A test character is who you play as to try the game."),
-        list(Game, "Notes and other files", "note", Notes, "A note is written for whoever makes the game."),
+        list(Game, "Pages", "page", Pages),
+        list(Game, "Rules", "table", Rules),
+        list(Game, "Defaults", "default", Defaults),
+        list(Game, "Test characters", "test character", Kind("test_character")),
+        list(Game, "Notes and other files", "note", Notes),
     ]
 };
 

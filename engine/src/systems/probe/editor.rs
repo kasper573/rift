@@ -239,57 +239,8 @@ pub struct EditorThing {
     pub lists: Vec<EditorFieldList>,
     /// For the page of what every thing of the kind starts from, how many things there are of it.
     pub starts: Option<usize>,
-    /// Where it appears, a group under each heading its kind has: none for a kind that says
-    /// nowhere.
-    pub appears: Vec<EditorAppearsGroup>,
     /// The button that plays the game ready to try it, for a kind that can be tried.
     pub try_this: Option<EditorTryThis>,
-}
-
-/// The things a thing appears in under one heading of its page.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorAppearsGroup {
-    pub title: String,
-    /// What the group says in place of rows.
-    pub said: Option<String>,
-    pub rows: Vec<EditorAppearance>,
-    /// The buttons that put the thing in one more.
-    pub adds: Vec<EditorLineButton>,
-}
-
-/// One thing another appears in.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorAppearance {
-    /// Its file in the game folder.
-    pub path: String,
-    pub name: String,
-    /// How the thing appears there, in words.
-    pub note: String,
-    /// What opens its page, with no area while it is scrolled out of sight.
-    #[schemars(with = "RectSchema")]
-    pub rect: Rect<WindowPx>,
-    /// For a row put there from this page, the boxes it stays open with.
-    pub open: Option<EditorOpenAppearance>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorOpenAppearance {
-    /// The chip that picks another thing for the row to be in.
-    #[schemars(with = "RectSchema")]
-    pub pick: Rect<WindowPx>,
-    pub count: Option<u32>,
-    #[schemars(with = "Option<RectSchema>")]
-    pub count_box: Option<Rect<WindowPx>>,
-    /// How often, in percent.
-    pub chance: Option<f32>,
-    #[schemars(with = "Option<RectSchema>")]
-    pub chance_box: Option<Rect<WindowPx>>,
-    /// For how long, for a row that gives a status: none while its box is empty.
-    pub lasts: Option<Seconds>,
-    #[schemars(with = "Option<RectSchema>")]
-    pub lasts_box: Option<Rect<WindowPx>>,
-    #[schemars(with = "RectSchema")]
-    pub remove: Rect<WindowPx>,
 }
 
 /// The button that plays the game ready to try the thing of a page.
@@ -874,14 +825,10 @@ pub struct EditorLinePlace {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorNaming {
     pub name: String,
-    /// The path the file of a new thing gets, which can be typed over.
-    pub path: Option<String>,
     /// Why the name can't be, once it was tried.
     pub problem: Option<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
-    #[schemars(with = "Option<RectSchema>")]
-    pub path_rect: Option<Rect<WindowPx>>,
 }
 
 /// A line of the problems page: what is wrong with one thing.

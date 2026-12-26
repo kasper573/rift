@@ -14,8 +14,8 @@ use engine::systems::actor::body::{
 use engine::systems::actor::skeleton::{ClipName, JointName, PieceKey, PlayName};
 
 use super::model::Model;
+use crate::names::title_of_file;
 use crate::rows::{name_from, part_of_name};
-use crate::tabs::file_title;
 
 /// What every body is asked what it plays for, in the order it is asked.
 pub const MATCHED: [&str; 6] = [IDLE, WALK, RUN, ATTACK, DEATH, TALK];
@@ -146,7 +146,7 @@ pub fn pieces(
     for (at, name) in names.iter().enumerate() {
         for words in swaps {
             let twin = Swapped::of(words).word(&laid(name));
-            let called = words_of(file_title(&twin).trim_end_matches(".glb"));
+            let called = words_of(&title_of_file(&twin));
             let found = names.iter().position(|other| words_of(other) == called);
             if let Some(found) = found.filter(|found| *found != at) {
                 twins.insert(found, (at, twin));

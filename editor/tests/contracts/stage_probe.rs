@@ -81,7 +81,6 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
     );
     assert_eq!((stage.ticks.len(), stage.hour, stage.hidden), (0, None, 0));
 
-    let begins = "Where a new character begins. Drag the pin to move it.";
     let (_, start) = (stage.pins.iter())
         .find(|(name, _)| name == "The game's start")
         .cloned()
@@ -90,15 +89,21 @@ fn a_driver_reads_what_a_stage_shows_and_what_a_gesture_would_do_through_the_pro
         support::area_frames(&mut frames, &mut editor, &area(), events);
     }
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    assert!(
-        panel.rect(begins).is_some(),
-        "a pin clicked has the panel: {panel:?}"
-    );
+    let named = panel
+        .0
+        .iter()
+        .filter(|(text, _)| text == "The game's start");
+    assert_eq!(named.count(), 2, "a pin clicked has the panel: {panel:?}");
     nodes::select(&mut editor, &area(), things.clone());
     support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
     let panel = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    assert!(
-        panel.rect(begins).is_none(),
+    let named = panel
+        .0
+        .iter()
+        .filter(|(text, _)| text == "The game's start");
+    assert_eq!(
+        named.count(),
+        1,
         "what is selected in the scene takes the panel from the pin: {panel:?}"
     );
     nodes::select(&mut editor, &area(), Vec::new());

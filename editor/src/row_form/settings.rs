@@ -284,10 +284,7 @@ fn terms_of(settings: &Value) -> PageTerms {
     .map(|(_, title)| title)
     .collect();
     if !mailed.is_empty() {
-        let said = format!(
-            "On while {} is: what a bag has no room for comes by mail",
-            mailed.join(" or ")
-        );
+        let said = format!("On while {} is", mailed.join(" or "));
         kept_on.insert(field!(GameSettings, mail), said);
     }
     PageTerms {

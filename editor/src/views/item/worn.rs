@@ -41,11 +41,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     if looks.is_empty() {
-        form::hint(
-            ui,
-            "Add a look under Worn look for each body that should show the item. Without one it \
-             counts all the same and is never drawn.",
-        );
+        form::hint(ui, "No body shows it yet");
         return;
     }
     let bodies = shown_on(&content, looks);

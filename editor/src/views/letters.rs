@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use engine::core::babble::{LETTERS, Voice};
-use engine::core::content::files::{NAME_RULE, valid_name};
 use engine::core::content::{AssetKind, ClipFolder, ContentFile, parent_of};
 use engine::field;
 use engine::systems::npc::NpcDef;
@@ -73,12 +72,7 @@ pub(crate) fn make(
     };
     let mut laid = editor.fields_json(key).ok_or("the thing doesn't read")?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let stem = crate::rows::name_from(&called);
-    if !valid_name(&stem) {
-        return Err(format!(
-            "Letters can't go by that name: it takes {NAME_RULE}"
-        ));
-    }
+    let stem = crate::rows::stem_for(&called, "letters");
     let folder = free_path(&project.files, &beside_other_letters(project), &stem, &[]);
     let (voice, field) = pointer.rsplit_once('/').unwrap_or(("", pointer));
     let voice = laid.pointer_mut(voice).and_then(Value::as_object_mut);
@@ -263,15 +257,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, folder: &str) {
             }
         }
     });
-    ui.label(face::small_faint(if proposed.is_empty() {
-        "Each file goes to the letter its name says. Drag a clip to another box to move it."
-            .to_owned()
-    } else {
-        format!(
-            "{} came in. A box marked ? holds a proposal.",
-            ui::words::counted(proposed.len(), "clip")
-        )
-    }));
+    if !proposed.is_empty() {
+        let came = ui::words::counted(proposed.len(), "clip");
+        ui.label(face::small_faint(format!("{came} came in")));
+    }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);

@@ -980,10 +980,6 @@ impl TreeSource for SceneSource<'_> {
     fn carried(&self, _: &[String]) -> Option<Dragged> {
         None
     }
-
-    fn rename_tip(&self, _: &str) -> Option<String> {
-        None
-    }
 }
 
 /// Why the ground's rows take no move, rename or delete.

@@ -196,11 +196,7 @@ pub(super) fn variant(
         .collect();
     let choices: Vec<Choice> = titles
         .iter()
-        .zip(variants)
-        .map(|(title, variant)| Choice {
-            title,
-            about: schema::description(variant.schema),
-        })
+        .map(|title| Choice { title, about: None })
         .collect();
     let width = kinds_width(titles.iter().map(String::as_str));
     let Some(index) = one_of(ui, cx, &choices, picked, path, width) else {
@@ -312,11 +308,7 @@ fn alternative(
     let titles: Vec<String> = among.iter().map(|schema| schema::told_as(schema)).collect();
     let choices: Vec<Choice> = titles
         .iter()
-        .zip(among)
-        .map(|(title, schema)| Choice {
-            title,
-            about: schema::description(schema),
-        })
+        .map(|title| Choice { title, about: None })
         .collect();
     let picked = among
         .iter()

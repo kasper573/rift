@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use engine::core::content::files::without_extension;
 use engine::core::content::gltf;
 use engine::core::content::media::GltfInfos;
 use engine::core::units::Millis;
@@ -18,10 +17,10 @@ use crate::forms::PageHeading;
 use crate::import::elsewhere;
 use crate::import::repair::{ModelPart, PartChoice};
 use crate::import::returning;
+use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::rows;
 use crate::shown::{self, ShownChange, ShownModelCard, ShownModelState, ShownModels};
-use crate::tabs::file_title;
 use crate::views::body;
 
 pub(crate) const EDIT_ELSEWHERE: &str = "Edit in your 3D program";
@@ -44,8 +43,7 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
     let (button, arrow) = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let button =
-                controls::button(ui, EDIT_ELSEWHERE).on_hover_text(file_title(&first.path));
+            let button = controls::button(ui, EDIT_ELSEWHERE);
             let arrow = (models.len() > 1)
                 .then(|| controls::tool(ui, Mark::CaretDown, "Pick which of its files", true));
             (button, arrow)
@@ -95,7 +93,7 @@ pub(crate) fn edit_button(editor: &mut Editor, ui: &mut Ui, models: &[ThingModel
 
 const LISTED: f32 = 420.0;
 fn file_words(model: &ThingModel) -> String {
-    let name = file_title(without_extension(&model.path).unwrap_or(&model.path));
+    let name = title_of_file(&model.path);
     format!("{} · {name}", model.is)
 }
 
@@ -228,33 +226,23 @@ fn nobody_knows(editor: &mut Editor, ui: &mut Ui, model: &str) {
     let mut done = Ok(());
     let mut buttons = Vec::new();
     let rect = card(editor, ui, title, |editor, ui| {
-        panel::subtitled(ui, title, file_title(model));
+        panel::subtitled(ui, title, &title_of_file(model));
         let why = "The game folder is new on this computer, so there is no earlier copy here to \
                    compare it with.";
         ui.add(egui::Label::new(why).wrap());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            let choose = ui.vertical(|ui| {
-                let button = controls::marked_primary(ui, Mark::FolderOpen, "Choose the old file…");
-                ui.label(face::small_faint(
-                    "Compares the two and lists what changed.",
-                ));
-                button
-            });
-            let take = ui.vertical(|ui| {
-                let button = controls::marked(ui, Mark::Check, "Take it as it is");
-                ui.label(face::small_faint("Keeps this model exactly."));
-                button
-            });
-            if choose.inner.clicked()
+            let choose = controls::marked_primary(ui, Mark::FolderOpen, "Choose the old file…");
+            let take = controls::marked(ui, Mark::Check, "Take it as it is");
+            if choose.clicked()
                 && let Some(old) = picked_model(REPLACED_BY)
             {
                 done = returning::compare_with(editor, model, &old);
             }
-            if take.inner.clicked() {
+            if take.clicked() {
                 done = returning::take_as_it_is(editor, model);
             }
-            buttons = vec![choose.inner.rect, take.inner.rect];
+            buttons = vec![choose.rect, take.rect];
         });
     });
     tell(ui, model, rect, ShownModelState::Unknown, buttons);
@@ -269,7 +257,7 @@ fn refused(editor: &mut Editor, ui: &mut Ui, model: &str, reason: &str) {
     let mut done = Ok(());
     let mut buttons = Vec::new();
     let rect = card(editor, ui, title, |editor, ui| {
-        panel::subtitled(ui, title, file_title(model));
+        panel::subtitled(ui, title, &title_of_file(model));
         ui.add(egui::Label::new(reason).wrap());
         ui.add_space(4.0);
         let back = controls::marked_primary(ui, Mark::Undo, "Put back the last good one");
@@ -333,7 +321,7 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&Bo
     let mut chosen = None;
     let mut told = Vec::new();
     let rect = card(editor, ui, "What changed", |_, ui| {
-        panel::subtitled_with(ui, "What changed", file_title(model), |ui| {
+        panel::subtitled_with(ui, "What changed", &title_of_file(model), |ui| {
             put_away = Some(controls::remove(ui, "Put the list away"));
         });
         if lines.is_empty() {

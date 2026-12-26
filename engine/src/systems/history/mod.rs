@@ -9,7 +9,7 @@ use bevy_replication::ServerLink;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ImageRef};
+use crate::core::content::{Content, ImageRef, SchemaMark};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
@@ -23,8 +23,10 @@ use crate::systems::visibility;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct HistorySettings {
-    /// How soon after each other like entries of a character's history count as one, a run of loot
-    /// or kills read as a tally.
+    /// How soon after each other like entries of a character's history count as one.
+    ///
+    /// A run of loot or kills reads as a tally.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     pub merges_within: Seconds,
     /// How many records a character's history keeps. The oldest go first, and the history says it
     /// is trimmed.

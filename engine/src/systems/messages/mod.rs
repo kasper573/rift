@@ -607,6 +607,7 @@ macro_rules! messages {
         pub struct $name {
             $(
                 $(#[$field_meta])*
+                #[schemars(transform = $crate::core::content::SchemaMark::Explained.with(true))]
                 $field: $crate::systems::messages::Phrase,
             )*
         }

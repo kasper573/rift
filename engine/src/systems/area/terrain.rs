@@ -153,10 +153,12 @@ pub struct GrowthLayer {
     /// Without it, it grows wherever the terrain's clumps let it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clumps: Option<Clumps>,
-    /// The least room between two of a stand's props, as a share of the mean of how wide the two
-    /// lie: where two sites crowd each other the wider prop stays, so a stand sown thicker
-    /// than its room allows grows as thick as it can, the large among the small. With none
-    /// they stand wherever they are sown, through one another too.
+    /// The least room between two of a stand's props, as a share of how wide they lie.
+    ///
+    /// Where two sites crowd each other the wider prop stays, so a stand sown thicker than its room
+    /// allows grows as thick as it can, the large among the small. With none they stand wherever
+    /// they are sown, through one another too.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub apart: f32,

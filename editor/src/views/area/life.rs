@@ -789,9 +789,6 @@ fn comes_back(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> bool
     if shown.beside.act.is_some() {
         life.respawn = ComesBack::AsGame;
     }
-    if life.respawn == ComesBack::Never && life.at.is_none() {
-        form::hint(ui, "Not while anyone keeps the ground awake");
-    }
     forms::error_line(ui, cx, &format!("{path}{}", field!(Life, respawn)));
     life.respawn != before
 }

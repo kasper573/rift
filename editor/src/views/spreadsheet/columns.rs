@@ -20,7 +20,7 @@ use ui::egui::Color32;
 use ui::words;
 
 use super::formula::Formula;
-use super::rows::{SheetRows, SpreadsheetRow};
+use super::rows::SpreadsheetRow;
 use super::{CellKind, cells};
 use crate::does::AmountUnit;
 use crate::does::counted::{self, CountedRow};
@@ -32,12 +32,9 @@ use crate::views::look_paste;
 
 /// The id of the column that counts what names a row, and of the one that says where it is kept.
 pub(super) const USED_BY: &str = "#used";
-pub(super) const FILE: &str = "#file";
 
 #[derive(Clone, Debug)]
 pub enum ColumnSource {
-    /// The path of the row's file.
-    File,
     First(Vec<String>),
     /// What one body shows of something worn: of the looks the row has, the one for it.
     WornBy {
@@ -107,7 +104,7 @@ impl SpreadsheetColumn {
                 held.filter(|held| !held.is_null())
                     .or_else(|| row.value.pointer(field!(EquipmentCategoryDef, slot)))
             }
-            ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => None,
+            ColumnSource::UsedBy | ColumnSource::Formula(_) => None,
         };
         held.filter(|held| !held.is_null()).map(Cow::Borrowed)
     }
@@ -168,7 +165,6 @@ impl SpreadsheetColumn {
     /// What the cell of `row` says: nothing where the row has no such thing.
     pub(super) fn text(&self, project: &Project, root: &Value, row: &SpreadsheetRow) -> String {
         match &self.source {
-            ColumnSource::File => row.key.clone(),
             ColumnSource::UsedBy => match row.used {
                 0 => "nothing".to_owned(),
                 count => words::counted(count, "place"),
@@ -280,10 +276,7 @@ impl SpreadsheetColumn {
 
     /// Whether a cell of the column is written into its row, rather than read off it.
     pub fn editable(&self) -> bool {
-        !matches!(
-            self.source,
-            ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_)
-        )
+        !matches!(self.source, ColumnSource::UsedBy | ColumnSource::Formula(_))
     }
 
     pub(super) fn holds(&self, root: &Value) -> CellHolds {
@@ -349,7 +342,6 @@ impl SpreadsheetColumn {
         let longest = longest.unwrap_or_default().max(self.title.chars().count());
         let titled = longest as f32 * 7.4 + 30.0;
         let least = match (&self.source, self.numeric) {
-            (ColumnSource::File, _) => 320.0,
             (_, true) => 84.0,
             _ => match self.cell {
                 CellKind::Tune(_) => 90.0,
@@ -435,7 +427,7 @@ pub(super) fn two_places(number: f64) -> f64 {
 /// Every column the table of `table` can show, in the order its page has them.
 pub(super) fn columns_of(
     project: &Project,
-    (sheet, rows): (&SheetRows, &[SpreadsheetRow]),
+    rows: &[SpreadsheetRow],
     table: &str,
 ) -> Vec<SpreadsheetColumn> {
     let mut columns = Vec::new();
@@ -467,9 +459,6 @@ pub(super) fn columns_of(
     }
     add_whole_look(root, table, &mut columns);
     columns.push(read_off(USED_BY, "Used by", ColumnSource::UsedBy));
-    if *sheet == SheetRows::Files {
-        columns.push(read_off(FILE, "File", ColumnSource::File));
-    }
     columns
 }
 
@@ -489,7 +478,6 @@ fn read_off(id: &str, title: &str, source: ColumnSource) -> SpreadsheetColumn {
 pub(super) fn formula_column(formula: Formula) -> SpreadsheetColumn {
     SpreadsheetColumn {
         numeric: true,
-        about: Some("Worked out from the row; never written to the game".to_owned()),
         ..read_off(
             &formula_id(&formula.text),
             &formula.text.clone(),
@@ -510,8 +498,6 @@ fn merge_worn(columns: &mut Vec<SpreadsheetColumn>) {
     columns.retain(|column| column.id != slot);
     if let Some(column) = columns.iter_mut().find(|column| column.id == held) {
         column.title = "Held or worn".to_owned();
-        column.about =
-            Some("Whether its things are held, or where on the body they are worn".into());
         column.source = ColumnSource::HeldOrWorn;
     }
 }
@@ -543,7 +529,7 @@ fn part_worn_looks(project: &Project, root: &Value, columns: &mut Vec<Spreadshee
         .map(|body| SpreadsheetColumn {
             id: format!("{}/{body}", looks.id),
             title: format!("{} · {}", looks.title, forms::name_of_thing(project, &body)),
-            about: Some("What the body shows of it, on whoever wears it".to_owned()),
+            about: None,
             schema: look.clone(),
             numeric: false,
             cell: CellKind::Worn,
@@ -584,9 +570,7 @@ fn field_column(
     SpreadsheetColumn {
         id: path.join("."),
         title: titles.join(" · "),
-        about: schema::description(schema)
-            .or_else(|| schema::description(held))
-            .map(str::to_owned),
+        about: forms::explanation(root, schema).map(str::to_owned),
         cell: kind_of(table, &path),
         numeric: plain(held)
             && matches!(
@@ -620,7 +604,6 @@ fn counted_columns(
     }];
     if row.has_unit() {
         columns.push(SpreadsheetColumn {
-            about: Some("Whether it is counted in points or in percent".to_owned()),
             ..read_off(
                 &format!("{}/unit", row.id()),
                 &format!("{title} · unit"),
@@ -694,9 +677,9 @@ pub(super) fn first_columns(
     rows: &[SpreadsheetRow],
 ) -> Vec<String> {
     let name = registry().name_field(table);
-    let shown = columns.iter().filter(|column| {
-        Some(column.id.as_str()) != name && !matches!(column.source, ColumnSource::File)
-    });
+    let shown = columns
+        .iter()
+        .filter(|column| Some(column.id.as_str()) != name);
     let shown = shown.filter(|column| column.id != PICTURE);
     if rules::lists(table) {
         return shown.map(|column| column.id.clone()).collect();

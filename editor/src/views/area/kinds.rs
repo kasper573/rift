@@ -168,20 +168,6 @@ impl ReadyCard {
         }
     }
 
-    /// What it lays, in the line its card says when pointed at.
-    pub fn says(self) -> &'static str {
-        match self {
-            ReadyCard::Spot => "A spot players use, with nothing to see there",
-            ReadyCard::PlaceName => "A place with a name players read",
-            ReadyCard::SafeGround => "A place the wild keep out of",
-            ReadyCard::Sound => "A place where a sound is heard",
-            ReadyCard::Fog => "A place where fog lies",
-            ReadyCard::Trigger => "A place that does something when someone enters",
-            ReadyCard::Door => "A door here and its other end in another area",
-            ReadyCard::Scatter => "A place strewn with props",
-        }
-    }
-
     /// What stands for it on its card.
     pub fn icon(self) -> KindIcon {
         let (glyph, family) = match self {
@@ -292,19 +278,6 @@ impl Shelf {
             Shelf::Build
         } else {
             Shelf::Things
-        }
-    }
-
-    /// What belongs on it, in the line an empty shelf says.
-    pub fn says(self) -> &'static str {
-        match self {
-            Shelf::Ground => "The card that shapes the ground, terrains to paint it and liquids.",
-            Shelf::Build => "Buildings, walls, floors, ways, doors and windows.",
-            Shelf::Things => "Props, spots to click and groups.",
-            Shelf::Life => "Creatures and people, and what is harvested and grows again.",
-            Shelf::Places => {
-                "Places: a name, safe ground, sound, fog, a trigger, a door, a scatter."
-            }
         }
     }
 

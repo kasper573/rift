@@ -197,9 +197,6 @@ fn sheet(editor: &mut Editor, ui: &mut Ui, table: &str) {
 fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view: &mut TableView) {
     let title = title_of(table);
     let counted = match sheet.rows.len() {
-        _ if rules::lists(table) => {
-            format!("{} · one file", words::counted(sheet.total, "row"))
-        }
         shown if shown == sheet.total => shown.to_string(),
         shown => format!("{shown} of {}", sheet.total),
     };
@@ -221,9 +218,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view:
                     .show(|ui| pick_columns(ui, sheet, view));
                 let mut told = [Some(columns.rect), None, None];
                 if plain {
-                    let work = controls::button(ui, "Expression column…").on_hover_text(
-                        "Worked out from the other columns of each row, and never written to the game",
-                    );
+                    let work = controls::button(ui, "Expression column…");
                     told[1] = Some(work.rect);
                     if work.clicked() {
                         begin_formula(editor, table, None);
@@ -338,8 +333,7 @@ fn formula_box(
             id: ui.id().with("expression column"),
             hint: "Price / (Price + 50)",
             help: ExpressionHelp {
-                about: "Worked out for each row from its other columns. Type numbers and the names \
-                        of columns, joined by signs and brackets: Price / (Price + 50).",
+                about: "",
                 takes: &[kind_of(ValueType::Number)],
             },
             refused: draft.refused.is_some(),

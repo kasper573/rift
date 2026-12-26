@@ -14,10 +14,12 @@ use crate::core::units::{Celsius, Degrees, Meters};
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct MadeGround {
     /// How many thousandths of the difference between its neighbours a made height may stray by.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub detail: u16,
     /// How many thousandths of the distance between its neighbours a made height may stray by.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roughness: u16,

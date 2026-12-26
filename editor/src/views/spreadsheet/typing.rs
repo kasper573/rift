@@ -18,7 +18,6 @@ use crate::forms;
 use crate::names::in_words;
 use crate::project::{ContentEdit, Project};
 use crate::relative::{is_relative, number_typed, time_typed};
-use crate::rules;
 use crate::schema::{self, Bounds};
 
 /// A cell and what is to stand in it: nothing where it is emptied.
@@ -154,7 +153,7 @@ pub(super) fn places_worn(project: &Project, root: &Value) -> Vec<(String, Strin
     let held_as = schema::words_of(root, schema::non_null(root, held));
     let mut places: Vec<(String, String)> = held_as
         .into_iter()
-        .map(|(word, _)| {
+        .map(|word| {
             let called = schema::called(root, held, &word);
             (word, called)
         })
@@ -252,7 +251,7 @@ pub(super) fn write(
 
 fn put(project: &Project, table: &str, fields: &mut Value, cell: &CellWrite) {
     match &cell.column.source {
-        ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => {}
+        ColumnSource::UsedBy | ColumnSource::Formula(_) => {}
         ColumnSource::Amount(counted) => counted.put_amount(fields, cell.value.clone()),
         ColumnSource::Unit(counted) => counted.put_unit(fields, cell.value.as_ref()),
         ColumnSource::First(path) => set_path(fields, path, cell.value.clone()),
@@ -314,9 +313,4 @@ fn set_path(target: &mut Value, path: &[String], value: Option<Value>) {
             fields.shift_remove(last);
         }
     }
-}
-
-/// What the file of a row is called where a table is copied and pasted by it.
-pub(super) fn is_rule(table: &str) -> bool {
-    rules::lists(table)
 }

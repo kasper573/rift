@@ -28,9 +28,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
     let steps = xp.len().max(1);
     let own = states_own(cx, class);
     forms::headed(ui, cx, "Levels");
-    ui.label(face::small_faint(
-        "What a character of each level has, over what every player starts with",
-    ));
     let mut places = vec![points.to_owned()];
     if own {
         places.push(experience.to_owned());
@@ -155,7 +152,7 @@ fn row(cx: &FormCx, class: &Map<String, Value>, at: &str) -> NumberedRow {
         } else {
             schema::label(name, field)
         },
-        about: forms::about(cx.root, field).map(str::to_owned),
+        about: forms::explanation(cx.root, field).map(str::to_owned),
         of: of.unwrap_or(Value::Null),
         at: at.to_owned(),
         held: Numbers::of(held),

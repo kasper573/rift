@@ -64,9 +64,7 @@ pub(super) fn show(
             out.actions
                 .push(AreaAction::ChangeForEveryCopy(node.to_owned()));
         }
-        every
-            .on_hover_text("Puts what this copy has of its own into the group, for every copy")
-            .on_disabled_hover_text("This copy says nothing of its own");
+        every.on_disabled_hover_text("This copy says nothing of its own");
     });
     let turned = typed_over(
         ui,
@@ -288,9 +286,7 @@ fn part_fields(
             1 => "This list stands alone",
             _ => "These lists stand alone",
         };
-        ui.label(theme::muted(said).size(12.5)).on_hover_text(format!(
-            "A list changed here is all this copy's own: what {group} changes in it no longer comes here"
-        ));
+        ui.label(theme::muted(said).size(12.5));
     });
     told
 }

@@ -15,13 +15,13 @@ use crate::rules;
 use crate::schema;
 use crate::widgets;
 
-/// How many places name the thing or the file at `path`: what its *Used by* says.
+/// How many places use the thing or the file at `path`: what its *Used by* says.
 pub(crate) fn count(editor: &Editor, path: &str) -> usize {
     let project = editor.project.as_ref();
-    project.map_or(0, |project| project.places_naming(path).len())
+    project.map_or(0, |project| project.uses_of(path))
 }
 
-/// The list *Used by* opens at `opener`: the places that name the thing or the file at `path`.
+/// The list *Used by* opens at `opener`: the places that use the thing or the file at `path`.
 pub(crate) fn used_by(editor: &mut Editor, opener: &egui::Response, path: &str) {
     egui::Popup::from_toggle_button_response(opener)
         .width(WIDTH)
@@ -36,22 +36,31 @@ const WIDTH: f32 = 380.0;
 const TALLEST: f32 = 420.0;
 const ROW: f32 = 26.0;
 
-/// Every place that names the thing or the file at `path`, those a thing names it at in one field
+/// Every place that uses the thing or the file at `path`, those a thing names it at in one field
 /// together: what *Used by* opens, and what a page that shows it standing draws. Whether one was
-/// pressed, which opens what names it.
+/// pressed, which opens what uses it.
 pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let Some(project) = &editor.project else {
         return false;
     };
     let mut groups: Vec<FieldUsages> = Vec::new();
-    let mut total = 0;
-    for usage in project.places_naming(path) {
-        total += 1;
-        let row = (usage.file == RULES_FILE)
-            .then(|| rules::split(project, &usage.pointer))
+    let named = project
+        .places_naming(path)
+        .into_iter()
+        .map(|usage| (&usage.file, &usage.pointer, None));
+    let reached = project
+        .reached_by_kind(path)
+        .iter()
+        .map(|reach| (&reach.place.file, &reach.place.pointer, Some(&reach.kind)));
+    for (file, pointer, kind) in named.chain(reached) {
+        let row = (file == RULES_FILE)
+            .then(|| rules::split(project, pointer))
             .flatten();
-        let (thing, within) = row.unwrap_or_else(|| (usage.file.clone(), &usage.pointer));
-        let field = crate::rows::field_of(project, &usage.file, within);
+        let (thing, within) = row.unwrap_or_else(|| (file.clone(), pointer));
+        let field = match kind {
+            Some(kind) => kind.clone(),
+            None => crate::rows::field_of(project, file, within),
+        };
         match groups
             .iter_mut()
             .find(|group| group.thing == thing && group.field == field)
@@ -64,9 +73,10 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
             }),
         }
     }
-    form::section_count(ui, "Used by", total);
+    let count: usize = groups.iter().map(|group| group.count).sum();
+    form::section_count(ui, "Used by", count);
     if groups.is_empty() {
-        form::hint(ui, "nothing names this file");
+        form::hint(ui, "nothing yet");
         return false;
     }
     let mut open = None;
@@ -141,7 +151,6 @@ fn place(editor: &mut Editor, ui: &mut Ui, group: &FieldUsages) -> egui::Respons
 }
 
 pub(crate) fn show_asset(editor: &mut Editor, ui: &mut Ui, path: &str) {
-    ui.label(face::mono(path.to_owned()).color(theme::CODE));
     if path.ends_with(&format!(".{NOTE_EXTENSION}")) {
         show_note(editor, ui, path);
         return;

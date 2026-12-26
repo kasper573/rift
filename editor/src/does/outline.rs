@@ -22,6 +22,7 @@ use crate::expression::Known;
 use crate::forms::{self, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::landing::{ComesInSight, PagePlace};
+use crate::names::in_words;
 use crate::picker;
 use crate::project::Project;
 use crate::reaches::{ItemVerb, QuestVerb, item_reach, quest_reach};
@@ -1959,7 +1960,7 @@ pub(super) fn asked(
         return changed;
     };
     for (input, ask) in &asks.asks {
-        let label = egui::WidgetText::from(face::secondary(ask.label.as_str()));
+        let label = egui::WidgetText::from(face::secondary(in_words(input)));
         let label = label.into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),

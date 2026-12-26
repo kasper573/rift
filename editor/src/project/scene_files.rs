@@ -128,7 +128,12 @@ fn group_written(
     reader
         .write_fields(path, &**group.file())
         .map(|(_, bytes)| FileBytes::from(bytes))
-        .map_err(|error| format!("{} does not write: {error}", crate::tabs::shown_path(path)))
+        .map_err(|error| {
+            format!(
+                "{} does not write: {error}",
+                crate::names::title_of_file(path)
+            )
+        })
 }
 
 /// Whether writing the scene that `bytes`, a scene file of the bundle at `bundle`, holds makes

@@ -91,9 +91,11 @@ const SKY_RESTED: u8 = 30;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SkyLook {
-    /// How many metres of air a metre of the world stands for: enough that the sky's horizon
-    /// shows its haze band from the heights the camera stands at, and no more, so what stands
-    /// near keeps its own colour.
+    /// How many metres of air a metre of the world stands for.
+    ///
+    /// Enough that the sky's horizon shows its haze band from the heights the camera stands at, and
+    /// no more, so what stands near keeps its own colour.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub air_per_metre: f32,
     /// How much dust dry air holds, of an Earth's on a clear day: the haze that whitens the
     /// horizon and glows round the sun.
@@ -101,6 +103,7 @@ pub struct SkyLook {
     /// The colour of the land past the world's edge, which the far air stands over.
     pub far_ground: Rgb,
     /// How moist cloud of no water at all leaves the air, of saturated.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
     pub moisture_of_cloud: f32,
     /// How much the sky lights everything from above, of the atmosphere's own brightness.
     pub sky_light: f32,

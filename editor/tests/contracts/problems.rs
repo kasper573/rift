@@ -385,7 +385,7 @@ fn a_value_the_rest_of_the_game_asks_of_a_thing_is_marked_needed_where_its_line_
 }
 
 #[test]
-fn what_no_player_comes_to_stops_the_game_and_is_mended_where_it_appears() {
+fn what_no_player_comes_to_stops_the_game_and_leads_to_its_page() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hunt = path("quest", "hunt");
     let talk = json!({
@@ -439,11 +439,6 @@ fn what_no_player_comes_to_stops_the_game_and_is_mended_where_it_appears() {
         Some(path("quest", "errand"))
     );
     let page = Page::of(&mut editor, "quest", "errand");
-    let (_, marked) = editor.form.landing.marked().expect("a place");
-    assert!(
-        marked.is_some(),
-        "the page comes to where the quest appears"
-    );
     assert_eq!(
         page.needs, None,
         "the line under its name is for what it lacks itself"

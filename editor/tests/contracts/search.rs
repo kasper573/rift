@@ -98,21 +98,21 @@ fn place(answer: &SearchAnswer) -> PagePlace {
 }
 
 #[test]
-fn a_thing_is_found_by_its_name_its_file_and_its_kind_the_start_of_a_word_first() {
+fn a_thing_is_found_by_its_name_and_its_kind_and_never_by_its_file_the_start_of_a_word_first() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = open(&scratch);
     for (typed, found) in [
         ("venom", vec!["Venom Vial", "Antivenom"]),
         ("VIAL venom", vec!["Venom Vial"]),
         ("creme brulee", vec!["Crème Brûlée"]),
-        ("flask", vec!["Antivenom"]),
+        ("flask", vec![]),
         ("item venom", vec!["Venom Vial", "Antivenom"]),
         ("creature venom", vec![]),
         ("creature tom", vec!["Old Tom"]),
         ("embers", vec!["Embers"]),
-        ("damage type oven", vec!["Embers"]),
-        (&path("item", "flask"), vec!["Antivenom"]),
-        ("outcry", vec!["Out Cry", "Outcry Far"]),
+        ("damage type embers", vec!["Embers"]),
+        (&path("item", "flask"), vec![]),
+        ("outcry", vec!["Outcry Far"]),
     ] {
         let mut things = of_sort(&mut editor, AnswerSort::Things, typed);
         things.retain(|thing| thing.kind.as_deref() != Some("picture"));

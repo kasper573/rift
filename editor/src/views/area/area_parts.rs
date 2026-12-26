@@ -231,7 +231,6 @@ pub(super) fn light(editor: &mut Editor, ui: &mut Ui, view_key: &str, bundle: &s
         turned = FoldCard {
             id: egui::Id::new(("area light", bundle)),
             title: "Light",
-            about: None,
             sentence: &sentence,
             state: FieldState::Empty,
             said: None,

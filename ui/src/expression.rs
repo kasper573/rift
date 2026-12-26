@@ -131,7 +131,9 @@ impl ExpressionField<'_> {
         });
         let mark = mark.inner;
         float::tooltip(&mark, |ui| {
-            ui.label(self.help.about);
+            if !self.help.about.is_empty() {
+                ui.label(self.help.about);
+            }
             if !self.help.takes.is_empty() {
                 ui.label(takes_job(self.help.takes));
             }

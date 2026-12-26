@@ -227,7 +227,7 @@ fn clips(content: &Content, body: &BodyDef) -> Vec<NameChoice> {
         .into_iter()
         .chain(used)
         .map(|clip| {
-            let file = crate::tabs::file_title(clip.file.as_str());
+            let file = crate::names::title_of_file(clip.file.as_str());
             NameChoice::new(clip.name.as_str(), format!("in {file}"))
         })
         .collect()

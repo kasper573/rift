@@ -176,7 +176,7 @@ fn a_list_names_things_as_players_read_them_in_a_group_a_folder_once_they_lie_in
 }
 
 #[test]
-fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_leads_to() {
+fn the_filter_finds_by_name_alone_and_not_used_leaves_only_what_nothing_leads_to() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(
         camp()
@@ -188,7 +188,7 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
     );
     show_kind(&mut editor, "npc");
 
-    for (typed, found) in [("snar", 1), ("GOBLIN", 1), ("", 2), ("no such", 0)] {
+    for (typed, found) in [("snar", 1), ("GOBLIN", 0), ("", 2), ("no such", 0)] {
         editor.lists.filter = typed.to_owned();
         assert_eq!(everything(&mut editor).len(), found, "{typed}");
     }
@@ -230,7 +230,7 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
 
     show_kind(&mut editor, "quest");
     let drawn = window.frame(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text.starts_with("No quests yet. A quest asks")));
+    assert!(drawn.any(|text| text == "No quests yet."));
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn a_file_moved_on_disk_breaks_what_names_it_until_it_is_pointed_there_in_one_st
 }
 
 #[test]
-fn a_folder_moved_on_disk_is_followed_file_by_file_and_said_to_be_a_folder() {
+fn a_folder_moved_on_disk_is_followed_file_by_file_and_told_as_one() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(
         camp().item("cap", json!({ "category": "material" })),
@@ -446,7 +446,7 @@ fn a_folder_moved_on_disk_is_followed_file_by_file_and_said_to_be_a_folder() {
     );
     let summary = moves::moved_outside_summary(&moved, &project.files.index());
     assert!(
-        summary.starts_with("A folder moved on disk, icons to kit/icons"),
+        summary.starts_with("Another program moved Icons into Kit, and"),
         "{summary}"
     );
     moves::repoint(&mut editor, &moved).expect("pointed");
@@ -660,7 +660,7 @@ fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
     assert!(editor.lists.shows_scene());
     editor.open_path(&path("npc", "orc"));
     assert!(!editor.lists.shows_scene(), "another page has no scene");
-    editor.go_back();
+    editor.open_path(&area());
     assert!(editor.lists.shows_scene());
 }
 

@@ -60,10 +60,6 @@ pub(crate) fn save_for_reuse_dialog(
             }
         });
         ui.add_space(6.0);
-        ui.label(
-            theme::muted("What you selected becomes its first copy, and every copy follows it.")
-                .size(13.0),
-        );
         if let Some(error) = &asked.error {
             ui.colored_label(theme::DANGER, error);
         }

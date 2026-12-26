@@ -1,22 +1,21 @@
-//! The areas a terrain, a liquid or a weather is used by: how many, which, and how one of several
-//! areas takes a file of its own in its place.
+//! The areas a terrain, a liquid or a weather is used by, and how one of several takes a file of its
+//! own in its place.
 
-use engine::core::content::{ContentFile, fields_file, name_of, parent_of};
+use engine::core::content::{ContentFile, fields_file, name_of, parent_of, table_of};
 use engine::systems::area::AreaDef;
-use engine::systems::area::terrain::TerrainDef;
-use engine::systems::liquid::LiquidDef;
-use ui::egui::{self, Ui};
-use ui::{chip, controls, form, link, menu, theme, words};
+use ui::controls;
+use ui::egui::Ui;
 
 use crate::app::Editor;
-use crate::appears;
-use crate::project::{ContentEdit, FileBytes, Project};
+use crate::project::files::content_holding;
+use crate::project::{ContentEdit, FileBytes, Project, scene_kept_in};
 use crate::rows;
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
+use crate::usages::ContentUsage;
 
 /// The areas that use the thing at `key`, in the order of their paths.
 pub(crate) fn using(project: &Project, key: &str) -> Vec<String> {
-    let areas = appears::areas_naming(project, key).into_iter();
+    let areas = naming(project, key).into_iter();
     areas.map(|(area, _)| area).collect()
 }
 
@@ -28,55 +27,19 @@ pub(crate) fn opened_from(editor: &Editor) -> Option<String> {
     }
 }
 
-/// What the head of the page of the thing at `key`, of `table`, says of the areas that use it:
-/// how many paint or lay it, and, opened from one of several, the button that gives that area a
-/// file of its own.
-pub(crate) fn head(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+/// The button at the head of the page of the thing at `key`, of `table`, that gives the area the
+/// page was opened from a file of its own, where the thing is that of several areas.
+pub(crate) fn make_own_button(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(project) = &editor.project else {
         return;
     };
     let areas = using(project, key);
-    let does = match table {
-        TerrainDef::TABLE => Some("Painted in"),
-        LiquidDef::TABLE => Some("Laid in"),
-        _ => None,
-    };
-    let mut opened = None;
-    if let Some(does) = does {
-        let text = match areas.len() {
-            0 => format!("{does} no area yet"),
-            count => format!("{does} {}", words::counted(count, "area")),
-        };
-        let listed = chip::picker(ui, text, theme::INPUT, theme::MUTED);
-        egui::Popup::menu(&listed).show(|ui| {
-            if areas.is_empty() {
-                form::hint(ui, "An area's brush puts it there.");
-            }
-            for area in &areas {
-                let entry = menu::entry(ui, editor.name_of(area)).on_hover_text(shown_path(area));
-                if let Some(press) = link::pressed(&entry) {
-                    opened = Some((area.clone(), press));
-                    ui.close();
-                }
-            }
-        });
-    }
-    if let Some((area, press)) = opened {
-        editor.follow(press, |editor| editor.open_row(AreaDef::TABLE, &area));
-        return;
-    }
     let from = opened_from(editor).filter(|from| areas.len() > 1 && areas.contains(from));
-    if let Some(from) = from {
-        let said = format!(
-            "Gives {} a copy based on this one in its place. Nothing on its ground changes.",
-            editor.name_of(&from)
-        );
-        let own = controls::button(ui, "Make it this area's own").on_hover_text(said);
-        if own.clicked()
-            && let Err(reason) = make_own(editor, table, key, &from)
-        {
-            editor.warn(reason);
-        }
+    if let Some(from) = from
+        && controls::button(ui, "Make it this area's own").clicked()
+        && let Err(reason) = make_own(editor, table, key, &from)
+    {
+        editor.warn(reason);
     }
 }
 
@@ -91,8 +54,8 @@ pub(crate) fn make_own(
 ) -> Result<String, String> {
     let (called, area_called) = (editor.name_of(key), editor.name_of(area));
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut naming = appears::areas_naming(project, key).into_iter();
-    let (_, named) = naming
+    let (_, named) = naming(project, key)
+        .into_iter()
         .find(|(naming, _)| naming == area)
         .ok_or_else(|| format!("{area_called} doesn't use {called}"))?;
     let name = rows::name_from(&format!("{} {}", name_of(area), name_of(key)));
@@ -113,4 +76,26 @@ pub(crate) fn make_own(
     editor.form.last_used.used(table, &own);
     editor.open_row(table, &own);
     Ok(own)
+}
+
+/// The areas that name the thing at `path` as the game reads each, in the order of their paths,
+/// with where: in its own file, in that of one it is based on, or in what every area starts with.
+/// A scene names a ground only as where something lives, which lays none of it.
+fn naming<'p>(project: &'p Project, path: &str) -> Vec<(String, Vec<&'p ContentUsage>)> {
+    let mut usages = project.places_naming(path);
+    usages.retain(|usage| {
+        let thing = content_holding(&usage.file).unwrap_or(&usage.file);
+        table_of(thing) == Some(AreaDef::TABLE) && scene_kept_in(&usage.file).is_none()
+    });
+    let mut areas = project.names_of(AreaDef::TABLE);
+    areas.sort();
+    areas
+        .into_iter()
+        .filter_map(|area| {
+            let laid = project.laid_json(&area)?;
+            let names = |usage: &&ContentUsage| usage.named_in(&laid).as_deref() == Some(path);
+            let named: Vec<_> = usages.iter().copied().filter(names).collect();
+            (!named.is_empty()).then_some((area, named))
+        })
+        .collect()
 }

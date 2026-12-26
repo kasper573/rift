@@ -43,11 +43,6 @@ const PICTURES: usize = 8;
 
 fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: bool) {
     let title = EditorPage::title_of_several(table, keys.len());
-    let reaches = match (edited, keys.len()) {
-        (true, 2) => "An edit here reaches both.".to_owned(),
-        (true, count) => format!("An edit here reaches all {}.", words::number(count)),
-        (false, _) => "They have no value in common to edit.".to_owned(),
-    };
     let ((), (delete, duplicate, paste_look)) = ui
         .horizontal(|ui| {
             ui.set_min_height(PICTURE);
@@ -63,7 +58,11 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(theme::strong(&title).size(20.0));
-                        ui.label(face::small_faint(&reaches));
+                        ui.label(face::small_faint(if edited {
+                            "+20%, *1.2 or +5 changes each number by its own"
+                        } else {
+                            "They have no value in common to edit."
+                        }));
                     });
                 },
                 |editor, ui| {

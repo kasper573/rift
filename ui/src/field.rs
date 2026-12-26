@@ -285,10 +285,9 @@ pub fn beside_of(
         FieldState::Needed => {
             if wordy {
                 controls::pill(ui, "needed", Pill::Rubric);
-                ui.add(Label::new(face::small_faint("the game waits for it")).truncate());
             } else {
                 glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
-                response.on_hover_text("Needed: the game waits for it");
+                response.on_hover_text("Needed");
             }
         }
         FieldState::Inherited { from, off } => {

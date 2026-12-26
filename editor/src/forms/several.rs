@@ -9,7 +9,7 @@ use engine::core::content::based::Layer;
 use engine::core::content::locate::{escape, unescape};
 use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
-use ui::field::{FieldAct, FieldRoom, FieldRow, FieldShown, FieldState};
+use ui::field::{FieldAct, FieldRow, FieldShown, FieldState};
 use ui::fold::FoldCard;
 use ui::{controls, list_row, menu, words};
 
@@ -731,10 +731,6 @@ pub(super) fn shared_rows(
             (None, Some((word, _))) => schema::title(word),
             (None, None) => schema::title(&noun_at(path)),
         };
-        let said_by = kind.map(|variant| variant.schema);
-        let about = said_by
-            .or(keyed.map(|(_, held)| held))
-            .and_then(schema::description);
         let said = format!("{having} of {of} have this");
         let some = having < of;
         let stands = if some {
@@ -751,7 +747,6 @@ pub(super) fn shared_rows(
         let shown = FoldCard {
             id: egui::Id::new(("shared row", &folds)),
             title: &title,
-            about: about.filter(|_| cx.room == FieldRoom::Page),
             sentence: &sentence,
             state: stands.state(),
             said: some.then_some(said.as_str()),
@@ -882,7 +877,7 @@ pub(super) fn differing(
     let mut replaced: Option<Option<Value>> = None;
     let shown = FieldRow {
         label: &title,
-        about: super::about(cx.root, field.schema),
+        about: super::explanation(cx.root, field.schema),
         state: match stands {
             Standing::HeldBySome { said, .. } => FieldState::HeldBySome { said },
             _ => FieldState::Mixed { said: None },

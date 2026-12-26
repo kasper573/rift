@@ -1,4 +1,4 @@
-//! What wearing an item comes to for whoever *Play* plays as.
+//! What a boost comes to for whoever *Play* plays as.
 
 use engine::core::content::Content;
 use engine::core::script::{OwnerRow, Scripts};
@@ -6,33 +6,9 @@ use engine::systems::GameSettings;
 use engine::systems::actor::ActorModel;
 use engine::systems::equipment;
 use engine::systems::item::{ItemDef, ItemId};
-use engine::systems::messages;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::stat::{self, BoostBy, StatKind};
 use engine::systems::status::effects::BoostsStat;
-use strum::VariantArray;
-
-/// The stats the item at `path` changes on `character`, from what each is without it to what it
-/// is with it on: none for what isn't worn, and for what changes no stat outright.
-pub(crate) fn worn_by(
-    content: &Content,
-    character: &TestCharacterDef,
-    path: &str,
-) -> Option<String> {
-    let item = content.by_path::<ItemDef>(path)?;
-    let (others, with) = put_on(content, character, item)?;
-    let words = &messages::of(content).stat;
-    let changes: Vec<String> = StatKind::VARIANTS
-        .iter()
-        .filter_map(|&kind| {
-            let before = stat_of(content, character, &others, kind, None);
-            let after = stat_of(content, character, &with, kind, None);
-            let name = kind.named(words).to_lowercase();
-            (before != after).then(|| format!("{name} {} → {}", rounded(before), rounded(after)))
-        })
-        .collect();
-    (!changes.is_empty()).then(|| changes.join(" · "))
-}
 
 /// The stat `kind` of `character` without the thing a boost is of, and with it and each of
 /// `boosts` alone of what it does, one after the other: `worn` is where the thing lies when it is

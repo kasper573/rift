@@ -53,6 +53,10 @@ pub enum SchemaMark {
     /// The fields of a group of which only the thing a file describes, or what it is based on, can
     /// state one, and must state one at least.
     EitherOf,
+    /// A field whose name and place leave unsaid what it does, however well it is named: what its
+    /// page says under it is the first paragraph of its description. No other description reaches a
+    /// designer.
+    Explained,
     /// A field only the thing a file describes, or what it is based on, can state: no default file
     /// may.
     Essential,
@@ -140,8 +144,6 @@ pub enum SchemaMark {
     Unit,
     /// A list whose order means nothing.
     Unordered,
-    /// What a list is for, in words.
-    Usage,
     /// Words a player reads: the text itself, or every text a list or a map holds.
     Words,
     /// What files name a row of the game's rules by, kept beside its type's own fields.
@@ -185,6 +187,7 @@ impl SchemaMark {
                 | SchemaMark::Blank
                 | SchemaMark::Called
                 | SchemaMark::ComesTo
+                | SchemaMark::Explained
                 | SchemaMark::Lacked
                 | SchemaMark::Least
                 | SchemaMark::Part
@@ -196,7 +199,6 @@ impl SchemaMark {
                 | SchemaMark::Tabled
                 | SchemaMark::Ticked
                 | SchemaMark::Unordered
-                | SchemaMark::Usage
         )
     }
 

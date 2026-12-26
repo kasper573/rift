@@ -19,7 +19,7 @@ use crate::picker::base::BaseSource;
 use crate::picker::{self, Chosen, PickedKey};
 use crate::project::{ContentEdit, FileBytes};
 use crate::shown::{self, ShownBasedOn};
-use crate::tabs::{EditorPage, shown_path};
+use crate::tabs::EditorPage;
 use crate::thing_menu::{self, MenuOn, ThingMenu};
 use crate::views::area::{catalogue, kinds};
 use crate::views::body::files;
@@ -53,7 +53,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                     editor,
                     |editor, ui| {
                         if named {
-                            naming::boxes(editor, ui);
+                            naming::name_box(editor, ui);
                         } else {
                             titled(editor, ui, &name, table, key);
                         }
@@ -72,7 +72,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             ui.horizontal_wrapped(|ui| {
                 based_on(editor, ui, table, key);
                 used_by(editor, ui, key);
-                world::areas::head(editor, ui, table, key);
+                world::areas::make_own_button(editor, ui, table, key);
                 based_on_this(editor, ui, table, key);
                 try_this::why_not(editor, ui, key);
                 put_in_the_world(editor, ui, table, key);
@@ -130,7 +130,7 @@ fn head_of_default(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             });
             let use_it = if things == 1 { "uses it" } else { "use it" };
             ui.label(face::small_faint(format!(
-                "what every {one} starts from · {} {use_it}",
+                "{} {use_it}",
                 words::thousands(things)
             )));
         });
@@ -188,7 +188,7 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
         room,
         egui::TextStyle::Heading,
     );
-    ui.add(Label::new(title)).on_hover_text(shown_path(key));
+    ui.add(Label::new(title));
     if let Some(kind) = kind {
         ui.label(face::TextRole::Band.widget_text(&kind, theme::MUTED));
     }
@@ -272,7 +272,7 @@ fn based_on_this(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let mut opened = None;
     egui::Popup::menu(&chip).show(|ui| {
         for path in &based {
-            let entry = menu::entry(ui, editor.name_of(path)).on_hover_text(shown_path(path));
+            let entry = menu::entry(ui, editor.name_of(path));
             if let Some(press) = link::pressed(&entry) {
                 opened = Some((path.clone(), press));
                 ui.close();
@@ -315,13 +315,9 @@ fn based_on(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             chip::picker(ui, text.as_str(), theme::INPUT, theme::MUTED)
         })
         .inner;
-    let chip = match (&refused, &base) {
-        (Some(refused), _) => chip.on_disabled_hover_text(refused),
-        (None, Some(base)) => chip.on_hover_text(shown_path(base)),
-        (None, None) => chip.on_hover_text(
-            "It stays as it is. What it has alike with the thing picked comes from there from then \
-             on, as that changes; what it lacks stays off until you take it back",
-        ),
+    let chip = match &refused {
+        Some(refused) => chip.on_disabled_hover_text(refused),
+        None => chip,
     };
     let mut off = None;
     let mut written = None;

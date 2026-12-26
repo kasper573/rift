@@ -6,8 +6,7 @@ use std::time::Duration;
 use engine::core::render::video;
 
 use ui::egui::{self, Ui};
-use ui::float::Hinted;
-use ui::{controls, face, form, menu, sheet};
+use ui::{controls, form, menu, sheet};
 
 use super::resize_text;
 use crate::app::Editor;
@@ -49,7 +48,7 @@ fn reading(editor: &mut Editor, ui: &mut Ui) {
             ui.label(format!("{:.0} %", size.0 * 100.0));
         });
         ui.end_row();
-        controls::toggle(ui, "Less motion", &mut still).hinted("Nothing flashes, slides or fades");
+        controls::toggle(ui, "Less motion", &mut still);
         ui.end_row();
     });
     if still != editor.settings.less_motion {
@@ -91,7 +90,7 @@ fn models(editor: &mut Editor, ui: &mut Ui) {
         ui.label("3D program");
         ui.vertical(|ui| program(ui, &here, &mut picked));
         ui.end_row();
-        ui.label("Earlier versions");
+        ui.label("Earlier versions of models");
         ui.horizontal(|ui| {
             ui.label(format!("{:.1} MB", here.kept as f64 / 1e6));
             cleared = controls::button_if(ui, here.kept > 0, "Clear")
@@ -100,9 +99,6 @@ fn models(editor: &mut Editor, ui: &mut Ui) {
                      editor has kept that model again",
                 )
                 .clicked();
-            ui.label(face::small_faint(
-                "kept of each model, to repair from what another program loses",
-            ));
         });
         ui.end_row();
     });
@@ -156,14 +152,10 @@ fn program(ui: &mut Ui, here: &ModelsHere, picked: &mut Option<PathBuf>) {
         Some(file) if !file.is_file() => {
             form::error_line(ui, Some("It isn't there any more, so nothing opens"));
         }
-        Some(file) => {
-            ui.label(face::small_faint(file.display().to_string()));
+        None if found.is_empty() => {
+            form::hint(ui, "Without one, a model's folder opens instead.");
         }
-        None if found.is_empty() => form::hint(
-            ui,
-            "Without one, a model's folder opens instead, to open the file from.",
-        ),
-        None => {}
+        _ => {}
     }
 }
 

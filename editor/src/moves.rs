@@ -52,16 +52,16 @@ pub struct PlannedMove {
 /// Why `path` stays where it is, if the engine finds it there.
 pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     if path == STARTER_DIR {
-        return Some("the engine reads the game's default files from this folder");
+        return Some("what every kind starts from is always there");
     }
     if path == SETTINGS_FILE {
-        return Some("it is the game's settings, which the engine reads at this path");
+        return Some("every game has its settings");
     }
     if path == RULES_FILE {
-        return Some("it is the game's rules, which the engine reads at this path");
+        return Some("every game has its rules");
     }
     if registry().default_of(path).is_some() {
-        return Some("it is a default file, which the engine reads at this path");
+        return Some("every kind has its default");
     }
     None
 }
@@ -311,11 +311,20 @@ pub fn moved_outside_summary(moved: &[MovedOutside], index: &FolderIndex) -> Str
         moved.iter().map(|step| moved_folder(step, index)).collect();
     match (moved, folders.first()) {
         ([], _) => String::new(),
-        ([_], Some(None)) => format!("A file moved on disk and {broken}"),
-        (_, Some(Some((from, to)))) if folders.iter().all(|folder| *folder == folders[0]) => {
-            format!("A folder moved on disk, {from} to {to}, and {broken}")
+        ([one], Some(None)) => {
+            let name = title_of_file(&one.to);
+            format!("Another program moved {name}, and {broken}")
         }
-        (many, _) => format!("{} files moved on disk and {broken}", many.len()),
+        (_, Some(Some((from, to)))) if folders.iter().all(|folder| *folder == folders[0]) => {
+            let (was, now) = (title_of_file(from), title_of_file(to));
+            let went = match parent_of(to) {
+                _ if was != now => format!("to {now}"),
+                "" => "out of its group".to_owned(),
+                group => format!("into {}", title_of_file(group)),
+            };
+            format!("Another program moved {was} {went}, and {broken}")
+        }
+        (many, _) => format!("Another program moved {} files, and {broken}", many.len()),
     }
 }
 

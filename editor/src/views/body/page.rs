@@ -4,7 +4,7 @@
 use engine::core::content::ContentFile;
 use engine::systems::actor::body::BodyDef;
 use ui::egui::{Rect, Ui, Vec2};
-use ui::{face, sheet};
+use ui::sheet;
 
 use super::{files, paints, pieces, plays, swap};
 use crate::app::Editor;
@@ -43,16 +43,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
 }
 
 /// The heading of a part of the page, which the page's legend leads to.
-pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, title: &str, about: &str) {
+pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, title: &str) {
     let top = ui.cursor().min;
     sheet::section(ui, title);
     editor.form.headings.push(PageHeading {
         title: title.to_owned(),
         rect: Rect::from_min_size(top, Vec2::new(1.0, 1.0)),
     });
-    if !about.is_empty() {
-        ui.label(face::small_faint(about));
-    }
 }
 
 /// Draws with `add` in the form of the page of the body at `key`.

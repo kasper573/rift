@@ -7,7 +7,7 @@ use engine::core::script::ComesTo;
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
 use ui::egui::{self, Id, Rect, Ui};
-use ui::field::{self, Choice, FieldAct, FieldRoom, FieldRow, FieldState};
+use ui::field::{self, Choice, FieldAct, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::input::InputField;
 use ui::list_row::{self, ListRow, RowAct, RowMarks, RowShown, RowTable, TablePart};
@@ -572,18 +572,13 @@ fn listed_words(
 ) -> FormChange {
     let mut changed = FormChange::default();
     ui.horizontal_wrapped(|ui| {
-        for (word, about) in schema::words_of(cx.root, item) {
+        for word in schema::words_of(cx.root, item) {
             let on = held.iter().any(|held| held.as_str() == Some(&word));
             if !on && !crate::does::fits_now(cx, path, &word) {
                 continue;
             }
             let called = schema::called(cx.root, item, &word);
-            let chip = chip::toggle(ui, &called, on);
-            let chip = match about {
-                Some(about) => chip.on_hover_text(about),
-                None => chip,
-            };
-            if chip.clicked() {
+            if chip::toggle(ui, &called, on).clicked() {
                 if on {
                     held.retain(|held| held.as_str() != Some(&word));
                 } else {
@@ -695,11 +690,7 @@ fn keyed_line(
     let titles: Vec<String> = kinds.iter().map(|(kind, _)| schema::title(kind)).collect();
     let choices: Vec<Choice> = titles
         .iter()
-        .zip(&kinds)
-        .map(|(title, (_, held))| Choice {
-            title,
-            about: schema::description(held),
-        })
+        .map(|title| Choice { title, about: None })
         .collect();
     let picked = kinds.iter().position(|(kind, _)| *kind == word);
     let held_at = format!("{entry_path}/{}", locate::escape(word));
@@ -758,7 +749,6 @@ fn entry_card(
         || schema::title(&place.name),
         |variant| schema::title(&variant.tag),
     );
-    let about = kind.and_then(|variant| schema::description(variant.schema));
     let line = cx.lines.get(path).cloned();
     let sentence = line.unwrap_or_else(|| sentence(cx, item, entry));
     let note = npc::note_of(cx, path);
@@ -778,7 +768,6 @@ fn entry_card(
     let shown = FoldCard {
         id: place.id.with(place.index),
         title: &title,
-        about: about.filter(|_| cx.room == FieldRoom::Page),
         sentence: &sentence,
         state: FieldState::Set { off: false },
         said: None,
@@ -1159,7 +1148,7 @@ fn either_of(root: &Value, item: &Value, thing: &str, word: &str) -> AskedFirst 
     let things = schema::non_null(root, schema::property(item, thing));
     let says = schema::property(item, word);
     let holds = schema::non_null(root, says);
-    let words = schema::words_of(root, holds).into_iter().map(|(word, _)| {
+    let words = schema::words_of(root, holds).into_iter().map(|word| {
         let called = schema::called(root, holds, &word);
         (word, called)
     });

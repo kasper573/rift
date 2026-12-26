@@ -10,7 +10,7 @@ use engine::systems::area::scene::SceneNode;
 
 use super::{area_fields, heights, nodes};
 use crate::app::Editor;
-use crate::tabs::file_title;
+use crate::names::title_of_file;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartAs {
@@ -36,7 +36,7 @@ pub fn untouched(area: &AreaDef) -> bool {
 /// Writes `shape` over the untouched ground of the area at `bundle`.
 pub fn start_as(editor: &mut Editor, bundle: &str, shape: StartAs) -> Result<(), String> {
     let area = area_fields::read(editor, bundle)
-        .ok_or_else(|| format!("{} is no area that reads", file_title(bundle)))?;
+        .ok_or_else(|| format!("{} is no area that reads", title_of_file(bundle)))?;
     if !untouched(&area) {
         return Err("The ground is no longer untouched.".to_owned());
     }

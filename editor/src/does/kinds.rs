@@ -768,7 +768,7 @@ fn strength(ui: &mut Ui, cx: &mut FormCx, creature: &mut Map<String, Value>) -> 
     let mut changed = forms::object_without(ui, cx, &alone, &mut held, at, &all_but(&[most]));
     if stands {
         forms::headed(ui, cx, &schema::label(name, field));
-        if let Some(about) = forms::about(cx.root, field) {
+        if let Some(about) = forms::explanation(cx.root, field) {
             ui.label(face::small_faint(about));
         }
         let apart = [most, starts_with[0], starts_with[1]];

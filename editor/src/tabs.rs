@@ -21,7 +21,6 @@ use ui::words;
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
 use crate::lists::{self, EditorList};
-use crate::moves::file_name;
 use crate::names::title_of_file;
 use crate::project::{ProjectFiles, RowSelection};
 use crate::rules;
@@ -102,7 +101,7 @@ impl EditorPage {
             | EditorPage::Area { key }
             | EditorPage::Group { key }
             | EditorPage::Body { key }
-            | EditorPage::Prop { key } => file_title(key).to_owned(),
+            | EditorPage::Prop { key } => title_of_file(key),
             EditorPage::New { table } => format!(
                 "New {}",
                 lists::list_of_kind(table).map_or(table.as_str(), |list| list.one)
@@ -114,7 +113,7 @@ impl EditorPage {
             EditorPage::Game => "Settings".to_owned(),
             EditorPage::Interface => "Interface".to_owned(),
             EditorPage::Controls => "Controls".to_owned(),
-            EditorPage::Asset { path } => file_name(path).to_owned(),
+            EditorPage::Asset { path } => title_of_file(path),
             EditorPage::Letters { folder } => title_of_file(folder),
             EditorPage::Problems => "Problems".to_owned(),
             EditorPage::PlayLog => "Play log".to_owned(),
@@ -368,11 +367,13 @@ pub struct PageTabs {
     next_apart: bool,
 }
 
-/// A tab: the pages it showed, in the order they were opened, and which of them it shows.
+/// A tab: the page it shows, and the one before that.
 #[derive(Clone, Debug)]
 pub struct PageTab {
-    trail: Vec<PageStop>,
-    at: usize,
+    shown: PageStop,
+    /// The page the one shown was opened from, which it gives its place back to once what it is
+    /// about is gone.
+    before: Option<PageStop>,
 }
 
 /// A page as a tab left it, with what was selected on it.
@@ -382,19 +383,25 @@ struct PageStop {
     selection: RowSelection,
 }
 
+impl PageStop {
+    fn at(page: EditorPage) -> PageStop {
+        PageStop {
+            selection: page.selection(),
+            page,
+        }
+    }
+}
+
 impl PageTab {
     fn showing(page: EditorPage) -> PageTab {
         PageTab {
-            trail: vec![PageStop {
-                selection: page.selection(),
-                page,
-            }],
-            at: 0,
+            shown: PageStop::at(page),
+            before: None,
         }
     }
 
     pub fn page(&self) -> &EditorPage {
-        &self.trail[self.at].page
+        &self.shown.page
     }
 }
 
@@ -440,17 +447,7 @@ impl PageTabs {
     /// The page the tab in front showed before the one it shows, which that one was opened from.
     pub(crate) fn came_from(&self) -> Option<&EditorPage> {
         let tab = self.tabs.get(self.front)?;
-        Some(&tab.trail[tab.at.checked_sub(1)?].page)
-    }
-
-    pub fn can_go_back(&self) -> bool {
-        self.tabs.get(self.front).is_some_and(|tab| tab.at > 0)
-    }
-
-    pub fn can_go_forward(&self) -> bool {
-        self.tabs
-            .get(self.front)
-            .is_some_and(|tab| tab.at + 1 < tab.trail.len())
+        Some(&tab.before.as_ref()?.page)
     }
 
     /// Shows `page` in the tab in front, or in a first one when none is open.
@@ -463,12 +460,7 @@ impl PageTabs {
         if *tab.page() == page {
             return;
         }
-        tab.trail.truncate(tab.at + 1);
-        tab.trail.push(PageStop {
-            selection: page.selection(),
-            page,
-        });
-        tab.at += 1;
+        tab.before = Some(std::mem::replace(&mut tab.shown, PageStop::at(page)));
     }
 
     /// Shows `page` in a tab of its own, after the one in front and brought before it.
@@ -492,15 +484,13 @@ impl PageTabs {
     fn drop_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
         for index in (0..self.tabs.len()).rev() {
             let tab = &mut self.tabs[index];
-            let before = tab.trail[..=tab.at]
-                .iter()
-                .filter(|stop| !gone(&stop.page))
-                .count();
-            tab.trail.retain(|stop| !gone(&stop.page));
-            if tab.trail.is_empty() {
-                self.close(index);
+            let before = tab.before.take().filter(|stop| !gone(&stop.page));
+            if !gone(&tab.shown.page) {
+                tab.before = before;
+            } else if let Some(before) = before {
+                tab.shown = before;
             } else {
-                tab.at = before.saturating_sub(1);
+                self.close(index);
             }
         }
     }
@@ -534,13 +524,7 @@ impl Editor {
         self.leave_page();
         let front = self.tabs.front;
         match self.tabs.tabs.get_mut(front) {
-            Some(tab) => {
-                tab.trail.truncate(tab.at + 1);
-                tab.trail[tab.at] = PageStop {
-                    selection: page.selection(),
-                    page,
-                };
-            }
+            Some(tab) => tab.shown = PageStop::at(page),
             None => self.tabs.open_apart(page),
         }
         self.arrive();
@@ -557,25 +541,6 @@ impl Editor {
         let gone = go(self);
         self.tabs.next_apart = false;
         gone
-    }
-
-    /// Shows the page the tab in front showed before, as it was left.
-    pub fn go_back(&mut self) {
-        self.travel(PageTabs::can_go_back, |at| at - 1);
-    }
-
-    pub fn go_forward(&mut self) {
-        self.travel(PageTabs::can_go_forward, |at| at + 1);
-    }
-
-    fn travel(&mut self, may: fn(&PageTabs) -> bool, to: fn(usize) -> usize) {
-        if !may(&self.tabs) {
-            return;
-        }
-        self.leave_page();
-        let tab = &mut self.tabs.tabs[self.tabs.front];
-        tab.at = to(tab.at);
-        self.arrive();
     }
 
     pub fn show_tab(&mut self, index: usize) {
@@ -634,11 +599,10 @@ impl Editor {
 
     /// Gives every page of every tab the new identity `renamed` answers for it, if any.
     pub fn rename_pages(&mut self, renamed: impl Fn(&EditorPage) -> Option<EditorPage>) {
-        let stops = self.tabs.tabs.iter_mut().flat_map(|tab| &mut tab.trail);
-        for stop in stops {
+        let tabs = self.tabs.tabs.iter_mut();
+        for stop in tabs.flat_map(|tab| std::iter::once(&mut tab.shown).chain(&mut tab.before)) {
             if let Some(fresh) = renamed(&stop.page) {
-                stop.selection = fresh.selection();
-                stop.page = fresh;
+                *stop = PageStop::at(fresh);
             }
         }
     }
@@ -683,10 +647,10 @@ impl Editor {
         }
     }
 
-    /// Keeps what is selected on the page in front, for coming back to it.
+    /// Keeps what is selected on the page in front, for when its tab is in front again.
     fn leave_page(&mut self) {
         if let Some(tab) = self.tabs.tabs.get_mut(self.tabs.front) {
-            tab.trail[tab.at].selection = self.selection.clone();
+            tab.shown.selection = self.selection.clone();
         }
     }
 
@@ -695,21 +659,10 @@ impl Editor {
         self.form.landing.leave();
         let front = self.tabs.tabs.get(self.tabs.front);
         self.selection = front
-            .map(|tab| tab.trail[tab.at].selection.clone())
+            .map(|tab| tab.shown.selection.clone())
             .unwrap_or_default();
         lists::follow_page(self);
     }
-}
-
-/// How a content file is named on its tab and in lists: its file name, without `.json`.
-pub(crate) fn file_title(path: &str) -> &str {
-    shown_path(file_name(path))
-}
-
-/// A path as the editor writes it for the user: a content file without the `.json` every one of
-/// them ends in, since its type already says what it is.
-pub fn shown_path(path: &str) -> &str {
-    path.strip_suffix(".json").unwrap_or(path)
 }
 
 impl Editor {

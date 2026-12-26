@@ -178,8 +178,8 @@ pub(super) fn titles(ui: &mut Ui, cx: &FormCx, cells: &[Cell], ordered: bool) {
     for cell in cells {
         let (name, field) = cell.led_by();
         let title = ui.label(face::small_faint(schema::label(name, field)));
-        if let Some(about) = super::about(cx.root, field) {
-            title.on_hover_text(about);
+        if let Some(said) = super::explanation(cx.root, field) {
+            title.on_hover_text(said);
         }
     }
     ui.end_row();

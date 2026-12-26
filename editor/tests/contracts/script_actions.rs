@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{self, Key, Modifiers};
 
-use crate::appears::{adds, group, pick};
 use crate::page::{Page, TallPage, file_of};
 use crate::support;
+use crate::valley::valley;
 
 /// A game of one skill, which does nothing yet.
 fn one_skill() -> Game {
@@ -203,108 +203,57 @@ fn the_row_after_a_step_the_list_goes_on_past_says_it_runs_either_way() {
 }
 
 #[test]
-fn a_quest_put_into_someones_talk_goes_where_their_talk_has_room() {
-    let talk =
-        |steps: Value| json!({ "does": [{ "when_talked_to": { "reach": 2.0, "do": steps } }] });
-    let game = || {
-        support::game()
-            .quest(
-                "hunt",
-                json!({
-                    "name": "Hunt",
-                    "blurb": "Thin them out.",
-                    "goals": [{ "task": { "task": "read", "label": "Read it" } }],
-                    "hand_over": "Done.",
-                }),
-            )
-            .npc("silent", 8.0, json!({}))
-            .npc(
-                "chatty",
-                8.0,
-                talk(json!([{ "say": { "text": "Hello." } }, { "choose": [{ "label": "Bye" }] }])),
-            )
-            .npc(
-                "teller",
-                8.0,
-                talk(json!([{ "say": { "text": "One." } }, { "say": { "text": "Two." } }])),
-            )
+fn a_statuss_page_adds_up_what_one_who_gives_it_does() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let own = |own: &str| json!({ "type": "own", "own": own });
+    let game = valley()
+        .row(
+            "damage_types",
+            "fire",
+            json!({ "name": "Fire", "icon": "icons/skill.png" }),
+        )
+        .edit("status_effect", "burning", |burning| {
+            let hurts = json!({ "damage": { "type": "fire", "amount": own("power") } });
+            burning["does"] = json!([{ "every": { "seconds": 1, "do": [hurts] } }]);
+        })
+        .edit("skill", "guard", |guard| {
+            guard["points"] = json!([1, 1]);
+            guard["does"] = json!([{ "when_used": { "do": [{ "apply": {
+                "status": path("status_effect", "burning"), "for": 6, "power": own("rank"),
+            } }] } }]);
+        });
+    let mut editor = support::open(game, &scratch);
+    let burning = path("status_effect", "burning");
+    let of_burning = EditorPage::for_row("status_effect", &burning);
+    let mut page = TallPage::of(&mut editor, of_burning);
+    let sums = |page: &TallPage| {
+        let mut fields = page.thing.fields.iter();
+        let field = fields.find(|field| field.label == "How strong, how long");
+        field.expect("the part of the page").clone()
     };
-    let quest = path("quest", "hunt");
-    let whole = "offered and handed in, in someone's talk…";
-    let hand_in = "handed in only, in someone's talk…";
-    for (person, part, at, offers) in [
-        ("silent", whole, "/does/0/when_talked_to/do/0", true),
-        (
-            "chatty",
-            whole,
-            "/does/0/when_talked_to/do/1/choose/0/do/0",
-            true,
-        ),
-        (
-            "teller",
-            whole,
-            "/does/0/when_talked_to/do/2/choose/0/do/0",
-            true,
-        ),
-        ("silent", hand_in, "/does/0/when_talked_to/do/0", false),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(game(), &scratch);
-        let who = path("npc", person);
-        let name = editor.name_of(&who);
-        let mut page = TallPage::of(&mut editor, EditorPage::for_row("quest", &quest));
-        let at_add = adds(&page, part);
-        page.click(&mut editor, at_add);
-        pick(&mut page, &mut editor, &name);
-        let project = editor.project.as_mut().expect("a game");
-        project.settle();
-        if let Some(refused) = project.take_refused() {
-            panic!(
-                "{person} {part:?}: taken back, {}",
-                refused.refusal.sentence()
-            );
-        }
-        let file = file_of(&mut editor, &who);
-        let put = file
-            .pointer(at)
-            .unwrap_or_else(|| panic!("{person}: {at} of {}", file["does"]));
-        let hands_in = put.pointer("/if/then/1/hand_in/quest");
-        assert_eq!(hands_in, Some(&json!(quest)), "{person} {part:?}: {put}");
-        let offered = put.pointer("/if/else/0/if/else/1/offer_quest/quest");
-        assert_eq!(offered.is_some(), offers, "{person} {part:?}: {put}");
-        page.settle(&mut editor);
-        let told = |title: &str| -> Vec<&str> {
-            let rows = group(&page, title).rows.iter();
-            rows.map(|row| row.name.as_str()).collect()
-        };
-        assert_eq!(told("Handed in to"), [name.as_str()], "{person} {part:?}");
-        let offered_by = if offers {
-            vec![name.as_str()]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(told("Offered by"), offered_by, "{person} {part:?}");
-        if person == "chatty" {
-            let answer = file
-                .pointer("/does/0/when_talked_to/do/1/choose/0")
-                .expect("it");
-            assert_eq!(answer["label"], json!("Hunt"), "{answer}");
-            assert!(
-                answer.get("requires").is_some(),
-                "said until it is done: {answer}"
-            );
-            let kept = file.pointer("/does/0/when_talked_to/do/1/choose/1/label");
-            assert_eq!(kept, Some(&json!("Bye")), "the answers it had stay");
-        }
-        if person == "teller" {
-            let kept = [0, 1].map(|at| {
-                file.pointer(&format!("/does/0/when_talked_to/do/{at}/say/text"))
-                    .cloned()
-            });
-            let lines = [Some(json!("One.")), Some(json!("Two."))];
-            assert_eq!(kept, lines, "the lines it had stay");
-        }
-    }
+    assert_eq!(
+        sums(&page).value.as_deref(),
+        Some("Guard: power 1 · 2, for 6 s: 5 · 10 fire damage in all at ranks 1 · 2")
+    );
+    let hurts = page.thing.lists.iter().flat_map(|list| &list.rows);
+    let hurts = hurts.last().expect("the step that hurts").rect;
+    page.click(
+        &mut editor,
+        hurts.right_center() - ui::egui::vec2(120.0, 0.0),
+    );
+    assert!(
+        page.drawn.any(|text| text == "Fire"),
+        "the row at hand names its type: {:?}",
+        page.drawn
+    );
+    let picked = sums(&page).rect.left_center() + ui::egui::vec2(40.0, 40.0);
+    page.click(&mut editor, picked);
+    let scorch = page.drawn.at("Scorch");
+    page.click(&mut editor, scorch);
+    assert_eq!(
+        sums(&page).value.as_deref(),
+        Some("Scorch: power 1, for 5 s: 4 fire damage in all")
+    );
 }
 
 #[test]
@@ -959,9 +908,8 @@ fn a_step_is_found_by_the_thing_typed_wherever_the_step_holds_it() {
     }
     page.press(&mut editor, Key::A, Modifiers::COMMAND);
     page.type_text(&mut editor, "soak");
-    for file in ["drizzle", "flood"] {
-        let file = path("status_effect", file);
-        let told = format!("Give Soaked\n{} · ", file.trim_end_matches(".json"));
+    for apart in ["1", "2"] {
+        let told = format!("Give Soaked\n{apart} · ");
         let is = |text: &str| text.starts_with(&told);
         assert!(page.drawn.any(is), "which of one name: {:?}", page.drawn);
     }
@@ -1094,7 +1042,7 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
             })
         } else {
             json!({
-                "asks": { "what": { "label": "What", "takes": takes } },
+                "asks": { "what": { "takes": takes } },
                 "does": [{ "when_started": { "do": [lacking] } }],
             })
         };

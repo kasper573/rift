@@ -142,7 +142,7 @@ pub struct LayerMotion {
     #[schemars(transform = SchemaMark::Blank.with("stays in place"))]
     #[schemars(transform = SchemaMark::Start.with(one_key([0.0; 3])))]
     pub drift: Option<VfxTrack<[Meters; 3]>>,
-    /// Pitch, yaw and roll added to its turn over the run: a jaw snapping shut.
+    /// Pitch, yaw and roll added to its turn over the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no swing"))]
     #[schemars(transform = SchemaMark::Start.with(one_key([0.0; 3])))]
@@ -383,11 +383,12 @@ pub struct ParticleLayer {
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     #[schemars(extend("minimum" = 0.0))]
     pub drag: f32,
-    /// How much of the motion of where the layer emits from the air its particles drift in
-    /// shares, from 0 to 1. Each particle is born moving with that air and drags toward it. At 0
-    /// the air is still, so a moving emitter leaves its particles behind, as a trail; at 1 the air
-    /// moves along with the emitter, as the glass of a lantern carries its flame. A flame in the
-    /// open sits between: it leans back as its torch is carried, without trailing far behind.
+    /// How much of the motion of where the layer emits from its particles share: at 0 they are left
+    /// behind, at 1 they move along.
+    ///
+    /// Each particle is born moving with the air it drifts in and drags toward it, and this is how
+    /// much of the emitter's motion that air has.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
@@ -596,17 +597,17 @@ pub struct LightLayer {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(0.2))]
     pub flicker: f32,
-    /// How far from the light whatever stands in it starts casting a shadow away from it; left
-    /// out, nothing casts one. What carries the light stands nearer and is spared, as the head of
-    /// a torch is; the frame of a lantern stands farther, and throws its bars.
+    /// How far from the light whatever stands in it starts casting a shadow away from it. What
+    /// carries the light stands nearer and is spared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Casts shadows from", extend("minimum" = super::NEAREST_SHADOW))]
     #[schemars(transform = SchemaMark::Blank.with("casts no shadows"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub shadows_from: Option<Meters>,
-    /// How far out the light shines in from on every side, and from twice as far above, rather
-    /// than from one point: an aura, lighting whatever stands in its midst. Left out, it shines
-    /// from where it is placed.
+    /// How far out the light shines in from on every side, rather than from one point.
+    ///
+    /// It shines from twice as far above, and lights whatever stands in its midst.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = super::NARROWEST_AURA))]
     #[schemars(transform = SchemaMark::Blank.with("shines from one point"))]
@@ -660,7 +661,7 @@ pub struct LayerPlace {
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.0, 45.0, 0.0])))]
     pub turn: [Degrees; 3],
-    /// How far it is tipped about the way it faces: which way across a slash cuts.
+    /// How far it is tipped about the way it faces.
     #[schemars(extend("default" = 0.0))]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(45.0))]
@@ -720,16 +721,16 @@ pub struct Travel {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VfxEase {
-    /// At an even pace.
+    #[schemars(title = "Even pace")]
     Linear,
-    /// Starts slowly.
+    #[schemars(title = "Starts slowly")]
     In,
-    /// Ends slowly.
+    #[schemars(title = "Ends slowly")]
     Out,
-    /// Slow, fast, slow.
     #[default]
+    #[schemars(title = "Slow, fast, slow")]
     InOut,
-    /// Overshoots and settles.
+    #[schemars(title = "Overshoots and settles")]
     Back,
 }
 

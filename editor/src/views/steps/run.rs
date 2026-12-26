@@ -47,11 +47,11 @@ use ui::{controls, draft, form, theme};
 use super::session::PlayAsk;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::names::title_of_file;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
 use crate::stage::live::{self, SkillUserLevel};
-use crate::tabs::{file_title, shown_path};
 use crate::views::character::QuestStanding;
 
 const CLIENT: u32 = 1;
@@ -185,15 +185,15 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
                 });
             match object {
                 Some((index, name)) => owner(
-                    format!("{} › {name}", file_title(key)),
+                    format!("{} › {name}", title_of_file(key)),
                     OwnerRow::of_object(area, index),
                 ),
-                None => owner(shown_path(key).to_owned(), OwnerRow::of_area(area)),
+                None => owner(title_of_file(key), OwnerRow::of_area(area)),
             }
         }
         OBJECT_RUNNER | RunnerKind::ANY => return None,
         kind => owner(
-            shown_path(key).to_owned(),
+            title_of_file(key),
             OwnerRow {
                 kind,
                 row: content.table_named(table)?.raw_of(key)?,
@@ -1127,7 +1127,7 @@ fn snapshot_for(
     reader
         .read_in::<TestCharacterDef>(key, &ContentScope::of(content))
         .map(|character| character.snapshot(content))
-        .map_err(|_| format!("test character {} does not read", shown_path(key)))
+        .map_err(|_| format!("test character {} does not read", title_of_file(key)))
 }
 
 impl StepsRun {

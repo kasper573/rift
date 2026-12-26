@@ -18,9 +18,9 @@ use super::grounds::{lights, looking_down_on, stand, turntable};
 use crate::app::Editor;
 use crate::forms::PageTerms;
 use crate::landing::PagePlace;
+use crate::names::title_of_file;
 use crate::project::Project;
 use crate::project::files::content_holding;
-use crate::tabs::file_title;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::not_shown;
 use crate::views::stage;
@@ -176,12 +176,10 @@ fn made_of(editor: &mut Editor, ui: &mut Ui, key: &str) -> Option<String> {
     let stands =
         (state.as_ref()).and_then(|picked| things.iter().position(|thing| thing == picked));
     sheet::section(ui, "made of it");
-    let choices: Vec<Choice> = things
+    let titles: Vec<String> = things.iter().map(|thing| title_of_file(thing)).collect();
+    let choices: Vec<Choice> = titles
         .iter()
-        .map(|thing| Choice {
-            title: file_title(thing),
-            about: None,
-        })
+        .map(|title| Choice { title, about: None })
         .collect();
     let picked = stands.or((!things.is_empty()).then_some(0));
     if let (_, Some(at)) = field::kinds(ui, "Made of it", &choices, picked) {

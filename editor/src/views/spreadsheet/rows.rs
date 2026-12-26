@@ -14,6 +14,7 @@ use super::formula::Formula;
 use crate::app::Editor;
 use crate::does::counted;
 use crate::forms;
+use crate::names;
 use crate::project::{Project, ProjectFiles};
 use crate::rules;
 use crate::schema;
@@ -46,6 +47,8 @@ pub struct SpreadsheetRow {
     pub file: String,
     pub pointer: String,
     pub name: String,
+    /// What tells it from the other rows of its name.
+    pub apart: Option<String>,
     pub value: Arc<Value>,
     /// What its file states itself, for one laid over others.
     own: Option<Arc<Value>>,
@@ -54,6 +57,14 @@ pub struct SpreadsheetRow {
 }
 
 impl SpreadsheetRow {
+    /// Its name, and what tells it from the other rows of that name.
+    pub fn called(&self) -> String {
+        match &self.apart {
+            Some(apart) => format!("{} · {apart}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// Whether what stands at `path` comes from something under the row's thing.
     pub(super) fn inherits(&self, path: &[String]) -> bool {
         self.own.as_ref().is_some_and(|own| {
@@ -121,7 +132,7 @@ pub fn sheet_of(editor: &mut Editor, table: &str) -> Option<SheetShown> {
     let known = built.columns.take();
     let known = known.filter(|(files, _)| files.revision() == project.files.revision());
     let (_, plain) = built.columns.insert(known.unwrap_or_else(|| {
-        let columns = columns_of(project, (&SheetRows::of(table), &all), table);
+        let columns = columns_of(project, &all, table);
         (project.files.clone(), Arc::new(columns))
     }));
     let formulas = view.formulas.iter().filter(|text| {
@@ -227,11 +238,12 @@ fn rows_of(project: &Project, table: &str) -> Vec<SpreadsheetRow> {
                 let key = rules::path_of(table, word);
                 Some(SpreadsheetRow {
                     name: rules::name_of(project, table, word),
+                    apart: None,
                     file: RULES_FILE.to_owned(),
                     pointer,
                     value: Arc::new(value.clone()),
                     own: None,
-                    used: project.places_naming(&key).len(),
+                    used: project.uses_of(&key),
                     key,
                 })
             };
@@ -246,7 +258,8 @@ fn file_row(project: &Project, path: String) -> Option<SpreadsheetRow> {
         value,
         own: project.files.json(&fields_file(&path)),
         name: forms::name_of_thing(project, &path),
-        used: project.places_naming(&path).len(),
+        apart: None,
+        used: project.uses_of(&path),
         file: path.clone(),
         pointer: String::new(),
         key: path,
@@ -299,6 +312,7 @@ fn rows_again(project: &Project, table: &str, kept: RowsBuilt) -> RowsBuilt {
             None => return RowsBuilt::of(project, table),
         }
     }
+    tell_apart(project, held);
     RowsBuilt {
         files: project.files.clone(),
         generation: kept.generation,
@@ -307,9 +321,20 @@ fn rows_again(project: &Project, table: &str, kept: RowsBuilt) -> RowsBuilt {
     }
 }
 
+fn tell_apart(project: &Project, rows: &mut [SpreadsheetRow]) {
+    let named: Vec<(&str, &str)> = (rows.iter())
+        .map(|row| (row.key.as_str(), row.name.as_str()))
+        .collect();
+    let told = names::told_apart(&project.files.index(), &named);
+    for (row, apart) in rows.iter_mut().zip(told) {
+        row.apart = apart;
+    }
+}
+
 impl RowsBuilt {
     fn of(project: &Project, table: &str) -> RowsBuilt {
-        let rows = rows_of(project, table);
+        let mut rows = rows_of(project, table);
+        tell_apart(project, &mut rows);
         RowsBuilt {
             files: project.files.clone(),
             generation: project.generation,

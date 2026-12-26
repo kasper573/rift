@@ -280,8 +280,10 @@ pub struct GameSettings {
     /// How far a player sees: what their client is told of, and so all they may aim at, reach
     /// for or speak to.
     pub sight: Meters,
-    /// How far from where a walker stands, in a straight line, any walk may be headed: farther
-    /// travel goes in legs.
+    /// How far away, in a straight line, any walk may be headed.
+    ///
+    /// Farther travel goes in legs.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "Walks headed within")]
     pub walk_destination_radius: Meters,
     /// The longest any one walk may be, winding included: a goal only a longer way leads to is
@@ -297,8 +299,10 @@ pub struct GameSettings {
     /// How long until a fallen npc is back, where what places it doesn't say.
     #[schemars(title = "Comes back after")]
     pub respawn: Seconds,
-    /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
-    /// foe falls is credited with the fall, and what it drops is theirs.
+    /// How long a character's claim on a foe holds after their last hit.
+    ///
+    /// Whoever holds it when the foe falls is credited with the fall, and what it drops is theirs.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "A claim lasts")]
     pub claims_last: Seconds,
     /// How much resistances and weaknesses may change a blow.
@@ -340,7 +344,8 @@ pub struct GameSettings {
     /// search.
     #[schemars(title = "Letters to search")]
     pub search_letters: u32,
-    /// How many checkpoints fail in a row before players are told the game is not being saved.
+    /// How many saves fail in a row before players are told the game is not being saved.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(title = "Failed saves told")]
     pub unsaved_told_after: u32,
     /// How long a character stays in the world once its player is gone, however they left. At

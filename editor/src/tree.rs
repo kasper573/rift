@@ -50,8 +50,6 @@ pub trait TreeSource {
     fn narrowed(&self) -> bool;
     /// What the pointer carries out of the tree when `ids` are dragged out of it.
     fn carried(&self, ids: &[String]) -> Option<Dragged>;
-    /// What renaming `id` touches beyond itself, said under its edit box.
-    fn rename_tip(&self, id: &str) -> Option<String>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,14 +352,10 @@ pub fn show<S: TreeSource>(
         }
     }
 
-    let rename_tip = renaming
-        .as_ref()
-        .and_then(|renaming| source.rename_tip(&renaming.id));
     let mut cx = RowsCx {
         renaming,
         renamed: None,
         toggled: None,
-        rename_tip: rename_tip.as_deref(),
         marked: rows.selected().to_vec(),
     };
     let mut picked = None;
@@ -620,7 +614,6 @@ struct RowsCx<'a> {
     renaming: &'a mut Option<Renaming>,
     renamed: Option<RenameEnd>,
     toggled: Option<String>,
-    rename_tip: Option<&'a str>,
     marked: Vec<String>,
 }
 
@@ -796,10 +789,9 @@ fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, ink: NameInk
             theme::FAINT,
         );
     }
-    let rename_tip = cx.rename_tip;
     match cx.renaming.as_mut().filter(|renaming| renaming.id == id) {
         Some(renaming) => {
-            if let Some(end) = rename_box(ui, renaming, rename_tip, width) {
+            if let Some(end) = rename_box(ui, renaming, width) {
                 cx.renamed = Some(end);
             }
         }
@@ -879,12 +871,7 @@ fn name_label(ui: &mut Ui, row: &TreeRow, width: f32, ink: NameInk) {
 }
 
 /// Draws `renaming`'s edit box: how the renaming ended, once it has.
-fn rename_box(
-    ui: &mut Ui,
-    renaming: &mut Renaming,
-    rename_tip: Option<&str>,
-    width: f32,
-) -> Option<RenameEnd> {
+fn rename_box(ui: &mut Ui, renaming: &mut Renaming, width: f32) -> Option<RenameEnd> {
     let edit_id = Id::new(("tree rename", &renaming.id));
     let response = ui.add(
         egui::TextEdit::singleline(&mut renaming.text)
@@ -893,20 +880,6 @@ fn rename_box(
             .desired_width(width)
             .margin(egui::Margin::symmetric(2, 0)),
     );
-    if let Some(tip) = rename_tip {
-        let painter = ui
-            .ctx()
-            .layer_painter(egui::LayerId::new(egui::Order::Tooltip, edit_id));
-        chip::floating(
-            &painter,
-            response.rect.left_bottom() + Vec2::new(0.0, 4.0),
-            Align2::LEFT_TOP,
-            tip,
-            theme::RAISED,
-            theme::MUTED,
-            12.0,
-        );
-    }
     if !renaming.focused {
         renaming.focused = true;
         response.request_focus();

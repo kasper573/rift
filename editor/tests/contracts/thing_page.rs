@@ -8,7 +8,6 @@ use editor::project::ContentEdit;
 use editor::row_form;
 use editor::rows;
 use editor::schema::{self, SchemaKind, SchemaShapes};
-use editor::tabs::EditorPage;
 use engine::core::content::{SchemaMark, fields_file};
 use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
@@ -18,9 +17,9 @@ use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 use ui::glyph::phosphor;
 
-use crate::appears::valley;
-use crate::page::{Page, Sheet, TallPage, file_of};
+use crate::page::{Page, Sheet, file_of};
 use crate::support::{self, Frames, Window, click};
+use crate::valley::valley;
 
 const BASE: &str = "burning";
 const BASED: &str = "scorched";
@@ -257,7 +256,7 @@ fn every_look_of_a_card_starts_as_one_the_game_takes() {
                 .map(|kind| (schema::title(&kind.tag), kind.tag))
                 .collect(),
             _ => (schema::words_of(root, shape).into_iter())
-                .map(|(word, _)| (schema::called(root, shape, &word), word))
+                .map(|word| (schema::called(root, shape, &word), word))
                 .collect(),
         };
         let stands = |page: &Page| page.thing.fields.iter().any(|field| field.pointer == at);
@@ -541,8 +540,8 @@ fn a_creature_put_to_fight_another_way_keeps_what_both_ask_for_and_its_other_rou
     let stands = json!({ "set_attitude": { "attitude": "hostile" } });
     let near = json!({ "type": "nearest", "among": "characters", "within": { "type": "input", "input": "sight" } });
     let attack = json!({ "attack": { "target": near, "within": 5, "priority": 5 } });
-    let sight = json!({ "label": "Sight" });
-    let tether = json!({ "label": "Tether", "default": 20 });
+    let sight = json!({});
+    let tether = json!({ "default": 20 });
     let starts = |steps: Value| json!([{ "when_started": { "do": steps } }]);
     let answers = json!({ "attack": { "target": { "type": "them" }, "within": 5, "priority": 8 } });
     let shares = |routine: &str| json!({ "routine": path("routine", routine) });
@@ -876,7 +875,7 @@ fn tab_walks_every_box_of_a_page_from_the_top_down_and_keeps_what_it_is_on_in_si
 }
 
 #[test]
-fn every_value_of_every_kind_says_what_it_is_for_has_a_control_and_says_what_empty_means() {
+fn every_value_of_every_kind_has_a_control_and_says_what_empty_means() {
     let shapes = SchemaShapes::load();
     let mut found = Vec::new();
     for (table, shape) in &shapes.tables {
@@ -894,7 +893,7 @@ fn every_value_of_every_kind_says_what_it_is_for_has_a_control_and_says_what_emp
     );
 }
 
-/// Whether what stands at `at` is of a kind whose descriptions are held to a designer's words.
+/// Whether what stands at `at` is of a kind whose explanations are held to a designer's words.
 fn in_plain_words(at: &str) -> bool {
     const KINDS: [&str; 9] = [
         "class",
@@ -967,13 +966,7 @@ impl<'a> Walk<'a> {
                         if told == "Object" {
                             self.found.push(format!("{at}: no name but {told}"));
                         }
-                        match schema::properties(choice).as_slice() {
-                            // The only value of a shape is what the shape says it is.
-                            [(name, only)] if schema::description(choice).is_some() => {
-                                self.of(only, &format!("{at}/{name}"));
-                            }
-                            _ => self.of(choice, &at),
-                        }
+                        self.of(choice, &at);
                     }
                 }
                 SchemaKind::Any | SchemaKind::Null => self.found.push(format!("{at}: no control")),
@@ -1011,13 +1004,12 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let at = format!("{at}/{name}");
-            match forms::about(self.root, field) {
-                None | Some("") => self.found.push(format!("{at}: says not what it is for")),
-                Some(about) if in_plain_words(&at) && about.contains(['`', '_']) => {
-                    let said = format!("{at}: says it in the words of code: {about}");
-                    self.found.push(said);
-                }
-                Some(_) => {}
+            if let Some(said) = forms::explanation(self.root, field)
+                && in_plain_words(&at)
+                && said.contains(['`', '_'])
+            {
+                let said = format!("{at}: says it in the words of code: {said}");
+                self.found.push(said);
             }
             let optional = !required.contains(&name.as_str()) || schema::is_optional(field);
             let essential = SchemaMark::Essential.is_on(field);
@@ -1205,13 +1197,15 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     let mut editor = support::open(game, &scratch);
     let labelled = |page: &Page, at: &str| page.field(at).label.clone();
     let stands = |page: &Page, at: &str| page.thing.fields.iter().any(|field| field.pointer == at);
-    let offered = |page: &Page| {
-        let add = page.thing.add.expect("what adds a part");
-        let beside = page.drawn.0.iter().filter(|(_, rect)| {
-            rect.left() > add.right() && (rect.center().y - add.center().y).abs() < 4.0
-        });
-        let names = beside.map(|(text, _)| text.as_str());
-        names.collect::<Vec<_>>().join(" · ")
+    let offered = |page: &mut Page, editor: &mut Editor, typed: &str| {
+        let stood = page.drawn.0.clone();
+        page.click_on(editor, "Add");
+        page.type_text(editor, typed);
+        let opened = page.drawn.0.iter().filter(|text| !stood.contains(text));
+        let names: Vec<&str> = opened.map(|(text, _)| text.as_str()).collect();
+        let names = names.join(" · ");
+        page.press(editor, Key::Escape, Modifiers::NONE);
+        names
     };
     let in_order = |rest: &str, names: &[&str]| {
         let place = |name: &&str| rest.find(name).unwrap_or_else(|| panic!("{name}: {rest}"));
@@ -1228,22 +1222,11 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     for tucked in ["/stats/damage", "/xp", "/leash"] {
         assert!(!stands(&page, tucked), "{tucked} waits to be added");
     }
-    let appears = |title: &str| {
-        let mut groups = page.thing.appears.iter();
-        let group = groups.find(|group| group.title == title);
-        let row = group.and_then(|group| group.rows.first());
-        row.map(|row| (row.name.clone(), row.note.clone()))
-    };
-    let lives = appears("Lives in").map(|(_, holder)| holder);
-    assert_eq!(lives.as_deref(), Some("The den"));
-    let wanted = appears("Wanted by").map(|(quest, _)| quest);
-    assert_eq!(wanted.as_deref(), Some("Hunt"));
     in_order(
-        &offered(&page),
+        &offered(&mut page, &mut editor, ""),
         &[
             "Strength",
             "Skills",
-            "While alive",
             "In its hands",
             "Loot",
             "Voice",
@@ -1251,6 +1234,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             "Leash",
             "Nameplate",
             "Climbs",
+            "While alive",
         ],
     );
     page.add(&mut editor, "Strength");
@@ -1281,7 +1265,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     }
     let tops = titles.map(|(at, _)| page.field(at).rect.top());
     assert!(tops.is_sorted(), "in this order: {tops:?}");
-    let rest = offered(&page);
+    let rest = offered(&mut page, &mut editor, "");
     in_order(
         &rest,
         &[
@@ -1295,14 +1279,16 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             "Drops while on it",
             "Shown on the card",
             "Card",
-            "When accepted",
-            "When completed",
-            "When failed",
         ],
     );
+    in_order(
+        &offered(&mut page, &mut editor, "when"),
+        &["When accepted", "When completed", "When failed"],
+    );
+    let lasts = offered(&mut page, &mut editor, "while it");
     assert!(
-        !rest.contains("While it lasts"),
-        "nothing of it lasts: {rest}"
+        !lasts.contains("While it lasts"),
+        "nothing of it lasts: {lasts}"
     );
     let does = "What it does";
     assert!(page.drawn.rect(does).is_none(), "silent until it does");
@@ -1312,7 +1298,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
     let mut page = Page::of(&mut editor, "command", "hello");
     assert_eq!(labelled(&page, "/roles"), "Who may send it");
     assert_eq!(page.field("/roles").value.as_deref(), Some("everyone"));
-    let rest = offered(&page);
+    let rest = offered(&mut page, &mut editor, "");
     in_order(&rest, &["Refused unless", "Wait between"]);
     assert!(
         !rest.contains("While it lasts"),
@@ -1336,7 +1322,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         assert_eq!(offered, can, "a player types {takes}: {:?}", page.drawn);
     }
 
-    let page = Page::of(&mut editor, "routine", "hunts");
+    let mut page = Page::of(&mut editor, "routine", "hunts");
     for stands in ["Asks for", "Input", "Topic"] {
         assert!(
             page.drawn.rect(stands).is_some(),
@@ -1344,24 +1330,18 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
             page.drawn
         );
     }
-    assert!(offered(&page).contains("While it lasts"));
+    assert!(offered(&mut page, &mut editor, "while").contains("While it lasts"));
 
     let from_the_start = [
         (
             "npc",
             &["/look", "/size", "/stats/max_health"][..],
-            &[
-                "How it fights",
-                "When talked to",
-                "When…",
-                "Where it appears",
-                "Lives nowhere yet",
-            ][..],
+            &["How it fights", "When talked to", "When…"][..],
         ),
         (
             "quest",
             &["/art", "/blurb", "/goals", "/reward", "/category"],
-            &["Goal", "Item", "Where it appears", "Nobody offers it yet"],
+            &["Goal", "Item"],
         ),
         (
             "command",
@@ -1371,7 +1351,7 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         ("routine", &[], &["Asks for", "Input", "When…", "Topic"]),
     ];
     for (kind, fields, words) in from_the_start {
-        let made = rows::new_file(&mut editor, kind, "Fresh", None).expect("made");
+        let made = rows::new_file(&mut editor, kind, "Fresh").expect("made");
         let page = Page::at(&mut editor, kind, vec![made.clone()]);
         let needs = editor::findings::needs(&mut editor, &made).unwrap_or_default();
         match kind {
@@ -1397,13 +1377,10 @@ fn the_pages_of_a_creature_a_quest_a_command_and_a_routine_start_with_what_they_
         ("vein", "When harvested", "When used"),
         ("rock", "When used", "When harvested"),
     ] {
-        let page = TallPage::of(
-            &mut editor,
-            EditorPage::for_row("prop", &path("prop", prop)),
-        );
-        let offers = |heading: &str| page.drawn.any(|text| text.contains(heading));
-        assert!(offers(happens), "{prop}: {:?}", page.drawn);
-        assert!(!offers(never), "{prop}: {:?}", page.drawn);
+        let mut page = Page::of(&mut editor, "prop", prop);
+        let headings = offered(&mut page, &mut editor, "when");
+        assert!(headings.contains(happens), "{prop}: {headings}");
+        assert!(!headings.contains(never), "{prop}: {headings}");
     }
 }
 
@@ -1599,11 +1576,9 @@ fn a_menu_narrowed_by_what_is_typed_grows_back_with_its_rows() {
     let mut page = Page::of(&mut editor, "npc", "wolf");
     page.click_on(&mut editor, "Add");
     let in_view = |page: &Page| {
-        page.drawn
-            .0
-            .iter()
-            .filter(|(text, _)| text.contains('\n'))
-            .filter(|(text, _)| page.drawn.seen(text).is_some())
+        let offered = ["Skills", "Loot", "Voice"].into_iter();
+        offered
+            .filter(|part| page.drawn.seen(part).is_some())
             .count()
     };
     let opened = in_view(&page);
@@ -1652,7 +1627,8 @@ fn a_step_added_under_the_edge_of_the_window_comes_in_sight_with_what_it_holds()
     assert!(window.contains_rect(item), "{item:?}: {:?}", page.drawn);
 }
 
-/// The list a thing's *Used by* opens is as tall as its rows, while the window has room for them.
+/// The list a thing's *Used by* opens is as tall as its rows, while the window has room for them,
+/// and its count is of all of them: what names the thing, and what reaches it by its kind.
 #[test]
 fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {
     let scratch = tempfile::tempdir().expect("scratch");
@@ -1671,6 +1647,14 @@ fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {
         let cap = format!("Cap {n}");
         assert!(page.drawn.seen(&cap).is_some(), "{cap}: {:?}", page.drawn);
     }
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(valley(), &scratch);
+    let mut page = Page::of(&mut editor, "status_effect", "burning");
+    page.click_on(&mut editor, "Used by 3");
+    for user in ["Scorch", "Salve", "Blessed"] {
+        assert!(page.drawn.seen(user).is_some(), "{user}: {:?}", page.drawn);
+    }
 }
 
 /// What an input is where whoever uses the routine leaves it out is filled in as they would fill
@@ -1679,8 +1663,8 @@ fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {
 fn what_an_input_is_when_left_out_is_filled_in_the_box_of_what_it_takes() {
     let scratch = tempfile::tempdir().expect("scratch");
     let asks = json!({
-        "prey": { "label": "Hunts", "takes": "npc", "default": path("npc", "wolf") },
-        "fee": { "label": "Its fee", "default": 3 },
+        "prey": { "takes": "npc", "default": path("npc", "wolf") },
+        "fee": { "default": 3 },
     });
     let hunts = json!({
         "asks": asks,

@@ -48,7 +48,7 @@ pub(crate) use self::standing::{
     thing_called, worded, worded_in,
 };
 pub(crate) use self::starts::StartsFrom;
-pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, PageTerms};
+pub(crate) use self::terms::{EntryTerms, LentValue, OfferedField, PageTerms};
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
@@ -57,7 +57,6 @@ use crate::expression::Known;
 use crate::landing::{ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
-use crate::row_form::appears::AppearsShown;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::thumbs;
@@ -525,8 +524,6 @@ pub struct FormState {
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
     terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
-    /// Where the thing whose page is in front appears, and what was put there from its page.
-    pub(crate) appears: AppearsShown,
 }
 
 /// A step made in a form, which the game has yet to load with.
@@ -1001,7 +998,6 @@ pub(crate) struct AbsentPart {
     name: String,
     /// What the part is called.
     pub title: String,
-    about: Option<String>,
     fresh: Value,
     /// Every word it may be, where it is one of a few.
     others: Vec<Value>,
@@ -1032,11 +1028,6 @@ impl AbsentPart {
 
     pub(crate) fn begin_as(&mut self, start: Value) {
         self.fresh = start;
-    }
-
-    /// The field it stands in.
-    pub(crate) fn field(&self) -> &str {
-        &self.name
     }
 }
 
@@ -1164,9 +1155,6 @@ pub(crate) fn fields(
                 Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
                 _ => card(ui, cx, schema, (*field, *holding), &stands, object, &at),
             };
-            if let Some(lead) = terms.leads.get(field.name) {
-                leads_on(ui, cx, lead);
-            }
             *changed |= crate::does::under_field(ui, cx, schema, value, &at);
         }
     }
@@ -1179,7 +1167,6 @@ pub(crate) fn fields(
         absent.push(AbsentPart {
             name: offered.name.to_owned(),
             title: schema::label(offered.name, schema),
-            about: about(cx.root, schema).map(str::to_owned),
             fresh: offered.fresh.clone(),
             others: Vec::new(),
             begins_empty: false,
@@ -1330,11 +1317,10 @@ fn absent_part(
     AbsentPart {
         name: field.name.to_owned(),
         title: schema::label(field.name, field.schema),
-        about: about(cx.root, field.schema).map(str::to_owned),
         fresh,
         others: schema::words_of(cx.root, held)
             .into_iter()
-            .map(|(word, _)| Value::String(word))
+            .map(Value::String)
             .collect(),
         begins_empty,
         with: Vec::new(),
@@ -1473,24 +1459,21 @@ fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Valu
 pub(crate) struct AddedKind {
     pub title: String,
     pub about: String,
-    /// The field its rows stand in.
-    pub field: String,
     pub found: FoundBy,
 }
 
 /// What finds a line among those that can be added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FoundBy {
-    /// It is listed from the start, and found by what it is called and what is said of it.
+    /// It is listed from the start.
     Listed,
     /// It is listed only once it is typed for, by what it is called or by this word.
     Typed(String),
 }
 
 impl FoundBy {
-    /// How near a line called `name`, of which `about` is said, is to `typed`, the nearest least:
-    /// nothing where it isn't found.
-    fn nearness(&self, name: &str, about: &str, typed: &str) -> Option<usize> {
+    /// How near a line called `name` is to `typed`, the nearest least: nothing where it isn't found.
+    fn nearness(&self, name: &str, typed: &str) -> Option<usize> {
         let near = |name: &str| {
             let name = name.to_lowercase();
             if name == typed {
@@ -1503,10 +1486,7 @@ impl FoundBy {
         };
         let nearest = near(name);
         match self {
-            FoundBy::Listed => {
-                let in_about = || about.to_lowercase().contains(typed).then_some(3);
-                nearest.or_else(in_about)
-            }
+            FoundBy::Listed => nearest,
             FoundBy::Typed(_) if typed.chars().count() < LEAST_TYPED => None,
             FoundBy::Typed(word) => nearest.into_iter().chain(near(word)).min(),
         }
@@ -1557,14 +1537,17 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     let mut picked = None;
     menu::list(ADDS_HEIGHT).show(ui, |ui| {
         let part_lines = parts.iter().enumerate().filter_map(|(index, part)| {
-            let about = part.about.as_deref().unwrap_or_default();
-            let nearness = FoundBy::Listed.nearness(&part.title, about, &typed)?;
-            Some((Added::Part(index), &part.title, about, nearness))
+            let nearness = FoundBy::Listed.nearness(&part.title, &typed)?;
+            Some((Added::Part(index), &part.title, "", nearness))
         });
         let kind_lines = kinds.iter().enumerate().filter_map(|(index, kind)| {
-            let about = kind.about.as_str();
-            let nearness = kind.found.nearness(&kind.title, about, &typed)?;
-            Some((Added::Kind(index), &kind.title, about, nearness))
+            let nearness = kind.found.nearness(&kind.title, &typed)?;
+            // What stands under a heading of its own says which.
+            let under = match kind.found {
+                FoundBy::Listed => "",
+                FoundBy::Typed(_) => kind.about.as_str(),
+            };
+            Some((Added::Kind(index), &kind.title, under, nearness))
         });
         let mut told: [(&str, Vec<_>); 2] = [
             ("What it has", part_lines.collect()),
@@ -1590,13 +1573,13 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
             if !kinds.is_empty() {
                 sheet::section(ui, heading);
             }
-            for (added, title, about, nearness) in lines {
+            for (added, title, under, nearness) in lines {
                 let lit = first.is_none() && Some(nearness) == nearest;
                 if lit {
                     first = Some(added);
                 }
                 let lit = lit && !typed.is_empty();
-                if menu::line(ui, title, about, lit).clicked() {
+                if menu::line(ui, title, under, lit).clicked() {
                     picked = Some(added);
                 }
             }
@@ -1640,7 +1623,7 @@ fn row(
     cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
-    let said = said_under(cx, field, stands, path);
+    let said = said_under(cx, field, path);
     let answers = values::is_yes_or_no(cx.root, field.schema);
     let shown = FieldRow {
         label: &label,
@@ -1700,30 +1683,18 @@ fn settled_whole(cx: &mut FormCx, stands: &Standing, path: &str) {
     }
 }
 
-/// What stands under the box of `field`: what it is for, and on a page of several things or of what
-/// a kind starts from, what an edit there does.
-fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Option<String> {
+/// What stands under the box of `field`: what its page or its type says there, and on the page of
+/// what a kind starts from, how many things take it.
+fn said_under(cx: &FormCx, field: FieldOf, path: &str) -> Option<String> {
     let said = cx.terms.said.get(field.name);
     let said = said.filter(|_| cx.is_at_top(path)).map(String::as_str);
-    let plain = cx.is_at_top(path) && cx.terms.plain.contains(&field.name);
-    let about = said.or_else(|| about(cx.root, field.schema).filter(|_| !plain));
-    let more = match (&cx.starts, &cx.several) {
-        (Some(starts), _) => starts.used(path),
-        (None, Some(_)) if stands.mixed().is_some() && holds_numbers(cx.root, field.schema) => {
-            Some("+20%, *1.2 or +5 changes each by its own number".to_owned())
-        }
-        _ => None,
-    };
+    let about = said.or_else(|| explanation(cx.root, field.schema));
+    let more = cx.starts.as_ref().and_then(|starts| starts.used(path));
     match (more, about) {
         (Some(more), Some(about)) => Some(format!("{more} · {about}")),
         (Some(more), None) => Some(more),
         (None, about) => about.map(str::to_owned),
     }
-}
-
-/// Whether what is typed for `field` can work on the number that stands there.
-fn holds_numbers(root: &Value, field: &Value) -> bool {
-    values::is_number(root, field) || crate::does::holds_a_formula(root, field)
 }
 
 /// Why the value at `path` can't stay as it is.
@@ -1757,7 +1728,7 @@ fn choice(
     cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
-    let said = said_under(cx, field, stands, path);
+    let said = said_under(cx, field, path);
     let shown = FieldRow {
         label: &label,
         about: said.as_deref(),
@@ -1835,11 +1806,6 @@ fn group(
     let at = egui::Rect::from_min_size(top, HEADING);
     heading(cx, &title, at);
     cx.drawn(ui, path, at);
-    if cx.room == FieldRoom::Page
-        && let Some(about) = about(cx.root, field.schema)
-    {
-        ui.label(face::small_faint(about));
-    }
     error_line(ui, cx, path);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let schema = schema::non_null(cx.root, field.schema);
@@ -1877,11 +1843,6 @@ fn switched(
             _ => ui.label(""),
         };
     });
-    if cx.room == FieldRoom::Page
-        && let Some(about) = about(cx.root, field.schema)
-    {
-        ui.label(face::small_faint(about));
-    }
     error_line(ui, cx, path);
     let mut changed = FormChange::default();
     if was_on {
@@ -1935,16 +1896,6 @@ pub(crate) fn page_part(
     ui.add_space(8.0);
 }
 
-/// The words that lead on from the field just drawn, under its box.
-fn leads_on(ui: &mut Ui, cx: &mut FormCx, lead: &FieldLead) {
-    let link = field::under_box(ui, cx.room, |ui| controls::link(ui, &lead.words));
-    cx.leads(&link, || FormAction::OpenThoseWith {
-        table: lead.table,
-        pointer: lead.pointer,
-        values: lead.values.clone(),
-    });
-}
-
 /// What stands where a part was taken off that something under has.
 fn gone(
     ui: &mut Ui,
@@ -1958,7 +1909,7 @@ fn gone(
     cx.named = Some((path.to_owned(), label.to_lowercase()));
     let shown = FieldRow {
         label: &label,
-        about: about(cx.root, field.schema),
+        about: None,
         state: stands.state(),
         refused: refused_at(cx, stands, path).as_deref(),
         width: None,
@@ -2077,17 +2028,15 @@ fn card_with(
     };
     let mut tools = on_card(&terms.tools);
     let mut head = on_card(&terms.heads);
-    let room = cx.room;
     let shown = FoldCard {
         id: Id::new(("card", &folds)),
         title: &title,
-        about: about(cx.root, field.schema).filter(|_| room == FieldRoom::Page),
         sentence: &sentence,
         state: stands.state(),
         said,
         open,
         marked: false,
-        room,
+        room: cx.room,
     }
     .show_with(
         ui,
@@ -2316,12 +2265,11 @@ pub fn has_one_control(schema: &Value) -> bool {
     values::one_control(schema)
 }
 
-/// What the value of a field is for, as its type says it.
-pub fn about<'s>(root: &'s Value, field: &'s Value) -> Option<&'s str> {
-    schema::description(field)
-        .or_else(|| schema::description(schema::resolve(root, field)))
-        .or_else(|| schema::description(schema::non_null(root, field)))
-        .map(|words| words.split("\n\n").next().unwrap_or(words))
+/// What is said under the name of a field, for one whose type marks it as needing it.
+pub fn explanation<'s>(root: &'s Value, field: &'s Value) -> Option<&'s str> {
+    schema::explanation(field)
+        .or_else(|| schema::explanation(schema::resolve(root, field)))
+        .or_else(|| schema::explanation(schema::non_null(root, field)))
 }
 
 /// What a field says while it holds nothing.

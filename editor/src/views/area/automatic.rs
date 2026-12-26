@@ -177,9 +177,7 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
         ui.label(format!("Stands here because of {cause}"));
     }
     if let Some(group) = through_copy(frame, &worked) {
-        ui.label(theme::muted(format!(
-            "It comes from {group}, and is changed on the group's page"
-        )));
+        ui.label(theme::muted(format!("From {group}")));
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -192,10 +190,6 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
             delete(editor, view_key, frame);
         }
     });
-    ui.add_space(6.0);
-    ui.label(theme::muted(
-        "Nothing else about it can be changed here. Leave it out and lay one by hand.",
-    ));
 }
 
 /// Leaves out the piece worked out that is selected, as deleting a thing takes it away, and goes

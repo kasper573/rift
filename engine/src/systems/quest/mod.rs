@@ -803,6 +803,7 @@ pub struct QuestDrop {
     /// How often it drops.
     pub chance: Percent,
     /// Added to the chance for each defeat since it last dropped.
+    #[schemars(transform = SchemaMark::Explained.with(true))]
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Percent::is_zero")]
     pub grows: Percent,

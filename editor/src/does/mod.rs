@@ -8,11 +8,9 @@ pub mod field;
 mod kinds;
 mod menu;
 mod outline;
-pub mod quest_talk;
 mod ranks;
 pub mod row;
 pub(crate) mod run;
-pub(crate) mod status_step;
 mod strength;
 pub mod talk;
 mod told;
@@ -412,15 +410,12 @@ impl Borne {
         }
     }
 
-    /// What the rows that last are headed by, and when they count.
-    fn lasting(self) -> (&'static str, &'static str) {
+    /// What the rows that last are headed by.
+    fn heading(self) -> &'static str {
         match self {
-            Borne::Worn => ("While equipped", "Counts only while it is worn or held."),
-            Borne::Carried => ("While carried", "Counts while it is carried."),
-            Borne::Undecided => (
-                "While equipped or carried",
-                "Pick a category: it decides which.",
-            ),
+            Borne::Worn => "While equipped",
+            Borne::Carried => "While carried",
+            Borne::Undecided => "While equipped or carried",
         }
     }
 }
@@ -489,7 +484,7 @@ impl Owner {
     /// What the rows that last are headed by.
     fn lasting_heading(&self) -> &'static str {
         if let Some(borne) = self.borne {
-            return borne.lasting().0;
+            return borne.heading();
         }
         match self.table.as_str() {
             SkillDef::TABLE => "While known",
@@ -1036,10 +1031,10 @@ pub(crate) fn show(
             sheet::section_with(ui, owner.lasting_heading(), |ui| {
                 taken_off = controls::remove(ui, "Remove these rows").clicked();
             });
-            if let Some(borne) = owner.borne
+            if matches!(owner.borne, Some(Borne::Undecided))
                 && cx.room == ui::field::FieldRoom::Page
             {
-                ui.label(face::small_faint(borne.lasting().1));
+                ui.label(face::small_faint("Pick a category: it decides which."));
             }
             let look = ListLook::lasting(owner.kind);
             changed |= outline.list(ui, cx, rows, value.get_mut(name), &at, &look);
@@ -1668,7 +1663,6 @@ fn offered(
                 title: heading.to_owned(),
                 about: "Rows that hold for as long as it lasts: a boost, a resistance, a ward."
                     .to_owned(),
-                field: name.to_owned(),
                 found: FoundBy::Listed,
             };
             kinds.push((kind, Lands::Lasting));
@@ -1677,7 +1671,7 @@ fn offered(
             for found in menu::lasting_found(cx, &owner, rows_shape(cx.root, field)) {
                 let row = found.row.clone();
                 let list = list_at(name);
-                kinds.push((under(found, name, heading), Lands::LastingRow { list, row }));
+                kinds.push((under(found, heading), Lands::LastingRow { list, row }));
             }
         }
     }
@@ -1696,7 +1690,6 @@ fn offered(
             let kind = AddedKind {
                 title: heading.title,
                 about: heading.about,
-                field: name.to_owned(),
                 found: FoundBy::Listed,
             };
             let list = list_at(name);
@@ -1713,19 +1706,18 @@ fn offered(
                     fresh_heading: heading.fresh.clone().map(|fresh| (list_at(name), fresh)),
                     row,
                 };
-                kinds.push((under(found, name, &heading.title), lands));
+                kinds.push((under(found, &heading.title), lands));
             }
         }
     }
     kinds
 }
 
-/// The line that offers `found`, which lands under `heading` in the field `field`.
-fn under(found: menu::FoundRow, field: &str, heading: &str) -> AddedKind {
+/// The line that offers `found`, which lands under `heading`.
+fn under(found: menu::FoundRow, heading: &str) -> AddedKind {
     AddedKind {
         title: found.title,
         about: format!("Goes under {heading}"),
-        field: field.to_owned(),
         found: FoundBy::Typed(found.word),
     }
 }

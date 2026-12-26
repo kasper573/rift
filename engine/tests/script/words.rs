@@ -569,17 +569,13 @@ fn an_input_takes_what_its_word_says_and_a_number_where_it_says_none() {
         "sound",
     ];
     for word in takes {
-        let ask = json!({ "label": "What", "takes": word });
+        let ask = json!({ "takes": word });
         let read: Ask = parse_in(content(), ask.clone());
         let written = serde_json::to_value(&read).expect("an input is written");
-        let expected = if word == "number" {
-            json!({ "label": "What" })
-        } else {
-            ask
-        };
+        let expected = if word == "number" { json!({}) } else { ask };
         assert_eq!(written, expected);
     }
-    let unknown = serde_json::from_value::<Ask>(json!({ "label": "What", "takes": "itm" }));
+    let unknown = serde_json::from_value::<Ask>(json!({ "takes": "itm" }));
     assert!(unknown.is_err_and(|error| error.to_string().contains("`item`")));
 }
 

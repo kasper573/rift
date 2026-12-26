@@ -2,8 +2,7 @@
 
 use std::borrow::Cow;
 
-use engine::core::content::ContentFile;
-use engine::systems::skill::{AreaFrom, SkillArea, SkillDef, SkillTarget, SkillTypeDef};
+use engine::systems::skill::{AreaFrom, SkillArea, SkillDef, SkillTarget};
 use engine::{field, field_name, field_names};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -45,13 +44,6 @@ pub(crate) fn terms_of(
         terms.hidden.insert(field_name!(SkillDef, area_from));
         terms.barred.insert(field_name!(SkillDef, max_targets));
     }
-    let by_rank = Numbers::of(skill.pointer(field!(SkillDef, range))).told_apart();
-    if by_rank.is_some() {
-        let said = "How far away what it is aimed at may be, rank by rank below";
-        terms
-            .said
-            .insert(field_name!(SkillDef, range), said.to_owned());
-    }
     if is_passive(project, key, skill) {
         terms.hidden.insert(field_name!(SkillDef, range));
         terms
@@ -60,7 +52,6 @@ pub(crate) fn terms_of(
         let of_use = field_names!(SkillDef, area, use_time, uses_up, basic_attack);
         terms.barred.extend(of_use);
     } else {
-        terms.plain.push(field_name!(SkillDef, target));
         // A range it has no use for stays in sight, as that is where it is taken off.
         if from_user(skill) && skill.pointer(field!(SkillDef, range)).is_none() {
             terms.hidden.insert(field_name!(SkillDef, range));
@@ -68,12 +59,6 @@ pub(crate) fn terms_of(
         if !lands_on_some(skill) {
             terms.barred.insert(field_name!(SkillDef, area));
         }
-    }
-    if project.names_of(SkillTypeDef::TABLE).is_empty() {
-        terms.said.insert(
-            field_name!(SkillDef, types),
-            "The game has no skill types yet".to_owned(),
-        );
     }
     terms
 }
@@ -135,19 +120,12 @@ fn ranks(ui: &mut Ui, cx: &mut FormCx, skill: &mut Map<String, Value>) -> FormCh
     let damage = does::damage_at_ranks(cx, &laid, steps);
     let one_line = damage.len() == 1;
     for DamageAtRanks {
-        at,
-        said,
-        steps: of,
-        results,
+        at, said, results, ..
     } in damage
     {
-        let from = match of {
-            1 => "the damage step".to_owned(),
-            of => format!("each of the {of} damage steps"),
-        };
         rows.push(NumberedRow {
             label: "Damage".to_owned(),
-            about: Some(format!("Worked out from {from}: it can't be typed here.")),
+            about: None,
             follows: (!one_line).then_some(said),
             of: Value::Null,
             at,
@@ -274,7 +252,7 @@ impl Held {
                 None if self.at == field!(SkillDef, range) => "Range".to_owned(),
                 None => schema::label(name, field),
             },
-            about: forms::about(cx.root, field).map(str::to_owned),
+            about: forms::explanation(cx.root, field).map(str::to_owned),
             of: of.unwrap_or(Value::Null),
             at: self.at.clone(),
             held: Numbers::of(pointed(skill, &self.at)),
