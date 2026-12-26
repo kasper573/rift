@@ -11,7 +11,7 @@ use engine::systems::attention::AttentionMark;
 use engine::systems::item::sounds::ItemSoundsDef;
 use serde_json::{Map, Value};
 use strum::VariantArray;
-use ui::draft::{Typed, typed};
+use ui::draft::{Typed, draft_of, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
 use ui::glyph::{self, Mark};
@@ -479,6 +479,11 @@ pub(crate) fn kept_typed(
         drawn = Some(response.clone());
         response
     });
+    // The reason was about the text that was refused, not about what is typed in its place.
+    if refused.is_some() && draft_of(ui, id).is_some_and(|draft| draft != shown) {
+        cx.state.accept(path);
+        ui.ctx().request_repaint();
+    }
     if refused.is_some()
         && let Some(drawn) = drawn
         && cx.state.confirmed.take_if(|last| last == path).is_some()

@@ -720,7 +720,17 @@ fn a_formula_line_takes_what_it_offers_by_the_keys_and_is_written_when_confirmed
     if !shown.typing {
         page.click(&mut editor, shown.rect.center());
     }
+    page.type_text(&mut editor, "x");
+    assert_eq!(line(&page).text, "themx");
+    assert!(
+        page.drawn.rect(why).is_none(),
+        "the refusal goes as the line is corrected: {:?}",
+        page.drawn
+    );
     page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    if line(&page).typing {
+        page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    }
     assert_eq!(line(&page).text, "1 + level(them)", "until it is left");
 
     type_over(&mut page, &mut editor, "level(");
