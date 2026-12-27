@@ -156,6 +156,7 @@ impl<T: TextStyles> StyledField<'_, T> {
             keep_copied(ui, words, &kept.marked);
         }
 
+        let worn_whole = self.worn_whole(words);
         let shaded = kept.in_menu.then(|| kept.marked.clone());
         let quote = if self.quoted { QUOTE } else { 0.0 };
         let marks_wide: Vec<f32> = self.marks_wide(ui, words);
@@ -228,6 +229,13 @@ impl<T: TextStyles> StyledField<'_, T> {
             marked = caret..caret;
             input::caret_to(ui.ctx(), id, place);
             response.mark_changed();
+        }
+        if let Some(worn) = worn_whole.filter(|_| response.changed()) {
+            for cell in &mut words.0 {
+                if self.takes_styles(cell) {
+                    cell.worn.clone_from(&worn);
+                }
+            }
         }
         let mut marked = marked.start.0..marked.end.0;
 
@@ -489,6 +497,20 @@ impl<T: TextStyles> StyledField<'_, T> {
         }
     }
 
+    fn takes_styles(&self, cell: &StyledCell<T::Style, T::Mark>) -> bool {
+        match &cell.is {
+            StyledCellIs::Letter(_) => true,
+            StyledCellIs::Mark(mark) => self.styles.mark_wears(mark),
+        }
+    }
+
+    /// What `words` wear that wear styles as one, which what is typed among them then wears too.
+    fn worn_whole(&self, words: &Words<T>) -> Option<Vec<T::Style>> {
+        let mut cells = words.0.iter().filter(|_| self.styles.wears_as_one());
+        let first = cells.find(|cell| self.takes_styles(cell))?;
+        Some(first.worn.clone())
+    }
+
     fn worn_by_all(&self, cells: &[StyledCell<T::Style, T::Mark>]) -> Vec<Option<T::Style>> {
         let kinds = self.styles.kinds().iter();
         let worn = kinds.map(|kind| {
@@ -505,9 +527,7 @@ impl<T: TextStyles> StyledField<'_, T> {
 
     fn wear(&self, cells: &mut [StyledCell<T::Style, T::Mark>], act: StyleAct<T::Style>) {
         for cell in cells {
-            if let StyledCellIs::Mark(mark) = &cell.is
-                && !self.styles.mark_wears(mark)
-            {
+            if !self.takes_styles(cell) {
                 continue;
             }
             match &act {

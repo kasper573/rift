@@ -1,8 +1,8 @@
 //! The body of a node that says a line: the line, the answers to it, each with fields of its own,
 //! and how it is delivered.
 
-use engine::core::script::{ScriptNode, WrittenNode};
-use engine::systems::dialogue::steps::{DialogueStep, OfferedAnswer};
+use engine::core::script::{ScriptNode, Vocabulary, WrittenNode};
+use engine::systems::dialogue::steps::{DialogueStep, OfferedAnswer, says_its_lines};
 use engine::{field, field_name};
 use serde_json::Value;
 use ui::diagram::DiagramRows;
@@ -15,9 +15,9 @@ use ui::styled_text::{FieldKey, FieldKeyWhen};
 use ui::{controls, face, ink, input, keys, paint, sheet, theme, words};
 
 use super::super::line::{self, LineBox, LineHolds, LineLook, LineNames, LineShown};
-use super::super::row;
-use super::super::script::node_at;
+use super::super::script::{node_at, node_of};
 use super::super::wiring::Wiring;
+use super::super::{row, runs_as};
 use super::node::NodeSaid;
 use crate::forms::{self, FormChange, FormCx, ListEdit, lists};
 use crate::keymap::EditorKey;
@@ -44,6 +44,7 @@ pub(super) enum TalkAsk {
 }
 
 const TEXT: &str = field!(DialogueStep, text);
+const SPEAKER: &str = field!(DialogueStep, by);
 const ANSWERS: &str = field!(DialogueStep, answers);
 const LABEL: &str = field!(OfferedAnswer, label);
 const REQUIRES: &str = field!(OfferedAnswer, requires);
@@ -66,9 +67,13 @@ pub(super) fn show(
     rows: &mut DiagramRows<String>,
     asks: &mut Vec<NodeAsk>,
 ) -> FormChange {
+    let owner = node_of(at).and_then(|(thing, _)| runs_as(cx, thing));
+    let speaker = body.pointer(SPEAKER).unwrap_or(&Value::Null);
     let mut talk = Talk {
         at,
         shape: schema::non_null(cx.root, shape),
+        answered: owner.is_none_or(|kind| !Vocabulary::get().spec(kind).remarks),
+        unsaid: speaker.is_null() && owner.is_some_and(|kind| !says_its_lines(kind)),
         list: Id::new(("answers", cx.folds_at(at))),
         changed: FormChange::default(),
         asks: Vec::new(),
@@ -181,6 +186,10 @@ pub(super) fn leads_to(script: &Wiring, key: &str) -> Option<String> {
 struct Talk<'a> {
     at: &'a str,
     shape: &'a Value,
+    /// Whether the player can answer what it says, which they can't what is said in passing.
+    answered: bool,
+    /// Whether nobody says it yet, whose script it is in saying nothing by itself.
+    unsaid: bool,
     /// What its rows go by.
     list: Id,
     changed: FormChange,
@@ -230,7 +239,10 @@ impl Talk<'_> {
         let answered = count > 0;
         let hint = schema::blank_words(cx.root, shape).filter(|_| answered);
         cx.says_while_empty(Some(hint.unwrap_or("Line").to_owned()));
-        let mut own = vec![always(EditorKey::Confirm), always(EditorKey::AddAnswer)];
+        let mut own = vec![always(EditorKey::Confirm)];
+        if self.answered {
+            own.push(always(EditorKey::AddAnswer));
+        }
         if answered {
             own.push(FieldKey {
                 key: DOWN,
@@ -279,7 +291,9 @@ impl Talk<'_> {
             self.hint(&EditorKey::Confirm.name(), "the next line, in a new node");
         }
         self.hint("{", "a name, a key, a pause or a thing");
-        self.hint(&EditorKey::AddAnswer.name(), "an answer");
+        if self.answered {
+            self.hint(&EditorKey::AddAnswer.name(), "an answer");
+        }
         if !answered {
             self.hint(&with_command("/"), "another node");
         }
@@ -439,7 +453,8 @@ impl Talk<'_> {
         if shown.keys {
             turns |= ui.input_mut(|input| EditorKey::AnswerFields.consume(input));
             edit = edit.or_else(|| {
-                let edit = lists::row_keys(ui, self.list, index, count)?;
+                let edit = lists::row_keys(ui, self.list, index, count)
+                    .filter(|edit| self.answered || !matches!(edit, ListEdit::Below(_)))?;
                 let then = match edit {
                     ListEdit::Below(_) => KeysGo::Words,
                     _ => KeysGo::Row,
@@ -504,7 +519,9 @@ impl Talk<'_> {
                 }
                 self.to_words(ui, cx, Some(index));
             }
-            _ if line.typed.trim().is_empty() => self.asks.push(TalkAsk::TakeKeys),
+            _ if line.typed.trim().is_empty() || !self.answered => {
+                self.asks.push(TalkAsk::TakeKeys)
+            }
             _ => return edited(ListEdit::Below(index), KeysGo::Words),
         }
         None
@@ -519,7 +536,7 @@ impl Talk<'_> {
             self.hint("Alt ↓", "their styles");
         }
         let empty = line.typed.trim().is_empty();
-        if row || !empty {
+        if self.answered && (row || !empty) {
             self.hint(&EditorKey::Confirm.name(), "next answer");
         }
         if count > 1 && !line.marked {
@@ -610,8 +627,14 @@ impl Talk<'_> {
         count: usize,
     ) -> Option<AnswerEdit> {
         let path = format!("{}{DELIVERY}", self.at);
+        if self.unsaid && !cx.entry_open(&path) {
+            cx.turn_card(&path, false);
+        }
         let open = cx.entry_open(&path);
-        let elsewhere = row::SAID_IN_NODE;
+        let mut elsewhere = row::SAID_IN_NODE.to_vec();
+        if !self.answered {
+            elsewhere.push(field_name!(DialogueStep, id));
+        }
         let set: Vec<String> = (schema::properties(self.shape).into_iter())
             .filter(|(name, _)| !elsewhere.contains(&name.as_str()))
             .filter_map(|(name, field)| {
@@ -623,18 +646,18 @@ impl Talk<'_> {
         let mut adds = false;
         let mut turns = false;
         ui.horizontal(|ui| {
-            let adder = list_row::adder(ui, true, "Answer");
-            adds = adder.clicked();
+            let adder = (self.answered).then(|| list_row::adder(ui, true, "Answer"));
+            adds = adder.as_ref().is_some_and(|adder| adder.clicked());
             shown::list(
                 ui.ctx(),
                 ShownList {
                     pointer: format!("{}{ANSWERS}", self.at),
                     heading: "Answers".to_owned(),
                     rows: std::mem::take(&mut self.told),
-                    add: Some(adder.rect),
+                    add: adder.map(|adder| adder.rect),
                 },
             );
-            if !says && set.is_empty() && count > 0 {
+            if self.unsaid || !says && set.is_empty() && count > 0 {
                 return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

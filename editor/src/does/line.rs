@@ -74,7 +74,8 @@ impl LineHolds {
                 Some(LineTakes::OneMotion) => LineKinds::OneMotion,
                 Some(LineTakes::NoStyle) => LineKinds::None,
             },
-            keys: true,
+            // A key wears no style, and what moves as one can't hold what doesn't.
+            keys: takes != Some(LineTakes::OneMotion),
             pauses: takes.is_none(),
         }
     }

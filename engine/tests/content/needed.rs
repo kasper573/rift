@@ -400,6 +400,12 @@ fn a_node_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             2,
         ),
         (
+            "how a line is said without its words",
+            after(json!({ "dialogue": { "camera": "gameplay" } })),
+            "/dialogue",
+            2,
+        ),
+        (
             "an answer without its words",
             after(testkit::dialogue("Well?", json!([{ "label": "" }]))),
             "/dialogue/answers/0",

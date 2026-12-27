@@ -1432,6 +1432,11 @@ fn a_step_lacks_whom_it_is_for_until_it_says() {
             "a spot",
             json!({ "clear_loot": { "within": 5, "at": place() } }),
         ),
+        (
+            json!({ "dialogue": { "text": "The tide turns.", "gesture": "wave" } }),
+            "somebody to say the line",
+            json!({ "dialogue": { "text": "The tide turns.", "by": "narrator" } }),
+        ),
     ];
     let faults = |step: Value| {
         let cleared = chain(json!({ "when_round_cleared": {} }), json!([step]));

@@ -126,6 +126,9 @@ fn a_talk_of_several_lines_and_answers_is_written_by_the_keyboard_alone() {
     assert_eq!(answers(&page, editor), ["I have a pass.", "Who shut it?"]);
     page.press(editor, Key::ArrowUp, Modifiers::ALT);
     assert_eq!(answers(&page, editor), ["Who shut it?", "I have a pass."]);
+    page.press(editor, Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(answers(&page, editor), ["I have a pass.", "Who shut it?"]);
+    page.press(editor, Key::ArrowUp, Modifiers::ALT);
     page.type_text(editor, " Tell me.");
     page.tap(editor, Key::ArrowDown);
     page.press(editor, Key::ArrowRight, Modifiers::COMMAND);
@@ -257,6 +260,85 @@ fn a_line_that_led_on_leads_on_by_its_first_answer_and_again_by_itself_without_o
         }
         assert_eq!(page.file(editor), before);
     }
+}
+
+/// A thing that says nothing by itself has nobody to say its lines until a designer tells who does,
+/// before or after what is said.
+#[test]
+fn a_line_that_nobody_says_yet_is_written_in_any_order() {
+    let speaker = "/script/nodes/dialogue/dialogue/by";
+    let words = |page: &mut Page, editor: &mut Editor| {
+        page.click_on(editor, "Line");
+        page.type_text(editor, "It rings.");
+        page.tap(editor, Key::Tab);
+    };
+    let says_who = |page: &mut Page, editor: &mut Editor| {
+        let at = page.field(speaker).rect.center();
+        page.click(editor, at);
+        page.pick(editor, "Wren");
+    };
+    for words_first in [true, false] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = support::game()
+            .item("bell", json!({ "category": "material" }))
+            .npc("wren", 8.0, json!({ "name": "Wren" }));
+        let mut editor = support::open(game, &scratch);
+        let editor = &mut editor;
+        let mut page = Page::of(editor, "item", "bell");
+        page.add(editor, "Script");
+        page.pick(editor, "When used");
+        page.tap(editor, Key::Escape);
+        page.press(editor, Key::ArrowRight, Modifiers::COMMAND);
+        page.pick(editor, "Dialogue");
+        page.tap(editor, Key::Tab);
+
+        if words_first {
+            words(&mut page, editor);
+        } else {
+            says_who(&mut page, editor);
+        }
+        assert_eq!(support::refused(editor), None);
+        assert!(!page.problems(editor).is_empty(), "it is unfinished");
+        if words_first {
+            says_who(&mut page, editor);
+        } else {
+            words(&mut page, editor);
+        }
+        assert_eq!(support::refused(editor), None);
+        assert_eq!(page.problems(editor), "");
+        assert_eq!(
+            page.written(editor, "dialogue")["dialogue"],
+            json!({ "text": "It rings.", "by": path("npc", "wren") })
+        );
+    }
+}
+
+#[test]
+fn a_line_said_in_passing_is_offered_no_answer() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let stall = json!({ "name": "Stall", "buys_back": 100 });
+    let mut editor = support::open(support::game().row("shop", "stall", stall), &scratch);
+    let editor = &mut editor;
+    let mut page = Page::of(editor, "shop", "stall");
+    page.add(editor, "Script");
+    page.pick(editor, "When someone trades");
+    page.tap(editor, Key::Escape);
+    page.press(editor, Key::ArrowRight, Modifiers::COMMAND);
+    page.pick(editor, "Dialogue");
+    page.type_text(editor, "Thank you kindly.");
+    assert!(page.drawn.any(|text| text == "another node"), "its keys");
+    assert!(
+        !page
+            .drawn
+            .any(|text| text == "Answer" || text == "an answer")
+    );
+    page.press(editor, Key::Enter, Modifiers::COMMAND);
+    page.tap(editor, Key::Tab);
+    assert_eq!(
+        page.written(editor, "dialogue")["dialogue"],
+        json!({ "text": "Thank you kindly." })
+    );
+    assert_eq!(support::refused(editor), None);
 }
 
 #[test]
@@ -418,6 +500,21 @@ fn a_notice_is_offered_only_the_styles_it_takes() {
         notice["as"]["intro"]["heading"], "<wave>The pier</wave>",
         "it moves as one"
     );
+    page.click_on(editor, "The pier");
+    page.tap(editor, Key::End);
+    page.type_text(editor, "!");
+    page.tap(editor, Key::Home);
+    page.type_text(editor, "By {jum");
+    assert!(!page.drawn.any(|text| text == "jump"), "no key moves");
+    page.mark_back(editor, "{jum".len());
+    page.tap(editor, Key::Delete);
+    page.tap(editor, Key::Enter);
+    let notice = page.written(editor, "notify")["notify"]["notice"].clone();
+    assert_eq!(
+        notice["as"]["intro"]["heading"], "<wave>By The pier!</wave>",
+        "what is added to it moves with it"
+    );
+    assert_eq!(support::refused(editor), None);
     page.click_on(editor, "Low tide");
     page.tap(editor, Key::End);
     page.type_text(editor, " {pau");

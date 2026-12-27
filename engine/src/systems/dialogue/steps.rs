@@ -164,13 +164,10 @@ impl StepDef for DialogueStep {
         if remarks(cx) {
             return None;
         }
-        if self.text.is_none() {
-            if self.answers.is_empty() {
-                cx.lacks(WORDS);
-            }
-            if self.by.is_some() || self.gesture.is_some() || self.camera.is_some() {
-                cx.fault("wrong type", "how a line is said, where the node says one");
-            }
+        let delivered = self.by.is_some() || self.gesture.is_some() || self.camera.is_some();
+        if self.text.is_none() && (self.answers.is_empty() || delivered) {
+            cx.lacks(WORDS);
+            self.speaker(cx);
         }
         let line = self.text.as_ref().map(|text| self.said(text, cx));
         Some(Spoken {
@@ -187,6 +184,12 @@ impl StepDef for DialogueStep {
 }
 
 const WORDS: &str = "the words of the line";
+const CREATURE: &str = "a creature that says the line";
+
+/// Whether an owner of `kind` says its lines itself where they name no speaker.
+pub fn says_its_lines(kind: RunnerKind) -> bool {
+    [NPC_RUNNER, OBJECT_RUNNER].contains(&kind) || Vocabulary::get().spec(kind).remarks
+}
 
 /// Whether the owner's lines are said beside what its listener has open.
 fn remarks(cx: &Lowering) -> bool {
@@ -194,29 +197,38 @@ fn remarks(cx: &Lowering) -> bool {
 }
 
 impl DialogueStep {
-    fn said(&self, text: &ScriptText, cx: &mut Lowering) -> ScriptLine {
+    /// Who says it, with its gesture, which it lacks where that is nobody yet.
+    fn speaker(&self, cx: &mut Lowering) -> Option<Speaker> {
         let by = match self.by {
-            Some(SaidBy::Narrator) => Speaker::Narrator,
-            Some(SaidBy::Player) => Speaker::Character,
-            Some(SaidBy::Npc(npc)) => Speaker::Npc(npc),
+            Some(SaidBy::Narrator) => Some(Speaker::Narrator),
+            Some(SaidBy::Player) => Some(Speaker::Character),
+            Some(SaidBy::Npc(npc)) => Some(Speaker::Npc(npc)),
             None => match cx.owner().kind {
-                NPC_RUNNER => Speaker::Npc(cx.owner().id::<NpcDef>()),
-                OBJECT_RUNNER => Speaker::Object,
-                _ if remarks(cx) => Speaker::Object,
-                _ => {
-                    cx.fault("nobody here", "nobody says this line: say who");
-                    Speaker::Narrator
-                }
+                NPC_RUNNER => Some(Speaker::Npc(cx.owner().id::<NpcDef>())),
+                kind => says_its_lines(kind).then_some(Speaker::Object),
             },
         };
-        if self.gesture.is_some() && !matches!(by, Speaker::Npc(_)) {
-            cx.fault("a gesture nobody makes", "a creature that says the line");
+        if by.is_none() {
+            let field = field_name!(DialogueStep, by);
+            cx.in_field(field, |cx| cx.lacks("somebody to say the line"));
         }
+        let gestures = by.is_none_or(|by| matches!(by, Speaker::Npc(_)));
+        if self.gesture.is_some() && !gestures {
+            match self.by {
+                Some(_) => cx.fault("a gesture nobody makes", CREATURE),
+                None => cx.lacks(CREATURE),
+            }
+        }
+        by
+    }
+
+    fn said(&self, text: &ScriptText, cx: &mut Lowering) -> ScriptLine {
+        let by = self.speaker(cx);
         if text.is_blank() {
             cx.lacks(WORDS);
         }
         ScriptLine {
-            by,
+            by: by.unwrap_or(Speaker::Narrator),
             gesture: self.gesture.clone(),
             camera: self.camera,
             text: text.lowered(cx),
