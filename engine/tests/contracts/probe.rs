@@ -18,12 +18,13 @@ use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::probe::{
     FrameSample, FrameSamples, GameAnswers, HITCH, MissingParts, ProbeFrames, ProbeGame,
     ProbeGameQuestion, ProbeLiquid, ProbeStanding, ProbeSystem, ProbeView, STANDING_ASKED_AT_MOST,
-    show,
+    interface_elements, show,
 };
 use engine::systems::skill::aim::Aiming;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, Sim, path};
+use ui::egui;
 
 #[test]
 fn a_driver_finds_the_games_things_through_the_probe() {
@@ -202,6 +203,36 @@ fn a_driver_finds_in_the_window_only_what_lies_before_the_camera() {
     ] {
         assert_eq!(view.window_point(at, height), None, "{where_it_lies}");
     }
+}
+
+#[test]
+fn a_driver_finds_the_words_of_a_moved_and_zoomed_view_where_they_show() {
+    let gui = egui::Context::default();
+    gui.enable_accesskit();
+    let to_screen = egui::emath::TSTransform::new(egui::vec2(90.0, 40.0), 0.5);
+    let mut laid = egui::Rect::NOTHING;
+    let drawn = gui.run_ui(egui::RawInput::default(), |ui| {
+        let canvas = egui::LayerId::new(ui.layer_id().order, egui::Id::new("canvas"));
+        ui.ctx().set_sublayer(ui.layer_id(), canvas);
+        ui.ctx().set_transform_layer(canvas, to_screen);
+        let mut view = ui.new_child(egui::UiBuilder::new().layer_id(canvas));
+        laid = view.label("the old bridge").rect;
+    });
+    let tree = drawn
+        .platform_output
+        .accesskit_update
+        .expect("the words as they are drawn");
+    let found = interface_elements(&gui, &tree, |_| false);
+    let [words] = found.as_slice() else {
+        panic!("one label is drawn: {found:?}");
+    };
+    let shows = to_screen * laid;
+    assert_eq!(
+        (words.rect.origin.x, words.rect.origin.y),
+        (shows.min.x, shows.min.y),
+        "{words:?}"
+    );
+    assert_eq!(words.rect.size.width, shows.width(), "{words:?}");
 }
 
 #[test]

@@ -38,6 +38,8 @@ const UNDRAWN: f32 = 60.0;
 /// Where every node stands this frame, by its place in the caller's list.
 pub(super) struct Laid<D> {
     pub nodes: Vec<NodeLaid<D>>,
+    /// The node that a value is held over, which lies over the rest for as long.
+    pub held_over: Option<usize>,
 }
 
 pub(super) struct NodeLaid<D> {
@@ -130,14 +132,19 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                 parts: drawn.map_or_else(NodeParts::default, |drawn| drawn.parts.clone()),
             }
         };
+        let over = view.handed_over();
         Laid {
             nodes: self.nodes.iter().enumerate().map(laid).collect(),
+            held_over: over.and_then(|over| self.nodes.iter().position(|node| node.key == *over)),
         }
     }
 
-    pub(super) fn drawing_order(&self) -> Vec<usize> {
+    pub(super) fn drawing_order(&self, laid: &Laid<D>) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.nodes.len()).collect();
-        order.sort_by_key(|node| self.is_picked(&self.nodes[*node].key));
+        order.sort_by_key(|node| {
+            let is_picked = self.is_picked(&self.nodes[*node].key);
+            (laid.held_over == Some(*node), is_picked)
+        });
         order
     }
 
@@ -159,7 +166,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let in_view = found.get(view.find.at).copied();
         let tab_stop = self.picked_nodes(wiring).first().copied();
         let seen = canvas.clip_rect().expand(DOT_REACH);
-        for index in self.drawing_order() {
+        for index in self.drawing_order(&laid) {
             let node = &self.nodes[index];
             let rect = laid.nodes[index].rect;
             let held_open = self.is_picked(&node.key)

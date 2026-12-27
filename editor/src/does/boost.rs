@@ -307,7 +307,7 @@ fn yours(
     let after: Vec<String> = after.iter().map(f32::to_string).collect();
     let (after, ranks) = by_rank(&after)?;
     let ranks = ranks.map(|ranks| format!(" {ranks}")).unwrap_or_default();
-    Some(format!("yours: {before} → {after}{ranks}"))
+    Some(format!("on a character: {before} → {after}{ranks}"))
 }
 
 /// Whether what the row `body` raises is only ever raised by a share.

@@ -551,7 +551,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         .map(|pointer| takes(pointer, &name))
         .ok_or_else(|| {
             Refused::because(format!(
-                "No {name} stands here: drag a box to take ground from theirs"
+                "No {name} stands here: drag a box to take ground from one"
             ))
         });
     }
@@ -592,7 +592,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
                 Cut::Hole => return Err(Refused::because(WOULD_LEAVE_A_HOLE)),
                 Cut::Kept(left) => {
                     let [outline] = <[Vec<Pos<Meters>>; 1]>::try_from(left)
-                        .map_err(|_| Refused::because("Would split their ground in two"))?;
+                        .map_err(|_| Refused::because("Would split the ground in two"))?;
                     let cut = Life {
                         outline,
                         ..life.clone()
@@ -605,9 +605,9 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             }
         }
         return Err(Refused::because(if gesture.adds {
-            "Doesn't touch their ground"
+            "Doesn't touch the ground there is"
         } else {
-            "None of their ground lies in the box"
+            "No ground lies in the box"
         }));
     }
     let AreaModule::Life(set) = set_on(kind, cx)? else {
@@ -628,7 +628,7 @@ fn life(what: LifeKind, kind: &Kind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             })
         {
             return Err(Refused::because(format!(
-                "{name} already lives in this area: drag a box for more of them"
+                "{name} already lives in this area: drag a box for more"
             )));
         }
         let facing = match what {

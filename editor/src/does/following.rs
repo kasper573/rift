@@ -1,12 +1,13 @@
 //! What the nodes of a script read, kept to what is handed on as the script is changed.
 
+use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::script::{RunnerKind, Vocabulary, WordForm, written_nodes};
 use engine::systems::dialogue::text::ScriptText;
 use engine::systems::messages::tags::TextRun;
 use serde_json::Value;
 
-use super::script::PageScript;
+use super::script::{PageScript, node_at};
 use super::wiring::Wiring;
 use crate::project::Project;
 
@@ -44,7 +45,7 @@ impl ScriptOf<'_> {
         let (Some(node), Some(old)) = (script.node(key), was.node(key)) else {
             return;
         };
-        let now = written_body(thing, key).map_or_else(Vec::new, names_in);
+        let now = names_said(thing, key);
         let named = names_in(before);
         let Some(mut wiring) = Wiring::of(thing) else {
             return;
@@ -84,6 +85,28 @@ impl ScriptOf<'_> {
     }
 }
 
+/// Has the node at `key` of `thing` read by `new` what it read by `old`, in all it says.
+pub(super) fn rename_read(thing: &mut Value, key: &str, (old, new): (&str, &str)) {
+    let word = super::script_in(thing).and_then(|script| {
+        let mut nodes = written_nodes(script);
+        nodes
+            .find(|(at, _)| *at == key)
+            .map(|(_, node)| node.word.to_owned())
+    });
+    let body = word.map(|word| format!("{}/{}", node_at("", key), escape(&word)));
+    if let Some(body) = body.and_then(|body| thing.pointer_mut(&body)) {
+        rename_in(body, (old, new));
+    }
+    if let Some(mut wiring) = Wiring::of(thing) {
+        wiring.rename_read(key, (old, new));
+    }
+}
+
+/// The names the node at `key` of `thing` reads values by in what it says.
+pub(super) fn names_said(thing: &Value, key: &str) -> Vec<String> {
+    written_body(thing, key).map_or_else(Vec::new, names_in)
+}
+
 fn written_body<'v>(thing: &'v Value, key: &str) -> Option<&'v Value> {
     let script = super::script_in(thing)?;
     let mut nodes = written_nodes(script);
@@ -97,29 +120,73 @@ fn names_in(held: &Value) -> Vec<String> {
     names
 }
 
+/// The field of the formula `held` that names a value, where it reads one.
+fn names_by(held: &Value) -> Option<&'static str> {
+    let known = Vocabulary::get();
+    let tag = TypeTag::of_json(held)?;
+    let word = known.word_names().find(|word| tag == *word)?;
+    match known.word_says(word).form {
+        WordForm::ValueName { value } | WordForm::ValueIs { value, .. } => Some(value),
+        _ => None,
+    }
+}
+
+/// The values the words `text` are filled in with, each by its name.
+fn filled_in(text: &str) -> Vec<String> {
+    let runs = ScriptText::try_from(text).map_or_else(|_| Vec::new(), |text| text.runs());
+    let filled = runs.into_iter().filter_map(|run| match run {
+        TextRun::Filled { source, .. } => Some(source.trim_matches(['{', '}']).to_owned()),
+        _ => None,
+    });
+    filled.collect()
+}
+
+fn rename_in(held: &mut Value, (old, new): (&str, &str)) {
+    let named = names_by(held);
+    match held {
+        Value::Object(fields) => {
+            if let Some(name) = named.and_then(|field| fields.get_mut(field))
+                && name.as_str() == Some(old)
+            {
+                *name = new.into();
+            }
+            fields
+                .values_mut()
+                .for_each(|held| rename_in(held, (old, new)));
+        }
+        Value::Array(held) => held.iter_mut().for_each(|held| rename_in(held, (old, new))),
+        Value::String(text) => *text = refilled(text, (old, new)),
+        _ => {}
+    }
+}
+
+/// `text` filled in with `new` wherever it is with `old`.
+fn refilled(text: &str, (old, new): (&str, &str)) -> String {
+    let says = format!("{{{old}}}");
+    let filled = |text: &str| filled_in(text).iter().filter(|name| *name == old).count();
+    let mut text = text.to_owned();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(&says).map(|at| from + at) {
+        let mut renamed = text.clone();
+        renamed.replace_range(at..at + says.len(), &format!("{{{new}}}"));
+        // One that is said as it is written fills nothing in.
+        if filled(&renamed) < filled(&text) {
+            text = renamed;
+        }
+        from = at + 1;
+    }
+    text
+}
+
 fn gather(held: &Value, names: &mut Vec<String>) {
     match held {
         Value::Object(fields) => {
-            let known = Vocabulary::get();
-            let word = TypeTag::of_json(held);
-            let word = word.and_then(|tag| known.word_names().find(|word| tag == *word));
-            if let Some(WordForm::ValueName { value } | WordForm::ValueIs { value, .. }) =
-                word.map(|word| known.word_says(word).form)
-            {
-                names.extend(fields.get(value).and_then(Value::as_str).map(str::to_owned));
-            }
+            let name = names_by(held).and_then(|field| fields.get(field)?.as_str());
+            names.extend(name.map(str::to_owned));
             fields.values().for_each(|held| gather(held, names));
         }
         Value::Array(held) => held.iter().for_each(|held| gather(held, names)),
-        Value::String(text) if text.contains('{') => {
-            let runs =
-                ScriptText::try_from(text.as_str()).map_or_else(|_| Vec::new(), |text| text.runs());
-            let filled = runs.into_iter().filter_map(|run| match run {
-                TextRun::Filled { source, .. } => Some(source.trim_matches(['{', '}']).to_owned()),
-                _ => None,
-            });
-            names.extend(filled);
-        }
+        Value::String(text) if text.contains('{') => names.extend(filled_in(text)),
         _ => {}
     }
 }

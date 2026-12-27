@@ -56,7 +56,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
                     ui.label(face::small_faint(if edited {
                         "+20%, *1.2 or +5 changes each number by its own"
                     } else {
-                        "They have no value in common to edit."
+                        "These things have no value in common to edit."
                     }));
                 },
                 |editor, ui| {
@@ -144,7 +144,7 @@ fn fields(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String]) {
         return;
     };
     let Some(several) = form.several(project, root, keys) else {
-        form::hint(ui, "Shows once the files of each of them read");
+        form::hint(ui, "Shows once the file of each reads");
         return;
     };
     let mut actions = Vec::new();

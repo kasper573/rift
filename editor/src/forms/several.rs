@@ -903,7 +903,7 @@ pub(super) fn differing(
                         ui.close();
                     }
                 }
-                if menu::entry(ui, "Nothing, in any of them").clicked() {
+                if menu::entry(ui, "Nothing, in every one").clicked() {
                     replaced = Some(None);
                     ui.close();
                 }

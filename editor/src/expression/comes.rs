@@ -218,6 +218,38 @@ impl Names<'_> {
 }
 
 impl ValueHere {
+    /// The tree of the line that reads it where `takes` says what is taken: one asked whether it is
+    /// one of some words asks for the first. None where nothing would take it there.
+    pub fn taken_by(&self, takes: Option<&ComesTo>) -> Option<Value> {
+        let fits = |comes: Comes| {
+            takes.is_none_or(|takes| {
+                let inputs = takes.inputs;
+                takes.held_by.is_some() || comes.fits(&takes.types) || self.is_taken(inputs)
+            })
+        };
+        let words = Words::get();
+        match &self.is {
+            ValueIs::Said(said) => {
+                let first = said
+                    .first()
+                    .filter(|_| fits(Comes::to(ValueType::Boolean)))?;
+                words.said_to_be(&self.name, first)
+            }
+            ValueIs::Of(_) | ValueIs::Input(_) => {
+                fits(self.comes()).then(|| words.named(&self.name))?
+            }
+        }
+    }
+
+    /// Whether one name may read this from one node and `other` from another.
+    pub fn is_read_as(&self, other: &ValueHere) -> bool {
+        match (&self.is, &other.is) {
+            (ValueIs::Said(one), ValueIs::Said(another)) => one == another,
+            (ValueIs::Said(_), _) | (_, ValueIs::Said(_)) => false,
+            _ => self.comes().compares_with(&other.comes()),
+        }
+    }
+
     pub(super) fn comes(&self) -> Comes {
         match &self.is {
             ValueIs::Of(comes) => comes.clone(),

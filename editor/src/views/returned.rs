@@ -23,7 +23,7 @@ use crate::rows;
 use crate::shown::{self, ShownChange, ShownModelCard, ShownModelState, ShownModels};
 use crate::views::body;
 
-pub(crate) const EDIT_ELSEWHERE: &str = "Edit in your 3D program";
+pub(crate) const EDIT_ELSEWHERE: &str = "Edit in the 3D program";
 const REPLACED_BY: &str = "The model as it was";
 
 /// A model file of a thing, and what of the thing it is.

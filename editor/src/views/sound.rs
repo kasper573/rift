@@ -430,7 +430,7 @@ pub(crate) fn fields(
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if controls::marked(ui, Mark::Edit, "Edit in your audio program").clicked() {
+        if controls::marked(ui, Mark::Edit, "Edit in the audio program").clicked() {
             asked = Some(SoundAct::Edit);
         }
         let more = glyph::button(ui, Mark::More, 14.0, theme::TEXT, "Which program");

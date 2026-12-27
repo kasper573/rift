@@ -5,8 +5,8 @@ use engine::core::script::{IF_UNABLE, IfStep, NEXT, WrittenNode};
 use engine::field_name;
 use serde_json::Value;
 use ui::diagram::{
-    DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows, DiagramNode, DiagramNodeLook,
-    DiagramRows, DiagramZoom,
+    DiagramDot, DiagramDotOf, DiagramDotPlace, DiagramDotShows, DiagramEntry, DiagramNode,
+    DiagramNodeLook, DiagramRows, DiagramZoom,
 };
 use ui::egui::{self, Pos2, Rect, RichText, Ui};
 use ui::face::{Face, TextRole};
@@ -22,7 +22,7 @@ use super::speech::NodeAsk;
 use super::{quest_card, speech};
 use crate::forms::{self, FormChange, FormCx};
 use crate::schema;
-use crate::shown::{self, ShownScriptDot, ShownScriptNode};
+use crate::shown::{self, ShownScriptDot, ShownScriptNode, ShownScriptValue};
 
 /// A node as its diagram words it.
 pub(super) struct NodeSaid {
@@ -39,6 +39,8 @@ pub(super) struct NodeSaid {
     words: String,
     name: Option<String>,
     pub(super) dots: Vec<DotSaid>,
+    /// The names it reads values by.
+    reads: Vec<String>,
     /// Where it stands on its page.
     pointer: String,
     pub(super) picked: bool,
@@ -48,12 +50,14 @@ pub(super) struct NodeSaid {
     width: f32,
 }
 
-/// A way a node goes on by, as the diagram has it.
+/// A way a node goes on by, or a value it hands on, as the diagram has it.
 pub(super) struct DotSaid {
-    /// Where the node says where it leads, as a pointer from the node.
+    /// Where the node says where it leads, as a pointer from the node, or the name of the value.
     pub at: String,
     pub name: String,
     pub place: DiagramDotPlace,
+    /// Whether it is there only where the node was unable to do what it does.
+    is_of_failure: bool,
 }
 
 const NARROWEST: f32 = 110.0;
@@ -61,7 +65,7 @@ const WIDEST: f32 = 270.0;
 /// The most a condition widens its node before it goes on under itself.
 const WIDEST_CONDITION: f32 = 400.0;
 /// How wide a node is while its fields show, and one that says a line.
-const OPENED: f32 = 310.0;
+const OPENED: f32 = 340.0;
 const SPEAKS: f32 = 350.0;
 /// The room round what the head of a node says: its edges, its grip and its dot.
 const ROUND_HEAD: f32 = 52.0;
@@ -73,7 +77,7 @@ impl NodeSaid {
         cx: &FormCx,
         kinds: &Value,
         (script, node, written): (&PageScript, &PageNode, &WrittenNode),
-        picked: bool,
+        (picked, open): (bool, bool),
         path: &str,
     ) -> NodeSaid {
         let word = node.word.as_str();
@@ -93,6 +97,7 @@ impl NodeSaid {
                 at: way_at(word, at),
                 name: way_said(cx, script, (word, shape), written.body, at).words(),
                 place: DiagramDotPlace::Body,
+                is_of_failure: false,
             })
             .collect();
         let own = node.dots.iter().map(|(dot, _)| DotSaid {
@@ -103,11 +108,18 @@ impl NodeSaid {
             } else {
                 DiagramDotPlace::Row
             },
+            is_of_failure: dot == IF_UNABLE,
+        });
+        let values = node.hands.iter().map(|handed| DotSaid {
+            at: handed.here.name.clone(),
+            name: handed.here.name.clone(),
+            place: DiagramDotPlace::Value,
+            is_of_failure: handed.on == Some(IF_UNABLE),
         });
         let pointer = node_at(path, &node.key);
         let has_fields = !schema::properties(schema::non_null(cx.root, shape)).is_empty();
         // One that says a line shows all it holds, picked or not, and keeps its size.
-        let opened = picked && has_fields && !speaks;
+        let opened = open && has_fields && !speaks;
         let found_by: Vec<&str> = (node.name.iter().map(String::as_str))
             .chain([said.as_str()])
             .chain(ways.iter().map(|way| way.name.as_str()))
@@ -117,7 +129,8 @@ impl NodeSaid {
             word: word.to_owned(),
             is_trigger: node.is_trigger,
             words: found_by.join(" "),
-            dots: own.chain(ways).collect(),
+            dots: own.chain(ways).chain(values).collect(),
+            reads: node.read_names.clone(),
             refused: cx.wrong_under(&pointer, |_| false),
             name: node.name.clone(),
             beside: laid.beside,
@@ -180,16 +193,27 @@ impl NodeSaid {
         dots.any(|dot| dot.place == DiagramDotPlace::Body)
     }
 
-    pub fn node(&self, at: Pos2) -> DiagramNode<'_, String, String> {
+    /// The node as it stands `at` its place, the name of what it reads being typed anew where that is
+    /// the one that is `renaming`.
+    pub fn node(
+        &self,
+        at: Pos2,
+        renaming: Option<&(String, String)>,
+    ) -> DiagramNode<'_, String, String> {
         let dots = self.dots.iter().map(|dot| DiagramDot {
             key: dot.at.clone(),
             name: &dot.name,
             place: dot.place,
-            shows: if dot.at == engine::core::script::dot_at(IF_UNABLE) {
+            shows: if dot.is_of_failure {
                 DiagramDotShows::PickedOrWired
             } else {
                 DiagramDotShows::Always
             },
+        });
+        let entries = self.reads.iter().map(|name| DiagramEntry {
+            key: name.clone(),
+            name,
+            renaming: renaming.is_some_and(|(node, read)| *node == self.key && read == name),
         });
         DiagramNode {
             key: self.key.clone(),
@@ -203,7 +227,7 @@ impl NodeSaid {
             kind: &self.kind,
             words: &self.words,
             dots: dots.collect(),
-            entries: Vec::new(),
+            entries: entries.collect(),
         }
     }
 
@@ -237,6 +261,7 @@ impl NodeSaid {
         path: &str,
         (rect, zoom): (Rect, DiagramZoom),
         dots: impl Iterator<Item = &'d (DiagramDotOf<String, String>, Pos2)>,
+        entries: impl Iterator<Item = (&'d str, Pos2)>,
     ) -> ShownScriptNode {
         let to = |dot: &str| {
             let mut wires = node.wires();
@@ -244,23 +269,35 @@ impl NodeSaid {
                 .find(|(at, _)| at == dot)
                 .map(|(_, to)| node_at(path, to))
         };
-        let dots = dots.filter_map(|(of, at)| {
-            let dot = self.dots.iter().find(|dot| dot.at == of.dot)?;
-            Some(ShownScriptDot {
-                way: dot.at.clone(),
-                said: dot.name.clone(),
-                to: to(&dot.at),
-                at: *at,
-            })
-        });
+        let value = |name: &str, at| ShownScriptValue {
+            name: name.to_owned(),
+            at,
+        };
+        let mut ways = Vec::new();
+        let mut hands = Vec::new();
+        for (of, at) in dots {
+            match self.dots.iter().find(|dot| dot.at == of.dot) {
+                Some(dot) if dot.place == DiagramDotPlace::Value => {
+                    hands.push(value(&dot.name, *at));
+                }
+                Some(dot) => ways.push(ShownScriptDot {
+                    way: dot.at.clone(),
+                    said: dot.name.clone(),
+                    to: to(&dot.at),
+                    at: *at,
+                }),
+                None => {}
+            }
+        }
         ShownScriptNode {
             pointer: self.pointer.clone(),
             word: self.word.clone(),
             kind: self.kind.clone(),
             name: self.name.clone(),
             said: self.said.clone(),
-            reads: node.read_names.clone(),
-            dots: dots.collect(),
+            reads: entries.map(|(name, at)| value(name, at)).collect(),
+            hands,
+            dots: ways,
             picked: self.picked,
             running: false,
             refused: self.refused.clone(),
@@ -298,6 +335,9 @@ impl NodeBody<'_, '_> {
             _ => self.fields(ui, cx, shape, body, &at),
         });
         cx.room = room;
+        for place in cx.in_hand.iter().flat_map(|held| &held.places) {
+            self.rows.place(place.at.clone(), place.room);
+        }
         self.aside(ui, cx, body, &at);
         if self.said.opened {
             forms::error_line(ui, cx, &self.said.pointer);
@@ -407,7 +447,8 @@ impl NodeBody<'_, '_> {
     fn aside(&self, ui: &mut Ui, cx: &mut FormCx, body: &Value, at: &str) {
         let (comes_to, amount) = row::COMES_TO;
         let mut said = Vec::new();
-        if self.said.word == comes_to
+        if !self.said.opened
+            && self.said.word == comes_to
             && let Some(asked) = body.get(amount)
             && let Some(result) = ranks::said_at_ranks(cx, &format!("{at}/{amount}"), asked)
         {
@@ -525,7 +566,8 @@ fn worded(piece: &Piece) -> RichText {
             Look::Formula => face::mono(said.as_str()).color(ink::OCHRE),
             Look::Thing => face::body(said.as_str()).color(ink::AZURE),
             Look::Unset => face::body(said.as_str()).color(ink::INK3),
-            Look::Needed => face::mono(said.as_str()).color(ink::RUBRIC),
+            // Its spaces hold it together at the end of a line.
+            Look::Needed => face::mono(said.replace(' ', "\u{a0}")).color(ink::RUBRIC),
             Look::Plain => face::body(said.as_str()),
         },
     }

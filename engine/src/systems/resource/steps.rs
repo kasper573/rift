@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use super::{Extracted, RESOURCE_RUNNER, RanOut, Resources, SetLeft};
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::plain_words;
 use crate::core::script::steps::plain_steps;
 use crate::core::script::{
@@ -57,7 +58,9 @@ plain_steps! {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhenHarvested {
+    #[schemars(transform = SchemaMark::Blank.with("anything"))]
     pub item: Option<ItemId>,
+    #[schemars(extend("default" = false))]
     pub emptied: Option<bool>,
 }
 

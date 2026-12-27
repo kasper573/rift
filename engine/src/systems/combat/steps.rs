@@ -103,9 +103,11 @@ impl JsonSchema for BlowType {
 
 plain_steps! {
     DamageStep {
+        #[schemars(extend("default" = Vital::default()))]
         takes: Option<Vital>,
         #[schemars(transform = SchemaMark::Lacked.with("a type, or no type"))]
         r#type: Option<BlowType>,
+        #[schemars(extend("default" = false))]
         by_weapon: Option<bool>,
         amount: NumberFormula,
         penetration: Option<NumberFormula>,
@@ -137,6 +139,7 @@ plain_steps! {
         }
     };
     HealStep {
+        #[schemars(extend("default" = Vital::default()))]
         restores: Option<Vital>,
         amount: HealAmount,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]

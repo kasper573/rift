@@ -74,7 +74,7 @@ impl Mend {
         match self {
             Mend::PutBack { .. } => "Put back the last good one",
             Mend::PointTo { .. } => "Point to…",
-            Mend::PointThere => "Point them there",
+            Mend::PointThere => "Point the references there",
             Mend::TakeStarters { .. } => "Take the starter's value",
             Mend::MoveThere(_) => "Move it there",
         }

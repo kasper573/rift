@@ -54,7 +54,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         form::nothing_selected(
             ui,
             "Select nodes in the scene or on the stage, or arm a kind in the catalogue, to see \
-             them here.",
+             its fields here.",
         );
         return;
     }

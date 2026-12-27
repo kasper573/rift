@@ -218,7 +218,7 @@ fn show_note(editor: &Editor, ui: &mut Ui, path: &str) {
     let Some(project) = &editor.project else {
         return;
     };
-    if controls::button(ui, "Open in your editor").clicked() {
+    if controls::button(ui, "Open in the text editor").clicked() {
         let _ = opener::open(project.root.join(path));
     }
     ui.add_space(6.0);

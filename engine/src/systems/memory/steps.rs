@@ -47,6 +47,7 @@ pub struct RememberStep {
     pub memory: MemoryId,
     /// *no* forgets it.
     #[schemars(transform = ComesTo::held_by("memory").mark())]
+    #[schemars(transform = SchemaMark::Blank.with("yes"))]
     pub value: Option<Formula>,
     #[schemars(transform = SchemaMark::Lacked.with("someone"))]
     pub who: WhoAnywhere,

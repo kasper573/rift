@@ -40,7 +40,7 @@ pub enum ShowTick {
 impl ShowTick {
     pub fn says(self) -> &'static str {
         match self {
-            ShowTick::Walk => "Where you can walk",
+            ShowTick::Walk => "Where anyone can walk",
             ShowTick::Heights => "Heights",
             ShowTick::Flow => "Flow",
         }

@@ -147,9 +147,10 @@ fn a_boost_says_what_it_makes_of_yours_in_points_or_percent() {
     let by = "/while_active/0/boost/by";
     let row = |page: &Page| {
         let mut drawn = page.drawn.0.iter();
-        let yours = drawn.find_map(|(text, _)| text.strip_prefix("yours: "));
-        let yours = yours.unwrap_or_else(|| panic!("what it makes of yours: {:?}", page.drawn));
-        let (before, after) = yours.split_once(" → ").expect("before and after");
+        let on_one = drawn.find_map(|(text, _)| text.strip_prefix("on a character: "));
+        let on_one =
+            on_one.unwrap_or_else(|| panic!("what it makes of a character: {:?}", page.drawn));
+        let (before, after) = on_one.split_once(" → ").expect("before and after");
         let number = |text: &str| text.parse::<f32>().expect("a number");
         (boost(page).said, number(before), number(after))
     };

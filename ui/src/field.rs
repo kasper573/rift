@@ -448,11 +448,33 @@ pub fn kinds(
     choices: &[Choice],
     picked: Option<usize>,
 ) -> (Response, Option<usize>) {
+    let widest = kinds_width(ui, choices.iter().map(|choice| choice.title));
+    kinds_within(ui, name, choices, picked, widest)
+}
+
+/// As [`kinds`], no wider than the name that shows, for where the room beside it is scarce.
+pub fn kinds_close(
+    ui: &mut Ui,
+    name: &str,
+    choices: &[Choice],
+    picked: Option<usize>,
+) -> (Response, Option<usize>) {
+    let shown = picked.map_or(CHOOSE, |picked| choices[picked].title);
+    let width = kinds_width(ui, std::iter::once(shown));
+    kinds_within(ui, name, choices, picked, width)
+}
+
+fn kinds_within(
+    ui: &mut Ui,
+    name: &str,
+    choices: &[Choice],
+    picked: Option<usize>,
+    width: f32,
+) -> (Response, Option<usize>) {
     let shown = match picked {
         Some(picked) => egui::RichText::new(choices[picked].title),
         None => theme::muted(CHOOSE),
     };
-    let width = kinds_width(ui, choices.iter().map(|choice| choice.title));
     let width = width.min(ui.available_width().max(LEAST_KINDS));
     ui.push_id(name, |ui| dropdown(ui, name, shown, width, choices, picked))
         .inner
@@ -504,7 +526,11 @@ pub fn dropdown(
 ) -> (Response, Option<usize>) {
     let mut pressed = None;
     let explained = choices.iter().any(|choice| choice.about.is_some());
-    let least = if explained { EXPLAINED } else { width };
+    let least = if explained {
+        EXPLAINED
+    } else {
+        width.max(kinds_width(ui, choices.iter().map(|choice| choice.title)))
+    };
     let combo = controls::combo(ui.id().with("choices"))
         .named(name)
         .width(width)

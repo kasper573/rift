@@ -473,8 +473,10 @@ pub struct EditorScriptNode {
     pub name: Option<String>,
     /// What it does, in a sentence.
     pub said: String,
-    /// The names it reads values by.
-    pub reads: Vec<String>,
+    /// The values it reads, where the wires that bring each arrive.
+    pub reads: Vec<EditorScriptValue>,
+    /// The values it hands on, by the dots of them that show.
+    pub hands: Vec<EditorScriptValue>,
     /// The dots that show.
     pub dots: Vec<EditorScriptDot>,
     /// Whether it is picked, so that what it holds shows as fields.
@@ -486,6 +488,14 @@ pub struct EditorScriptNode {
     /// What it is moved by.
     #[schemars(with = "RectSchema")]
     pub grip: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A value of a node, by its name there.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorScriptValue {
+    pub name: String,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
 }
@@ -503,14 +513,19 @@ pub struct EditorScriptDot {
     pub rect: Rect<WindowPx>,
 }
 
-/// A wire between two nodes, told by their JSON pointers and the way it leaves the first by.
+/// A wire between two nodes, told by their JSON pointers and the way it leaves the first by, or the
+/// name of the value it brings from there.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorScriptWire {
     pub from: String,
     pub way: String,
     pub to: String,
+    /// The name the second reads what it brings by: none for a wire the script goes on by.
+    pub read_as: Option<String>,
     /// Whether it leads back to where the script has been.
     pub back: bool,
+    /// Whether a play of the page has come by it.
+    pub walked: bool,
     /// The middle of it, where a press picks it.
     #[schemars(with = "RectSchema")]
     pub middle: Rect<WindowPx>,

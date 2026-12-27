@@ -361,7 +361,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
             && sand_at(Pos::new(1.25, 1.25))
             && !sand_at(Pos::new(3.5, 2.0))
             && !sand_at(Pos::new(2.0, 4.0)),
-        "what you press on keeps the stroke to the terrain its first dab lay on"
+        "what the press lands on keeps the stroke to the terrain its first dab lay on"
     );
     let taken_off = painted(
         &mut editor,

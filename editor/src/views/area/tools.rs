@@ -544,7 +544,7 @@ pub(super) fn ring_said(
             let [r, g, b, _] = <[u8; 4]>::from(def.color);
             let name = kind.name(&frame.reader, &frame.names);
             let says = if take_away {
-                format!("takes your paint off, back to the area's own ground, {across} m across")
+                format!("takes the paint off, back to the area's own ground, {across} m across")
             } else {
                 format!("{name}, {across} m across")
             };

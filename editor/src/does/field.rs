@@ -8,7 +8,7 @@ use engine::core::content::ContentFile;
 use engine::core::script::{ComesTo, Formula, ValueType};
 use engine::systems::skill::SkillDef;
 use serde_json::Value;
-use ui::egui::{Align, Id, Layout, Ui};
+use ui::egui::{Align, Id, Layout, Rect, Ui};
 use ui::expression::{ExpressionField, ExpressionHelp, ExpressionLanguage};
 use ui::face;
 use ui::field::{self, Choice};
@@ -18,7 +18,7 @@ use ui::words;
 
 use super::boost::{self, AmountUnit};
 use super::{Held, held, names_here, ranks, row};
-use crate::expression::{self, Names, Offer, Wrong, kind_of};
+use crate::expression::{self, Names, Offer, ValueHere, Wrong, kind_of};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};
 use crate::lists;
 use crate::project::Project;
@@ -71,6 +71,81 @@ fn picked(root: &Value, one: &Value) -> bool {
 /// The control of `value` where its shape is a formula's, or a formula beside other things: which
 /// of them it is, and beside that the box of the one it is.
 pub(crate) fn any(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    shape: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let within = cx.in_hand.as_ref().map_or(0, |held| held.places.len());
+    let drawn = ui.scope(|ui| control(ui, cx, shape, value, path));
+    let takes = cx.decided.clone();
+    if let Some(held) = &mut cx.in_hand
+        && let Some(said) = said_in(cx.root, shape, takes, &held.value)
+    {
+        let room = drawn.response.rect;
+        let place = HandedPlace {
+            at: path.to_owned(),
+            room,
+            said,
+        };
+        // Under the fields it holds, which take the value before it does.
+        held.places.insert(within, place);
+    }
+    drawn.inner
+}
+
+/// A value being dragged from the node that hands it on, over the node whose fields are drawn.
+pub(crate) struct ValueInHand {
+    pub value: ValueHere,
+    /// Where it can be let go.
+    pub places: Vec<HandedPlace>,
+}
+
+/// A field that takes a value being dragged.
+pub(crate) struct HandedPlace {
+    pub at: String,
+    pub room: Rect,
+    /// What it holds once the value is let go in it.
+    said: Value,
+}
+
+impl ValueInHand {
+    pub fn new(value: ValueHere) -> ValueInHand {
+        let places = Vec::new();
+        ValueInHand { value, places }
+    }
+
+    /// What the field at `place` holds once the value is let go in it.
+    pub fn said_at(self, place: &str) -> Option<Value> {
+        let mut places = self.places.into_iter();
+        places
+            .find(|taken| taken.at == place)
+            .map(|taken| taken.said)
+    }
+}
+
+/// What a field of the shape `shape` holds so as to be what `handed` is, where it can.
+fn said_in(
+    root: &Value,
+    shape: &Value,
+    decided: Option<ComesTo>,
+    handed: &ValueHere,
+) -> Option<Value> {
+    let (beside, typed) = match held(root, shape) {
+        Held::Formula => (Vec::new(), true),
+        Held::Mixed(beside) if typed_here(root, shape) => (beside, true),
+        _ => (among(root, shape)?, false),
+    };
+    let tables = (beside.iter()).filter_map(|one| schema::table_of(schema::resolve(root, one)));
+    if tables.into_iter().any(|table| handed.names_one_of(table)) {
+        return Some(expression::value_named(&handed.name));
+    }
+    let takes = decided.or_else(|| schema::comes_to(root, shape));
+    typed.then(|| handed.taken_by(takes.as_ref()))?
+}
+
+fn control(
     ui: &mut Ui,
     cx: &mut FormCx,
     shape: &Value,
@@ -168,15 +243,25 @@ fn mixed(
         .map(|(title, _)| Choice { title, about: None })
         .collect();
     let mut changed = FormChange::default();
-    let layout = if ui.available_width() < BESIDE {
+    let picks_a_thing = at.is_some_and(|at| matches!(kinds[at].1, MixedKind::Thing(_)));
+    let beside = if picks_a_thing { BESIDE_NAME } else { BESIDE };
+    let kinds_box = if cx.in_node {
+        field::kinds_close
+    } else {
+        field::kinds
+    };
+    let layout = if ui.available_width() < beside {
         Layout::top_down(Align::Min)
     } else {
         Layout::left_to_right(Align::Min)
     };
     ui.with_layout(layout, |ui| {
+        if cx.in_node {
+            ui.spacing_mut().item_spacing.x = IN_NODE;
+        }
         let name = cx.name_at(path);
         let (_, picked) = ui
-            .push_id(path, |ui| field::kinds(ui, &name, &titles, at))
+            .push_id(path, |ui| kinds_box(ui, &name, &titles, at))
             .inner;
         if let Some(picked) = picked {
             cx.forget(path);
@@ -213,8 +298,12 @@ fn mixed(
     changed
 }
 
-/// The least room in which the box of a value stands beside the kind of it.
-const BESIDE: f32 = 220.0;
+/// The least room in which the box of a value stands beside the kind of it, and one that shows a
+/// name with the way to its page.
+const BESIDE: f32 = 200.0;
+const BESIDE_NAME: f32 = 280.0;
+/// How far apart the two stand in a node, where an amount called by a word has just the room.
+const IN_NODE: f32 = 4.0;
 
 /// The box of `value`, which is of the kind `kind` or nothing yet.
 fn own_box(
@@ -498,7 +587,7 @@ impl ExpressionLanguage for FieldLanguage<'_> {
         let begins = wrong.at.start + marked.len() - marked.trim_start().len();
         Ways {
             stretch: begins..begins + marked.trim().len(),
-            heading: format!("{}. Did you mean:", wrong.said),
+            heading: format!("{}. Nearest:", wrong.said),
             ways: vec![Way {
                 listed: WayListed::Words(nearest.clone()),
                 means: String::new(),
@@ -620,7 +709,7 @@ fn result_of(cx: &mut FormCx, path: &str, value: &Value) -> Option<String> {
 
 fn said_wrong(wrong: &Wrong) -> String {
     match &wrong.nearest {
-        Some(nearest) => format!("{}. Did you mean {nearest}?", wrong.said),
+        Some(nearest) => format!("{}. The nearest word is {nearest}", wrong.said),
         None => wrong.said.clone(),
     }
 }

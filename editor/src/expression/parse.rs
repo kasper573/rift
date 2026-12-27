@@ -12,6 +12,12 @@ use winnow::{LocatingSlice, ModalResult, Parser};
 use super::Wrong;
 use super::words::{IS, NO, YES};
 
+const OR: &str = "or";
+const AND: &str = "and";
+const NOT: &str = "not";
+/// The words that join others, by which nothing else can go.
+pub(super) const JOINING: [&str; 4] = [OR, AND, NOT, IS];
+
 /// A stretch of a line and what was read there.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct At<T> {
@@ -130,7 +136,7 @@ fn pair(sign: &'static str, a: At<Typed>, b: At<Typed>) -> At<Typed> {
 
 fn either(line: &mut Line<'_>) -> ModalResult<At<Typed>> {
     let mut left = both(line)?;
-    while keyword(line, "or").is_ok() {
+    while keyword(line, OR).is_ok() {
         left = pair("or", left, both(line)?);
     }
     Ok(left)
@@ -138,14 +144,14 @@ fn either(line: &mut Line<'_>) -> ModalResult<At<Typed>> {
 
 fn both(line: &mut Line<'_>) -> ModalResult<At<Typed>> {
     let mut left = negated(line)?;
-    while keyword(line, "and").is_ok() {
+    while keyword(line, AND).is_ok() {
         left = pair("and", left, negated(line)?);
     }
     Ok(left)
 }
 
 fn negated(line: &mut Line<'_>) -> ModalResult<At<Typed>> {
-    match keyword(line, "not") {
+    match keyword(line, NOT) {
         Ok(not) => {
             let of = negated(line)?;
             Ok(At {

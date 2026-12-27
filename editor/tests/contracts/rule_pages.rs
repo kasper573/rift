@@ -2,16 +2,17 @@
 //! books, test characters and the settings.
 
 use editor::app::Editor;
+use editor::tabs::EditorPage;
 use engine::core::content::SETTINGS_FILE;
 use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use testkit::{Game, Map, chain, path, told};
+use testkit::{Game, Map, chain, path, script, told};
 use ui::egui::{self, Key, Modifiers};
 use ui::field::FieldState;
 
-use crate::page::{Page, file_of};
+use crate::page::{Page, TallPage, file_of};
 use crate::support;
 
 fn skill(name: &str) -> Value {
@@ -599,6 +600,80 @@ fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_i
             "{moment}: starts at {:?}, beside {with:?}",
             start.at
         );
+    }
+}
+
+#[test]
+fn a_quest_leads_to_each_thing_it_runs_through() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let of_the_hunt = json!({ "quest": path("quest", "hunt"), "who": told("player") });
+    let talks = |then: Value| {
+        let nodes =
+            json!({ "talk": { "when_talked_to": {}, "to": { "next": "then" } }, "then": then });
+        json!({ "script": script(nodes) })
+    };
+    let quest = |name: &str| {
+        json!({
+            "name": name, "blurb": "Thin them out.",
+            "goals": [{ "task": { "task": "thinned", "label": "Thin them out" } }],
+            "hand_over": "Well done.",
+        })
+    };
+    let done = |name: &str| json!({ "type": "quest", "quest": path("quest", name), "is": "done" });
+    let game = support::game()
+        .quest("hunt", quest("The Hunt"))
+        .quest("feast", quest("The Feast"))
+        .quest("errand", quest("The Errand"))
+        .edit("quest", "feast", |feast| feast["requires"] = done("hunt"))
+        .edit("quest", "hunt", |hunt| hunt["requires"] = done("errand"))
+        .npc("aldo", 8.0, talks(json!({ "hand_in": of_the_hunt })))
+        .npc("wren", 8.0, talks(json!({ "offer_quest": of_the_hunt })))
+        .edit("npc", "aldo", |aldo| aldo["name"] = json!("Aldo"))
+        .edit("npc", "wren", |wren| wren["name"] = json!("Wren"));
+    let mut editor = support::open_as_is(game, &scratch);
+    let of = |table: &str, name: &str| EditorPage::Row {
+        table: table.to_owned(),
+        key: path(table, name),
+    };
+    let window = egui::vec2(1500.0, 3000.0);
+    for (name, does, thing, node) in [
+        (
+            "Wren",
+            "offer a quest: The Hunt to player",
+            of("npc", "wren"),
+            Some("offer_quest"),
+        ),
+        (
+            "Aldo",
+            "hand in a quest: The Hunt for player",
+            of("npc", "aldo"),
+            Some("hand_in"),
+        ),
+        (
+            "The Feast",
+            "asks for this quest",
+            of("quest", "feast"),
+            None,
+        ),
+        (
+            "The Errand",
+            "asked for by this quest",
+            of("quest", "errand"),
+            None,
+        ),
+    ] {
+        let mut page = TallPage::in_window(&mut editor, of("quest", "hunt"), window);
+        let tops = ["The Errand", "Wren", "Aldo", "The Feast"].map(|name| page.drawn.at(name).y);
+        assert!(
+            tops.is_sorted(),
+            "in the order a player meets them: {tops:?}"
+        );
+        assert!(page.drawn.rect(does).is_some(), "{:?}", page.drawn);
+        page.click_on(&mut editor, name);
+        assert_eq!(editor.tabs.in_front(), Some(&thing));
+        let mut nodes = page.thing.scripts.iter().flat_map(|script| &script.nodes);
+        let picked = nodes.find(|node| node.picked);
+        assert_eq!(picked.map(|node| node.word.as_str()), node, "{name}");
     }
 }
 

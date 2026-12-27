@@ -18,14 +18,15 @@ pub use editor::{
     EditorPastedName, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorPlayerButton,
     EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem, EditorRegion,
     EditorRegionShown, EditorSaved, EditorScenery, EditorScript, EditorScriptDot, EditorScriptNode,
-    EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup,
-    EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode,
-    EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell, EditorSpellArrow, EditorSpells,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
-    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
-    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
-    EditorTopBar, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch,
+    EditorScriptValue, EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
+    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
+    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine,
+    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
+    EditorTimelineSpan, EditorTopBar, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis,
+    EditorWrongStretch,
 };
 
 pub use frames::{
@@ -1886,6 +1887,7 @@ pub fn interface_elements(
             {
                 return None;
             }
+            let on_screen = float::on_screen(gui, widget.layer_id, rect);
             let role = node.role();
             let image = (role == accesskit::Role::Image)
                 .then(|| node.label().map(str::to_owned))
@@ -1937,13 +1939,13 @@ pub fn interface_elements(
                 editable,
                 button: role == accesskit::Role::Button,
                 focused: tree.focus == *id,
-                click_through: float::layer_at(gui, rect.center()) != Some(widget.layer_id),
+                click_through: float::layer_at(gui, on_screen.center()) != Some(widget.layer_id),
                 in_world: in_world(widget.layer_id),
                 slider,
                 checked,
                 chosen,
                 labelled_by,
-                rect: gui::zoomed_window_rect(gui, rect),
+                rect: gui::zoomed_window_rect(gui, on_screen),
             })
         })
         .collect()

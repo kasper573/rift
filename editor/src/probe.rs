@@ -26,15 +26,15 @@ use engine::systems::probe::{
     EditorPasteAnswer, EditorPastedName, EditorPicker, EditorPickerRow, EditorPlace,
     EditorPlayerButton, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
     EditorRegionShown, EditorScenery, EditorScript, EditorScriptDot, EditorScriptNode,
-    EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup,
-    EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode,
-    EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell, EditorSpellArrow, EditorSpells,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
-    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
-    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
-    EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch, FrameSamples,
-    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorScriptValue, EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorSheetLine, EditorShelf,
+    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
+    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
+    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine,
+    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
+    EditorTimelineSpan, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch,
+    FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -45,7 +45,8 @@ use crate::import::repair::PartChoice;
 use crate::landing::PagePlace;
 use crate::shown::{
     ShownField, ShownModelCard, ShownModelState, ShownPasteAnswer, ShownPicker, ShownPickerRow,
-    ShownScript, ShownSkillTree, ShownStrip, ShownTable, ShownThing, ShownTimeline,
+    ShownScript, ShownScriptValue, ShownSkillTree, ShownStrip, ShownTable, ShownThing,
+    ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -686,13 +687,18 @@ fn editor_script(ctx: &egui::Context, script: ShownScript) -> EditorScript {
     let frame = script.rect;
     let within = |rect: egui::Rect| in_sight(ctx, rect.intersect(frame));
     let around = |at| within(egui::Rect::from_center_size(at, egui::Vec2::splat(DOT)));
+    let value = |value: ShownScriptValue| EditorScriptValue {
+        name: value.name,
+        rect: around(value.at),
+    };
     let nodes = script.nodes.into_iter().map(|node| EditorScriptNode {
         pointer: node.pointer,
         word: node.word,
         kind: node.kind,
         name: node.name,
         said: node.said,
-        reads: node.reads,
+        reads: node.reads.into_iter().map(value).collect(),
+        hands: node.hands.into_iter().map(value).collect(),
         dots: (node.dots.into_iter())
             .map(|dot| EditorScriptDot {
                 way: dot.way,
@@ -711,7 +717,9 @@ fn editor_script(ctx: &egui::Context, script: ShownScript) -> EditorScript {
         from: wire.from,
         way: wire.way,
         to: wire.to,
+        read_as: wire.read_as,
         back: wire.back,
+        walked: wire.walked,
         middle: around(middle_of(&wire.points)),
     });
     EditorScript {

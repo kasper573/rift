@@ -764,7 +764,10 @@ fn joining_and_cutting_an_outline_does_what_its_kind_can_hold() {
         match kind {
             Place => assert_eq!((laid, pieces(&editor)), (true, 3), "a piece of its own"),
             Floor => assert_eq!((laid, told.as_str()), (false, "Doesn't touch the floor")),
-            _ => assert_eq!((laid, told.as_str()), (false, "Doesn't touch their ground")),
+            _ => assert_eq!(
+                (laid, told.as_str()),
+                (false, "Doesn't touch the ground there is")
+            ),
         }
 
         let (laid, told) = lay(&mut editor, boxed(6.0, 6.0, 8.0, 8.0).taking_away(), None);
@@ -784,7 +787,7 @@ fn joining_and_cutting_an_outline_does_what_its_kind_can_hold() {
             Floor => assert_eq!((laid, count(&editor)), (true, 2), "a floor each"),
             _ => assert_eq!(
                 (laid, told.as_str()),
-                (false, "Would split their ground in two")
+                (false, "Would split the ground in two")
             ),
         }
 

@@ -118,6 +118,7 @@ plain_steps! {
     FaceStep {
         #[schemars(transform = SchemaMark::Lacked.with("someone or a place to face"))]
         toward: Where<WhoOrSpot>,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<Who>,
     } => |step, cx| FaceToward {
         who: face_who(cx, &step.who),
@@ -131,7 +132,11 @@ plain_steps! {
         },
         next: Arrow::default(),
     };
-    WanderStep { within: Option<NumberFormula>, priority: u8 } only for [NPC_RUNNER] => |step, cx| Wander {
+    WanderStep {
+        #[schemars(transform = SchemaMark::Blank.with("the creature's leash"))]
+        within: Option<NumberFormula>,
+        priority: u8,
+    } only for [NPC_RUNNER] => |step, cx| Wander {
         leash: cx.formula_if(&step.within),
         priority: step.priority,
         next: Arrow::default(),
@@ -142,8 +147,10 @@ plain_steps! {
     };
     SpawnStep {
         npc: Named<NpcDef>,
+        #[schemars(extend("default" = 1))]
         count: Option<WholeFormula>,
         spread: Meters,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
         at: Option<Where<WhoOrPlaceInput>>,
         #[schemars(transform = SchemaMark::Blank.with("everyone"))]
         seen_by: Option<Who>,
@@ -245,8 +252,11 @@ triggers! {
     WhenNear {
         #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
         within: Meters,
+        #[schemars(extend("default" = Among::Characters))]
         who: Option<Among>,
+        #[schemars(transform = SchemaMark::Blank.with("any"))]
         npc: Option<NpcId>,
+        #[schemars(extend("default" = true))]
         fliers: Option<bool>,
     }
         of &[NPC_RUNNER],
@@ -265,7 +275,10 @@ triggers! {
         of &[NPC_RUNNER],
         answers |_held, _owner| Ok(ScriptEvent::new(Defeated {})),
         hands on |_owner| vec![HandedOn::subject("victor").always()];
-    WhenDied { who: Option<Among> }
+    WhenDied {
+        #[schemars(extend("default" = Among::Characters))]
+        who: Option<Among>,
+    }
         of &[AREA_RUNNER],
         answers |held, _owner| Ok(ScriptEvent::new(DiedHere {
             by: held.who.unwrap_or(Among::Characters),

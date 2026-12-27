@@ -162,11 +162,11 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
                     "move": { "name": null, "reads": {}, "to": {}, "move": {
                         "to": { "type": "aim" },
                         "by": { "air": { "seconds": 0.55, "arc": 2.4 } },
-                        "up": null,
+                        "up": 0.0,
                         "down": null,
                         "face": null,
                         "trail": null,
-                        "wait": null,
+                        "wait": true,
                         "who": null,
                     } },
                 },

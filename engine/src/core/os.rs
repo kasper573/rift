@@ -38,7 +38,7 @@ pub fn sign_in_in_browser(
     page: oidc::AuthorizationPage,
 ) -> impl Future<Output = Result<String, String>> + Send + use<> {
     let pending = sign_in.begin(page, |url| {
-        opener::open_browser(url).map_err(|error| format!("Couldn't open your browser: {error}"))
+        opener::open_browser(url).map_err(|error| format!("Couldn't open the browser: {error}"))
     });
     async move {
         let pending = pending?;

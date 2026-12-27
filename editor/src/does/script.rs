@@ -62,7 +62,7 @@ pub(crate) struct PageNode {
 pub(crate) struct HandedValue {
     pub here: ValueHere,
     /// The one dot it is handed on by, where it is not by every one.
-    on: Option<&'static str>,
+    pub on: Option<&'static str>,
     /// Whether it is there whichever way the script came.
     for_good: bool,
 }
@@ -108,10 +108,15 @@ pub(crate) fn is_node(pointer: &str) -> bool {
     node_of(pointer).is_some_and(|(thing, key)| node_at(thing, &key) == pointer)
 }
 
+/// The node that what stands at `pointer` is a part of, by where the node stands.
+pub(crate) fn node_around(pointer: &str) -> Option<String> {
+    let (thing, key) = node_of(pointer)?;
+    Some(node_at(thing, &key))
+}
+
 /// The node whose step is written at `pointer`, by where it stands: none where that is a trigger.
 pub(crate) fn step_at(pointer: &str) -> Option<String> {
-    let (thing, key) = node_of(pointer)?;
-    let node = node_at(thing, &key);
+    let node = node_around(pointer)?;
     let word = pointer.strip_prefix(&node)?.split('/').nth(1)?;
     let mut steps = Vocabulary::get().step_names();
     steps.any(|step| step == word).then_some(node)
@@ -363,6 +368,23 @@ impl PageScript {
                 .contains(node.key.as_str())
     }
 
+    /// What `node` reads from nodes that hand it on: a wire each.
+    pub fn reads_wired<'s>(&'s self, node: &'s PageNode) -> impl Iterator<Item = &'s ReadValue> {
+        let mut reads = node.reads.iter().collect::<Vec<_>>();
+        reads.retain(|read| {
+            let from = self.node(&read.from);
+            from.is_some_and(|from| from.handed(&read.value).is_some())
+        });
+        reads.into_iter()
+    }
+
+    /// Whether every way to `node` hands on one of the values `from` tells of.
+    fn comes_everywhere(&self, node: &PageNode, from: &[(String, String)]) -> bool {
+        let triggers = self.begun_by(node);
+        let mut each = triggers.iter();
+        !triggers.is_empty() && each.all(|trigger| self.hands_on(trigger, node, from))
+    }
+
     /// The values every way to `node` hands on.
     pub fn reaching<'s>(&'s self, node: &'s PageNode) -> &'s [ReachingValue] {
         node.reaching.get_or_init(|| {
@@ -374,10 +396,6 @@ impl PageScript {
                 from.key != node.key && self.after(from).contains(node.key.as_str())
             };
             let before: Vec<&PageNode> = self.nodes.iter().filter(leads_here).collect();
-            let everywhere = |from: &[(String, String)]| {
-                let mut triggers = triggers.iter();
-                triggers.all(|trigger| self.hands_on(trigger, node, from))
-            };
             let mut reaching: Vec<ReachingValue> = Vec::new();
             for handed in before.iter().flat_map(|from| &from.hands) {
                 let name = &handed.here.name;
@@ -387,7 +405,7 @@ impl PageScript {
                 let hand = before.iter().filter(|from| from.handed(name).is_some());
                 let from: Vec<(String, String)> =
                     hand.map(|from| (from.key.clone(), name.clone())).collect();
-                if everywhere(&from) {
+                if self.comes_everywhere(node, &from) {
                     let here = handed.here.clone();
                     reaching.push(ReachingValue { here, from });
                 }
@@ -406,6 +424,72 @@ impl PageScript {
             }
             reaching
         })
+    }
+
+    fn handed(&self, (from, value): &(String, String)) -> Option<&HandedValue> {
+        self.node(from)?.handed(value)
+    }
+
+    /// Where `node` reads something by `name` from, once it reads that from `new` too: beside the
+    /// nodes it does already those that hand the same on along the ways `new` is on none of. None
+    /// where the game would refuse it.
+    pub fn joined(
+        &self,
+        node: &PageNode,
+        name: &str,
+        new: &(String, String),
+    ) -> Option<Vec<(String, String)>> {
+        let added = self.handed(new)?;
+        let is_same = |from: &(String, String)| {
+            self.handed(from).is_some_and(|handed| {
+                handed.for_good == added.for_good && handed.here.is_read_as(&added.here)
+            })
+        };
+        let mut from = node.reads_by(name);
+        from.retain(|(key, _)| *key != new.0);
+        from.push(new.clone());
+        if !self.comes_everywhere(node, &from) {
+            let reaching = self.reaching(node).iter();
+            let mut alike = reaching.filter(|known| known.from.contains(new));
+            for beside in &alike.next()?.from {
+                if !from.iter().any(|(key, _)| *key == beside.0) {
+                    from.push(beside.clone());
+                }
+            }
+        }
+        (self.comes_before(node, new) && from.iter().all(is_same)).then_some(from)
+    }
+
+    fn comes_before(&self, node: &PageNode, (from, _): &(String, String)) -> bool {
+        let leads_here = |from: &PageNode| self.after(from).contains(node.key.as_str());
+        *from != node.key && self.node(from).is_some_and(leads_here)
+    }
+
+    /// The name `node` reads the value `new` by, and where it reads that from, once it was handed
+    /// to it: the name it reads it by already, or else what whoever hands it on calls it. None
+    /// where the game would refuse it.
+    pub fn handed_to(
+        &self,
+        node: &PageNode,
+        new: &(String, String),
+    ) -> Option<(ValueHere, Vec<(String, String)>)> {
+        let is_new = |read: &&ReadValue| read.from == new.0 && read.value == new.1;
+        let name = match node.reads.iter().find(is_new) {
+            Some(read) => read.name.clone(),
+            None => {
+                // What it reads along some of the ways there only waits for the rest of them.
+                let taken = |name: &String| {
+                    node.read_names.contains(name)
+                        && self.comes_everywhere(node, &node.reads_by(name))
+                };
+                let nth = (2..).map(|nth| format!("{}_{nth}", new.1));
+                let mut names = std::iter::once(new.1.clone()).chain(nth);
+                names.find(|name| !taken(name))?
+            }
+        };
+        let from = self.joined(node, &name, new)?;
+        let is = self.handed(new)?.here.is.clone();
+        Some((ValueHere { name, is }, from))
     }
 
     /// The nodes that hand on what `node` reads by `name` as its wires now lead there: those that
@@ -458,6 +542,14 @@ impl PageScript {
 }
 
 impl PageNode {
+    /// Where it reads something by `name` from: each node with what that calls it.
+    pub fn reads_by(&self, name: &str) -> Vec<(String, String)> {
+        let reads = self.reads.iter().filter(|read| read.name == name);
+        reads
+            .map(|read| (read.from.clone(), read.value.clone()))
+            .collect()
+    }
+
     /// The nodes it leads to, by its own dots first.
     pub fn leads_to(&self) -> impl Iterator<Item = &str> {
         let ways = self.dots.iter().chain(&self.ways);

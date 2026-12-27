@@ -86,11 +86,15 @@ failing_steps! {
         to: MovedToFormula,
         #[schemars(transform = SchemaMark::Lacked.with("a way to move"))]
         by: MoveWay,
+        #[schemars(extend("default" = 0.0))]
         up: Option<Meters>,
+        #[schemars(transform = SchemaMark::Blank.with("any depth"))]
         down: Option<Meters>,
         face: Option<MovedFacingFormula>,
         trail: Option<MoveTrail>,
+        #[schemars(extend("default" = true))]
         wait: Option<bool>,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
         who: Option<WhoAll>,
     } fails [(BLOCKED, Why::Blocked)] => |step, cx| {
         let who = cx.whom_or_itself(&step.who);

@@ -35,8 +35,12 @@ pub struct DiagramView<N, D> {
     pub(super) covered: Vec<Rect>,
     /// How the overview shows the canvas, while it shows.
     pub(super) overview: Option<TSTransform>,
+    /// Which of the lower corners the overview stands in, from the left.
+    pub(super) overview_corner: Option<usize>,
     pub(super) drawn: HashMap<N, NodeDrawn<D>>,
     pub(super) held: Option<Held<N, D>>,
+    /// The node the pointer was over last while it dragged a value.
+    pub(super) over: Option<N>,
     pub(super) pointed_wire: Option<DiagramJoin<N, D>>,
     pub(super) menu_on_wire: bool,
     /// What takes the keys once everything is drawn.
@@ -132,8 +136,10 @@ impl<N, D> Default for DiagramView<N, D> {
             layer: None,
             covered: Vec::new(),
             overview: None,
+            overview_corner: None,
             drawn: HashMap::new(),
             held: None,
+            over: None,
             pointed_wire: None,
             menu_on_wire: false,
             keys_go_to: None,
@@ -185,6 +191,11 @@ impl<N: DiagramKey, D: DiagramKey> DiagramView<N, D> {
             Some(Held::Value { from }) => Some(from),
             _ => None,
         }
+    }
+
+    /// The node the value being dragged is held over, which may show what of it takes the value.
+    pub fn handed_over(&self) -> Option<&N> {
+        self.handing().and(self.over.as_ref())
     }
 
     pub(super) fn go_home(&mut self) {

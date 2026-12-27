@@ -18,7 +18,7 @@ use ui::styled_text::{
     FieldKey, MarkOffer, MarkOffers, StyleKind, StyledCell, StyledCellIs, StyledField,
     StyledFieldShown, StyledMarkShown, StyledWords, TextStyles,
 };
-use ui::{controls, draft, field, float, ink, input, sheet, theme, words};
+use ui::{controls, draft, field, float, ink, input, menu, sheet, theme, words};
 
 use crate::forms::{self, FormCx};
 use crate::keymap::EditorKey;
@@ -141,7 +141,7 @@ impl TextStyles for LineStyles<'_> {
             LineMark::Key(action) => <&'static str>::from(*action).to_owned(),
             // How a message says what is filled in can run on over a paragraph.
             LineMark::Filled(source) => words::clip(source, MARK_SAYS),
-            LineMark::Thing(thing) => mentions::label(self.project, thing),
+            LineMark::Thing(thing) => mentions::read_as(self.project, thing),
             LineMark::Pause(seconds) => words::figure(*seconds),
         }
     }
@@ -449,12 +449,12 @@ impl LineBox<'_> {
         );
     }
 
-    /// Whether what `mark` says is typed over beside it.
+    /// Whether what `mark` says is changed beside it.
     fn opens(&self, mark: &LineMark) -> bool {
         match mark {
-            LineMark::Pause(_) => true,
+            LineMark::Pause(_) | LineMark::Thing(_) => true,
             LineMark::Filled(_) => matches!(self.names, LineNames::Given(_)),
-            LineMark::Key(_) | LineMark::Thing(_) => false,
+            LineMark::Key(_) => false,
         }
     }
 
@@ -493,7 +493,10 @@ impl LineBox<'_> {
         let (unit, wide, says) = match &mark {
             LineMark::Pause(seconds) => ("s", LENGTH, words::figure(*seconds)),
             LineMark::Filled(source) => ("", SOURCE, source.clone()),
-            LineMark::Key(_) | LineMark::Thing(_) => return None,
+            LineMark::Thing(thing) => {
+                return self.form_at_hand(ui, cx, (open_id, open), shown, (words, thing));
+            }
+            LineMark::Key(_) => return None,
         };
         let path = format!("{}/mark", self.at);
         let on_screen = float::on_screen(ui.ctx(), ui.layer_id(), open.rect);
@@ -570,6 +573,60 @@ impl LineBox<'_> {
         });
         written
     }
+
+    /// The forms of the name of the `thing` that was pressed in the line, listed under it by how
+    /// each reads: how the line is written once another was picked.
+    fn form_at_hand(
+        &self,
+        ui: &mut Ui,
+        cx: &FormCx,
+        (open_id, mut open): (Id, MarkOpen),
+        shown: &StyledFieldShown,
+        (words, thing): (&LineWords, &ThingRef),
+    ) -> Option<String> {
+        let forms = mentions::forms(cx.project, thing);
+        if forms.len() < 2 {
+            ui.data_mut(|data| data.remove::<MarkOpen>(open_id));
+            return None;
+        }
+        let on_screen = float::on_screen(ui.ctx(), ui.layer_id(), open.rect);
+        let mut picked = None;
+        let area = Area::new(open_id.with("forms"))
+            .order(Order::Foreground)
+            .fixed_pos(on_screen.left_bottom() + Vec2::new(0.0, 4.0))
+            .fade_in(false);
+        let drawn = area.show(ui.ctx(), |ui| {
+            sheet::note(ui, Margin::same(5), |ui| {
+                ui.set_width(FORMS);
+                for form in forms {
+                    let is_it = form.thing == *thing;
+                    let about = Some(&*form.label).filter(|label| *label != form.reads);
+                    let row = menu::line(ui, &form.reads, about.unwrap_or_default(), is_it);
+                    if is_it && std::mem::take(&mut open.fresh) {
+                        row.request_focus();
+                    }
+                    if row.clicked() {
+                        picked = Some(form.thing);
+                    }
+                }
+            });
+        });
+        let leaves = ui.input(|input| EditorKey::Cancel.pressed(input));
+        let elsewhere = drawn.response.clicked_elsewhere() && !shown.response.clicked();
+        if picked.is_some() || leaves {
+            shown.response.request_focus();
+        }
+        ui.data_mut(|data| {
+            if picked.is_some() || leaves || elsewhere {
+                data.remove::<MarkOpen>(open_id);
+            } else {
+                data.insert_temp(open_id, open);
+            }
+        });
+        let mut now = words.clone();
+        now.0[open.place].is = StyledCellIs::Mark(LineMark::Thing(picked?));
+        Some(source_of(&now))
+    }
 }
 
 /// A mark of a line whose words are typed over, by its place in the line.
@@ -582,6 +639,7 @@ struct MarkOpen {
 
 const LENGTH: f32 = 60.0;
 const SOURCE: f32 = 360.0;
+const FORMS: f32 = 200.0;
 
 /// How long a pause is until its length is typed, in seconds.
 const PAUSES_FOR: f32 = 0.5;

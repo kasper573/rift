@@ -55,7 +55,12 @@ pub enum Deal {
 }
 
 triggers! {
-    WhenTraded { deal: Option<Deal>, item: Option<ItemId> }
+    WhenTraded {
+        #[schemars(extend("default" = Deal::Buys))]
+        deal: Option<Deal>,
+        #[schemars(transform = SchemaMark::Blank.with("anything"))]
+        item: Option<ItemId>,
+    }
         of &[SHOP_RUNNER],
         answers |held, _owner| Ok(match held.deal.unwrap_or(Deal::Buys) {
             Deal::Buys => ScriptEvent::new(Bought { item: held.item }),

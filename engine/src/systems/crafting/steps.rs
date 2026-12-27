@@ -64,6 +64,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 #[serde(deny_unknown_fields)]
 pub struct OpenedBook {
     pub book: RecipeBookId,
+    #[schemars(transform = SchemaMark::Blank.with("every recipe"))]
     pub items: Option<Vec<ItemId>>,
 }
 
@@ -101,7 +102,10 @@ plain_steps! {
 }
 
 triggers! {
-    WhenCrafted { item: Option<ItemId> }
+    WhenCrafted {
+        #[schemars(transform = SchemaMark::Blank.with("anything"))]
+        item: Option<ItemId>,
+    }
         of &[RECIPE_BOOK_RUNNER],
         answers |held, _owner| Ok(ScriptEvent::new(ItemCrafted { item: held.item })),
         hands on |_owner| goods("crafter").map(HandedOn::always).into();

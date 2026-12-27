@@ -102,7 +102,14 @@ impl PreferredSkills {
 }
 
 failing_steps! {
-    UseSkillStep { skill: SkillId, at: Option<WhoOrSpot>, lent: Option<bool>, who: Option<Who> }
+    UseSkillStep {
+        skill: SkillId,
+        at: Option<WhoOrSpot>,
+        #[schemars(extend("default" = false))]
+        lent: Option<bool>,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
+        who: Option<Who>,
+    }
         fails [(REFUSED, Why::Refused)]
         => |step, cx| {
             let who = cx.whom_or_itself(&step.who);
@@ -172,7 +179,7 @@ fn aims_at_user(content: &Content, skill: SkillId) -> bool {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UseSkillsStep {
-    #[schemars(transform = SchemaMark::Lacked.with("someone to use them on"))]
+    #[schemars(transform = SchemaMark::Lacked.with("someone to use the skills on"))]
     pub on: Who,
 }
 

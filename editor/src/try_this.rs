@@ -103,7 +103,7 @@ const OWN_COPY: CantTry = CantTry::Because("It is only ever entered as a party's
 const SELECT: CantTry =
     CantTry::Because("Players see it behind character select and never enter it");
 const NO_GROUND: CantTry = CantTry::Because("It has no ground to stand on yet");
-const NOT_HELD: CantTry = CantTry::Because("Whoever you play as can't have it");
+const NOT_HELD: CantTry = CantTry::Because("The character played as can't have it");
 
 /// Whether the page of the thing at `path` was found to be one that can be tried, worked out once
 /// for the game as it loaded last.

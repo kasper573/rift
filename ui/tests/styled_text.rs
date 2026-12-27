@@ -1,7 +1,7 @@
 use egui::{Context, Event, Id, Key, Modifiers, Order, Pos2, RawInput, Rect, TextFormat, Vec2};
 use ui::styled_text::{MarkOffers, StyleKind, StyledCellIs, StyledField, StyledWords, TextStyles};
 
-/// Two kinds of style, and no marks.
+/// Two kinds of style, and one mark.
 struct TwoKinds([StyleKind<&'static str>; 2]);
 
 impl TextStyles for TwoKinds {
@@ -17,7 +17,7 @@ impl TextStyles for TwoKinds {
     }
 
     fn mark_says(&self, (): &()) -> String {
-        String::new()
+        "a mark".to_owned()
     }
 
     fn mark_wears(&self, (): &()) -> bool {
@@ -34,6 +34,7 @@ struct StyledPage {
     styles: TwoKinds,
     words: StyledWords<&'static str, ()>,
     field: Rect,
+    marks: Vec<Rect>,
 }
 
 impl StyledPage {
@@ -55,6 +56,7 @@ impl StyledPage {
             ]),
             words,
             field: Rect::NOTHING,
+            marks: Vec::new(),
         };
         page.frame(Vec::new());
         page.ctx
@@ -80,7 +82,9 @@ impl StyledPage {
                 keys: &[],
                 offers: &|_| MarkOffers::default(),
             };
-            self.field = field.show(ui, &mut self.words).response.rect;
+            let shown = field.show(ui, &mut self.words);
+            self.field = shown.response.rect;
+            self.marks = shown.marks.iter().map(|mark| mark.rect).collect();
         });
         output.textures_delta.clear();
     }
@@ -167,5 +171,23 @@ fn the_menu_of_styles_comes_with_marked_words_stands_clear_of_them_and_stays_as_
         page.typed("s for two");
         page.press(Key::Z, Modifiers::COMMAND);
         assert_eq!(page.worn(), styled, "the text has the keys again");
+    }
+}
+
+#[test]
+fn a_mark_stands_whole_wherever_the_rows_of_its_text_end() {
+    let wide = |words_before: usize| {
+        let mut page = StyledPage::new(10.0, &"so ".repeat(words_before));
+        page.words.push_mark((), &[]);
+        page.words.push_words(" and so on, and on", &[]);
+        page.frame(Vec::new());
+        page.frame(Vec::new());
+        page.marks[0].width()
+    };
+    let whole = wide(0);
+    assert!(whole > 0.0);
+    for words_before in 1..40 {
+        let off = (wide(words_before) - whole).abs();
+        assert!(off < 1.5, "{off} after {words_before} words");
     }
 }

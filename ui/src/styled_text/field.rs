@@ -233,9 +233,12 @@ impl<T: TextStyles> StyledField<'_, T> {
 
         let on_screen = |rect: Rect| float::on_screen(ui.ctx(), response.layer_id, rect);
         let cell_rect = |place: usize| {
-            let from = galley.pos_from_cursor(CCursor::new(place));
+            // What begins a row stands in it, not past the end of the one before.
+            let from = galley.pos_from_cursor(CCursor {
+                prefer_next_row: true,
+                ..CCursor::new(place)
+            });
             let to = galley.pos_from_cursor(CCursor::new(place + 1));
-            let to = if to.top() > from.top() { from } else { to };
             Rect::from_min_max(from.left_top(), to.right_bottom()).translate(at.to_vec2())
         };
         // The text was laid out before a mark was put in it, which shows from the next frame on.

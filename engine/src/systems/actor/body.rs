@@ -261,7 +261,7 @@ pub struct BorrowedClips {
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub clips: Vec<ModelRef>,
     /// Which joint of this body each of their joints moves.
-    #[schemars(title = "Their joints, and ours")]
+    #[schemars(title = "Joints of the other rig, and of this body")]
     pub joints: BTreeMap<JointName, JointName>,
 }
 

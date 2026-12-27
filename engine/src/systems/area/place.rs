@@ -317,7 +317,7 @@ impl AreaPlace {
                 pointer,
                 "a place of nothing",
                 "nothing but where it is",
-                "A place does only what you add to it.",
+                "A place does only what is added to it.",
             );
         }
         if !self.while_active.is_empty() {

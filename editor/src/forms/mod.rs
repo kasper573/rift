@@ -54,6 +54,7 @@ pub(crate) use self::terms::{EntryTerms, Floated, LentValue, OfferedField, PageT
 pub use self::values::metres;
 pub(crate) use self::values::{boxed, kept_typed};
 pub(crate) use self::values::{number_box, reference_or_input, text_of};
+use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
 use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
@@ -104,6 +105,8 @@ pub struct FormCx<'a> {
     pub(crate) of_the_sky: bool,
     /// The script whose nodes are being drawn.
     pub(crate) script: Option<Arc<PageScript>>,
+    /// The value being dragged over that node, where one is.
+    pub(crate) in_hand: Option<ValueInHand>,
     /// What the field being drawn takes of an expression, where not its type but another value
     /// decides that.
     pub(crate) decided: Option<ComesTo>,
@@ -294,6 +297,7 @@ impl<'a> FormCx<'a> {
             within: 0,
             on_card: false,
             in_node: false,
+            in_hand: None,
             of_the_sky: false,
             script: None,
             decided: None,

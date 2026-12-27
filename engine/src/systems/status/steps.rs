@@ -52,7 +52,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             Says::new(
                 "Remove a status",
                 "Takes statuses off someone.",
-                "*remove* {statuses|every status} from *{who}*<, {count} of them>",
+                "*remove* {statuses|every status} from *{who}*<, {count} at most>",
             )
             .parts(&[(
                 "statuses",
@@ -191,6 +191,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 #[derive(JsonSchema, Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusesMeant {
+    #[schemars(transform = SchemaMark::Blank.with("any"))]
     pub status: Option<StatusEffectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<StatusTypeId>,
@@ -278,6 +279,7 @@ failing_steps! {
         status: Named<StatusEffectDef>,
         #[schemars(transform = SchemaMark::Lacked.with("a time"))]
         r#for: LastsFor,
+        #[schemars(extend("default" = 1))]
         power: Option<NumberFormula>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAllAnywhere,
@@ -297,6 +299,7 @@ failing_steps! {
 plain_steps! {
     RemoveStep {
         statuses: Option<StatusesMeant>,
+        #[schemars(transform = SchemaMark::Blank.with("every one"))]
         count: Option<WholeFormula>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAllAnywhere,
@@ -342,11 +345,17 @@ triggers! {
     }
         of ASPECTS,
         answers |held, _owner| Ok(ScriptEvent::new(Interval { seconds: held.seconds }));
-    WhenHit { by: Option<DamageTypeId> }
+    WhenHit {
+        #[schemars(transform = SchemaMark::Blank.with("every type"))]
+        by: Option<DamageTypeId>,
+    }
         of ASPECTS,
         answers |held, _owner| Ok(ScriptEvent::new(Struck { damage: held.by })),
         hands on |_owner| hands_all(of_blow(ATTACKER));
-    WhenHitting { by: Option<DamageTypeId> }
+    WhenHitting {
+        #[schemars(transform = SchemaMark::Blank.with("every type"))]
+        by: Option<DamageTypeId>,
+    }
         of ASPECTS,
         answers |held, _owner| Ok(ScriptEvent::new(Dealt { damage: held.by })),
         hands on |_owner| hands_all(of_blow(TARGET));
@@ -435,7 +444,9 @@ pub struct BoostRow {
     pub stat: BoostedStat,
     #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
     pub by: NumberFormula,
+    #[schemars(extend("default" = false))]
     pub share: Option<bool>,
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<YesNoFormula>,
 }
 
@@ -525,10 +536,12 @@ const WHEN: &str = "when";
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResistRow {
+    #[schemars(transform = SchemaMark::Blank.with("every type"))]
     pub damage: Option<DamageTypeId>,
     #[schemars(transform = SchemaMark::Lacked.with("a share"))]
     #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: ResistedShare,
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<YesNoFormula>,
     pub id: Option<String>,
 }
@@ -571,7 +584,9 @@ pub enum EmpowerAgainst {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmpowerRow {
+    #[schemars(transform = SchemaMark::Blank.with("every type"))]
     pub damage: Option<DamageTypeId>,
+    #[schemars(transform = SchemaMark::Blank.with("every skill"))]
     pub skills: Option<SkillTypeId>,
     #[schemars(extend("default" = "everything"))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -579,6 +594,7 @@ pub struct EmpowerRow {
     #[schemars(transform = SchemaMark::Lacked.with("a share"))]
     #[schemars(transform = SchemaMark::Share.with(true))]
     pub by: NumberFormula,
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<YesNoFormula>,
     pub id: Option<String>,
 }
@@ -615,6 +631,7 @@ impl RowDef for EmpowerRow {
 #[serde(deny_unknown_fields)]
 pub struct WardRow {
     pub statuses: Option<StatusesMeant>,
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<YesNoFormula>,
 }
 
@@ -700,6 +717,7 @@ impl RowDef for ExemptRow {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PerceiveRow {
+    #[schemars(transform = SchemaMark::Blank.with("any distance"))]
     pub within: Option<Meters>,
 }
 

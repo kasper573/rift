@@ -218,7 +218,7 @@ pub struct LifeRound {
     /// its life's own come back.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("all of them"))]
+    #[schemars(transform = SchemaMark::Blank.with("all"))]
     pub at_once: Option<u32>,
 }
 

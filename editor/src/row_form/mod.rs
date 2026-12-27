@@ -6,6 +6,7 @@ pub(crate) mod built;
 mod grounds;
 pub(crate) mod head;
 pub mod preview;
+mod quest_line;
 mod reads;
 pub mod rows;
 pub mod settings;
@@ -29,6 +30,7 @@ use engine::systems::item::ItemDef;
 use engine::systems::memory::MemoryListDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
+use engine::systems::quest::QuestDef;
 use engine::systems::registry;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
@@ -195,6 +197,9 @@ fn show_fields_after(
             _ => {}
         }
         row_form(editor, ui, table, key);
+        if table == QuestDef::TABLE {
+            quest_line::show(editor, ui, key);
+        }
     });
 }
 

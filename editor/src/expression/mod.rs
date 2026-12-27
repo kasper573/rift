@@ -181,6 +181,28 @@ pub(crate) fn value_named(name: &str) -> Value {
     words::Words::get().named(name).unwrap_or_default()
 }
 
+/// Whether a value may go by `name` in the lines of an `owner`'s script: one that reads as a name,
+/// and that no word of theirs goes by.
+pub(crate) fn may_name_a_value(name: &str, owner: Option<RunnerKind>) -> bool {
+    let things = |_: &str| Vec::new();
+    let reads = |values: Vec<ValueHere>| {
+        let names = Names {
+            values: Some(values),
+            owner,
+            itself: Itself::of(owner),
+            ..Names::among(&things)
+        };
+        read(name, &names)
+    };
+    let value = ValueHere {
+        name: name.to_owned(),
+        is: ValueIs::Of(Comes::Anything),
+    };
+    !parse::JOINING.contains(&name)
+        && reads(vec![value]) == Ok(value_named(name))
+        && reads(Vec::new()).is_err()
+}
+
 /// The line `tree` is typed as, where every word of it is one the line knows.
 pub fn typed(tree: &Value, names: &Names) -> Option<String> {
     let mut line = String::new();

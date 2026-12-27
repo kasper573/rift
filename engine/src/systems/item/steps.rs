@@ -225,6 +225,7 @@ plain_steps! {
     ClearLootStep {
         #[schemars(transform = SchemaMark::Lacked.with("a distance"))]
         within: NumberFormula,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
         at: Option<Where<Who>>,
     } => |step, cx| ClearGroundItems {
         at: loot_spot(cx, &step.at),
@@ -238,6 +239,7 @@ plain_steps! {
 #[serde(deny_unknown_fields)]
 pub struct TakenRow {
     pub item: Goods,
+    #[schemars(extend("default" = 1))]
     pub count: Option<WholeFormula>,
 }
 
@@ -260,6 +262,7 @@ failing_steps! {
         };
     GiveStep {
         item: Named<ItemDef>,
+        #[schemars(extend("default" = 1))]
         count: Option<WholeFormula>,
         #[schemars(transform = SchemaMark::Lacked.with("someone"))]
         who: WhoAnywhere,
@@ -309,10 +312,13 @@ fn bag(who: Option<Expr>, take: Vec<ItemStackFill>, give: Vec<ItemStackFill>) ->
 #[serde(deny_unknown_fields)]
 pub struct DropLootStep {
     pub items: Vec<ItemStack>,
+    #[schemars(extend("default" = false))]
     pub from_bag: Option<bool>,
+    #[schemars(transform = SchemaMark::Blank.with("default"))]
     pub at: Option<Where<Who>>,
     #[schemars(transform = SchemaMark::Blank.with("everyone"))]
     pub seen_by: Option<Who>,
+    #[schemars(transform = SchemaMark::Blank.with("as long as drops last"))]
     pub lasts: Option<NumberFormula>,
     /// Whose bag it falls out of.
     pub who: Option<WhoAnywhere>,
@@ -409,6 +415,7 @@ fn loot_spot(cx: &mut Lowering, at: &Option<Where<Who>>) -> Option<Spot> {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhenUsed {
+    #[schemars(extend("default" = false))]
     pub news: Option<bool>,
 }
 
@@ -434,7 +441,7 @@ impl TriggerDef for WhenUsed {
                 news: self.news.unwrap_or(false),
                 ..Interacted::default()
             })),
-            _ if self.news.is_some() => Err(NoTrigger::Unmeant("news")),
+            _ if self.news == Some(true) => Err(NoTrigger::Unmeant("news")),
             _ => Ok(ScriptEvent::new(Used {})),
         }
     }

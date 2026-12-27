@@ -414,7 +414,7 @@ pub(crate) fn move_pin(
         _ => false,
     });
     if in_a_warp {
-        editor.warn("They would walk straight back out");
+        editor.warn("Whoever comes in would walk straight back out");
         return;
     }
     let label = format!(

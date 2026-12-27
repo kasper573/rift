@@ -258,8 +258,10 @@ pub struct ShownScriptNode {
     pub name: Option<String>,
     /// What it does, in a sentence.
     pub said: String,
-    /// The names it reads values by.
-    pub reads: Vec<String>,
+    /// The values it reads, where the wires that bring each arrive.
+    pub reads: Vec<ShownScriptValue>,
+    /// The values it hands on, by the dots of them that show.
+    pub hands: Vec<ShownScriptValue>,
     /// The dots that show.
     pub dots: Vec<ShownScriptDot>,
     pub picked: bool,
@@ -269,6 +271,13 @@ pub struct ShownScriptNode {
     /// What it is moved by.
     pub grip: Rect,
     pub rect: Rect,
+}
+
+/// A value of a node, by its name there.
+#[derive(Clone)]
+pub struct ShownScriptValue {
+    pub name: String,
+    pub at: Pos2,
 }
 
 /// A way a node goes on by.
@@ -284,12 +293,17 @@ pub struct ShownScriptDot {
 
 #[derive(Clone)]
 pub struct ShownScriptWire {
-    /// The node it leaves, the way it leaves that by and the node it leads to.
+    /// The node it leaves, the way it leaves that by or the value it brings from there, and the node
+    /// it leads to.
     pub from: String,
     pub way: String,
     pub to: String,
+    /// The name the node it leads to reads what it brings by: none for one the script goes on by.
+    pub read_as: Option<String>,
     /// Whether it leads back to where the script has been.
     pub back: bool,
+    /// Whether a play of the page has come by it.
+    pub walked: bool,
     pub points: Vec<Pos2>,
 }
 

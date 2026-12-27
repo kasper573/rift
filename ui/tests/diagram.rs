@@ -530,6 +530,11 @@ fn a_wire_arrives_at_the_side_of_a_node_it_comes_from() {
         ("below, and back", (0.0, 300.0), vec![]),
         ("above, and back", (0.0, -300.0), vec![]),
         (
+            "under its dot, partly over the other",
+            (150.0, 30.0),
+            vec![],
+        ),
+        (
             "bent to come from above",
             (400.0, 200.0),
             vec![(480.0, 40.0)],
@@ -545,7 +550,7 @@ fn a_wire_arrives_at_the_side_of_a_node_it_comes_from() {
             vec![(300.0, 200.0)],
         ),
     ];
-    let sides = ["left", "top", "foot", "top", "foot", "left"];
+    let sides = ["left", "top", "foot", "top", "top", "foot", "left"];
     for ((case, at, bends), side) in cases.into_iter().zip(sides) {
         let mut page = Page::new(&[("a", 0.0, 0.0), ("b", at.0, at.1)], &[("a", "b")]);
         page.wires[0].bends = bends.iter().map(|(x, y)| Pos2::new(*x, *y)).collect();
@@ -1418,6 +1423,21 @@ fn a_diagram_larger_than_its_frame_is_dragged_about_seen_whole_small_and_fitted(
     for (key, rect) in &shown.nodes {
         assert!(shown.rect.contains_rect(*rect), "{key} is in view");
     }
+
+    let mut page = chain();
+    page.step("c").at = Pos2::new(3000.0, 1500.0);
+    page.step("a").at.y = 600.0;
+    let shown = page.rest();
+    let corner = shown.overview.expect("a small view of the whole");
+    assert!(corner.intersects(page.node("a")));
+    let above = page.node("a").center_top() + Vec2::new(0.0, 8.0);
+    page.click(above);
+    let shown = page.rest();
+    let overview = shown.overview.expect("in another corner");
+    assert!(
+        !overview.intersects(page.node("a")),
+        "it hides no node that is worked on"
+    );
 }
 
 #[test]

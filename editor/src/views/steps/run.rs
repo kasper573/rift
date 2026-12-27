@@ -126,6 +126,7 @@ pub struct StepsRun {
     cursor: MessageCursor<ToClient<NotificationSent>>,
     traced: usize,
     visited: Vec<TraceStep>,
+    walks: Vec<NodeWalk>,
     /// What the game told whoever plays, the first first.
     pub notices: Vec<String>,
     pub state: StepsRunState,
@@ -144,6 +145,27 @@ pub struct StepsRun {
     endless: bool,
     /// The game's time it has yet to play through, in seconds.
     owed: f32,
+}
+
+/// How a flow came through the nodes of a file, each told by where it is written.
+#[derive(Clone)]
+pub(crate) struct NodeWalk {
+    flow: FlowKey,
+    file: String,
+    /// The one it is at.
+    pub at: String,
+    /// Each step from one to another it took, once, in the order it first did.
+    pub steps: Vec<(String, String)>,
+}
+
+impl NodeWalk {
+    pub fn go_to(&mut self, node: String) {
+        let from = std::mem::replace(&mut self.at, node.clone());
+        let step = (from, node);
+        if step.0 != step.1 && !self.steps.contains(&step) {
+            self.steps.push(step);
+        }
+    }
 }
 
 /// A line of a conversation as it types out.
@@ -995,6 +1017,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         cursor: MessageCursor::default(),
         traced: 0,
         visited: Vec::new(),
+        walks: Vec::new(),
         notices: Vec::new(),
         state: StepsRunState::Running,
         flow: None,
@@ -1010,6 +1033,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     run.read();
     run.traced = run.world().resource::<FlowTrace>().steps.len();
     run.visited.clear();
+    run.walks.clear();
     run.notices.clear();
     if let Some(aim) = aim {
         let user = run.subject;
@@ -1296,6 +1320,33 @@ impl StepsRun {
         self.visited.iter().rev().find_map(node)
     }
 
+    /// How each of its flows came through the nodes of `file`.
+    pub(crate) fn walks_in(&self, file: &str) -> impl Iterator<Item = &NodeWalk> {
+        self.walks.iter().filter(move |walk| walk.file == file)
+    }
+
+    /// Takes in that it came to `step`.
+    fn walk_to(&mut self, step: &TraceStep) {
+        let content = self.world.resource::<Content>();
+        let lowered = content.built::<LoweredOwners>().of(self.of.row);
+        let site = lowered.iter().find_map(|lowered| site_of(lowered, step));
+        let Some((file, node)) =
+            site.and_then(|site| Some((site.file.clone(), does::node_around(&site.pointer)?)))
+        else {
+            return;
+        };
+        let mut walks = self.walks.iter_mut();
+        match walks.find(|walk| walk.flow == step.key && walk.file == file) {
+            Some(walk) => walk.go_to(node),
+            None => self.walks.push(NodeWalk {
+                flow: step.key,
+                file,
+                at: node,
+                steps: Vec::new(),
+            }),
+        }
+    }
+
     /// Whether whoever plays a skill is still on the way to using it: set out for it, or
     /// readying it.
     fn uses_skill(&self) -> bool {
@@ -1405,11 +1456,10 @@ impl StepsRun {
             trace.steps[self.traced.min(trace.steps.len())..].to_vec()
         };
         self.traced += steps.len();
-        for step in steps
-            .into_iter()
-            .filter(|step| step.key.owner == self.owner)
-        {
+        let owner = self.owner;
+        for step in steps.into_iter().filter(|step| step.key.owner == owner) {
             self.flow = Some(step.key);
+            self.walk_to(&step);
             self.visited.push(step);
         }
         let notices: Vec<String> = {

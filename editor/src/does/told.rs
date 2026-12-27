@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use engine::core::content::{ContentFile, SchemaMark, table_of};
 use engine::core::script::{
-    Dot, RoutineDef, RoutineUse, RunnerKind, Script, Vocabulary, WrittenNode, dot_at, written_nodes,
+    Dot, RoutineDef, RoutineUse, RunnerKind, Script, ScriptNode, Vocabulary, WrittenNode, dot_at,
+    written_nodes,
 };
 use engine::{field, field_name};
 use serde_json::Value;
@@ -45,6 +46,17 @@ pub(crate) fn rows_told(
         }
     };
     (!changes.is_empty()).then(|| changes.iter().map(Change::said).collect())
+}
+
+/// The word the node at `at` of the file `file` is written with, and its sentence.
+pub(crate) fn node_said(project: &Project, file: &str, at: &str) -> Option<(String, String)> {
+    let written = project.files.json(file)?;
+    let node = WrittenNode::of(written.pointer(at)?)?;
+    let root = schema::of_type::<ScriptNode>();
+    let shape = shape_of(root, root, node.word)?;
+    let owner = table_of(file).and_then(RunnerKind::named);
+    let said = row::lay(project, root, node.word, (shape, node.body), owner).words();
+    Some((node.word.to_owned(), said))
 }
 
 /// A change to one of the nodes or the rows of what a thing does, each as its page says it.

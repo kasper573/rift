@@ -379,7 +379,7 @@ pub(super) fn foot(editor: &mut Editor, ui: &mut Ui, table: &str) {
     ui.horizontal(|ui| {
         ui.label(face::small_faint(format!("{count} marked")));
         if !rules::lists(table)
-            && let Some(press) = link::pressed(&controls::button(ui, "Edit them as one"))
+            && let Some(press) = link::pressed(&controls::button(ui, "Edit as one"))
         {
             let table = table.to_owned();
             let several = EditorPage::Rows {
@@ -388,8 +388,8 @@ pub(super) fn foot(editor: &mut Editor, ui: &mut Ui, table: &str) {
             };
             editor.follow(press, |editor| editor.open_page(several));
         }
-        controls::key_hint_text(ui, &EditorKey::Duplicate.cap(), "copy them");
-        controls::key_hint_text(ui, &EditorKey::Delete.cap(), "delete them");
+        controls::key_hint_text(ui, &EditorKey::Duplicate.cap(), "copy");
+        controls::key_hint_text(ui, &EditorKey::Delete.cap(), "delete");
     });
 }
 

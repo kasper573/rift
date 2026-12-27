@@ -3,16 +3,20 @@
 use engine::core::content::SchemaMark;
 use engine::core::script::{NEXT, ScriptNode, ValueType, dot_at};
 use serde_json::Value;
-use ui::diagram::{DiagramAct, DiagramAdd, DiagramEnd, DiagramPicked};
+use ui::diagram::{DiagramAct, DiagramAdd, DiagramEnd, DiagramJoin, DiagramPicked};
 use ui::egui::{Pos2, Rect, Ui, Vec2};
 
 use super::super::row;
 use super::super::script::node_at;
 use super::super::wiring::Wiring;
-use super::super::{following::ScriptOf, shape_of};
+use super::super::{
+    field::ValueInHand,
+    following::{self, ScriptOf},
+    shape_of,
+};
 use super::listed::NodePicked;
 use super::speech::{self, NodeAsk, TalkAsk};
-use super::{Act, Join, Layout, ScriptView, in_file};
+use super::{Act, Dot, Join, Layout, ScriptView, in_file, wire_at};
 use crate::expression::{Comes, Itself, ValueIs, value_named};
 use crate::forms;
 use crate::schema;
@@ -25,6 +29,7 @@ pub(super) fn take(
     value: &mut Value,
     view: &mut ScriptView,
     (acts, shown): (Vec<Act>, &Layout),
+    path: &str,
 ) -> bool {
     let mut changed = false;
     for act in acts {
@@ -37,7 +42,11 @@ pub(super) fn take(
                 ui.ctx()
                     .request_discard("the nodes of a script were arranged");
             }
-            DiagramAct::Hand { .. } | DiagramAct::Rename { .. } => {}
+            DiagramAct::Rename { node, entry } => view.renaming = Some((node, entry)),
+            DiagramAct::Hand { from, node, place } => {
+                let held = view.in_hand.take();
+                changed |= hand(of, (value, path), (&from, held), (&node, &place));
+            }
             act => changed |= edit(of, value, (&act, shown)),
         }
     }
@@ -49,6 +58,13 @@ fn edit(of: &ScriptOf, value: &mut Value, (act, shown): (&Act, &Layout)) -> bool
         return false;
     };
     script.lay(shown);
+    if let DiagramAct::Join(DiagramJoin {
+        from,
+        to: DiagramEnd::Entry(node, name),
+    }) = act
+    {
+        return join_value(of, value, from, (node, name));
+    }
     let mut rewired = true;
     match act {
         DiagramAct::Move(layout) | DiagramAct::Tidy(layout) => {
@@ -57,6 +73,13 @@ fn edit(of: &ScriptOf, value: &mut Value, (act, shown): (&Act, &Layout)) -> bool
         }
         DiagramAct::Bend { wire, bends } => {
             script.run(wire, bends);
+            rewired = false;
+        }
+        DiagramAct::Unjoin(DiagramJoin {
+            from,
+            to: DiagramEnd::Entry(node, name),
+        }) => {
+            unjoin_value(of, value, &from.node, (node, name));
             rewired = false;
         }
         DiagramAct::Join(join) => script.join(join),
@@ -73,6 +96,67 @@ fn edit(of: &ScriptOf, value: &mut Value, (act, shown): (&Act, &Layout)) -> bool
     }
     if rewired {
         of.follow_wires(value);
+    }
+    true
+}
+
+/// Has the node at `node` read by `name` the value of the dot `from` too.
+fn join_value(of: &ScriptOf, value: &mut Value, from: &Dot, (node, name): (&str, &str)) -> bool {
+    let script = of.read(value);
+    let new = (from.node.clone(), from.dot.clone());
+    let reader = script.node(node);
+    let Some(joined) = reader.and_then(|reader| script.joined(reader, name, &new)) else {
+        return false;
+    };
+    if let Some(mut wiring) = Wiring::of(value) {
+        wiring.read(node, name, &joined);
+    }
+    true
+}
+
+/// Has the node at `node` read nothing by `name` from the one at `from`. What its lines still say it
+/// reads by it, from no node.
+fn unjoin_value(of: &ScriptOf, value: &mut Value, from: &str, (node, name): (&str, &str)) {
+    let script = of.read(value);
+    let mut left = (script.node(node)).map_or_else(Vec::new, |node| node.reads_by(name));
+    left.retain(|(key, _)| key != from);
+    let is_said = following::names_said(value, node)
+        .iter()
+        .any(|said| said == name);
+    if let Some(mut wiring) = Wiring::of(value) {
+        if left.is_empty() && !is_said {
+            wiring.read_no_more(node, name);
+        } else {
+            wiring.read(node, name, &left);
+        }
+    }
+}
+
+/// Puts the value of the dot `from` in the field at `place` of the node at `node`, where it was held
+/// over it: `path` is where the thing stands on its page.
+fn hand(
+    of: &ScriptOf,
+    (value, path): (&mut Value, &str),
+    (from, held): (&Dot, Option<ValueInHand>),
+    (node, place): (&str, &str),
+) -> bool {
+    let script = of.read(value);
+    let new = (from.node.clone(), from.dot.clone());
+    let reader = script.node(node);
+    let handed = reader.and_then(|reader| script.handed_to(reader, &new));
+    let said = held.and_then(|held| held.said_at(place));
+    let (Some((read, joined)), Some(said), Some(at)) = (handed, said, place.strip_prefix(path))
+    else {
+        return false;
+    };
+    let before = following::names_said(value, node);
+    forms::put_at(value, at, Some(said));
+    let now = following::names_said(value, node);
+    if let Some(mut wiring) = Wiring::of(value) {
+        for gone in before.iter().filter(|name| !now.contains(name)) {
+            wiring.read_no_more(node, gone);
+        }
+        wiring.read(node, &read.name, &joined);
     }
     true
 }
@@ -193,7 +277,7 @@ impl Wiring<'_> {
 
     fn run(&mut self, wire: &Join, bends: &[Pos2]) {
         let bends: Vec<_> = bends.iter().map(|at| in_file(*at)).collect();
-        self.bend(&wire.from.node, &wire.from.dot, &bends);
+        self.bend(wire_at(wire), &bends);
     }
 
     fn join(&mut self, join: &Join) {

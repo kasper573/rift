@@ -208,7 +208,7 @@ fn what_a_place_says_wrong_is_told_where_it_says_it() {
         (
             json!({ "outlines": all }),
             "",
-            "A place does only what you add to it.",
+            "A place does only what is added to it.",
         ),
         (
             json!({ "outlines": all, "shows_name": "border" }),
@@ -337,7 +337,7 @@ fn what_a_liquid_or_a_weather_says_wrong_is_told_where_it_says_it() {
         (
             json!({ "spells": [fair(json!([{ "spell": "Fair", "share": 0.0 }]))] }),
             "/spells/0/next",
-            "One of them must be able to follow.",
+            "One of the spells must be able to follow.",
         ),
         (
             json!({ "spells": [{ "name": "Fair", "next": [{ "spell": "Fair" }] }] }),

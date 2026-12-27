@@ -639,14 +639,14 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             "nearest",
             WordSays::new(
                 WordForm::keyed(&["among", "within"], &["npc"]),
-                "The nearest of them",
+                "Whoever is nearest",
             ),
         )
         .word::<EveryoneWord>(
             "everyone",
             WordSays::new(
                 WordForm::keyed(&["among", "within"], &["from", "npc"]),
-                "All of them near",
+                "Everyone near",
             ),
         )
         .word::<CountWord>(

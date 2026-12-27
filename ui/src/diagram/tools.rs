@@ -3,8 +3,8 @@
 
 use egui::emath::TSTransform;
 use egui::{
-    Align, Key, LayerId, Layout, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
-    WidgetInfo, WidgetType,
+    Align, Align2, Key, LayerId, Layout, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, WidgetInfo, WidgetType,
 };
 
 use super::gesture::Held;
@@ -192,7 +192,8 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
     }
 
     /// The whole diagram small, with the part in view outlined, while not all of it is in view. A
-    /// press on it goes there.
+    /// press on it goes there. It stands in whichever lower corner is clear of the node that is
+    /// worked on, and nowhere where neither is.
     fn overview(
         &self,
         over: &mut Ui,
@@ -210,9 +211,21 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         let most = OVERVIEW.min((view.frame.size() - Vec2::new(0.0, HOME.y)) * OVERVIEW_SHARE);
         let scale = (most / whole.size()).min_elem();
         let size = whole.size() * scale;
-        let at = view.frame.left_bottom() + Vec2::new(MARGIN, -MARGIN - size.y);
-        let rect = Rect::from_min_size(at, size);
-        let shown = TSTransform::new(at - whole.min * scale, scale);
+        let room = Rect::from_min_max(
+            view.frame.left_bottom() + Vec2::new(MARGIN, -MARGIN - size.y),
+            view.frame.right_bottom() - Vec2::splat(MARGIN),
+        );
+        let corners = [Align::Min, Align::Max]
+            .map(|side| Align2([side, Align::Min]).align_size_within_rect(size, room));
+        // It stays under a hand that holds it, whatever that brings beneath it.
+        if !matches!(view.held, Some(Held::Overview)) {
+            let edited = self.edited(view, wiring).map(|node| laid.nodes[node].rect);
+            let edited = edited.map(|node| view.canvas_to_page() * node);
+            let is_clear = |corner: &Rect| !edited.is_some_and(|node| node.intersects(*corner));
+            view.overview_corner = corners.iter().position(is_clear);
+        }
+        let rect = corners[view.overview_corner?];
+        let shown = TSTransform::new(rect.min - whole.min * scale, scale);
         view.overview = Some(shown);
 
         let response = over.interact(rect, self.id.with("overview"), Sense::CLICK | Sense::DRAG);
@@ -245,6 +258,15 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
             StrokeKind::Inside,
         );
         Some(rect)
+    }
+
+    /// The node that is worked on: the one whose fields have the keys, or that is picked alone.
+    fn edited(&self, view: &DiagramView<N, D>, wiring: &Wiring<N>) -> Option<usize> {
+        let inside = view.inside.as_ref().and_then(|node| wiring.place(node));
+        inside.or_else(|| match self.picked_nodes(wiring)[..] {
+            [node] => Some(node),
+            _ => None,
+        })
     }
 
     /// Names the key that removes the wire, or its bend, while pressing it would.

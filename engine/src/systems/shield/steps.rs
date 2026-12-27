@@ -70,6 +70,7 @@ impl StepDef for StripShieldStep {
 pub struct ShieldRow {
     #[schemars(transform = SchemaMark::Lacked.with("an amount"))]
     pub points: NumberFormula,
+    #[schemars(extend("default" = false))]
     pub stays: Option<bool>,
 }
 

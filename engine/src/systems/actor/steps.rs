@@ -61,8 +61,8 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
             StepGroup::Body,
             Says::new(
                 "Stance",
-                "Has someone stand and move in a stance, or leave the one a step put them in.",
-                "*stance* of *{who|@}*<: {stance}><~stance : back to their own>",
+                "Has someone stand and move in a stance, or end the stance an earlier step gave.",
+                "*stance* of *{who|@}*<: {stance}><~stance : back to the usual one>",
             ),
         )
         .step::<ChangeLookStep>(
@@ -123,9 +123,13 @@ pub struct AnimateStep {
     #[schemars(transform = SchemaMark::Lacked.with("a move or a gesture"))]
     pub r#move: Option<MoveName>,
     pub gesture: Option<GestureName>,
+    #[schemars(transform = SchemaMark::Blank.with("the attack speed"))]
     pub rate: Option<PlaybackRate>,
+    #[schemars(extend("default" = false))]
     pub at_rest: Option<bool>,
+    #[schemars(extend("default" = MoveWait::Apex))]
     pub wait: Option<MoveWait>,
+    #[schemars(transform = SchemaMark::Blank.with("default"))]
     pub who: Option<WhoAll>,
 }
 
@@ -173,7 +177,9 @@ const CUT_SHORT: &[Failure] = &[(INTERRUPTED, Why::CalledAway)];
 #[serde(deny_unknown_fields)]
 pub struct PoseStep {
     pub pose: Pose,
+    #[schemars(extend("default" = false))]
     pub ends: Option<bool>,
+    #[schemars(extend("default" = false))]
     pub wait: Option<bool>,
 }
 
@@ -225,13 +231,23 @@ impl StepDef for PoseStep {
 }
 
 plain_steps! {
-    HoldPropStep { prop: PropId, grip: Option<Grip>, who: Option<Who> } => |step, cx| Wield {
+    HoldPropStep {
+        prop: PropId,
+        grip: Option<Grip>,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
+        who: Option<Who>,
+    } => |step, cx| Wield {
         who: cx.whom_or_itself(&step.who),
         prop: step.prop,
         grip: step.grip.unwrap_or_default(),
         next: Arrow::default(),
     };
-    StanceStep { stance: Option<StanceId>, who: Option<Who> } => |step, cx| SetStance {
+    StanceStep {
+        #[schemars(transform = SchemaMark::Blank.with("the usual one"))]
+        stance: Option<StanceId>,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
+        who: Option<Who>,
+    } => |step, cx| SetStance {
         who: cx.whom_or_itself(&step.who),
         stance: step.stance,
         next: Arrow::default(),

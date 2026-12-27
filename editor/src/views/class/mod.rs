@@ -79,7 +79,7 @@ fn taught(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>) -> FormC
         .iter()
         .map(|path| name_of_thing(cx.project, path))
         .collect();
-    let link = controls::link(ui, "Change them in the table of skills");
+    let link = controls::link(ui, "Change the skills in their table");
     cx.leads(&link, || FormAction::OpenThoseWith {
         table: SkillDef::TABLE,
         pointer: None,

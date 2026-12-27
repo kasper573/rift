@@ -33,7 +33,11 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 plain_steps! {
-    CallOutStep { text: ScriptText, within: Option<NumberFormula> }
+    CallOutStep {
+        text: ScriptText,
+        #[schemars(transform = SchemaMark::Blank.with("as far as the speaker is seen"))]
+        within: Option<NumberFormula>,
+    }
         only for [OBJECT_RUNNER, NPC_RUNNER]
         => |step, cx| {
         Say {

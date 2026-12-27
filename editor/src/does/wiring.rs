@@ -23,13 +23,31 @@ const READS_AT: &str = field!(ScriptNode, reads);
 /// says where it leads alike.
 const BENDS_AT: &str = field!(NodeLayout, bends);
 
+/// A wire of a script, by what it joins.
+#[derive(Clone, Copy)]
+pub(super) enum WireAt<'a> {
+    /// The one the way `dot` of the node at `from` leads by, a pointer from the node.
+    Way { from: &'a str, dot: &'a str },
+    /// The one that brings what the node at `to` reads by `name` from the node at `from`.
+    Value {
+        to: &'a str,
+        name: &'a str,
+        from: &'a str,
+    },
+}
+
 fn layout_at(key: &str) -> String {
     format!("{}/{}", field!(Script, layout), escape(key))
 }
 
-/// Where the bends of the wire that the way `dot` of the node at `from` leads by stand, as a pointer
-/// from the script.
-fn bends_at(from: &str, dot: &str) -> String {
+/// Where the bends of `wire` stand, as a pointer from the script.
+fn bends_at(wire: WireAt) -> String {
+    let (from, dot) = match wire {
+        WireAt::Way { from, dot } => (from, dot),
+        WireAt::Value { to, name, from } => {
+            return format!("{}/{}", bent_reads_at(to, name), escape(from));
+        }
+    };
     let own = dot.strip_prefix(field!(ScriptNode, to));
     match own.and_then(|own| own.strip_prefix('/')) {
         Some(own) => format!("{}{BENDS_AT}/{own}", layout_at(from)),
@@ -39,6 +57,12 @@ fn bends_at(from: &str, dot: &str) -> String {
             format!("{nodes}/{}{way}{BENDS_AT}", escape(from))
         }
     }
+}
+
+/// Where the bends of the wires that bring what the node at `to` reads by `name` stand.
+fn bent_reads_at(to: &str, name: &str) -> String {
+    let reads = field!(NodeLayout, reads);
+    format!("{}{reads}/{}", layout_at(to), escape(name))
 }
 
 fn written(value: &impl serde::Serialize) -> Value {
@@ -114,18 +138,28 @@ impl<'v> Wiring<'v> {
     /// Has the way `dot` of the node at `from`, a pointer from the node, lead straight to the node at
     /// `to`: nowhere, where that is none.
     pub fn wire(&mut self, from: &str, dot: &str, to: Option<&str>) {
-        self.bend(from, dot, &[]);
+        self.bend(WireAt::Way { from, dot }, &[]);
         self.put(from, dot, to.map(Value::from));
     }
 
-    /// Has the wire of the way `dot` of the node at `from` run through `bends`.
-    pub fn bend(&mut self, from: &str, dot: &str, bends: &[DiagramPos]) {
+    /// Has `wire` run through `bends`.
+    pub(super) fn bend(&mut self, wire: WireAt, bends: &[DiagramPos]) {
         let written = (!bends.is_empty()).then(|| written(&bends));
-        put_at(self.script, &bends_at(from, dot), written);
-        let of_node = format!("{}{BENDS_AT}", layout_at(from));
-        let left = self.script.pointer(&of_node).and_then(Value::as_object);
-        if left.is_some_and(Map::is_empty) {
-            put_at(self.script, &of_node, None);
+        let at = bends_at(wire);
+        put_at(self.script, &at, written);
+        // Where no wire of a node is bent, its layout says nothing of any.
+        let (WireAt::Way { from: node, .. } | WireAt::Value { to: node, .. }) = wire;
+        let layout = layout_at(node);
+        let mut at = at.as_str();
+        while let Some((around, _)) = at.rsplit_once('/')
+            && around.len() > layout.len()
+            && around.starts_with(&layout)
+        {
+            let left = self.script.pointer(around).and_then(Value::as_object);
+            if left.is_some_and(Map::is_empty) {
+                put_at(self.script, around, None);
+            }
+            at = around;
         }
     }
 
@@ -191,6 +225,16 @@ impl<'v> Wiring<'v> {
     /// Has the node at `key` read nothing by `name`.
     pub fn read_no_more(&mut self, key: &str, name: &str) {
         self.put(key, &format!("{READS_AT}/{}", escape(name)), None);
+    }
+
+    /// Has the node at `key` read by `new` what it read by `old`.
+    pub fn rename_read(&mut self, key: &str, (old, new): (&str, &str)) {
+        let reads = |node: &mut Value| rename_key(node.pointer_mut(READS_AT), (old, new));
+        if let Some(node) = self.nodes().and_then(|nodes| nodes.get_mut(key)) {
+            reads(node);
+        }
+        let bent = format!("{}{}", layout_at(key), field!(NodeLayout, reads));
+        rename_key(self.script.pointer_mut(&bent), (old, new));
     }
 
     /// The last node of those that follow each other from the one at `from` when all goes well,
@@ -282,6 +326,18 @@ impl<'v> Wiring<'v> {
     }
 }
 
+/// Has what `held` holds at `old` stand at `new`, in the place it had.
+fn rename_key(held: Option<&mut Value>, (old, new): (&str, &str)) {
+    let Some(held) = held.and_then(Value::as_object_mut) else {
+        return;
+    };
+    let renamed = std::mem::take(held).into_iter();
+    held.extend(renamed.map(|(key, value)| {
+        let key = if key == old { new.to_owned() } else { key };
+        (key, value)
+    }));
+}
+
 /// Where the nodes of the written `script` stand, those of them it says it of.
 pub(super) fn places(script: &Value) -> HashMap<&str, DiagramPos> {
     let layout = script.pointer(field!(Script, layout));
@@ -292,9 +348,9 @@ pub(super) fn places(script: &Value) -> HashMap<&str, DiagramPos> {
         .collect()
 }
 
-/// The bends of the wire that the way `dot` of the node at `from` of the written `script` leads by.
-pub(super) fn bends(script: &Value, from: &str, dot: &str) -> Vec<DiagramPos> {
-    let bends = script.pointer(&bends_at(from, dot));
+/// The bends of `wire` in the written `script`.
+pub(super) fn bends(script: &Value, wire: WireAt) -> Vec<DiagramPos> {
+    let bends = script.pointer(&bends_at(wire));
     let bends = bends.and_then(|bends| Vec::deserialize(bends).ok());
     bends.unwrap_or_default()
 }

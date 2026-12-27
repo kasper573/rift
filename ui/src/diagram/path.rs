@@ -126,10 +126,15 @@ fn sweep(from: Pos2, to: Pos2) -> Vec<Pos2> {
     sweep.chain([to]).collect()
 }
 
-/// The turns of a wire of no bends to a node that isn't ahead of it: between the two nodes where
-/// one stands clear above the other, and under both else.
+/// The turns of a wire of no bends to a node that isn't ahead of it: straight up or down to one it
+/// comes out over or under, else between the two nodes where one stands clear above the
+/// other, and under both else.
 fn around(dot: Pos2, source: Rect, arrival: Arrival) -> Vec<Pos2> {
     let target = arrival.node;
+    let out = dot + Vec2::new(STUB, 0.0);
+    if arrival.entry.is_none() && target.shrink(CORNER).x_range().contains(out.x) {
+        return vec![out];
+    }
     let y = if target.top() >= source.bottom() + BERTH {
         target.top() - BERTH
     } else if target.bottom() + BERTH <= source.top() {
@@ -137,8 +142,7 @@ fn around(dot: Pos2, source: Rect, arrival: Arrival) -> Vec<Pos2> {
     } else {
         source.bottom().max(target.bottom()) + BERTH
     };
-    let out = dot.x + STUB;
-    let mut turns = vec![Pos2::new(out, dot.y), Pos2::new(out, y)];
+    let mut turns = vec![out, Pos2::new(out.x, y)];
     match arrival.entry {
         Some(entry) => {
             let before = target.left() - STUB;

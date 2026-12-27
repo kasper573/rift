@@ -567,15 +567,7 @@ fn choosing(
             let open = large.as_deref() == Some(at);
             *large = (!open).then(|| at.to_owned());
         }
-        if glyph::button(
-            ui,
-            Mark::Folder,
-            16.0,
-            theme::TEXT,
-            "Choose a file of yours…",
-        )
-        .clicked()
-        {
+        if glyph::button(ui, Mark::Folder, 16.0, theme::TEXT, "Choose a file…").clicked() {
             source = rfd::FileDialog::new()
                 .set_title("Choose a picture")
                 .add_filter("picture", AssetKind::Image.extensions())

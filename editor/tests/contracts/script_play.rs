@@ -97,11 +97,26 @@ impl Played {
             .is_some_and(|node| script.rect.contains_rect(node.rect))
     }
 
+    /// The wires the diagram marks as come by, each by the keys of the nodes it joins.
+    fn walked(&self) -> Vec<(&str, &str)> {
+        let script = self.script.as_ref().expect("the script of the page");
+        let walked = script.wires.iter().filter(|wire| wire.walked);
+        let mut walked: Vec<(&str, &str)> = walked
+            .map(|wire| (key_of(&wire.from), key_of(&wire.to)))
+            .collect();
+        walked.sort_unstable();
+        walked
+    }
+
     /// The node the play is at, by its key.
     fn node(&self) -> Option<&str> {
         let at = self.player.at.as_deref()?;
         at.strip_prefix("/script/nodes/")
     }
+}
+
+fn key_of(node: &str) -> &str {
+    node.strip_prefix("/script/nodes/").unwrap_or(node)
 }
 
 #[test]
@@ -157,11 +172,14 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
     assert_eq!(played.said(), Some(("bram", "Bad.", vec![])));
     assert_eq!(played.node(), Some("bad"));
     assert!(played.shows_the_node(), "however far on it stands");
+    let came_by = [("one", "two"), ("talk", "one"), ("two", "bad")];
+    assert_eq!(played.walked(), came_by, "and no other wire is marked");
 
     played.game_key(&mut editor, InputAction::Advance);
     assert_eq!(played.said(), None, "the talk is over after its last line");
     assert_eq!(played.buttons()[0], "Play", "and the play with it");
 
+    assert_eq!(played.walked(), []);
     played.click(&mut editor, "Step");
     assert_eq!(played.said(), Some(("bram", "One.", vec![])));
     played.click(&mut editor, "Step");

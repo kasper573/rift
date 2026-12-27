@@ -48,9 +48,11 @@ pub(crate) use self::kinds::{
 };
 pub(crate) use self::ranks::RankUsers;
 pub(crate) use self::routines::handed;
-pub(crate) use self::script::{PageScript, is_node, kinds_in, node_at, node_of, step_at};
+pub(crate) use self::script::{
+    PageScript, is_node, kinds_in, node_around, node_at, node_of, step_at,
+};
 pub(crate) use self::strength::StatusGivers;
-pub(crate) use self::told::rows_told;
+pub(crate) use self::told::{node_said, rows_told};
 use crate::day;
 use crate::expression::{self, Itself, ValueHere};
 use crate::forms::{self, FormChange, FormCx, plain_pointer};

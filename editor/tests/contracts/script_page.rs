@@ -19,7 +19,10 @@ use crate::support;
 fn page_of(steps: Value, scratch: &tempfile::TempDir) -> (Editor, Page) {
     let talk = json!({ "when_talked_to": { "reach": 2.0 } });
     let does = json!({ "script": chain(talk, steps) });
-    let game = support::game().resource("coin", 20).npc("bram", 8.0, does);
+    let game = support::game()
+        .resource("coin", 20)
+        .npc("bram", 8.0, does)
+        .npc("mo", 8.0, json!({ "name": "Mo" }));
     let mut editor = support::open(game, scratch);
     let page = Page::of(&mut editor, "npc", "bram");
     (editor, page)
@@ -33,7 +36,12 @@ fn toll(scratch: &tempfile::TempDir) -> (Editor, Page) {
         { "wait": { "seconds": 4 } },
     ]);
     let talk = json!({ "when_talked_to": { "reach": 2.0 } });
-    let does = json!({ "script": chain(talk, steps) });
+    let mut does = json!({ "script": chain(talk, steps) });
+    does["script"]["layout"] = json!({
+        "when_talked_to": { "at": [0, 0] },
+        "take": { "at": [270, 0] },
+        "wait": { "at": [500, 270] },
+    });
     let game = support::game()
         .item("coin", json!({}))
         .npc("bram", 8.0, does);
@@ -58,6 +66,68 @@ impl Page {
             .at
     }
 
+    /// The dot by which the node written with `word` hands on `value`.
+    fn value_dot(&self, word: &str, value: &str) -> Pos2 {
+        let mut hands = node(&self.thing, word).hands.iter();
+        let dot = hands.find(|handed| handed.name == value);
+        dot.unwrap_or_else(|| panic!("{word} hands on {value}")).at
+    }
+
+    /// The wires that bring the node written with `word` values, each by the word of the
+    /// node it leaves, what that calls the value and the name it is read by.
+    fn brought(&self, word: &str) -> Vec<(&str, &str, &str)> {
+        let script = &self.thing.scripts[0];
+        let to = &node(&self.thing, word).pointer;
+        let wires = script.wires.iter().filter(|wire| wire.to == *to);
+        let values = wires.filter_map(|wire| {
+            let mut nodes = script.nodes.iter();
+            let from = nodes.find(|node| node.pointer == wire.from)?;
+            Some((
+                from.word.as_str(),
+                wire.way.as_str(),
+                wire.read_as.as_deref()?,
+            ))
+        });
+        values.collect()
+    }
+
+    /// The box the formula at `pointer` is typed in, where it shows.
+    fn formula(&self, pointer: &str) -> Option<egui::Rect> {
+        let mut lines = self.formulas.iter();
+        let line = lines.find(|line| line.pointer == pointer)?;
+        Some(line.rect)
+    }
+
+    /// Takes hold of the value at the dot `from` and holds it over `onto`.
+    fn hold(&mut self, editor: &mut Editor, from: Pos2, onto: Pos2) {
+        self.run(editor, vec![egui::Event::PointerMoved(from)]);
+        self.run(editor, vec![pressed_at(from, true)]);
+        self.hold_over(editor, from.lerp(onto, 0.5));
+        self.hold_over(editor, onto);
+    }
+
+    fn hold_over(&mut self, editor: &mut Editor, onto: Pos2) {
+        self.run(editor, vec![egui::Event::PointerMoved(onto)]);
+        self.settle(editor);
+    }
+
+    fn let_go(&mut self, editor: &mut Editor, at: Pos2) {
+        self.run(editor, vec![pressed_at(at, false)]);
+        self.settle(editor);
+    }
+
+    /// A spot of the wire that no node lies over.
+    fn uncovered(&self, wire: &ShownScriptWire) -> Pos2 {
+        let nodes = &self.thing.scripts[0].nodes;
+        let covers = |at: Pos2| nodes.iter().any(|node| node.rect.expand(16.0).contains(at));
+        let parts = wire.points.windows(2);
+        let mut spots =
+            parts.flat_map(|part| (0..=8).map(|n| part[0].lerp(part[1], n as f32 / 8.0)));
+        spots
+            .find(|at| !covers(*at))
+            .expect("some of it is in sight")
+    }
+
     /// The wire that leaves the node written with `word`.
     fn wire(&self, word: &str) -> &ShownScriptWire {
         let from = &node(&self.thing, word).pointer;
@@ -77,6 +147,15 @@ impl Page {
         editor.undo();
         self.settle(editor);
         assert_eq!(self.file(editor), *before);
+    }
+}
+
+fn pressed_at(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
     }
 }
 
@@ -257,6 +336,7 @@ fn a_node_goes_between_two_and_its_neighbours_join_when_it_is_removed() {
     assert_eq!(page.leads(&mut editor, "take"), Value::Null);
     let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
     page.click(&mut editor, nothing);
+    page.click_on(&mut editor, "Fit");
     let grip = node(&page.thing, "wait").grip.center();
     let onto = middle(page.wire("when_talked_to"));
     page.drag(&mut editor, grip, onto, Modifiers::NONE);
@@ -326,6 +406,147 @@ fn a_node_two_triggers_lead_to_reads_whom_each_is_about() {
 }
 
 #[test]
+fn a_value_is_wired_by_dragging_it_onto_a_field_and_by_typing_its_name() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let itself = json!({ "type": "creature" });
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "mend" } },
+        "near": { "when_near": { "within": 4 }, "to": { "next": "pause" } },
+        "pause": { "wait": { "seconds": 1 } },
+        "mend": { "heal": { "amount": "full", "who": itself } },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let before = page.file(&mut editor);
+    let mend = "/script/nodes/mend/heal/who";
+
+    let player = page.value_dot("when_talked_to", "player");
+    let over = node(&page.thing, "heal").rect.center();
+    page.hold(&mut editor, player, over);
+    let field = page.formula(mend);
+    let field = field.expect("a node shows what of it takes the value held over it");
+    page.hold_over(&mut editor, field.center());
+    page.let_go(&mut editor, field.center());
+    let file = page.file(&mut editor);
+    assert_eq!(file.pointer(mend), Some(&told("player")));
+    let from_talk = [("when_talked_to", "player", "player")];
+    assert_eq!(page.brought("heal"), from_talk);
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(page.formula(mend), None, "it was not picked");
+    page.undo_to(&mut editor, &before);
+
+    let nothing = page.thing.scripts[0].rect.right_bottom() - egui::vec2(40.0, 40.0);
+    page.click(&mut editor, nothing);
+    let approacher = page.value_dot("when_near", "approacher");
+    let over = node(&page.thing, "heal").rect.center();
+    page.hold(&mut editor, approacher, over);
+    assert_eq!(page.formula(mend), None, "nothing it is handed on to");
+    page.let_go(&mut editor, over);
+    assert_eq!(page.file(&mut editor), before);
+
+    page.pick_node(&mut editor, "heal");
+    let field = page.formula(mend).expect("whom it heals");
+    page.type_at(&mut editor, field.center(), "player");
+    assert_eq!(page.brought("heal"), from_talk);
+    assert_eq!(support::refused(&mut editor), None);
+    page.undo_to(&mut editor, &before);
+    assert_eq!(page.brought("heal"), []);
+}
+
+#[test]
+fn what_two_triggers_hand_on_is_read_by_the_name_its_reader_gives_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let both = json!({ "talk": "player", "near": "approacher" });
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "pick" } },
+        "near": { "when_near": { "within": 4 }, "to": { "next": "pick" } },
+        "pick": { "keep": { "name": "bird", "value": "gull" }, "to": { "next": "greet" } },
+        "greet": {
+            "notify": {
+                "notice": {
+                    "text": "A {bird} is no '{bird}'",
+                    "as": { "narration": { "heading": "Bram" } },
+                },
+                "who": told("player"),
+            },
+            "reads": { "player": both, "bird": { "pick": "bird" } },
+        },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    let before = page.file(&mut editor);
+    let greets =
+        |page: &Page, editor: &mut Editor| page.file(editor)["script"]["nodes"]["greet"].clone();
+    let name_of = |page: &Page, name: &str| {
+        let mut reads = node(&page.thing, "notify").reads.iter();
+        let read = reads.find(|read| read.name == name).expect("it is read");
+        read.at + egui::vec2(20.0, 0.0)
+    };
+
+    let bird = name_of(&page, "bird");
+    page.type_at(&mut editor, bird, "gull");
+    let renamed = page.file(&mut editor);
+    let player = name_of(&page, "player");
+    page.type_at(&mut editor, player, "guest");
+    let named = greets(&page, &mut editor);
+    let reads = json!({ "guest": both, "gull": { "pick": "bird" } });
+    assert_eq!(named["reads"], reads);
+    assert_eq!(named["notify"]["who"], told("guest"));
+    let text = &named["notify"]["notice"]["text"];
+    assert_eq!(text, "A {gull} is no '{bird}'");
+    assert_eq!(support::refused(&mut editor), None);
+    for refused in ["creature", "two words", "and", "gull", ""] {
+        let guest = name_of(&page, "guest");
+        page.type_at(&mut editor, guest, refused);
+        let now = greets(&page, &mut editor);
+        assert_eq!(now, named, "{refused:?} names no value");
+    }
+    page.undo_to(&mut editor, &renamed);
+    page.undo_to(&mut editor, &before);
+
+    let near = &node(&page.thing, "when_near").pointer;
+    let mut wires = page.thing.scripts[0].wires.iter();
+    let wire = wires.find(|wire| wire.from == *near && wire.read_as.is_some());
+    let wire = page.uncovered(wire.expect("the wire of the approacher"));
+    page.click(&mut editor, wire);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    let why = support::refused(&mut editor).expect("the game would find no player along one way");
+    assert!(why.contains("nothing hands it on along near"), "{why}");
+    assert_eq!(page.file(&mut editor), before);
+}
+
+#[test]
+fn a_value_let_go_on_a_name_is_read_by_it_from_whatever_hands_it_on() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "mend" } },
+        "near": { "when_near": { "within": 4 }, "to": { "next": "mend" } },
+        "mend": {
+            "heal": { "amount": "full", "who": told("guest") },
+            "reads": { "guest": {} },
+        },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open_as_is(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+    assert_eq!(page.brought("heal"), [], "it waits for one");
+    let approacher = page.value_dot("when_near", "approacher");
+    let guest = node(&page.thing, "heal").reads[0].at + egui::vec2(20.0, 0.0);
+    page.hold(&mut editor, approacher, guest);
+    page.let_go(&mut editor, guest);
+    let from_both = [
+        ("when_talked_to", "player", "guest"),
+        ("when_near", "approacher", "guest"),
+    ];
+    let mut brought = page.brought("heal");
+    brought.sort_by_key(|(from, ..)| from_both.iter().position(|(of, ..)| of == from));
+    assert_eq!(brought, from_both);
+    assert_eq!(support::refused(&mut editor), None);
+}
+
+#[test]
 fn a_node_is_moved_by_its_grip_and_by_keys_and_stays_there() {
     let scratch = tempfile::tempdir().expect("scratch");
     let (mut editor, mut page) = page_of(json!([{ "wait": { "seconds": 4 } }]), &scratch);
@@ -363,7 +584,11 @@ fn a_node_is_moved_by_its_grip_and_by_keys_and_stays_there() {
 #[test]
 fn a_node_is_found_by_its_words_and_edited_where_it_stands() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let (mut editor, mut page) = toll(&scratch);
+    let steps = json!([
+        { "dialogue": { "text": "Ask <ref>mo.npc.json</ref>." } },
+        { "wait": { "seconds": 4 } },
+    ]);
+    let (mut editor, mut page) = page_of(steps, &scratch);
     let seconds = "/script/nodes/wait/wait/seconds";
     let shows = |page: &Page| {
         page.thing
@@ -375,16 +600,23 @@ fn a_node_is_found_by_its_words_and_edited_where_it_stands() {
         !shows(&page),
         "a node nobody picked says what it holds in its head"
     );
-    page.pick_node(&mut editor, "take");
+    page.pick_node(&mut editor, "dialogue");
     page.press(&mut editor, Key::F, Modifiers::COMMAND);
     page.type_text(&mut editor, "wait 4");
     page.press(&mut editor, Key::Escape, Modifiers::NONE);
     assert!(node(&page.thing, "wait").picked);
     page.type_in(&mut editor, seconds, "7");
     assert_eq!(page.file(&mut editor).pointer(seconds), Some(&json!(7)));
-    page.pick_node(&mut editor, "take");
+    page.pick_node(&mut editor, "dialogue");
     assert!(!shows(&page));
     assert_eq!(node(&page.thing, "wait").said, "wait 7 s");
+
+    page.press(&mut editor, Key::F, Modifiers::COMMAND);
+    page.type_text(&mut editor, "ask mo");
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+    let says = node(&page.thing, "dialogue");
+    assert!(says.picked, "found by the name of whom it mentions");
+    assert_eq!(says.said, "“Ask Mo.”");
 }
 
 #[test]
@@ -626,4 +858,35 @@ fn has_field(root: &Value, shape: &Value, named: &str) -> bool {
         _ => None,
     };
     among.chain(items).any(|one| has_field(root, one, named))
+}
+
+#[test]
+fn a_field_of_a_node_says_what_it_comes_to_left_out_and_lists_what_can_be_typed_beside_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let given = script(json!({
+        "talk": { "when_talked_to": {}, "to": { "next": "hurt" } },
+        "hurt": { "damage": { "type": "none", "amount": 3, "who": told("player") }, "to": { "next": "turn" } },
+        "turn": { "face": { "toward": told("player") } },
+    }));
+    let game = support::game().npc("bram", 8.0, json!({ "script": given }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "npc", "bram");
+
+    page.pick_node(&mut editor, "face");
+    page.drawn.following("Who", "default");
+    page.pick_node(&mut editor, "damage");
+    page.drawn.following("Takes", "Health");
+    let amount = "/script/nodes/hurt/damage/amount";
+    let at = page.formula(amount).expect("how much it takes").center();
+    page.click(&mut editor, at);
+    page.press(&mut editor, Key::A, Modifiers::COMMAND);
+    page.run(&mut editor, vec![egui::Event::Text("rand".to_owned())]);
+    page.run(&mut editor, Vec::new());
+    let field = page.formula(amount).expect("how much it takes");
+    let offer = page.drawn.at("random(a: int, b: int): int");
+    let under = offer - field.left_bottom();
+    assert!(
+        (0.0..200.0).contains(&under.x) && (0.0..40.0).contains(&under.y),
+        "{under:?}"
+    );
 }

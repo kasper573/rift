@@ -112,6 +112,7 @@ const UNABLE: &[Failure] = &[(REFUSED, Why::Refused)];
 #[serde(deny_unknown_fields)]
 pub struct OfferQuestStep {
     pub quest: QuestId,
+    #[schemars(extend("default" = true))]
     pub asks: Option<bool>,
     #[schemars(transform = SchemaMark::Lacked.with("someone"))]
     pub who: Who,

@@ -16,7 +16,7 @@ use crate::forms::PageHeading;
 use crate::keymap::EditorKey;
 use crate::row_form::preview;
 use crate::shown;
-use crate::views::steps::run::{self, RunOwner, StepsRun};
+use crate::views::steps::run::{self, NodeWalk, RunOwner, StepsRun};
 use crate::views::steps::session::PlayAsk;
 
 /// Where the play of a page stands: under what shows the thing, on a page that has such a
@@ -37,8 +37,15 @@ impl PlayerPlace {
     }
 }
 
-/// The node a play of the thing at `key` is at, as a pointer into its file.
-pub(crate) fn running_node(ui: &Ui, key: &str) -> Option<String> {
+/// How far a play of a thing has come, its nodes told as pointers into its file.
+#[derive(Clone)]
+pub(crate) struct PlayedTo {
+    pub at: String,
+    pub walks: Vec<NodeWalk>,
+}
+
+/// How far the play of the thing at `key` has come, while one is on.
+pub(crate) fn played_to(ui: &Ui, key: &str) -> Option<PlayedTo> {
     ui.data(|data| data.get_temp(running_id(key)))
 }
 
@@ -70,7 +77,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         Some((users, Some(fields_file(key))))
     });
     let Some((users, shared)) = played else {
-        ui.data_mut(|data| data.remove_temp::<String>(running_id(key)));
+        ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
         return;
     };
     if place == PlayerPlace::EndOfPage {
@@ -91,7 +98,7 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
             ui,
             "Nothing shares this routine yet, so there is nothing to play it on.",
         );
-        ui.data_mut(|data| data.remove_temp::<String>(running_id(key)));
+        ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
         return;
     };
     if shared.is_some() {
@@ -131,14 +138,24 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         .as_ref()
         .and_then(|project| project.laid_json(key));
     let file = shared.as_deref().unwrap_or(&owner.file);
-    let at = play.and_then(|play| at_node(file, play, laid.as_deref()));
-    shown::player(ui.ctx(), |player| player.at = at.clone());
-    ui.data_mut(|data| match at {
-        Some(at) => {
-            data.insert_temp(running_id(key), at);
+    let to = play.and_then(|play| {
+        let at = at_node(file, play, laid.as_deref())?;
+        let mut walks: Vec<NodeWalk> = play.walks_in(file).cloned().collect();
+        // A box of several lines is come to once, whichever of them is on show.
+        let last = play.node_in(Some(file))?;
+        if let Some(talks) = walks.iter_mut().rfind(|walk| walk.at == last) {
+            talks.go_to(at.clone());
+        }
+        Some(PlayedTo { at, walks })
+    });
+    let at = to.as_ref().map(|to| to.at.clone());
+    shown::player(ui.ctx(), |player| player.at = at);
+    ui.data_mut(|data| match to {
+        Some(to) => {
+            data.insert_temp(running_id(key), to);
         }
         None => {
-            data.remove_temp::<String>(running_id(key));
+            data.remove::<PlayedTo>(running_id(key));
         }
     });
 }

@@ -278,7 +278,7 @@ impl Talk<'_> {
         } else if !shown.typed.trim().is_empty() {
             self.hint(&EditorKey::Confirm.name(), "the next line, in a new node");
         }
-        self.hint("{", "a name, a key or a pause");
+        self.hint("{", "a name, a key, a pause or a thing");
         self.hint(&EditorKey::AddAnswer.name(), "an answer");
         if !answered {
             self.hint(&with_command("/"), "another node");

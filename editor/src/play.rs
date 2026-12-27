@@ -664,7 +664,7 @@ fn said_of(carried: &CarriedCharacter) -> Vec<String> {
     let mut said = Vec::new();
     if let Some(area) = &carried.inside {
         said.push(format!(
-            "{} ended with the last play, so you stand at the way out of it",
+            "{} ended with the last play, so the character stands at the way out of it",
             area
         ));
     }
@@ -777,7 +777,7 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
         });
         if restart
             .on_hover_text(format!(
-                "Start again with every edit, the same character standing where they stood ({})",
+                "Start again with every edit, the same character standing in the same place ({})",
                 EditorKey::PlayFromStart.name()
             ))
             .clicked()
@@ -874,11 +874,7 @@ fn who_to_play_as(editor: &Editor, ui: &mut Ui, all: egui::Id) -> Option<PlayAs>
             .collect()
     };
     if !last.is_empty() {
-        let title = if shows_all {
-            "All of them"
-        } else {
-            "Used last"
-        };
+        let title = if shows_all { "All" } else { "Used last" };
         sheet::section(ui, title);
         let rows = menu::list(MENU_TALLEST);
         rows.show(ui, |ui| {
@@ -1274,7 +1270,7 @@ fn fail(editor: &mut Editor, failure: PlayFailure) {
     match failure {
         PlayFailure::NotStarted(reason, actions) => {
             let said = if editor.play.running.is_some() {
-                "The game goes on without your edits"
+                "The game goes on without the edits"
             } else {
                 "The game can't be played yet"
             };

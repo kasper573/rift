@@ -264,6 +264,7 @@ plain_steps! {
         #[schemars(transform = SchemaMark::Lacked.with("someone or somewhere"))]
         at: GroundFormula,
         from: Option<WhoOrSpot>,
+        #[schemars(extend("default" = false))]
         wait: Option<bool>,
     } => |step, cx| {
         let on = cx.whom(&step.at);
@@ -418,7 +419,13 @@ triggers! {
         } else {
             ScriptEvent::new(Activated {})
         });
-    WhenEntered { who: Option<Crossing>, first: Option<bool>, place: Option<String> }
+    WhenEntered {
+        #[schemars(extend("default" = "characters"))]
+        who: Option<Crossing>,
+        #[schemars(extend("default" = false))]
+        first: Option<bool>,
+        place: Option<String>,
+    }
         of CROSSED,
         answers |held, owner| {
             let by = held.who.unwrap_or(Crossing::Characters);
@@ -438,7 +445,11 @@ triggers! {
             }
         },
         hands on |_owner| vec![HandedOn::subject("visitor").always()];
-    WhenLeft { who: Option<Crossing>, place: Option<String> }
+    WhenLeft {
+        #[schemars(extend("default" = "characters"))]
+        who: Option<Crossing>,
+        place: Option<String>,
+    }
         of CROSSED,
         answers |held, owner| {
             let by = held.who.unwrap_or(Crossing::Characters);

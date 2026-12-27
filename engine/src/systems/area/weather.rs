@@ -1190,7 +1190,7 @@ impl WeatherDef {
                 format!("{at}/next"),
                 "no spell follows",
                 "every share 0",
-                "One of them must be able to follow.",
+                "One of the spells must be able to follow.",
             );
         }
     }

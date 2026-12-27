@@ -46,11 +46,20 @@ pub fn things(project: &Project) -> Arc<Vec<Mentionable>> {
     mentions(project).all.clone()
 }
 
-/// What a box shows between braces for `thing`: its path where the game has no such thing.
-pub fn label(project: &Project, thing: &ThingRef) -> String {
+/// What players read where a text names `thing`: its path where the game has no such thing.
+pub fn read_as(project: &Project, thing: &ThingRef) -> String {
     let known = mentions(project);
     let at = known.by_thing.get(thing);
-    at.map_or_else(|| thing.to_string(), |at| known.all[*at].label.clone())
+    at.map_or_else(|| thing.to_string(), |at| known.all[*at].reads.clone())
+}
+
+/// What `thing` can be named as: its own name, and each form of it that it states.
+pub fn forms(project: &Project, thing: &ThingRef) -> Vec<Mentionable> {
+    let known = mentions(project);
+    let forms = known.all.iter();
+    let forms =
+        forms.filter(|form| form.thing.path == thing.path && form.thing.place == thing.place);
+    forms.cloned().collect()
 }
 
 /// The thing a box shows as `label` between braces.

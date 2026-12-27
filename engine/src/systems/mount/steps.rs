@@ -3,6 +3,7 @@
 use super::MOUNT_RUNNER;
 use super::effect::{Dismount, Mount};
 use super::query::Riding;
+use crate::core::content::SchemaMark;
 use crate::core::script::formula::{asking_words, owner_words};
 use crate::core::script::steps::failing_steps;
 use crate::core::script::{
@@ -39,14 +40,21 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 }
 
 failing_steps! {
-    MountStep { mount: BodyId, who: Option<Who> } fails [(REFUSED, Why::Refused)]
+    MountStep {
+        mount: BodyId,
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
+        who: Option<Who>,
+    } fails [(REFUSED, Why::Refused)]
         => |step, cx| Mount {
             who: cx.whom_or_itself(&step.who),
             mount: step.mount,
             next: Arrow::default(),
             refused: Arrow::default(),
         };
-    DismountStep { who: Option<WhoAnywhere> } fails [(REFUSED, Why::Refused)] => |step, cx| Dismount {
+    DismountStep {
+        #[schemars(transform = SchemaMark::Blank.with("default"))]
+        who: Option<WhoAnywhere>,
+    } fails [(REFUSED, Why::Refused)] => |step, cx| Dismount {
         who: cx.whom_or_itself(&step.who),
         next: Arrow::default(),
         refused: Arrow::default(),

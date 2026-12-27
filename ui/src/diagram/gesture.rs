@@ -65,6 +65,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
         laid: &Laid<D>,
         acts: &mut Vec<DiagramAct<N, D>>,
     ) -> Live {
+        view.over = None;
         let mut live = Live {
             pointed: (view.pointed_wire.as_ref()).and_then(|join| self.wire_of(join)),
             ..Live::default()
@@ -126,8 +127,12 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
                 }
             }
             Held::Value { from } => {
-                if !down && view.frame.contains(view.on_page(pointer)) {
-                    acts.extend(self.handed(laid, from, at));
+                if view.frame.contains(view.on_page(pointer)) {
+                    let over = self.node_at(laid, at);
+                    view.over = over.map(|node| self.nodes[node].key.clone());
+                    if !down {
+                        acts.extend(self.handed(laid, from, at));
+                    }
                 }
                 ui.set_cursor_icon(CursorIcon::Grabbing);
             }
@@ -217,7 +222,7 @@ impl<N: DiagramKey, D: DiagramKey> NodeDiagram<'_, N, D> {
     }
 
     pub(super) fn node_at(&self, laid: &Laid<D>, at: Pos2) -> Option<usize> {
-        let mut order = self.drawing_order().into_iter().rev();
+        let mut order = self.drawing_order(laid).into_iter().rev();
         order.find(|node| laid.nodes[*node].rect.contains(at))
     }
 

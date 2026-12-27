@@ -456,11 +456,7 @@ fn fields(ui: &mut Ui, import: &mut HeightImport, area: &AreaDef) -> bool {
     level(ui, "Black is", &mut settings.black.0, levels.clone());
     level(ui, "White is", &mut settings.white.0, levels);
     let (low, high) = extent.uses;
-    let uses = format!(
-        "your picture uses {} to {} m",
-        metres(low.0),
-        metres(high.0)
-    );
+    let uses = format!("the picture uses {} to {} m", metres(low.0), metres(high.0));
     form::kv(ui, "", |ui| wrapped(ui, &uses));
     for note in &extent.notes {
         match note {

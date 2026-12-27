@@ -136,7 +136,7 @@ impl PaintMask {
     pub fn says(self) -> &'static str {
         match self {
             PaintMask::Anywhere => "everything",
-            PaintMask::Pressed => "what you press on",
+            PaintMask::Pressed => "what the press lands on",
             PaintMask::DryGround => "dry ground",
             PaintMask::UnderLiquid => "under liquid",
         }

@@ -18,7 +18,11 @@ fn talk_of(nodes: Value, scratch: &tempfile::TempDir) -> (Editor, Page) {
     let script = laid(nodes);
     let game = support::game()
         .npc("bram", 8.0, json!({ "script": script }))
-        .npc("wren", 8.0, json!({ "name": "Wren" }))
+        .npc(
+            "wren",
+            8.0,
+            json!({ "name": "Wren", "forms": { "lower": "the wren" } }),
+        )
         .npc("tolls", 8.0, json!({ "name": "Tolls" }));
     let mut editor = support::open(game, scratch);
     let page = Page::of(&mut editor, "npc", "bram");
@@ -369,7 +373,16 @@ fn words_are_styled_from_the_menu_that_marking_them_brings_and_hold_keys_and_pau
          don't '{{'wait'}}' '<'b'>', says '''{{''' tolls''"
     );
     assert_eq!(text(&page, editor), format!("{pause}{rest}"));
-    assert!(page.drawn.any(|text| text == "Wren"), "by its name");
+    page.take_node(editor, "dialogue");
+    page.click_on(editor, "Wren");
+    let lower = page.drawn.choice("the wren");
+    page.click(editor, lower);
+    let rest = rest.replace(&format!("{wren},"), "<ref>wren.npc.json, lower</ref>,");
+    assert_eq!(text(&page, editor), format!("{pause}{rest}"));
+    assert!(
+        page.drawn.any(|text| text == "the wren"),
+        "as players read it"
+    );
 
     let mark = page.pauses[0].center();
     page.click(editor, mark);
