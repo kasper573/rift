@@ -7,6 +7,7 @@ use ui::egui;
 use editor::app::{Editor, EditorLaunch};
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
+use editor::import::elsewhere;
 use editor::messages::EditorMessage;
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
@@ -288,6 +289,17 @@ pub fn brought<T>(mut by_now: impl FnMut() -> Option<T>) -> T {
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// Opens the model at `path` in the user's 3D program, waiting until it has started: what the
+/// program is called, or why none did.
+pub fn opened_elsewhere(editor: &mut Editor, path: &str) -> Result<String, String> {
+    let (tell, told) = std::sync::mpsc::channel();
+    elsewhere::open(editor, path, move |_, opened| {
+        let _ = tell.send(opened);
+    });
+    editor.finish_busy();
+    told.recv().expect("it is told how the opening went")
 }
 
 /// A program at `file` that runs `script`.

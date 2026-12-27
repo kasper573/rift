@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cloud_shadows::CloudShadows;
 use crate::core::math::{Pos, smoothstep};
+use crate::core::par;
 use crate::core::units::{Meters, MetersPerSec};
 
 /// How much ground one tile of the field covers, the field repeating past it.
@@ -814,7 +815,7 @@ struct CloudNoises {
 impl CloudNoises {
     fn drawn() -> &'static CloudNoises {
         static NOISES: OnceLock<CloudNoises> = OnceLock::new();
-        NOISES.get_or_init(|| {
+        par::made_once(&NOISES, || {
             let texel_at = |texel: u32| {
                 Vec2::new((texel % SHEET) as f32, (texel / SHEET) as f32) / SHEET as f32
             };

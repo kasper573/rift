@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,11 +77,11 @@ fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_vi
         .iter()
         .find(|file| !file.is_row())
         .expect("an asset");
-    let bytes = again.assets.read(&file.path).expect("the asset reads");
+    let bytes = block_on(again.assets.read(&file.path)).expect("the asset reads");
     store.drop_entry(&file.held.hash);
     server.forget_requests();
     assert_eq!(
-        again.assets.read(&file.path).as_deref(),
+        block_on(again.assets.read(&file.path)).as_deref(),
         Some(&bytes[..]),
         "lost from the store, fetched again"
     );
@@ -139,7 +140,7 @@ fn a_store_lacking_files_or_holding_rotten_ones_is_made_whole_by_fetching_exactl
             .count();
         assert_eq!(fetched_twice, 2);
         assert_eq!(
-            blake3::hash(&synced.assets.read(&file.path).expect("the asset reads"))
+            blake3::hash(&block_on(synced.assets.read(&file.path)).expect("the asset reads"))
                 .to_hex()
                 .as_str(),
             file.held.hash
@@ -149,7 +150,7 @@ fn a_store_lacking_files_or_holding_rotten_ones_is_made_whole_by_fetching_exactl
         server.forget_requests();
         let synced = run(&server, &store).expect("a store holding a rotten file syncs");
         assert_eq!(
-            blake3::hash(&synced.assets.read(&file.path).expect("the asset reads"))
+            blake3::hash(&block_on(synced.assets.read(&file.path)).expect("the asset reads"))
                 .to_hex()
                 .as_str(),
             file.held.hash
@@ -280,7 +281,7 @@ fn a_store_that_refuses_writes_keeps_the_visit_in_memory() {
             .files
             .iter()
             .filter(|file| !file.is_row())
-            .all(|file| synced.assets.read(&file.path).is_some()),
+            .all(|file| block_on(synced.assets.read(&file.path)).is_some()),
         "every asset reads from memory"
     );
 }
@@ -425,7 +426,7 @@ fn a_streamed_part_is_fetched_as_it_is_first_read_and_kept() {
     assert!(!store.hashes().contains(&tile.held.hash));
 
     server.forget_requests();
-    let bytes = synced.assets.read(&tile.path).expect("the tile reads");
+    let bytes = block_on(synced.assets.read(&tile.path)).expect("the tile reads");
     assert_eq!(FileHash::of(&bytes).hash, tile.held.hash);
     assert_eq!(
         server.requested_hashes(),
@@ -433,7 +434,7 @@ fn a_streamed_part_is_fetched_as_it_is_first_read_and_kept() {
     );
     assert!(store.hashes().contains(&tile.held.hash));
     server.forget_requests();
-    assert!(synced.assets.read(&tile.path).is_some());
+    assert!(block_on(synced.assets.read(&tile.path)).is_some());
     assert!(server.requested_hashes().is_empty(), "kept once fetched");
 
     run(&server, &store).expect("the next visit syncs");
@@ -536,6 +537,69 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
         });
     }
 }
+
+/// A server may take a request and never answer it: whatever waits for that file, the rest loads, and
+/// the next sync's assets take over at once, from where what waited loads.
+#[test]
+fn a_fetch_that_never_answers_holds_up_neither_other_assets_nor_the_next_sync() {
+    let names: Vec<String> = (0..THREADS_OUTNUMBERED)
+        .map(|at| format!("lost{at}"))
+        .collect();
+    let game = || {
+        let bark = |game: Game, (at, name): (usize, &str)| {
+            let image = format!("{name}/bark.png");
+            game.prop(name, json!([]))
+                .part("prop", name, ".glb", glb_naming_image(&image))
+                .file(&image, png(4 + at as u32, 4))
+        };
+        let names = names.iter().map(String::as_str).chain(["kept"]);
+        names.enumerate().fold(game(), bark)
+    };
+    let server = FakeServer::new(served(game()));
+    let store = TestStore::default();
+    let synced = run(&server, &store).expect("it syncs");
+    let model = |name: &str| format!("{}.glb", testkit::path("prop", name));
+    for name in &names {
+        let file = synced.files.iter().find(|file| file.path == model(name));
+        let hash = &file.expect("the model is indexed").held.hash;
+        store.drop_entry(hash);
+        server.unanswered.lock().unwrap().insert(hash.clone());
+    }
+    let files = SyncedAssetReader::default();
+    files.replace(synced.assets);
+    let mut app = drawing_models(&files);
+    let load = |app: &App, name: &str| -> Handle<Gltf> {
+        let world = app.world();
+        assets::model(
+            world.resource::<Work>(),
+            world.resource::<AssetServer>(),
+            model(name),
+        )
+    };
+    let loaded = |app: &mut App, model: &Handle<Gltf>| {
+        let assets = app.world().resource::<AssetServer>();
+        assets.is_loaded_with_dependencies(model)
+    };
+    let lost: Vec<Handle<Gltf>> = names.iter().map(|name| load(&app, name)).collect();
+    testkit::until(&mut app, |_| {
+        let asked = server.requested_hashes();
+        let unanswered = server.unanswered.lock().unwrap();
+        unanswered.iter().all(|hash| asked.contains(hash))
+    });
+
+    let kept = load(&app, "kept");
+    testkit::until(&mut app, |app| loaded(app, &kept));
+
+    let again = run(&FakeServer::new(served(game())), &TestStore::default()).expect("it syncs");
+    files.replace(again.assets);
+    for name in &names {
+        assets::reload(app.world_mut(), &model(name));
+    }
+    testkit::until(&mut app, |app| lost.iter().all(|model| loaded(app, model)));
+}
+
+/// More fetches than any machine's pool for reading assets has threads.
+const THREADS_OUTNUMBERED: usize = 8;
 
 /// An app that loads models through `files` and draws their textures.
 fn drawing_models(files: &SyncedAssetReader) -> App {
@@ -644,6 +708,8 @@ struct FakeServer {
     corrupt_once: Mutex<HashSet<String>>,
     deploy_on_404: Mutex<Option<(String, ServedContent)>>,
     before_media: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The hashes whose requests are taken and never answered.
+    unanswered: Mutex<HashSet<String>>,
 }
 
 impl FakeServer {
@@ -654,6 +720,7 @@ impl FakeServer {
             corrupt_once: Mutex::new(HashSet::new()),
             deploy_on_404: Mutex::new(None),
             before_media: Mutex::new(None),
+            unanswered: Mutex::default(),
         })
     }
 
@@ -684,6 +751,10 @@ impl FakeServer {
 impl ContentSource for FakeServer {
     fn get(&self, path: &str) -> BoxFuture<'static, Result<Vec<u8>, FetchFailure>> {
         self.requests.lock().unwrap().push(path.to_owned());
+        let hash = path.strip_prefix(FILES);
+        if hash.is_some_and(|hash| self.unanswered.lock().unwrap().contains(hash)) {
+            return Box::pin(future::pending());
+        }
         let media = path.strip_prefix(FILES).is_some_and(|hash| {
             let served = self.served.lock().unwrap();
             served

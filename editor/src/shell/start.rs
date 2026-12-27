@@ -9,7 +9,7 @@ use ui::egui::{Align, Layout, Ui};
 use ui::glyph::Mark;
 
 use super::problems::{self, ReportAction};
-use crate::app::{Editor, content_version};
+use crate::app::{Editor, content_version_at_hand};
 use crate::keymap::EditorKey;
 use crate::modal::{CloseThen, ModalDialog, NewGameDialog};
 use crate::shell;
@@ -38,14 +38,11 @@ pub fn show(editor: &mut Editor, root: &mut Ui) {
                         }
                     });
                     ui.add_space(24.0);
-                    ui.label(
-                        theme::faint(format!(
-                            "build {} · content version {}",
-                            version::build(),
-                            content_version()
-                        ))
-                        .size(12.0),
-                    );
+                    let content = content_version_at_hand(&editor.work, ui.ctx())
+                        .map(|version| format!(" · content version {version}"))
+                        .unwrap_or_default();
+                    let versions = format!("build {}{content}", version::build());
+                    ui.label(theme::faint(versions).size(12.0));
                 });
                 ui.add_space(40.0);
                 if let Some((folder, text)) = editor.start.report.clone() {

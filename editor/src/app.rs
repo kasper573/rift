@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use ui::egui;
@@ -22,7 +23,7 @@ use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
 use engine::core::stage::card as card_stage;
 use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
-use engine::core::work::{Work, WorkPlugin, WorkUnderWay};
+use engine::core::work::{Work, WorkKind, WorkPlugin, WorkStep, WorkUnderWay};
 use engine::systems;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scenery;
@@ -1396,6 +1397,24 @@ fn background(world: &mut World) {
 }
 
 pub fn content_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| systems::registry().version().0)
 }
+
+/// [`content_version`] once it is worked out, which the first ask sets going: it hashes the shape
+/// of everything a game can hold.
+pub(crate) fn content_version_at_hand(work: &Work, ctx: &egui::Context) -> Option<&'static str> {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if VERSION.get().is_none() && !ASKED.swap(true, Ordering::Relaxed) {
+        let ctx = ctx.clone();
+        let made = async move {
+            content_version();
+            ctx.request_repaint();
+        };
+        work.spawn(&READING_VERSION, made).detach();
+    }
+    VERSION.get().map(String::as_str)
+}
+
+static VERSION: OnceLock<String> = OnceLock::new();
+static READING_VERSION: WorkKind =
+    WorkKind::new("Reading the content version", WorkStep::Preparing);

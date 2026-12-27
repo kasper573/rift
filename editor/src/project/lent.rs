@@ -30,10 +30,11 @@ impl LentModels {
         })
     }
 
-    /// Lends `bytes`, signed, as the model at `path`: where the copy lies.
-    pub fn lend(&self, path: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-        let file = self.root.join(path);
-        std::fs::create_dir_all(self.root.join(parent_of(path)))?;
+    /// Lends `bytes`, signed, as the model at `path` in the folder `root` of the copies: where the
+    /// copy lies.
+    pub fn lend(root: &Path, path: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        let file = root.join(path);
+        std::fs::create_dir_all(root.join(parent_of(path)))?;
         let written = file.with_extension("tmp");
         std::fs::write(&written, bytes)?;
         std::fs::rename(&written, &file)?;

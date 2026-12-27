@@ -207,7 +207,7 @@ pub(super) fn leads_outside(root: &Path, path: &str) -> bool {
 
 /// Whether what stands at `path` of the game folder at `root` lies outside it, through a link in
 /// its own place too: what another program saves there lands where the link leads.
-pub(super) fn lies_outside(root: &Path, path: &str) -> bool {
+pub(crate) fn lies_outside(root: &Path, path: &str) -> bool {
     if leads_outside(root, path) {
         return true;
     }

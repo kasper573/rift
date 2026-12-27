@@ -144,7 +144,7 @@ fn sync_from(folder: &Path, store: &ContentStore, streamed: bool) -> Result<u64,
     if streamed {
         let paths: Vec<String> = synced.assets.paths().map(str::to_owned).collect();
         for path in paths {
-            synced.assets.read(&path);
+            block_on(synced.assets.read(&path));
         }
     }
     Ok(source.bytes.load(Ordering::Relaxed))

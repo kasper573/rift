@@ -602,7 +602,7 @@ fn a_file_of_clips_goes_out_with_a_shape_and_comes_back_without_it() {
     );
     editor.settings.programs.model = Some(program);
     assert_eq!(
-        elsewhere::opened(&mut editor, JABS),
+        support::opened_elsewhere(&mut editor, JABS),
         Ok("sculptor".to_owned())
     );
     let lent = support::brought(|| std::fs::read_to_string(&out).ok());

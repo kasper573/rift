@@ -1147,11 +1147,6 @@ impl Project {
         FilesHeld(held.collect())
     }
 
-    /// Whether the file at `path` lies outside the game's folder, by its name or through a link.
-    pub(crate) fn lies_outside(&self, path: &str) -> bool {
-        save::lies_outside(&self.root, path)
-    }
-
     /// Takes in a load that finished, saying whether one did, and the files that were written, and
     /// has those written that the loads vouch for and disk doesn't hold yet.
     pub fn poll(&mut self) -> bool {

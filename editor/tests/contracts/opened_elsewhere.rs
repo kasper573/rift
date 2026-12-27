@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use editor::app::Editor;
-use editor::import::{elsewhere, programs};
+use editor::import::programs;
 use editor::user::UserFolder;
 use engine::core::content::files::part_file;
 use engine::core::content::gltf;
@@ -182,7 +182,7 @@ fn a_model_that_leads_out_of_the_game_is_not_opened() {
             "shared/theirs.glb".to_owned()
         };
         let mut editor = started(&scratch, &sculptor);
-        let opened = elsewhere::opened(&mut editor, &opens);
+        let opened = support::opened_elsewhere(&mut editor, &opens);
         assert!(opened.is_err(), "{called}: {opened:?}");
         assert!(!sculptor.told.exists(), "{called}");
     }
@@ -200,6 +200,6 @@ fn a_model_that_leads_out_of_the_game_is_not_opened() {
         .remove(&piece_file("cap"))
         .write_to(&scratch.path().join("game"));
     let mut editor = started(&scratch, &sculptor);
-    let opened = elsewhere::opened(&mut editor, climbing);
+    let opened = support::opened_elsewhere(&mut editor, climbing);
     assert!(opened.is_err(), "a path that climbs out: {opened:?}");
 }

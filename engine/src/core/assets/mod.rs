@@ -129,6 +129,7 @@ impl SyncedAssetReader {
     /// names an image `assets` reads as another file than before: a model reads its images as
     /// it is read, so it is read again for them.
     pub fn replace(&self, assets: SyncedAssets) -> Vec<String> {
+        let mut held = self.assets.write().expect("synced assets lock");
         let renamed = self
             .named
             .lock()
@@ -141,7 +142,7 @@ impl SyncedAssetReader {
             })
             .map(|(model, _)| model.clone())
             .collect();
-        *self.assets.write().expect("synced assets lock") = assets;
+        *held = assets;
         renamed
     }
 
@@ -150,13 +151,20 @@ impl SyncedAssetReader {
         AssetSourceBuilder::new(move || Box::new(files.clone()) as Box<dyn ErasedAssetReader>)
     }
 
-    fn get(&self, path: &Path) -> Option<Arc<[u8]>> {
-        let assets = self.assets.read().expect("synced assets lock");
+    /// The assets of the latest sync, held apart from the lock: a read may wait on the network, and
+    /// the next sync's take over on a frame.
+    fn latest(&self) -> SyncedAssets {
+        self.assets.read().expect("synced assets lock").clone()
+    }
+
+    async fn get(&self, path: &Path) -> Option<Arc<[u8]>> {
         let file = path.to_str()?;
-        let bytes = assets.read(file)?;
+        let bytes = self.latest().read(file).await?;
         if path.extension().is_none_or(|extension| extension != "glb") {
             return Some(bytes);
         }
+        // Those a sync brought while the model was fetched say which file its images are read as.
+        let assets = self.latest();
         let model = AssetPath::from_path(path);
         let named = RefCell::new(Vec::new());
         let shared = |uri: &str| {
@@ -181,6 +189,7 @@ impl SyncedAssetReader {
 impl AssetReader for SyncedAssetReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
         self.get(path)
+            .await
             .map(|bytes| VecReader::new(bytes.to_vec()))
             .ok_or_else(|| AssetReaderError::NotFound(path.to_path_buf()))
     }

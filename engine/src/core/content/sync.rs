@@ -311,7 +311,7 @@ impl SyncedAssets {
 
     /// The bytes of the asset at `path`: none where there is no such asset. One the store lacks
     /// or holds spoilt is fetched now and kept.
-    pub fn read(&self, path: &str) -> Option<Arc<[u8]>> {
+    pub async fn read(&self, path: &str) -> Option<Arc<[u8]>> {
         if let Some(bytes) = self.held.get(path) {
             return Some(bytes.clone());
         }
@@ -328,7 +328,7 @@ impl SyncedAssets {
             return Some(Arc::from(bytes));
         }
         let source = self.source.as_ref()?;
-        let bytes = block_on(source.get(&format!("{FILES}{hash}"))).ok()?;
+        let bytes = source.get(&format!("{FILES}{hash}")).await.ok()?;
         if FileHash::of(&bytes).hash != *hash {
             return None;
         }
@@ -403,7 +403,7 @@ impl ContentFolder for SyncedFolder {
         self.rows
             .get(file)
             .cloned()
-            .or_else(|| self.assets.read(file))
+            .or_else(|| block_on(self.assets.read(file)))
             .map(|bytes| bytes.to_vec())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {file}")))
     }
