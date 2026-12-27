@@ -26,7 +26,7 @@ use crate::keymap::EditorKey;
 use crate::landing;
 use crate::lists;
 use crate::names::title_of_file;
-use crate::picker::{self, PickedKey, RowSource};
+use crate::picker::{self, AssetSource, PickedKey, RowSource};
 use crate::project::Project;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
@@ -1168,9 +1168,17 @@ pub(super) struct AskedFirst {
     /// The fields that lead to the name of the thing in the entry: none where the entry is the
     /// name itself.
     within: Vec<String>,
-    tables: Vec<String>,
+    of: AskedOf,
     /// What it may be of instead of a thing.
     or: Option<AskedWords>,
+}
+
+/// What a new entry of a list may be of.
+enum AskedOf {
+    /// A thing of one of these tables.
+    Things(Vec<String>),
+    /// A media file.
+    Media(AssetKind),
 }
 
 /// The words an entry may hold in the place of the name of a thing.
@@ -1191,13 +1199,31 @@ impl AskedFirst {
         path: &str,
         wanted: bool,
     ) -> Option<PickedKey> {
-        let tables: Vec<&str> = self.tables.iter().map(String::as_str).collect();
+        let tables: Vec<&str> = match &self.of {
+            AskedOf::Things(tables) => tables.iter().map(String::as_str).collect(),
+            AskedOf::Media(kind) => {
+                let source = AssetSource::of(*kind, path);
+                return picker::asked_of(ui, cx, opener, &source, path, wanted);
+            }
+        };
         let source = RowSource::tables(&tables, path).asking();
         let source = match &self.or {
             Some(or) => source.or_words_under(or.title.clone(), or.words.clone()),
             None => source,
         };
         picker::asked_of(ui, cx, opener, &source, path, wanted)
+    }
+
+    /// The entry's own field that names it, where that names one kind of thing and so can wait for it.
+    fn own_field(&self) -> Option<&str> {
+        let one_kind = match &self.of {
+            AskedOf::Things(tables) => tables.len() == 1,
+            AskedOf::Media(_) => true,
+        };
+        match self.within.as_slice() {
+            [field] if one_kind => Some(field),
+            _ => None,
+        }
     }
 
     /// The entry `fresh` as one of what was `picked`.
@@ -1219,27 +1245,27 @@ impl AskedFirst {
 
 /// What a new entry of a list of `item_of` is asked for before it lands: which thing it is, where
 /// it is one, as it can't wait for it, nor is the nearest any better a guess than another. A row
-/// that names a thing among its fields lands and waits for it there, but for the page of what every
-/// thing of a kind starts from, where no row can. One that names it only within a part it can't be
-/// without has no place of its own to wait in, and one that names a thing of either of two kinds
-/// can't say which it waits for, so they ask, as does one that may hold a word in the place of a
-/// thing. Nothing where an entry names no thing.
+/// that names a thing among its fields lands and waits for it there, but where no row can: on the
+/// page of what every thing of a kind starts from, and in what stands in a scene. One that names it
+/// only within a part it can't be without has no place of its own to wait in, and one that names a
+/// thing of either of two kinds can't say which it waits for, so they ask, as does one that may
+/// hold a word in the place of a thing. Nothing where an entry names no thing.
 pub(super) fn asked_first(cx: &FormCx, item_of: &Value, path: &str) -> Option<AskedFirst> {
     let item = schema::resolve(cx.root, item_of);
     let list = several::without_shape(path.trim_start_matches('/'));
     if let Some((thing, word)) = cx.terms.either.get(list) {
         return Some(either_of(cx.root, item, thing, word));
     }
-    if let Some(table) = schema::table_of(item) {
+    if let Some(of) = named_by(item) {
         return Some(AskedFirst {
             within: Vec::new(),
-            tables: vec![table.to_owned()],
+            of,
             or: None,
         });
     }
     let asked = named_within(cx.root, item)?;
-    let asks = cx.starts.is_some() || asked.within.len() > 1 || asked.tables.len() > 1;
-    asks.then_some(asked)
+    let waits = cx.is_page && cx.starts.is_none() && asked.own_field().is_some();
+    (!waits).then_some(asked)
 }
 
 /// What an entry of `item` is asked for that names a thing in its field `thing` or holds a word in
@@ -1254,7 +1280,7 @@ fn either_of(root: &Value, item: &Value, thing: &str, word: &str) -> AskedFirst 
     });
     AskedFirst {
         within: vec![thing.to_owned()],
-        tables: tables_of(root, things),
+        of: AskedOf::Things(tables_of(root, things)),
         or: Some(AskedWords {
             field: word.to_owned(),
             title: schema::label(word, says),
@@ -1282,7 +1308,7 @@ pub(super) fn waiting_box(
     row: &str,
 ) -> Option<String> {
     let item = schema::resolve(root, item_of);
-    if schema::table_of(item).is_some() {
+    if named_by(item).is_some() {
         return None;
     }
     if let Some((word, holds)) = schema::keyed_row(root, item, entry) {
@@ -1295,9 +1321,7 @@ pub(super) fn waiting_box(
         );
     }
     let asked = named_within(root, item)?;
-    let ([field], [_]) = (asked.within.as_slice(), asked.tables.as_slice()) else {
-        return None;
-    };
+    let field = asked.own_field()?;
     let waits = entry.get(field).is_none();
     waits.then(|| format!("{row}/{}", locate::escape(field)))
 }
@@ -1312,16 +1336,15 @@ fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
         .map(|(name, field)| (name, schema::resolve(root, schema::non_null(root, field))))
         .collect();
     let own = fields.iter().find_map(|(name, field)| {
-        let tables = tables_of(root, field);
-        (!tables.is_empty()).then(|| AskedFirst {
+        Some(AskedFirst {
             within: vec![(*name).clone()],
-            tables,
+            of: named_of(root, field)?,
             or: None,
         })
     });
     own.or_else(|| {
         let parts = fields.iter().filter(|(_, field)| {
-            tables_of(root, field).is_empty()
+            named_of(root, field).is_none()
                 && matches!(schema::kind(root, field), SchemaKind::Object)
         });
         parts.into_iter().find_map(|(name, field)| {
@@ -1330,6 +1353,23 @@ fn named_within(root: &Value, object: &Value) -> Option<AskedFirst> {
             Some(asked)
         })
     })
+}
+
+/// What `field` names one of, where it can be nothing else.
+fn named_of(root: &Value, field: &Value) -> Option<AskedOf> {
+    named_by(field).or_else(|| {
+        let tables = tables_of(root, field);
+        (!tables.is_empty()).then_some(AskedOf::Things(tables))
+    })
+}
+
+/// What a text of `field` names one of by itself.
+fn named_by(field: &Value) -> Option<AskedOf> {
+    if let Some(table) = schema::table_of(field) {
+        return Some(AskedOf::Things(vec![table.to_owned()]));
+    }
+    let media = SchemaMark::Asset.text_on(field)?;
+    media.parse().ok().map(AskedOf::Media)
 }
 
 /// The kinds of thing `field` names one of: none where it may be anything else.
@@ -1427,12 +1467,11 @@ fn kind_asked(
 
 /// A new row of the kind `word`, which holds what `holds` describes.
 fn keyed_fresh(cx: &FormCx, word: &str, holds: &Value) -> Value {
-    let body = schema::template(cx.root, holds, cx.nearby().leaving_choices());
+    let body = schema::template(cx.root, holds, cx.nearby_new_row());
     Value::Object(Map::from_iter([(word.to_owned(), body)]))
 }
 
-/// A new entry of the list at `path`, told from the others. Which things it is about, only its
-/// maker knows: it waits for them.
+/// A new entry of the list at `path`, told from the others.
 pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &str) -> Value {
     let item = schema::resolve(cx.root, item_of);
     if let Some(Some(name)) = unlisted(cx, item, held, path) {
@@ -1441,7 +1480,7 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
     if let Some(fresh) = crate::does::fresh_lasting(cx, item, path) {
         return fresh;
     }
-    let nearby = cx.nearby().leaving_choices();
+    let nearby = cx.nearby_new_row();
     let mut fresh = match schema::kind(cx.root, item) {
         SchemaKind::Union(variants) => variants
             .first()
@@ -1546,7 +1585,7 @@ pub(super) fn entries(
         }
     };
     if let Some(name) = added {
-        let fresh = schema::template(cx.root, values, cx.nearby().leaving_choices());
+        let fresh = schema::template(cx.root, values, cx.nearby_new_row());
         held.insert(name, fresh);
         changed = FormChange::at(path);
     }
@@ -1635,7 +1674,7 @@ fn by_thing(
         let at = format!("{path}/{}", locate::escape(&picked));
         let fresh = match own {
             Some(own) => (own.fresh)(cx, &picked),
-            None => schema::template(cx.root, values, cx.nearby().leaving_choices()),
+            None => schema::template(cx.root, values, cx.nearby_new_row()),
         };
         held.insert(picked, fresh);
         cx.state.adding_at(path, path);

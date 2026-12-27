@@ -407,6 +407,16 @@ impl<'a> FormCx<'a> {
         }
     }
 
+    /// Where a new row of this form is written. Which things it is of, only its maker knows: a file
+    /// waits for them, and what stands in a scene can't, being whole or not there at all.
+    pub(crate) fn nearby_new_row(&self) -> schema::Nearby<'_> {
+        if self.is_page {
+            self.nearby().leaving_choices()
+        } else {
+            self.nearby()
+        }
+    }
+
     /// Draws the form as the page of the thing at `path`, `width` wide: where each value comes from,
     /// and what it is for, beside and under each box while there is room.
     pub(crate) fn page_of(mut self, path: &str, width: f32) -> FormCx<'a> {

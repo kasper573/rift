@@ -401,13 +401,14 @@ fn what_a_placed_thing_is_of_is_made_from_its_card() {
     }
 }
 
-/// The street with a prop for each thing a wall can be cut for, and a wall of a prop.
-/// Whatever a placed thing's panel offers to add to it as it stands, the game takes.
+/// Whatever a placed thing's panel offers to add to it as it stands, the game takes, and it is in
+/// sight on the panel once picked: there, or a box waiting for what it is to say.
 #[test]
 fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
     let scratch = tempfile::tempdir().expect("scratch");
     let at = |x: f64, y: f64| json!({ "x": x, "y": y });
     let game = street()
+        .asset("hum.wav", testkit::wav())
         .npc("wolf", 10.0, json!({}))
         .edit_scene(support::AREA, |scene| {
             let more = [
@@ -468,6 +469,11 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
             assert_eq!(support::refused(&mut editor), None, "{part} on {node}");
             let told = support::told(&editor);
             assert!(!told.contains("refused"), "{part} on {node}: {told}");
+            let stands = window.frame(&mut editor, Vec::new());
+            assert!(
+                scene(&mut editor) != before || stands.any(|text| text == part),
+                "{part} on {node} is there: {stands:?}"
+            );
             if scene(&mut editor) != before {
                 editor.undo();
                 support::settled(&mut editor);
@@ -481,6 +487,7 @@ fn whatever_is_added_to_a_placed_thing_is_taken_by_the_game() {
     assert_eq!(given, [thing, way, house, wolf, yard], "what has adds");
 }
 
+/// The street with a prop for each thing a wall can be cut for, and a wall of a prop.
 fn street_with_openings() -> Game {
     let shed = json!({
         "door": path("prop", "door"),
