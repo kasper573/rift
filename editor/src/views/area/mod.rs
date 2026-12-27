@@ -117,7 +117,7 @@ use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
 use crate::names::Naming;
-use crate::project::{AreaCameraState, FilesStep, RowSelection};
+use crate::project::{AreaCameraState, FilesStep, PicturedScene, RowSelection, ScenesShown};
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::user::SceneRows;
@@ -250,8 +250,8 @@ pub struct AreaViewState {
     pub outlines: overlays::Outlines,
     walk_outlines: walkable::WalkOutlines,
     cache: Option<SnapshotCache>,
-    /// The document of the view's scene, worked out off the frame for the bundle it is of: a
-    /// big scene's takes several frames' time.
+    /// Whether the view's scene was asked for since the scenes shown were last told.
+    asked: bool,
     preview_places: HashMap<String, PreviewPlaces>,
     cast: Option<Cast>,
     /// What the sky decides of the view's cast, kept for the snapshot and the sky it was found
@@ -469,6 +469,23 @@ impl AreaViews {
             view.drawing.follow(moved);
         }
     }
+}
+
+/// The scenes the views show: those of the pages open, and whichever else was asked for since this was
+/// last told.
+pub(crate) fn scenes_shown(editor: &mut Editor) -> ScenesShown {
+    let open: HashSet<&str> = editor.tabs.pages().filter_map(EditorPage::scene).collect();
+    let views = editor.views.area.views.values_mut();
+    let shown = views.filter_map(|view| {
+        let asked = std::mem::take(&mut view.asked);
+        (asked || open.contains(view.bundle.as_str())).then(|| view.bundle.clone())
+    });
+    let bundles: Vec<String> = shown.collect();
+    let hidden = |bundle: String| {
+        let hidden = flagged_rows(editor, &bundle).hidden;
+        (bundle, hidden)
+    };
+    bundles.into_iter().map(hidden).collect()
 }
 
 /// How much of the ground round what a saved group holds is seen as it opens.
@@ -1628,11 +1645,10 @@ impl Deref for AreaSnapshot {
     }
 }
 
-#[derive(Clone)]
+/// A snapshot of a view, with the files and the picture it is of.
 struct SnapshotCache {
-    generation: u64,
     revision: u64,
-    step: FilesStep,
+    scene: Arc<PicturedScene>,
     snapshot: SnapshotParts,
 }
 
@@ -1752,63 +1768,62 @@ impl AreaSnapshot {
 
     /// The snapshot of an open view on the ground its area loaded with.
     fn as_loaded(editor: &mut Editor, view_key: &str) -> Option<Self> {
+        editor.views.area.views.get_mut(view_key)?.asked = true;
         let project = editor.project.as_ref()?;
         let content = project.staged()?;
-        let generation = project.content_generation;
+        let step = project.content_step()?;
         let revision = project.files.revision();
-        let mut step = project.content_step()?;
         let view = editor.views.area.views.get(view_key)?;
         let bundle = view.bundle.clone();
-        if pictured(&content, &bundle).is_none() {
+        let Some(scene) = project.pictured(&bundle).cloned() else {
             // The content doesn't hold it yet, as one just made or renamed: nothing of it is worked
             // out until the load that does.
             editor.views.area.view_mut(view_key).cache = None;
             return None;
-        }
-        if view.cache.is_none() && !nodes::read_yet(project, &bundle) {
+        };
+        let read_yet = nodes::read_yet(project, &bundle);
+        let cached = view.cache.as_ref();
+        if cached.is_none() && !read_yet {
             return None;
         }
-        let alike = view.cache.as_ref();
-        let current = alike.filter(|cache| cache.generation == generation);
-        let mut behind = false;
-        let as_flagged = |parts: &SnapshotParts| parts.flagged == flagged_rows(editor, &bundle);
-        let parts = match current
-            .filter(|cache| cache.revision == revision && as_flagged(&cache.snapshot))
-        {
+        let flagged = flagged_rows(editor, &bundle);
+        let as_read =
+            |cache: &SnapshotCache| cache.revision == revision && cache.snapshot.flagged == flagged;
+        let current = cached.filter(|cache| Arc::ptr_eq(&cache.scene, &scene));
+        // The bundle's files changed and it is read again off the frame; until it is, the view goes
+        // on showing it as it was.
+        let behind = !read_yet && !cached.is_some_and(as_read);
+        let parts = match current.filter(|cache| behind || as_read(cache)) {
             Some(cache) => cache.snapshot.clone(),
-            // The bundle's files changed and it is read again off the frame; until it is, the
-            // view goes on showing it as it was.
-            None if !nodes::read_yet(project, &bundle)
-                && let Some(cache) = &view.cache =>
-            {
-                behind = true;
-                step = cache.step;
-                cache.snapshot.clone()
-            }
             None => {
-                let drawn = alike.map(|cache| Drawn {
-                    parts: cache.snapshot.clone(),
-                    same_content: cache.generation == generation,
-                });
-                let def = nodes::bundle_of(editor, &bundle)?;
-                let drawn_doc = drawn.as_ref().map(|drawn| &drawn.parts.doc);
-                let doc = match drawn_doc {
-                    Some(doc) if doc.bundle().same(&def) => doc.clone(),
-                    Some(doc) if doc.bundle().same_scene(&def) => Arc::new(doc.reading(def)),
-                    _ => Arc::new(SceneDoc::of(def)),
+                let drawn = cached.map(|cache| (cache.revision, cache.snapshot.clone()));
+                let (revision, reader, doc) = match &drawn {
+                    Some((read_at, drawn)) if behind => {
+                        (*read_at, drawn.reader.clone(), drawn.doc.clone())
+                    }
+                    _ => {
+                        let def = nodes::bundle_of(editor, &bundle)?;
+                        let doc = match drawn.as_ref().map(|(_, drawn)| &drawn.doc) {
+                            Some(doc) if doc.bundle().same(&def) => doc.clone(),
+                            Some(doc) if doc.bundle().same_scene(&def) => {
+                                Arc::new(doc.reading(def))
+                            }
+                            _ => Arc::new(SceneDoc::of(def)),
+                        };
+                        (revision, editor.reader()?, doc)
+                    }
                 };
-                let names = editor.shown_names();
-                let made =
-                    SnapshotParts::read(editor, &content, &bundle, names, doc, drawn.as_ref());
+                let read = SceneRead {
+                    doc,
+                    reader,
+                    flagged,
+                };
+                let drawn = drawn.as_ref().map(|(_, drawn)| drawn);
+                let parts = SnapshotParts::read(editor, (&content, &scene), read, drawn);
                 let view = editor.views.area.view_mut(view_key);
-                let Some(parts) = made else {
-                    view.cache = None;
-                    return None;
-                };
                 let drawn = view.cache.replace(SnapshotCache {
-                    generation,
                     revision,
-                    step,
+                    scene,
                     snapshot: parts.clone(),
                 });
                 crate::project::drop_in_background(drawn);
@@ -1824,30 +1839,10 @@ impl AreaSnapshot {
         })
     }
 
-    /// The snapshot of `bundle`, through its view when one is open.
+    /// The snapshot of `bundle`, of which there is a view from here on.
     pub fn for_bundle(editor: &mut Editor, bundle: &str) -> Option<Self> {
-        let key = view_key(bundle);
-        if editor.views.area.views.contains(&key) {
-            return Self::for_view(editor, &key);
-        }
-        Self::read_now(editor, bundle)
-    }
-
-    /// The snapshot of `bundle` as its files stand now, read here and now: for what decides by the
-    /// scene before it writes, which a view may show a change late.
-    pub fn read_now(editor: &mut Editor, bundle: &str) -> Option<Self> {
-        let content = editor.staged()?;
-        let step = editor.project.as_ref()?.content_step()?;
-        let doc = Arc::new(SceneDoc::of(nodes::bundle_of(editor, bundle)?));
-        let names = editor.shown_names();
-        let parts = SnapshotParts::read(editor, &content, bundle, names, doc, None)?;
-        Some(Self {
-            content,
-            bundle: bundle.to_owned(),
-            parts,
-            step,
-            behind: false,
-        })
+        editor.views.area.ensure_view(bundle);
+        Self::for_view(editor, &view_key(bundle))
     }
 
     /// What a view of this shows once its scene stands in `picture` instead.
@@ -2323,78 +2318,53 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
     (enter <= exit).then_some((enter, exit))
 }
 
-/// The area or the saved group at `bundle`, where `content` holds it.
-fn pictured(content: &Content, bundle: &str) -> Option<Pictured> {
-    match table_of(bundle)? {
-        AreaDef::TABLE => content.by_path::<AreaDef>(bundle).map(Pictured::Area),
-        GroupDef::TABLE => content.by_path::<GroupDef>(bundle).map(Pictured::Group),
-        _ => None,
-    }
+/// The scene of a bundle as its files read, and the rows of it hidden.
+struct SceneRead {
+    doc: Arc<SceneDoc>,
+    reader: Arc<FolderReader>,
+    flagged: SceneRows,
 }
 
 impl SnapshotParts {
-    /// The snapshot of `bundle` as its files read now, its scene's document `doc`. Of `drawn` it
-    /// keeps what the scene's rows show, and, made from the same content, the picture when the
-    /// same rows are hidden and what the map worked out when it keeps both.
+    /// The snapshot of the scene `read` as `content` has it pictured. Of `drawn` it keeps what the
+    /// scene's rows show, and what the map worked out where it is of the same picture.
     fn read(
-        editor: &Editor,
-        content: &Content,
-        bundle: &str,
-        names: Arc<HashMap<String, String>>,
-        doc: Arc<SceneDoc>,
-        drawn: Option<&Drawn>,
-    ) -> Option<SnapshotParts> {
-        let same_content = drawn.is_some_and(|drawn| drawn.same_content);
-        let drawn = drawn.map(|drawn| &drawn.parts);
-        let pictured = pictured(content, bundle)?;
-        let reader = editor.reader()?;
-        let flagged = flagged_rows(editor, bundle);
+        editor: &mut Editor,
+        (content, scene): (&Content, &PicturedScene),
+        read: SceneRead,
+        drawn: Option<&SnapshotParts>,
+    ) -> SnapshotParts {
+        let SceneRead {
+            doc,
+            reader,
+            flagged,
+        } = read;
         let flags = match drawn.filter(|drawn| drawn.doc.reads_as(&doc) && drawn.flagged == flagged)
         {
             Some(drawn) => drawn.flags.clone(),
             None => Arc::new(SceneFlags::of(doc.nodes(), &flagged.hidden)),
         };
-        let drawn_alike = drawn.filter(|drawn| same_content && drawn.flags.hides_alike(&flags));
-        let (picture, copy_bounds) = match drawn_alike {
-            Some(drawn) => (drawn.picture.clone(), drawn.copy_bounds.clone()),
-            None => {
-                let keep = |path: &[&str]| flags.keep(path);
-                let kept = if flags.any_hidden() {
-                    area::Kept::Only(&keep)
-                } else {
-                    area::Kept::All
-                };
-                let picture = Arc::new(area::picture(content, pictured, kept)?);
-                let copy_bounds = Arc::new(placement::copy_bounds(&picture.placed));
-                (picture, copy_bounds)
-            }
-        };
-        let mapped = match drawn_alike
+        let picture = scene.picture.clone();
+        let mapped = match drawn
             .filter(|drawn| Arc::ptr_eq(&drawn.doc, &doc) && Arc::ptr_eq(&drawn.picture, &picture))
         {
             Some(drawn) => drawn.mapped.clone(),
             None => Arc::new(Mapped::of(editor.work.clone(), content.clone(), &doc)),
         };
-        Some(SnapshotParts {
+        SnapshotParts {
             made: brush::next_revision(),
             flagged,
-            pictured,
+            pictured: scene.pictured,
             picture,
             doc,
             reader,
             flags,
-            names,
-            copy_bounds,
+            names: editor.shown_names(),
+            copy_bounds: scene.copy_bounds.clone(),
             mapped,
             kinds: Arc::default(),
-        })
+        }
     }
-}
-
-/// A snapshot drawn before, and whether it was made from the content loaded now.
-struct Drawn {
-    parts: SnapshotParts,
-    same_content: bool,
 }
 
 /// What the user hid in the scene of `bundle`.

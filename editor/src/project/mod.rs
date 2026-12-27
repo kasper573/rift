@@ -1,5 +1,6 @@
 mod clips;
 pub mod files;
+mod following;
 mod gltfs;
 pub mod history;
 mod index;
@@ -7,6 +8,7 @@ pub mod journal;
 pub mod kept;
 pub mod lent;
 pub mod lock;
+mod pictured;
 pub mod save;
 mod scene_files;
 mod step_words;
@@ -23,6 +25,7 @@ pub use history::{EditHistory, EditStep, RowSelection};
 pub use kept::KeptModels;
 pub(crate) use kept::size_of;
 use lent::LentModels;
+pub use pictured::{PicturedScene, ScenesShown};
 pub use scene_files::SceneChange;
 pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
@@ -40,23 +43,24 @@ use engine::core::content::files::with_fields;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentProblem, FieldsFile,
-    FileHashes, FolderReader, Followed, LoadError, LoadPurpose, LoadReport, LoadWarnings,
-    MISSING_FILE, MadeBefore, NEEDED, ReadSoFar, Reference, SETTINGS, SETTINGS_FILE, SpareDefault,
-    Unreadable, Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
+    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, LoadWarnings, MISSING_FILE,
+    MadeBefore, NEEDED, ReadSoFar, Reference, SETTINGS, SETTINGS_FILE, SpareDefault, Unreadable,
+    Weight, WholeRow, WrittenFiles, fields_file, identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::{self, AreaDef, AreaId};
 use engine::systems::probe::EditorSaved;
 use engine::systems::{self, GameSettings};
 
 use self::clips::HeldClips;
 use self::files::{Vouched, content_holding, content_of};
+use self::following::BringingTask;
 use self::journal::{HistoryKeeper, HistoryRead};
+use self::pictured::PicturedScenes;
 use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
 use self::watch::FolderChange;
 use crate::busy::Progress;
@@ -553,11 +557,11 @@ pub struct Project {
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
-    /// The game as its files hold it, from the frame an edit is made on: what every view draws. A
-    /// load only judges it.
+    /// The game as its files held it at [`Project::content_step`]: what every view draws. A load only
+    /// judges it.
     pub content: Option<Content>,
-    /// The content last asked for a stage, and that content with the ground of stages laid in it.
-    staged: Mutex<Option<(Content, Content)>>,
+    /// That content with the ground of stages laid in it.
+    staged: Option<Content>,
     pub report: Option<Arc<LoadReport>>,
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
@@ -610,6 +614,18 @@ pub struct Project {
     /// The files that hold something else than the content in hand does: those of a thing that
     /// doesn't read whole, or can't be built, as they stand.
     behind: BTreeSet<String>,
+    /// The scenes the views show, and their pictures of the content in hand.
+    scenes_shown: ScenesShown,
+    pictured: PicturedScenes,
+    /// Whether the game is to be brought to the files, or to have the scenes shown pictured.
+    to_bring: bool,
+    /// The job doing so, off the frame.
+    bringing: Option<BringingTask>,
+    /// Whether the game is to be brought there from the content loaded last, rather than from the
+    /// one in hand.
+    from_loaded: bool,
+    /// The files the usages in hand are of.
+    named: ProjectFiles,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
     /// The revision of the files the load under way is of.
     judging: u64,
@@ -840,11 +856,17 @@ impl Project {
             loaded_from: None,
             followed: None,
             behind: BTreeSet::new(),
+            scenes_shown: ScenesShown::new(),
+            pictured: PicturedScenes::default(),
+            to_bring: false,
+            bringing: None,
+            from_loaded: false,
+            named: files.clone(),
             loading: None,
             judging: 0,
             files,
             content: None,
-            staged: Mutex::default(),
+            staged: None,
             report: None,
             flaws: Arc::default(),
             warnings: Arc::default(),
@@ -883,6 +905,7 @@ impl Project {
             history_kept: 0,
         };
         project.open_load();
+        project.finish_following();
         Ok(project)
     }
 
@@ -1107,8 +1130,9 @@ impl Project {
 
     /// Whether the content in hand holds the thing at `path` as its files stand.
     pub(crate) fn holds(&self, path: &str) -> bool {
-        let mut behind = self.behind.iter();
-        !behind.any(|file| file == path || content_holding(file) == Some(path))
+        let of_it = |file: &String| file == path || content_holding(file) == Some(path);
+        let since = (self.followed.as_ref()).map(|followed| self.files.changed_since(followed));
+        !self.behind.iter().any(of_it) && !since.iter().flatten().any(of_it)
     }
 
     /// Whether the file at `path` lies outside the game's folder, by its name or through a link.
@@ -1152,6 +1176,7 @@ impl Project {
                 self.take(outcome);
             }
         }
+        self.finish_following();
     }
 
     fn take(&mut self, outcome: Result<Loaded, LoadReport>) {
@@ -2055,45 +2080,21 @@ impl Project {
         self.begin_load();
     }
 
-    /// Brings the content in hand to the files as they stand, so that every view shows an edit from
-    /// the frame it is made on, and none waits for the load that judges it. `scenes` tells what the
-    /// scenes still to be written name.
+    /// Has the usages in hand name what the files as they stand do, and the game the views draw be
+    /// brought to them. `scenes` tells what the scenes still to be written name.
     fn follow(&mut self, scenes: &ScenesNaming) {
-        let (Some(content), Some(followed)) = (&self.content, &self.followed) else {
-            return;
-        };
-        let mut changed = self.files.changed_since(followed);
-        let reader = self.reader();
+        self.follow_names(scenes);
+        self.bring();
+    }
+
+    fn follow_names(&mut self, scenes: &ScenesNaming) {
+        let changed = self.files.changed_since(&self.named);
         let unwritten = |file: &str| scenes.get(file).cloned();
-        let usages = (self.usages).following(&reader, &self.files, &changed, unwritten);
-        changed.extend(std::mem::take(&mut self.behind));
-        if changed.is_empty() {
-            self.followed = Some(self.files.clone());
-            return;
-        }
-        let things: BTreeSet<String> = (changed.iter())
-            .flat_map(|file| reader.read_from(file))
-            .collect();
-        let read = self.typed.held(&self.files, &things);
-        let Followed { content, left } =
-            timeline::time("editor: content follows its files", || {
-                awaited().install(|| reader.following(content, &changed, read, SPARE))
-            });
-        let is_left = |file: &String| {
-            let thing = content_holding(file).unwrap_or(file);
-            left.iter().any(|left| left == thing)
-        };
-        self.behind = changed.into_iter().filter(is_left).collect();
-        if self.behind.is_empty() && !content.stands_in() {
-            self.typed.loaded(&self.files, content.clone());
-        }
-        self.followed = Some(self.files.clone());
+        let usages = (self.usages).following(&self.reader(), &self.files, &changed, unwritten);
         if let Some(usages) = usages {
             self.usages = Arc::new(usages);
         }
-        drop_in_background(self.content.replace(content));
-        self.content_generation += 1;
-        self.generation += 1;
+        self.named = self.files.clone();
     }
 
     /// The step of the files that the content in hand holds: whatever shows an act by itself lets go
@@ -2102,38 +2103,33 @@ impl Project {
         self.followed.as_ref().map(ProjectFiles::step)
     }
 
-    /// The files that differ from those the content loaded last was loaded of.
-    fn since_loaded(&self) -> Vec<String> {
-        let loaded = self.loaded_from.as_ref();
-        loaded.map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
+    /// The files the content in hand is made of, or those there are while there is none.
+    pub fn content_files(&self) -> &ProjectFiles {
+        self.followed.as_ref().unwrap_or(&self.files)
     }
 
-    /// Takes the content loaded last back in hand, and follows the files from there.
+    /// Has the views draw the game loaded last, brought to the files from there.
     fn hold_loaded(&mut self) {
-        let replaced = std::mem::replace(&mut self.content, self.loaded.clone());
-        drop_in_background(replaced);
-        let since = self.since_loaded();
-        let scenes = self.unwritten_naming(&since);
+        self.name_as_loaded();
+        self.from_loaded = true;
+        self.bring();
+    }
+
+    /// Takes the usages of the files loaded last in hand, and follows the files from there.
+    fn name_as_loaded(&mut self) {
+        let Some(loaded) = self.loaded_from.clone() else {
+            return;
+        };
+        let scenes = self.unwritten_naming(&self.files.changed_since(&loaded));
         self.usages = self.loaded_usages.clone();
-        self.followed = self.loaded_from.clone();
-        self.behind.clear();
-        self.content_generation += 1;
-        self.follow(&scenes);
+        self.named = loaded;
+        self.follow_names(&scenes);
     }
 
     /// The content in hand with the practice ground every stage stands on: every id of the one
     /// stands for the same in the other.
     pub fn staged(&self) -> Option<Content> {
-        let content = self.content.as_ref()?;
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*staged {
-            Some((of, with)) if of.is(content) => Some(with.clone()),
-            _ => {
-                let with = with_practice_ground(content);
-                *staged = Some((content.clone(), with.clone()));
-                Some(with)
-            }
-        }
+        self.staged.clone()
     }
 
     /// Every place that names the thing or the file at `path` from outside it: what is counted
@@ -2211,23 +2207,14 @@ impl Project {
         drop_in_background(replaced);
         self.asset_copies = loaded.asset_copies;
         self.generation += 1;
-        let holds_all = |files: &Option<ProjectFiles>| {
-            let changed = files.as_ref().map(|files| self.files.changed_since(files));
-            changed.is_some_and(|changed| changed.is_empty())
-        };
         // What stands in for a thing that lacks a value, and whether the thing still lacks it, can
         // rest on what only a whole load holds the game to, so the load has the last word on it.
         let either = [&self.loaded, &self.content];
         let stands_in = either.into_iter().flatten().any(Content::stands_in);
-        if stands_in || !self.behind.is_empty() || !holds_all(&self.followed) {
+        if self.content.is_none() || stands_in || !self.behind.is_empty() {
             self.hold_loaded();
         } else {
-            let since = self.since_loaded();
-            let scenes = self.unwritten_naming(&since);
-            let unwritten = |file: &str| scenes.get(file).cloned();
-            let reader = self.reader();
-            let usages = (self.loaded_usages).following(&reader, &self.files, &since, unwritten);
-            self.usages = usages.map_or_else(|| self.loaded_usages.clone(), Arc::new);
+            self.name_as_loaded();
         }
     }
 
@@ -2237,7 +2224,8 @@ impl Project {
     /// of the files.
     fn keep_rows(&self, loaded: &Loaded) {
         if loaded.revision == self.files.revision() && !loaded.content.stands_in() {
-            self.typed.loaded(&self.files, loaded.content.clone());
+            self.typed
+                .loaded(&self.files, &loaded.files, loaded.content.clone());
         }
     }
 

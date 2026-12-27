@@ -27,6 +27,7 @@ use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight}
 use super::rows::{ListedNames, arranged_rules, lists_rows, read_rules};
 use super::table::{Content, ContentFile};
 use super::text::with_references;
+use crate::core::work::OffFrame;
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
 /// every path the folder holds: how a tool that edits a file reads it, and writes it back as the
@@ -305,13 +306,15 @@ impl FolderReader {
     /// it stood for in `content`. What lacks a value is read as [`super::load_making`] reads it,
     /// `spare` stating what a default file lacks. A thing something else is wrong with stands as it
     /// did, as does one whose files are gone, which nothing names any more. `read` holds the rows
-    /// read of this folder already, which aren't read again.
+    /// read of this folder already, which aren't read again. What an edit reaches can be the whole
+    /// game, so no frame brings content there.
     pub fn following(
         &self,
         content: &Content,
         changed: &[String],
         read: Vec<WholeRow>,
         spare: SpareDefault,
+        _: &OffFrame,
     ) -> Followed {
         follow_files(self, content, changed, read, spare)
     }

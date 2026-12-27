@@ -8,6 +8,7 @@ use engine::core::ground::{
 };
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
+use engine::core::work::wait_for;
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::{Value, json};
@@ -493,7 +494,8 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
         let changed = (of_either.into_iter()).filter(|file| files.get(*file) != now.get(*file));
         let changed: Vec<String> = changed.cloned().collect();
         let reader = FolderReader::new(edited.registry(), Arc::new(edited.folder()));
-        let followed = reader.following(&content, &changed, Vec::new(), |_| None);
+        let followed =
+            wait_for(|off| reader.following(&content, &changed, Vec::new(), |_| None, off));
         assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
         content = followed.content;
         let (grown, ground) = stands(&content);
@@ -546,7 +548,8 @@ fn an_area_keeps_where_bodies_walk_while_only_what_lives_there_is_edited() {
             .filter(|(file, holds)| was.get(*file) != Some(holds));
         let changed: Vec<String> = changed.map(|(file, _)| file.clone()).collect();
         let reader = FolderReader::new(edited.registry(), Arc::new(edited.folder()));
-        let followed = reader.following(&content, &changed, Vec::new(), |_| None);
+        let followed =
+            wait_for(|off| reader.following(&content, &changed, Vec::new(), |_| None, off));
         assert!(followed.left.is_empty(), "{what}: {:?}", followed.left);
         assert_eq!(wood(&followed.content).walks_held(), held, "{what} edited");
     }

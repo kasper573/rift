@@ -933,6 +933,7 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
     let mut made = Vec::new();
     for table in ["building", "floor"] {
         let thing = rows::new_file(&mut editor, table, "Trial").expect("made");
+        support::followed(&mut editor);
         let drawn = beside(&mut editor, table, &thing);
         assert!(stands(&drawn), "{table}: {drawn:?}");
         made.push((table, thing));
@@ -953,12 +954,14 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
     let fields = json!({ "name": "Haste", "icon": "icons/halo.png", "kind": "buff" });
     edit.write(fields_file(&haste), fields.to_string().into_bytes().into());
     assert!(editor.apply(edit));
+    support::followed(&mut editor);
     let drawn = beside(&mut editor, "status_effect", &haste);
     let shown = drawn.any(|text| text == "Players will read");
     assert!(shown, "one that starts from no default: {drawn:?}");
 
     let guard = rows::new_file(&mut editor, "npc", "Guard").expect("made");
     let wall = rows::new_file(&mut editor, "wall", "Trial").expect("made");
+    support::followed(&mut editor);
     for (table, thing, said) in [
         ("npc", &guard, "Needs a look."),
         (

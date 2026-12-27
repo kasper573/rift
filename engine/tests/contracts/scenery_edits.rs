@@ -21,6 +21,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::{camera, world};
 use engine::core::units::{Meters, StoreyPos};
 use engine::core::vfx::Stage;
+use engine::core::work::wait_for;
 use engine::systems::area::lighting::AreaLight;
 use engine::systems::area::scenery::{self, PropKinds, Restood};
 use engine::systems::area::sky::{Sky, SkyNow};
@@ -656,7 +657,9 @@ impl Edited {
             }
         }
         let reader = FolderReader::new(self.registry, Arc::new(self.files.clone()));
-        let followed = reader.following(&self.here.content, &changed, Vec::new(), |_| None);
+        let followed = wait_for(|off| {
+            reader.following(&self.here.content, &changed, Vec::new(), |_| None, off)
+        });
         assert!(followed.left.is_empty(), "{:?} stand", followed.left);
 
         let (restood, missing) = self.here.take_in(followed.content);

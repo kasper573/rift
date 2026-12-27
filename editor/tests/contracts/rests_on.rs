@@ -141,6 +141,7 @@ impl Walk {
         for _ in 0..made + usize::from(changed) {
             self.editor.undo();
         }
+        support::followed(&mut self.editor);
         let left = held_otherwise(&self.opened, held(&self.editor));
         let left = left
             .iter()
@@ -162,6 +163,7 @@ impl Walk {
         if !self.editor.apply(edit) {
             return Err(support::told(&self.editor));
         }
+        support::followed(&mut self.editor);
         let vain = named_in_vain(held(&self.editor)).into_iter();
         self.wrong
             .extend(vain.map(|named| format!("{told}: {named}, which isn't there")));

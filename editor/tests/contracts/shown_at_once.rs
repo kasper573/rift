@@ -15,7 +15,7 @@ use editor::views::area::brush::{Brush, PlayedOn, SculptMode, Stroke, StrokeKind
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, ReadyCard};
 use editor::views::area::viewport::Request;
-use editor::views::area::{nodes, view_key};
+use editor::views::area::{AreaSnapshot, nodes, view_key};
 use editor::views::preview_face::PreviewFace;
 use editor::views::prop;
 use engine::core::content::{
@@ -29,7 +29,7 @@ use engine::systems::actor::BodyDef;
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::area::prop::{PropDef, PropLight, PropPlacement, Scatter};
 use engine::systems::area::scene::scene_file;
-use engine::systems::area::{AreaDef, AreaModule, AreaPlace};
+use engine::systems::area::{AreaDef, AreaModule, AreaPlace, LaidModule};
 use engine::systems::build::building::{BuildingDressing, DressedBy};
 use engine::systems::build::{BuildingDef, WallDef};
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -60,6 +60,7 @@ fn an_edit_of_an_area_is_on_its_stage_before_the_game_has_loaded_with_it() {
         let on_stage = |editor: &Editor| shows(asked(editor));
         assert!(!on_stage(&editor), "{what} is not there before");
         edit(&mut editor);
+        support::followed(&mut editor);
         support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
         assert!(waits_for_a_load(&editor), "{what}: the game hasn't loaded");
         assert!(on_stage(&editor), "{what}: {}", support::told(&editor));
@@ -216,6 +217,7 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
             "{what}: {}",
             support::told(&editor)
         );
+        support::followed(&mut editor);
         beside(&mut editor);
         assert!(waits_for_a_load(&editor), "{what}: the game hasn't loaded");
         assert!(shows(&editor), "{what} shows");
@@ -356,6 +358,7 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
     for (what, of, edit) in cases {
         let before = card(&mut editor, of);
         assert!(edit(&mut editor), "{what}: {}", support::told(&editor));
+        support::followed(&mut editor);
         let after = card(&mut editor, of);
         assert!(waits_for_a_load(&editor), "{what}: the game hasn't loaded");
         assert_ne!(after, before, "{what} on its card");
@@ -391,6 +394,7 @@ fn a_scripts_nodes_say_what_an_edit_makes_them_before_the_game_has_loaded_with_i
     page.click(&mut editor, head(&page, "wait"));
     let seconds = page.box_of("/script/nodes/wait/wait/seconds");
     page.type_unwaited(&mut editor, seconds, "7");
+    support::followed(&mut editor);
     for events in support::click(head(&page, "take")) {
         page.run(&mut editor, events);
     }
@@ -406,6 +410,7 @@ fn a_scripts_nodes_say_what_an_edit_makes_them_before_the_game_has_loaded_with_i
     assert!(changed(&mut editor, &sword, |sword: &mut ItemDef| {
         sword.name = "Excalibur".into();
     }));
+    support::followed(&mut editor);
     page.run(&mut editor, Vec::new());
     assert!(waits_for_a_load(&editor), "the game hasn't loaded");
     let said = &node(&page.thing, "take").said;
@@ -577,6 +582,7 @@ fn what_an_edit_leaves_lacking_is_drawn_so_before_the_game_has_loaded_with_it() 
         support::settled(&mut editor);
         edit(&mut editor);
         editor.finish_busy();
+        support::followed(&mut editor);
         assert!(waits_for_a_load(&editor), "{what}: the game hasn't loaded");
         let gaps = &editor.project.as_ref().expect("a project").gaps;
         let mut told = gaps.iter().map(|gap| (&*gap.file, gap.at.pointer()));
@@ -608,6 +614,7 @@ fn an_edit_is_drawn_at_once_where_a_default_file_lacks_a_value() {
     assert!(changed(&mut editor, &wolf, |wolf: &mut NpcDef| {
         wolf.name = "Old Grey".into();
     }));
+    support::followed(&mut editor);
     assert!(waits_for_a_load(&editor), "the game hasn't loaded");
     let before = drawn(&editor);
     let creature = String::from_utf8_lossy(&before[&wolf]);
@@ -615,6 +622,63 @@ fn an_edit_is_drawn_at_once_where_a_default_file_lacks_a_value() {
     support::settled(&mut editor);
     for (file, bytes) in &loaded(&editor) {
         assert_eq!(before.get(file), Some(bytes), "{file}: the load differs");
+    }
+}
+
+/// Edits made one after another faster than the game is worked out with them show as they go on: the
+/// view comes to later and later ones meanwhile, and whichever it is at, all it draws is of that one.
+#[test]
+fn a_run_of_edits_shows_as_it_goes_on_each_time_whole() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let barrel = json!({
+        "type": "thing", "prop": path("prop", BARREL), "at": { "x": 20.0, "y": 20.0 },
+    });
+    let mut post = String::new();
+    let game = village().edit_scene(support::AREA, |scene| {
+        let scene = scene.as_array_mut().expect("a scene of nodes");
+        post = format!("/{}", scene.len());
+        scene.push(barrel);
+    });
+    let mut editor = support::open(game, &scratch);
+    support::shown(&mut editor, &area());
+    let wolf = path("npc", "wolf");
+    let step = |editor: &Editor| editor.project.as_ref().expect("a project").files.step();
+    let mut made = BTreeMap::new();
+    let mut shown = BTreeSet::new();
+    let mut edits = 0;
+    while shown.len() < 3 {
+        edits += 1;
+        assert!(edits < 5000, "nothing shows until the edits end: {shown:?}");
+        let (name, at) = (format!("Wolf {edits}"), 20.0 + f64::from(edits % 2));
+        assert!(changed(&mut editor, &wolf, |wolf: &mut NpcDef| {
+            wolf.name = name.as_str().into();
+        }));
+        change_module(&mut editor, &post, |module| {
+            let AreaModule::Thing(barrel) = module else {
+                panic!("the barrel");
+            };
+            barrel.at.x = at;
+        });
+        made.insert(step(&editor), (name, at));
+
+        let view = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
+        editor.poll_project();
+        let Some((name, at)) = made.get(&view.step) else {
+            assert!(shown.is_empty(), "an earlier one comes back");
+            continue;
+        };
+        let content = &view.content;
+        let creature = content.by_path::<NpcDef>(&wolf).expect("the wolf");
+        assert_eq!(creature.get(content).name.to_string(), *name);
+        let stands = view.picture.placed.iter();
+        let stands = stands.filter(|placed| placed.origin == post);
+        let props = stands.filter_map(|placed| match &placed.module {
+            LaidModule::Prop(prop) => Some(prop.at.x),
+            _ => None,
+        });
+        assert_eq!(props.collect::<Vec<_>>(), [*at], "{name}");
+        assert!(shown.last().is_none_or(|last| *last <= view.step));
+        shown.insert(view.step);
     }
 }
 
@@ -678,6 +742,7 @@ fn rewrite(editor: &mut Editor, file: &str, change: impl FnOnce(String) -> Strin
     let mut edit = ContentEdit::new("Change it");
     edit.write(file.to_owned(), change(text).into_bytes().into());
     assert!(editor.apply(edit), "{file}: {}", support::told(editor));
+    support::followed(editor);
 }
 
 /// Puts `to` at `pointer` in `fields`, whose last field may not be there yet.
@@ -735,6 +800,7 @@ fn a_thing_renamed_or_moved_is_so_at_once_and_back_where_it_was_once_a_load_refu
         assert!(waits_for_a_load(&editor), "{what}: the load is under way");
 
         let to = act(&mut editor, &crier);
+        support::followed(&mut editor);
 
         assert!(waits_for_a_load(&editor), "{what} while the game loads");
         assert!(

@@ -2,17 +2,21 @@
 //! moves. A size that would cut something off waits for a confirmation, its new edge drawn on the
 //! stage.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use engine::core::content::{Content, FolderReader};
 use engine::core::ground::{self, GroundSize};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::scene::SceneNode;
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, AreaModule};
 use ui::egui::{self, Color32, Stroke};
 use ui::theme;
 
-use super::{AreaFrame, AreaSnapshot, area_fields, draw, heights, nodes, view_key};
+use super::nodes::SceneModule;
+use super::placement::copy_bounds;
+use super::{AreaFrame, area_fields, draw, heights, nodes, shapes, view_key};
 use crate::app::Editor;
 use crate::doc::SceneEdit;
 use crate::keymap::EditorKey;
@@ -56,11 +60,17 @@ pub fn drop_cut(editor: &mut Editor, bundle: &str) {
     editor.views.area.view_mut(&view_key(bundle)).panel.cut = None;
 }
 
-/// The nodes of the things that would not lie wholly on ground of `size`.
-pub fn cut_off(editor: &mut Editor, bundle: &str, size: GroundSize) -> Vec<String> {
-    AreaSnapshot::read_now(editor, bundle)
-        .map(|snapshot| outside(&snapshot, size))
-        .unwrap_or_default()
+/// The nodes of the things that would not lie wholly on ground of `size`, of the scene as its files
+/// stand.
+pub fn cut_off(editor: &Editor, bundle: &str, size: GroundSize) -> Vec<String> {
+    let found = || {
+        let (content, reader) = (editor.staged()?, editor.reader()?);
+        let scene = nodes::bundle_of(editor, bundle)?;
+        let area = content.by_path::<AreaDef>(bundle)?;
+        let copies = copy_bounds(area::laid(&content, area));
+        Some(outside(size, scene.nodes(), &copies, (&content, &reader)))
+    };
+    found().unwrap_or_default()
 }
 
 /// Draws the edge the waiting size would cut along, and how much it cuts off.
@@ -86,7 +96,8 @@ pub(super) fn draw_cut(
         10.0,
         6.0,
     ));
-    let count = outside(frame, size).len();
+    let read = (&frame.content, frame.reader.as_ref());
+    let count = outside(size, frame.nodes(), &frame.copy_bounds, read).len();
     let things = if count == 1 { "thing" } else { "things" };
     let words = format!("Cuts off {count} {things}");
     (frame.labels).chip(frame.canvas.to_screen(corner), words, Color32::WHITE);
@@ -110,13 +121,19 @@ pub(super) fn cut_keys(editor: &mut Editor, input: &egui::InputState, view_key: 
     true
 }
 
-fn outside(snapshot: &AreaSnapshot, size: GroundSize) -> Vec<String> {
+/// Which nodes of `scene` don't lie wholly on ground of `size`, its copies covering `copies`.
+fn outside(
+    size: GroundSize,
+    scene: &[SceneNode],
+    copies: &HashMap<String, Rect<Meters>>,
+    (content, reader): (&Content, &FolderReader),
+) -> Vec<String> {
     let ground = size.bounds();
-    nodes::modules(snapshot.nodes())
+    nodes::modules(scene)
         .into_iter()
-        .filter(|module| {
-            let bounds = footprint(snapshot, &module.module)
-                .or_else(|| snapshot.module_bounds(&module.pointer));
+        .filter(|SceneModule { pointer, module }| {
+            let bounds = footprint(content, reader, module)
+                .or_else(|| shapes::bounds(module, copies.get(pointer).copied()));
             bounds.is_some_and(|bounds| !holds(ground, bounds))
         })
         .map(|module| module.pointer)
@@ -124,11 +141,15 @@ fn outside(snapshot: &AreaSnapshot, size: GroundSize) -> Vec<String> {
 }
 
 /// The ground a thing's prop covers.
-fn footprint(snapshot: &AreaSnapshot, module: &AreaModule) -> Option<Rect<Meters>> {
+fn footprint(
+    content: &Content,
+    reader: &FolderReader,
+    module: &AreaModule,
+) -> Option<Rect<Meters>> {
     let AreaModule::Thing(thing) = module else {
         return None;
     };
-    draw::loaded(&snapshot.content, &snapshot.reader, thing.prop?)?
+    draw::loaded(content, reader, thing.prop?)?
         .footprint
         .bounds(thing.at, thing.turn, thing.scale)
 }

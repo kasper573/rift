@@ -13,6 +13,7 @@ use engine::core::content::{
 };
 use engine::core::math::Rng;
 use engine::core::script::Scripts;
+use engine::core::work::wait_for;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::pieces::Pieces;
@@ -64,7 +65,8 @@ fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
     lists["emotes"][0]["name"] = json!("Greet");
     *rules = lists.to_string().into_bytes().into();
     let reader = FolderReader::new(registry(), Arc::new(now));
-    let followed = reader.following(&before, &[RULES_FILE.to_owned()], Vec::new(), |_| None);
+    let changed = [RULES_FILE.to_owned()];
+    let followed = wait_for(|off| reader.following(&before, &changed, Vec::new(), |_| None, off));
     let after = followed.content;
 
     let named = |content: &Content| {
@@ -282,7 +284,7 @@ fn followed(
     } else {
         reader.check(&changed).read
     };
-    reader.following(content, &changed, read, |_| None)
+    wait_for(|off| reader.following(content, &changed, read, |_| None, off))
 }
 
 /// A game whoever works on it has in hand.

@@ -8,11 +8,13 @@ use editor::row_form;
 use editor::views::area::nodes;
 use editor::views::area::{inspect, view_key};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
+use engine::core::content::ContentFile;
 use engine::core::math::Rgba;
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey};
-use engine::systems::area::AreaModule;
+use engine::systems::area::group::GroupDef;
+use engine::systems::area::{AreaDef, AreaModule};
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
 use testkit::{Map, path};
@@ -383,6 +385,7 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
     let mut panel = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::settled(editor);
+        support::pictured(editor, &bank);
         frames.run(events, |ui| {
             inspect::sidebar(editor, ui, &view_key(&bank));
         })
@@ -442,6 +445,9 @@ impl RowFrames {
     }
 
     fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
+        if [AreaDef::TABLE, GroupDef::TABLE].contains(&self.table.as_str()) {
+            support::pictured(editor, &self.key);
+        }
         self.frames.run(events, |ui| {
             row_form::show_row(editor, ui, &self.table, &self.key)
         })

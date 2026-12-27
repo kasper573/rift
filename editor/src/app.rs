@@ -299,15 +299,13 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
-/// How the scenery of the views stands: stood once every view drawn shows all its sight does and
-/// no work a view waits on is under way. A view just opened has set no work going yet.
+/// How the scenery of the views stands: stood once every view drawn shows all its sight does of the
+/// game as its files are, and no work a view waits on is under way. A view just opened has set no
+/// work going yet.
 pub fn scenery_of(world: &World) -> EditorScenery {
-    let shown_whole = world
-        .resource::<Editor>()
-        .views
-        .area
-        .viewports
-        .show_whole(world);
+    let editor = world.resource::<Editor>();
+    let follows = editor.project.as_ref().is_some_and(Project::following);
+    let shown_whole = !follows && editor.views.area.viewports.show_whole(world);
     if scenery::sceneries(world) == 0 {
         EditorScenery::None
     } else if !shown_whole || world.resource::<WorkUnderWay>().awaited() {
@@ -1078,11 +1076,21 @@ impl Editor {
     /// Takes in a load that finished, and says why it took back an edit, before any step the editor
     /// waits on goes on from there.
     pub fn poll_project(&mut self) {
-        let Some(project) = &mut self.project else {
-            return;
-        };
-        project.poll();
-        self.tell_of_load();
+        if let Some(project) = &mut self.project {
+            project.poll();
+            self.tell_of_load();
+            self.follow_files();
+        }
+    }
+
+    /// Has the game the views draw be brought to the files as this frame leaves them, and hold the
+    /// scenes the views show.
+    pub fn follow_files(&mut self) {
+        let scenes = views::area::scenes_shown(self);
+        if let Some(project) = &mut self.project {
+            project.show_scenes(scenes);
+            project.poll_bringing();
+        }
     }
 
     /// Tells what the last load found of the acts it loaded with: why one was taken back, and what
@@ -1284,6 +1292,7 @@ fn editor_ui(world: &mut World) {
         let started = Instant::now();
         editor.under_way = world.resource::<WorkUnderWay>().clone();
         shell::show(&mut editor, &ctx);
+        editor.follow_files();
         stage_cards(world, &mut editor, &ctx);
         if editor.frame_rate {
             frame_rate::show_meter(

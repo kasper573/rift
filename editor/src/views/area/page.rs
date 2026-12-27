@@ -103,12 +103,15 @@ pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     panel::show(editor, ui, &view_key(bundle));
 }
 
-/// Whether the area or the saved group of the view may yet show as it stands: it is being read, or
-/// the game is still being loaded with it.
+/// Whether the area or the saved group of the view may yet show as it stands: it is being read or
+/// pictured, or the game is still being loaded with it.
 pub(super) fn on_its_way(editor: &Editor, view_key: &str) -> bool {
     let view = editor.views.area.view(view_key);
-    (editor.project.as_ref())
-        .is_some_and(|project| project.loading() || !nodes::read_yet(project, &view.bundle))
+    editor.project.as_ref().is_some_and(|project| {
+        project.loading()
+            || project.yet_to_picture(&view.bundle)
+            || !nodes::read_yet(project, &view.bundle)
+    })
 }
 
 fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {

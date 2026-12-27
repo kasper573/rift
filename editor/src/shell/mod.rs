@@ -128,6 +128,9 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if let Some(text) = editor.copied.take() {
         ctx.copy_text(text);
     }
+    if editor.project.as_ref().is_some_and(Project::following) {
+        ctx.request_repaint();
+    }
 }
 
 /// Draws the window at the size of text the designer chose, and still where they want no motion.

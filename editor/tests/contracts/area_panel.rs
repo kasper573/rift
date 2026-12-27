@@ -82,10 +82,7 @@ fn a_new_size_moves_nothing_and_one_that_cuts_things_off_waits_to_be_confirmed()
         grown,
         "nothing is written while the cut waits"
     );
-    assert_eq!(
-        area_size::cut_off(&mut editor, &area(), size(10, 10)).len(),
-        1
-    );
+    assert_eq!(area_size::cut_off(&editor, &area(), size(10, 10)).len(), 1);
     assert_eq!(
         editor.views.area.view(&view_key(&area())).panel.cut(),
         Some(size(10, 10))
@@ -304,6 +301,7 @@ fn a_private_copy_is_written_as_it_is_added_and_names_what_it_lacks() {
     let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
     let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
         support::settled(editor);
+        support::pictured(editor, &area());
         frames.run(events, |ui| {
             inspect::sidebar(editor, ui, &view_key(&area()));
         })
@@ -426,6 +424,7 @@ fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
         let mut frames = Frames::new(egui::vec2(480.0, 2400.0));
         let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
             support::settled(editor);
+            support::pictured(editor, &area());
             frames.run(events, |ui| {
                 inspect::sidebar(editor, ui, &view_key(&area()));
             })

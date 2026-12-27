@@ -605,7 +605,8 @@ fn what_is_deleted_is_gone_at_once_and_never_seen_again_though_its_line_comes_ba
     deletion::delete(&mut editor, vec![stag.clone()]);
 
     assert!(!editor.busy.is_busy(), "the editor waits on nothing");
-    assert!(!holds(&editor, &stag), "it is gone at once");
+    support::followed(&mut editor);
+    assert!(!holds(&editor, &stag), "it is gone before a load judges it");
     name(&mut editor, "orc");
     while editor.project.as_ref().is_some_and(Project::loading) {
         editor.poll_project();
@@ -1108,6 +1109,7 @@ fn a_deletion_is_judged_while_the_editor_waits_on_something_else() {
     let mut editor = support::open(den(), &scratch);
     let (finish, finished) = mpsc::channel::<()>();
     deletion::delete(&mut editor, vec![stag.clone()]);
+    support::followed(&mut editor);
     editor.run_busy(
         "Pondering",
         move |_| {

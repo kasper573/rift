@@ -21,6 +21,7 @@ use ui::words;
 use crate::app::Editor;
 use crate::does;
 use crate::does::wiring::{self, Wiring};
+use crate::forms::name_of_thing;
 use crate::lists::{list_of, list_of_kind, one_of_kind};
 use crate::messages::{EditorMessage, MessageAction};
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -937,7 +938,7 @@ fn thing_name(project: &Project, names: &Names, path: &str) -> String {
         Some(_) => names
             .get(path)
             .cloned()
-            .unwrap_or_else(|| title_of_file(path)),
+            .unwrap_or_else(|| name_of_thing(project, path)),
         None => title_of_file(path),
     }
 }

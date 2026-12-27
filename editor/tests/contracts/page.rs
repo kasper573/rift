@@ -9,7 +9,9 @@ use editor::shown::{
 };
 use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
-use engine::core::content::{SETTINGS_FILE, fields_file};
+use engine::core::content::{ContentFile, SETTINGS_FILE, fields_file};
+use engine::systems::area::AreaDef;
+use engine::systems::area::group::GroupDef;
 use serde_json::Value;
 use testkit::path;
 use ui::egui::{self, Key, Modifiers};
@@ -104,6 +106,9 @@ impl Page {
     }
 
     pub fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
+        if [AreaDef::TABLE, GroupDef::TABLE].contains(&self.table) {
+            support::pictured(editor, &self.keys[0]);
+        }
         let mut pass = shown::ShownPass::default();
         self.drawn = self.frames.run(events, |ui| {
             shown::begin(ui.ctx(), true, Vec::new());
@@ -453,6 +458,7 @@ impl TallPage {
             editor::shell::show(editor, ui.ctx());
             pass = shown::pass(ui.ctx());
         });
+        editor.follow_files();
         self.thing = pass.thing.unwrap_or_default();
         self.picker = pass.picker;
         self.preview = pass.preview;

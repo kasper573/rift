@@ -233,7 +233,7 @@ fn share_assets(editor: &mut Editor, world: &mut World) {
         return;
     };
     let shared = &mut editor.views.shared_files;
-    let files = &project.files;
+    let files = project.content_files();
     if shared
         .as_ref()
         .is_some_and(|(generation, _)| *generation == project.content_generation)

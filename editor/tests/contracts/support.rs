@@ -173,6 +173,13 @@ pub fn judged(editor: &mut Editor) {
     }
 }
 
+/// Waits until the views draw the game as its files stand, whether or not a load has judged it.
+pub fn followed(editor: &mut Editor) -> &Project {
+    let project = editor.project.as_mut().expect("a project");
+    project.finish_following();
+    project
+}
+
 /// What the editor's line says last, such as why a gesture laid nothing.
 pub fn told(editor: &Editor) -> String {
     (editor.messages.newest()).map_or_else(String::new, |told| told.text.clone())
@@ -337,9 +344,10 @@ pub fn stage_told(
     told.expect("the stage tells a probe what it shows")
 }
 
-/// The view of `bundle` as the editor lays it out: its scene graph in the left panel, and the
-/// stage beside it.
+/// The view of `bundle` as the editor lays it out once it draws the game as its files stand: its
+/// scene graph in the left panel, and the stage beside it.
 fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
+    pictured(editor, bundle);
     ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
         editor::views::area::left(editor, ui, bundle);
     });
@@ -380,11 +388,27 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
     let shown = come(
         &editor.work.clone(),
         "the scene as its files hold it",
-        || AreaSnapshot::for_bundle(editor, bundle).filter(|snapshot| !snapshot.behind),
+        || {
+            pictured(editor, bundle);
+            AreaSnapshot::for_bundle(editor, bundle).filter(|shown| !shown.behind)
+        },
     );
     let now = editor.project.as_ref().map(|project| project.files.step());
     assert_eq!(Some(shown.step), now, "it holds every change made");
     shown
+}
+
+/// Has the view of `bundle` draw the game as its files stand, whether or not they hold it.
+pub fn pictured(editor: &mut Editor, bundle: &str) {
+    let follows = |editor: &Editor| editor.project.as_ref().is_some_and(Project::following);
+    loop {
+        AreaSnapshot::for_bundle(editor, bundle);
+        editor.follow_files();
+        if !follows(editor) {
+            return;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// A thing named `name` at a point of the map, seen by nobody.
@@ -819,10 +843,12 @@ impl Window {
     }
 
     fn pass(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
-        self.0.run(events, |ui| {
+        let drawn = self.0.run(events, |ui| {
             editor::shown::begin(ui.ctx(), false, Vec::new());
             editor::shell::show(editor, ui.ctx());
-        })
+        });
+        editor.follow_files();
+        drawn
     }
 
     /// Draws a frame and gives what it tells a probe of itself.

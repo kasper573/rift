@@ -76,15 +76,6 @@ impl SceneFlags {
     pub fn keep(&self, path: &[&str]) -> bool {
         path.first().is_none_or(|top| !self.hidden(top))
     }
-
-    /// Whether `other` hides the same rows, so a picture drawn for either draws the other.
-    pub(crate) fn hides_alike(&self, other: &SceneFlags) -> bool {
-        self.rows.len() == other.rows.len() && self.rows.keys().all(|id| other.hidden(id))
-    }
-
-    pub(crate) fn any_hidden(&self) -> bool {
-        !self.rows.is_empty()
-    }
 }
 
 /// Whether the row `id` is `folder` or lies under it.

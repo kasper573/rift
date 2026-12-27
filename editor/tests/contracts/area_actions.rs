@@ -15,7 +15,7 @@ use editor::views::area::pins;
 use editor::views::area::scene_tree;
 use editor::views::area::show::ShowTick;
 use editor::views::area::warps::LeadsTo;
-use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action, select, view_key};
+use editor::views::area::{AreaAction, nodes, run_action, select, view_key};
 use engine::core::content::ContentFile;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Meters, Storey, StoreyPos};
@@ -526,13 +526,12 @@ fn the_warps_in_and_out_of_an_area_hold_those_its_copies_bring() {
             json!([shut, copy("gate", 4.0)]),
         );
     let mut editor = support::open(game, &scratch);
-    support::shown(&mut editor, &area());
+    let snapshot = support::shown(&mut editor, &area());
     let warp = |node: &str| AreaWarp {
         area: path("area", "hall"),
         node: node.to_owned(),
     };
     assert_eq!(area_places::warps_in(&editor, &area()), [warp("/0")]);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
     assert_eq!(area_places::warps_out(&snapshot), [warp("/1")]);
 }
 

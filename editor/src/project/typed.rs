@@ -192,11 +192,11 @@ impl TypedFiles {
         })
     }
 
-    /// Takes `content`, which holds the game of `files` whole, as what the reads of its files are
-    /// taken from while those stand as they did.
-    pub(super) fn loaded(&self, files: &ProjectFiles, content: Content) {
+    /// Takes `content`, which holds the game of the files `of` whole, as what the reads of `files`
+    /// are taken from where those stand as they did.
+    pub(super) fn loaded(&self, files: &ProjectFiles, of: &ProjectFiles, content: Content) {
         let replaced = self.with(files, |typed| {
-            let loaded = LoadedRows::read_by((&typed.reader, files), files.clone(), content);
+            let loaded = LoadedRows::read_by((&typed.reader, files), of.clone(), content);
             typed.loaded.replace(loaded)
         });
         super::drop_in_background(replaced);
