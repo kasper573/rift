@@ -450,6 +450,24 @@ fn a_long_page_leads_to_each_of_its_parts() {
         assert!(page.drawn.any(|text| text == title), "{:?}", page.drawn);
         assert_eq!(parts(&page), all, "from {title}");
     }
+    let places = |page: &Page| -> Vec<egui::Rect> {
+        let legend = page.thing.legend.iter();
+        legend.map(|(.., at)| *at).collect()
+    };
+    let in_view = |page: &Page| page.thing.legend.iter().position(|(_, lit, _)| *lit);
+    for from in ["the legend", "the bar at the edge of the view"] {
+        page.click(&mut editor, page.thing.legend[0].2.center());
+        assert_eq!(in_view(&page), Some(0), "at the top");
+        let before = places(&page);
+        if from == "the legend" {
+            page.run(&mut editor, wheel_down(before[1].center()));
+            page.settle(&mut editor);
+        } else {
+            page.click(&mut editor, egui::pos2(window.x - 8.0, window.y - 16.0));
+        }
+        assert!(in_view(&page) > Some(0), "{from} scrolls the page");
+        assert_eq!(places(&page), before, "it stands still, from {from}");
+    }
 }
 
 /// A row of a recipe takes more room than a page with a legend leaves in a narrow window.
@@ -459,16 +477,18 @@ fn on_this_page_never_stands_on_a_field_however_narrow_the_window() {
     let mut editor = support::open(valley(), &scratch);
     let mut beside = 0;
     for (table, name) in [("recipe_book", "furs"), ("shop", "stall"), ("npc", "wolf")] {
-        for width in [1200.0, 1000.0, 900.0, 800.0, 700.0] {
+        for width in [1200.0, 1000.0, 900.0, 800.0, 700.0, 600.0] {
             let window = egui::vec2(width, 600.0);
             let page = Page::in_window(&mut editor, table, vec![path(table, name)], window);
             let legend = page.thing.legend.iter().map(|(.., at)| at.left());
             let Some(legend) = legend.reduce(f32::min) else {
                 continue;
             };
+            assert!(width > 600.0, "{name} has no room for both");
             beside += 1;
             for field in &page.thing.fields {
-                let ends = field.rect.right();
+                let mark = field.mark.unwrap_or(field.rect);
+                let ends = field.rect.right().max(mark.right());
                 let at = &field.pointer;
                 assert!(
                     ends <= legend,

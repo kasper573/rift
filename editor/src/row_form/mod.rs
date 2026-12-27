@@ -63,10 +63,7 @@ use crate::views::{
 const FIELDS: f32 = 680.0;
 /// The widest they are where the page is a table of rows with many cells.
 const ROWS: f32 = 960.0;
-/// The room the legend stands in beside the fields, and the least gap between them.
-const LEGEND: f32 = legend::WIDTH + 20.0;
-/// Between the fields and the legend.
-const LEGEND_GAP: f32 = 16.0;
+/// The least room the fields keep beside a legend.
 const LEAST_FIELDS: f32 = 480.0;
 
 /// The page of the thing at `key`, beside what shows it, where its kind has such a view.
@@ -224,9 +221,10 @@ pub(crate) fn show_unmade(
     });
 }
 
-/// The fields of the page of the thing at `key`, which scroll, with the legend of them beside them
-/// wherever the room is wide enough for both, those above the first heading under its `name`. The
-/// legend never stands on a field: it gives way to fields that take its room.
+/// The fields of the page of the thing at `key`, which scroll across the whole view, with the legend
+/// of them floating at its top right wherever the view is wide enough for both, those above the
+/// first heading under its `name`. The legend never stands on a field: it gives way to fields that
+/// take its room.
 fn with_legend(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -235,32 +233,39 @@ fn with_legend(
 ) {
     let id = ui.id().with(("page", key));
     let room = ui.available_rect_before_wrap();
+    // The page's margin is within the view, and what widens a column is held along its edge.
+    let edge = ui.clip_rect().right() - ui.style().interaction.resize_grab_radius_side;
+    let view = room.with_max_x(edge);
+    let bar = ui.spacing().scroll.allocated_width();
+    let clear = view.with_max_x(edge - bar - BESIDE_BAR);
     let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
     let least = known.map_or(LEAST_FIELDS, |known| known.least);
-    let beside = room.width() >= least + LEGEND;
+    let aside = clear.width() - legend::ROOM;
+    let beside = aside >= least;
     let widest = table_of(key).map_or(FIELDS, widest_of);
     let width = if beside {
-        (room.width() - LEGEND).min(widest)
+        aside.min(widest)
     } else {
-        room.width()
+        clear.width()
     };
     let goal: Option<f32> = ui.data_mut(|data| data.remove_temp(id.with("goal")));
-    let mut area = egui::ScrollArea::new([room.width() < least, true])
+    let mut area = egui::ScrollArea::new([clear.width() < least, true])
         .id_salt(("page", key))
-        .max_width(width + BAR)
         .auto_shrink([false, false]);
     if let Some(goal) = goal {
         area = area.vertical_scroll_offset(goal);
     }
     editor.form.headings.clear();
     editor.form.begin_pass();
-    let scrolled = area.show(ui, |ui| {
-        ui.set_width(width - BAR);
+    let mut page = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(view));
+    let scrolled = area.show(&mut page, |ui| {
+        ui.set_width(width);
         let top = ui.min_rect().top();
         fields(editor, ui);
         keep_keys_in_sight(ui, id.with("keys at"));
         top
     });
+    ui.advance_cursor_after_rect(room);
     let top = scrolled.inner;
     let mut headings: Vec<(String, f32)> = std::mem::take(&mut editor.form.headings)
         .into_iter()
@@ -269,8 +274,8 @@ fn with_legend(
     if headings.first().is_some_and(|(_, first)| *first > REACHED) {
         headings.insert(0, (name.to_owned(), 0.0));
     }
-    let wide = scrolled.content_size.x + BAR;
-    let covered = beside && wide > width + BAR + LEGEND_GAP;
+    let wide = scrolled.content_size.x;
+    let covered = beside && wide > aside + legend::GAP / 2.0;
     if covered {
         ui.ctx()
             .request_discard("the legend gives its room to what stood under it");
@@ -284,10 +289,7 @@ fn with_legend(
     };
     ui.data_mut(|data| data.insert_temp(id, length));
     if beside {
-        let at = egui::pos2(room.left() + width + BAR + LEGEND_GAP, room.top());
-        let place = Rect::from_min_size(at, egui::vec2(legend::WIDTH, room.height()));
-        let mut aside = ui.new_child(egui::UiBuilder::new().max_rect(place));
-        legend_of(&mut aside, id, &room);
+        legend_of(&mut page, id, clear);
     }
 }
 
@@ -318,8 +320,8 @@ const BESIDE_KEYS: f32 = 24.0;
 
 /// How far under the top of the window a heading may stand and still be the one in view.
 const REACHED: f32 = 24.0;
-/// What the scroll bar takes of the width.
-const BAR: f32 = 12.0;
+/// Between what stands on the page and its scroll bar.
+const BESIDE_BAR: f32 = 6.0;
 
 /// How long a page was as it was drawn last, how far it was scrolled and where its headings stand.
 #[derive(Clone)]
@@ -345,7 +347,7 @@ impl PageLength {
     }
 }
 
-fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
+fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
         return;
     };
@@ -360,7 +362,7 @@ fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
             in_view: index == in_view,
         })
         .collect();
-    let (rects, picked) = legend::show(ui, &entries);
+    let (rects, picked) = legend::show(ui, view, &entries);
     shown::thing(ui.ctx(), |thing| {
         thing.legend = entries
             .iter()
@@ -369,7 +371,7 @@ fn legend_of(ui: &mut Ui, id: egui::Id, room: &Rect) {
             .collect();
     });
     if let Some(picked) = picked {
-        let most = (known.content - room.height()).max(0.0);
+        let most = (known.content - known.window).max(0.0);
         let goal = known.headings[picked].1.min(most);
         ui.data_mut(|data| data.insert_temp(id.with("goal"), goal));
         ui.ctx().request_repaint();

@@ -1,6 +1,7 @@
-//! What stands on a page: its headings beside it, the one in view marked, each a press away.
+//! What stands on a page: its headings at the top right of it, the one in view marked, each a press
+//! away.
 
-use egui::{Align2, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType};
+use egui::{Align2, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType};
 
 use crate::face::Face;
 use crate::{controls, ink, sheet};
@@ -10,15 +11,20 @@ pub struct LegendEntry<'a> {
     pub in_view: bool,
 }
 
-/// How wide the legend is.
-pub const WIDTH: f32 = 150.0;
+/// How much of a page's width what the page holds leaves free for its legend.
+pub const ROOM: f32 = WIDTH + GAP;
+/// The gap between what the page holds and its legend.
+pub const GAP: f32 = 16.0;
+const WIDTH: f32 = 150.0;
 
-/// The legend *On this page* of `entries`, each with where it is drawn, and which was pressed.
-pub fn show(ui: &mut Ui, entries: &[LegendEntry]) -> (Vec<Rect>, Option<usize>) {
+/// The legend *On this page* of `entries`, each with where it is drawn, and which was pressed. It
+/// floats over the top right of `view`, where it stays as the page scrolls under it.
+pub fn show(ui: &mut Ui, view: Rect, entries: &[LegendEntry]) -> (Vec<Rect>, Option<usize>) {
     let mut rects = Vec::new();
     let mut picked = None;
-    ui.scope(|ui| {
-        ui.set_width(ui.available_width().min(WIDTH));
+    let corner = Pos2::new(view.right() - WIDTH, view.top());
+    let place = Rect::from_min_max(corner, view.max);
+    ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         sheet::section(ui, "On this page");
         ui.add_space(2.0);
